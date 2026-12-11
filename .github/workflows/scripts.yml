@@ -1,0 +1,21 @@
+name: Scripts
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+# Read-only: this runs a PR's own code.
+permissions:
+  contents: read
+
+jobs:
+  test-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test the workflow scripts
+        run: node --test .github/scripts/auto-approve.test.cjs

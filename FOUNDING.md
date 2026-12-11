@@ -354,7 +354,7 @@ The first real notification moves to the notifications goal.
 
 **Decided:** main's ruleset requires one approval, unlike kstack's template, which requires none. An `auto-approve.yml` workflow, copied from Bugger, approves a pull request through the kylejs-bot GitHub App when admins made every push to its branch. Kyle's own pull requests and the loop's, which push from his account, are approved that way. Anyone else's still need Kyle's review.
 
-**How it stays safe:** as in Bugger, the workflow runs on `pull_request_target`, so it always runs main's copy and checks out only main. The app's ID and key are secrets of a `kbot` environment that only main can use. Pull requests from forks, or into any branch but main, are never approved.
+**How it stays safe:** as in Bugger, the workflow runs on `pull_request_target`, so it always runs main's copy and checks out only main. The app's ID and key are secrets of a `kylejs-bot` environment that only main can use. Pull requests from forks, or into any branch but main, are never approved. `docs/approvals.md` lists what the repo needs for this to be safe.
 
 **What changes:** GitHub blocks `pull_request_target` on public repos by default, so the repo needs an Actions policy that allows it for `.github/workflows/auto-approve.yml`. The cold review and the required checks still gate every merge.
 
@@ -381,9 +381,10 @@ Every decision is made. Each step says who does it. Agent steps go through Orca'
 - [x] **Agent, on Kyle's yes:** create the Orca workspace Pillar, slug `pillar` (done 11 December). Kyle's account owns it.
 - [x] **Agent, on Kyle's yes:** create the loop's labels in it (done 11 December): `goal`, `needs-human`, `loop-read`, `follow-up`, `main-fix`, `loop-owned`, `blocked`, `size:small` and `size:large`.
 - [x] **Kyle:** install Orca's GitHub app on the new repo, so pull requests link to their tasks (done 11 December).
-- [ ] **Agent drafts, Kyle merges:** add the CI workflows: the service's Go tests, the iOS build and tests on GitHub's macOS runner, the image build from follow-up B, kstack's `loop-review.yml`, and Bugger's `auto-approve.yml` with its script (follow-up D). The loop is blocked from writing CI files, so another agent session opens this as a pull request.
-- [ ] **Kyle:** set up kylejs-bot for follow-up D: install the app on the repo, add a `kbot` environment that only main can use, with `KBOT_APP_ID` and `KBOT_APP_PRIVATE_KEY` as its secrets, and add an Actions policy that allows `pull_request_target` for `.github/workflows/auto-approve.yml`.
-- [ ] **Kyle:** apply the ruleset that kstack's `branch-rules.sh --print-ruleset` prints to the new repo's main branch, with `required_approving_review_count` set to 1 (follow-up D).
+- [ ] **Agent drafts, Kyle merges:** add the CI workflows: the service's Go tests, the iOS build and tests on GitHub's macOS runner, the image build from follow-up B, and kstack's `loop-review.yml`. The loop is blocked from writing CI files, so another agent session opens this as a pull request.
+- [x] **Agent drafts, Kyle merges:** add Bugger's `auto-approve.yml` and its script, with a `test-scripts` check that runs the script's tests (follow-up D).
+- [ ] **Kyle:** set up kylejs-bot for follow-up D, as `docs/approvals.md` lists: install the app on the repo, add a `kylejs-bot` environment limited to main before adding `KYLEJS_BOT_APP_ID` and `KYLEJS_BOT_APP_PRIVATE_KEY` to it, add an Actions policy that allows `pull_request_target` for `.github/workflows/auto-approve.yml`, set default workflow permissions to read-only, and leave "Allow GitHub Actions to create and approve pull requests" off.
+- [ ] **Kyle:** apply the ruleset that kstack's `branch-rules.sh --print-ruleset` prints to the new repo's main branch, with `required_approving_review_count` set to 1 and `require_last_push_approval` set to true (follow-up D). Pass `--check test-scripts` with the other checks.
 - [ ] **Kyle:** install the `cold-review` plugin on the mac studio.
 
 ### Before the deploy and sign-in checks, at the end of goal 1
