@@ -356,7 +356,7 @@ The first real notification moves to the notifications goal.
 
 **How it stays safe:** as in Bugger, the workflow runs on `pull_request_target`, so it always runs main's copy and checks out only main. The app's ID and key are secrets of a `kylejs-bot` environment that only main can use. Pull requests from forks, or into any branch but main, are never approved. `docs/approvals.md` lists what the repo needs for this to be safe.
 
-**What changes:** GitHub blocks `pull_request_target` on public repos by default, so the repo needs an Actions policy that allows it for `.github/workflows/auto-approve.yml`. The cold review and the required checks still gate every merge.
+**What changes:** since 2 December 2026, GitHub blocks `pull_request_target` in public repos unless an Actions event policy allows it, so the repo needs one that allows `.github/workflows/auto-approve.yml`. The cold review and the required checks still gate every merge. kylejs-bot is installed only once main requires kstack's `loop-review` check, because that check is what stops a leaked key from merging a fork's pull request, and a merge deploys.
 
 ### Defaults the loop uses unless Kyle says otherwise
 
@@ -383,8 +383,8 @@ Every decision is made. Each step says who does it. Agent steps go through Orca'
 - [x] **Kyle:** install Orca's GitHub app on the new repo, so pull requests link to their tasks (done 11 December).
 - [ ] **Agent drafts, Kyle merges:** add the CI workflows: the service's Go tests, the iOS build and tests on GitHub's macOS runner, the image build from follow-up B, and kstack's `loop-review.yml`. The loop is blocked from writing CI files, so another agent session opens this as a pull request.
 - [x] **Agent drafts, Kyle merges:** add Bugger's `auto-approve.yml` and its script, with a `test-scripts` check that runs the script's tests (follow-up D).
-- [ ] **Kyle:** set up kylejs-bot for follow-up D, as `docs/approvals.md` lists: install the app on the repo, add a `kylejs-bot` environment limited to main before adding `KYLEJS_BOT_APP_ID` and `KYLEJS_BOT_APP_PRIVATE_KEY` to it, add an Actions policy that allows `pull_request_target` for `.github/workflows/auto-approve.yml`, set default workflow permissions to read-only, and leave "Allow GitHub Actions to create and approve pull requests" off.
-- [ ] **Kyle:** apply the ruleset that kstack's `branch-rules.sh --print-ruleset` prints to the new repo's main branch, with `required_approving_review_count` set to 1 and `require_last_push_approval` set to true (follow-up D). Pass `--check test-scripts` with the other checks.
+- [ ] **Kyle:** apply the ruleset that kstack's `branch-rules.sh --print-ruleset` prints to the new repo's main branch, with `required_approving_review_count` set to 1 and `require_last_push_approval` set to true (follow-up D). Pass `--check test-scripts` and `--check loop-review` with the other checks.
+- [ ] **Kyle:** set up kylejs-bot for follow-up D, as `docs/approvals.md` lists, once main requires `loop-review`: install the app on the repo, add a `kylejs-bot` environment limited to main before adding `KYLEJS_BOT_APP_ID` and `KYLEJS_BOT_APP_PRIVATE_KEY` to it, add an Actions policy that allows `pull_request_target` for `.github/workflows/auto-approve.yml`, set default workflow permissions to read-only, and leave "Allow GitHub Actions to create and approve pull requests" off.
 - [ ] **Kyle:** install the `cold-review` plugin on the mac studio.
 
 ### Before the deploy and sign-in checks, at the end of goal 1
