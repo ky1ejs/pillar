@@ -3,11 +3,15 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/ky1ejs/pillar/service/internal/auth"
 )
 
 // Config is the service's settings.
@@ -23,7 +27,36 @@ type Config struct {
 	DBPath string
 	// PollInterval is how often the change feed polls Gmail.
 	PollInterval time.Duration
+	// Auth is Google sign-in's settings, or nil when none of its variables
+	// is set, in which case the sign-in endpoints answer 503.
+	Auth *Auth
 }
+
+// Auth is Google sign-in's settings (docs/service.md, "Sign-in").
+type Auth struct {
+	// ClientID and ClientSecret are the Google web client's, which the app's
+	// server code is issued to.
+	ClientID     string
+	ClientSecret Secret
+	// TokenKey is the 32-byte key the refresh token is sealed under.
+	TokenKey Secret
+	// TokenFile is where the sealed refresh token lives.
+	TokenFile string
+	// Account, if not empty, is the only Google account that may sign in.
+	Account string
+}
+
+// Secret is a value that must never reach a log: it prints as [redacted].
+type Secret string
+
+func (Secret) String() string                 { return "[redacted]" }
+func (Secret) GoString() string               { return "[redacted]" }
+func (Secret) LogValue() slog.Value           { return slog.StringValue("[redacted]") }
+func (s Secret) MarshalText() ([]byte, error) { return []byte("[redacted]"), nil }
+
+// DefaultTokenFile is where the sealed token lives unless PILLAR_TOKEN_FILE
+// says otherwise: the data volume the container mounts at /data.
+const DefaultTokenFile = "/data/google-token.json"
 
 // Defaults used when a variable is unset or empty.
 const (
@@ -71,5 +104,47 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		c.PollInterval = d
 	}
+	a, err := loadAuth(getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	c.Auth = a
 	return c, nil
+}
+
+// loadAuth reads sign-in's settings. The client ID, secret and key come as
+// a set: none of them leaves sign-in off, some of them is a mistake.
+func loadAuth(getenv func(string) string) (*Auth, error) {
+	id, secret, key := getenv("PILLAR_GOOGLE_CLIENT_ID"), getenv("PILLAR_GOOGLE_CLIENT_SECRET"), getenv("PILLAR_TOKEN_KEY")
+	if id == "" && secret == "" && key == "" {
+		return nil, nil
+	}
+	var missing []string
+	for name, v := range map[string]string{"PILLAR_GOOGLE_CLIENT_ID": id, "PILLAR_GOOGLE_CLIENT_SECRET": secret, "PILLAR_TOKEN_KEY": key} {
+		if v == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return nil, fmt.Errorf("sign-in needs PILLAR_GOOGLE_CLIENT_ID, PILLAR_GOOGLE_CLIENT_SECRET and PILLAR_TOKEN_KEY together; missing %s", strings.Join(missing, ", "))
+	}
+	k, err := auth.ParseKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("PILLAR_TOKEN_KEY %v", err)
+	}
+	a := &Auth{
+		ClientID:     id,
+		ClientSecret: Secret(secret),
+		TokenKey:     Secret(k),
+		TokenFile:    DefaultTokenFile,
+		Account:      strings.ToLower(strings.TrimSpace(getenv("PILLAR_GOOGLE_ACCOUNT"))),
+	}
+	if a.Account != "" && !strings.Contains(a.Account, "@") {
+		return nil, errors.New("PILLAR_GOOGLE_ACCOUNT must be an email address")
+	}
+	if v := getenv("PILLAR_TOKEN_FILE"); v != "" {
+		a.TokenFile = v
+	}
+	return a, nil
 }

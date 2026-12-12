@@ -51,15 +51,26 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	}
 	log := slog.New(slog.NewJSONHandler(logOut, &slog.HandlerOptions{Level: cfg.LogLevel}))
 
+	var opts []server.Option
+	var tokens token.Source = token.None{}
+	session, err := newSession(cfg.Auth, log)
+	if err != nil {
+		return err
+	}
+	if session != nil {
+		opts = append(opts, server.WithAuth(session, log))
+		tokens = session
+	}
+
 	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	// The change feed. Until the Google sign-in lands it has no token and
-	// waits; until the rules land it hands new mail to no one.
+	// The change feed. While signed out it gets token.ErrSignedOut and waits
+	// out each interval; until the rules land it hands new mail to no one.
 	fd := &feed.Feed{
-		Gmail:    gmail.New(egress.NewClient(), gmail.BaseURL, token.None{}),
+		Gmail:    gmail.New(egress.NewClient(), gmail.BaseURL, tokens),
 		Store:    st,
 		Handle:   func(context.Context, gmail.Message) error { return nil },
 		Log:      log,
@@ -69,13 +80,12 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	feedDone := make(chan struct{})
 	go func() { fd.Run(feedCtx); close(feedDone) }()
 	defer func() { stopFeed(); <-feedDone }()
-
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           server.New(version, time.Now(), time.Now),
+		Handler:           server.New(version, time.Now(), time.Now, opts...),
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}

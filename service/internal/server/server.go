@@ -17,8 +17,13 @@ type Health struct {
 
 // New returns the service's routes. version is the build's version string;
 // started is when the process started; now is time.Now outside tests.
-func New(version string, started time.Time, now func() time.Time) http.Handler {
+func New(version string, started time.Time, now func() time.Time, opts ...Option) http.Handler {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	mux := http.NewServeMux()
+	registerAuth(mux, o)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")

@@ -19,7 +19,7 @@
 | `PILLAR_DB_PATH` | `/data/pillar.db` | The SQLite database file. The image declares `/data` a volume; mount one there to keep the database. |
 | `PILLAR_POLL_INTERVAL` | `30s` | How often the change feed polls Gmail, as a Go duration of at least `1s`. |
 
-A value that doesn't parse stops the service at start with an error naming the variable.
+A value that doesn't parse stops the service at start with an error naming the variable. Sign-in's variables are under [Sign-in](#sign-in).
 
 ## Logs
 
@@ -41,13 +41,58 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 3. For each message added with the `INBOX` label, and not handed on before, it reads the message's metadata (`From`, `To`, `Cc`, `Subject`, `Date`, `List-Id` and the label ids; never a body) and, if it is still in the inbox, hands it on.
 4. Only after every message is handled does it store the new history id. A failed handler stops the poll; the next one offers that message again.
 
-A 404 from `history.list` means the stored id is older than Gmail keeps: the feed stores the current id and hands on nothing from the gap. A network error, a 429, a 5xx or a rate-limit 403 waits 5 seconds, doubling to at most 5 minutes, before the next try. Until the Google sign-in exists the feed has no token and waits.
+A 404 from `history.list` means the stored id is older than Gmail keeps: the feed stores the current id and hands on nothing from the gap. A network error, a 429, a 5xx or a rate-limit 403 waits 5 seconds, doubling to at most 5 minutes, before the next try. While signed out (sign-in off, or no usable token) each poll gets `token.ErrSignedOut` and the feed waits out the interval; it reaches Gmail only once a sign-in stores a token.
 
 The Gmail client (`service/internal/gmail`) takes its access token from a `token.Source` (`service/internal/token`), and makes only these calls, all within `gmail.modify`: `users.getProfile`, `history.list`, `messages.get` with `format=metadata`, `messages.modify`, `threads.modify`, `labels.list` and `labels.create`. Tests run it against the fake Gmail in `service/internal/gmail/gmailtest`.
 
 ## Shutdown
 
 On SIGTERM or SIGINT the service stops accepting connections, gives in-flight requests up to `PILLAR_SHUTDOWN_TIMEOUT` to finish, logs `stopped` and exits 0. A second signal during that wait kills it at once.
+
+## Sign-in
+
+Kyle signs in once, in the app (FOUNDING.md, follow-up A). Google Sign-In gives the app a one-time server auth code for the web client, the app posts it to `POST /v1/auth/code`, and the service exchanges it for its own refresh token. The code lives in `service/internal/auth`. Every call it makes to Google (token exchange, refresh, userinfo, revoke) goes through `egress.NewClient()`.
+
+### Variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PILLAR_GOOGLE_CLIENT_ID` | none | The Google **web** client's ID. The app's server code is issued to this client. |
+| `PILLAR_GOOGLE_CLIENT_SECRET` | none | The web client's secret. |
+| `PILLAR_TOKEN_KEY` | none | The 32-byte key the refresh token is sealed under, as base64 or 64 hex digits: `openssl rand -base64 32`. Keep it apart from the data volume. |
+| `PILLAR_GOOGLE_ACCOUNT` | none | The only Google account allowed to sign in. Unset, any verified account that reaches the service can, and the service logs a warning at start. Set it in the deployment, never in this repo. |
+| `PILLAR_TOKEN_FILE` | `/data/google-token.json` | Where the sealed refresh token lives: on the data volume. |
+
+The first three come as a set. With none of them set, sign-in is off: `GET /v1/auth/status` reports `configured: false` and `POST /v1/auth/code` answers 503. With only some set, the service refuses to start. Secrets print as `[redacted]` if a config value is ever logged.
+
+### The sealed token (NFR-10)
+
+The refresh token is sealed with AES-256-GCM under `PILLAR_TOKEN_KEY`, with the account bound in as additional authenticated data, so editing the file's account field makes it unreadable. It is written to a temporary file with mode 0600 in a 0700 folder and renamed over the old one, so a crash leaves the old token whole. The scopes Google granted sit beside it in plain text; they grant nothing. A file that a wrong key, an edit or another account's binding makes unreadable counts as signed out.
+
+### Checks before anything is stored
+
+`POST /v1/auth/code` stores the refresh token only when all of these pass:
+
+- **Scopes (NFR-11):** the grant holds `https://www.googleapis.com/auth/gmail.modify` and nothing but it and the identity scopes sign-in asks for (`openid`, `email`, `profile`, and their `userinfo.email` and `userinfo.profile` URL forms). `https://mail.google.com/`, any `gmail.settings.*` scope, or any other scope Google adds from an earlier grant is refused.
+- **Account:** Google's userinfo endpoint reports a verified address, and it is `PILLAR_GOOGLE_ACCOUNT` when that is set.
+- **Refresh token:** Google returned one.
+
+A grant refused for its scopes or account is revoked at Google's revoke endpoint, since Google has issued it and nobody would hold it. Revoking can end the whole grant for the web client, including a token already stored for the same account; the token source then finds it dead and reports signed out. A grant with no refresh token is not revoked, so a token already stored keeps working. Nor is one whose sign-in fails for a passing reason (userinfo unreachable, the token file unwritable) while a working token is stored; with nothing stored, it is revoked, since nobody would hold it.
+
+### Assumptions to check against a real sign-in
+
+These come from Google's guide to server-side access for mobile sign-in, not from a sign-in against the real client yet:
+
+- The exchange is a form post to `https://oauth2.googleapis.com/token` with `grant_type=authorization_code`, the code, the web client's ID and secret, and `redirect_uri` present and empty, since no web redirect is behind a code from the iOS SDK. No PKCE verifier is sent: the app's SDK keeps its own.
+- Google returns a refresh token on each exchange of a server code. If it doesn't on a repeat sign-in, the endpoint answers `no_refresh_token`, and removing the app's access in the Google account and signing in again gets one.
+
+### The token source
+
+`auth.Session` is the `token.Source` the Gmail client and the change feed take; with sign-in off they get `token.None`. `AccessToken(ctx)` returns an access token, refreshing it two minutes before it expires. It returns an error wrapping `token.ErrSignedOut` (which `auth.ErrSignedOut` is) when no token is stored, the stored one can't be read, or Google answers `invalid_grant`. After `invalid_grant` it sends that refresh token to Google no more, so a signed-out service makes no requests to Google. `Wait(ctx)` returns when a sign-in stores a new token, for work that would rather block than poll; the change feed doesn't use it yet and waits out its interval instead, at no cost to Google. `Invalidate()` drops a cached access token Gmail refused. One refresh reaches Google at a time; `SignedIn`, `Wait` and `Invalidate` never wait on one in flight.
+
+### Logs
+
+Sign-in logs its outcome and, for a refused scope, the scope's name. It never logs a code, a token, the client secret or the account's address, and its errors carry Google's status and error code only. A test runs sign-in, replay, refresh and refusals and fails if the logs hold any of these.
 
 ## Endpoints
 
@@ -63,6 +108,41 @@ Answers 200 with:
 - `uptime_seconds`: whole seconds since the process started.
 
 Any other method gets 405. It needs no authentication and reveals nothing about mail.
+
+### `GET /v1/auth/status`
+
+Answers 200 with whether sign-in is configured and whether a readable token is stored that Google hasn't refused. It holds no token or address, and asks Google nothing.
+
+```json
+{"configured": true, "signed_in": false}
+```
+
+### `POST /v1/auth/code`
+
+Takes the one-time server auth code the app got from Google Sign-In, as JSON:
+
+```json
+{"code": "<server auth code>"}
+```
+
+On success it answers 200 with the same body as `/v1/auth/status`. Refusals answer `{"error": "<reason>"}`:
+
+| Status | `error` | Why |
+|---|---|---|
+| 400 | `bad_request`, `bad_code` | Not one JSON object with only a `code`, or a code that is empty, over 1,024 characters, or not printable ASCII. |
+| 400 | `code_rejected` | Google refused the code: expired, already used, or for another client. |
+| 403 | `scope_refused` | The grant is wider than `gmail.modify` and the identity scopes, or lacks `gmail.modify`. Nothing stored; grant revoked. |
+| 403 | `account_refused` | Another account, or an unverified one. Nothing stored; grant revoked. |
+| 409 | `code_already_used` | This code was presented within the last hour. Google isn't asked again. |
+| 413 | `body_too_large` | The body is over 4 KiB. |
+| 415 | `json_required` | The `Content-Type` isn't `application/json`. |
+| 429 | `too_many_attempts` | 64 codes arrived within an hour. |
+| 502 | `no_refresh_token`, `sign_in_failed` | Google returned no refresh token, or couldn't be reached or answered an error. |
+| 503 | `not_configured` | Sign-in's variables are unset. |
+
+Sign-ins run one at a time, and each code is remembered by its SHA-256 for an hour, so a replayed or concurrent copy never reaches Google. Once Google has been asked, the exchange finishes even if the app disconnects.
+
+**No authentication.** Like every endpoint in this goal, both have no auth of their own: the service is reachable only over the tailnet (FOUNDING.md, D15), and that is the boundary. Anyone on the tailnet can post a code. What limits that is `PILLAR_GOOGLE_ACCOUNT`: a code for another account is refused and its grant revoked, so set it in every deployment. Requiring `application/json` keeps a web page in a tailnet browser from posting a code cross-site, since that needs a CORS preflight the service never answers.
 
 ## Egress allow list
 
