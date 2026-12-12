@@ -20,7 +20,12 @@ import (
 	"time"
 
 	"github.com/ky1ejs/pillar/service/internal/config"
+	"github.com/ky1ejs/pillar/service/internal/egress"
+	"github.com/ky1ejs/pillar/service/internal/feed"
+	"github.com/ky1ejs/pillar/service/internal/gmail"
 	"github.com/ky1ejs/pillar/service/internal/server"
+	"github.com/ky1ejs/pillar/service/internal/store"
+	"github.com/ky1ejs/pillar/service/internal/token"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -45,6 +50,25 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(logOut, &slog.HandlerOptions{Level: cfg.LogLevel}))
+
+	st, err := store.Open(ctx, cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	// The change feed. Until the Google sign-in lands it has no token and
+	// waits; until the rules land it hands new mail to no one.
+	fd := &feed.Feed{
+		Gmail:    gmail.New(egress.NewClient(), gmail.BaseURL, token.None{}),
+		Store:    st,
+		Handle:   func(context.Context, gmail.Message) error { return nil },
+		Log:      log,
+		Interval: cfg.PollInterval,
+	}
+	feedCtx, stopFeed := context.WithCancel(ctx)
+	feedDone := make(chan struct{})
+	go func() { fd.Run(feedCtx); close(feedDone) }()
+	defer func() { stopFeed(); <-feedDone }()
 
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {

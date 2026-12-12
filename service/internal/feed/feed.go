@@ -1,0 +1,222 @@
+// Package feed is the change feed: it polls Gmail's history.list from the
+// stored history id and hands each message newly added to INBOX to a handler,
+// once.
+//
+// Ordering is what keeps it to once:
+//   - the history id is stored only after every event of a poll is handled,
+//     so a crash or a failed handler means the next poll sees them again;
+//   - each handled message is recorded in the store, so that next poll skips
+//     the ones already handled, even after a restart.
+//
+// Logs carry message ids, history ids and counts only, never a header value.
+package feed
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/ky1ejs/pillar/service/internal/gmail"
+	"github.com/ky1ejs/pillar/service/internal/store"
+	"github.com/ky1ejs/pillar/service/internal/token"
+)
+
+// Defaults for a Feed's zero fields.
+const (
+	DefaultInterval   = 30 * time.Second
+	DefaultMinBackoff = 5 * time.Second
+	DefaultMaxBackoff = 5 * time.Minute
+	// How long a handled message id is kept. Far longer than one poll
+	// interval, so a retried poll always finds it.
+	emittedRetention = 7 * 24 * time.Hour
+)
+
+// Headers are the headers each event carries.
+var Headers = []string{"From", "To", "Cc", "Subject", "Date", "List-Id"}
+
+// Handler takes one new inbox message. An error stops the poll, and the
+// message is offered again on the next one.
+type Handler func(context.Context, gmail.Message) error
+
+// Feed polls Gmail. Gmail, Store, Handle and Log are required.
+type Feed struct {
+	Gmail  *gmail.Client
+	Store  *store.Store
+	Handle Handler
+	Log    *slog.Logger
+
+	Interval   time.Duration // between polls; DefaultInterval if zero
+	MinBackoff time.Duration // first wait after a retryable error
+	MaxBackoff time.Duration // the longest wait after repeated errors
+
+	now   func() time.Time
+	sleep func(context.Context, time.Duration) error
+}
+
+func (f *Feed) defaults() {
+	if f.Interval <= 0 {
+		f.Interval = DefaultInterval
+	}
+	if f.MinBackoff <= 0 {
+		f.MinBackoff = DefaultMinBackoff
+	}
+	if f.MaxBackoff < f.MinBackoff {
+		f.MaxBackoff = max(DefaultMaxBackoff, f.MinBackoff)
+	}
+	if f.now == nil {
+		f.now = time.Now
+	}
+	if f.sleep == nil {
+		f.sleep = sleep
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Run polls until ctx ends. After a network error, a 429 or a 5xx it waits
+// MinBackoff, doubling on each further failure up to MaxBackoff, instead of
+// the interval.
+func (f *Feed) Run(ctx context.Context) {
+	f.defaults()
+	backoff := time.Duration(0)
+	for {
+		err := f.Poll(ctx)
+		wait := f.Interval
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err == nil:
+			backoff = 0
+		case errors.Is(err, token.ErrSignedOut):
+			backoff = 0
+			f.Log.Debug("feed waiting for sign-in")
+		case gmail.Retryable(err):
+			backoff = min(max(backoff*2, f.MinBackoff), f.MaxBackoff)
+			wait = backoff
+			f.Log.Warn("feed poll failed; backing off", "err", err, "retry_in", wait.String())
+		default:
+			backoff = 0
+			f.Log.Error("feed poll failed", "err", err)
+		}
+		if f.sleep(ctx, wait) != nil {
+			return
+		}
+	}
+}
+
+// Poll runs one poll. With no stored history id it stores the mailbox's
+// current one and emits nothing, so a first start never replays old mail.
+func (f *Feed) Poll(ctx context.Context) error {
+	f.defaults()
+	start, ok, err := f.Store.HistoryID(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return f.restart(ctx, slog.LevelInfo, "feed starting at the current history id", "")
+	}
+
+	var added []string
+	seen := map[string]bool{}
+	latest, page := start, ""
+	for {
+		p, err := f.Gmail.History(ctx, start, page, "messageAdded")
+		if gmail.IsNotFound(err) {
+			return f.restart(ctx, slog.LevelWarn, "stored history id expired; resuming from the current one", start)
+		}
+		if err != nil {
+			return err
+		}
+		for _, h := range p.History {
+			for _, a := range h.MessagesAdded {
+				m := gmail.Message{ID: a.Message.ID, LabelIDs: a.Message.LabelIDs}
+				if m.HasLabel("INBOX") && !seen[m.ID] {
+					seen[m.ID] = true
+					added = append(added, m.ID)
+				}
+			}
+		}
+		if p.HistoryID != "" {
+			latest = p.HistoryID
+		}
+		if p.NextPageToken == "" {
+			break
+		}
+		page = p.NextPageToken
+	}
+
+	emitted := 0
+	for _, id := range added {
+		ok, err := f.emit(ctx, id)
+		if err != nil {
+			return err
+		}
+		if ok {
+			emitted++
+		}
+	}
+	if latest != start {
+		if err := f.Store.SetHistoryID(ctx, latest); err != nil {
+			return err
+		}
+	}
+	if err := f.Store.PruneEmitted(ctx, f.now().Add(-emittedRetention)); err != nil {
+		return err
+	}
+	if emitted > 0 {
+		f.Log.Info("feed poll", "emitted", emitted, "history_id", latest)
+	}
+	return nil
+}
+
+// emit hands one message to the handler unless it was handled before or has
+// left the inbox since it arrived. It reports whether it emitted.
+func (f *Feed) emit(ctx context.Context, id string) (bool, error) {
+	done, err := f.Store.Emitted(ctx, id)
+	if err != nil || done {
+		return false, err
+	}
+	m, err := f.Gmail.Metadata(ctx, id, Headers...)
+	if gmail.IsNotFound(err) {
+		f.Log.Debug("new message gone before it was read", "message_id", id)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !m.HasLabel("INBOX") {
+		return false, nil
+	}
+	if err := f.Handle(ctx, m); err != nil {
+		return false, fmt.Errorf("handling message %s: %w", id, err)
+	}
+	if err := f.Store.MarkEmitted(ctx, id, f.now()); err != nil {
+		return false, err
+	}
+	f.Log.Debug("new inbox message", "message_id", id, "thread_id", m.ThreadID)
+	return true, nil
+}
+
+// restart stores the mailbox's current history id without emitting anything.
+func (f *Feed) restart(ctx context.Context, level slog.Level, msg, old string) error {
+	id, err := f.Gmail.Profile(ctx)
+	if err != nil {
+		return err
+	}
+	if err := f.Store.SetHistoryID(ctx, id); err != nil {
+		return err
+	}
+	f.Log.Log(ctx, level, msg, "old_history_id", old, "history_id", id)
+	return nil
+}

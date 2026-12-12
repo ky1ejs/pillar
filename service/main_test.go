@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"testing"
@@ -32,7 +33,7 @@ func (s *syncBuffer) String() string {
 }
 
 func TestServesHealthAndStopsOnSIGTERM(t *testing.T) {
-	env := map[string]string{"PILLAR_LISTEN_ADDR": "127.0.0.1:0"}
+	env := map[string]string{"PILLAR_LISTEN_ADDR": "127.0.0.1:0", "PILLAR_DB_PATH": filepath.Join(t.TempDir(), "pillar.db")}
 	var logs syncBuffer
 	addrs := make(chan net.Addr, 1)
 	done := make(chan error, 1)
