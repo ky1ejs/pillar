@@ -1,0 +1,169 @@
+import Foundation
+import PillarStore
+import Testing
+@testable import PillarSync
+
+@Suite(.timeLimit(.minutes(1)))
+struct GmailClientTests {
+    @Test func sendsTheTokenAndPagesThroughInboxThreads() async throws {
+        let gmail = FakeGmail()
+        for index in 1...3 { gmail.add("m\(index)", thread: "t\(index)", minutes: index) }
+        gmail.add("m4", thread: "t4", minutes: 4, labels: ["SENT"])
+        let client = gmail.client()
+
+        let first = try await client.inboxThreads(pageToken: nil, maxResults: 2)
+        #expect(first.nextPageToken != nil)
+        let second = try await client.inboxThreads(pageToken: first.nextPageToken, maxResults: 2)
+        #expect(first.threads?.map(\.id) == ["t1", "t2"])
+        #expect(second.threads?.map(\.id) == ["t3"])
+        #expect(second.nextPageToken == nil)
+
+        let calls = gmail.calls
+        #expect(calls.map(\.path) == ["threads", "threads"])
+        #expect(calls.allSatisfy { $0.authorization == "Bearer test-token" && $0.query["labelIds"] == "INBOX" })
+        #expect(calls[1].query["pageToken"] == first.nextPageToken)
+    }
+
+    @Test func retries429And5xxWithBackoffThenSucceeds() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 0)
+        gmail.fail("messages/m1", with: [429, 500, 503])
+        let sleeps = SleepRecorder()
+
+        let message = try await gmail.client(sleep: sleeps.sleep).message(id: "m1")
+        #expect(message.id == "m1")
+        #expect(gmail.calls.map(\.path) == Array(repeating: "messages/m1", count: 4))
+        #expect(sleeps.delays == [.seconds(1), .seconds(2), .seconds(4)])
+    }
+
+    @Test func waitsForRetryAfterAndGivesUpAfterTheLastAttempt() async throws {
+        let gmail = FakeGmail()
+        gmail.fail("profile", with: [429, 429, 429], retryAfter: "7")
+        let sleeps = SleepRecorder()
+        let client = GmailClient(
+            tokens: FixedToken(), baseURL: gmail.baseURL, session: gmail.session,
+            retry: .init(maxAttempts: 3, maxDelay: .seconds(5), sleep: sleeps.sleep))
+
+        await #expect(throws: GmailError.http(status: 429)) { try await client.profile() }
+        #expect(gmail.calls.count == 3)
+        // Retry-After wins over the backoff, capped at maxDelay.
+        #expect(sleeps.delays == [.seconds(5), .seconds(5)])
+    }
+
+    @Test func surfaces401AsNeedsSignInWithoutRetrying() async throws {
+        let gmail = FakeGmail()
+        gmail.fail("profile", with: [401])
+        await #expect(throws: GmailError.needsSignIn) { try await gmail.client().profile() }
+        #expect(gmail.calls.count == 1)
+    }
+
+    @Test func tokenProviderErrorsReachTheCaller() async throws {
+        let gmail = FakeGmail()
+        await #expect(throws: GmailError.needsSignIn) {
+            try await gmail.client(tokens: FailingToken(error: .needsSignIn)).profile()
+        }
+        await #expect(throws: AccessTokenError.refreshUnavailable) {
+            try await gmail.client(tokens: FailingToken(error: .refreshUnavailable)).profile()
+        }
+        #expect(gmail.calls.isEmpty)
+    }
+
+    @Test func surfaces404AsNotFound() async throws {
+        let gmail = FakeGmail()
+        await #expect(throws: GmailError.notFound) { try await gmail.client().message(id: "gone") }
+        await #expect(throws: GmailError.notFound) { try await gmail.client().thread(id: "gone") }
+    }
+
+    @Test func readsProfileLabelsAndHistory() async throws {
+        let gmail = FakeGmail()
+        let client = gmail.client()
+        let start = String(try await client.profile().historyId)
+        gmail.add("m1", thread: "t1", minutes: 0)
+        gmail.archive(thread: "t1")
+
+        let labels = try await client.labels().map(\.storeLabel)
+        #expect(labels.contains(Label(id: "Label_1", name: "Receipts", kind: .user)))
+        #expect(labels.contains(Label(id: "INBOX", name: "INBOX", kind: .system)))
+
+        let history = try await client.history(startHistoryID: start, pageToken: nil, maxResults: 10)
+        #expect(history.history?.count == 2)
+        #expect(history.history?.first?.messagesAdded?.first?.message.id == "m1")
+        #expect(history.history?.last?.labelsRemoved?.first?.labelIds == [Label.inboxID])
+        #expect(history.historyId == String(gmail.historyID))
+    }
+}
+
+@Suite
+struct MessageDecodingTests {
+    private func decode(_ json: String) throws -> GmailMessage {
+        try JSONDecoder().decode(GmailMessage.self, from: Data(json.utf8))
+    }
+
+    @Test func decodesHeadersAddressesAndDate() throws {
+        let message = try decode("""
+            {"id": "m1", "threadId": "t1", "labelIds": ["INBOX", "UNREAD"], "snippet": "See you there",
+             "internalDate": "1790000060000",
+             "payload": {"partId": "", "mimeType": "text/plain", "filename": "",
+               "headers": [
+                 {"name": "from", "value": "\\"Fernsby, Ada\\" <ada@example.com>"},
+                 {"name": "To", "value": "Sam Tester <sam@example.com>, bruno@example.com"},
+                 {"name": "Cc", "value": "\\"Quill \\\\\\"BQ\\\\\\" Bruno\\" <bruno@example.com>"},
+                 {"name": "Subject", "value": "Lunch on Friday"},
+                 {"name": "Message-ID", "value": "<m1@mail.example.com>"},
+                 {"name": "In-Reply-To", "value": "<m0@mail.example.com>"}
+               ],
+               "body": {"size": 5, "data": "SGVsbG8"}}}
+            """).storeMessage
+
+        #expect(message.id == "m1")
+        #expect(message.threadID == "t1")
+        #expect(message.labelIDs == [Label.inboxID, Label.unreadID])
+        #expect(message.internalDate == Date(timeIntervalSince1970: 1_790_000_060))
+        #expect(message.snippet == "See you there")
+        #expect(message.headers.from == EmailAddress(name: "Fernsby, Ada", address: "ada@example.com"))
+        #expect(message.headers.to == [
+            EmailAddress(name: "Sam Tester", address: "sam@example.com"),
+            EmailAddress(address: "bruno@example.com"),
+        ])
+        #expect(message.headers.cc == [EmailAddress(name: "Quill \"BQ\" Bruno", address: "bruno@example.com")])
+        #expect(message.headers.subject == "Lunch on Friday")
+        #expect(message.headers.rfc822MessageID == "<m1@mail.example.com>")
+        #expect(message.headers.inReplyTo == "<m0@mail.example.com>")
+        #expect(message.headers.references == nil)
+    }
+
+    @Test func keepsTextAndHTMLPartsAndAttachmentMetadata() throws {
+        // "Café ✓" in UTF-8 is base64url "Q2Fmw6kg4pyT"; "Caf\u{E9}" in Latin-1 is "Q2Fm6Q".
+        let message = try decode("""
+            {"id": "m1", "threadId": "t1",
+             "payload": {"partId": "", "mimeType": "multipart/mixed", "body": {"size": 0}, "parts": [
+               {"partId": "0", "mimeType": "multipart/alternative", "body": {"size": 0}, "parts": [
+                 {"partId": "0.0", "mimeType": "text/plain", "filename": "",
+                  "headers": [{"name": "Content-Type", "value": "text/plain; charset=\\"UTF-8\\""}],
+                  "body": {"size": 8, "data": "Q2Fmw6kg4pyT"}},
+                 {"partId": "0.1", "mimeType": "TEXT/HTML",
+                  "headers": [{"name": "Content-Type", "value": "text/html; charset=ISO-8859-1"}],
+                  "body": {"size": 4, "data": "Q2Fm6Q"}}
+               ]},
+               {"partId": "1", "mimeType": "application/pdf", "filename": "menu.pdf",
+                "body": {"size": 2048, "attachmentId": "att-1"}}
+             ]}}
+            """)
+
+        #expect(message.bodyParts == [
+            MessagePart(partID: "0.0", mimeType: "text/plain", text: "Café ✓", size: 8),
+            MessagePart(partID: "0.1", mimeType: "text/html", text: "Café", size: 4),
+            MessagePart(partID: "1", mimeType: "application/pdf", filename: "menu.pdf", attachmentID: "att-1", size: 2048),
+        ])
+        // A message with no payload, or no From, still decodes.
+        let bare = try decode(#"{"id": "m2", "threadId": "t2"}"#)
+        #expect(bare.bodyParts.isEmpty)
+        #expect(bare.storeMessage.headers.from == EmailAddress(address: ""))
+    }
+
+    @Test func decodesBase64URLWithAndWithoutPadding() {
+        #expect(Data(base64URLEncoded: "_-8") == Data([0xFF, 0xEF]))
+        #expect(Data(base64URLEncoded: "_-8=") == Data([0xFF, 0xEF]))
+        #expect(Data(base64URLEncoded: "SGVsbG8") == Data("Hello".utf8))
+    }
+}

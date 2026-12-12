@@ -129,6 +129,34 @@ struct SyncBatchTests {
         #expect(throws: DatabaseError.self) { try store.saveBodyParts(parts, messageID: "unknown") }
     }
 
+    @Test func appliesBodyPartsWithTheirMessageInOneBatch() throws {
+        let store = try seededStore()
+        let parts = [MessagePart(partID: "0", mimeType: "text/plain", text: "Hello", size: 5)]
+        try store.apply(SyncBatch(
+            messages: [Fixtures.message("m2", thread: "t2", minutes: 5)],
+            bodyParts: ["m2": parts, "never-stored": parts],
+            historyID: "101"))
+        #expect(try store.bodyParts(messageID: "m2") == parts)
+        #expect(try store.bodyParts(messageID: "never-stored").isEmpty)
+
+        // A failing history id rolls the body parts back with everything else.
+        let replacement = [MessagePart(partID: "0", mimeType: "text/plain", text: "Changed", size: 7)]
+        #expect(throws: DatabaseError.self) {
+            try store.apply(SyncBatch(bodyParts: ["m2": replacement], historyID: ""))
+        }
+        #expect(try store.bodyParts(messageID: "m2") == parts)
+    }
+
+    @Test func listsMessageIDsByLabel() throws {
+        let store = try seededStore()
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("m2", thread: "t2", minutes: 5, labels: [Label.inboxID, Label.trashID]),
+            Fixtures.message("m3", thread: "t3", minutes: 6, labels: ["SENT"]),
+        ]))
+        #expect(try store.messageIDs(labelledWith: Label.inboxID) == ["m1", "m2"])
+        #expect(try store.messageIDs(labelledWith: "Label_9").isEmpty)
+    }
+
     @Test func deletingAThreadsLastMessageRemovesTheThread() throws {
         let store = try seededStore()
         try store.saveBodyParts([MessagePart(partID: "0", mimeType: "text/plain", text: "Hi", size: 2)], messageID: "m1")
