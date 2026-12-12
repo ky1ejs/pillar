@@ -86,7 +86,10 @@ const (
 )
 
 // Session is a token.Source.
-var _ token.Source = (*Session)(nil)
+var (
+	_ token.Source      = (*Session)(nil)
+	_ token.Invalidator = (*Session)(nil)
+)
 
 // Session is the service's Google sign-in: it turns the app's server code
 // into a sealed refresh token, and is the token source the Gmail client asks

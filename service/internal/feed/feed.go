@@ -60,6 +60,11 @@ type Feed struct {
 	// if zero. Retryable errors never count.
 	MaxAttempts int
 
+	// WaitSignIn, if set (auth.Session's Wait), is how the feed waits while
+	// signed out: it polls as soon as a sign-in stores a token, or at the
+	// next Interval, whichever is first.
+	WaitSignIn func(context.Context) error
+
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
 }
@@ -113,6 +118,12 @@ func (f *Feed) Run(ctx context.Context) {
 		case errors.Is(err, token.ErrSignedOut):
 			backoff = 0
 			f.Log.Debug("feed waiting for sign-in")
+			if f.WaitSignIn != nil {
+				wctx, cancel := context.WithTimeout(ctx, wait)
+				_ = f.WaitSignIn(wctx)
+				cancel()
+				continue
+			}
 		case gmail.Retryable(err):
 			backoff = min(max(backoff*2, f.MinBackoff), f.MaxBackoff)
 			wait = backoff

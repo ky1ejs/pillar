@@ -24,3 +24,10 @@ type None struct{}
 
 // AccessToken returns ErrSignedOut.
 func (None) AccessToken(context.Context) (string, error) { return "", ErrSignedOut }
+
+// Invalidator is a Source that can drop a cached access token Gmail refused,
+// so the next AccessToken call gets a fresh one. Callers find it with a type
+// assertion; a Source without it is not asked.
+type Invalidator interface {
+	Invalidate()
+}
