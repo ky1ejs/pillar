@@ -227,3 +227,188 @@ func TestPrunePushesKeepsAReturnStillBeingAlerted(t *testing.T) {
 		t.Error("a done return's claim was kept")
 	}
 }
+
+// claimTaken reports whether a claim for this push is still held: it tries
+// to claim at t, and releases what it took.
+func claimTaken(t *testing.T, s *Store, messageID, deviceID, kind string, at time.Time) bool {
+	t.Helper()
+	ctx := context.Background()
+	ok, _, err := s.ClaimDelivery(ctx, messageID, deviceID, kind, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		if err := s.ReleaseDelivery(ctx, messageID, deviceID, kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return !ok
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustClaim(t *testing.T, s *Store, messageID, deviceID, kind string, at time.Time) {
+	t.Helper()
+	ok, _, err := s.ClaimDelivery(context.Background(), messageID, deviceID, kind, at)
+	if err != nil || !ok {
+		t.Fatalf("claim %s %s %s: %v, %v", messageID, deviceID, kind, ok, err)
+	}
+}
+
+const week = 7 * 24 * time.Hour
+
+// A poll finishes while the clock runs an hour fast, and the clock is then
+// set back, so feed.passed_at stays ahead of the claims made since. A claim
+// the feed is still retrying is kept past the retention all the same; it goes
+// once a poll begun after it finishes.
+func TestPrunePushesKeepsARetriedFeedClaimAfterAClockSetBack(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	real := time.Unix(1_800_000_000, 0)
+	must(t, s.SetFeedPassed(ctx, real.Add(time.Hour)))
+	mustClaim(t, s, "m1", "phone", "alert", real)
+	// The feed is stuck on m1, so no poll finishes. Eight days on:
+	now := real.Add(8 * 24 * time.Hour)
+	must(t, s.PrunePushes(ctx, now.Add(-week)))
+	if !claimTaken(t, s, "m1", "phone", "alert", now) {
+		t.Fatal("a claim the feed may still retry was pruned after the clock was set back")
+	}
+	// The feed finishes m1: a poll begun after the claim finishes.
+	must(t, s.SetFeedPassed(ctx, now))
+	must(t, s.PrunePushes(ctx, now.Add(-week)))
+	if claimTaken(t, s, "m1", "phone", "alert", now) {
+		t.Fatal("the claim was kept once the feed had passed it")
+	}
+}
+
+// The clock is set back after a claim is made. A poll begun after the claim
+// then reads an earlier second than the claim, so the claim waits until a
+// poll begins in a later second than it, at most the size of the step.
+func TestPrunePushesWaitsOutAStepBackAfterAClaim(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	real := time.Unix(1_800_000_000, 0)
+	fast := real.Add(time.Hour)
+	must(t, s.SetFeedPassed(ctx, fast.Add(-time.Minute)))
+	mustClaim(t, s, "m1", "phone", "alert", fast)
+	// Set back an hour; a poll begun after the claim finishes.
+	must(t, s.SetFeedPassed(ctx, real.Add(time.Minute)))
+	now := fast.Add(8 * 24 * time.Hour)
+	must(t, s.PrunePushes(ctx, now.Add(-week)))
+	if !claimTaken(t, s, "m1", "phone", "alert", now) {
+		t.Fatal("pruned while every finished poll began, by the clock, before the claim")
+	}
+	// A poll begins once the clock has passed the claim's second.
+	must(t, s.SetFeedPassed(ctx, fast.Add(time.Second)))
+	must(t, s.PrunePushes(ctx, now.Add(-week)))
+	if claimTaken(t, s, "m1", "phone", "alert", now) {
+		t.Fatal("kept after a poll began past the claim by the clock and by the order")
+	}
+}
+
+// The clock is set a month forward while the feed is stuck on a message: its
+// claim reads as over 7 days old at once, and is kept while the feed may
+// retry it. Once the feed passes it, it goes, though it was made moments ago
+// in real time; nothing will try that push again.
+func TestPrunePushesKeepsARetriedFeedClaimAfterAClockSetForward(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	real := time.Unix(1_800_000_000, 0)
+	must(t, s.SetFeedPassed(ctx, real.Add(-time.Minute)))
+	mustClaim(t, s, "m1", "phone", "alert", real)
+	fast := real.Add(30 * 24 * time.Hour)
+	must(t, s.PrunePushes(ctx, fast.Add(-week)))
+	if !claimTaken(t, s, "m1", "phone", "alert", fast) {
+		t.Fatal("a claim the feed may still retry was pruned after the clock was set forward")
+	}
+	must(t, s.SetFeedPassed(ctx, fast))
+	must(t, s.PrunePushes(ctx, fast.Add(-week)))
+	if claimTaken(t, s, "m1", "phone", "alert", fast) {
+		t.Fatal("a passed claim the forward clock reads as over 7 days old was kept")
+	}
+}
+
+// A snooze moves to returned while the clock runs an hour fast, and the
+// clock is then set back. The claims its alert makes after the move are kept
+// while it is still returned, however old they read and however many polls
+// finish; a claim made before the move, though it reads later than the move,
+// is not. Once the return is done, its claims go.
+func TestPrunePushesOrdersAReturnByEventsAfterAClockSetBack(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	real := time.Unix(1_800_000_000, 0)
+	fast := real.Add(time.Hour)
+	must(t, s.SetFeedPassed(ctx, real.Add(-time.Minute)))
+	// The feed's arrival alert for m2, made while the clock ran fast.
+	mustClaim(t, s, "m2", "phone", "alert", fast)
+	for _, c := range []struct {
+		thread, message string
+		at              time.Time
+	}{{"t1", "m1", fast}, {"t2", "m2", real}} {
+		_, err := s.PutSnooze(ctx, c.thread, real.Add(-time.Hour), real.Add(-2*time.Hour))
+		must(t, err)
+		z, _, err := s.GetSnooze(ctx, c.thread)
+		must(t, err)
+		if ok, _, err := s.ChooseReturn(ctx, z, []string{c.message}, c.message, c.at); err != nil || !ok {
+			t.Fatalf("ChooseReturn %s: %v, %v", c.thread, ok, err)
+		}
+		if ok, err := s.AdvanceSnooze(ctx, z, SnoozeReturned, c.message, c.at); err != nil || !ok {
+			t.Fatalf("AdvanceSnooze %s: %v, %v", c.thread, ok, err)
+		}
+	}
+	// t1 returned at the fast clock; set back, its alert claims at real.
+	mustClaim(t, s, "m1", "phone", "snooze:1", real)
+	mustClaim(t, s, "m1", "pad", "alert", real)
+	now := fast.Add(8 * 24 * time.Hour)
+	must(t, s.SetFeedPassed(ctx, now))
+	must(t, s.PrunePushes(ctx, now.Add(-week)))
+	for _, c := range []struct {
+		message, device, kind string
+		kept                  bool
+	}{{"m1", "phone", "snooze:1", true}, {"m1", "pad", "alert", true}, {"m2", "phone", "alert", false}} {
+		if got := claimTaken(t, s, c.message, c.device, c.kind, now); got != c.kept {
+			t.Errorf("%s %s %s: kept %v, want %v", c.message, c.device, c.kind, got, c.kept)
+		}
+	}
+	z, _, err := s.GetSnooze(ctx, "t1")
+	must(t, err)
+	if ok, err := s.AdvanceSnooze(ctx, z, SnoozeDone, "m1", now); err != nil || !ok {
+		t.Fatalf("AdvanceSnooze to done: %v, %v", ok, err)
+	}
+	must(t, s.PrunePushes(ctx, now.Add(-week)))
+	if claimTaken(t, s, "m1", "phone", "snooze:1", now) {
+		t.Error("a done return's claim was kept")
+	}
+}
+
+// A snooze returns and its alert claims; the clock is then set a month
+// forward. The claim reads as over 7 days old at once and is kept while the
+// return is still returned, with polls finishing meanwhile.
+func TestPrunePushesKeepsAReturnClaimAfterAClockSetForward(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	real := time.Unix(1_800_000_000, 0)
+	must(t, s.SetFeedPassed(ctx, real.Add(-time.Minute)))
+	_, err := s.PutSnooze(ctx, "t1", real, real.Add(-time.Hour))
+	must(t, err)
+	z, _, err := s.GetSnooze(ctx, "t1")
+	must(t, err)
+	if ok, _, err := s.ChooseReturn(ctx, z, []string{"m1"}, "m1", real); err != nil || !ok {
+		t.Fatalf("ChooseReturn: %v, %v", ok, err)
+	}
+	if ok, err := s.AdvanceSnooze(ctx, z, SnoozeReturned, "m1", real); err != nil || !ok {
+		t.Fatalf("AdvanceSnooze: %v, %v", ok, err)
+	}
+	mustClaim(t, s, "m1", "phone", "snooze:1", real)
+	fast := real.Add(30 * 24 * time.Hour)
+	must(t, s.SetFeedPassed(ctx, fast))
+	must(t, s.PrunePushes(ctx, fast.Add(-week)))
+	if !claimTaken(t, s, "m1", "phone", "snooze:1", fast) {
+		t.Fatal("a returned snooze's claim was pruned after the clock was set forward")
+	}
+}

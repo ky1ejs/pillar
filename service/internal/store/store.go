@@ -114,6 +114,28 @@ var migrations = []string{
 		next_at     INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX reports_pending ON reports (orca_state, next_at);`,
+	// 7: the store's event order (SeqKey), so the push-claim prune can tell
+	// what came first without reading the wall clock (store/push.go). Each
+	// claim records the order it was made at, each snooze the order of its
+	// last move. Rows from before have only clock readings, so they take
+	// those as their order, and the counter starts at the highest of them
+	// and feed.passed_at, so every later poll and move takes a number above
+	// them all and every later claim one at least as high. A feed.passed_at
+	// no later than the clock now becomes feed.passed_seq on the same scale,
+	// so rows from before are pruned exactly as before and later claims wait
+	// for a new poll. One ahead of the clock may be the fault this order
+	// exists for, so feed.passed_seq is left unset then, and no claim is
+	// pruned until the feed finishes a poll begun after this migration.
+	`ALTER TABLE push_deliveries ADD COLUMN seq INTEGER NOT NULL DEFAULT 0;
+	UPDATE push_deliveries SET seq = claimed_at;
+	ALTER TABLE snoozes ADD COLUMN moved_seq INTEGER NOT NULL DEFAULT 0;
+	UPDATE snoozes SET moved_seq = updated_at;
+	INSERT INTO kv (key, value) VALUES ('store.seq', CAST(max(0,
+		COALESCE((SELECT max(claimed_at) FROM push_deliveries), 0),
+		COALESCE((SELECT max(updated_at) FROM snoozes), 0),
+		COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'feed.passed_at'), 0)) AS TEXT));
+	INSERT INTO kv (key, value) SELECT 'feed.passed_seq', value FROM kv
+		WHERE key = 'feed.passed_at' AND CAST(value AS INTEGER) <= CAST(strftime('%s', 'now') AS INTEGER);`,
 }
 
 // Store is an open database. It is safe for concurrent use.
