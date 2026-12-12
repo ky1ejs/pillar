@@ -694,3 +694,27 @@ func TestDependencyErrorsPastTheLabelLookupNeverSkip(t *testing.T) {
 		h.pollTransient(h.rules, func() gmail.Message { return h.message(unknown, "Hello", "") })
 	})
 }
+
+// A thread deleted between the feed's metadata read and threads.get is no
+// reason to stop: the rules go on without it and the poll moves past.
+func TestThreadGoneFallsThroughToLaterRules(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.decide(h.message(vip, "Warm the label lookup", ""))
+	fd := &feed.Feed{Gmail: h.gmail.GmailClient(), Store: h.store, Handle: h.rules.Handle, Log: h.rules.Log, MaxAttempts: 1}
+	if err := fd.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m := h.message("other@example.com", "Your verification code", "q1")
+	h.logs.Reset()
+	h.gmail.FailNext(0, 0, http.StatusNotFound) // history and metadata pass; threads.get answers 404
+	if err := fd.Poll(ctx); err != nil {
+		t.Fatalf("poll = %v, want nil", err)
+	}
+	if done, _ := h.store.Emitted(ctx, m.ID); !done {
+		t.Error("the message was not handled")
+	}
+	if !strings.Contains(h.logs.String(), `"reason":"sign_in_code"`) {
+		t.Errorf("want a sign_in_code decision; logs:\n%s", h.logs)
+	}
+}
