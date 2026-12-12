@@ -12,15 +12,28 @@ enum AppEnvironment {
     static let fakeAuthArgument = "--pillar-fake-auth="
     static let fakeServiceArgument = "--pillar-fake-service="
 
+    /// Set by XCTest in the process that hosts unit tests.
+    static let testHostVariable = "XCTestConfigurationFilePath"
+
+    /// Whether this process hosts unit tests. Tests never reach Google, the service or the real Keychain, so the
+    /// host runs on the fakes even when a local config holds real client IDs.
+    static func isTestHost(_ environment: [String: String]) -> Bool {
+        environment[testHostVariable] != nil
+    }
+
     /// - Parameter onSignOut: clears what the app keeps for the account; the local store wires its clear here.
     static func makeAuth(
         arguments: [String],
         info: [String: Any],
+        environment: [String: String],
         onSignOut: @escaping SignOutHook
     ) -> AuthModel {
         #if DEBUG
         if let mode = value(of: fakeAuthArgument, in: arguments) {
             return makeFakeAuth(mode: mode, service: value(of: fakeServiceArgument, in: arguments), onSignOut: onSignOut)
+        }
+        if isTestHost(environment) {
+            return makeFakeAuth(mode: "signed-out", service: nil, onSignOut: onSignOut)
         }
         #endif
         switch AppConfig.load(from: info) {
@@ -75,6 +88,7 @@ enum AppEnvironment {
         case "offline":
             // A kept session whose restore can't reach Google.
             google.restoreResult = .failure(offline)
+            keep(.linked)
             google.accessTokenResult = .failure(offline)
         case "sign-in-fails":
             google.signInResult = .failure(offline)

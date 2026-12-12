@@ -7,9 +7,10 @@ final class LaunchTests: XCTestCase {
 
     @MainActor
     func testLaunchShowsSignIn() {
-        // A plain launch, on the real sign-in path. With the committed placeholder settings it says sign-in isn't
-        // configured; either way a fresh simulator has no session, so it shows the sign-in screen.
+        // A launch on the fake Google client and service with no session kept. Tests never take the real sign-in
+        // path, which would reach Google and the service once a local config holds real client IDs.
         let app = XCUIApplication()
+        app.launchArguments = ["--pillar-fake-auth=signed-out"]
         app.launch()
 
         // Kept in step with SignInView.ID, which the unit tests pin.

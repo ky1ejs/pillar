@@ -10,6 +10,7 @@ struct PillarApp: App {
         let auth = AppEnvironment.makeAuth(
             arguments: ProcessInfo.processInfo.arguments,
             info: Bundle.main.infoDictionary ?? [:],
+            environment: ProcessInfo.processInfo.environment,
             // Nothing is kept for the account yet. The local store clears itself here once it exists.
             onSignOut: {}
         )

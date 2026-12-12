@@ -23,6 +23,38 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
 
     private(set) var requestedScopes: [[String]] = []
     private(set) var hints: [String?] = []
+    private var holdsNextSignIn = false
+    private var holdsNextAccessToken = false
+    private var heldSignIn: CheckedContinuation<Void, Never>?
+    private var holdsNextRestore = false
+    private var heldRestore: CheckedContinuation<Void, Never>?
+
+    /// Makes the next restore wait until `releaseRestore()`. It answers with `restoreResult` as it is then.
+    func holdNextRestore() { holdsNextRestore = true }
+    var isHoldingARestore: Bool { heldRestore != nil }
+    func releaseRestore() {
+        heldRestore?.resume()
+        heldRestore = nil
+    }
+    private var heldAccessToken: CheckedContinuation<Void, Never>?
+
+    /// Makes the next sign-in wait, with Google's sheet up, until `releaseSignIn()`. It answers with
+    /// `signInResult` as it is then.
+    func holdNextSignIn() { holdsNextSignIn = true }
+    var isHoldingASignIn: Bool { heldSignIn != nil }
+    func releaseSignIn() {
+        heldSignIn?.resume()
+        heldSignIn = nil
+    }
+
+    /// Makes the next token refresh wait until `releaseAccessToken()`. It answers with `accessTokenResult` as it
+    /// is then.
+    func holdNextAccessToken() { holdsNextAccessToken = true }
+    var isHoldingAnAccessToken: Bool { heldAccessToken != nil }
+    func releaseAccessToken() {
+        heldAccessToken?.resume()
+        heldAccessToken = nil
+    }
     private(set) var accessTokenRequests = 0
     private(set) var signOutCount = 0
     private(set) var handledURLs: [URL] = []
@@ -30,6 +62,10 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
     init() {}
 
     func restorePreviousSignIn() async throws(GoogleSignInClientError) -> Bool {
+        if holdsNextRestore {
+            holdsNextRestore = false
+            await withCheckedContinuation { heldRestore = $0 }
+        }
         let restored = try restoreResult.get()
         if restored { currentAccount = keptAccount }
         return restored
@@ -38,6 +74,10 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
     func signIn(scopes: [String], hint: String?) async throws(GoogleSignInClientError) -> GoogleSignInResult {
         requestedScopes.append(scopes)
         hints.append(hint)
+        if holdsNextSignIn {
+            holdsNextSignIn = false
+            await withCheckedContinuation { heldSignIn = $0 }
+        }
         let result = try signInResult.get()
         keptAccount = result.account
         currentAccount = result.account
@@ -46,6 +86,10 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
 
     func freshAccessToken() async throws(GoogleSignInClientError) -> String {
         accessTokenRequests += 1
+        if holdsNextAccessToken {
+            holdsNextAccessToken = false
+            await withCheckedContinuation { heldAccessToken = $0 }
+        }
         let token = try accessTokenResult.get()
         if currentAccount == nil { currentAccount = keptAccount }
         return token

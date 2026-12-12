@@ -143,19 +143,23 @@ struct KeptSession: Codable, Equatable, Sendable {
 /// | not linked | foreground, network return                                   | not linked (nothing posted)              |
 /// | not linked | app relaunched                                               | not linked, with R's reason              |
 /// | not linked | Link: the session's account, with a code                     | as from none, under a new generation     |
-/// | not linked | Link: another account                                        | not linked (refused); code not posted    |
+/// | not linked | Link: another account                                        | not linked (refused); code not posted; a new generation, so an older post or status check still out is ignored |
 /// | not linked | Link cancelled / failed                                      | not linked / not linked with the error   |
-/// | (launch)   | R pending but no code / no R at all                          | not linked (lost / no record)            |
+/// | (launch)   | R pending but no code                                        | not linked (lost)                        |
+/// | (launch)   | no readable R, or R names no account                         | none: the session is ended (whose is it?) |
 /// | any        | sign-out, or Google says the grant is gone                   | none; code and R deleted, work cancelled |
 /// | none       | app relaunched                                               | none; any code or R left is deleted      |
 ///
-/// Each new code starts a new generation; timers and in-flight posts of an older one change nothing. Settings
+/// Each new code starts a new generation; timers and in-flight posts of an older one change nothing. A session
+/// has an epoch too, bumped when it begins or ends: an answer from Google asked for in an older session (a
+/// restore, a refresh, a sign-in, a Link) is dropped. Settings
 /// derives what it shows from the record and the clock (`handOff`), so an owed code past its deadline reads as
 /// not linked even in the instant before the deadline timer runs.
 ///
 /// Google's SDK keeps one session, and an interactive sign-in replaces it with the account picked. So when
 /// Link picks another account, its code isn't posted and the record keeps the session's account, and
-/// `accessToken()` gives no token while the SDK holds another account than the record's.
+/// `accessToken()` gives no token while the SDK holds another account than the record's. The session's account
+/// is always known while signed in: a sign-in without one isn't kept, and a launch without it ends the session.
 @MainActor
 @Observable
 final class AuthModel {
@@ -187,8 +191,8 @@ final class AuthModel {
     /// At launch: the record says a code was owed, but the code itself is gone (it couldn't be kept, or the app
     /// was stopped while the service was asked about a replayed code).
     static let lostReason = "The sign-in code was lost before the mail service took it."
-    /// At launch: a session with no record of a hand-off, which only a failed Keychain write leaves.
-    static let unknownReason = "Pillar has no record of handing this sign-in to the mail service."
+    /// A sign-in that came back without an account ID. The session record must name the account.
+    static let noAccountMessage = "Google didn't say which account signed in. Try again."
 
     static func differentAccountReason(picked: GoogleAccount?, expected: GoogleAccount) -> String {
         let pickedName = picked?.email.map { " (\($0))" } ?? ""
@@ -214,8 +218,12 @@ final class AuthModel {
     @ObservationIgnored private let onSignOut: SignOutHook
     @ObservationIgnored private let clock: AuthClock
     @ObservationIgnored private var started = false
-    /// Bumped by each new code and by sign-out; work of an older generation does nothing.
+    /// Bumped by each new code, by a Link that picked another account, and by sign-out; work of an older
+    /// generation does nothing.
     @ObservationIgnored private var generation = 0
+    /// Bumped when a session begins (a sign-in) or ends (sign-out, a revoked grant). An answer from Google that
+    /// was asked for in an older session (a refresh, a Link) is dropped.
+    @ObservationIgnored private var sessionEpoch = 0
     /// Whether the current owed code is in the Keychain, so it can wait for a retry.
     @ObservationIgnored private var owedIsKept = false
     @ObservationIgnored private var failedPosts = 0
@@ -235,6 +243,19 @@ final class AuthModel {
         state == .signedIn || state == .signedInCantRefresh
     }
 
+    #if DEBUG
+    /// Whether sign-in runs on the fake Google client. For tests.
+    var usesFakeGoogle: Bool {
+        if case .configured(let google, _) = setup { return google is FakeGoogleSignInClient }
+        return false
+    }
+
+    /// Whether secrets go to the app's own Keychain service. For tests, which never write there.
+    var keepsSecretsInTheAppKeychain: Bool {
+        (secrets as? KeychainSecretStore)?.service == KeychainSecretStore.appService
+    }
+    #endif
+
     /// Whether a retry of the owed code is scheduled. For tests.
     var hasScheduledRetry: Bool { retryWork != nil }
 
@@ -246,8 +267,17 @@ final class AuthModel {
             if case .notConfigured(let problem) = setup { state = .notConfigured(problem) }
             return
         }
+        let epoch = sessionEpoch
+        let restored: Result<Bool, GoogleSignInClientError>
         do throws(GoogleSignInClientError) {
-            state = try await google.restorePreviousSignIn() ? .signedIn : .signedOut(nil)
+            restored = .success(try await google.restorePreviousSignIn())
+        } catch {
+            restored = .failure(error)
+        }
+        // A sign-out while the restore was out ends what it would restore.
+        guard epoch == sessionEpoch, state == .starting else { return }
+        do throws(GoogleSignInClientError) {
+            state = try restored.get() ? .signedIn : .signedOut(nil)
         } catch .needsSignIn {
             await endSession(.sessionEnded)
             return
@@ -259,7 +289,14 @@ final class AuthModel {
             state = .signedInCantRefresh
         }
         if isSignedIn {
-            loadHandOff(google: google)
+            // The record names the account this session and the app's data are for. Without it the app can't
+            // tell whose session the SDK restored, so the session ends rather than adopt whichever it is.
+            guard let kept = loadSessionRecord(), let keptAccount = kept.account else {
+                log.error("a session with no readable record of its account; ending it")
+                await endSession(.sessionEnded)
+                return
+            }
+            loadHandOff(kept, account: keptAccount)
             await reconcileOwedCode()
         } else {
             forgetOwedCode()
@@ -283,8 +320,9 @@ final class AuthModel {
     func signIn() async {
         guard case .configured(let google, _) = setup else { return }
         switch state {
-        case .signedOut, .starting: break
-        case .signingIn, .signedIn, .signedInCantRefresh, .notConfigured: return
+        case .signedOut: break
+        // While .starting, the restore's answer would overwrite this sign-in's state.
+        case .starting, .signingIn, .signedIn, .signedInCantRefresh, .notConfigured: return
         }
         state = .signingIn
         let result: GoogleSignInResult
@@ -297,7 +335,16 @@ final class AuthModel {
             state = .signedOut(Self.notice(for: error))
             return
         }
-        account = result.account
+        guard state == .signingIn else { return }
+        guard let picked = result.account else {
+            // The record must name the session's account (see `start()`), so a sign-in without one isn't kept.
+            log.error("sign-in returned no account ID")
+            google.signOut()
+            state = .signedOut(.failed(Self.noAccountMessage))
+            return
+        }
+        sessionEpoch += 1
+        account = picked
         state = .signedIn
         await handOffNewCode(result.serverAuthCode)
     }
@@ -307,28 +354,32 @@ final class AuthModel {
     /// different account is refused: its code isn't posted, and the session and the app's data stay as they are.
     func linkService() async {
         guard case .configured(let google, _) = setup, isSignedIn else { return }
-        guard case .notLinked = handOff else { return }
-        let expected = account ?? google.currentAccount
+        guard case .notLinked = handOff, let expected = account else { return }
+        let epoch = sessionEpoch
         let result: GoogleSignInResult
         do throws(GoogleSignInClientError) {
-            result = try await google.signIn(scopes: AuthScopes.requested, hint: expected?.email)
+            result = try await google.signIn(scopes: AuthScopes.requested, hint: expected.email)
         } catch .cancelled {
             return
         } catch {
+            guard epoch == sessionEpoch, isSignedIn else { return }
             if case .failed(let message) = Self.notice(for: error) {
                 dropExpiredOwedCode()
                 setNotLinked(message)
             }
             return
         }
-        guard isSignedIn else { return }
-        if let expected, result.account?.userID != expected.userID {
+        // The session ended (or another began) while Google's sheet was up: this answer belongs to neither.
+        guard epoch == sessionEpoch, isSignedIn else { return }
+        guard result.account?.userID == expected.userID else {
             log.error("Link returned a different Google account; its code isn't posted")
-            dropExpiredOwedCode()
+            // The SDK now holds the other account. An older code's post or status check still in flight must
+            // not mark the service linked (Link would be hidden while no token goes out), so its answer is
+            // dropped: a new generation, and the old code and timers are gone.
+            supersedeHandOff()
             setNotLinked(Self.differentAccountReason(picked: result.account, expected: expected))
             return
         }
-        if account == nil { account = result.account }
         state = .signedIn
         await handOffNewCode(result.serverAuthCode)
     }
@@ -357,6 +408,7 @@ final class AuthModel {
         case .starting, .signingIn, .signedIn, .signedInCantRefresh: break
         }
         generation += 1
+        sessionEpoch += 1
         cancelHandOffWork()
         google.signOut()
         forgetOwedCode()
@@ -398,9 +450,8 @@ final class AuthModel {
     /// At launch, with a session: reads the hand-off from the Keychain. An owed code wins; otherwise the session
     /// record says linked or not linked. A record still waiting on a code that is gone, or no record at all,
     /// reads as not linked, so Settings always offers Link when the app can't show the service has the sign-in.
-    private func loadHandOff(google: any GoogleSignInClient) {
-        let kept = loadSessionRecord()
-        account = kept?.account ?? google.currentAccount
+    private func loadHandOff(_ kept: KeptSession, account keptAccount: GoogleAccount) {
+        account = keptAccount
         if let owed = loadOwedCode() {
             generation += 1
             owedIsKept = true
@@ -408,11 +459,10 @@ final class AuthModel {
             setRecord(.owed(owed))
             return
         }
-        switch kept?.handOff {
-        case .linked?: setRecord(.linked)
-        case .notLinked(let reason)?: setRecord(.notLinked(reason))
-        case .pending?: setRecord(.notLinked(Self.lostReason))
-        case nil: setRecord(.notLinked(Self.unknownReason))
+        switch kept.handOff {
+        case .linked: setRecord(.linked)
+        case .notLinked(let reason): setRecord(.notLinked(reason))
+        case .pending: setRecord(.notLinked(Self.lostReason))
         }
     }
 
@@ -546,6 +596,16 @@ final class AuthModel {
         cancelHandOffWork()
     }
 
+    /// Ends the current hand-off so nothing of it applies any more: a post or status check still in flight, a
+    /// retry or the deadline timer. Its code is deleted.
+    private func supersedeHandOff() {
+        generation += 1
+        cancelHandOffWork()
+        forgetOwedCode()
+        inFlight = false
+        failedPosts = 0
+    }
+
     /// Sets the hand-off and keeps it, with the session's account, in the Keychain.
     private func setRecord(_ new: HandOffRecord) {
         record = new
@@ -654,29 +714,36 @@ final class AuthModel {
 /// one ends that).
 extension AuthModel: AccessTokenProvider {
     func accessToken() async throws -> String {
-        guard case .configured(let google, _) = setup, isSignedIn else { throw AccessTokenError.needsSignIn }
+        guard case .configured(let google, _) = setup, isSignedIn, let account else {
+            throw AccessTokenError.needsSignIn
+        }
+        let epoch = sessionEpoch
         let token: String
         do throws(GoogleSignInClientError) {
             token = try await google.freshAccessToken()
         } catch .needsSignIn {
+            // A refresh asked for in an ended session says nothing about the current one.
+            guard epoch == sessionEpoch else { throw Self.staleAnswer(isSignedIn: isSignedIn) }
             await endSession(.sessionEnded)
             throw AccessTokenError.needsSignIn
         } catch {
+            guard epoch == sessionEpoch else { throw Self.staleAnswer(isSignedIn: isSignedIn) }
             if state == .signedIn { state = .signedInCantRefresh }
             throw AccessTokenError.refreshUnavailable
         }
+        guard epoch == sessionEpoch else { throw Self.staleAnswer(isSignedIn: isSignedIn) }
         if state == .signedInCantRefresh { state = .signedIn }
-        guard let current = google.currentAccount else { return token }
-        if let account, current.userID != account.userID {
-            // Link picked another account, and the SDK keeps one session: its tokens aren't for this session's
-            // data. None goes out until Link picks this session's account again.
-            log.error("the SDK holds a different Google account; no access token until Link")
+        // Only the session's own account's token goes out. The SDK keeps one session, and Link may have replaced
+        // it with another account; then none goes out until Link picks this session's account again.
+        guard google.currentAccount?.userID == account.userID else {
+            log.error("the SDK holds another Google account than this session's; no access token until Link")
             throw AccessTokenError.refreshUnavailable
         }
-        if account == nil {
-            account = current
-            persistSessionRecord()
-        }
         return token
+    }
+
+    /// What a caller is told when its refresh was asked for in a session that has since ended.
+    private static func staleAnswer(isSignedIn: Bool) -> AccessTokenError {
+        isSignedIn ? .refreshUnavailable : .needsSignIn
     }
 }
