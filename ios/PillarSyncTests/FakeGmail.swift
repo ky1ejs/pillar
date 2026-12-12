@@ -387,6 +387,9 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
         return fakes[host]
     }
 
+    private let stopLock = NSLock()
+    private var stopped = false
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -396,7 +399,9 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         let (answer, hold) = fake.respond(to: request)
-        let deliver = { [self] in
+        let deliver: @Sendable () -> Void = { [self] in
+            // A load the session has stopped gets no answer.
+            guard !stopLock.withLock({ stopped }) else { return }
             let response = HTTPURLResponse(
                 url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -405,7 +410,6 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
         }
         if let hold {
             // A held call waits on another thread, so the calls after it are answered meanwhile.
-            nonisolated(unsafe) let deliver = deliver
             DispatchQueue.global().async {
                 hold.pass()
                 deliver()
@@ -415,7 +419,7 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { stopLock.withLock { stopped = true } }
 }
 
 struct FixedToken: AccessTokenProvider {

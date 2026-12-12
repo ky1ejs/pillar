@@ -46,9 +46,14 @@ public actor SyncEngine {
     /// For tests: told how many callers wait, for this pass and the next, each time one more asks. Nothing in the
     /// app sets it.
     private var onCallerWaiting: (@Sendable (Int) -> Void)?
+    /// For tests: told each time a worker task ends, however it ends.
+    private var onWorkerEnded: (@Sendable () -> Void)?
 
-    /// For tests: sets what `onCallerWaiting` describes.
-    func setOnCallerWaiting(_ observer: (@Sendable (Int) -> Void)?) { onCallerWaiting = observer }
+    /// For tests: sets what `onCallerWaiting` and `onWorkerEnded` describe.
+    func setObservers(callerWaiting: (@Sendable (Int) -> Void)? = nil, workerEnded: (@Sendable () -> Void)? = nil) {
+        onCallerWaiting = callerWaiting
+        onWorkerEnded = workerEnded
+    }
 
     /// - Parameters:
     ///   - pageSize: threads per `threads.list` page and records per `history.list` page; each page is one
@@ -92,6 +97,7 @@ public actor SyncEngine {
     }
 
     private func work(_ generation: Int) async {
+        defer { onWorkerEnded?() }
         while self.generation == generation, !currentWaiters.isEmpty {
             let result: Result<Outcome, any Error>
             do {

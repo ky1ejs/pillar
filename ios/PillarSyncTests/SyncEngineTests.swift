@@ -690,7 +690,7 @@ struct SyncEngineTests {
         let profile = gmail.hold("profile")
         defer { profile.open() }
         let queued = AsyncStream<Int>.makeStream()
-        await engine.setOnCallerWaiting { queued.continuation.yield($0) }
+        await engine.setObservers(callerWaiting: { queued.continuation.yield($0) })
 
         let first = Task { try await engine.sync() }
         await profile.arrived()                         // the first sync is running
@@ -717,7 +717,7 @@ struct SyncEngineTests {
         let fetch = gmail.hold("messages/m6")
         defer { fetch.open() }
         let queued = AsyncStream<Int>.makeStream()
-        await engine.setOnCallerWaiting { queued.continuation.yield($0) }
+        await engine.setObservers(callerWaiting: { queued.continuation.yield($0) })
 
         // The first sync has read history and is fetching m6 when m7 arrives and the second request is made.
         let first = Task { try await engine.sync() }
@@ -738,6 +738,8 @@ struct SyncEngineTests {
         let (gmail, store, engine) = setUp()
         let page2 = gmail.hold("threads/t3")
         defer { page2.open() }
+        let ended = AsyncStream<Void>.makeStream()
+        await engine.setObservers(workerEnded: { ended.continuation.yield() })
 
         let running = Task { try await engine.sync() }
         await page2.arrived()                           // page 1 is stored, page 2's first fetch is in flight
@@ -745,6 +747,7 @@ struct SyncEngineTests {
         page2.open()
 
         await #expect(throws: CancellationError.self) { try await running.value }
+        for await _ in ended.stream { break }           // the cancelled worker has stopped, or run on to the end
         // The first page was applied whole; nothing after it, and no history id.
         #expect(try inbox(store) == ["t1", "t2"])
         #expect(try store.historyID() == nil)
