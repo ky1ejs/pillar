@@ -66,7 +66,10 @@ struct SyncEngineTests {
 
         let paths = gmail.calls.map(\.path)
         #expect(paths.filter { $0 == "threads" }.count == 3)
-        #expect(Set(paths) == ["profile", "labels", "threads", "threads/t1", "threads/t2", "threads/t3", "threads/t4", "threads/t5"])
+        // The listing, each thread whole, and one history call replaying changes made while it listed (none).
+        #expect(Set(paths) == ["profile", "labels", "threads", "threads/t1", "threads/t2", "threads/t3", "threads/t4", "threads/t5", "history"])
+        #expect(gmail.calls.filter { $0.path.hasPrefix("threads/") }.allSatisfy { $0.query["format"] == "full" })
+        #expect(paths.last == "history")
         #expect(gmail.calls.filter { $0.path == "threads" }.map { $0.query["pageToken"] } == [nil, "2", "4"])
     }
 
@@ -149,14 +152,128 @@ struct SyncEngineTests {
         gmail.add("m2b", thread: "t2", minutes: 704)                             // inbox reply
         try await engine.sync()
 
+        // Mail outside the inbox isn't fetched at all; a hidden message in an inbox thread only as metadata.
         let fetches = gmail.calls.filter { $0.path != "history" }.map { "\($0.path) \($0.query["format"] ?? "")" }
-        #expect(fetches.sorted() == ["messages/m2b full", "messages/m3b metadata", "messages/sp2 metadata"])
+        #expect(fetches.sorted() == ["messages/m2b full", "messages/sp2 metadata"])
         let stored = try storedMessageIDs(store)
-        #expect(!stored.contains("sp1") && !stored.contains("f1"))
-        #expect(stored.contains("sp2") && stored.contains("m3b"))
+        #expect(!stored.contains("sp1") && !stored.contains("f1") && !stored.contains("m3b"))
+        #expect(stored.contains("sp2"))
         #expect(try store.bodyParts(messageID: "sp2").isEmpty)
-        #expect(try store.bodyParts(messageID: "m3b").isEmpty)
         #expect(try store.bodyParts(messageID: "m2b").map(\.text) == ["Text of m2b"])
+    }
+
+    // MARK: The invariant: a thread in the inbox is whole and current, with bodies
+
+    @Test func anArchivedThreadThatWentStaleIsFetchedWholeWhenItReturns() async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.add("m3a", thread: "t3", minutes: 31, from: FakeGmail.bruno)
+        try await engine.sync()
+        gmail.archive(thread: "t3")
+        try await engine.sync()
+        // While the history id goes stale, t3 loses m3 for good and gains a reply sent from Gmail's web client.
+        gmail.delete("m3")
+        gmail.add("m3b", thread: "t3", minutes: 33, from: FakeGmail.me, labels: ["SENT"])
+        gmail.expireHistory()
+        #expect(try await engine.sync() == .full)
+
+        gmail.add("m3c", thread: "t3", minutes: 34, from: FakeGmail.bruno)
+        #expect(try await engine.sync() == .incremental)
+        #expect(try ids(store, thread: "t3") == ["m3a", "m3b", "m3c"])
+        #expect(try store.bodyParts(messageID: "m3b").map(\.text) == ["Text of m3b"])
+    }
+
+    @Test func mailAddedToAnArchivedThreadGetsItsBodyWhenTheThreadReturns() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.archive(thread: "t3")
+        try await engine.sync()
+        gmail.add("m3b", thread: "t3", minutes: 31, from: FakeGmail.me, labels: ["SENT"])
+        try await engine.sync()
+        gmail.add("m3c", thread: "t3", minutes: 32, from: FakeGmail.bruno)
+        gmail.clearCalls()
+        try await engine.sync()
+
+        #expect(gmail.calls.map(\.path).filter { $0 != "history" } == ["threads/t3"])
+        #expect(try inbox(store).contains("t3"))
+        #expect(try ids(store, thread: "t3") == ["m3", "m3b", "m3c"])
+        #expect(try store.bodyParts(messageID: "m3b").map(\.text) == ["Text of m3b"])
+    }
+
+    @Test func anArchivedThreadMovedBackByALabelIsFetchedWhole() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.archive(thread: "t3")
+        try await engine.sync()
+        gmail.add("m3b", thread: "t3", minutes: 31, from: FakeGmail.me, labels: ["SENT"])   // not fetched
+        try await engine.sync()
+        #expect(try ids(store, thread: "t3") == ["m3"])
+
+        gmail.addLabels([Label.inboxID], to: "m3")
+        try await engine.sync()
+        #expect(try inbox(store).contains("t3"))
+        #expect(try ids(store, thread: "t3") == ["m3", "m3b"])
+        #expect(try store.bodyParts(messageID: "m3b").map(\.text) == ["Text of m3b"])
+    }
+
+    @Test func anArchivedThreadBackInTheInboxWhileHistoryWasStaleIsFetchedWhole() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.archive(thread: "t3")
+        try await engine.sync()
+        gmail.add("m3b", thread: "t3", minutes: 31, from: FakeGmail.bruno)
+        gmail.delete("m3")
+        gmail.expireHistory()
+
+        #expect(try await engine.sync() == .full)
+        #expect(try inbox(store).contains("t3"))
+        #expect(try ids(store, thread: "t3") == ["m3b"])
+        #expect(try store.bodyParts(messageID: "m3b").map(\.text) == ["Text of m3b"])
+    }
+
+    @Test func aMessageTakenOutOfTheTrashGetsItsBody() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.add("m1c", thread: "t1", minutes: 5, labels: [Label.inboxID, Label.trashID])
+        try await engine.sync()
+        #expect(try store.bodyParts(messageID: "m1c").isEmpty)
+
+        gmail.removeLabels([Label.trashID], from: "m1c")
+        try await engine.sync()
+        #expect(try store.bodyParts(messageID: "m1c").map(\.text) == ["Text of m1c"])
+        #expect(try ids(store, thread: "t1") == ["m1", "m1b", "m1c"])
+    }
+
+    @Test func aFullSyncConfirmsAThreadItsListingMissedBeforeTakingItOutOfTheInbox() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.add("m3b", thread: "t3", minutes: 31)       // missed by the stale history
+        gmail.archive(thread: "t4")
+        gmail.expireHistory()
+        gmail.hideFromListing("t3")                       // still in the inbox, but the listing skips it
+        gmail.clearCalls()
+
+        #expect(try await engine.sync() == .full)
+        #expect(try inbox(store) == ["t1", "t2", "t3", "t5"])
+        // t3 and t4 were confirmed with a metadata fetch; only t3, still in the inbox, was then fetched whole.
+        let fetches = gmail.calls.filter { $0.path == "threads/t3" || $0.path == "threads/t4" }
+            .map { "\($0.path) \($0.query["format"] ?? "")" }
+        #expect(fetches.sorted() == ["threads/t3 full", "threads/t3 metadata", "threads/t4 metadata"])
+        #expect(try ids(store, thread: "t3") == ["m3", "m3b"])
+        #expect(try store.bodyParts(messageID: "m3b").map(\.text) == ["Text of m3b"])
+    }
+
+    @Test func aFirstSyncWhoseListingShiftsStillFindsEveryInboxThread() async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.delay("threads/t2", by: 0.6)
+
+        let running = Task { try await engine.sync() }
+        try await Task.sleep(for: .milliseconds(300))
+        // Page 1 (t1, t2) is being fetched. Archiving t1 shifts the offset listing, so page 2 skips t3.
+        gmail.archive(thread: "t1")
+        #expect(try await running.value == .full)
+
+        #expect(try inbox(store) == ["t2", "t3", "t4", "t5"])
+        #expect(gmail.calls.filter { $0.path == "threads" }.count > 3)
     }
 
     // MARK: Hard cases
@@ -305,17 +422,19 @@ struct SyncEngineTests {
         async let third = engine.sync()
         let outcomes = try await [first.value, second, third]
 
-        // One full sync, then one incremental pass for both requests made while it ran.
+        // One full sync (ending in its own history replay), then one incremental pass for both requests made
+        // while it ran.
         #expect(outcomes == [.full, .incremental, .incremental])
         #expect(gmail.calls.filter { $0.path == "profile" }.count == 1)
         #expect(gmail.calls.filter { $0.path == "threads/t1" }.count == 1)
-        #expect(gmail.calls.filter { $0.path == "history" }.count == 1)
+        #expect(gmail.calls.filter { $0.path == "history" }.count == 2)
         #expect(try inbox(store).count == 5)
     }
 
     @Test func aRequestAfterTheRunningSyncReadHistoryGetsItsChange() async throws {
         let (gmail, store, engine) = setUp()
         try await engine.sync()
+        gmail.clearCalls()
         gmail.add("m6", thread: "t2", minutes: 100)
         gmail.delay("messages/m6", by: 1)
 
@@ -346,6 +465,20 @@ struct SyncEngineTests {
 
         gmail.delay("threads/t3", by: 0)
         #expect(try await engine.sync() == .full)
+        #expect(try inbox(store).count == 5)
+    }
+
+    @Test func aSyncRequestedRightAfterCancelRunsAfresh() async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.delay("threads/t1", by: 0.6)
+
+        let cancelled = Task { try await engine.sync() }
+        try await Task.sleep(for: .milliseconds(200))
+        await engine.cancel()
+        gmail.delay("threads/t1", by: 0)
+        // The cancelled sync may still be unwinding; a new request doesn't wait for it or share its fate.
+        #expect(try await engine.sync() == .full)
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
         #expect(try inbox(store).count == 5)
     }
 }

@@ -43,6 +43,7 @@ final class FakeGmail: @unchecked Sendable {
     private var recorded: [Call] = []
     private var failures: [String: [(status: Int, retryAfter: String?, reason: String?)]] = [:]
     private var delays: [String: TimeInterval] = [:]
+    private var unlisted = Set<String>()
 
     init() {
         let host = "\(UUID().uuidString.lowercased()).gmail.test"
@@ -110,9 +111,16 @@ final class FakeGmail: @unchecked Sendable {
         }
     }
 
-    /// Makes every stored history id too old, so `history.list` answers 404, as after about a week offline.
+    /// Drops the history before now, so `history.list` from any earlier id answers 404, as after about a week
+    /// offline. History from the current id on stays available.
     func expireHistory() {
-        locked { oldestHistoryID = currentHistoryID + 1 }
+        locked { oldestHistoryID = currentHistoryID }
+    }
+
+    /// Leaves `thread` out of `threads.list` while it stays in the inbox, as a listing that shifts between pages
+    /// can.
+    func hideFromListing(_ thread: String) {
+        locked { _ = unlisted.insert(thread) }
     }
 
     /// The next calls to `path` answer these statuses, one call each, before it answers normally again. Each
@@ -163,21 +171,17 @@ final class FakeGmail: @unchecked Sendable {
                 ["id": "Label_1", "name": "Receipts", "type": "user"],
             ]])
         case ("threads", 1):
-            let ids = Set(mail.values.filter { $0.labels.contains(Label.inboxID) }.map(\.threadID)).sorted()
+            let ids = Set(mail.values.filter { $0.labels.contains(Label.inboxID) }.map(\.threadID))
+                .subtracting(unlisted).sorted()
             let (page, next) = paginate(ids, query)
             return ok(["threads": page.map { ["id": $0] }], nextPageToken: next)
         case ("threads", 2):
             let messages = mail.values.filter { $0.threadID == parts[1] }.sorted { ($0.minutes, $0.id) < ($1.minutes, $1.id) }
             guard !messages.isEmpty else { return notFound }
-            return ok(["id": parts[1], "messages": messages.map(full)])
+            return ok(["id": parts[1], "messages": messages.map { format($0, query) }])
         case ("messages", 2):
             guard let message = mail[parts[1]] else { return notFound }
-            var body = full(message)
-            if query["format"] == "metadata", var payload = body["payload"] as? [String: Any] {
-                payload["parts"] = nil
-                body["payload"] = payload
-            }
-            return ok(body)
+            return ok(format(message, query))
         case ("history", 1):
             guard let start = Int(query["startHistoryId"] ?? ""), start >= oldestHistoryID else { return notFound }
             let records = history.filter { Int($0["id"] as! String)! > start }
@@ -204,6 +208,16 @@ final class FakeGmail: @unchecked Sendable {
 
     private func ref(_ message: Mail) -> [String: Any] {
         ["id": message.id, "threadId": message.threadID, "labelIds": message.labels.sorted()]
+    }
+
+    /// The message in the request's `format`: `metadata` leaves out the body parts.
+    private func format(_ message: Mail, _ query: [String: String]) -> [String: Any] {
+        var body = full(message)
+        if query["format"] == "metadata", var payload = body["payload"] as? [String: Any] {
+            payload["parts"] = nil
+            body["payload"] = payload
+        }
+        return body
     }
 
     /// The message as `format=full` returns it: a multipart/alternative body with a text part and, if it has

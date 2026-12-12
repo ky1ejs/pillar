@@ -133,11 +133,10 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// The ids of every stored message that carries `labelID`, hidden messages included.
-    public func messageIDs(labelledWith labelID: String) throws -> Set<String> {
+    /// The ids of the threads in the inbox.
+    public func inboxThreadIDs() throws -> Set<String> {
         try reader.read { db in
-            Set(try String.fetchAll(
-                db, sql: "SELECT messageId FROM \(Schema.Table.messageLabel) WHERE labelId = ?", arguments: [labelID]))
+            Set(try String.fetchAll(db, sql: "SELECT id FROM \(Schema.Table.thread) WHERE isInInbox = 1"))
         }
     }
 

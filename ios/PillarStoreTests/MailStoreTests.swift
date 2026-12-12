@@ -147,14 +147,13 @@ struct SyncBatchTests {
         #expect(try store.bodyParts(messageID: "m2") == parts)
     }
 
-    @Test func listsMessageIDsByLabel() throws {
+    @Test func readsThreadsAndTheirMessageIDs() throws {
         let store = try seededStore()
         try store.apply(SyncBatch(messages: [
             Fixtures.message("m2", thread: "t2", minutes: 5, labels: [Label.inboxID, Label.trashID]),
             Fixtures.message("m3", thread: "t3", minutes: 6, labels: ["SENT"]),
         ]))
-        #expect(try store.messageIDs(labelledWith: Label.inboxID) == ["m1", "m2"])
-        #expect(try store.messageIDs(labelledWith: "Label_9").isEmpty)
+        #expect(try store.inboxThreadIDs() == ["t1"])
 
         #expect(try store.messageIDs(inThreads: ["t1", "t2", "t9"]) == ["t1": ["m1"], "t2": ["m2"]])
         #expect(try store.messageIDs(inThreads: [String]()).isEmpty)

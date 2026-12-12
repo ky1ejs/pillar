@@ -82,12 +82,12 @@ public struct GmailClient: Sendable {
         ] + pageQuery(pageToken))
     }
 
-    /// `threads.get` with `format=full`: every message of the thread, with headers and body parts.
-    public func thread(id: String) async throws -> GmailThread {
-        try await get("threads/\(id)", [URLQueryItem(name: "format", value: "full")])
+    /// `threads.get`: every message of the thread, with headers and labels, and with body parts in `.full`.
+    public func thread(id: String, format: MessageFormat = .full) async throws -> GmailThread {
+        try await get("threads/\(id)", [URLQueryItem(name: "format", value: format.rawValue)])
     }
 
-    /// How much of a message `messages.get` returns.
+    /// How much of each message `messages.get` and `threads.get` return.
     public enum MessageFormat: String, Sendable {
         /// Headers, labels and body parts.
         case full
