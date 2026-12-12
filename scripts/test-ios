@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Generates the app's Xcode project from ios/project.yml and runs the Pillar scheme's unit and UI tests on an iOS
+# simulator. CI's test-ios job runs this; run it locally the same way.
+#
+# Environment:
+#   PILLAR_TEST_SIMULATOR  Name of the simulator to test on (default: "Pillar Tests"). If an available simulator
+#                          has this name, on an iOS version from the app's deployment target to the selected
+#                          Xcode's simulator SDK, the script uses it and leaves it alone. If the only ones with
+#                          the name run some other iOS version, it stops. Otherwise it creates one with that name
+#                          on the iOS runtime that matches the SDK (or the newest one between the deployment
+#                          target and the SDK), as the newest iPhone that runtime supports, and deletes it when
+#                          the run ends.
+#                          On the mac studio, agents set it to a name ending in " @<session ID>", as that Mac's
+#                          guidance requires, for example "Pillar Tests @any/X".
+#   PILLAR_FETCH_XCODEGEN  Set to 1 to use the pinned XcodeGen release below even if xcodegen is on PATH.
+#
+# XcodeGen: the xcodegen on PATH, if there is one. GitHub's xcode-27 runner image doesn't ship it, so on CI
+# (CI=true), or with PILLAR_FETCH_XCODEGEN=1, the script downloads the pinned release below into ios/build/tools,
+# checks its SHA-256 and runs it from there. Nothing is installed outside the repo.
+#
+# Derived data, test results and the fetched XcodeGen go in ios/build/, which git ignores.
+set -euo pipefail
+
+XCODEGEN_VERSION=2.44.1
+XCODEGEN_SHA256=a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73
+XCODEGEN_URL="https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+IOS="$ROOT/ios"
+BUILD="$IOS/build"
+SIM_NAME=${PILLAR_TEST_SIMULATOR:-Pillar Tests}
+
+log() { echo "test-ios: $*" >&2; }
+die() { echo "test-ios: error: $*" >&2; exit 1; }
+
+for tool in xcodebuild xcrun jq; do
+  command -v "$tool" >/dev/null || die "$tool isn't on PATH."
+done
+
+# --- XcodeGen -------------------------------------------------------------------------------------------------
+
+fetch_xcodegen() {
+  local dir="$BUILD/tools/xcodegen-$XCODEGEN_VERSION"
+  local bin="$dir/xcodegen/bin/xcodegen"
+  if [ ! -x "$bin" ]; then
+    log "fetching XcodeGen $XCODEGEN_VERSION"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    curl --fail --silent --show-error --location --retry 3 --output "$dir/xcodegen.zip" "$XCODEGEN_URL"
+    local actual
+    actual=$(shasum -a 256 "$dir/xcodegen.zip" | awk '{print $1}')
+    if [ "$actual" != "$XCODEGEN_SHA256" ]; then
+      rm -rf "$dir"
+      die "XcodeGen $XCODEGEN_VERSION download has SHA-256 $actual, expected $XCODEGEN_SHA256."
+    fi
+    unzip -q "$dir/xcodegen.zip" -d "$dir"
+    rm "$dir/xcodegen.zip"
+    [ -x "$bin" ] || die "XcodeGen $XCODEGEN_VERSION archive has no xcodegen/bin/xcodegen."
+  fi
+  echo "$bin"
+}
+
+if [ "${PILLAR_FETCH_XCODEGEN:-0}" = 1 ]; then
+  XCODEGEN=$(fetch_xcodegen)
+elif command -v xcodegen >/dev/null; then
+  XCODEGEN=$(command -v xcodegen)
+elif [ "${CI:-}" = true ]; then
+  XCODEGEN=$(fetch_xcodegen)
+else
+  die "xcodegen isn't on PATH. Install XcodeGen, or run with PILLAR_FETCH_XCODEGEN=1 to use the pinned release $XCODEGEN_VERSION from ios/build/tools."
+fi
+
+log "generating the project with $("$XCODEGEN" --version) ($XCODEGEN)"
+GEN_OUT=$(cd "$IOS" && "$XCODEGEN" generate --quiet --spec project.yml 2>&1) || { echo "$GEN_OUT" >&2; die "XcodeGen failed."; }
+[ -z "$GEN_OUT" ] || echo "$GEN_OUT" >&2
+# An XcodeGen that can't find its setting presets says so and carries on. project.yml turns the presets off,
+# so this only fires if that changes; the project would then differ between XcodeGen builds.
+if grep -q 'settings found' <<<"$GEN_OUT"; then
+  die "XcodeGen couldn't load its setting presets. Keep settingPresets: none in ios/project.yml and set what the targets need there."
+fi
+
+# --- Simulator ------------------------------------------------------------------------------------------------
+
+SIM_UDID=""
+CREATED_SIM=""
+
+cleanup() {
+  if [ -n "$CREATED_SIM" ]; then
+    log "deleting simulator \"$SIM_NAME\" ($CREATED_SIM)"
+    xcrun simctl shutdown "$CREATED_SIM" >/dev/null 2>&1 || true
+    xcrun simctl delete "$CREATED_SIM" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version)
+# The app's deployment target, from the project-level setting in project.yml.
+MIN_VERSION=$(awk -F'"' '/^[[:space:]]+IPHONEOS_DEPLOYMENT_TARGET:/ { print $2; exit }' "$IOS/project.yml")
+[ -n "$MIN_VERSION" ] || die "couldn't read IPHONEOS_DEPLOYMENT_TARGET from ios/project.yml."
+
+# A simulator with the name, on an iOS runtime from the deployment target up to the SDK's version.
+EXISTING=$(xcrun simctl list devices available -j \
+  | jq -r --arg name "$SIM_NAME" '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .key as $rt
+      | .value[] | select(.name == $name) | "\(.udid) \($rt)"] | .[]')
+while read -r udid runtime_id; do
+  [ -n "$udid" ] || continue
+  # Runtime identifiers end in iOS-<major>-<minor>.
+  version=$(echo "${runtime_id##*.iOS-}" | tr '-' '.')
+  if jq -en --arg v "$version" --arg min "$MIN_VERSION" --arg sdk "$SDK_VERSION" '
+      def ver: split(".") | map(tonumber) | .[0:2]; # major.minor: a 27.1.1 runtime fits the 27.1 SDK
+      ($v | ver) >= ($min | ver) and ($v | ver) <= ($sdk | ver)' >/dev/null; then
+    SIM_UDID=$udid
+    break
+  fi
+  log "skipping simulator \"$SIM_NAME\" ($udid): iOS $version is outside $MIN_VERSION to $SDK_VERSION"
+done <<<"$EXISTING"
+
+if [ -n "$SIM_UDID" ]; then
+  log "using the existing simulator \"$SIM_NAME\" ($SIM_UDID)"
+elif [ -n "$EXISTING" ]; then
+  die "the simulator named \"$SIM_NAME\" runs an iOS version outside $MIN_VERSION (the deployment target) to $SDK_VERSION (the SDK). Delete it or set PILLAR_TEST_SIMULATOR to another name."
+else
+  RUNTIMES=$(xcrun simctl list runtimes available -j)
+  # The runtime for the SDK's version, or else the newest one between the deployment target and it.
+  RUNTIME=$(echo "$RUNTIMES" | jq -c --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
+    def ver: split(".") | map(tonumber) | .[0:2]; # major.minor: a 27.1.1 runtime fits the 27.1 SDK
+    [.runtimes[] | select(.platform == "iOS" and .isAvailable)
+      | select((.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver))]
+    | sort_by(.version | ver) | last // empty')
+  [ -n "$RUNTIME" ] || die "no available iOS simulator runtime from iOS $MIN_VERSION (the deployment target) to $SDK_VERSION (the simulator SDK). Install one in Xcode's Components settings."
+  RUNTIME_ID=$(echo "$RUNTIME" | jq -r .identifier)
+  # The runtime lists the device types it supports, oldest first; take the newest iPhone.
+  DEVICE_TYPE=$(echo "$RUNTIME" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | last | .identifier // empty')
+  [ -n "$DEVICE_TYPE" ] || die "runtime $RUNTIME_ID supports no iPhone device type."
+  log "creating simulator \"$SIM_NAME\" ($DEVICE_TYPE, $RUNTIME_ID)"
+  SIM_UDID=$(xcrun simctl create "$SIM_NAME" "$DEVICE_TYPE" "$RUNTIME_ID")
+  CREATED_SIM=$SIM_UDID
+fi
+
+# --- Test -----------------------------------------------------------------------------------------------------
+
+RESULT="$BUILD/TestResults.xcresult"
+rm -rf "$RESULT"
+
+xcodebuild_test() {
+  xcodebuild test \
+    -project "$IOS/Pillar.xcodeproj" \
+    -scheme Pillar \
+    -destination "platform=iOS Simulator,id=$SIM_UDID" \
+    -derivedDataPath "$BUILD/DerivedData" \
+    -resultBundlePath "$RESULT" \
+    "$@"
+}
+
+log "testing on \"$SIM_NAME\" ($SIM_UDID)"
+if command -v xcbeautify >/dev/null; then
+  xcodebuild_test 2>&1 | xcbeautify --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)"
+else
+  xcodebuild_test
+fi
+log "passed"

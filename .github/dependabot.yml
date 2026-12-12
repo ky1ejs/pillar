@@ -2,6 +2,8 @@
 # arrives: gomod in /service, and the app's, if it has one.
 version: 2
 updates:
+  # The app (ios/project.yml) declares no Swift packages yet. The task that adds the first one adds a `swift`
+  # entry for directory /ios here.
   - package-ecosystem: github-actions
     directory: /
     schedule:
