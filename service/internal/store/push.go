@@ -94,17 +94,20 @@ const (
 // device. It reports true if this call claimed it, and otherwise the state
 // of the earlier claim.
 //
-// The claim's time is never earlier than feed.passed_at (FeedPassedKey). On a
-// clock that only moves forward that changes nothing; if the clock was set
-// back after a poll finished, it keeps the claim from reading as older than
-// the feed's last pass, which would let PrunePushes drop it while the feed
+// The claim's time is never earlier than feed.passed_at (FeedPassedKey), nor
+// than the moment a snooze for the message moved to returned. On a clock that
+// only moves forward that changes nothing; if the clock was set back, it
+// keeps the claim from reading as older than the feed's last pass or the
+// return's, which would let PrunePushes drop it while the feed or the return
 // retries.
 func (s *Store) ClaimDelivery(ctx context.Context, messageID, deviceID, kind string, t time.Time) (bool, string, error) {
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO push_deliveries (message_id, device_id, kind, state, claimed_at)
-		 VALUES (?, ?, ?, ?, max(?, COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = ?), 0)))
+		 VALUES (?, ?, ?, ?, max(?,
+		   COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = ?), 0),
+		   COALESCE((SELECT max(updated_at) FROM snoozes WHERE message_id = ? AND state = ?), 0)))
 		 ON CONFLICT DO NOTHING`,
-		messageID, deviceID, kind, Claimed, t.Unix(), FeedPassedKey)
+		messageID, deviceID, kind, Claimed, t.Unix(), FeedPassedKey, messageID, SnoozeReturned)
 	if err != nil {
 		return false, "", err
 	}

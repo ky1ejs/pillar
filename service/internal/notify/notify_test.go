@@ -728,6 +728,11 @@ func TestArrivalAlertIsOnePerMessageWhoeverAsks(t *testing.T) {
 func TestRetriedMessageKeepsItsClaimsAfterAClockSetBack(t *testing.T) {
 	h := newHarness(t, phone, pad)
 	ctx := context.Background()
+	// SetFeedPassed stands in for the poll that finished while the clock ran
+	// an hour fast: the feed stores a finished poll's start time with exactly
+	// this call (feed.Poll), and driving a Poll here would need the feed's
+	// whole Gmail harness. TestClaimsAgeOutOnlyOnceTheFeedHasPassedTheMessage
+	// in the feed package covers what Poll stores.
 	if err := h.store.SetFeedPassed(ctx, h.now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}

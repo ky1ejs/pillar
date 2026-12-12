@@ -261,3 +261,48 @@ func TestPrunePushesSurvivesAClockSetBack(t *testing.T) {
 		t.Fatal("the claim was never pruned once the feed had passed it")
 	}
 }
+
+// A snooze moves to returned while the clock runs fast and the clock is then
+// set back. The claims its retried alert makes must not read as older than
+// the return, or they are pruned while it still retries.
+func TestPrunePushesKeepsAReturnClaimAfterAClockSetBack(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	real := time.Unix(1_800_000_000, 0)
+	fast := real.Add(time.Hour)
+	s.SetFeedPassed(ctx, real.Add(-time.Minute))
+	s.PutSnooze(ctx, "t1", real, real.Add(-time.Hour))
+	z, _, _ := s.GetSnooze(ctx, "t1")
+	if ok, _, _ := s.ChooseReturn(ctx, z, []string{"m1"}, "m1", fast); !ok {
+		t.Fatal("ChooseReturn did not hold")
+	}
+	if ok, _ := s.AdvanceSnooze(ctx, z, SnoozeReturned, "m1", fast); !ok {
+		t.Fatal("AdvanceSnooze did not move")
+	}
+	// The clock is set back; the return's alert claims, then is retried.
+	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "phone", "snooze:1", real); !ok {
+		t.Fatal("claim failed")
+	}
+	s.SetFeedPassed(ctx, real.Add(8*24*time.Hour))
+	s.PrunePushes(ctx, real.Add(24*time.Hour))
+	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "phone", "snooze:1", real.Add(8*24*time.Hour)); ok {
+		t.Fatal("a returned snooze's claim was pruned after a clock set back")
+	}
+}
+
+// Documented behaviour for a clock set forward: a poll that finishes then
+// stores a time ahead of the real one, and a prune with a cutoff read from
+// the same clock can drop claims the feed has passed earlier than a week
+// after they were made. Nothing retries them, so nothing is sent twice.
+func TestPrunePushesAClockSetForwardPrunesPassedClaimsEarly(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	real := time.Unix(1_800_000_000, 0)
+	s.SetFeedPassed(ctx, real.Add(-2*24*time.Hour))
+	s.ClaimDelivery(ctx, "m1", "phone", "alert", real.Add(-24*time.Hour))
+	s.SetFeedPassed(ctx, real.Add(30*24*time.Hour))
+	s.PrunePushes(ctx, real.Add(23*24*time.Hour))
+	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", real); !ok {
+		t.Fatal("expected the passed claim to be pruned under a forward step")
+	}
+}
