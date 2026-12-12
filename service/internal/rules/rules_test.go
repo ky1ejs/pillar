@@ -1,0 +1,720 @@
+package rules
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ky1ejs/pillar/service/internal/feed"
+	"github.com/ky1ejs/pillar/service/internal/gmail"
+	"github.com/ky1ejs/pillar/service/internal/gmail/gmailtest"
+	"github.com/ky1ejs/pillar/service/internal/store"
+)
+
+// Fixture people, all made up. me@example.com is the account.
+const (
+	me      = "me@example.com"
+	vip     = "vip@example.com"
+	friend  = "friend@example.com"
+	ccd     = "copied@example.com"
+	bccd    = "hidden@example.com"
+	unknown = "stranger@example.com"
+	noreply = "no-reply@accounts.example.com"
+)
+
+const vipFile = `# VIPs
+
+People whose mail always breaks through. Prose lines like this are passed over.
+
+- vip@example.com
+* @partner.example.com
++ VIP2@Example.com
+- not an address
+`
+
+type harness struct {
+	t     *testing.T
+	gmail *gmailtest.Server
+	store *store.Store
+	logs  *bytes.Buffer
+	rules *Rules
+	now   time.Time
+	n     int
+	db    string // the store's file
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "vip.md"), []byte(vipFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(dir, "pillar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	h := &harness{t: t, gmail: gmailtest.New(t), store: st, logs: &bytes.Buffer{}, now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), db: filepath.Join(dir, "pillar.db")}
+	log := slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	h.rules = &Rules{
+		Gmail: h.gmail.GmailClient(),
+		Store: st,
+		VIP:   NewVIPList(filepath.Join(dir, "vip.md"), log),
+		Log:   log,
+		now:   func() time.Time { return h.now },
+	}
+	if _, err := h.rules.Gmail.CreateLabel(ctx, "Digest"); err != nil {
+		t.Fatal(err)
+	}
+	// Mail the account sent: to friend, copying ccd and blind-copying bccd,
+	// in a thread of its own.
+	h.gmail.Deliver(gmailtest.Message{ID: "sent1", ThreadID: "tsent", LabelIDs: []string{"SENT"}, Headers: []gmail.Header{
+		{Name: "From", Value: me}, {Name: "To", Value: "Friend <" + friend + ">"},
+		{Name: "Cc", Value: ccd}, {Name: "Bcc", Value: bccd}, {Name: "Subject", Value: "Plans"},
+	}, Body: "a body the service must never read"})
+	// A thread the account wrote in: a stranger's mail, then the account's reply.
+	h.gmail.Deliver(gmailtest.Message{ID: "w1", ThreadID: "w1", LabelIDs: []string{"INBOX"}, Headers: []gmail.Header{{Name: "From", Value: "orga@example.com"}}})
+	h.gmail.Deliver(gmailtest.Message{ID: "w2", ThreadID: "w1", LabelIDs: []string{"SENT"}, Headers: []gmail.Header{{Name: "From", Value: me}, {Name: "To", Value: "orga@example.com"}}})
+	// A thread the account never wrote in.
+	h.gmail.Deliver(gmailtest.Message{ID: "q1", ThreadID: "q1", LabelIDs: []string{"INBOX"}, Headers: []gmail.Header{{Name: "From", Value: unknown}}})
+	return h
+}
+
+// message delivers a fixture to the fake and reads it back as the change
+// feed hands it on: metadata with the feed's headers only.
+func (h *harness) message(from, subject, thread string, labels ...string) gmail.Message {
+	h.t.Helper()
+	h.n++
+	id := "m" + strings.Repeat("x", h.n)
+	if thread == "" {
+		thread = id
+	}
+	h.gmail.Deliver(gmailtest.Message{ID: id, ThreadID: thread, LabelIDs: append([]string{"INBOX"}, labels...),
+		Headers: []gmail.Header{{Name: "From", Value: from}, {Name: "To", Value: me}, {Name: "Subject", Value: subject}},
+		Snippet: "a snippet the service must never read", Body: "a body the service must never read"})
+	m, err := h.rules.Gmail.Metadata(context.Background(), id, feed.Headers...)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return m
+}
+
+func (h *harness) decide(m gmail.Message) Decision {
+	h.t.Helper()
+	d, err := h.rules.Decide(context.Background(), m)
+	if err != nil {
+		h.t.Fatalf("decide: %v", err)
+	}
+	return d
+}
+
+func (h *harness) searches() int {
+	n := 0
+	for _, c := range h.gmail.Calls() {
+		if c.Method == "GET" && strings.HasSuffix(c.Path, "/messages") {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRules(t *testing.T) {
+	type msg struct {
+		from, subject, thread string
+		labels                []string
+	}
+	cases := []struct {
+		name  string
+		muted []string
+		msg   msg
+		want  Decision
+	}{
+		// FR-1: only mail the rules pass notifies.
+		{"FR-1 Promotions from an unknown sender is silent", nil,
+			msg{unknown, "20% off this weekend", "", []string{"CATEGORY_PROMOTIONS"}}, Decision{Silent, ReasonBulkCategory}},
+		{"FR-1 mail no rule matches is silent", nil,
+			msg{"Stranger <" + unknown + ">", "Hello", "", nil}, Decision{Silent, ReasonNoRule}},
+		{"FR-1 a From with no plain address matches no sender rule", nil,
+			msg{"undisclosed-recipients:;", "Hello", "", nil}, Decision{Silent, ReasonNoRule}},
+
+		// FR-2, DR rule 1: VIPs and threads the account wrote in are time-sensitive.
+		{"FR-2 a VIP address is time-sensitive", nil,
+			msg{"A Vip <" + vip + ">", "Call me", "", nil}, Decision{TimeSensitive, ReasonVIP}},
+		{"FR-2 VIP addresses match without regard to case", nil,
+			msg{"VIP2@EXAMPLE.COM", "Call me", "", nil}, Decision{TimeSensitive, ReasonVIP}},
+		{"FR-2 a VIP @domain covers its subdomains", nil,
+			msg{"someone@mail.partner.example.com", "Contract", "", nil}, Decision{TimeSensitive, ReasonVIP}},
+		{"FR-2 a VIP outranks rule 3's categories", nil,
+			msg{vip, "Our newsletter", "", []string{"CATEGORY_PROMOTIONS"}}, Decision{TimeSensitive, ReasonVIP}},
+		{"FR-2 a new message in a thread the account wrote in is time-sensitive", nil,
+			msg{"orga@example.com", "Re: Plans", "w1", nil}, Decision{TimeSensitive, ReasonThreadReply}},
+		{"FR-2 a thread reply outranks rule 3's categories", nil,
+			msg{"orga@example.com", "Re: Plans", "w1", []string{"CATEGORY_UPDATES"}}, Decision{TimeSensitive, ReasonThreadReply}},
+		{"FR-2 a thread the account never wrote in is not a reason", nil,
+			msg{"other@example.com", "Re: Hello", "q1", nil}, Decision{Silent, ReasonNoRule}},
+
+		// FR-3, DR rule 2: senders the account has written to notify at normal level.
+		{"FR-3 a sender the account wrote to notifies", nil,
+			msg{"Friend <" + friend + ">", "Dinner?", "", nil}, Decision{Normal, ReasonWroteTo}},
+		{"FR-3 a sender the account copied notifies", nil,
+			msg{ccd, "Dinner?", "", nil}, Decision{Normal, ReasonWroteTo}},
+		{"FR-3 a sender the account blind-copied notifies", nil,
+			msg{bccd, "Dinner?", "", nil}, Decision{Normal, ReasonWroteTo}},
+		{"FR-3 rule 2 outranks rule 3's categories", nil,
+			msg{friend, "Our shop's sale", "", []string{"CATEGORY_PROMOTIONS"}}, Decision{Normal, ReasonWroteTo}},
+
+		// D7: Gmail's IMPORTANT label is no signal.
+		{"D7 IMPORTANT from an unknown sender is silent", nil,
+			msg{unknown, "Hello", "", []string{"IMPORTANT"}}, Decision{Silent, ReasonNoRule}},
+		{"D7 IMPORTANT Promotions mail is silent", nil,
+			msg{unknown, "Deals", "", []string{"IMPORTANT", "CATEGORY_PROMOTIONS"}}, Decision{Silent, ReasonBulkCategory}},
+
+		// FR-4, DR rule 3: bulk mail is silent, but for sign-in codes and bookings.
+		{"FR-4 Social is silent", nil,
+			msg{unknown, "You have a new follower", "", []string{"CATEGORY_SOCIAL"}}, Decision{Silent, ReasonBulkCategory}},
+		{"FR-4 Forums is silent", nil,
+			msg{unknown, "[group] New topic", "", []string{"CATEGORY_FORUMS"}}, Decision{Silent, ReasonBulkCategory}},
+		{"FR-4 Updates is silent", nil,
+			msg{unknown, "Your statement is ready", "", []string{"CATEGORY_UPDATES"}}, Decision{Silent, ReasonBulkCategory}},
+		{"FR-4 a no-reply sender is silent", nil,
+			msg{"Shop <noreply@shop.example.com>", "We miss you", "", nil}, Decision{Silent, ReasonNoReply}},
+		{"FR-4 a do-not-reply sender is silent", nil,
+			msg{"do_not_reply-billing@shop.example.com", "Receipt", "", nil}, Decision{Silent, ReasonNoReply}},
+		{"FR-4 a sign-in code from a no-reply sender notifies", nil,
+			msg{"Example Accounts <" + noreply + ">", "Your verification code", "", nil}, Decision{Normal, ReasonSignInCode}},
+		{"FR-4 a sign-in code in Updates notifies", nil,
+			msg{noreply, "482913 is your Example login code", "", []string{"CATEGORY_UPDATES"}}, Decision{Normal, ReasonSignInCode}},
+		{"FR-4 a booking from a no-reply sender notifies", nil,
+			msg{"noreply@trains.example.com", "Booking confirmed: London to Leeds", "", nil}, Decision{Normal, ReasonBooking}},
+		{"FR-4 a booking in Promotions notifies", nil,
+			msg{"reservations@hotel.example.com", "Confirmation of your stay", "", []string{"CATEGORY_PROMOTIONS"}}, Decision{Normal, ReasonBooking}},
+		{"FR-4 a booking-flavoured promotion stays silent", nil,
+			msg{"deals@travel.example.com", "Complete your booking and save 20%", "", []string{"CATEGORY_PROMOTIONS"}}, Decision{Silent, ReasonBulkCategory}},
+
+		// D6: digest mail is ignored.
+		{"D6 mail carrying the Digest label is ignored", nil,
+			msg{unknown, "Weekly roundup", "", []string{"Label_9"}}, Decision{Silent, ReasonDigest}},
+		{"D6 the Digest label outranks a VIP", nil,
+			msg{vip, "Weekly roundup", "", []string{"Label_9"}}, Decision{Silent, ReasonDigest}},
+
+		// FR-8: nothing overrides mute.
+		{"FR-8 a muted VIP is silent", []string{vip},
+			msg{vip, "Call me", "", nil}, Decision{Silent, ReasonMuted}},
+		{"FR-8 a muted sender the account wrote to is silent", []string{"Friend <" + friend + ">"},
+			msg{friend, "Dinner?", "", nil}, Decision{Silent, ReasonMuted}},
+		{"FR-8 a muted sender's reply in a thread the account wrote in is silent", []string{"ORGA@example.com"},
+			msg{"orga@example.com", "Re: Plans", "w1", nil}, Decision{Silent, ReasonMuted}},
+		{"FR-8 a muted sender's sign-in code is silent", []string{noreply},
+			msg{noreply, "Your verification code", "", nil}, Decision{Silent, ReasonMuted}},
+		{"FR-8 muting one sender leaves others alone", []string{unknown},
+			msg{vip, "Call me", "", nil}, Decision{TimeSensitive, ReasonVIP}},
+
+		{"mail the account sent itself is silent", nil,
+			msg{me, "Note to self", "", []string{"SENT"}}, Decision{Silent, ReasonOwnMail}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			for _, s := range c.muted {
+				if err := h.rules.MuteSender(context.Background(), s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			labels := slices.Clone(c.msg.labels)
+			// The fake numbers user labels; resolve the digest label's id.
+			for i, l := range labels {
+				if l == "Label_9" {
+					labels[i] = h.digestID()
+				}
+			}
+			m := h.message(c.msg.from, c.msg.subject, c.msg.thread, labels...)
+			if got := h.decide(m); got != c.want {
+				t.Errorf("decision = %+v, want %+v", got, c.want)
+			}
+			for _, call := range h.gmail.Calls() {
+				if strings.Contains(call.Query, "format=full") || strings.Contains(call.Query, "format=raw") {
+					t.Errorf("asked Gmail for a body: %s %s?%s", call.Method, call.Path, call.Query)
+				}
+			}
+		})
+	}
+}
+
+func (h *harness) digestID() string {
+	labels, err := h.rules.Gmail.Labels(context.Background())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, l := range labels {
+		if l.Name == "Digest" {
+			return l.ID
+		}
+	}
+	h.t.Fatal("no Digest label")
+	return ""
+}
+
+func TestD6DigestLabelNameIsConfigurable(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	l, err := h.rules.Gmail.CreateLabel(ctx, "Bulk reading")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.rules.DigestLabel = "bulk reading"
+	if got := h.decide(h.message(vip, "Roundup", "", l.ID)); got != (Decision{Silent, ReasonDigest}) {
+		t.Errorf("mail with the configured label: %+v, want digest", got)
+	}
+	// The default label is no longer the digest label.
+	if got := h.decide(h.message(vip, "Roundup", "", h.digestID())); got != (Decision{TimeSensitive, ReasonVIP}) {
+		t.Errorf("mail with the default label: %+v, want vip", got)
+	}
+}
+
+func TestD6DigestLabelIsLookedUpHourly(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.rules.DigestLabel = "Later digest"
+	h.decide(h.message(unknown, "Hi", ""))
+	l, err := h.rules.Gmail.CreateLabel(ctx, "Later digest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := h.decide(h.message(unknown, "Hi", "", l.ID)); got.Reason == ReasonDigest {
+		t.Errorf("a label made within the hour took effect before the next lookup")
+	}
+	h.now = h.now.Add(labelFor)
+	if got := h.decide(h.message(unknown, "Hi", "", l.ID)); got.Reason != ReasonDigest {
+		t.Errorf("after an hour: %+v, want digest", got)
+	}
+}
+
+func TestFR3WroteToIsCachedInTheStore(t *testing.T) {
+	h := newHarness(t)
+	if got := h.decide(h.message(friend, "Hi", "")); got.Reason != ReasonWroteTo {
+		t.Fatalf("got %+v", got)
+	}
+	if got := h.decide(h.message(unknown, "Hi", "")); got.Reason != ReasonNoRule {
+		t.Fatalf("got %+v", got)
+	}
+	if n := h.searches(); n != 2 {
+		t.Fatalf("searches = %d, want 2", n)
+	}
+
+	// A new Rules over the same store, as after a restart, asks Gmail nothing.
+	h.rules = &Rules{Gmail: h.rules.Gmail, Store: h.store, VIP: h.rules.VIP, Log: h.rules.Log, now: h.rules.now}
+	h.decide(h.message(friend, "Hi", ""))
+	h.decide(h.message(unknown, "Hi", ""))
+	if n := h.searches(); n != 2 {
+		t.Fatalf("searches after restart = %d, want 2", n)
+	}
+
+	// The account writes to the stranger. A "no" is asked again after a day.
+	h.gmail.Deliver(gmailtest.Message{ID: "sent2", LabelIDs: []string{"SENT"}, Headers: []gmail.Header{{Name: "To", Value: unknown}}})
+	h.now = h.now.Add(notWroteToFor - time.Minute)
+	if got := h.decide(h.message(unknown, "Hi", "")); got.Reason != ReasonNoRule {
+		t.Errorf("within a day: %+v, want the cached no", got)
+	}
+	h.now = h.now.Add(time.Minute)
+	if got := h.decide(h.message(unknown, "Hi", "")); got.Reason != ReasonWroteTo {
+		t.Errorf("after a day: %+v, want wrote_to", got)
+	}
+	// A "yes" stands for 30 days.
+	before := h.searches()
+	h.now = h.now.Add(wroteToFor - time.Hour)
+	h.decide(h.message(friend, "Hi", ""))
+	if h.searches() != before+1 {
+		// friend's yes was cached at the start, over 30 days ago by now.
+		t.Errorf("an expired yes was not asked again")
+	}
+	h.now = h.now.Add(wroteToFor - time.Hour)
+	h.decide(h.message(friend, "Hi", ""))
+	if h.searches() != before+1 {
+		t.Errorf("a cached yes was asked again within 30 days")
+	}
+}
+
+func TestThreadStarterAsksGmailNoThread(t *testing.T) {
+	h := newHarness(t)
+	h.decide(h.message(unknown, "Hi", ""))
+	for _, c := range h.gmail.Calls() {
+		if strings.Contains(c.Path, "/threads/") {
+			t.Errorf("a thread's first message fetched its thread: %s", c.Path)
+		}
+	}
+}
+
+func TestMuteSenderNeedsAnAddress(t *testing.T) {
+	h := newHarness(t)
+	for _, from := range []string{"", "not an address", "undisclosed-recipients:;"} {
+		if err := h.rules.MuteSender(context.Background(), from); err == nil {
+			t.Errorf("MuteSender(%q) succeeded", from)
+		}
+	}
+}
+
+// An address outside plainAddrRe, such as one with an apostrophe, can still be
+// a VIP and be muted; it is only never put into a search.
+func TestFR8AddressOutsideTheSearchPatternCanBeListedAndMuted(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	const pat = "Pat O'Brien <pat.o'brien@example.com>"
+	if err := os.WriteFile(h.rules.VIP.path, []byte("- pat.o'brien@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.decide(h.message(pat, "Hi", "")); got != (Decision{TimeSensitive, ReasonVIP}) {
+		t.Errorf("listed: %+v, want vip", got)
+	}
+	if err := os.WriteFile(h.rules.VIP.path, []byte("- someone@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.decide(h.message(pat, "Your verification code", "")); got != (Decision{Normal, ReasonSignInCode}) {
+		t.Errorf("unlisted: %+v, want sign_in_code", got)
+	}
+	if n := h.searches(); n != 0 {
+		t.Errorf("searched Gmail %d times for an address outside plainAddrRe", n)
+	}
+	if err := h.rules.MuteSender(ctx, pat); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.decide(h.message(pat, "Your verification code", "")); got != (Decision{Silent, ReasonMuted}) {
+		t.Errorf("muted: %+v, want muted", got)
+	}
+}
+
+// The feed hands each new message to Handle, which logs one decision per
+// message with its id, level and reason code, and no mail content.
+func TestHandleLogsOnlyIDAndReason(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	fd := &feed.Feed{Gmail: h.rules.Gmail, Store: h.store, Handle: h.rules.Handle, Log: h.rules.Log}
+	if err := fd.Poll(ctx); err != nil { // stores the current history id
+		t.Fatal(err)
+	}
+	h.message("A Vip <"+vip+">", "Secret subject words", "")
+	h.message(noreply, "Your verification code", "", "CATEGORY_UPDATES")
+	h.message(unknown, "Huge sale", "", "CATEGORY_PROMOTIONS")
+	h.logs.Reset()
+	if err := fd.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(h.logs.String()), "\n") {
+		var e map[string]any
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("bad log line %q: %v", line, err)
+		}
+		if e["msg"] != "notification decision" {
+			continue
+		}
+		keys := slices.Sorted(maps.Keys(e))
+		if want := []string{"level", "message_id", "msg", "notify", "reason", "time"}; !slices.Equal(keys, want) {
+			t.Errorf("decision log keys = %v, want %v", keys, want)
+		}
+		got = append(got, e["notify"].(string)+"/"+e["reason"].(string))
+	}
+	want := []string{"time_sensitive/vip", "normal/sign_in_code", "silent/bulk_category"}
+	if !slices.Equal(got, want) {
+		t.Errorf("decisions = %v, want %v", got, want)
+	}
+	for _, s := range []string{"vip@", "example.com", "Secret", "verification", "sale", "snippet", "body"} {
+		if strings.Contains(h.logs.String(), s) {
+			t.Errorf("logs hold %q: %s", s, h.logs)
+		}
+	}
+}
+
+func TestExceptionDetection(t *testing.T) {
+	cases := []struct {
+		subject string
+		want    Reason // "" for neither
+	}{
+		// Sign-in codes.
+		{"Your verification code", ReasonSignInCode},
+		{"Your Example sign-in code", ReasonSignInCode},
+		{"Your login code for Example", ReasonSignInCode},
+		{"Log-in code: 381920", ReasonSignInCode},
+		{"Security code for your account", ReasonSignInCode},
+		{"Your one-time passcode", ReasonSignInCode},
+		{"Your code is 482913", ReasonSignInCode},
+		{"Your Example code: 482913", ReasonSignInCode},
+		{"Your passcode is 4829", ReasonSignInCode},
+		{"Your one-time password", ReasonSignInCode},
+		{"Two-factor code", ReasonSignInCode},
+		{"Your OTP for Example Bank", ReasonSignInCode},
+		{"482913 is your Example code", ReasonSignInCode},
+		{"482913 is your Example verification code", ReasonSignInCode},
+		// Bookings.
+		{"Booking confirmed: London to Leeds", ReasonBooking},
+		{"Your booking confirmation", ReasonBooking},
+		{"Reservation confirmation #A1B2C3", ReasonBooking},
+		{"Booking reference ABC123", ReasonBooking},
+		{"Confirmation of your stay at Hotel Example", ReasonBooking},
+		{"Confirmed: your table for two", ReasonBooking},
+		{"Your flight is confirmed", ReasonBooking},
+		{"Your boarding pass for EX123", ReasonBooking},
+		{"Your e-tickets", ReasonBooking},
+		{"Your itinerary for Friday", ReasonBooking},
+		{"Your trip itinerary", ReasonBooking},
+		// Neither.
+		{"Book now and save", ""},
+		{"Complete your booking and save 20%", ""},
+		{"Codes for 20% off", ""},
+		{"Use code SAVE20 at checkout", ""},
+		{"Your weekly summary", ""},
+		{"Hotels near you from £40", ""},
+		{"Topic: login trouble", ""},
+		{"Plan your itinerary: 30% off flights", ""},
+		{"Your trip is confirmed - add a car for less", ""},
+		{"Change your passcode settings", ""},
+		{"Your discount code is 2024", ""},
+		{"Your booking is confirmed: save 10% on your next stay", ""},
+	}
+	for _, c := range cases {
+		if got, _ := exception(c.subject); got != c.want {
+			t.Errorf("%q: got %q, want %q", c.subject, got, c.want)
+		}
+	}
+}
+
+func TestNoReply(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"noreply@example.com":         true,
+		"no-reply@example.com":        true,
+		"no_reply@example.com":        true,
+		"no.reply@example.com":        true,
+		"donotreply@example.com":      true,
+		"do-not-reply@example.com":    true,
+		"noreply-billing@example.com": true,
+		"no-reply+tag@example.com":    true,
+		"reply@example.com":           false,
+		"nora@example.com":            false,
+		"noreplyneeded@example.com":   false,
+		"support-noreply@example.com": true,
+		"friend@noreply.example.com":  false,
+	} {
+		if got := isNoReply(addr); got != want {
+			t.Errorf("isNoReply(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+// Under the change feed's limit on attempts, only Gmail refusing a call this
+// message asked for counts. A retryable Gmail error reaches the feed as
+// retryable, and a store error as transient; neither skips the message.
+func TestOnlyErrorsAboutTheMessageCountTowardTheFeedsLimit(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.decide(h.message(vip, "Warm the label lookup", "")) // labels.list is now cached
+	fd := &feed.Feed{Gmail: h.rules.Gmail, Store: h.store, Handle: h.rules.Handle, Log: h.rules.Log, MaxAttempts: 1}
+	if err := fd.Poll(ctx); err != nil { // stores the current history id
+		t.Fatal(err)
+	}
+
+	// A 503 on the sender's search: retryable, never counted.
+	a := h.message(unknown, "Hello", "")
+	h.gmail.FailNext(0, 0, http.StatusServiceUnavailable) // history and metadata pass, the search fails
+	err := fd.Poll(ctx)
+	if !gmail.Retryable(err) {
+		t.Fatalf("poll = %v, want a retryable error", err)
+	}
+	if _, skipped, _ := h.store.Skipped(ctx, a.ID); skipped {
+		t.Fatal("a retryable search error skipped the message")
+	}
+	if calls := h.gmail.Calls(); !strings.HasSuffix(calls[len(calls)-1].Path, "/messages") {
+		t.Fatal("the 503 did not land on the search")
+	}
+	if err := fd.Poll(ctx); err != nil {
+		t.Fatalf("poll after the 503 passed: %v", err)
+	}
+	if done, _ := h.store.Emitted(ctx, a.ID); !done {
+		t.Fatal("the message was not handled once the search worked")
+	}
+
+	// A 400 on the sender's search is Gmail refusing this message's call: it
+	// counts, and at the limit the message is skipped.
+	b := h.message("other@example.com", "Hello", "")
+	h.gmail.FailNext(0, 0, http.StatusBadRequest)
+	if err := fd.Poll(ctx); err != nil {
+		t.Fatalf("poll = %v, want the skip to let it go on", err)
+	}
+	if reason, skipped, _ := h.store.Skipped(ctx, b.ID); !skipped || reason != "handler_error" {
+		t.Errorf("a refused search: skipped=%v reason=%q, want handler_error", skipped, reason)
+	}
+
+	// A failing store is transient; so is a failing label lookup.
+	broken, err := store.Open(ctx, filepath.Join(t.TempDir(), "broken.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken.Close()
+	r := &Rules{Gmail: h.rules.Gmail, Store: broken, VIP: h.rules.VIP, Log: h.rules.Log}
+	if err := r.Handle(ctx, h.message(vip, "Hi", "")); !feed.IsTransient(err) {
+		t.Errorf("store error: %v, want transient", err)
+	}
+	r = &Rules{Gmail: h.rules.Gmail, Store: h.store, VIP: h.rules.VIP, Log: h.rules.Log}
+	m := h.message(vip, "Hi", "")
+	h.gmail.FailNext(http.StatusForbidden)
+	if err := r.Handle(ctx, m); !feed.IsTransient(err) {
+		t.Errorf("label lookup error: %v, want transient", err)
+	}
+	// A Gmail error that is no answer from Gmail, such as a token error.
+	r = &Rules{Gmail: gmail.New(h.gmail.Server.Client(), h.gmail.BaseURL(), badTokens{}), Store: h.store, VIP: h.rules.VIP, Log: h.rules.Log}
+	if err := r.Handle(ctx, h.message(vip, "Hi", "")); !feed.IsTransient(err) {
+		t.Errorf("token error: %v, want transient", err)
+	}
+}
+
+type badTokens struct{}
+
+func (badTokens) AccessToken(context.Context) (string, error) {
+	return "", errors.New("token refresh failed")
+}
+
+// tokensFor is a token source that gives the fake's token for its first ok
+// calls and fails after, as a token that stops refreshing would.
+type tokensFor struct {
+	mu sync.Mutex
+	ok int
+}
+
+func (s *tokensFor) AccessToken(context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ok == 0 {
+		return "", errors.New("token refresh failed")
+	}
+	s.ok--
+	return gmailtest.AccessToken, nil
+}
+
+// pollTransient runs one feed poll with a limit of one attempt over a message
+// delivered by deliver, and checks the error is transient and the message
+// not skipped. The feed's own Gmail client always works; r's may not.
+func (h *harness) pollTransient(r *Rules, deliver func() gmail.Message) {
+	h.t.Helper()
+	ctx := context.Background()
+	fd := &feed.Feed{Gmail: h.gmail.GmailClient(), Store: h.store, Handle: r.Handle, Log: r.Log, MaxAttempts: 1}
+	if err := fd.Poll(ctx); err != nil { // stores the current history id
+		h.t.Fatal(err)
+	}
+	m := deliver()
+	if err := fd.Poll(ctx); !feed.IsTransient(err) {
+		h.t.Errorf("poll = %v, want a transient error", err)
+	}
+	if _, skipped, _ := h.store.Skipped(ctx, m.ID); skipped {
+		h.t.Error("a failure not about the message skipped it")
+	}
+}
+
+// The paths past the label lookup: a token error on the sender's search and
+// on the thread fetch, a 401 or permission 403 on either, and a store error
+// reading or writing the sent_to cache. None is about the message.
+func TestDependencyErrorsPastTheLabelLookupNeverSkip(t *testing.T) {
+	ctx := context.Background()
+	// warmed returns Rules over a client whose token works only for the
+	// label lookup a first decision makes.
+	warmed := func(h *harness) *Rules {
+		r := &Rules{Gmail: gmail.New(h.gmail.Server.Client(), h.gmail.BaseURL(), &tokensFor{ok: 1}), Store: h.store, VIP: h.rules.VIP, Log: h.rules.Log}
+		if d, err := r.Decide(ctx, h.message(vip, "Warm the label lookup", "")); err != nil || d.Reason != ReasonVIP {
+			t.Fatalf("warm-up: %+v, %v", d, err)
+		}
+		return r
+	}
+	t.Run("token error on the search", func(t *testing.T) {
+		h := newHarness(t)
+		h.t = t
+		h.pollTransient(warmed(h), func() gmail.Message { return h.message(unknown, "Hello", "") })
+	})
+	t.Run("token error on the thread", func(t *testing.T) {
+		h := newHarness(t)
+		h.t = t
+		h.pollTransient(warmed(h), func() gmail.Message { return h.message("other@example.com", "Re: Hello", "q1") })
+	})
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(fmt.Sprintf("%d on the search", status), func(t *testing.T) {
+			h := newHarness(t)
+			h.t = t
+			h.decide(h.message(vip, "Warm the label lookup", ""))
+			h.pollTransient(h.rules, func() gmail.Message {
+				m := h.message(unknown, "Hello", "")
+				h.gmail.FailNext(0, 0, status) // history and metadata pass
+				return m
+			})
+		})
+		t.Run(fmt.Sprintf("%d on the thread", status), func(t *testing.T) {
+			h := newHarness(t)
+			h.t = t
+			h.decide(h.message(vip, "Warm the label lookup", ""))
+			h.pollTransient(h.rules, func() gmail.Message {
+				m := h.message("other@example.com", "Re: Hello", "q1")
+				h.gmail.FailNext(0, 0, status)
+				return m
+			})
+		})
+	}
+	// sqlStmt changes the store's file under it through a second connection.
+	sqlStmt := func(h *harness, stmt string) {
+		db, err := sql.Open("sqlite", h.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("store error reading sent_to", func(t *testing.T) {
+		h := newHarness(t)
+		h.t = t
+		h.decide(h.message(vip, "Warm the label lookup", ""))
+		sqlStmt(h, "DROP TABLE sent_to")
+		h.pollTransient(h.rules, func() gmail.Message { return h.message(unknown, "Hello", "") })
+	})
+	t.Run("store error writing sent_to", func(t *testing.T) {
+		h := newHarness(t)
+		h.t = t
+		h.decide(h.message(vip, "Warm the label lookup", ""))
+		// A view reads as empty and refuses writes.
+		sqlStmt(h, "DROP TABLE sent_to; CREATE VIEW sent_to AS SELECT '' AS address, 0 AS wrote, 0 AS checked_at WHERE 0")
+		h.pollTransient(h.rules, func() gmail.Message { return h.message(unknown, "Hello", "") })
+	})
+}
+
+// A thread deleted between the feed's metadata read and threads.get is no
+// reason to stop: the rules go on without it and the poll moves past.
+func TestThreadGoneFallsThroughToLaterRules(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.decide(h.message(vip, "Warm the label lookup", ""))
+	fd := &feed.Feed{Gmail: h.gmail.GmailClient(), Store: h.store, Handle: h.rules.Handle, Log: h.rules.Log, MaxAttempts: 1}
+	if err := fd.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m := h.message("other@example.com", "Your verification code", "q1")
+	h.logs.Reset()
+	h.gmail.FailNext(0, 0, http.StatusNotFound) // history and metadata pass; threads.get answers 404
+	if err := fd.Poll(ctx); err != nil {
+		t.Fatalf("poll = %v, want nil", err)
+	}
+	if done, _ := h.store.Emitted(ctx, m.ID); !done {
+		t.Error("the message was not handled")
+	}
+	if !strings.Contains(h.logs.String(), `"reason":"sign_in_code"`) {
+		t.Errorf("want a sign_in_code decision; logs:\n%s", h.logs)
+	}
+}

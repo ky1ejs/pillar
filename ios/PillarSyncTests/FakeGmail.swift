@@ -1,0 +1,405 @@
+import Foundation
+import PillarStore
+@testable import PillarSync
+
+/// An in-memory Gmail mailbox served to `GmailClient` through a `URLProtocol` stub. It answers the calls the sync
+/// engine makes, keeps Gmail's history as the mailbox changes, records every call, and can be told to fail or
+/// slow down chosen calls. Each fake has its own host, so tests running in parallel don't share one.
+///
+/// Every person in it is made up, on example.com.
+final class FakeGmail: @unchecked Sendable {
+    struct Call: Equatable {
+        /// The path under the mailbox root, such as `threads/t1` or `history`.
+        var path: String
+        var query: [String: String]
+        var authorization: String?
+    }
+
+    struct Mail {
+        var id: String
+        var threadID: String
+        var labels: Set<String>
+        var minutes: Int
+        var from: EmailAddress
+        var subject: String
+        var text: String
+        var html: String?
+
+        var isHidden: Bool { !labels.isDisjoint(with: [Label.trashID, Label.spamID, Label.draftID]) }
+    }
+
+    static let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
+    static let bruno = EmailAddress(name: "Bruno Quill", address: "bruno@example.com")
+    static let me = EmailAddress(name: "Sam Tester", address: "sam@example.com")
+
+    let baseURL: URL
+    let session: URLSession
+
+    private let lock = NSLock()
+    private var mail: [String: Mail] = [:]
+    /// History records, oldest first, as JSON objects.
+    private var history: [[String: Any]] = []
+    private var currentHistoryID = 1000
+    /// `history.list` from an id below this answers 404.
+    private var oldestHistoryID = 1000
+    private var recorded: [Call] = []
+    private var failures: [String: [(status: Int, retryAfter: String?, reason: String?)]] = [:]
+    private var delays: [String: TimeInterval] = [:]
+    private var unlisted = Set<String>()
+    private var hooks: [(path: String, skip: Int, action: @Sendable () -> Void)] = []
+    /// When set, `history.list` names messages without their thread id.
+    var historyOmitsThreadIDs: Bool {
+        get { locked { omitsThreadIDs } }
+        set { locked { omitsThreadIDs = newValue } }
+    }
+    /// When set, `history.list` gives each message's labels as they are now, not as they were at the record.
+    var historyShowsCurrentLabels: Bool {
+        get { locked { showsCurrentLabels } }
+        set { locked { showsCurrentLabels = newValue } }
+    }
+    private var omitsThreadIDs = false
+    private var showsCurrentLabels = false
+
+    init() {
+        let host = "\(UUID().uuidString.lowercased()).gmail.test"
+        baseURL = URL(string: "https://\(host)/gmail/v1/users/me/")!
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FakeGmailProtocol.self]
+        session = URLSession(configuration: configuration)
+        FakeGmailProtocol.register(self, host: host)
+    }
+
+    func client(
+        tokens: any AccessTokenProvider = FixedToken(),
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { _ in }
+    ) -> GmailClient {
+        GmailClient(tokens: tokens, baseURL: baseURL, session: session, retry: .init(sleep: sleep))
+    }
+
+    // MARK: Mailbox changes, each recorded in the history as Gmail would
+
+    var historyID: Int { locked { currentHistoryID } }
+
+    /// Every call so far, in order.
+    var calls: [Call] { locked { recorded } }
+
+    func clearCalls() { locked { recorded = [] } }
+
+    func add(
+        _ id: String, thread: String, minutes: Int, from: EmailAddress = ada, subject: String = "Lunch on Friday",
+        labels: Set<String> = [Label.inboxID, Label.unreadID], text: String? = nil, html: String? = nil
+    ) {
+        locked {
+            let message = Mail(
+                id: id, threadID: thread, labels: labels, minutes: minutes, from: from, subject: subject,
+                text: text ?? "Text of \(id)", html: html)
+            mail[id] = message
+            record(["messagesAdded": [["message": ref(message)]]])
+        }
+    }
+
+    func addLabels(_ labels: [String], to id: String) {
+        locked {
+            mail[id]?.labels.formUnion(labels)
+            record(["labelsAdded": [["message": ref(mail[id]!), "labelIds": labels]]])
+        }
+    }
+
+    func removeLabels(_ labels: [String], from id: String) {
+        locked {
+            mail[id]?.labels.subtract(labels)
+            record(["labelsRemoved": [["message": ref(mail[id]!), "labelIds": labels]]])
+        }
+    }
+
+    /// Removes `INBOX` from every message of the thread, as archiving in Gmail's web client does.
+    func archive(thread: String) {
+        let ids = locked { mail.values.filter { $0.threadID == thread }.map(\.id).sorted() }
+        for id in ids { removeLabels([Label.inboxID], from: id) }
+    }
+
+    /// Deletes a message for good.
+    func delete(_ id: String) {
+        locked {
+            guard let message = mail.removeValue(forKey: id) else { return }
+            record(["messagesDeleted": [["message": ref(message)]]])
+        }
+    }
+
+    /// Drops the history before now, so `history.list` from any earlier id answers 404, as after about a week
+    /// offline. History from the current id on stays available.
+    func expireHistory() {
+        locked { oldestHistoryID = currentHistoryID }
+    }
+
+    /// Leaves `thread` out of `threads.list` while it stays in the inbox, as a listing that shifts between pages
+    /// can.
+    func hideFromListing(_ thread: String) {
+        locked { _ = unlisted.insert(thread) }
+    }
+
+    /// The next calls to `path` answer these statuses, one call each, before it answers normally again. Each
+    /// failure sends `retryAfter` as its `Retry-After` header, and `reason` as its error reason, if given.
+    func fail(_ path: String, with statuses: [Int], retryAfter: String? = nil, reason: String? = nil) {
+        locked { failures[path, default: []].append(contentsOf: statuses.map { ($0, retryAfter, reason) }) }
+    }
+
+    /// Runs `action` once, when a call to `path` arrives after `skipping` earlier ones, before that call is answered.
+    /// The call then answers from the mailbox as `action` left it. Lets a test change the mailbox, or cancel a sync,
+    /// at an exact point in a sync.
+    func onCall(_ path: String, skipping: Int = 0, _ action: @escaping @Sendable () -> Void) {
+        locked { hooks.append((path, skipping, action)) }
+    }
+
+    /// The threads Gmail shows in the inbox: those with a message labelled `INBOX` that isn't trashed, spam or a
+    /// draft, as the store decides.
+    var inboxThreadIDs: Set<String> {
+        locked { Set(mail.values.filter { $0.labels.contains(Label.inboxID) && !$0.isHidden }.map(\.threadID)) }
+    }
+
+    /// Each message of the thread with its labels.
+    func labels(inThread thread: String) -> [String: Set<String>] {
+        locked {
+            Dictionary(uniqueKeysWithValues: mail.values.filter { $0.threadID == thread }.map { ($0.id, $0.labels) })
+        }
+    }
+
+    /// Calls to `path` take this long to answer.
+    func delay(_ path: String, by seconds: TimeInterval) {
+        locked { delays[path] = seconds }
+    }
+
+    // MARK: Serving
+
+    func respond(to request: URLRequest) -> (status: Int, headers: [String: String], body: Data) {
+        let url = request.url!
+        let path = String(url.path.dropFirst(baseURL.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let query = Dictionary(
+            (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") },
+            uniquingKeysWith: { _, last in last })
+
+        let due: [@Sendable () -> Void] = locked {
+            let due = hooks.filter { $0.path == path && $0.skip == 0 }.map(\.action)
+            hooks.removeAll { $0.path == path && $0.skip == 0 }
+            for index in hooks.indices where hooks[index].path == path { hooks[index].skip -= 1 }
+            return due
+        }
+        for action in due { action() }
+
+        let (delay, result): (TimeInterval, (Int, [String: String], Data)) = locked {
+            recorded.append(Call(path: path, query: query, authorization: request.value(forHTTPHeaderField: "Authorization")))
+            if var queued = failures[path], !queued.isEmpty {
+                let failure = queued.removeFirst()
+                failures[path] = queued
+                let headers = failure.retryAfter.map { ["Retry-After": $0] } ?? [:]
+                var error: [String: Any] = ["code": failure.status]
+                if let reason = failure.reason { error["errors"] = [["domain": "usageLimits", "reason": reason]] }
+                return (delays[path] ?? 0, (failure.status, headers, json(["error": error])))
+            }
+            return (delays[path] ?? 0, serve(path, query))
+        }
+        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+        return result
+    }
+
+    private func serve(_ path: String, _ query: [String: String]) -> (Int, [String: String], Data) {
+        let parts = path.split(separator: "/").map(String.init)
+        switch (parts.first, parts.count) {
+        case ("profile", 1):
+            return ok(["emailAddress": Self.me.address, "historyId": String(currentHistoryID)])
+        case ("labels", 1):
+            return ok(["labels": [
+                ["id": "INBOX", "name": "INBOX", "type": "system"],
+                ["id": "UNREAD", "name": "UNREAD", "type": "system"],
+                ["id": "Label_1", "name": "Receipts", "type": "user"],
+            ]])
+        case ("threads", 1):
+            let ids = Set(mail.values.filter { $0.labels.contains(Label.inboxID) }.map(\.threadID))
+                .subtracting(unlisted).sorted()
+            let (page, next) = paginate(ids, query)
+            return ok(["threads": page.map { ["id": $0] }], nextPageToken: next)
+        case ("threads", 2):
+            let messages = mail.values.filter { $0.threadID == parts[1] }.sorted { ($0.minutes, $0.id) < ($1.minutes, $1.id) }
+            guard !messages.isEmpty else { return notFound }
+            return ok(["id": parts[1], "messages": messages.map { format($0, query) }])
+        case ("messages", 2):
+            guard let message = mail[parts[1]] else { return notFound }
+            return ok(format(message, query))
+        case ("history", 1):
+            guard let start = Int(query["startHistoryId"] ?? ""), start >= oldestHistoryID else { return notFound }
+            let records = history.filter { Int($0["id"] as! String)! > start }.map(served)
+            let (page, next) = paginate(records, query)
+            return ok(["history": page, "historyId": String(currentHistoryID)], nextPageToken: next)
+        default:
+            return notFound
+        }
+    }
+
+    /// A history record as `history.list` serves it, after the knobs above.
+    private func served(_ record: [String: Any]) -> [String: Any] {
+        var record = record
+        for key in ["messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved"] {
+            guard let entries = record[key] as? [[String: Any]] else { continue }
+            record[key] = entries.map { entry in
+                var entry = entry
+                var ref = entry["message"] as! [String: Any]
+                if omitsThreadIDs { ref["threadId"] = nil }
+                if showsCurrentLabels, let message = mail[ref["id"] as! String] { ref["labelIds"] = message.labels.sorted() }
+                entry["message"] = ref
+                return entry
+            }
+        }
+        return record
+    }
+
+    private func paginate<Item>(_ items: [Item], _ query: [String: String]) -> ([Item], String?) {
+        let offset = Int(query["pageToken"] ?? "") ?? 0
+        let size = Int(query["maxResults"] ?? "") ?? 100
+        let end = min(offset + size, items.count)
+        return (Array(items[min(offset, end)..<end]), end < items.count ? String(end) : nil)
+    }
+
+    private func record(_ changes: [String: Any]) {
+        currentHistoryID += 1
+        var entry = changes
+        entry["id"] = String(currentHistoryID)
+        history.append(entry)
+    }
+
+    private func ref(_ message: Mail) -> [String: Any] {
+        ["id": message.id, "threadId": message.threadID, "labelIds": message.labels.sorted()]
+    }
+
+    /// The message in the request's `format`: `metadata` leaves out the body parts.
+    private func format(_ message: Mail, _ query: [String: String]) -> [String: Any] {
+        var body = full(message)
+        if query["format"] == "metadata", var payload = body["payload"] as? [String: Any] {
+            payload["parts"] = nil
+            body["payload"] = payload
+        }
+        return body
+    }
+
+    /// The message as `format=full` returns it: a multipart/alternative body with a text part and, if it has
+    /// one, an HTML part.
+    private func full(_ message: Mail) -> [String: Any] {
+        var parts: [[String: Any]] = [leaf("0", "text/plain", message.text)]
+        if let html = message.html { parts.append(leaf("1", "text/html", html)) }
+        let date = Int64(1_790_000_000_000) + Int64(message.minutes) * 60_000
+        return [
+            "id": message.id,
+            "threadId": message.threadID,
+            "labelIds": message.labels.sorted(),
+            "snippet": String(message.text.prefix(40)),
+            "internalDate": String(date),
+            "payload": [
+                "partId": "",
+                "mimeType": "multipart/alternative",
+                "filename": "",
+                "headers": [
+                    ["name": "From", "value": "\"\(message.from.name)\" <\(message.from.address)>"],
+                    ["name": "To", "value": "\(Self.me.name) <\(Self.me.address)>"],
+                    ["name": "Subject", "value": message.subject],
+                    ["name": "Message-ID", "value": "<\(message.id)@mail.example.com>"],
+                ],
+                "body": ["size": 0],
+                "parts": parts,
+            ] as [String: Any],
+        ]
+    }
+
+    private func leaf(_ partID: String, _ mimeType: String, _ text: String) -> [String: Any] {
+        let data = Data(text.utf8)
+        return [
+            "partId": partID, "mimeType": mimeType, "filename": "",
+            "headers": [["name": "Content-Type", "value": "\(mimeType); charset=\"UTF-8\""]],
+            "body": ["size": data.count, "data": data.base64URLEncoded],
+        ]
+    }
+
+    private var notFound: (Int, [String: String], Data) { (404, [:], json(["error": ["code": 404]])) }
+
+    private func ok(_ object: [String: Any], nextPageToken: String? = nil) -> (Int, [String: String], Data) {
+        var object = object
+        if let nextPageToken { object["nextPageToken"] = nextPageToken }
+        return (200, ["Content-Type": "application/json"], json(object))
+    }
+
+    private func json(_ object: Any) -> Data {
+        try! JSONSerialization.data(withJSONObject: object)
+    }
+
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+}
+
+extension Data {
+    var base64URLEncoded: String {
+        base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+}
+
+/// Routes each request to the fake registered for its host.
+final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var fakes: [String: FakeGmail] = [:]
+
+    static func register(_ fake: FakeGmail, host: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        fakes[host] = fake
+    }
+
+    private static func fake(for host: String) -> FakeGmail? {
+        lock.lock()
+        defer { lock.unlock() }
+        return fakes[host]
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let host = url.host(), let fake = Self.fake(for: host) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+            return
+        }
+        let (status, headers, body) = fake.respond(to: request)
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+struct FixedToken: AccessTokenProvider {
+    var token = "test-token"
+    func accessToken() async throws -> String { token }
+}
+
+struct FailingToken: AccessTokenProvider {
+    var error: AccessTokenError
+    func accessToken() async throws -> String { throw error }
+}
+
+/// Records the waits a client asks for, and returns from each at once.
+final class SleepRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Duration] = []
+
+    var delays: [Duration] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    var sleep: @Sendable (Duration) async throws -> Void {
+        { [self] duration in lock.withLock { recorded.append(duration) } }
+    }
+}
