@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -42,6 +43,22 @@ func TestMigratesAndKeepsHistoryIDAcrossReopen(t *testing.T) {
 	}
 	if id, ok, err := s.HistoryID(ctx); id != "250" || !ok || err != nil {
 		t.Errorf("history id = %q, %v, %v; want 250", id, ok, err)
+	}
+}
+
+func TestOpensExactlyTheNamedFileWithItsPragmas(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"a?b.db", "a#b.db", "a%41b.db", "with space.db"} {
+		dir := t.TempDir()
+		s := open(t, filepath.Join(dir, name))
+		var mode string
+		if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
+			t.Errorf("%q: journal_mode = %q, %v; want wal", name, mode, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			entries, _ := os.ReadDir(dir)
+			t.Errorf("%q: not created (%v); folder holds %v", name, err, entries)
+		}
 	}
 }
 

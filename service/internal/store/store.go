@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -41,7 +42,10 @@ type Store struct {
 func Open(ctx context.Context, path string) (*Store, error) {
 	// One connection: SQLite allows one writer anyway, and a single
 	// connection makes every pragma below apply to every query.
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	// The path is escaped, so a ?, # or % in it names the file rather than
+	// starting the query or an escape.
+	dsn := (&url.URL{Scheme: "file", Path: path,
+		RawQuery: "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
