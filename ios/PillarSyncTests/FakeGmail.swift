@@ -24,6 +24,8 @@ final class FakeGmail: @unchecked Sendable {
         var subject: String
         var text: String
         var html: String?
+
+        var isHidden: Bool { !labels.isDisjoint(with: [Label.trashID, Label.spamID, Label.draftID]) }
     }
 
     static let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
@@ -44,6 +46,19 @@ final class FakeGmail: @unchecked Sendable {
     private var failures: [String: [(status: Int, retryAfter: String?, reason: String?)]] = [:]
     private var delays: [String: TimeInterval] = [:]
     private var unlisted = Set<String>()
+    private var hooks: [(path: String, skip: Int, action: @Sendable () -> Void)] = []
+    /// When set, `history.list` names messages without their thread id.
+    var historyOmitsThreadIDs: Bool {
+        get { locked { omitsThreadIDs } }
+        set { locked { omitsThreadIDs = newValue } }
+    }
+    /// When set, `history.list` gives each message's labels as they are now, not as they were at the record.
+    var historyShowsCurrentLabels: Bool {
+        get { locked { showsCurrentLabels } }
+        set { locked { showsCurrentLabels = newValue } }
+    }
+    private var omitsThreadIDs = false
+    private var showsCurrentLabels = false
 
     init() {
         let host = "\(UUID().uuidString.lowercased()).gmail.test"
@@ -129,6 +144,26 @@ final class FakeGmail: @unchecked Sendable {
         locked { failures[path, default: []].append(contentsOf: statuses.map { ($0, retryAfter, reason) }) }
     }
 
+    /// Runs `action` once, when a call to `path` arrives after `skipping` earlier ones, before that call is answered.
+    /// The call then answers from the mailbox as `action` left it. Lets a test change the mailbox, or cancel a sync,
+    /// at an exact point in a sync.
+    func onCall(_ path: String, skipping: Int = 0, _ action: @escaping @Sendable () -> Void) {
+        locked { hooks.append((path, skipping, action)) }
+    }
+
+    /// The threads Gmail shows in the inbox: those with a message labelled `INBOX` that isn't trashed, spam or a
+    /// draft, as the store decides.
+    var inboxThreadIDs: Set<String> {
+        locked { Set(mail.values.filter { $0.labels.contains(Label.inboxID) && !$0.isHidden }.map(\.threadID)) }
+    }
+
+    /// Each message of the thread with its labels.
+    func labels(inThread thread: String) -> [String: Set<String>] {
+        locked {
+            Dictionary(uniqueKeysWithValues: mail.values.filter { $0.threadID == thread }.map { ($0.id, $0.labels) })
+        }
+    }
+
     /// Calls to `path` take this long to answer.
     func delay(_ path: String, by seconds: TimeInterval) {
         locked { delays[path] = seconds }
@@ -142,6 +177,14 @@ final class FakeGmail: @unchecked Sendable {
         let query = Dictionary(
             (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") },
             uniquingKeysWith: { _, last in last })
+
+        let due: [@Sendable () -> Void] = locked {
+            let due = hooks.filter { $0.path == path && $0.skip == 0 }.map(\.action)
+            hooks.removeAll { $0.path == path && $0.skip == 0 }
+            for index in hooks.indices where hooks[index].path == path { hooks[index].skip -= 1 }
+            return due
+        }
+        for action in due { action() }
 
         let (delay, result): (TimeInterval, (Int, [String: String], Data)) = locked {
             recorded.append(Call(path: path, query: query, authorization: request.value(forHTTPHeaderField: "Authorization")))
@@ -184,12 +227,29 @@ final class FakeGmail: @unchecked Sendable {
             return ok(format(message, query))
         case ("history", 1):
             guard let start = Int(query["startHistoryId"] ?? ""), start >= oldestHistoryID else { return notFound }
-            let records = history.filter { Int($0["id"] as! String)! > start }
+            let records = history.filter { Int($0["id"] as! String)! > start }.map(served)
             let (page, next) = paginate(records, query)
             return ok(["history": page, "historyId": String(currentHistoryID)], nextPageToken: next)
         default:
             return notFound
         }
+    }
+
+    /// A history record as `history.list` serves it, after the knobs above.
+    private func served(_ record: [String: Any]) -> [String: Any] {
+        var record = record
+        for key in ["messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved"] {
+            guard let entries = record[key] as? [[String: Any]] else { continue }
+            record[key] = entries.map { entry in
+                var entry = entry
+                var ref = entry["message"] as! [String: Any]
+                if omitsThreadIDs { ref["threadId"] = nil }
+                if showsCurrentLabels, let message = mail[ref["id"] as! String] { ref["labelIds"] = message.labels.sorted() }
+                entry["message"] = ref
+                return entry
+            }
+        }
+        return record
     }
 
     private func paginate<Item>(_ items: [Item], _ query: [String: String]) -> ([Item], String?) {

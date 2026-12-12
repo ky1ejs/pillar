@@ -5,19 +5,26 @@ import PillarStore
 /// **The invariant.** Every thread the store shows in the inbox is whole and current: every message Gmail has in
 /// it, with Gmail's labels, and a body for every message it shows (not trashed, spam or draft). Threads out of the
 /// inbox carry no such promise. They may lack messages, bodies or changes, because nothing reads them until they come
-/// back. Every path keeps the promise:
-/// - A thread enters the inbox only through a whole `threads.get` (full format) that replaces its stored copy and
-///   deletes stored messages Gmail no longer has. That happens in a full sync for every listed thread. In an
-///   incremental sync it happens for any message added, given `INBOX` or unhidden, in a thread the store doesn't
-///   show in the inbox.
+/// back. "Current" means as of the history id the store holds. Every path keeps the promise:
+/// - A thread enters the inbox only in the transaction that stores its fresh whole copy from `threads.get` (full
+///   format), and only when that copy is in the inbox. The copy replaces the stored one and deletes stored messages
+///   Gmail no longer has. That happens in a full sync for every listed thread. In an incremental sync it happens for
+///   any message added, given `INBOX` or unhidden, in a thread the store doesn't show in the inbox. If the fresh copy
+///   is out of the inbox again by then, it still replaces a stored copy, as metadata, and a 404 deletes it.
+/// - A label change alone never brings a thread into the inbox. Only a change that adds `INBOX` or takes off a
+///   hiding label can, and in a thread the store doesn't show in the inbox those parts are left out unless the
+///   thread's fresh copy is in the same transaction. Only a whole fetch decides.
 /// - A thread already in the inbox stays current through history. A message added or unhidden there is fetched, in
-///   full when it is shown. Label changes and deletions are applied as recorded.
+///   full when it is shown. Label changes and deletions are applied as recorded. A message history names without
+///   its thread is looked up first, so it is planned by its thread like any other.
 /// - After a 404 the history is gone, so a full sync re-fetches every listed thread whole. Before taking a stored
 ///   inbox thread the listing missed out of the inbox, it confirms with `threads.get`. Then it replays history from
 ///   the id taken before the listing, so changes made while it listed are applied. If there were any, it lists
 ///   again and fetches inbox threads the shifting listing skipped.
 /// - Every write for a page, the replacements, deletions and new history id included, is one `MailStore.apply(_:)`
-///   transaction. An interrupted sync leaves the store as it was after some whole page.
+///   transaction. An interrupted incremental sync leaves the store as it was after some whole page, at that page's
+///   history id. A full sync stores its history id only once its replay and relists are done, so an interrupted
+///   one runs again as a full sync.
 public actor SyncEngine {
     public enum Outcome: Sendable, Equatable {
         case full
@@ -138,35 +145,42 @@ public actor SyncEngine {
                 let others = confirmed.filter { $0.1?.isInInbox != true }
                 // Out of the inbox now: its labels and messages as Gmail has them, with no new bodies.
                 batch.merge(try replacing(refreshed + others, bodies: { thread in stillInInbox.contains(thread.id) }))
-                batch.historyID = profile.historyId
             }
+            // No history id yet: until the replay below is done, the listing may have skipped a thread, and an
+            // interrupted full sync has to run again rather than continue from here as an incremental one.
             try apply(batch)
         } while pageToken != nil
 
         // Changes made while the listing ran. If there were any, the listing may have shifted between pages and
         // skipped a thread that was in the inbox all along, so list again (ids only) and fetch any the store lacks.
-        // Bounded, since mail can keep arriving; a thread still missed after that is fetched when it next changes.
-        var changed = try await replay(from: profile.historyId)
+        // Bounded, since mail can keep arriving. A thread still skipped after that arrives only when a message is
+        // added to it or a message in it is moved to the inbox.
+        var replayed = try await replay(from: profile.historyId)
         var relists = 0
-        while changed, relists < 3, let historyID = try store.historyID() {
+        while replayed.changed, relists < 3, let historyID = replayed.historyID {
             relists += 1
             let listed = try await listInbox()
             let inInbox = try store.inboxThreadIDs()
             let missing = listed.filter { !inInbox.contains($0) }
             let threads = try await fetchThreads(missing, format: .full)
             try apply(try replacing(threads.filter { $0.1?.isInInbox == true }))
-            changed = try await replay(from: historyID)
+            replayed = try await replay(from: historyID)
+        }
+        // Only now is the full sync done. If Gmail dropped the history before the replay ran, no id is stored and
+        // the next sync runs another full sync.
+        if let historyID = replayed.historyID {
+            try apply(SyncBatch(historyID: historyID))
         }
     }
 
-    /// An incremental sync from `historyID` that tolerates Gmail having dropped that history already. Returns true
-    /// when it applied any history record.
-    private func replay(from historyID: String) async throws -> Bool {
+    /// History from `historyID` applied without storing a history id, for a full sync to store once it is done.
+    /// Tolerates Gmail having dropped that history already: then the id is nil.
+    private func replay(from historyID: String) async throws -> (changed: Bool, historyID: String?) {
         do {
-            return try await incrementalSync(from: historyID)
+            let result = try await incrementalSync(from: historyID, storingHistoryID: false)
+            return (result.applied, result.historyID)
         } catch GmailError.notFound {
-            // The next sync finds the stored id stale and runs a full sync.
-            return false
+            return (false, nil)
         }
     }
 
@@ -184,18 +198,23 @@ public actor SyncEngine {
 
     // MARK: Incremental sync
 
-    /// Returns true when it applied any history record.
+    /// Applies history from `startHistoryID`, one transaction a page. Returns whether it applied any record, and
+    /// the history id it reached. With `storingHistoryID`, each page's transaction stores the id that page reached.
     @discardableResult
-    private func incrementalSync(from startHistoryID: String) async throws -> Bool {
+    private func incrementalSync(
+        from startHistoryID: String, storingHistoryID: Bool = true
+    ) async throws -> (applied: Bool, historyID: String) {
         let client = client
         var applied = false
+        var reached = startHistoryID
         var pageToken: String?
         repeat {
             let page = try await client.history(
                 startHistoryID: startHistoryID, pageToken: pageToken, maxResults: pageSize)
             let records = page.history ?? []
             let changes = HistoryChanges(records)
-            let plan = try plan(changes.candidates)
+            let candidates = try await resolvingThreads(changes.candidates)
+            let plan = try plan(candidates.resolved)
 
             let threads = try await fetchThreads(plan.threads, format: .full)
             let messages = try await fetchEach(plan.messages) { request in
@@ -203,24 +222,65 @@ public actor SyncEngine {
             }
             pageToken = page.nextPageToken
 
-            // A thread entering the inbox replaces its stored copy. One that isn't in the inbox after all is left
-            // as it was.
-            var batch = try replacing(threads.filter { $0.1?.isInInbox == true })
+            // Each thread fetched whole replaces its stored copy: with bodies if it is in the inbox, which is the
+            // only way into it. One out of the inbox again by now still replaces a stored copy, as metadata, and a
+            // 404 deletes it; one the store doesn't have stays out of the store.
+            let stored = try store.messageIDs(inThreads: threads.map(\.0))
+            var batch = try replacing(
+                threads.filter { $0.1?.isInInbox == true || stored[$0.0] != nil }, bodies: { $0.isInInbox })
             let fullIDs = Set(plan.messages.filter { $0.format == .full }.map(\.id))
             let single = messages.compactMap(\.1)
             batch.merge(Self.batch(storing: single, withBodies: { fullIDs.contains($0.id) && !$0.isHidden }))
             let fetchedIDs = Set(batch.messages.map(\.id))
-            // A fetched message is already in its current state, so its label changes are left out.
-            batch.labelChanges = changes.labelChanges.filter { !fetchedIDs.contains($0.messageID) }
+            batch.labelChanges = changes.labelChanges.compactMap { change in
+                // A fetched message is already in its current state, so its label changes are left out.
+                guard !fetchedIDs.contains(change.messageID) else { return nil }
+                guard plan.outsideInbox.contains(change.messageID) else { return change }
+                // A label change alone never brings a thread into the inbox (see the invariant).
+                var change = change
+                change.added.remove(Label.inboxID)
+                change.removed.subtract(hiddenLabelIDs)
+                return change
+            }
             // A message named in the history but gone by the time it was fetched has been deleted.
-            batch.deletedMessageIDs += Array(changes.deleted) + messages.filter { $0.1 == nil }.map(\.0)
+            batch.deletedMessageIDs += Array(changes.deleted) + candidates.gone + messages.filter { $0.1 == nil }.map(\.0)
             // Mid-way, the last record applied, so an interrupted sync resumes after this page. At the end, the
             // mailbox's current history id.
-            batch.historyID = pageToken == nil ? (page.historyId ?? records.last?.id) : records.last?.id
+            let pageReached = pageToken == nil ? (page.historyId ?? records.last?.id) : records.last?.id
+            if let pageReached { reached = pageReached }
+            if storingHistoryID { batch.historyID = pageReached }
             try apply(batch)
             applied = applied || !records.isEmpty
         } while pageToken != nil
-        return applied
+        return (applied, reached)
+    }
+
+    /// Looks up, with `messages.get` (metadata), each candidate the history names without its thread id, so every
+    /// candidate is planned by its thread. Gmail's history normally gives the thread id. Returns the candidates with
+    /// their threads, and the ids of those that answered 404.
+    private func resolvingThreads(
+        _ candidates: [HistoryChanges.Candidate]
+    ) async throws -> (resolved: [HistoryChanges.Candidate], gone: [String]) {
+        let unknown = candidates.filter { $0.ref.threadId == nil }.map(\.ref.id)
+        guard !unknown.isEmpty else { return (candidates, []) }
+        let client = client
+        let found = try await fetchEach(unknown) { id in
+            (id, try await ignoringNotFound { try await client.message(id: id, format: .metadata) })
+        }
+        let messages = Dictionary(found.compactMap { id, message in message.map { (id, $0) } }) { first, _ in first }
+        var resolved: [HistoryChanges.Candidate] = []
+        var gone: [String] = []
+        for var candidate in candidates {
+            if candidate.ref.threadId == nil {
+                guard let message = messages[candidate.ref.id] else {
+                    gone.append(candidate.ref.id)
+                    continue
+                }
+                candidate.ref = GmailRef(id: message.id, threadId: message.threadId, labelIds: message.labelIds)
+            }
+            resolved.append(candidate)
+        }
+        return (resolved, gone)
     }
 
     private struct MessageRequest: Sendable {
@@ -228,29 +288,36 @@ public actor SyncEngine {
         var format: GmailClient.MessageFormat
     }
 
+    private struct Plan {
+        var threads: [String] = []
+        var messages: [MessageRequest] = []
+        /// Candidates in threads the store doesn't show in the inbox, whose label changes mustn't bring them in.
+        var outsideInbox = Set<String>()
+    }
+
     /// What to fetch for the messages a page of history adds, gives `INBOX` or unhides:
     /// - in a thread the store shows in the inbox: the message, in full if it is shown, else as metadata;
     /// - in any other thread, stored or not: the whole thread, if the message is in the inbox and shown (or its
     ///   labels are unknown). Otherwise nothing: mail outside the inbox isn't kept current (see the invariant).
-    private func plan(_ candidates: [HistoryChanges.Candidate]) throws -> (threads: [String], messages: [MessageRequest]) {
+    /// Every candidate has its thread id (`resolvingThreads(_:)`).
+    private func plan(_ candidates: [HistoryChanges.Candidate]) throws -> Plan {
         let inInbox = try store.inboxStates(threadIDs: candidates.compactMap(\.ref.threadId))
-        var threads: [String] = []
-        var messages: [MessageRequest] = []
+        var plan = Plan()
         for candidate in candidates {
             let labels = Set(candidate.ref.labelIds ?? []).union(candidate.addsInbox ? [Label.inboxID] : [])
             let hidden = !labels.isDisjoint(with: hiddenLabelIDs)
-            guard let threadID = candidate.ref.threadId else {
-                messages.append(MessageRequest(id: candidate.ref.id, format: .full))
+            guard let threadID = candidate.ref.threadId else { continue }
+            if inInbox[threadID] == true {
+                plan.messages.append(MessageRequest(id: candidate.ref.id, format: hidden ? .metadata : .full))
                 continue
             }
-            if inInbox[threadID] == true {
-                messages.append(MessageRequest(id: candidate.ref.id, format: hidden ? .metadata : .full))
-            } else if candidate.ref.labelIds == nil || (labels.contains(Label.inboxID) && !hidden),
-                      !threads.contains(threadID) {
-                threads.append(threadID)
+            plan.outsideInbox.insert(candidate.ref.id)
+            if candidate.ref.labelIds == nil || (labels.contains(Label.inboxID) && !hidden),
+               !plan.threads.contains(threadID) {
+                plan.threads.append(threadID)
             }
         }
-        return (threads, messages)
+        return plan
     }
 
     // MARK: Helpers
