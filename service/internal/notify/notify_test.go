@@ -540,6 +540,24 @@ func TestSnoozeAlertIsOncePerReturn(t *testing.T) {
 	}
 }
 
+// A feed alert older than the retention, whose feed record is gone, never
+// silences a return that takes the arrival over, even with no mail handled
+// since to prune it.
+func TestStaleArrivalClaimDoesNotSilenceAReturn(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, phone)
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(retention + 24*time.Hour)
+	if err := h.n.SnoozeAlert(ctx, "m1", h.now, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive", "m1:active"}) {
+		t.Errorf("alerts = %v, want the arrival's, then the return's", got)
+	}
+}
+
 // A return that took a message's arrival over shares the arrival alert's
 // claim with the feed's handler: whichever claims a device first sends, at its
 // level, and the other sends nothing, in either order.

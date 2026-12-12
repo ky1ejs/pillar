@@ -131,9 +131,14 @@ const ReasonSnooze rules.Reason = "snooze"
 // the feed and the return claims a device first sends and the other sends
 // nothing, at the level of the first. Otherwise the message's arrival was
 // the feed's, and this is a reminder claimed by the return time, once per
-// return. Either way a retried return never alerts a device twice. Errors are
+// return. Either way a retried return never alerts a device twice. Claims
+// past the retention are pruned first, as Handle does, so an arrival alert
+// older than the feed's record of it can't silence the return. Errors are
 // Alert's.
 func (n *Notifier) SnoozeAlert(ctx context.Context, messageID string, returnAt time.Time, arrival bool) error {
+	if err := n.Store.PrunePushes(ctx, n.clock().Add(-retention)); err != nil {
+		return feed.Transient(err)
+	}
 	kind := kindAlert
 	if !arrival {
 		kind = "snooze:" + strconv.FormatInt(returnAt.Unix(), 10)
