@@ -412,3 +412,36 @@ func TestMigratedEventOrderStartsAtTheLatestReading(t *testing.T) {
 		t.Errorf("%s = %q, %v; want feed.passed_at's reading", SeqKey, v, err)
 	}
 }
+
+// Main's database in this task's faulty state, with the clock caught up by
+// the upgrade: a poll finished while the clock ran an hour fast, the clock
+// was set back, and the feed claimed for a message it is still retrying. By
+// the upgrade the clock reads past feed.passed_at, so the stale mark can't be
+// told from a true one: it becomes feed.passed_seq, the retried claim reads
+// as before it, and it is pruned at 7 days with no poll finished, as main
+// would. A claim made after the upgrade is not exposed: it waits for a new
+// poll.
+func TestMigratedStaleMarkTheClockOvertookPrunesARetriedClaimAsMain(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	day := 24 * time.Hour
+	stepped := now.Add(-8 * day) // when the clock was set back
+	s := mainDB{
+		passed: stepped.Add(time.Hour),
+		claims: []mainClaim{{"retried", "phone", "alert", stepped.Add(10 * time.Minute)}},
+	}.open(t)
+	// The feed is still stuck on the message: polls begin, none finishes.
+	for range 3 {
+		if _, err := s.BeginFeedPass(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustClaim(t, s, "after", "phone", "alert", stepped.Add(10*time.Minute))
+	must(t, s.PrunePushes(ctx, now.Add(-week)))
+	if claimTaken(t, s, "retried", "phone", "alert", now) {
+		t.Error("kept a claim made before the upgrade under a stale mark the clock overtook; main prunes it, and so should the migration")
+	}
+	if !claimTaken(t, s, "after", "phone", "alert", now) {
+		t.Error("a claim made after the upgrade was pruned before a new poll finished")
+	}
+}
