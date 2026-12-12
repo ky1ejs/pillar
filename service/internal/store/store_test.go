@@ -224,81 +224,191 @@ func TestMutedSendersAndSentToCache(t *testing.T) {
 	}
 }
 
-// A database main's build made, at migration 6, with push claims, a returned
-// snooze and feed.passed_at, migrates to the event order. Its claims keep the
-// order of their clock readings, against each other and against the snooze's
-// move; every event after the migration comes after all of them; and no claim
-// is pruned until the feed finishes a poll begun after the migration.
-func TestMigratesPushClaimsToTheEventOrder(t *testing.T) {
+// mainDB is a database as main's build leaves it: migrated to 6, with
+// feed.passed_at (if passed is non-zero), the given snoozes and sent claims.
+type mainDB struct {
+	passed  time.Time
+	snoozes []mainSnooze
+	claims  []mainClaim
+}
+
+type mainSnooze struct {
+	thread, message, state string
+	at                     time.Time // updated_at
+}
+
+type mainClaim struct {
+	message, device, kind string
+	at                    time.Time
+}
+
+func (m mainDB) open(t *testing.T) *Store {
+	t.Helper()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "pillar.db")
-	at := time.Unix(1_800_000_000, 0)
-	day := 24 * time.Hour
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range migrations[:6] {
-		if _, err := db.ExecContext(ctx, m); err != nil {
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, q := range []struct {
-		sql  string
-		args []any
-	}{
-		{"PRAGMA user_version = 6", nil},
-		{"INSERT INTO kv (key, value) VALUES ('feed.passed_at', ?)", []any{strconv.FormatInt(at.Unix(), 10)}},
-		{"INSERT INTO snoozes (thread_id, return_at, state, message_id, arrival, updated_at) VALUES ('t3', ?, 'returned', 'm3', 1, ?)",
-			[]any{at.Add(-9 * day).Unix(), at.Add(-9 * day).Unix()}},
-	} {
-		if _, err := db.ExecContext(ctx, q.sql, q.args...); err != nil {
-			t.Fatal(err)
-		}
+	for _, q := range migrations[:6] {
+		exec(q)
 	}
-	for _, c := range []struct {
-		message, device, kind string
-		at                    time.Time
-	}{
-		{"m1", "phone", "alert", at.Add(-10 * day)},   // passed by the feed
-		{"m2", "phone", "alert", at.Add(time.Minute)}, // after the last finished poll
-		{"m3", "phone", "alert", at.Add(-20 * day)},   // before t3's return
-		{"m3", "pad", "alert", at.Add(-8 * day)},      // t3's return's
-	} {
-		if _, err := db.ExecContext(ctx,
-			"INSERT INTO push_deliveries (message_id, device_id, kind, state, claimed_at) VALUES (?, ?, ?, 'sent', ?)",
-			c.message, c.device, c.kind, c.at.Unix()); err != nil {
-			t.Fatal(err)
-		}
+	exec("PRAGMA user_version = 6")
+	if !m.passed.IsZero() {
+		exec("INSERT INTO kv (key, value) VALUES ('feed.passed_at', ?)", strconv.FormatInt(m.passed.Unix(), 10))
+	}
+	for _, z := range m.snoozes {
+		exec("INSERT INTO snoozes (thread_id, return_at, state, message_id, arrival, updated_at) VALUES (?, ?, ?, ?, 1, ?)",
+			z.thread, z.at.Unix(), z.state, z.message, z.at.Unix())
+	}
+	for _, c := range m.claims {
+		exec("INSERT INTO push_deliveries (message_id, device_id, kind, state, claimed_at) VALUES (?, ?, ?, 'sent', ?)",
+			c.message, c.device, c.kind, c.at.Unix())
 	}
 	db.Close()
-
 	s := open(t, path)
 	if v, err := s.Version(ctx); err != nil || v != len(migrations) {
 		t.Fatalf("version = %d, %v; want %d", v, err, len(migrations))
 	}
-	if v, _, err := s.Get(ctx, SeqKey); err != nil || v != strconv.FormatInt(at.Add(time.Minute).Unix(), 10) {
-		t.Errorf("%s = %q, %v; want the latest clock reading among the rows", SeqKey, v, err)
+	return s
+}
+
+// The review's case: main leaves a database whose feed has passed an
+// arrival alert 10 days old, with a snooze for that message about to
+// return. After the upgrade, before any new poll finishes, the return moves
+// to returned and prunes: the old alert goes, so the return alerts, as on
+// main.
+func TestMigratedPassedAlertDoesNotSilenceAReturn(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	day := 24 * time.Hour
+	s := mainDB{
+		passed:  now.Add(-time.Hour),
+		snoozes: []mainSnooze{{"t1", "m1", SnoozeSnoozed, now.Add(-2 * day)}},
+		claims:  []mainClaim{{"m1", "phone", "alert", now.Add(-10 * day)}},
+	}.open(t)
+	z, _, err := s.GetSnooze(ctx, "t1")
+	must(t, err)
+	if ok, err := s.AdvanceSnooze(ctx, z, SnoozeReturned, "m1", now); err != nil || !ok {
+		t.Fatalf("AdvanceSnooze: %v, %v", ok, err)
 	}
-	// A claim made after the migration, at a clock reading before t3's
-	// return, still comes after it.
-	mustClaim(t, s, "m3", "watch", "alert", at.Add(-30*day))
-	now := at.Add(40 * day)
-	// feed.passed_at is from before the migration: nothing goes yet.
 	must(t, s.PrunePushes(ctx, now.Add(-week)))
-	for _, c := range []struct{ message, device string }{{"m1", "phone"}, {"m2", "phone"}, {"m3", "phone"}, {"m3", "pad"}, {"m3", "watch"}} {
-		if !claimTaken(t, s, c.message, c.device, "alert", now) {
-			t.Errorf("%s %s: pruned before a poll begun after the migration finished", c.message, c.device)
-		}
+	if claimTaken(t, s, "m1", "phone", "alert", now) {
+		t.Error("an arrival alert the feed passed 10 days ago silences the return after the upgrade")
 	}
-	must(t, s.SetFeedPassed(ctx, now))
-	must(t, s.PrunePushes(ctx, now.Add(-week)))
+}
+
+// Each state a database made by main can be in at the upgrade, and what the
+// first prune after it does, before the feed finishes any new poll; then
+// what the prune after the first new poll does.
+func TestMigratedDatabaseFirstPrune(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	day := 24 * time.Hour
+	type want struct {
+		message string
+		first   bool // kept by the first prune
+		polled  bool // kept by the prune after a new poll
+	}
 	for _, c := range []struct {
-		message, device string
-		kept            bool
-	}{{"m1", "phone", false}, {"m2", "phone", false}, {"m3", "phone", false}, {"m3", "pad", true}, {"m3", "watch", true}} {
-		if got := claimTaken(t, s, c.message, c.device, "alert", now); got != c.kept {
-			t.Errorf("%s %s: kept %v, want %v", c.message, c.device, got, c.kept)
-		}
+		name string
+		db   mainDB
+		want []want
+	}{
+		{
+			// No poll ever finished: as on main, nothing goes yet.
+			name: "no feed.passed_at",
+			db:   mainDB{claims: []mainClaim{{"old", "phone", "alert", now.Add(-10 * day)}}},
+			want: []want{{"old", true, false}},
+		},
+		{
+			// As on main: a claim older than the last finished poll and 7
+			// days goes; one made since, which the feed may be retrying, stays
+			// however old, until a new poll finishes.
+			name: "feed.passed_at in the past",
+			db: mainDB{passed: now.Add(-9 * day), claims: []mainClaim{
+				{"passed", "phone", "alert", now.Add(-10 * day)},
+				{"retried", "phone", "alert", now.Add(-8 * day)},
+				{"recent", "phone", "alert", now.Add(-time.Hour)},
+			}},
+			want: []want{{"passed", false, false}, {"retried", true, false}, {"recent", true, true}},
+		},
+		{
+			// The clock was set back after a poll: claims older and newer than
+			// the clock are kept until a new poll finishes, since any may be
+			// one the feed is retrying; then those over 7 days old go.
+			name: "feed.passed_at ahead of the clock",
+			db: mainDB{passed: now.Add(time.Hour), claims: []mainClaim{
+				{"older", "phone", "alert", now.Add(-10 * day)},
+				{"retried", "phone", "alert", now.Add(-8 * day)},
+				{"recent", "phone", "alert", now.Add(-time.Hour)},
+			}},
+			want: []want{{"older", true, false}, {"retried", true, false}, {"recent", true, true}},
+		},
+		{
+			// Snoozes: only one in returned that moved at or before a claim
+			// keeps it, as on main; a claim made before the return, and claims
+			// of messages whose snooze is in any other state, go.
+			name: "snoozes in each state",
+			db: mainDB{passed: now.Add(-time.Hour),
+				snoozes: []mainSnooze{
+					{"t1", "returned-before", SnoozeReturned, now.Add(-11 * day)},
+					{"t2", "returned-after", SnoozeReturned, now.Add(-9 * day)},
+					{"t3", "pending", SnoozePending, now.Add(-11 * day)},
+					{"t4", "snoozed", SnoozeSnoozed, now.Add(-11 * day)},
+					{"t5", "done", SnoozeDone, now.Add(-11 * day)},
+					{"t6", "cancelled", SnoozeCancelled, now.Add(-11 * day)},
+				},
+				claims: []mainClaim{
+					{"returned-before", "phone", "alert", now.Add(-10 * day)},
+					{"returned-after", "phone", "alert", now.Add(-10 * day)},
+					{"pending", "phone", "alert", now.Add(-10 * day)},
+					{"snoozed", "phone", "alert", now.Add(-10 * day)},
+					{"done", "phone", "alert", now.Add(-10 * day)},
+					{"cancelled", "phone", "alert", now.Add(-10 * day)},
+				}},
+			want: []want{{"returned-before", true, true}, {"returned-after", false, false},
+				{"pending", false, false}, {"snoozed", false, false}, {"done", false, false}, {"cancelled", false, false}},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := c.db.open(t)
+			// A claim made after the upgrade, at a clock reading as old as
+			// any row from before, waits for a new poll.
+			mustClaim(t, s, "after", "phone", "alert", now.Add(-10*day))
+			must(t, s.PrunePushes(ctx, now.Add(-week)))
+			want := append(c.want, want{"after", true, false})
+			for _, w := range want {
+				if got := claimTaken(t, s, w.message, "phone", "alert", now); got != w.first {
+					t.Errorf("first prune: %s kept %v, want %v", w.message, got, w.first)
+				}
+			}
+			must(t, s.SetFeedPassed(ctx, now))
+			must(t, s.PrunePushes(ctx, now.Add(-week)))
+			for _, w := range want {
+				if got := claimTaken(t, s, w.message, "phone", "alert", now); got != w.polled {
+					t.Errorf("after a new poll: %s kept %v, want %v", w.message, got, w.polled)
+				}
+			}
+		})
+	}
+}
+
+// The event order starts at the highest clock reading among the rows and
+// feed.passed_at.
+func TestMigratedEventOrderStartsAtTheLatestReading(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	s := mainDB{passed: now.Add(time.Hour),
+		snoozes: []mainSnooze{{"t1", "m1", SnoozeReturned, now.Add(-time.Hour)}},
+		claims:  []mainClaim{{"m1", "phone", "alert", now.Add(time.Minute)}}}.open(t)
+	if v, _, err := s.Get(ctx, SeqKey); err != nil || v != strconv.FormatInt(now.Add(time.Hour).Unix(), 10) {
+		t.Errorf("%s = %q, %v; want feed.passed_at's reading", SeqKey, v, err)
 	}
 }
