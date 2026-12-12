@@ -92,22 +92,13 @@ const (
 
 // ClaimDelivery records that one kind of push for a message is going to a
 // device. It reports true if this call claimed it, and otherwise the state
-// of the earlier claim.
-//
-// The claim's time is never earlier than feed.passed_at (FeedPassedKey), nor
-// than the moment a snooze for the message moved to returned. On a clock that
-// only moves forward that changes nothing; if the clock was set back, it
-// keeps the claim from reading as older than the feed's last pass or the
-// return's, which would let PrunePushes drop it while the feed or the return
-// retries.
+// of the earlier claim. The claim records t, and the store's event order as
+// it stands (SeqKey).
 func (s *Store) ClaimDelivery(ctx context.Context, messageID, deviceID, kind string, t time.Time) (bool, string, error) {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO push_deliveries (message_id, device_id, kind, state, claimed_at)
-		 VALUES (?, ?, ?, ?, max(?,
-		   COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = ?), 0),
-		   COALESCE((SELECT max(updated_at) FROM snoozes WHERE message_id = ? AND state = ?), 0)))
-		 ON CONFLICT DO NOTHING`,
-		messageID, deviceID, kind, Claimed, t.Unix(), FeedPassedKey, messageID, SnoozeReturned)
+		`INSERT INTO push_deliveries (message_id, device_id, kind, state, claimed_at, seq)
+		 VALUES (?, ?, ?, ?, ?, `+currentSeq+`) ON CONFLICT DO NOTHING`,
+		messageID, deviceID, kind, Claimed, t.Unix())
 	if err != nil {
 		return false, "", err
 	}
@@ -225,27 +216,100 @@ func (s *Store) NotifiedSince(ctx context.Context, t time.Time) ([]Notified, err
 	return out, rows.Err()
 }
 
+// SeqKey is the kv key of the store's event order: a counter that rises by
+// one as the change feed begins each poll (BeginFeedPass) and as a snooze
+// moves (AdvanceSnooze). A claim records it as it stands. So a claim made
+// after a poll began, or after a snooze moved, records at least that poll's
+// or move's number, and one made before records less, whatever the wall
+// clock read at each.
+const SeqKey = "store.seq"
+
+// currentSeq is an SQL expression for the event order as it stands.
+const currentSeq = "COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = '" + SeqKey + "'), 0)"
+
+// nextSeq raises the event order by one in tx and returns the new number.
+func nextSeq(ctx context.Context, tx *sql.Tx) (int64, error) {
+	var n int64
+	err := tx.QueryRowContext(ctx,
+		`INSERT INTO kv (key, value) VALUES (?, '1')
+		 ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+		 RETURNING CAST(value AS INTEGER)`, SeqKey).Scan(&n)
+	return n, err
+}
+
 // FeedPassedKey is the kv key of the time, in Unix seconds, the change feed
 // last began a poll that it then finished: every message that arrived before
 // it has been handled, given up or left behind, and the feed will never offer
-// it again.
-const FeedPassedKey = "feed.passed_at"
+// it again. FeedPassedSeqKey holds the same poll's number in the event order
+// (SeqKey).
+const (
+	FeedPassedKey    = "feed.passed_at"
+	FeedPassedSeqKey = "feed.passed_seq"
+)
 
-// SetFeedPassed records that the change feed has passed every message that
-// arrived before t (FeedPassedKey).
+// FeedPass is one poll of the change feed, begun but maybe not finished.
+type FeedPass struct {
+	At  time.Time // when it began, by the wall clock
+	seq int64     // its number in the event order
+}
+
+// BeginFeedPass records that the change feed begins a poll at t, before it
+// reads the poll's history, and returns it for FinishFeedPass.
+func (s *Store) BeginFeedPass(ctx context.Context, t time.Time) (FeedPass, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FeedPass{}, err
+	}
+	defer tx.Rollback()
+	n, err := nextSeq(ctx, tx)
+	if err != nil {
+		return FeedPass{}, err
+	}
+	return FeedPass{At: t, seq: n}, tx.Commit()
+}
+
+// FinishFeedPass records that the change feed finished poll p, so it has
+// passed every message that arrived before p began (FeedPassedKey).
+func (s *Store) FinishFeedPass(ctx context.Context, p FeedPass) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for k, v := range map[string]int64{FeedPassedKey: p.At.Unix(), FeedPassedSeqKey: p.seq} {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+			k, strconv.FormatInt(v, 10)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SetFeedPassed records a poll that began at t and has finished, in one
+// call: BeginFeedPass then FinishFeedPass. In the event order it begins now,
+// after every claim made so far.
 func (s *Store) SetFeedPassed(ctx context.Context, t time.Time) error {
-	return s.Set(ctx, FeedPassedKey, strconv.FormatInt(t.Unix(), 10))
+	p, err := s.BeginFeedPass(ctx, t)
+	if err != nil {
+		return err
+	}
+	return s.FinishFeedPass(ctx, p)
 }
 
 // PrunePushes forgets alerts recorded before t, and the delivery claims made
 // before t that nothing will try again. A claim is kept while either might:
 //
 //   - the change feed, until it finishes a poll begun after the claim
-//     (SetFeedPassed). It retries a passing failure without limit, and the
+//     (FinishFeedPass). It retries a passing failure without limit, and the
 //     retry, even after a restart, must find the claims of the try before;
-//     with no poll finished yet, every claim is kept;
+//     with no poll finished yet, every claim is kept. "Begun after" holds by
+//     the event order (SeqKey) and by the clock: the poll's number is above
+//     the claim's, and it began in a later second than the claim. The order
+//     is what keeps a claim the feed may retry after the clock was set back;
+//     the clock reading only ever keeps a claim longer;
 //   - a snooze return still being alerted (state returned), for the claims
-//     made since it returned.
+//     made since it returned, by the event order.
 //
 // Every other claim goes once it is older than t, however the message left
 // the feed: emitted, skipped, gone, out of the inbox, or behind an expired
@@ -256,22 +320,28 @@ func (s *Store) PrunePushes(ctx context.Context, before time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	var passed string
-	err = tx.QueryRowContext(ctx, "SELECT value FROM kv WHERE key = ?", FeedPassedKey).Scan(&passed)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		return err
-	default:
-		at, err := strconv.ParseInt(passed, 10, 64)
-		if err != nil {
-			return fmt.Errorf("store: %s holds %q: %w", FeedPassedKey, passed, err)
+	var passed [2]int64
+	found := true
+	for i, k := range []string{FeedPassedKey, FeedPassedSeqKey} {
+		var v string
+		err := tx.QueryRowContext(ctx, "SELECT value FROM kv WHERE key = ?", k).Scan(&v)
+		if errors.Is(err, sql.ErrNoRows) {
+			found = false
+			break
 		}
+		if err != nil {
+			return err
+		}
+		if passed[i], err = strconv.ParseInt(v, 10, 64); err != nil {
+			return fmt.Errorf("store: %s holds %q: %w", k, v, err)
+		}
+	}
+	if found {
 		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM push_deliveries WHERE claimed_at < min(?, ?)
+			`DELETE FROM push_deliveries WHERE claimed_at < min(?, ?) AND seq < ?
 			 AND NOT EXISTS (SELECT 1 FROM snoozes z WHERE z.state = ? AND z.message_id = push_deliveries.message_id
-			   AND z.updated_at <= push_deliveries.claimed_at)`,
-			before.Unix(), at, SnoozeReturned); err != nil {
+			   AND z.moved_seq <= push_deliveries.seq)`,
+			before.Unix(), passed[0], passed[1], SnoozeReturned); err != nil {
 			return err
 		}
 	}

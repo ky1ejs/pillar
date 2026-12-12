@@ -659,3 +659,61 @@ func TestClaimsAgeOutOnlyOnceTheFeedHasPassedTheMessage(t *testing.T) {
 		})
 	}
 }
+
+// One injected clock: a poll finishes while it runs an hour fast, then it is
+// set back. A try of m1 claims a push and fails in passing, and the feed
+// retries m1 eight days later. The claim made on the first try must still be
+// there, so the retry does not push to that device again; once the feed has
+// finished m1, the claim goes with the next prune.
+func TestRetryAfterAClockSetBackFindsItsClaim(t *testing.T) {
+	ctx := context.Background()
+	const week = 7 * 24 * time.Hour
+	h := newHarness(t)
+	real := time.Unix(1_800_000_000, 0)
+	clock := real.Add(time.Hour)
+	tries, retake := 0, false
+	f := h.feed()
+	f.now = func() time.Time { return clock }
+	f.Handle = func(ctx context.Context, m gmail.Message) error {
+		tries++
+		took, _, err := h.store.ClaimDelivery(ctx, m.ID, "phone", "alert", clock)
+		if err != nil {
+			return Transient(err)
+		}
+		if tries == 1 {
+			return Backoff(errors.New("another device is unavailable"))
+		}
+		retake = took
+		return nil
+	}
+	// The first poll starts at the current history id; the second is a whole
+	// poll, with no mail, and finishes on the fast clock.
+	for range 2 {
+		if err := f.Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock = real // set back
+	h.gmail.Deliver(msg("m1", "INBOX"))
+	if err := f.Poll(ctx); !IsTransient(err) {
+		t.Fatalf("first try: %v, want a passing failure", err)
+	}
+	clock = clock.Add(8 * 24 * time.Hour)
+	// Another message's prune, while the feed is still on m1.
+	if err := h.store.PrunePushes(ctx, clock.Add(-week)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Poll(ctx); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if tries != 2 || retake {
+		t.Fatalf("tries = %d, retry took the claim again = %v; want 2 tries and the first try's claim found", tries, retake)
+	}
+	if err := h.store.PrunePushes(ctx, clock.Add(-week)); err != nil {
+		t.Fatal(err)
+	}
+	took, _, err := h.store.ClaimDelivery(ctx, "m1", "phone", "alert", clock)
+	if err != nil || !took {
+		t.Errorf("after the feed finished m1: claim free = %v, %v; want it pruned", took, err)
+	}
+}
