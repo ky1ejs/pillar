@@ -39,7 +39,7 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 - `muted_senders`: senders muted with "less like this" (FR-8), by lower-cased address.
 - `sent_to`: whether the account has sent mail to an address, and when that was last asked of Gmail (DR rule 2).
 - `devices`: registered APNs device tokens, one row per token, with the app's id for the install and the environment (`sandbox` or `production`).
-- `push_deliveries`: each push claimed for a device, by message id, device id and kind (`alert` or `sync`), so a retried message never pushes twice to one device.
+- `push_deliveries`: each push claimed for a device, by message id, device id and kind (`alert` or `sync`), with its state: `claimed` while it is sent, `sent` once APNs takes it, `unconfirmed` for a claim a restart found unsent. A retried message never pushes twice to one device.
 - `notified`: each message that alerted, with its level, reason code and time (FR-9). This and `push_deliveries` are pruned after 7 days.
 
 ## Change feed
@@ -115,26 +115,36 @@ No mail content passes through Apple. An alert's payload has exactly these keys,
 {"aps": {"alert": {"title": "New mail"}, "mutable-content": 1, "interruption-level": "time-sensitive"}, "message_id": "18c0ffee"}
 ```
 
-`interruption-level` is `time-sensitive` for a time-sensitive decision and `active` for a normal one. The title is a fixed placeholder that the app's notification service extension replaces with the sender and subject, fetched from Gmail on the phone (FR-6). Headers: `apns-push-type: alert`, `apns-priority: 10`, `apns-topic`, `apns-expiration` a day ahead, and `apns-collapse-id` set to the message id, so a repeat replaces the alert on the phone rather than showing twice.
+`interruption-level` is `time-sensitive` for a time-sensitive decision and `active` for a normal one. The title is a fixed placeholder that the app's notification service extension replaces with the sender and subject, fetched from Gmail on the phone (FR-6). Headers: `apns-push-type: alert`, `apns-priority: 10`, `apns-topic`, `apns-expiration` a day ahead, and `apns-collapse-id` set to the message id. A later alert with the same collapse id replaces the earlier one in Notification Centre if it is still there, but it is presented again and can still sound.
 
 The silent push is `{"aps": {"content-available": 1}}` with `apns-push-type: background`, `apns-priority: 5` (APNs requires 5 for background pushes) and `apns-expiration` an hour ahead.
 
-### Delivery: at most once per message and device
+### Delivery: at most once per message and device, except after a timeout
 
-Each push is claimed in `push_deliveries` (message id, device id, kind) before it is sent. With several devices, each is sent to in turn, and one failing doesn't stop the rest:
+Each push is claimed in `push_deliveries` (message id, device id, kind) before it is sent, and marked `sent` once APNs answers 200. With several devices, each is sent to in turn, and one failing doesn't stop the rest. What happens to a push APNs didn't take depends on what the answer is about. `apns.Classify` decides, from one table of Apple's documented reasons in `service/internal/apns/apns.go`:
 
-- **APNs took it (200):** the claim stands. A later retry of the same message skips that device.
-- **The device is gone** (410, or 400 `BadDeviceToken`): the token is removed from `devices`, unless the app has registered a new one since, and the message carries on. It is no error.
-- **APNs refused the push** (413, or a 400 about the payload or headers): the claim is released and the handler returns an error about the message, which counts toward `PILLAR_FEED_MAX_ATTEMPTS`.
-- **A passing failure** (APNs unreachable or timing out, 429, 5xx, a 403 about the key, or a 400 about the topic or path, which are the service's settings): the claim is released and the handler returns the error marked `feed.Backoff`, so the feed backs off and offers the message again without counting it. The retry sends only to the devices that didn't take it.
+| About | Reasons | What happens |
+|---|---|---|
+| The device | `BadDeviceToken`, `DeviceTokenNotForTopic`, `Unregistered`, `ExpiredToken`, any 410 | The token is removed from `devices`, unless the app has registered a new one since. The message carries on with the other devices and doesn't fail. |
+| The service's key or settings | `InvalidProviderToken`, `ExpiredProviderToken`, `MissingProviderToken`, `UnrelatedKeyIdInToken`, `BadCertificate`, `BadCertificateEnvironment`, `Forbidden`, `BadTopic`, `TopicDisallowed`, `BadPath`, `MethodNotAllowed`, `MissingDeviceToken`, any other 403, and a failure to sign | Neither the message nor the device is at fault. The handler returns the error marked `feed.Backoff`: the feed backs off and never counts it, and each step logs one error line with the reason. An expired or invalid provider token is dropped (at most every 20 minutes), so the next push signs a new one. |
+| This push | `PayloadEmpty`, `PayloadTooLarge` (413), `BadMessageId`, `BadCollapseId`, `BadExpirationDate`, `BadPriority`, `InvalidPushType`, `DuplicateHeaders`, `MissingTopic` | Counts toward `PILLAR_FEED_MAX_ATTEMPTS`. |
+| Passing | `IdleTimeout`, `TooManyRequests`, `TooManyProviderTokenUpdates`, `InternalServerError`, `ServiceUnavailable`, `Shutdown`, any other 429 or 5xx, and no answer at all (unreachable, timed out) | `feed.Backoff`: back off, never counts. |
+| Unknown | any other reason | Counts toward `PILLAR_FEED_MAX_ATTEMPTS`, so the limit bounds it rather than stalling the feed, and the device is kept. Logged at error with the reason. |
 
-So a device never gets one message's alert twice from a retry. A crash between the claim and APNs's answer loses that push rather than repeating it; a timeout whose push did land is released and may repeat once, which the collapse id folds into the first alert. The alert is recorded in `notified` once the first device takes it, with the decision's level, reason code and the time; a retry never adds a second record. With no device registered, or pushes off, nothing alerts and nothing is recorded.
+In every case but `sent`, the claim is released, so the feed's retry of the message sends only to the devices that didn't take it, and never again to one that did.
+
+What that guarantees:
+
+- **A crash** between the claim and APNs's answer leaves a `claimed` row. At the next start the service marks every such row `unconfirmed` and logs the message ids. An unconfirmed push is never sent again (APNs may have taken it) and never counts as sent.
+- **A timeout** whose push APNs did take is released like any push with no answer, so the retry sends it again and that device alerts twice. The collapse id makes the second replace the first in Notification Centre, but it can still sound. This is the one case where an alert repeats.
+
+The alert is recorded in `notified` once APNs has taken it for at least one device, with the decision's level, reason code and the time. A retry never adds a second record, and a push that is only claimed or unconfirmed is never recorded, so the list holds only alerts APNs took. With no device registered, or pushes off, nothing alerts and nothing is recorded.
 
 `Notifier.Alert(ctx, messageID, decision)` is the one call that sends a message's alert to every device and records it, for the snooze scheduler to call with a returning thread's newest message id.
 
 ### The provider token
 
-APNs authenticates the service with an ES256 JWT signed with the `.p8` key (header `alg` and `kid`, claims `iss` the team id and `iat`), built with the standard library alone. It is reused for 50 minutes and then replaced, inside Apple's window: no older than 60 minutes, and replaced no more often than every 20. An `ExpiredProviderToken` answer drops a token at least 20 minutes old, so the next push signs a new one.
+APNs authenticates the service with an ES256 JWT signed with the `.p8` key (header `alg` and `kid`, claims `iss` the team id and `iat`), built with the standard library alone. It is reused for 50 minutes and then replaced, inside Apple's window: no older than 60 minutes, and replaced no more often than every 20. An `ExpiredProviderToken` or `InvalidProviderToken` answer drops a token at least 20 minutes old, so the next push signs a new one.
 
 ### Logs
 

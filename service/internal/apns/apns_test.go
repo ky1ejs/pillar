@@ -116,29 +116,35 @@ func TestEnvironmentPicksTheHost(t *testing.T) {
 	}
 }
 
-func TestErrorKinds(t *testing.T) {
+func TestErrorClasses(t *testing.T) {
 	f, c, _ := newFake(t)
 	cases := []struct {
-		reply          apnstest.Reply
-		gone, refused  bool
-		wantStatusText string
+		reply apnstest.Reply
+		want  apns.Class
 	}{
-		{apnstest.Reply{Status: 410, Reason: "Unregistered"}, true, false, "410 Unregistered"},
-		{apnstest.Reply{Status: 400, Reason: "BadDeviceToken"}, true, false, "400 BadDeviceToken"},
-		{apnstest.Reply{Status: 400, Reason: "PayloadEmpty"}, false, true, "400 PayloadEmpty"},
-		{apnstest.Reply{Status: 413, Reason: "PayloadTooLarge"}, false, true, "413 PayloadTooLarge"},
-		{apnstest.Reply{Status: 400, Reason: "DeviceTokenNotForTopic"}, false, false, "400 DeviceTokenNotForTopic"},
-		{apnstest.Reply{Status: 403, Reason: "InvalidProviderToken"}, false, false, "403 InvalidProviderToken"},
-		{apnstest.Reply{Status: 429, Reason: "TooManyRequests"}, false, false, "429 TooManyRequests"},
-		{apnstest.Reply{Status: 503, Reason: "ServiceUnavailable"}, false, false, "503 ServiceUnavailable"},
+		{apnstest.Reply{Status: 410, Reason: "Unregistered"}, apns.Device},
+		{apnstest.Reply{Status: 400, Reason: "BadDeviceToken"}, apns.Device},
+		{apnstest.Reply{Status: 400, Reason: "DeviceTokenNotForTopic"}, apns.Device},
+		{apnstest.Reply{Status: 410, Reason: "SomethingNew"}, apns.Device},
+		{apnstest.Reply{Status: 403, Reason: "InvalidProviderToken"}, apns.Service},
+		{apnstest.Reply{Status: 400, Reason: "BadTopic"}, apns.Service},
+		{apnstest.Reply{Status: 403, Reason: "SomethingNew"}, apns.Service},
+		{apnstest.Reply{Status: 400, Reason: "PayloadEmpty"}, apns.Message},
+		{apnstest.Reply{Status: 413, Reason: "PayloadTooLarge"}, apns.Message},
+		{apnstest.Reply{Status: 400, Reason: "BadCollapseId"}, apns.Message},
+		{apnstest.Reply{Status: 400, Reason: "IdleTimeout"}, apns.Passing},
+		{apnstest.Reply{Status: 429, Reason: "TooManyRequests"}, apns.Passing},
+		{apnstest.Reply{Status: 503, Reason: "ServiceUnavailable"}, apns.Passing},
+		{apnstest.Reply{Status: 502, Reason: ""}, apns.Passing},
+		{apnstest.Reply{Status: 400, Reason: "SomethingNew"}, apns.Unknown},
 	}
 	for _, tc := range cases {
 		f.FailNext(tc.reply)
 		err := c.Send(context.Background(), apns.Production, deviceA, apns.Sync(time.Now()))
-		if err == nil || apns.DeviceGone(err) != tc.gone || apns.MessageRefused(err) != tc.refused {
-			t.Errorf("%v: err = %v, gone %v, refused %v", tc.reply, err, apns.DeviceGone(err), apns.MessageRefused(err))
+		if got := apns.Classify(err); err == nil || got != tc.want {
+			t.Errorf("%v: err = %v, class %d, want %d", tc.reply, err, got, tc.want)
 		}
-		if err != nil && !strings.Contains(err.Error(), tc.wantStatusText) || strings.Contains(err.Error(), deviceA) {
+		if err != nil && !strings.Contains(err.Error(), strconv.Itoa(tc.reply.Status)) || strings.Contains(err.Error(), deviceA) {
 			t.Errorf("%v: error text = %q", tc.reply, err)
 		}
 	}
@@ -148,7 +154,7 @@ func TestUnreachableIsPassingAndHidesTheToken(t *testing.T) {
 	f, c, _ := newFake(t)
 	f.Close()
 	err := c.Send(context.Background(), apns.Production, deviceA, apns.Sync(time.Now()))
-	if err == nil || apns.DeviceGone(err) || apns.MessageRefused(err) {
+	if err == nil || apns.Classify(err) != apns.Passing {
 		t.Fatalf("err = %v, want a passing failure", err)
 	}
 	if strings.Contains(err.Error(), deviceA) {
@@ -159,8 +165,8 @@ func TestUnreachableIsPassingAndHidesTheToken(t *testing.T) {
 func TestMalformedDeviceTokenNeverSent(t *testing.T) {
 	f, c, _ := newFake(t)
 	for _, d := range []string{"", "../../x", strings.ToUpper(deviceA), deviceA[:62], deviceA + "a"} {
-		if err := c.Send(context.Background(), apns.Production, d, apns.Sync(time.Now())); !apns.DeviceGone(err) {
-			t.Errorf("%q: err = %v, want DeviceGone", d, err)
+		if err := c.Send(context.Background(), apns.Production, d, apns.Sync(time.Now())); apns.Classify(err) != apns.Device {
+			t.Errorf("%q: err = %v, want a Device error", d, err)
 		}
 	}
 	if n := len(f.Requests()); n != 0 {
@@ -175,8 +181,8 @@ func TestWrongKeyIsRefused(t *testing.T) {
 	c := f.Client(apns.NewSigner(other, apnstest.KeyID, apnstest.TeamID), apns.DefaultTopic)
 	err := c.Send(context.Background(), apns.Production, deviceA, apns.Sync(time.Now()))
 	var e *apns.Error
-	if !errors.As(err, &e) || e.Status != http.StatusForbidden || apns.MessageRefused(err) || apns.DeviceGone(err) {
-		t.Errorf("err = %v, want a 403 that is neither the message's nor the device's", err)
+	if !errors.As(err, &e) || e.Status != http.StatusForbidden || apns.Classify(err) != apns.Service {
+		t.Errorf("err = %v, want a 403 about the service", err)
 	}
 }
 

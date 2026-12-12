@@ -33,9 +33,9 @@ func newPusher(a *config.APNs, topic string, log *slog.Logger) (notify.Sender, e
 
 // newPipeline wires the change feed to the notification rules and the rules
 // to APNs: feed, then rules, then the notifier's pushes. pusher nil means
-// pushes are off. It returns the feed, to run, and the rules, whose
-// MuteSender the mute endpoint calls.
-func newPipeline(gm *gmail.Client, st *store.Store, pusher notify.Sender, tokens token.Source, cfg config.Config, log *slog.Logger) (*feed.Feed, *rules.Rules) {
+// pushes are off. It returns the feed, to run, the rules, whose MuteSender
+// the mute endpoint calls, and the notifier, to Recover before the feed runs.
+func newPipeline(gm *gmail.Client, st *store.Store, pusher notify.Sender, tokens token.Source, cfg config.Config, log *slog.Logger) (*feed.Feed, *rules.Rules, *notify.Notifier) {
 	rl := &rules.Rules{Gmail: gm, Store: st, VIP: rules.NewVIPList(cfg.VIPFile, log), Log: log, DigestLabel: cfg.DigestLabel}
 	nt := &notify.Notifier{Rules: rl, Store: st, APNs: pusher, Log: log}
 	fd := &feed.Feed{
@@ -49,5 +49,5 @@ func newPipeline(gm *gmail.Client, st *store.Store, pusher notify.Sender, tokens
 	if w, ok := tokens.(interface{ Wait(context.Context) error }); ok {
 		fd.WaitSignIn = w.Wait
 	}
-	return fd, rl
+	return fd, rl, nt
 }

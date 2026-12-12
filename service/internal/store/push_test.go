@@ -47,18 +47,34 @@ func TestDeliveriesAndNotified(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
 	day := time.Unix(1_800_000_000, 0)
 
-	if ok, err := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); !ok || err != nil {
-		t.Fatalf("first claim = %v, %v", ok, err)
+	if ok, state, err := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); !ok || state != Claimed || err != nil {
+		t.Fatalf("first claim = %v %q, %v", ok, state, err)
 	}
-	if ok, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); ok {
-		t.Error("a second claim of the same push succeeded")
+	if ok, state, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); ok || state != Claimed {
+		t.Errorf("a second claim = %v %q, want refused and claimed", ok, state)
 	}
-	if ok, _ := s.ClaimDelivery(ctx, "m1", "phone", "sync", day); !ok {
+	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "phone", "sync", day); !ok {
 		t.Error("another kind of push was refused")
 	}
 	s.ReleaseDelivery(ctx, "m1", "phone", "alert")
-	if ok, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); !ok {
+	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); !ok {
 		t.Error("a released push could not be claimed again")
+	}
+	s.MarkSent(ctx, "m1", "phone", "alert")
+	s.ReleaseDelivery(ctx, "m1", "phone", "alert") // a sent push is never released
+	if ok, state, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); ok || state != Sent {
+		t.Errorf("after MarkSent: claim = %v %q, want refused and sent", ok, state)
+	}
+	// A restart turns claims left unsent into unconfirmed, and leaves sent ones.
+	ids, err := s.UnconfirmClaims(ctx)
+	if err != nil || !slices.Equal(ids, []string{"m1"}) {
+		t.Errorf("unconfirmed = %v, %v; want the m1 sync claim", ids, err)
+	}
+	if _, state, _ := s.ClaimDelivery(ctx, "m1", "phone", "sync", day); state != Unconfirmed {
+		t.Errorf("sync state = %q, want unconfirmed", state)
+	}
+	if _, state, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); state != Sent {
+		t.Errorf("alert state = %q, want sent", state)
 	}
 
 	s.RecordNotified(ctx, Notified{"m1", "time_sensitive", "vip", day})
@@ -77,7 +93,7 @@ func TestDeliveriesAndNotified(t *testing.T) {
 	if got, _ := s.NotifiedSince(ctx, time.Time{}); len(got) != 1 || got[0].MessageID != "m2" {
 		t.Errorf("after pruning = %v", got)
 	}
-	if ok, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); !ok {
+	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); !ok {
 		t.Error("a pruned delivery was still claimed")
 	}
 }

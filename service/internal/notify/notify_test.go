@@ -262,3 +262,93 @@ func TestLogsHoldNoTokenOrMail(t *testing.T) {
 		t.Errorf("logs do not name the dropped device by its hash:\n%s", out)
 	}
 }
+
+// TestTokenForAnotherAppIsDropped is the review's probe: a device answering
+// DeviceTokenNotForTopic every time must not stall the message.
+func TestTokenForAnotherAppIsDropped(t *testing.T) {
+	h := newHarness(t, phone, pad)
+	bad := apnstest.Reply{Status: http.StatusBadRequest, Reason: "DeviceTokenNotForTopic"}
+	h.apns.FailDevice(pad.Token, bad, bad, bad)
+	if err := h.n.Handle(context.Background(), mail("m1", vipAddr)); err != nil {
+		t.Fatalf("a token for another app failed the message: %v", err)
+	}
+	devices, _ := h.store.Devices(context.Background())
+	if len(devices) != 1 || devices[0].ID != phone.ID {
+		t.Errorf("devices = %v, want the phone only", devices)
+	}
+	if got := h.alerts(); len(got[phone.Token]) != 1 || len(h.notified()) != 1 {
+		t.Errorf("alerts = %v, notified = %v", got, h.notified())
+	}
+}
+
+// TestErrorClassesAndTheFeed checks one reason from each class against the
+// feed's contract: whether it counts, and whether the device stays.
+func TestErrorClassesAndTheFeed(t *testing.T) {
+	cases := []struct {
+		reply       apnstest.Reply
+		counts      bool
+		backoff     bool
+		deviceStays bool
+		level       string
+	}{
+		{apnstest.Reply{Status: 403, Reason: "InvalidProviderToken"}, false, true, true, "ERROR"},
+		{apnstest.Reply{Status: 400, Reason: "BadTopic"}, false, true, true, "ERROR"},
+		{apnstest.Reply{Status: 400, Reason: "IdleTimeout"}, false, true, true, "WARN"},
+		{apnstest.Reply{Status: 400, Reason: "BadCollapseId"}, true, false, true, "ERROR"},
+		{apnstest.Reply{Status: 400, Reason: "SomethingNew"}, true, false, true, "ERROR"},
+		{apnstest.Reply{Status: 410, Reason: "ExpiredToken"}, false, false, false, "INFO"},
+	}
+	for _, c := range cases {
+		h := newHarness(t, phone)
+		h.apns.FailNext(c.reply)
+		err := h.n.Handle(context.Background(), mail("m1", vipAddr))
+		if counts := err != nil && !feed.IsTransient(err); counts != c.counts {
+			t.Errorf("%v: err = %v, counts %v, want %v", c.reply, err, counts, c.counts)
+		}
+		if backoff := err != nil && feed.IsTransient(err); backoff != c.backoff {
+			t.Errorf("%v: err = %v, backs off %v, want %v", c.reply, err, backoff, c.backoff)
+		}
+		devices, _ := h.store.Devices(context.Background())
+		if stays := len(devices) == 1; stays != c.deviceStays {
+			t.Errorf("%v: device stays %v, want %v", c.reply, stays, c.deviceStays)
+		}
+		if !strings.Contains(h.logs.String(), `"level":"`+c.level+`"`) || !strings.Contains(h.logs.String(), c.reply.Reason) {
+			t.Errorf("%v: no %s log naming the reason:\n%s", c.reply, c.level, h.logs)
+		}
+	}
+}
+
+// TestRestartLeavesAStaleClaimUnconfirmed: a claim a crash left unsent is not
+// sent again and is not listed as notified.
+func TestRestartLeavesAStaleClaimUnconfirmed(t *testing.T) {
+	h := newHarness(t, phone, pad)
+	ctx := context.Background()
+	h.store.ClaimDelivery(ctx, "m2", phone.ID, kindAlert, h.now) // the crash's leftover
+	if err := h.n.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.logs.String(), "unconfirmed") || !strings.Contains(h.logs.String(), "m2") {
+		t.Errorf("the stale claim was not logged:\n%s", h.logs)
+	}
+	if err := h.n.Handle(ctx, mail("m2", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.alerts(); len(got[phone.Token]) != 0 || len(got[pad.Token]) != 1 {
+		t.Errorf("alerts = %v, want the pad only", got)
+	}
+	// The pad's alert is sent, so the message is listed; the phone's isn't.
+	if got := h.notified(); len(got) != 1 {
+		t.Errorf("notified = %v", got)
+	}
+
+	// With only the stale device, nothing is listed.
+	h2 := newHarness(t, phone)
+	h2.store.ClaimDelivery(ctx, "m3", phone.ID, kindAlert, h2.now)
+	h2.n.Recover(ctx)
+	if err := h2.n.Handle(ctx, mail("m3", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if len(h2.apns.Accepted("alert")) != 0 || len(h2.notified()) != 0 {
+		t.Errorf("a stale claim was sent or listed: alerts %v, notified %v", h2.alerts(), h2.notified())
+	}
+}

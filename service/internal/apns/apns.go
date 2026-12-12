@@ -72,8 +72,9 @@ type Push struct {
 // Alert is the push for a message that notifies. Its payload holds the
 // message id and, in aps, the interruption level, mutable-content (so the
 // extension runs) and the placeholder title: nothing from the mail. The
-// collapse id is the message id, so a repeat replaces the alert on the phone
-// rather than adding a second.
+// collapse id is the message id, so a repeat replaces the earlier alert in
+// Notification Centre rather than adding a second; it is still presented,
+// and can sound, again.
 func Alert(messageID string, timeSensitive bool, now time.Time) Push {
 	level := "active"
 	if timeSensitive {
@@ -141,34 +142,97 @@ type transportError struct{ err error }
 func (e *transportError) Error() string { return "apns: " + e.err.Error() }
 func (e *transportError) Unwrap() error { return e.err }
 
-// DeviceGone reports whether APNs refused the device token itself: it is no
-// longer valid for the topic (410), or is not a token for this environment
-// (BadDeviceToken). The token should be dropped; it says nothing about the
-// message.
-func DeviceGone(err error) bool {
-	var e *Error
-	return errors.As(err, &e) && (e.Status == http.StatusGone || e.Reason == "BadDeviceToken")
+// Class is what an APNs error is about, which decides what the service does
+// with it.
+type Class int
+
+const (
+	// Passing: the network or APNs itself (unreachable, idle connection,
+	// 429, 5xx). Back off and try again; never counts against the message.
+	Passing Class = iota
+	// Device: the device token is dead or not for this app. Drop the device,
+	// carry on with the others, never fail the message.
+	Device
+	// Service: the service's key, token or settings. Neither the message nor
+	// the device is at fault: back off, log at error, never count.
+	Service
+	// Message: this push's payload or headers. Sending it again fails the
+	// same way, so it counts toward the message's attempts.
+	Message
+	// Unknown: a reason this table doesn't know. It counts toward the
+	// message's attempts, so the feed's limit bounds it, and drops no device.
+	Unknown
+)
+
+// reasons classifies APNs's documented reasons ("Handling notification
+// responses from APNs" in Apple's documentation).
+var reasons = map[string]Class{
+	// The device token.
+	"BadDeviceToken":         Device,
+	"DeviceTokenNotForTopic": Device,
+	"Unregistered":           Device,
+	"ExpiredToken":           Device,
+	// The service's credentials and settings.
+	"InvalidProviderToken":      Service,
+	"ExpiredProviderToken":      Service,
+	"MissingProviderToken":      Service,
+	"UnrelatedKeyIdInToken":     Service,
+	"BadCertificate":            Service,
+	"BadCertificateEnvironment": Service,
+	"Forbidden":                 Service,
+	"BadTopic":                  Service,
+	"TopicDisallowed":           Service,
+	"BadPath":                   Service,
+	"MethodNotAllowed":          Service,
+	"MissingDeviceToken":        Service,
+	// This push's payload or headers.
+	"PayloadEmpty":      Message,
+	"PayloadTooLarge":   Message,
+	"BadMessageId":      Message,
+	"BadCollapseId":     Message,
+	"BadExpirationDate": Message,
+	"BadPriority":       Message,
+	"InvalidPushType":   Message,
+	"DuplicateHeaders":  Message,
+	"MissingTopic":      Message,
+	// APNs or the connection.
+	"IdleTimeout":                 Passing,
+	"TooManyRequests":             Passing,
+	"TooManyProviderTokenUpdates": Passing,
+	"InternalServerError":         Passing,
+	"ServiceUnavailable":          Passing,
+	"Shutdown":                    Passing,
 }
 
-// MessageRefused reports whether APNs refused this push's payload or
-// headers: a 400 that is not about the device or the service's own settings
-// (topic, path), or a 413. Sending the same push again will fail the same way.
-func MessageRefused(err error) bool {
+// Classify says what err, from Send, is about. A reason in the table decides;
+// with an unknown reason the status does where it can (410 the device, 403
+// the service, 429 and 5xx passing); anything else is Unknown. A push that got
+// no answer is Passing, and any other failure before sending (signing, an
+// unknown environment) is Service.
+func Classify(err error) Class {
 	var e *Error
-	if !errors.As(err, &e) || DeviceGone(err) {
-		return false
+	if !errors.As(err, &e) {
+		var te *transportError
+		if errors.As(err, &te) {
+			return Passing
+		}
+		return Service
 	}
-	switch e.Reason {
-	case "BadTopic", "MissingTopic", "TopicDisallowed", "DeviceTokenNotForTopic", "BadPath", "MissingDeviceToken":
-		return false // the service's settings, not the message
+	if c, ok := reasons[e.Reason]; ok {
+		return c
 	}
-	return e.Status == http.StatusBadRequest || e.Status == http.StatusRequestEntityTooLarge
+	switch {
+	case e.Status == http.StatusGone:
+		return Device
+	case e.Status == http.StatusForbidden:
+		return Service
+	case e.Status == http.StatusTooManyRequests, e.Status >= 500:
+		return Passing
+	}
+	return Unknown
 }
 
-// Send sends p to one device. Any error that is neither DeviceGone nor
-// MessageRefused is a passing failure, of the network, of APNs (429, 5xx), or
-// of the service's key or settings (403 and the like): worth trying again
-// later, and nothing to do with this message.
+// Send sends p to one device. Classify says what an error is about.
 func (c *Client) Send(ctx context.Context, env Env, device string, p Push) error {
 	host := c.Hosts[env]
 	if host == "" {
@@ -213,7 +277,8 @@ func (c *Client) Send(ctx context.Context, env Env, device string, p Push) error
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&body)
 	e := &Error{Status: resp.StatusCode, Reason: body.Reason}
-	if e.Reason == "ExpiredProviderToken" {
+	if e.Reason == "ExpiredProviderToken" || e.Reason == "InvalidProviderToken" {
+		// A fresh token may help; Expired keeps to Apple's 20-minute minimum.
 		c.signer.Expired(tok)
 	}
 	return e

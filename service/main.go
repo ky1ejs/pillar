@@ -75,7 +75,10 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	// out each interval. Each new message goes to the notification rules,
 	// then to APNs.
 	gm := gmail.New(egress.NewClient(), gmail.BaseURL, tokens)
-	fd, rl := newPipeline(gm, st, pusher, tokens, cfg, log)
+	fd, rl, nt := newPipeline(gm, st, pusher, tokens, cfg, log)
+	if err := nt.Recover(ctx); err != nil {
+		return err
+	}
 	opts = append(opts, server.WithPushes(st, rl, log))
 	feedCtx, stopFeed := context.WithCancel(ctx)
 	feedDone := make(chan struct{})

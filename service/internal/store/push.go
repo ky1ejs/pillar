@@ -66,25 +66,67 @@ func (s *Store) Devices(ctx context.Context) ([]Device, error) {
 	return out, rows.Err()
 }
 
+// Delivery states.
+const (
+	Claimed     = "claimed"     // about to be sent
+	Sent        = "sent"        // APNs took it
+	Unconfirmed = "unconfirmed" // claimed, but a restart found it never marked sent
+)
+
 // ClaimDelivery records that one kind of push for a message is going to a
-// device, and reports false if it was claimed before.
-func (s *Store) ClaimDelivery(ctx context.Context, messageID, deviceID, kind string, t time.Time) (bool, error) {
+// device. It reports true if this call claimed it, and otherwise the state
+// of the earlier claim.
+func (s *Store) ClaimDelivery(ctx context.Context, messageID, deviceID, kind string, t time.Time) (bool, string, error) {
 	res, err := s.db.ExecContext(ctx,
-		"INSERT INTO push_deliveries (message_id, device_id, kind, sent_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
-		messageID, deviceID, kind, t.Unix())
+		"INSERT INTO push_deliveries (message_id, device_id, kind, state, claimed_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+		messageID, deviceID, kind, Claimed, t.Unix())
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return n == 1, Claimed, err
+	}
+	var state string
+	err = s.db.QueryRowContext(ctx,
+		"SELECT state FROM push_deliveries WHERE message_id = ? AND device_id = ? AND kind = ?", messageID, deviceID, kind).Scan(&state)
+	return false, state, err
+}
+
+// MarkSent records that APNs took a claimed push.
+func (s *Store) MarkSent(ctx context.Context, messageID, deviceID, kind string) error {
+	_, err := s.db.ExecContext(ctx,
+		"UPDATE push_deliveries SET state = ? WHERE message_id = ? AND device_id = ? AND kind = ?", Sent, messageID, deviceID, kind)
+	return err
 }
 
 // ReleaseDelivery undoes a claim whose push did not reach APNs, so a retry
 // sends it.
 func (s *Store) ReleaseDelivery(ctx context.Context, messageID, deviceID, kind string) error {
 	_, err := s.db.ExecContext(ctx,
-		"DELETE FROM push_deliveries WHERE message_id = ? AND device_id = ? AND kind = ?", messageID, deviceID, kind)
+		"DELETE FROM push_deliveries WHERE message_id = ? AND device_id = ? AND kind = ? AND state = ?", messageID, deviceID, kind, Claimed)
 	return err
+}
+
+// UnconfirmClaims marks every claim still unsent as unconfirmed and returns
+// the message ids they were for. At start no push is in flight, so such a
+// claim was left by a crash or a failed release: APNs may or may not have
+// taken it. It is never sent again, and never counts as sent.
+func (s *Store) UnconfirmClaims(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"UPDATE push_deliveries SET state = ? WHERE state = ? RETURNING message_id", Unconfirmed, Claimed)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // Notified is one message that alerted (FR-9). It holds ids and codes only.
@@ -131,7 +173,7 @@ func (s *Store) NotifiedSince(ctx context.Context, t time.Time) ([]Notified, err
 
 // PrunePushes forgets deliveries and alerts recorded before t.
 func (s *Store) PrunePushes(ctx context.Context, before time.Time) error {
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM push_deliveries WHERE sent_at < ?", before.Unix()); err != nil {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM push_deliveries WHERE claimed_at < ?", before.Unix()); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, "DELETE FROM notified WHERE notified_at < ?", before.Unix())

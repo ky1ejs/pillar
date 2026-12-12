@@ -47,7 +47,7 @@ func TestPipelineVIPAlertsPromotionsDoNot(t *testing.T) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
 	cfg := config.Config{VIPFile: vipFile, DigestLabel: config.DefaultDigestLabel, PollInterval: time.Second, FeedMaxAttempts: 5, APNsTopic: config.DefaultAPNsTopic}
-	fd, rl := newPipeline(g.GmailClient(), st, fake.Client(apns.NewSigner(key, apnstest.KeyID, apnstest.TeamID), cfg.APNsTopic), gmailtest.Tokens{}, cfg, log)
+	fd, rl, _ := newPipeline(g.GmailClient(), st, fake.Client(apns.NewSigner(key, apnstest.KeyID, apnstest.TeamID), cfg.APNsTopic), gmailtest.Tokens{}, cfg, log)
 
 	if err := fd.Poll(ctx); err != nil { // the first poll only stores the history id
 		t.Fatal(err)
