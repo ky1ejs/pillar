@@ -14,7 +14,7 @@
 - Screenshots go on a `loop-media` branch and show fixture mail only.
 - Tests never touch the real mailbox. They use fakes, as `gmail-mcp`'s do.
 
-**Proposed, not settled.** The founding doc marks one more default "(proposed)": Dependabot's pull requests aren't auto-approved, and the owner starts a cold review on each, then approves and merges it. The owner hasn't confirmed it.
+**Proposed, not settled.** The founding doc marks one more default "(proposed)": Dependabot's pull requests aren't auto-approved, and the owner starts a cold review on each, then approves and merges it. No source records the owner confirming it.
 
 **Reason.** Screenshots show fixture mail only "since the repo is public". Dependabot's pull requests aren't auto-approved "because Dependabot isn't an admin, and the loop can't push to their workflow changes". For the rest, reason not recorded.
 

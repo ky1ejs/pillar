@@ -9,4 +9,4 @@
 
 **Reason.** The name is after the British pillar box. `dev.kylejs` is the owner's bundle ID prefix for apps, and automatic signing lets the owner's release tool ship it (NFR-14).
 
-**Reopen if.** (proposed) App Store Connect refuses the name when the app's record is made. So far only a web search for mail apps of that name was done.
+**Reopen if.** (proposed) App Store Connect refuses the name when the app's record is made. FOUNDING.md's setup checklist says only a web search for mail apps of that name was done.

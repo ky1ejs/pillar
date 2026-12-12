@@ -11,6 +11,6 @@
 
 **Alternative.** Alternative not recorded.
 
-**License.** Apache-2.0 (checked 2026-12-12).
+**License.** Apache-2.0 (`gh api repos/google/GoogleSignIn-iOS/license`, checked 2026-12-12).
 
 **Reopen if.** (proposed) Google retires the SDK or its server auth code flow.

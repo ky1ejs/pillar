@@ -11,6 +11,6 @@
 
 **Alternative.** Alternative not recorded.
 
-**License.** MIT (checked 2026-12-12).
+**License.** MIT (`gh api repos/ky1ejs/Bugger/license`, checked 2026-12-12).
 
 **Reopen if.** (proposed) The app needs a Bugger release newer than 2.0.0. That bump needs the owner's yes.

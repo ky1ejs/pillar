@@ -14,9 +14,9 @@
 #                          guidance requires, for example "Pillar Tests @any/X".
 #   PILLAR_FETCH_XCODEGEN  Set to 1 to use the pinned XcodeGen release below even if xcodegen is on PATH.
 #
-# XcodeGen: the xcodegen on PATH, if there is one. GitHub's xcode-27 runner image doesn't ship it, so on CI
-# (CI=true), or with PILLAR_FETCH_XCODEGEN=1, the script downloads the pinned release below into ios/build/tools,
-# checks its SHA-256 and runs it from there. Nothing is installed outside the repo.
+# XcodeGen: on CI (CI=true), or with PILLAR_FETCH_XCODEGEN=1, always the pinned release below, so CI's generator
+# never depends on what the runner image ships. The script downloads it into ios/build/tools, checks its SHA-256
+# and runs it from there. Otherwise it uses the xcodegen on PATH. Nothing is installed outside the repo.
 #
 # Derived data, test results and the fetched XcodeGen go in ios/build/, which git ignores.
 set -euo pipefail
@@ -60,12 +60,10 @@ fetch_xcodegen() {
   echo "$bin"
 }
 
-if [ "${PILLAR_FETCH_XCODEGEN:-0}" = 1 ]; then
+if [ "${PILLAR_FETCH_XCODEGEN:-0}" = 1 ] || [ "${CI:-}" = true ]; then
   XCODEGEN=$(fetch_xcodegen)
 elif command -v xcodegen >/dev/null; then
   XCODEGEN=$(command -v xcodegen)
-elif [ "${CI:-}" = true ]; then
-  XCODEGEN=$(fetch_xcodegen)
 else
   die "xcodegen isn't on PATH. Install XcodeGen, or run with PILLAR_FETCH_XCODEGEN=1 to use the pinned release $XCODEGEN_VERSION from ios/build/tools."
 fi

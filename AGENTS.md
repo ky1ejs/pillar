@@ -12,7 +12,7 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 
 ## Setup and build
 
-- Setup: there's no setup step and no setup script. The scripts below need these tools on `PATH`: Go for the service, at the release `service/go.mod`'s `toolchain` line names; Xcode at the version in `.xcode-version`, with `xcodebuild`, `xcrun` and `jq` for the app; and `node` for the approval-script tests. `scripts/test-ios` uses the `xcodegen` on `PATH`. With `PILLAR_FETCH_XCODEGEN=1`, or on CI, it fetches its own pinned XcodeGen into `ios/build/` instead.
+- Setup: there's no setup step and no setup script. The scripts below need these tools on `PATH`: Go for the service, at the release `service/go.mod`'s `toolchain` line names; Xcode at the version in `.xcode-version`, with `xcodebuild`, `xcrun` and `jq` for the app; and `node` for the approval-script tests. On CI (`CI=true`), or with `PILLAR_FETCH_XCODEGEN=1`, `scripts/test-ios` always fetches its pinned XcodeGen into `ios/build/` and checks its SHA-256. Otherwise it uses the `xcodegen` on `PATH`, and stops if there is none.
 - Build the service: `scripts/build` (`nix shell nixpkgs#go -c scripts/build` on the mac studio). The app has no build-only script: `scripts/test-ios` builds it as part of its test run.
 
 ## Test commands

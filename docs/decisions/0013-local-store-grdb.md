@@ -13,6 +13,6 @@
 
 **Pin and updates.** Exact version 7.12.1 in `ios/project.yml`. Bumped by hand: see 0026.
 
-**License.** MIT (checked 2026-12-12).
+**License.** MIT (`gh api repos/groue/GRDB.swift/license`, checked 2026-12-12).
 
 **Reopen if.** (proposed) SwiftData gains explicit transactions and full-text search, or GRDB stops being maintained.
