@@ -38,6 +38,10 @@ jobs:
           fi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.image.outputs.exists
+        with:
+          # Pin the builder too: it makes the image the NAS runs. Bump both with the action.
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build
         if: steps.image.outputs.exists
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -48,7 +52,9 @@ jobs:
   publish-image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # One publish at a time, oldest first, so an older merge never lands after a newer one.
+    # One publish at a time, so an older merge never lands after a newer one. GitHub keeps only the newest
+    # waiting run in a group and cancels the others, so after quick merges in a row some commits get no sha- tag,
+    # and their publish-image shows as cancelled on main. That is expected; the newest merge always publishes.
     concurrency:
       group: publish-image
       cancel-in-progress: false
@@ -71,6 +77,10 @@ jobs:
           fi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.image.outputs.exists
+        with:
+          # Pin the builder too: it makes the image the NAS runs. Bump both with the action.
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: steps.image.outputs.exists
         with:
