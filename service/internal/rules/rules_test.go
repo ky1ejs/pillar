@@ -575,6 +575,30 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your Example account code is 482913", noRepl, "", code},
 		{"Your Example membership code is 4829", noRepl, "", code},
 		{"Your Example confirmation code: 482913", noRepl, "", code},
+		// Sign-in codes, purpose after the code: code or passcode, optionally
+		// "below", to or for, then a sign-in word.
+		{"Your code to sign in to Example: 482913", noRepl, "", code},
+		{"Use this code to verify your Example account", noRepl, "", code},
+		{"Your Example code for signing in", noRepl, "", code},
+		{"Here's your code to log in", noRepl, "", code},
+		{"Your passcode for logging in to Example", noRepl, "", code},
+		{"Your code to authenticate with Example", noRepl, "", code},
+		{"Your code to sign-in to Example", noRepl, updates, code},
+		{"Your code for logging into Example", noRepl, "", code},
+		{"Your Example code for verification", noRepl, "", code},
+		{"Use the code below to sign in", noRepl, "", code},
+		{"Your code for authentication: 482913", noRepl, "", code},
+		// It has the bare code's vetoes: veto words before code or after the
+		// sign-in word, and offer words.
+		{"Your order code for verification", noRepl, "", quietNoReply},
+		{"Your order code to verify delivery", noRepl, "", quietNoReply},
+		{"Use this code to verify your order", noRepl, "", quietNoReply},
+		{"Your tracking code for verifying your parcel", noRepl, "", quietNoReply},
+		{"Your pickup code to verify collection", noRepl, "", quietNoReply},
+		{"Your gift card code to log in to the store", plain, "", quiet},
+		{"Use this code to verify your booking", noRepl, "", quietNoReply},
+		{"Use this code to sign in and save 20%", plain, promos, quietBulk},
+		{"Your Example code below", noRepl, "", quietNoReply},
 		// Bare codes the veto words drop: shopping and money.
 		{"Your order code 12345678", plain, "", quiet},
 		{"Your order code is 12345678", plain, "", quiet},
@@ -623,6 +647,12 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Appointment reminder: Dr Example, Friday 9:00", noRepl, "", book},
 		{"Your flight confirmation code ABC123", noRepl, "", book},
 		{"Booking number: AB1234", noRepl, "", book},
+		{"Booking number: 4XK9PQ", noRepl, "", book},
+		{"Reservation number #ABC12D", noRepl, "", book},
+		{"Your reservation number is 4XK9PQ", noRepl, "", book},
+		{"Your flight's been cancelled", noRepl, "", book},
+		{"Your trip’s been confirmed", noRepl, "", book},
+		{"Your hotel's reservation number: 7QXK", noRepl, "", book},
 		{"Flight EX123 is delayed", noRepl, "", book},
 		{"Your train to Leeds is delayed", noRepl, "", book},
 		{"Your Example Air flight EX123 has been cancelled", noRepl, "", book},
@@ -654,6 +684,8 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Check in now for your flight to Paris", noRepl, "", book},
 		{"Your stay at Example Inn: check-in is open", noRepl, "", book},
 		{"Online check-in now open for EX123", noRepl, "", book},
+		{"Check-in now open: Example Air EX12", noRepl, "", book},
+		{"Check in is open for EX12", noRepl, "", book},
 		// "save" in a confirmation that is not an offer.
 		{"Your booking is confirmed - save time and check in online", noRepl, "", book},
 		{"Your reservation is confirmed. Save the date!", noRepl, "", book},
@@ -712,10 +744,12 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your early access code", plain, promos, code},
 		// A bare code for a thing the veto words don't name.
 		{"Your wristband code is 4829", noRepl, "", code},
+		{"Use this code to verify your wristband", noRepl, "", code},
 		// A promotion or news item with a booking noun next to a state word.
 		{"Your booking is confirmed - ask about our spa", plain, promos, book},
 		{"Flight change: fees waived this summer", plain, promos, book},
 		{"Support ticket confirmed: we're on it", noRepl, "", book},
+		{"Your hotel's number: 0123 456", plain, "", book},
 		// A ticket sale that names the kind of ticket.
 		{"Get your train tickets before they sell out", plain, promos, book},
 
@@ -723,9 +757,14 @@ func TestSubjectCorpus(t *testing.T) {
 		// including a purpose word the list lacks.
 		{"Your Example code", noRepl, "", quietNoReply},
 		{"Your Example sign-on code", noRepl, "", quietNoReply},
+		{"Your code is 55-21-90", noRepl, "", quietNoReply},
 		// A code not called a code, passcode, PIN, password or link.
 		{"Example verification: 482913", noRepl, "", quietNoReply},
 		{"Confirm your sign-in request: 482913", noRepl, "", quietNoReply},
+		// A code whose purpose follows it with another verb.
+		{"Use this code to confirm your email", noRepl, "", quietNoReply},
+		{"Your code to access Example", noRepl, "", quietNoReply},
+		{"Your Example code to reset your password", noRepl, "", quietNoReply},
 		// A PIN or password with no purpose word.
 		{"Your Example PIN is 4829", noRepl, "", quietNoReply},
 		{"Your Example password is 48291357", noRepl, "", quietNoReply},
@@ -736,14 +775,23 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your new Example account code is 482913", noRepl, "", quietNoReply},
 		// A sign-in prompt with no code.
 		{"Sign in to Example", noRepl, "", quietNoReply},
-		// A booking from a brand named after an offer word, or quoting an offer.
+		// A booking from a brand, place or event named after an offer word, or
+		// quoting an offer.
 		{"Your Example Deals booking is confirmed", noRepl, "", quietNoReply},
+		{"Your hotel in Sale is confirmed", noRepl, "", quietNoReply},
+		{"Booking confirmed: Example Sales Conference", noRepl, "", quietNoReply},
 		{"Booking confirmed - save 10% next time", noRepl, "", quietNoReply},
 		{"Your booking is confirmed - sale ends Friday", noRepl, "", quietNoReply},
 		// A booking with no booking noun next to a state word.
 		{"You're going to Leeds!", noRepl, "", quietNoReply},
 		{"Your tickets for Example Fest", noRepl, "", quietNoReply},
 		{"Your Example Airlines confirmation code is ABC123", noRepl, "", quietNoReply},
+		{"Your Example Rail journey is delayed", noRepl, "", quietNoReply},
+		// A state word not on the list, or noun and state word too far apart.
+		{"Your stay's been extended", noRepl, "", quietNoReply},
+		{"Your flight to Paris: gate change", noRepl, "", quietNoReply},
+		{"Your table for 4 on Saturday has been cancelled", noRepl, "", quietNoReply},
+		{"Your table at Example Kitchen tonight - reminder", noRepl, "", quietNoReply},
 	}
 	if len(rows) < 150 {
 		t.Fatalf("the corpus has %d rows, want at least 150", len(rows))

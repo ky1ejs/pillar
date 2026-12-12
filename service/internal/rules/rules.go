@@ -334,9 +334,10 @@ func isNoReply(addr string) bool {
 // logged.
 //
 // A sign-in code is an allow list, not a veto list: a purpose word right
-// before code, passcode, PIN, password or link (purposeRe), or one of two bare
-// forms that carry the code's digits (bareCodeRe). Only the bare forms have
-// vetoes, notSignInWords and offerRe, since only they name no purpose. A
+// before code, passcode, PIN, password or link (purposeRe), one of two bare
+// forms that carry the code's digits (bareCodeRe), or a code with a sign-in
+// verb after it (afterCodeRe). Only the bare and after-code forms have vetoes,
+// notSignInWords and offerRe, since only they name no purpose word. A
 // booking is a booking noun with a booking-state word, or one of a few fixed
 // phrases (bookingRe); offerRe vetoes it. Each pattern is a few short
 // alternatives built from the word lists below, so each can be read against
@@ -362,10 +363,18 @@ var (
 	bareCodeRe = regexp.MustCompile(`(?i)(^|\byour )(([\w'-]+ ){0,2})(code|passcode)( is)?:? ?` + codeDigits + `\b` +
 		`|\b` + codeDigits + ` is your (([\w'-]+ ){0,3})(code|passcode)\b`)
 
+	// afterCodeRe is a code whose purpose follows it: code or passcode,
+	// optionally "below", then to or for, then a sign-in verb or noun. Like a bare code it names no purpose
+	// word, so it has the same vetoes: the words before code ("before") and
+	// the words after the verb or noun ("after") are checked against notSignInWords.
+	afterCodeRe = regexp.MustCompile(`(?i)\b(?P<before>([\w'-]+ ){0,2})(code|passcode)( below)? (to|for) ` +
+		`(sign(ing)?[- ]?in(to)?|log(ging)?[- ]?in(to)?|verify(ing)?|verification|authenticat(e|ing|ion))\b(?P<after>( [\w'-]+){0,3})`)
+
 	// bookingNouns name a booking; bookingStates say what happened to it.
-	// "number" counts only with the number after it.
-	bookingNouns  = `(booking|reservation|appointment|flight|hotel|stay|table|trip|train|tickets?|e-?tickets?|rental|itinerary)`
-	bookingStates = `(confirmed|confirmation|changed|cancell?ed|canceled|delayed|rescheduled|reminder|reference|change: \w+|number:? #?\w*\d)`
+	// "number" counts only with a number after it, optionally after "is", that
+	// has a digit in it.
+	bookingNouns  = `(booking|reservation|appointment|flight|hotel|stay|table|trip|train|tickets?|e-?tickets?|rental|itinerary)(['’]s)?`
+	bookingStates = `(confirmed|confirmation|changed|cancell?ed|canceled|delayed|rescheduled|reminder|reference|change: \w+|number( is)?:? #?\w*\d\w*)`
 	bookingRe     = regexp.MustCompile(`(?i)\b(` +
 		bookingNouns + `( #?\w*\d\w*)?( (is|are|was|were|has|have|been|now)){0,2}:? ` + bookingStates + // "Booking confirmed", "Flight EX123 is delayed"
 		`|your( [^ ]+){0,2} ` + bookingNouns + `( [^ ]+){0,4} ` + bookingStates + // "Your reservation at Example Bistro is confirmed"
@@ -373,7 +382,7 @@ var (
 		`|your upcoming ` + bookingNouns +
 		`|your (train|rail|flight|event) tickets?|e-?tickets?|boarding pass(es)?` +
 		`|itinerary (for|is ready|update)|(trip|travel|flight) itinerary` +
-		`|check[- ]?in (now )?for your ` + bookingNouns + `|check[- ]?in is (now )?open|online check[- ]?in` +
+		`|check[- ]?in (now )?for your ` + bookingNouns + `|check[- ]?in (is )?(now )?open|online check[- ]?in` +
 		`)\b`)
 	// offerRe is an offer phrase anywhere in the subject. It vetoes bookings
 	// and bare codes, never a purpose phrase. discount, coupon, promo and
@@ -404,8 +413,8 @@ var notSignInWords = map[string]bool{
 }
 
 // isSignInCode reports whether a subject names a sign-in code: a purpose
-// phrase, or a bare code none of whose naming words is in notSignInWords, in a
-// subject with no offer phrase.
+// phrase, or, in a subject with no offer phrase, a bare or after-code form none
+// of whose naming words is in notSignInWords.
 func isSignInCode(subject string) bool {
 	if purposeRe.MatchString(subject) {
 		return true
@@ -415,6 +424,12 @@ func isSignInCode(subject string) bool {
 	}
 	for _, m := range bareCodeRe.FindAllStringSubmatch(subject, -1) {
 		if !namesOther(m[2] + " " + m[8]) {
+			return true
+		}
+	}
+	before, after := afterCodeRe.SubexpIndex("before"), afterCodeRe.SubexpIndex("after")
+	for _, m := range afterCodeRe.FindAllStringSubmatch(subject, -1) {
+		if !namesOther(m[before] + " " + m[after]) {
 			return true
 		}
 	}
