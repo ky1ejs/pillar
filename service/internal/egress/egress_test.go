@@ -147,13 +147,19 @@ func outboundLeaks(name string, src []byte) ([]string, error) {
 	}
 	banned := map[string]map[string]bool{
 		"net/http":   {"Client": true, "Transport": true, "DefaultClient": true, "DefaultTransport": true, "Get": true, "Head": true, "Post": true, "PostForm": true},
-		"net":        {"Dial": true, "DialTimeout": true, "DialTCP": true, "DialUDP": true, "DialIP": true, "DialUnix": true, "Dialer": true},
+		"net":        {"Dial": true, "DialTimeout": true, "DialTCP": true, "DialUDP": true, "DialIP": true, "DialUnix": true, "Dialer": true, "ListenPacket": true, "ListenUDP": true, "ListenIP": true, "ListenUnixgram": true},
 		"crypto/tls": {"Dial": true, "DialWithDialer": true, "Dialer": true},
 	}
+	// Standard-library packages that dial for themselves; the service has no
+	// reason to import them at all.
+	deniedImports := map[string]bool{"net/smtp": true, "net/rpc": true, "net/rpc/jsonrpc": true, "log/syslog": true, "net/http/httputil": true}
 	names := map[string]string{} // local import name -> path
 	var leaks []string
 	for _, imp := range f.Imports {
 		p, _ := strconv.Unquote(imp.Path.Value)
+		if deniedImports[p] {
+			leaks = append(leaks, "import of "+p)
+		}
 		if banned[p] == nil {
 			continue
 		}
@@ -188,8 +194,10 @@ func TestOutboundLeaksCatchesBypasses(t *testing.T) {
 import (
 	h "net/http"
 	"net"
+	"net/smtp"
 )
 type s struct{ c h.Client }
+func e() { net.ListenPacket("udp", ":0"); smtp.SendMail("smtp.example.com:587", nil, "", nil, nil) }
 func a() { var c h.Client; c.Get("https://example.com") }
 func b() { new(h.Client).Get("https://example.com") }
 func c() { _ = &h.Transport{}; h.Get("https://example.com") }
@@ -200,8 +208,8 @@ func ok(c *h.Client, t *h.Transport) { _ = c.Transport.(*h.Transport) }
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(leaks) != 6 {
-		t.Errorf("leaks = %v, want 6: field, var, new, literal, Get, Dial, and none from ok", leaks)
+	if len(leaks) != 8 {
+		t.Errorf("leaks = %v, want 8: smtp import, field, ListenPacket, var, new, literal, Get, Dial, and none from ok", leaks)
 	}
 }
 
