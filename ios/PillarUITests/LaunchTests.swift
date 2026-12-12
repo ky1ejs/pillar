@@ -6,12 +6,14 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
-    func testLaunchShowsRootView() {
+    func testLaunchShowsSignIn() {
+        // A plain launch, on the real sign-in path. With the committed placeholder settings it says sign-in isn't
+        // configured; either way a fresh simulator has no session, so it shows the sign-in screen.
         let app = XCUIApplication()
         app.launch()
 
-        // Kept in step with RootView.accessibilityIdentifier, which the unit tests pin.
-        let root = app.descendants(matching: .any)["root-view"]
-        XCTAssertTrue(root.waitForExistence(timeout: 10), "The root view didn't appear after launch")
+        // Kept in step with SignInView.ID, which the unit tests pin.
+        let signIn = app.descendants(matching: .any)["sign-in-view"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10), "The sign-in screen didn't appear after launch")
     }
 }

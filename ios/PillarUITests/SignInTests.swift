@@ -1,0 +1,78 @@
+import XCTest
+
+/// Sign-in on the fake Google client and fake mail service (AppEnvironment's launch arguments). Nothing here
+/// reaches Google or the service. Identifiers are kept in step with the ones the unit tests pin.
+final class SignInTests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    @MainActor
+    private func launch(auth: String, service: String = "ok") -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--pillar-fake-auth=\(auth)", "--pillar-fake-service=\(service)"]
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any)[id]
+    }
+
+    @MainActor
+    func testSignInReachesTheSignedInRootView() {
+        let app = launch(auth: "signed-out")
+        let button = app.buttons["sign-in-button"]
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+
+        XCTAssertTrue(element(app, "root-view").waitForExistence(timeout: 10), "Signing in didn't reach the root view")
+
+        app.buttons["settings-button"].tap()
+        let handOff = element(app, "service-hand-off")
+        XCTAssertTrue(handOff.waitForExistence(timeout: 10))
+        XCTAssertEqual(handOff.label, "The mail service has the sign-in.")
+
+        app.buttons["sign-out-button"].tap()
+        XCTAssertTrue(element(app, "sign-in-view").waitForExistence(timeout: 10), "Signing out didn't show sign-in")
+    }
+
+    @MainActor
+    func testUnreachableServiceStillSignsIn() {
+        let app = launch(auth: "signed-out", service: "unreachable")
+        let button = app.buttons["sign-in-button"]
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+
+        XCTAssertTrue(element(app, "root-view").waitForExistence(timeout: 10))
+        app.buttons["settings-button"].tap()
+        let handOff = element(app, "service-hand-off")
+        XCTAssertTrue(handOff.waitForExistence(timeout: 10))
+        XCTAssertTrue(handOff.label.contains("next launch"), "Got: \(handOff.label)")
+    }
+
+    @MainActor
+    func testRestoredSessionOpensOnTheRootView() {
+        let app = launch(auth: "signed-in")
+        XCTAssertTrue(element(app, "root-view").waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testFailedSignInShowsTheError() {
+        let app = launch(auth: "sign-in-fails")
+        let button = app.buttons["sign-in-button"]
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+
+        XCTAssertTrue(element(app, "sign-in-error").waitForExistence(timeout: 10), "No error after a failed sign-in")
+        XCTAssertTrue(button.isEnabled, "The button should allow another try")
+    }
+
+    @MainActor
+    func testNotConfiguredSaysSo() {
+        let app = launch(auth: "not-configured")
+        XCTAssertTrue(element(app, "sign-in-not-configured").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["sign-in-button"].isEnabled)
+    }
+}

@@ -19,6 +19,11 @@ packages:
   GRDB:
     url: https://github.com/groue/GRDB.swift
     exactVersion: 7.12.1
+  # Google Sign-In, pinned to an exact release. Its own dependencies (AppAuth, GTMAppAuth, GTMSessionFetcher,
+  # AppCheck, GoogleUtilities) resolve within the ranges its manifest sets.
+  GoogleSignIn:
+    url: https://github.com/google/GoogleSignIn-iOS
+    exactVersion: 10.1.0
 
 settings:
   base:
@@ -64,9 +69,18 @@ targets:
       - target: PillarStore
       - package: GRDB
         product: GRDB-dynamic
+      - package: GoogleSignIn
+        product: GoogleSignIn
+    # The Google client IDs, the URL scheme and the service's base URL. Placeholders are committed; a git-ignored
+    # Config/Pillar.local.xcconfig overrides them (see the file).
+    configFiles:
+      Debug: Config/Pillar.xcconfig
+      Release: Config/Pillar.xcconfig
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar
+        # Holds only the keys the generated Info.plist can't: the URL scheme and the values from Pillar.xcconfig.
+        INFOPLIST_FILE: Pillar/Info.plist
         PRODUCT_NAME: Pillar
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"

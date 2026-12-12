@@ -1,0 +1,90 @@
+import SwiftUI
+
+/// The signed-out screen: one "Sign in with Google" button, with what went wrong above it.
+struct SignInView: View {
+    let state: AuthState
+    let signIn: () -> Void
+
+    /// Accessibility identifiers the UI tests find these by.
+    enum ID {
+        static let view = "sign-in-view"
+        static let button = "sign-in-button"
+        static let error = "sign-in-error"
+        static let notConfigured = "sign-in-not-configured"
+    }
+
+    static let buttonTitle = "Sign in with Google"
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Image(systemName: "tray")
+                .font(.system(size: 48))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("Pillar")
+                .font(.largeTitle.bold())
+            Text("Sign in with the Google account whose mail Pillar shows.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            Spacer()
+            notice
+            Button(action: signIn) {
+                HStack {
+                    if state == .signingIn { ProgressView() }
+                    Text(Self.buttonTitle)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!canSignIn)
+            .accessibilityIdentifier(ID.button)
+        }
+        .padding(24)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(ID.view)
+    }
+
+    private var canSignIn: Bool {
+        if case .signedOut = state { return true }
+        return false
+    }
+
+    @ViewBuilder private var notice: some View {
+        switch state {
+        case .notConfigured(let problem):
+            VStack(spacing: 4) {
+                Text("Sign-in isn't configured in this build.")
+                    .font(.headline)
+                Text("\(problem.detail) Set it in ios/Config/Pillar.local.xcconfig.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(ID.notConfigured)
+        case .signedOut(.failed(let message)):
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+                .accessibilityIdentifier(ID.error)
+        case .signedOut(.sessionEnded):
+            Label("Your session ended. Sign in again.", systemImage: "exclamationmark.circle")
+                .accessibilityIdentifier(ID.error)
+        default:
+            EmptyView()
+        }
+    }
+}
+
+#Preview("Signed out") {
+    SignInView(state: .signedOut(nil)) {}
+}
+
+#Preview("Failed") {
+    SignInView(state: .signedOut(.failed("Couldn't reach Google (-1009). Check the connection and try again."))) {}
+}
+
+#Preview("Not configured") {
+    SignInView(state: .notConfigured(.missing(setting: AppConfig.Setting.clientID))) {}
+}
