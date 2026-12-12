@@ -1,6 +1,7 @@
-// Command pillar-service is Pillar's mail service: it will decide
-// notifications and run snooze (FOUNDING.md). This is its skeleton: config,
-// structured logs, a health endpoint and a clean shutdown on SIGTERM.
+// Command pillar-service is Pillar's mail service: it decides notifications
+// and pushes them, and will run snooze (FOUNDING.md). It reads its config,
+// logs structured lines, serves its endpoints and shuts down cleanly on
+// SIGTERM.
 //
 // Logs never carry mail content: no sender, subject, body or address. Log ids
 // and counts only.
@@ -21,9 +22,7 @@ import (
 
 	"github.com/ky1ejs/pillar/service/internal/config"
 	"github.com/ky1ejs/pillar/service/internal/egress"
-	"github.com/ky1ejs/pillar/service/internal/feed"
 	"github.com/ky1ejs/pillar/service/internal/gmail"
-	"github.com/ky1ejs/pillar/service/internal/rules"
 	"github.com/ky1ejs/pillar/service/internal/server"
 	"github.com/ky1ejs/pillar/service/internal/store"
 	"github.com/ky1ejs/pillar/service/internal/token"
@@ -68,22 +67,19 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 		return err
 	}
 	defer st.Close()
+	pusher, err := newPusher(cfg.APNs, cfg.APNsTopic, log)
+	if err != nil {
+		return err
+	}
 	// The change feed. While signed out it gets token.ErrSignedOut and waits
 	// out each interval. Each new message goes to the notification rules,
-	// which log their decision; nothing is pushed yet.
+	// then to APNs.
 	gm := gmail.New(egress.NewClient(), gmail.BaseURL, tokens)
-	rl := &rules.Rules{Gmail: gm, Store: st, VIP: rules.NewVIPList(cfg.VIPFile, log), Log: log, DigestLabel: cfg.DigestLabel}
-	fd := &feed.Feed{
-		Gmail:       gm,
-		Store:       st,
-		Handle:      rl.Handle,
-		Log:         log,
-		Interval:    cfg.PollInterval,
-		MaxAttempts: cfg.FeedMaxAttempts,
+	fd, rl, nt := newPipeline(gm, st, pusher, tokens, cfg, log)
+	if err := nt.Recover(ctx); err != nil {
+		return err
 	}
-	if w, ok := tokens.(interface{ Wait(context.Context) error }); ok {
-		fd.WaitSignIn = w.Wait
-	}
+	opts = append(opts, server.WithPushes(st, rl, log))
 	feedCtx, stopFeed := context.WithCancel(ctx)
 	feedDone := make(chan struct{})
 	go func() { fd.Run(feedCtx); close(feedDone) }()

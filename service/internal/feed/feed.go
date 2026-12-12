@@ -53,10 +53,25 @@ func Transient(err error) error {
 	if err == nil {
 		return nil
 	}
-	return &transientError{err}
+	return &transientError{err: err}
 }
 
-type transientError struct{ err error }
+// Backoff is Transient for a passing failure worth waiting out, such as a
+// push service that is unreachable or answers 429 or 5xx: it never counts
+// toward MaxAttempts, and Run waits as it does after a retryable Gmail error,
+// MinBackoff doubling up to MaxBackoff, rather than the interval.
+// Backoff(nil) is nil.
+func Backoff(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &transientError{err: err, backoff: true}
+}
+
+type transientError struct {
+	err     error
+	backoff bool
+}
 
 func (e *transientError) Error() string { return e.err.Error() }
 func (e *transientError) Unwrap() error { return e.err }
@@ -66,6 +81,11 @@ func (e *transientError) Unwrap() error { return e.err }
 func IsTransient(err error) bool {
 	var t *transientError
 	return errors.As(err, &t)
+}
+
+func isBackoff(err error) bool {
+	var t *transientError
+	return errors.As(err, &t) && t.backoff
 }
 
 // Feed polls Gmail. Gmail, Store, Handle and Log are required.
@@ -125,8 +145,8 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Run polls until ctx ends. After a network error, a 429 or a 5xx it waits
-// MinBackoff, doubling on each further failure up to MaxBackoff, instead of
+// Run polls until ctx ends. After a network error, a 429 or a 5xx, or a
+// handler error marked with Backoff, it waits MinBackoff, doubling on each further failure up to MaxBackoff, instead of
 // the interval.
 func (f *Feed) Run(ctx context.Context) {
 	f.defaults()
@@ -148,7 +168,7 @@ func (f *Feed) Run(ctx context.Context) {
 				cancel()
 				continue
 			}
-		case gmail.Retryable(err):
+		case gmail.Retryable(err), isBackoff(err):
 			backoff = min(max(backoff*2, f.MinBackoff), f.MaxBackoff)
 			wait = backoff
 			f.Log.Warn("feed poll failed; backing off", "err", err, "retry_in", wait.String())

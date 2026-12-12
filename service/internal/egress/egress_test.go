@@ -130,6 +130,35 @@ func TestRedirectToUnlistedHostRefused(t *testing.T) {
 	}
 }
 
+// TestSpeaksHTTP2 is for APNs, which answers only HTTP/2. The production
+// base, a clone of net/http's default transport, negotiates it over TLS
+// (ForceAttemptHTTP2); here the same clone trusts the test server's
+// certificate and nothing else changes.
+func TestSpeaksHTTP2(t *testing.T) {
+	if !NewClient().Transport.(*transport).next.(*http.Transport).ForceAttemptHTTP2 {
+		t.Fatal("the egress transport does not attempt HTTP/2")
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			w.WriteHeader(http.StatusHTTPVersionNotSupported)
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	u, _ := url.Parse(srv.URL)
+	resp, err := newClient([]string{u.Hostname()}, base).Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.ProtoMajor != 2 || resp.StatusCode != http.StatusOK {
+		t.Errorf("got HTTP/%d %d, want HTTP/2 200", resp.ProtoMajor, resp.StatusCode)
+	}
+}
+
 func TestIgnoresProxy(t *testing.T) {
 	if NewClient().Transport.(*transport).next.(*http.Transport).Proxy != nil {
 		t.Error("egress transport honours a proxy from the environment")

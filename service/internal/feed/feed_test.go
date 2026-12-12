@@ -536,3 +536,40 @@ func TestTransientHandlerErrorNeverCountsTowardTheLimit(t *testing.T) {
 		t.Error("Transient(nil) is not nil")
 	}
 }
+
+func TestBackoffHandlerErrorBacksOffAndNeverCounts(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(gmailtest.Message{ID: "bo1", LabelIDs: []string{"INBOX"}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := h.feed()
+	f.MaxAttempts = 1
+	f.Interval, f.MinBackoff, f.MaxBackoff = time.Minute, time.Second, 3*time.Second
+	calls := 0
+	f.Handle = func(context.Context, gmail.Message) error {
+		calls++
+		if calls <= 3 {
+			return Backoff(errors.New("push service unreachable"))
+		}
+		return nil
+	}
+	var waits []time.Duration
+	f.sleep = func(ctx context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		if d == f.Interval {
+			cancel()
+		}
+		return ctx.Err()
+	}
+	f.Run(ctx)
+	if want := []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, time.Minute}; !slices.Equal(waits, want) {
+		t.Errorf("waits = %v, want %v", waits, want)
+	}
+	if done, _ := h.store.Emitted(context.Background(), "bo1"); !done {
+		t.Error("the message was not handled once the error passed")
+	}
+	if !IsTransient(Backoff(errors.New("x"))) || Backoff(nil) != nil {
+		t.Error("Backoff is not Transient, or Backoff(nil) is not nil")
+	}
+}

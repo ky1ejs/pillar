@@ -1,0 +1,53 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+
+	"github.com/ky1ejs/pillar/service/internal/apns"
+	"github.com/ky1ejs/pillar/service/internal/config"
+	"github.com/ky1ejs/pillar/service/internal/egress"
+	"github.com/ky1ejs/pillar/service/internal/feed"
+	"github.com/ky1ejs/pillar/service/internal/gmail"
+	"github.com/ky1ejs/pillar/service/internal/notify"
+	"github.com/ky1ejs/pillar/service/internal/rules"
+	"github.com/ky1ejs/pillar/service/internal/store"
+	"github.com/ky1ejs/pillar/service/internal/token"
+)
+
+// newPusher builds the APNs client from its settings, through the egress
+// client like every outbound call. With no key configured it logs once that
+// pushes are off and returns nil, so the notifier drops every push. A key
+// that won't load stops the service.
+func newPusher(a *config.APNs, topic string, log *slog.Logger) (notify.Sender, error) {
+	if a == nil {
+		log.Warn("pushes are off: PILLAR_APNS_KEY_FILE, PILLAR_APNS_KEY_ID and PILLAR_APNS_TEAM_ID are unset; decisions are logged and nothing is sent")
+		return nil, nil
+	}
+	key, err := apns.LoadKey(a.KeyFile)
+	if err != nil {
+		return nil, err
+	}
+	return apns.New(egress.NewClient(), apns.NewSigner(key, a.KeyID, a.TeamID), topic), nil
+}
+
+// newPipeline wires the change feed to the notification rules and the rules
+// to APNs: feed, then rules, then the notifier's pushes. pusher nil means
+// pushes are off. It returns the feed, to run, the rules, whose MuteSender
+// the mute endpoint calls, and the notifier, to Recover before the feed runs.
+func newPipeline(gm *gmail.Client, st *store.Store, pusher notify.Sender, tokens token.Source, cfg config.Config, log *slog.Logger) (*feed.Feed, *rules.Rules, *notify.Notifier) {
+	rl := &rules.Rules{Gmail: gm, Store: st, VIP: rules.NewVIPList(cfg.VIPFile, log), Log: log, DigestLabel: cfg.DigestLabel}
+	nt := &notify.Notifier{Rules: rl, Store: st, APNs: pusher, Log: log, MaxUnknownFailures: cfg.APNsMaxUnknownFailures}
+	fd := &feed.Feed{
+		Gmail:       gm,
+		Store:       st,
+		Handle:      nt.Handle,
+		Log:         log,
+		Interval:    cfg.PollInterval,
+		MaxAttempts: cfg.FeedMaxAttempts,
+	}
+	if w, ok := tokens.(interface{ Wait(context.Context) error }); ok {
+		fd.WaitSignIn = w.Wait
+	}
+	return fd, rl, nt
+}
