@@ -230,23 +230,23 @@ All of this is a proposal for review. None of it is in Kyle's sources beyond "a 
 
 ## Open decisions
 
-None of these is decided. Each has a recommendation.
+Each has a recommendation. D5 to D10 and D15 were decided on 11 December 2026; the rest are still open.
 
 | ID | Decision | Options | Recommendation |
 | --- | --- | --- | --- |
 | D1 | What to build first | Decided 11 December: the full client, with no sidecar stage. | Mimestream's beta is still worth a look alongside, since it costs a subscription and no build time. |
 | D3 | Consent screen type | A: Internal, if his mail domain is on Workspace. B: External, published and unverified. Testing status is ruled out. | A if the Workspace check passes. It is Kyle's first "before starting" item and is still unchecked. |
 | D4 | Which Cloud project | A: the `gmail-mcp` project. B: a new project. | A if that project is Internal, as the DR says. Its README still says "Not verified here". |
-| D5 | Does the service share `gmail-mcp`'s process or token? | A: new process, own sealed token (the DR's plan). B: add the service's timers inside `gmail-mcp`. C: new process reading `gmail-mcp`'s token file. | A. `gmail-mcp` is the internet-facing container that parses strangers' mail. Keep APNs keys and the device endpoint out of it. The DR's stated reason no longer holds, but this one does. |
-| D6 | How the labeller and the notification filter fit | A: service ignores mail carrying the Digest label. B: fold the labeller into the new service later. | A now (proposed). The labeller already sorts digest mail on a timer, and the service polls every 30 seconds, so it may see digest mail before the labeller does. One shared rule set avoids the two disagreeing. |
-| D7 | Use Gmail's `IMPORTANT` as a signal? | A: keep DR rule 2 as written. B: drop it. | B (inferred). On 10 December the homelab stopped trusting it: "Gmail guesses it and puts it on plenty of shop mail." |
-| D8 | VIP list source | A: reuse the vault's `Keep.md`. B: a separate list in the app. | A to start (proposed). One list, already mounted read-only for `gmail-mcp`. |
-| D9 | Change feed | A: poll every 30 seconds. B: Pub/Sub watch with a pull subscription. | A, as the DR says: "Pub/Sub ... later if 30 seconds feels slow." |
-| D10 | Local store | A: GRDB over SQLite. B: SwiftData. | A (proposed). The outbox needs explicit transactions and full-text search. The DR names both and picks neither. |
+| D5 | Does the service share `gmail-mcp`'s process or token? | A: new process, own sealed token (the DR's plan). B: add the service's timers inside `gmail-mcp`. C: new process reading `gmail-mcp`'s token file. | A. `gmail-mcp` is the internet-facing container that parses strangers' mail. Keep APNs keys and the device endpoint out of it. The DR's stated reason no longer holds, but this one does. **Decided 11 December 2026 (answers on PILLAR-1): A, new process with its own sealed token.** |
+| D6 | How the labeller and the notification filter fit | A: service ignores mail carrying the Digest label. B: fold the labeller into the new service later. | A now (proposed). The labeller already sorts digest mail on a timer, and the service polls every 30 seconds, so it may see digest mail before the labeller does. One shared rule set avoids the two disagreeing. **Decided 11 December 2026 (answers on PILLAR-1): A, the service ignores mail carrying the Digest label.** |
+| D7 | Use Gmail's `IMPORTANT` as a signal? | A: keep DR rule 2 as written. B: drop it. | B (inferred). On 10 December the homelab stopped trusting it: "Gmail guesses it and puts it on plenty of shop mail." **Decided 11 December 2026 (answers on PILLAR-1): B, drop Gmail's `IMPORTANT` as a signal.** |
+| D8 | VIP list source | A: reuse the vault's `Keep.md`. B: a separate list in the app. | A to start (proposed). One list, already mounted read-only for `gmail-mcp`. **Decided 11 December 2026 (answers on PILLAR-1): A, with a change: the VIP list is a file in the sandbox folder, in Keep.md's format, because the sandbox can't mount the vault.** |
+| D9 | Change feed | A: poll every 30 seconds. B: Pub/Sub watch with a pull subscription. | A, as the DR says: "Pub/Sub ... later if 30 seconds feels slow." **Decided 11 December 2026 (answers on PILLAR-1): A, poll every 30 seconds.** |
+| D10 | Local store | A: GRDB over SQLite. B: SwiftData. | A (proposed). The outbox needs explicit transactions and full-text search. The DR names both and picks neither. **Decided 11 December 2026 (answers on PILLAR-1): A, GRDB.** |
 | D11 | Swipe implementation | A: SwiftUI swipe actions. B: UIKit table swipe actions. | Start with A and test FR-17; the DR allows B "if SwiftUI's prove as fiddly". |
 | D12 | Repo layout | A: service in `homelab`, app in a new repo. B: both in one new repo. C: both in `homelab`. | B, decided 11 December: one new public repo for the service and the app. See decision 1 under Decisions for the agent loop. |
 | D14 | Local model for borderline mail | A: rules only. B: add a mac studio model. | A. The DR says "Later, and only if rules aren't enough." |
-| D15 | How the phone reaches the service | A: tailnet-only HTTPS (Tailscale serve). B: Funnel. | A. The DR says "no Funnel". The Tailscale tag and ACL are new work (inferred). |
+| D15 | How the phone reaches the service | A: tailnet-only HTTPS (Tailscale serve). B: Funnel. | A. The DR says "no Funnel". The Tailscale tag and ACL are new work (inferred). **Decided 11 December 2026 (answers on PILLAR-1): A, tailnet-only HTTPS.** |
 
 D2 (whether speed and offline justify the full client) and D13 (snoozing from Apple Mail) were dropped on 11 December with the sidecar.
 
@@ -360,7 +360,7 @@ The first real notification moves to the notifications goal.
 
 ### Defaults the loop uses unless Kyle says otherwise
 
-- **Build and test:** `go build ./...`, `go vet ./...` and `go test -race ./...` for the service; `xcodebuild test` for the app.
+- **Build and test:** `go build ./...`, `go vet ./...` and `go test -race ./...` for the service; `xcodebuild test` for the app. On the mac studio Go is not on `PATH`: it runs through `nix shell nixpkgs#go -c <command>`, such as `nix shell nixpkgs#go -c scripts/test-service`.
 - **Layout and CI:** the service lives in `service/` (its `go.mod` and `Dockerfile` there) and the app in `ios/`, because CI looks for those folders and the loop can't change CI. Each CI job runs a script in `scripts/` that agents run locally too: `scripts/test-service` (already written) and `scripts/test-ios`, which the loop writes with the app, along with the app's XcodeGen or Tuist spec. `.xcode-version` pins the Xcode release on GitHub's `xcode-27` runner. A job passes with a note until its folder exists, then fails if the files it needs are missing. The image jobs wait for `service/Dockerfile`. After quick merges in a row, some `publish-image` runs on main show as cancelled, because GitHub keeps only the newest waiting run; that isn't a broken main. The loop can also change `.github/dependabot.yml`, and adds `gomod` and the app's package manager to it as they arrive.
 - **Dependabot's pull requests (proposed):** kylejs-bot doesn't approve them, because Dependabot isn't an admin, and the loop can't push to their workflow changes. Kyle starts a cold review on each, then approves and merges it.
 - **Merge method:** merge commits.
@@ -377,7 +377,7 @@ Every decision is made. Each step says who does it. Agent steps go through Orca'
 
 ### Before the first run
 
-- [ ] **Kyle:** confirm the name Pillar (chosen 11 December) and the bundle ID `dev.kylejs.pillar`. Only a web search for other mail apps of that name was done; App Store Connect checks the name when the app's record is made.
+- [x] **Kyle:** confirm the name Pillar (chosen 11 December) and the bundle ID `dev.kylejs.pillar` (confirmed 11 December). Only a web search for other mail apps of that name was done; App Store Connect checks the name when the app's record is made.
 - [x] **Kyle:** create the public repo `ky1ejs/pillar` (done 11 December).
 - [x] **Agent, on Kyle's yes:** commit this doc to the repo root as `FOUNDING.md`, leaving out Kyle's email addresses. From then on this copy is the one to keep current.
 - [x] **Agent, on Kyle's yes:** create the Orca workspace Pillar, slug `pillar` (done 11 December). Kyle's account owns it.
@@ -385,9 +385,9 @@ Every decision is made. Each step says who does it. Agent steps go through Orca'
 - [x] **Kyle:** install Orca's GitHub app on the new repo, so pull requests link to their tasks (done 11 December).
 - [x] **Agent drafts, Kyle merges:** add the CI workflows: the service's Go tests (`test-service`), the iOS build and tests on GitHub's macOS runner (`test-ios`), the image build from follow-up B (`build-image` on pull requests, `publish-image` on main), the engineering checks (`actions-pinned`, `apple-project`), and kstack's `loop-review.yml`. Every action is pinned to a commit SHA, and Dependabot proposes bumps. The loop is blocked from writing CI files, so another agent session opened this as a pull request.
 - [x] **Agent drafts, Kyle merges:** add Bugger's `auto-approve.yml` and its script, with a `test-scripts` check that runs the script's tests (follow-up D).
-- [ ] **Kyle:** apply the ruleset that kstack's `branch-rules.sh --print-ruleset` prints to the new repo's main branch, with `required_approving_review_count` set to 1 and `require_last_push_approval` set to true (follow-up D). Pass one `--check` for each of `test-scripts`, `test-service`, `test-ios`, `build-image`, `actions-pinned`, `apple-project` and `loop-review`. Apply it only once the CI workflows are on main, or every pull request waits for checks that never run.
+- [x] **Kyle:** apply the ruleset that kstack's `branch-rules.sh --print-ruleset` prints to the new repo's main branch, with `required_approving_review_count` set to 1 and `require_last_push_approval` set to true (follow-up D). Pass one `--check` for each of `test-scripts`, `test-service`, `test-ios`, `build-image`, `actions-pinned`, `apple-project` and `loop-review`. Apply it only once the CI workflows are on main, or every pull request waits for checks that never run.
 - [ ] **Kyle:** set up kylejs-bot for follow-up D, as `docs/approvals.md` lists, once main requires `loop-review`: install the app on the repo, add a `kylejs-bot` environment limited to main before adding `KYLEJS_BOT_APP_ID` and `KYLEJS_BOT_APP_PRIVATE_KEY` to it, add an Actions policy that allows `pull_request_target` for `.github/workflows/auto-approve.yml`, set default workflow permissions to read-only, and leave "Allow GitHub Actions to create and approve pull requests" off.
-- [ ] **Kyle:** install the `cold-review` plugin on the mac studio.
+- [x] **Kyle:** install the `cold-review` plugin on the mac studio.
 
 ### Before the deploy and sign-in checks, at the end of goal 1
 
