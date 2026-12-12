@@ -109,7 +109,7 @@ while read -r udid runtime_id; do
   # Runtime identifiers end in iOS-<major>-<minor>.
   version=$(echo "${runtime_id##*.iOS-}" | tr '-' '.')
   if jq -en --arg v "$version" --arg min "$MIN_VERSION" --arg sdk "$SDK_VERSION" '
-      def ver: split(".") | map(tonumber);
+      def ver: split(".") | map(tonumber) | .[0:2]; # major.minor: a 27.1.1 runtime fits the 27.1 SDK
       ($v | ver) >= ($min | ver) and ($v | ver) <= ($sdk | ver)' >/dev/null; then
     SIM_UDID=$udid
     break
@@ -125,7 +125,7 @@ else
   RUNTIMES=$(xcrun simctl list runtimes available -j)
   # The runtime for the SDK's version, or else the newest one between the deployment target and it.
   RUNTIME=$(echo "$RUNTIMES" | jq -c --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
-    def ver: split(".") | map(tonumber);
+    def ver: split(".") | map(tonumber) | .[0:2]; # major.minor: a 27.1.1 runtime fits the 27.1 SDK
     [.runtimes[] | select(.platform == "iOS" and .isAvailable)
       | select((.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver))]
     | sort_by(.version | ver) | last // empty')

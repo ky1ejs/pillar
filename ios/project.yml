@@ -8,14 +8,13 @@ name: Pillar
 
 options:
   bundleIdPrefix: dev.kylejs
-  deploymentTarget:
-    iOS: "27.0"
   createIntermediateGroups: true
   settingPresets: none
 
 settings:
   base:
     SDKROOT: iphoneos
+    # The deployment target. options.deploymentTarget would have no effect with presets off.
     IPHONEOS_DEPLOYMENT_TARGET: "27.0"
     TARGETED_DEVICE_FAMILY: "1"
     PRODUCT_NAME: $(TARGET_NAME)
