@@ -1,0 +1,24 @@
+// Build settings for sign-in and the mail service. Only placeholders are committed: with them the app builds and
+// launches, and the sign-in screen says sign-in isn't configured.
+//
+// To use real values, create ios/Config/Pillar.local.xcconfig (git ignores it) next to this file, set the four
+// settings below there, and regenerate the project:
+//
+//   PILLAR_GOOGLE_IOS_CLIENT_ID = 1234-abcd.apps.googleusercontent.com
+//   PILLAR_GOOGLE_URL_SCHEME = com.googleusercontent.apps.1234-abcd
+//   PILLAR_GOOGLE_SERVER_CLIENT_ID = 5678-efgh.apps.googleusercontent.com
+//   PILLAR_SERVICE_BASE_URL = https:/$()/pillar.example.ts.net
+//
+// - PILLAR_GOOGLE_IOS_CLIENT_ID: the iOS OAuth client's ID (FOUNDING.md, follow-up A).
+// - PILLAR_GOOGLE_URL_SCHEME: that ID reversed, as Google's console shows it. The app checks it matches the ID.
+// - PILLAR_GOOGLE_SERVER_CLIENT_ID: the web client's ID, the service's PILLAR_GOOGLE_CLIENT_ID. Google issues the
+//   server auth code to this client.
+// - PILLAR_SERVICE_BASE_URL: the mail service's https URL on the tailnet. An xcconfig reads // as a comment, so
+//   write the slashes as https:/$()/ as above.
+
+PILLAR_GOOGLE_IOS_CLIENT_ID =
+PILLAR_GOOGLE_URL_SCHEME = pillar-sign-in-not-configured
+PILLAR_GOOGLE_SERVER_CLIENT_ID =
+PILLAR_SERVICE_BASE_URL =
+
+#include? "Pillar.local.xcconfig"

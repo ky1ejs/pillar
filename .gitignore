@@ -9,3 +9,6 @@ DerivedData/
 /ios/build/
 
 .DS_Store
+
+# The app's real Google client IDs and service URL, per machine (ios/Config/Pillar.xcconfig says how).
+/ios/Config/Pillar.local.xcconfig
