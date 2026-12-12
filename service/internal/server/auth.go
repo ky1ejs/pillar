@@ -24,6 +24,10 @@ type Option func(*options)
 type options struct {
 	auth Auth
 	log  *slog.Logger
+
+	pushes  Pushes
+	muter   Muter
+	pushLog *slog.Logger
 }
 
 // WithAuth serves the sign-in endpoints from a. Without it they answer as
@@ -47,7 +51,8 @@ type AuthStatus struct {
 	SignedIn   bool `json:"signed_in"`
 }
 
-// AuthError is the body of a refused POST /v1/auth/code.
+// AuthError is the body of a refused request, to POST /v1/auth/code or any
+// other endpoint.
 type AuthError struct {
 	Error string `json:"error"`
 }
@@ -78,32 +83,10 @@ func registerAuth(mux *http.ServeMux, o options) {
 			writeJSON(w, http.StatusServiceUnavailable, AuthError{"not_configured"})
 			return
 		}
-		// JSON only: a browser can't send it cross-site without a CORS
-		// preflight, which this service never answers.
-		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-			writeJSON(w, http.StatusUnsupportedMediaType, AuthError{"json_required"})
-			return
-		}
 		var body struct {
 			Code string `json:"code"`
 		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCodeBody))
-		dec.DisallowUnknownFields()
-		err := dec.Decode(&body)
-		if err == nil {
-			if err = dec.Decode(&struct{}{}); err == io.EOF {
-				err = nil
-			} else if err == nil {
-				err = errors.New("trailing data")
-			}
-		}
-		if err != nil {
-			var tooBig *http.MaxBytesError
-			if errors.As(err, &tooBig) {
-				writeJSON(w, http.StatusRequestEntityTooLarge, AuthError{"body_too_large"})
-				return
-			}
-			writeJSON(w, http.StatusBadRequest, AuthError{"bad_request"})
+		if !readJSON(w, r, maxCodeBody, &body) {
 			return
 		}
 		if body.Code == "" || len(body.Code) > maxCodeLen || !printableASCII(body.Code) {
@@ -132,6 +115,39 @@ func registerAuth(mux *http.ServeMux, o options) {
 			writeJSON(w, http.StatusBadGateway, AuthError{"sign_in_failed"})
 		}
 	})
+}
+
+// readJSON decodes a request body that must be exactly one JSON object of at
+// most limit bytes, with no fields v lacks. On failure it answers the request
+// itself (415 json_required, 413 body_too_large or 400 bad_request) and
+// returns false.
+func readJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	// JSON only: a browser can't send it cross-site without a CORS
+	// preflight, which this service never answers.
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		writeJSON(w, http.StatusUnsupportedMediaType, AuthError{"json_required"})
+		return false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(v)
+	if err == nil {
+		if err = dec.Decode(&struct{}{}); err == io.EOF {
+			err = nil
+		} else if err == nil {
+			err = errors.New("trailing data")
+		}
+	}
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, AuthError{"body_too_large"})
+		} else {
+			writeJSON(w, http.StatusBadRequest, AuthError{"bad_request"})
+		}
+		return false
+	}
+	return true
 }
 
 func printableASCII(s string) bool {

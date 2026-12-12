@@ -18,8 +18,6 @@ package notify
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"log/slog"
 	"time"
 
@@ -140,7 +138,7 @@ func (n *Notifier) fanout(ctx context.Context, messageID, kind string, p apns.Pu
 			held++
 			continue
 		}
-		log := n.Log.With("message_id", messageID, "device", TokenHash(d.Token), "kind", kind, "err", err)
+		log := n.Log.With("message_id", messageID, "device", apns.TokenHash(d.Token), "kind", kind, "err", err)
 		// The push did not land. Release it so a retry sends it, even if ctx
 		// was cancelled mid-send.
 		if rerr := n.Store.ReleaseDelivery(context.WithoutCancel(ctx), messageID, d.ID, kind); rerr != nil {
@@ -165,11 +163,4 @@ func (n *Notifier) fanout(ctx context.Context, messageID, kind string, p apns.Pu
 		return held, refused
 	}
 	return held, passing
-}
-
-// TokenHash is how logs name a device token: the first 8 hex digits of its
-// SHA-256. A token is an identifier, not a secret, but logs don't need it.
-func TokenHash(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:4])
 }

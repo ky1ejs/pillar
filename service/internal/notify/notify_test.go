@@ -258,7 +258,7 @@ func TestLogsHoldNoTokenOrMail(t *testing.T) {
 			t.Errorf("logs hold %q:\n%s", s, out)
 		}
 	}
-	if !strings.Contains(out, TokenHash(pad.Token)) {
+	if !strings.Contains(out, apns.TokenHash(pad.Token)) {
 		t.Errorf("logs do not name the dropped device by its hash:\n%s", out)
 	}
 }

@@ -14,6 +14,8 @@ package apns
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,6 +103,13 @@ var tokenRe = regexp.MustCompile(`^([0-9a-f]{2}){32,100}$`)
 // ValidToken reports whether t is a lower-case hex device token. Send
 // refuses any other, so a token can't steer the request's path.
 func ValidToken(t string) bool { return tokenRe.MatchString(t) }
+
+// TokenHash is how logs name a device token: the first 8 hex digits of its
+// SHA-256. A token is an identifier, not a secret, but logs don't need it.
+func TokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:4])
+}
 
 // Client sends pushes. Use New.
 type Client struct {
