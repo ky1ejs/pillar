@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -212,11 +214,58 @@ func (s *Store) NotifiedSince(ctx context.Context, t time.Time) ([]Notified, err
 	return out, rows.Err()
 }
 
-// PrunePushes forgets deliveries and alerts recorded before t.
+// FeedPassedKey is the kv key of the time, in Unix seconds, the change feed
+// last began a poll that it then finished: every message that arrived before
+// it has been handled, given up or left behind, and the feed will never offer
+// it again.
+const FeedPassedKey = "feed.passed_at"
+
+// SetFeedPassed records that the change feed has passed every message that
+// arrived before t (FeedPassedKey).
+func (s *Store) SetFeedPassed(ctx context.Context, t time.Time) error {
+	return s.Set(ctx, FeedPassedKey, strconv.FormatInt(t.Unix(), 10))
+}
+
+// PrunePushes forgets alerts recorded before t, and the delivery claims made
+// before t that nothing will try again. A claim is kept while either might:
+//
+//   - the change feed, until it finishes a poll begun after the claim
+//     (SetFeedPassed). It retries a passing failure without limit, and the
+//     retry, even after a restart, must find the claims of the try before;
+//     with no poll finished yet, every claim is kept;
+//   - a snooze return still being alerted (state returned), for the claims
+//     made since it returned.
+//
+// Every other claim goes once it is older than t, however the message left
+// the feed: emitted, skipped, gone, out of the inbox, or behind an expired
+// history id.
 func (s *Store) PrunePushes(ctx context.Context, before time.Time) error {
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM push_deliveries WHERE claimed_at < ?", before.Unix()); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "DELETE FROM notified WHERE notified_at < ?", before.Unix())
-	return err
+	defer tx.Rollback()
+	var passed string
+	err = tx.QueryRowContext(ctx, "SELECT value FROM kv WHERE key = ?", FeedPassedKey).Scan(&passed)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return err
+	default:
+		at, err := strconv.ParseInt(passed, 10, 64)
+		if err != nil {
+			return fmt.Errorf("store: %s holds %q: %w", FeedPassedKey, passed, err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM push_deliveries WHERE claimed_at < min(?, ?)
+			 AND NOT EXISTS (SELECT 1 FROM snoozes z WHERE z.state = ? AND z.message_id = push_deliveries.message_id
+			   AND z.updated_at <= push_deliveries.claimed_at)`,
+			before.Unix(), at, SnoozeReturned); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM notified WHERE notified_at < ?", before.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
