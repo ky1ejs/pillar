@@ -257,25 +257,29 @@ func (s *Store) ClearFirstTry(ctx context.Context, number int64) error {
 
 // ReserveReportNumbers makes sure no report is numbered n or below from now
 // on: the reports folder records the highest number a database since
-// replaced assigned, which a fresh database would assign again.
-func (s *Store) ReserveReportNumbers(ctx context.Context, n int64) error {
+// replaced assigned, which a fresh database would assign again. It returns
+// the highest number now reserved or assigned, n or the database's own.
+func (s *Store) ReserveReportNumbers(ctx context.Context, n int64) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 	var seq int64
 	err = tx.QueryRowContext(ctx, "SELECT seq FROM sqlite_sequence WHERE name = 'reports'").Scan(&seq)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		_, err = tx.ExecContext(ctx, "INSERT INTO sqlite_sequence (name, seq) VALUES ('reports', ?)", n)
+		seq, err = 0, nil
+		if n > 0 {
+			_, err = tx.ExecContext(ctx, "INSERT INTO sqlite_sequence (name, seq) VALUES ('reports', ?)", n)
+		}
 	case err == nil && seq < n:
 		_, err = tx.ExecContext(ctx, "UPDATE sqlite_sequence SET seq = ? WHERE name = 'reports'", n)
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return tx.Commit()
+	return max(seq, n), tx.Commit()
 }
 
 // SettleReport records where a pending report's task stands: state, the

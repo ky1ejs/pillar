@@ -517,3 +517,54 @@ func TestADamagedNumberRecordIsNotFatal(t *testing.T) {
 		t.Errorf("record = %q", b)
 	}
 }
+
+// A reports folder as main leaves it has report folders and no record of
+// the highest number. The first start of this build deletes the ended
+// reports' folders, so it must record their numbers first: a database
+// started afresh afterwards still numbers after them.
+func TestAnUpgradeFromMainKeepsTheNumbering(t *testing.T) {
+	f := newFixture(t)
+	f.receive(t, buggerID, shots(t, 1))
+	f.receive(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9", nil)
+	// As main left it: no record, both reports sent.
+	os.Remove(filepath.Join(f.dir, numberedFile))
+	for _, n := range []int64{1, 2} {
+		if err := f.st.SettleReport(context.Background(), n, store.ReportSent, "BUG-1", f.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.in = &Intake{Dir: f.dir, Store: f.st, Log: f.logs.logger(), Now: f.clock.Now}
+	if err := f.in.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := dirNames(t, f.dir); got != "numbered" {
+		t.Fatalf("after the first start the folder holds %q", got)
+	}
+	fresh := newFixture(t)
+	fresh.in.Dir = f.dir
+	if err := fresh.in.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := fresh.receive(t, "39DE9A9B-DB9A-4B3A-A716-AA58EB9649B9", nil).Number; n != 3 {
+		t.Errorf("first report of a fresh database = %d, want 3", n)
+	}
+}
+
+// The database can know numbers no folder holds any more (a report whose
+// folder was deleted while the record was damaged). The start records the
+// database's highest number too.
+func TestTheStartRecordsTheDatabasesHighestNumber(t *testing.T) {
+	f := newFixture(t)
+	for _, id := range []string{buggerID, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9"} {
+		f.receive(t, id, nil)
+	}
+	os.RemoveAll(filepath.Join(f.dir, "2"))
+	os.WriteFile(filepath.Join(f.dir, numberedFile), []byte("garbage"), 0o600)
+	f.in = &Intake{Dir: f.dir, Store: f.st, Log: f.logs.logger(), Now: f.clock.Now}
+	if err := f.in.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.dir, numberedFile)); string(b) != "2\n" {
+		t.Errorf("record after the start = %q, want 2", b)
+	}
+}

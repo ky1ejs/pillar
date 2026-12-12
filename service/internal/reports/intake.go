@@ -92,7 +92,7 @@ func (e *Refused) Error() string { return "report refused: " + e.Code }
 // Store is what the intake needs from store.Store.
 type Store interface {
 	ReportByBuggerID(ctx context.Context, buggerID string) (int64, bool, error)
-	ReserveReportNumbers(ctx context.Context, n int64) error
+	ReserveReportNumbers(ctx context.Context, n int64) (int64, error)
 	AddReport(ctx context.Context, r store.NewReport, t time.Time,
 		task func(int64) ([]byte, error), place func(int64) error) (int64, bool, error)
 	Report(ctx context.Context, number int64) (store.Report, bool, error)
@@ -424,15 +424,25 @@ func (in *Intake) writeNumbered(n int64) error {
 func (in *Intake) Clean(ctx context.Context) error {
 	entries, err := os.ReadDir(in.Dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		// Nothing to delete. Still record the database's numbers, so a
+		// database started afresh later numbers after them.
+		highest, err := in.Store.ReserveReportNumbers(ctx, 0)
+		if err != nil || highest == 0 {
+			return err
+		}
+		if err := os.MkdirAll(in.Dir, 0o700); err != nil {
+			return err
+		}
+		return in.writeNumbered(highest)
 	}
 	if err != nil {
 		return err
 	}
-	highest, err := in.readNumbered()
+	recorded, err := in.readNumbered()
 	if err != nil {
 		return err
 	}
+	highest := recorded
 	var folders []int64
 	for _, e := range entries {
 		path := filepath.Join(in.Dir, e.Name())
@@ -449,8 +459,18 @@ func (in *Intake) Clean(ctx context.Context) error {
 		highest = max(highest, n)
 		folders = append(folders, n)
 	}
-	if err := in.Store.ReserveReportNumbers(ctx, highest); err != nil {
+	highest, err = in.Store.ReserveReportNumbers(ctx, highest)
+	if err != nil {
 		return err
+	}
+	// Record the highest number before any report folder is deleted below
+	// or by the sender: a folder of main's, or one whose number a damaged
+	// record lost, may be the only trace of its number. A crash before this
+	// write deletes nothing.
+	if highest > recorded {
+		if err := in.writeNumbered(highest); err != nil {
+			return err
+		}
 	}
 	if err := in.decide(ctx); err != nil {
 		return err

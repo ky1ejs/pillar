@@ -374,8 +374,8 @@ func TestAFreshDatabaseNeverReusesANumber(t *testing.T) {
 	if err := fresh.in.Clean(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := dirNames(t, fresh.dir); got != "" {
-		t.Errorf("an unknown report's folder was kept: %s", got)
+	if got := dirNames(t, fresh.dir); got != "numbered" {
+		t.Errorf("an unknown report's folder was kept, or its number not recorded: %s", got)
 	}
 	if !strings.Contains(fresh.logs.String(), `"reports":1,"screenshots":1`) {
 		t.Errorf("logs:\n%s", fresh.logs.String())

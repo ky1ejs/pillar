@@ -91,17 +91,17 @@ func TestReserveReportNumbers(t *testing.T) {
 	at := time.Unix(1_800_000_000, 0)
 	task := func(int64) ([]byte, error) { return []byte("{}"), nil }
 	place := func(int64) error { return nil }
-	if err := s.ReserveReportNumbers(ctx, 0); err != nil { // nothing to reserve
-		t.Fatal(err)
+	if got, err := s.ReserveReportNumbers(ctx, 0); err != nil || got != 0 { // nothing to reserve
+		t.Fatal(got, err)
 	}
-	if err := s.ReserveReportNumbers(ctx, 9); err != nil { // a fresh database
-		t.Fatal(err)
+	if got, err := s.ReserveReportNumbers(ctx, 9); err != nil || got != 9 { // a fresh database
+		t.Fatal(got, err)
 	}
 	if n, _, _ := s.AddReport(ctx, NewReport{BuggerID: "a"}, at, task, place); n != 10 {
 		t.Fatalf("first number = %d, want 10", n)
 	}
-	if err := s.ReserveReportNumbers(ctx, 4); err != nil { // never goes back
-		t.Fatal(err)
+	if got, err := s.ReserveReportNumbers(ctx, 4); err != nil || got != 10 { // never goes back
+		t.Fatal(got, err)
 	}
 	if n, _, _ := s.AddReport(ctx, NewReport{BuggerID: "b"}, at, task, place); n != 11 {
 		t.Fatalf("second number = %d, want 11", n)
