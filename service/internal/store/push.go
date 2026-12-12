@@ -212,11 +212,28 @@ func (s *Store) NotifiedSince(ctx context.Context, t time.Time) ([]Notified, err
 	return out, rows.Err()
 }
 
-// PrunePushes forgets deliveries and alerts recorded before t.
+// PrunePushes forgets alerts recorded before t, and the delivery claims of
+// messages the change feed finished (emitted or skipped) before t. A claim for
+// a message the feed has not finished is kept however old it is: the feed
+// retries a passing failure without limit, and a retry that finds no claim
+// would push again to a device that already took the message. The finish time
+// is read from feed_emitted and feed_skipped in the same statement, not
+// guessed from the claim's age. PruneEmitted and PruneFailures delete a
+// message's claims together with its feed record, so none outlives it.
 func (s *Store) PrunePushes(ctx context.Context, before time.Time) error {
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM push_deliveries WHERE claimed_at < ?", before.Unix()); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "DELETE FROM notified WHERE notified_at < ?", before.Unix())
-	return err
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM push_deliveries WHERE message_id IN
+		   (SELECT message_id FROM feed_emitted WHERE emitted_at < ?1
+		    UNION SELECT message_id FROM feed_skipped WHERE skipped_at < ?1)`, before.Unix()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM notified WHERE notified_at < ?", before.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

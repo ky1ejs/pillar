@@ -89,6 +89,7 @@ func TestDeliveriesAndNotified(t *testing.T) {
 		t.Errorf("since a second later = %v", got)
 	}
 
+	s.MarkEmitted(ctx, "m1", day)
 	s.PrunePushes(ctx, day.Add(time.Hour))
 	if got, _ := s.NotifiedSince(ctx, time.Time{}); len(got) != 1 || got[0].MessageID != "m2" {
 		t.Errorf("after pruning = %v", got)
@@ -140,5 +141,52 @@ func TestSettleAndUnknownFailures(t *testing.T) {
 	}
 	if n, err := s.UnknownFailure(ctx, "gone"); n != 0 || err != nil {
 		t.Errorf("unknown device: %d, %v", n, err)
+	}
+}
+
+// A claim is pruned only once the feed has finished its message, however old.
+func TestPrunePushesKeepsClaimsOfUnfinishedMessages(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	old := time.Unix(1_800_000_000, 0)
+	later := old.Add(30 * 24 * time.Hour)
+	for _, id := range []string{"retrying", "emitted", "skipped"} {
+		s.ClaimDelivery(ctx, id, "phone", "alert", old)
+	}
+	s.MarkEmitted(ctx, "emitted", old)
+	s.Skip(ctx, "skipped", "handler_error", old)
+	if err := s.PrunePushes(ctx, later.Add(-7*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{"retrying": false, "emitted": true, "skipped": true} {
+		if ok, _, _ := s.ClaimDelivery(ctx, id, "phone", "alert", later); ok != want {
+			t.Errorf("%s: claimed again = %v, want %v", id, ok, want)
+		}
+	}
+	// A message finished after the cutoff keeps its claim too.
+	s.ClaimDelivery(ctx, "recent", "phone", "alert", old)
+	s.MarkEmitted(ctx, "recent", later)
+	s.PrunePushes(ctx, later.Add(-time.Hour))
+	if ok, _, _ := s.ClaimDelivery(ctx, "recent", "phone", "alert", later); ok {
+		t.Error("a claim for a message finished after the cutoff was pruned")
+	}
+}
+
+// Forgetting a message's feed record forgets its claims in the same step.
+func TestFeedPrunesTakeClaimsWithThem(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	old := time.Unix(1_800_000_000, 0)
+	for _, id := range []string{"emitted", "skipped"} {
+		s.ClaimDelivery(ctx, id, "phone", "alert", old)
+	}
+	s.MarkEmitted(ctx, "emitted", old)
+	s.Skip(ctx, "skipped", "handler_error", old)
+	s.PruneEmitted(ctx, old.Add(time.Hour))
+	s.PruneFailures(ctx, old.Add(time.Hour))
+	for _, id := range []string{"emitted", "skipped"} {
+		if ok, _, _ := s.ClaimDelivery(ctx, id, "phone", "alert", old); !ok {
+			t.Errorf("%s: claim outlived the feed's record", id)
+		}
 	}
 }

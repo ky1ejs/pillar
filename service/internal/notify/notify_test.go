@@ -177,6 +177,43 @@ func TestOneDeviceFailingNeitherBlocksNorRepeats(t *testing.T) {
 	}
 }
 
+// TestRetriedMessageKeepsItsClaimsPastRetention is the review's probe: the
+// pad keeps failing, the clock moves past the retention, another message
+// prunes, and the retry of m1 must not alert the phone again. Once the feed
+// has finished m1, its claims go with the next prune.
+func TestRetriedMessageKeepsItsClaimsPastRetention(t *testing.T) {
+	h := newHarness(t, phone, pad)
+	ctx := context.Background()
+	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable"})
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); !feed.IsTransient(err) {
+		t.Fatalf("err = %v, want a passing failure", err)
+	}
+	h.now = h.now.Add(retention + 24*time.Hour)
+	if err := h.n.Handle(ctx, mail("m2", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := h.alerts(); len(got[phone.Token]) != 2 || len(got[pad.Token]) != 2 {
+		t.Errorf("alerts = %v, want m1 and m2 once per device", got)
+	}
+	if got := h.alerts()[phone.Token]; got[0] != "m1:time-sensitive" || got[1] != "m2:time-sensitive" {
+		t.Errorf("phone alerts = %v, want m1 once and m2 once", got)
+	}
+	// The feed finishes m1; a week later its claims are pruned.
+	if err := h.store.MarkEmitted(ctx, "m1", h.now); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(retention + time.Hour)
+	if err := h.n.Handle(ctx, mail("m3", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, _ := h.store.ClaimDelivery(ctx, "m1", phone.ID, "alert", h.now); !ok {
+		t.Error("m1's claims survived the feed finishing it a week ago")
+	}
+}
+
 func TestDeadTokenIsDroppedAndOthersStillAlert(t *testing.T) {
 	h := newHarness(t, phone, pad)
 	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusGone, Reason: "Unregistered"})
@@ -547,6 +584,10 @@ func TestStaleArrivalClaimDoesNotSilenceAReturn(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t, phone)
 	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	// The feed finished the message when it alerted.
+	if err := h.store.MarkEmitted(ctx, "m1", h.now); err != nil {
 		t.Fatal(err)
 	}
 	h.now = h.now.Add(retention + 24*time.Hour)

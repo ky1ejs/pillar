@@ -219,10 +219,29 @@ func (s *Store) MarkEmitted(ctx context.Context, messageID string, t time.Time) 
 	return err
 }
 
-// PruneEmitted forgets messages emitted before t.
+// PruneEmitted forgets messages emitted before t, and their push claims: with
+// the feed's record gone, a claim could no longer be told from one for a
+// message still being retried, and would never be pruned.
 func (s *Store) PruneEmitted(ctx context.Context, before time.Time) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM feed_emitted WHERE emitted_at < ?", before.Unix())
-	return err
+	return s.pruneFinished(ctx, "feed_emitted", "emitted_at", before)
+}
+
+// pruneFinished deletes the rows of a feed table older than before, with the
+// push claims of those messages, in one transaction.
+func (s *Store) pruneFinished(ctx context.Context, table, col string, before time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM push_deliveries WHERE message_id IN (SELECT message_id FROM "+table+" WHERE "+col+" < ?)", before.Unix()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE "+col+" < ?", before.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RecordFailure counts one more failed attempt on a message at t and returns
@@ -271,6 +290,5 @@ func (s *Store) PruneFailures(ctx context.Context, before time.Time) error {
 	if _, err := s.db.ExecContext(ctx, "DELETE FROM feed_failures WHERE failed_at < ?", before.Unix()); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "DELETE FROM feed_skipped WHERE skipped_at < ?", before.Unix())
-	return err
+	return s.pruneFinished(ctx, "feed_skipped", "skipped_at", before)
 }
