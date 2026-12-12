@@ -9,6 +9,8 @@ actor FakeMailServiceClient: MailServiceClient {
     private let status: Result<ServiceAuthStatus, MailServiceError>
     private(set) var postedCodes: [String] = []
     private(set) var statusRequests = 0
+    private var holdsNextPost = false
+    private var held: CheckedContinuation<MailServiceError?, Never>?
 
     init(
         answers: [MailServiceError?] = [],
@@ -18,8 +20,28 @@ actor FakeMailServiceClient: MailServiceClient {
         self.status = status
     }
 
+    /// Makes the next post wait, in flight, until `release(answering:)`.
+    func holdNextPost() {
+        holdsNextPost = true
+    }
+
+    /// Whether a post is waiting in flight.
+    var isHoldingAPost: Bool { held != nil }
+
+    /// Finishes the held post with this answer (nil: success).
+    func release(answering answer: MailServiceError?) {
+        held?.resume(returning: answer)
+        held = nil
+    }
+
     func postAuthCode(_ code: String) async throws(MailServiceError) {
         postedCodes.append(code)
+        if holdsNextPost {
+            holdsNextPost = false
+            let answer = await withCheckedContinuation { held = $0 }
+            if let answer { throw answer }
+            return
+        }
         let answer = answers.count > 1 ? answers.removeFirst() : answers.first ?? nil
         if let answer { throw answer }
     }

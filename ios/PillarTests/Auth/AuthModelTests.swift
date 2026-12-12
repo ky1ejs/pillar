@@ -1,31 +1,50 @@
 import Foundation
-import Synchronization
 import Testing
 @testable import Pillar
 
-/// A clock whose sleeps return at once, moving its time on by the slept duration (or by a set step).
-final class TestClock: Sendable {
-    private let time = Mutex(Date(timeIntervalSince1970: 1_800_000_000))
-    private let sleepStep: TimeInterval?
-    private let sleeps = Mutex(0)
-
-    init(sleepStep: TimeInterval? = nil) {
-        self.sleepStep = sleepStep
-    }
-
-    var now: Date { time.withLock { $0 } }
-    var sleepCount: Int { sleeps.withLock { $0 } }
-
-    func advance(by seconds: TimeInterval) {
-        time.withLock { $0 += seconds }
-    }
+/// A hand-moved clock. Scheduled work runs only when a test moves the time past it, in time order.
+@MainActor
+final class TestScheduler {
+    private(set) var now = Date(timeIntervalSince1970: 1_800_000_000)
+    private var entries: [(id: Int, at: Date, action: @MainActor @Sendable () async -> Void)] = []
+    private var nextID = 0
 
     var clock: AuthClock {
-        AuthClock(now: { self.now }, sleep: { duration in
-            try Task.checkCancellation()
-            self.sleeps.withLock { $0 += 1 }
-            self.advance(by: self.sleepStep ?? TimeInterval(duration.components.seconds))
-        })
+        AuthClock(now: { self.now }, schedule: { at, action in self.add(at, action) })
+    }
+
+    /// Scheduled work not yet run or cancelled.
+    var pending: [Date] { entries.map(\.at).sorted() }
+
+    private func add(_ at: Date, _ action: @escaping @MainActor @Sendable () async -> Void) -> ScheduledWork {
+        nextID += 1
+        let id = nextID
+        entries.append((id, at, action))
+        return ScheduledWork { [weak self] in self?.entries.removeAll { $0.id == id } }
+    }
+
+    /// Moves the time on, running each piece of work as its time comes.
+    func advance(by seconds: TimeInterval) async {
+        let target = now.addingTimeInterval(seconds)
+        while let next = entries.filter({ $0.at <= target }).min(by: { $0.at < $1.at }) {
+            entries.removeAll { $0.id == next.id }
+            now = max(now, next.at)
+            await next.action()
+        }
+        now = max(now, target)
+    }
+
+    /// Moves the time on without running anything, as for an app suspended past its timers.
+    func jump(by seconds: TimeInterval) {
+        now = now.addingTimeInterval(seconds)
+    }
+
+    /// Runs, late, the work that came due while suspended: each runs at the current time, in time order.
+    func runOverdue() async {
+        while let next = entries.filter({ $0.at <= now }).min(by: { $0.at < $1.at }) {
+            entries.removeAll { $0.id == next.id }
+            await next.action()
+        }
     }
 }
 
@@ -33,26 +52,26 @@ final class TestClock: Sendable {
 struct AuthModelTests {
     let google = FakeGoogleSignInClient()
     let secrets = InMemorySecretStore()
-    let time = TestClock()
+    let time = TestScheduler()
 
     static let offline = GoogleSignInClientError.unavailable(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+    static let expired = HandOffState.notLinked(AuthModel.expiredReason)
 
     func makeModel(
         service: FakeMailServiceClient = FakeMailServiceClient(),
         secrets: (any SecretStore)? = nil,
-        clock: TestClock? = nil,
         onSignOut: @escaping SignOutHook = {}
     ) -> AuthModel {
         AuthModel(
             setup: .configured(google: google, service: service),
             secrets: secrets ?? self.secrets,
-            clock: (clock ?? time).clock,
+            clock: time.clock,
             onSignOut: onSignOut
         )
     }
 
-    func owed(in store: any SecretStore) throws -> OwedCode? {
-        try store.read(AuthModel.owedCodeKey).map { try JSONDecoder().decode(OwedCode.self, from: $0) }
+    func owed(in store: (any SecretStore)? = nil) throws -> OwedCode? {
+        try (store ?? secrets).read(AuthModel.owedCodeKey).map { try JSONDecoder().decode(OwedCode.self, from: $0) }
     }
 
     func keepOwed(_ code: String, issuedSecondsAgo age: TimeInterval) throws {
@@ -66,6 +85,25 @@ struct AuthModelTests {
             return
         }
         if let text { #expect(reason.contains(text), "reason: \(reason)") }
+    }
+
+    /// Lets other tasks run until `condition` holds.
+    func waitUntil(_ condition: () async -> Bool) async {
+        for _ in 0..<1000 {
+            if await condition() { return }
+            await Task.yield()
+        }
+        Issue.record("condition never held")
+    }
+
+    /// A signed-in model whose sign-in is still posting, held by the service.
+    func signInWithHeldPost(_ service: FakeMailServiceClient) async -> (AuthModel, Task<Void, Never>) {
+        await service.holdNextPost()
+        let model = makeModel(service: service)
+        await model.start()
+        let signIn = Task { await model.signIn() }
+        await waitUntil { await service.isHoldingAPost }
+        return (model, signIn)
     }
 
     // MARK: - Scopes
@@ -83,7 +121,7 @@ struct AuthModelTests {
         #expect(google.requestedScopes == [["https://www.googleapis.com/auth/gmail.modify"]])
     }
 
-    // MARK: - Sign-in and the hand-off
+    // MARK: - none → linked / owed / not linked
 
     @Test func signInPostsTheServerCodeAndForgetsIt() async throws {
         let service = FakeMailServiceClient()
@@ -94,137 +132,21 @@ struct AuthModelTests {
         #expect(model.state == .signedIn)
         #expect(model.handOff == .delivered)
         #expect(await service.postedCodes == [FakeGoogleSignInClient.serverAuthCode])
-        #expect(try owed(in: secrets) == nil)
+        #expect(try owed() == nil)
+        #expect(time.pending.isEmpty)
     }
 
-    @Test func unreachableServiceStillSignsInAndOwesTheCodeWithItsAge() async throws {
-        let service = FakeMailServiceClient(answers: [.unreachable])
-        let model = makeModel(service: service)
-        await model.start()
-        await model.signIn()
-        model.retryTask?.cancel()
-
-        #expect(model.state == .signedIn)
-        #expect(model.handOff == .owed)
-        #expect(try owed(in: secrets) == OwedCode(code: FakeGoogleSignInClient.serverAuthCode, issuedAt: time.now))
-    }
-
-    @Test func owedCodeIsRetriedWhileTheAppRuns() async throws {
-        let service = FakeMailServiceClient(answers: [.unreachable, .unreachable, nil])
-        let model = makeModel(service: service)
-        await model.start()
-        await model.signIn()
-        #expect(model.handOff == .owed)
-
-        await model.retryTask?.value
-
-        #expect(model.handOff == .delivered)
-        #expect(await service.postedCodes.count == 3)
-        #expect(time.sleepCount == 2)
-        #expect(try owed(in: secrets) == nil)
-        #expect(model.retryTask == nil)
-    }
-
-    @Test func retriesStopAndDropTheCodeOnceItExpires() async throws {
-        // Each wait moves the clock on 4 minutes: the third retry finds the code 12 minutes old.
-        let slow = TestClock(sleepStep: 4 * 60)
-        let service = FakeMailServiceClient(answers: [.unreachable])
-        let model = makeModel(service: service, clock: slow)
-        await model.start()
-        await model.signIn()
-        await model.retryTask?.value
-
-        expectNotLinked(model, containing: "expired")
-        #expect(await service.postedCodes.count == 3) // at sign-in, after 4 and after 8 minutes
-        #expect(try owed(in: secrets) == nil)
-        #expect(model.state == .signedIn)
-    }
-
-    @Test func retriesGiveUpAfterTheLastDelayAndForegroundTriesAgain() async throws {
-        let service = FakeMailServiceClient(answers: [.unreachable])
-        let model = makeModel(service: service, clock: TestClock(sleepStep: 1))
-        await model.start()
-        await model.signIn()
-        await model.retryTask?.value
-
-        #expect(model.handOff == .owed)
-        #expect(await service.postedCodes.count == 1 + AuthModel.retryDelays.count)
-        #expect(model.retryTask == nil)
-
-        await model.resume()
-        model.retryTask?.cancel()
-        #expect(await service.postedCodes.count == 2 + AuthModel.retryDelays.count)
-    }
-
-    @Test func foregroundPostsAnOwedCode() async throws {
-        google.restoreResult = .success(true)
-        let service = FakeMailServiceClient(answers: [.unreachable, nil])
-        let model = makeModel(service: service)
-        await model.start() // nothing owed yet
-        try keepOwed("owed-code", issuedSecondsAgo: 60)
-
-        await model.resume()
-
-        #expect(model.handOff == .delivered || model.handOff == .owed)
-        await model.retryTask?.value
-        #expect(model.handOff == .delivered)
-        #expect(await service.postedCodes.first == "owed-code")
-    }
-
-    @Test func owedCodeIsPostedAgainAtTheNextLaunch() async throws {
-        try keepOwed(FakeGoogleSignInClient.serverAuthCode, issuedSecondsAgo: 120)
-        google.restoreResult = .success(true)
-        let service = FakeMailServiceClient()
-        let next = makeModel(service: service)
-        await next.start()
-
-        #expect(next.state == .signedIn)
-        #expect(next.handOff == .delivered)
-        #expect(await service.postedCodes == [FakeGoogleSignInClient.serverAuthCode])
-        #expect(try owed(in: secrets) == nil)
-    }
-
-    @Test func expiredOwedCodeIsDroppedWithoutBeingPosted() async throws {
-        try keepOwed("old-code", issuedSecondsAgo: AuthModel.owedCodeMaxAge + 1)
-        google.restoreResult = .success(true)
-        let service = FakeMailServiceClient()
-        let model = makeModel(service: service)
-        await model.start()
-
-        #expect(await service.postedCodes.isEmpty)
-        #expect(try owed(in: secrets) == nil)
-        expectNotLinked(model, containing: "expired")
-        #expect(model.state == .signedIn) // mail still works (FR-38)
-    }
-
-    @Test func owedCodeMaxAgeIsTenMinutes() {
-        #expect(AuthModel.owedCodeMaxAge == 600)
-        let total = AuthModel.retryDelays.reduce(Duration.zero, +)
-        #expect(total < .seconds(600))
-    }
-
-    @Test func owedCodeStaysOwedWhileTheServiceIsDown() async throws {
-        try keepOwed("owed-code", issuedSecondsAgo: 30)
-        google.restoreResult = .success(true)
-        let service = FakeMailServiceClient(answers: [.refused(status: 503, reason: "not_configured")])
-        let model = makeModel(service: service)
-        await model.start()
-        model.retryTask?.cancel()
-
-        #expect(model.handOff == .owed)
-        #expect(await service.postedCodes == ["owed-code"])
-        #expect(try owed(in: secrets)?.code == "owed-code")
-    }
-
-    @Test func refusedCodeIsForgottenAndTheServiceIsNotLinked() async throws {
-        let service = FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected")])
-        let model = makeModel(service: service)
+    @Test func unreachableServiceStillSignsInAndOwesTheCodeUntilItsDeadline() async throws {
+        let model = makeModel(service: FakeMailServiceClient(answers: [.unreachable]))
         await model.start()
         await model.signIn()
 
         #expect(model.state == .signedIn)
-        expectNotLinked(model, containing: "code_rejected")
-        #expect(try owed(in: secrets) == nil)
+        #expect(model.handOff == .owed)
+        #expect(try owed() == OwedCode(code: FakeGoogleSignInClient.serverAuthCode, issuedAt: time.now))
+        // The first retry, and the deadline 10 minutes after the code was issued.
+        #expect(time.pending == [time.now.addingTimeInterval(5), time.now.addingTimeInterval(600)])
+        #expect(model.hasScheduledRetry)
     }
 
     @Test func missingServerCodeLeavesTheServiceNotLinked() async {
@@ -239,14 +161,188 @@ struct AuthModelTests {
         #expect(await service.postedCodes.isEmpty)
     }
 
-    @Test func codeThatCouldNotBeKeptIsNotReportedAsOwed() async {
-        let model = makeModel(service: FakeMailServiceClient(answers: [.unreachable]), secrets: FailingSecretStore())
+    @Test func codeTheKeychainCouldNotKeepIsPostedOnceOnly() async {
+        let service = FakeMailServiceClient(answers: [.unreachable])
+        let model = makeModel(service: service, secrets: FailingSecretStore())
         await model.start()
         await model.signIn()
 
         #expect(model.state == .signedIn)
+        expectNotLinked(model, containing: "couldn't be kept")
+        #expect(time.pending.isEmpty)
+        #expect(await service.postedCodes.count == 1)
+    }
+
+    @Test func codeTheKeychainCouldNotKeepStillLinksOnSuccess() async {
+        let model = makeModel(secrets: FailingSecretStore())
+        await model.start()
+        await model.signIn()
+        #expect(model.handOff == .delivered)
+    }
+
+    // MARK: - owed → linked / owed / not linked
+
+    @Test func retryLinksOnceTheServiceIsBack() async throws {
+        let service = FakeMailServiceClient(answers: [.unreachable, .unreachable, nil])
+        let model = makeModel(service: service)
+        await model.start()
+        await model.signIn()
+
+        await time.advance(by: 5) // second post fails
+        #expect(model.handOff == .owed)
+        await time.advance(by: 15) // third succeeds
+
+        #expect(model.handOff == .delivered)
+        #expect(await service.postedCodes.count == 3)
+        #expect(try owed() == nil)
+        #expect(time.pending.isEmpty)
+    }
+
+    @Test func serviceDownForTheWholeTenMinutesEndsNotLinked() async throws {
+        // The app stays in the foreground the whole time and the network never changes.
+        let service = FakeMailServiceClient(answers: [.unreachable])
+        let model = makeModel(service: service)
+        await model.start()
+        await model.signIn()
+
+        await time.advance(by: 599)
+        #expect(model.handOff == .owed)
+        #expect(try owed() != nil)
+
+        await time.advance(by: 1)
+
+        #expect(model.handOff == Self.expired)
+        #expect(try owed() == nil)
+        #expect(time.pending.isEmpty)
+        // At sign-in, then after 5, 20, 50, 110, 230 and 470 seconds; none at or after the deadline.
+        #expect(await service.postedCodes.count == 7)
+        #expect(model.state == .signedIn) // mail still works (FR-38)
+
+        // Settings offers Link, which gets a fresh code interactively.
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code"))
+        await model.linkService()
+        #expect(google.requestedScopes.count == 2)
+        #expect(await service.postedCodes.last == "fresh-code")
+    }
+
+    @Test func retryThatSleptThroughTheDeadlineSendsNothing() async throws {
+        let service = FakeMailServiceClient(answers: [.unreachable])
+        let model = makeModel(service: service)
+        await model.start()
+        await model.signIn()
+        await time.advance(by: 230) // posts at 5, 20, 50, 110 and 230 s; the next is due at 470 s
+
+        // Suspended from 230 s to 700 s: the retry due at 470 s and the deadline both wake late.
+        time.jump(by: 470)
+        await time.runOverdue()
+
+        #expect(await service.postedCodes.count == 6)
+        #expect(model.handOff == Self.expired)
+        #expect(try owed() == nil)
+        #expect(time.pending.isEmpty)
+    }
+
+    @Test func handOffReadsExpiredOnceTheDeadlinePassesBeforeAnythingRuns() async throws {
+        let model = makeModel(service: FakeMailServiceClient(answers: [.unreachable]))
+        await model.start()
+        await model.signIn()
+
+        time.jump(by: 600)
+
+        // Nothing has run yet, but what Settings draws is already right.
+        #expect(model.handOff == Self.expired)
+    }
+
+    @Test func foregroundAfterTheDeadlineDropsTheCodeWithoutPosting() async throws {
+        let service = FakeMailServiceClient(answers: [.unreachable])
+        let model = makeModel(service: service)
+        await model.start()
+        await model.signIn()
+        time.jump(by: 601) // suspended past both the retries and the deadline
+
+        await model.resume()
+
+        #expect(model.handOff == Self.expired)
+        #expect(try owed() == nil)
+        #expect(await service.postedCodes.count == 1)
+        #expect(time.pending.isEmpty)
+    }
+
+    @Test func foregroundBeforeTheDeadlinePostsAgain() async throws {
+        let service = FakeMailServiceClient(answers: [.unreachable, nil])
+        let model = makeModel(service: service)
+        await model.start()
+        await model.signIn()
+        time.jump(by: 3)
+
+        await model.resume()
+
+        #expect(model.handOff == .delivered)
+        #expect(await service.postedCodes.count == 2)
+        #expect(time.pending.isEmpty)
+    }
+
+    @Test func inFlightPostThatSucceedsAfterTheDeadlineLinks() async throws {
+        let service = FakeMailServiceClient()
+        let (model, signIn) = await signInWithHeldPost(service)
+
+        await time.advance(by: 600)
+        #expect(model.handOff == Self.expired)
+        #expect(try owed() == nil)
+
+        await service.release(answering: nil)
+        await signIn.value
+
+        #expect(model.handOff == .delivered)
+        #expect(time.pending.isEmpty)
+    }
+
+    @Test func inFlightPostThatFailsAfterTheDeadlineStaysNotLinked() async throws {
+        let service = FakeMailServiceClient()
+        let (model, signIn) = await signInWithHeldPost(service)
+
+        await time.advance(by: 600)
+        await service.release(answering: .unreachable)
+        await signIn.value
+
+        #expect(model.handOff == Self.expired)
+        #expect(time.pending.isEmpty) // no retry after the deadline
+        #expect(await service.postedCodes.count == 1)
+        #expect(try owed() == nil)
+    }
+
+    @Test func inFlightPostRefusedAfterTheDeadlineStaysNotLinked() async throws {
+        let service = FakeMailServiceClient()
+        let (model, signIn) = await signInWithHeldPost(service)
+
+        await time.advance(by: 600)
+        await service.release(answering: .refused(status: 400, reason: "code_rejected"))
+        await signIn.value
+
         expectNotLinked(model)
-        #expect(model.retryTask == nil)
+        #expect(time.pending.isEmpty)
+    }
+
+    @Test func refusedCodeIsForgottenAndTheServiceIsNotLinked() async throws {
+        let model = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected")]))
+        await model.start()
+        await model.signIn()
+
+        #expect(model.state == .signedIn)
+        expectNotLinked(model, containing: "code_rejected")
+        #expect(try owed() == nil)
+        #expect(time.pending.isEmpty)
+    }
+
+    @Test func serviceWithSignInOffKeepsTheCodeOwed() async throws {
+        let service = FakeMailServiceClient(answers: [.refused(status: 503, reason: "not_configured")])
+        let model = makeModel(service: service)
+        await model.start()
+        await model.signIn()
+
+        #expect(model.handOff == .owed)
+        #expect(try owed() != nil)
+        #expect(model.hasScheduledRetry)
     }
 
     // MARK: - A replayed code (409)
@@ -260,11 +356,12 @@ struct AuthModelTests {
         let model = makeModel(service: service)
         await model.start()
         await model.signIn()
-        await model.retryTask?.value
+        await time.advance(by: 5)
 
         #expect(model.handOff == .delivered)
         #expect(await service.statusRequests == 1)
-        #expect(try owed(in: secrets) == nil)
+        #expect(try owed() == nil)
+        #expect(time.pending.isEmpty)
     }
 
     @Test func replayWhenTheServiceIsSignedOutIsNotLinked() async throws {
@@ -277,7 +374,8 @@ struct AuthModelTests {
         await model.signIn()
 
         expectNotLinked(model, containing: "already seen")
-        #expect(try owed(in: secrets) == nil)
+        #expect(try owed() == nil)
+        #expect(time.pending.isEmpty)
     }
 
     @Test func replayWithUnreadableStatusIsNotLinked() async {
@@ -292,7 +390,88 @@ struct AuthModelTests {
         expectNotLinked(model, containing: "status")
     }
 
-    // MARK: - Linking the service again
+    // MARK: - Launch
+
+    @Test func owedCodeIsPostedAgainAtTheNextLaunch() async throws {
+        try keepOwed(FakeGoogleSignInClient.serverAuthCode, issuedSecondsAgo: 120)
+        google.restoreResult = .success(true)
+        let service = FakeMailServiceClient()
+        let model = makeModel(service: service)
+        await model.start()
+
+        #expect(model.handOff == .delivered)
+        #expect(await service.postedCodes == [FakeGoogleSignInClient.serverAuthCode])
+        #expect(try owed() == nil)
+    }
+
+    @Test func owedCodeAtLaunchKeepsItsOriginalDeadline() async throws {
+        try keepOwed("owed-code", issuedSecondsAgo: 120)
+        google.restoreResult = .success(true)
+        let model = makeModel(service: FakeMailServiceClient(answers: [.unreachable]))
+        await model.start()
+
+        #expect(model.handOff == .owed)
+        #expect(time.pending.last == time.now.addingTimeInterval(480))
+        await time.advance(by: 480)
+        #expect(model.handOff == Self.expired)
+        #expect(try owed() == nil)
+    }
+
+    @Test func launchAfterTheDeadlineDropsTheCodeWithoutPosting() async throws {
+        try keepOwed("old-code", issuedSecondsAgo: AuthModel.owedCodeMaxAge + 1)
+        google.restoreResult = .success(true)
+        let service = FakeMailServiceClient()
+        let model = makeModel(service: service)
+        await model.start()
+
+        #expect(await service.postedCodes.isEmpty)
+        #expect(try owed() == nil)
+        #expect(model.handOff == Self.expired)
+        #expect(model.state == .signedIn) // mail still works (FR-38)
+    }
+
+    @Test func codeIssuedInTheFutureIsDropped() async throws {
+        // The device clock moved back since the code was kept: its real age is unknown.
+        try keepOwed("future-code", issuedSecondsAgo: -3600)
+        google.restoreResult = .success(true)
+        let service = FakeMailServiceClient()
+        let model = makeModel(service: service)
+        await model.start()
+
+        #expect(await service.postedCodes.isEmpty)
+        #expect(try owed() == nil)
+        #expect(model.handOff == Self.expired)
+    }
+
+    @Test func unreadableKeptCodeIsDropped() async throws {
+        try secrets.write(Data("plain-old-code".utf8), for: AuthModel.owedCodeKey)
+        google.restoreResult = .success(true)
+        let service = FakeMailServiceClient()
+        let model = makeModel(service: service)
+        await model.start()
+
+        #expect(await service.postedCodes.isEmpty)
+        #expect(try secrets.read(AuthModel.owedCodeKey) == nil)
+        #expect(model.handOff == .idle)
+    }
+
+    @Test func owedCodeIsDroppedAtLaunchWithoutASession() async throws {
+        try keepOwed("owed-code", issuedSecondsAgo: 30)
+        let service = FakeMailServiceClient()
+        let model = makeModel(service: service)
+        await model.start()
+
+        #expect(model.state == .signedOut(nil))
+        #expect(await service.postedCodes.isEmpty)
+        #expect(try owed() == nil)
+    }
+
+    @Test func owedCodeMaxAgeIsTenMinutes() {
+        #expect(AuthModel.owedCodeMaxAge == 600)
+        #expect(AuthModel.retryDelays.reduce(0, +) < 600)
+    }
+
+    // MARK: - not linked → Link
 
     @Test func linkServiceGetsAFreshCodeInteractively() async throws {
         let service = FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected"), nil])
@@ -309,6 +488,20 @@ struct AuthModelTests {
         #expect(await service.postedCodes.count == 2)
     }
 
+    @Test func linkWhileAnExpiredPostIsInFlightIgnoresTheOldAnswer() async throws {
+        let service = FakeMailServiceClient()
+        let (model, signIn) = await signInWithHeldPost(service)
+        await time.advance(by: 600)
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code"))
+
+        await model.linkService()
+        #expect(model.handOff == .delivered)
+
+        await service.release(answering: .refused(status: 400, reason: "code_rejected"))
+        await signIn.value
+        #expect(model.handOff == .delivered)
+    }
+
     @Test func cancelledLinkLeavesTheServiceNotLinked() async {
         let model = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected")]))
         await model.start()
@@ -321,8 +514,8 @@ struct AuthModelTests {
         #expect(model.state == .signedIn)
     }
 
-    @Test func linkServiceDoesNothingWhileLinked() async {
-        let model = makeModel()
+    @Test func linkServiceDoesNothingWhileLinkedOrOwed() async {
+        let model = makeModel(service: FakeMailServiceClient(answers: [nil, .unreachable]))
         await model.start()
         await model.signIn()
         await model.linkService()
@@ -375,19 +568,21 @@ struct AuthModelTests {
         let model = makeModel(service: FakeMailServiceClient(answers: [.unreachable]), secrets: keychain)
         await model.start()
         await model.signIn()
-        model.retryTask?.cancel()
 
         #expect(try owed(in: keychain)?.code == FakeGoogleSignInClient.serverAuthCode)
         let defaults = UserDefaults.standard.dictionaryRepresentation()
         let leaked = defaults.filter { "\($0.value)".contains(FakeGoogleSignInClient.serverAuthCode) }
         #expect(leaked.isEmpty)
+
+        await time.advance(by: 600)
+        #expect(try owed(in: keychain) == nil)
     }
 
     // MARK: - Restoring the session
 
     @Test func notConfiguredSaysSoAndIgnoresSignIn() async {
         let problem = ConfigProblem.missing(setting: AppConfig.Setting.clientID)
-        let model = AuthModel(setup: .notConfigured(problem), secrets: secrets, onSignOut: {})
+        let model = AuthModel(setup: .notConfigured(problem), secrets: secrets, clock: time.clock, onSignOut: {})
         await model.start()
         await model.signIn()
         #expect(model.state == .notConfigured(problem))
@@ -402,18 +597,12 @@ struct AuthModelTests {
     }
 
     @Test func noPreviousSessionIsSignedOut() async {
-        let model = makeModel()
+        var hookCalls = 0
+        let model = makeModel(onSignOut: { hookCalls += 1 })
         await model.start()
         #expect(model.state == .signedOut(nil))
         #expect(!model.isSignedIn)
-    }
-
-    @Test func revokedGrantAtLaunchSignsOut() async {
-        google.restoreResult = .failure(.needsSignIn)
-        let model = makeModel()
-        await model.start()
-        #expect(model.state == .signedOut(.sessionEnded))
-        await #expect(throws: AuthError.needsSignIn) { try await model.accessToken() }
+        #expect(hookCalls == 0)
     }
 
     @Test func offlineLaunchStaysSignedInThenRecovers() async throws {
@@ -434,18 +623,6 @@ struct AuthModelTests {
         await model.resume()
         #expect(model.state == .signedIn)
         #expect(try await model.accessToken() == FakeGoogleSignInClient.accessToken)
-    }
-
-    @Test func offlineLaunchThenRevokedGrantSignsOut() async {
-        google.restoreResult = .failure(Self.offline)
-        google.accessTokenResult = .failure(.needsSignIn)
-        let model = makeModel()
-        await model.start()
-        #expect(model.state == .signedInCantRefresh)
-
-        await model.resume()
-
-        #expect(model.state == .signedOut(.sessionEnded))
     }
 
     @Test func unknownRestoreErrorKeepsTheSession() async {
@@ -473,15 +650,6 @@ struct AuthModelTests {
         #expect(google.accessTokenRequests == 0)
     }
 
-    @Test func refusedRefreshSignsOutAndNeedsSignIn() async {
-        google.restoreResult = .success(true)
-        google.accessTokenResult = .failure(.needsSignIn)
-        let model = makeModel()
-        await model.start()
-        await #expect(throws: AuthError.needsSignIn) { try await model.accessToken() }
-        #expect(model.state == .signedOut(.sessionEnded))
-    }
-
     @Test func offlineRefreshKeepsTheSession() async {
         google.restoreResult = .success(true)
         google.accessTokenResult = .failure(Self.offline)
@@ -500,15 +668,15 @@ struct AuthModelTests {
         #expect(try await provider.accessToken() == FakeGoogleSignInClient.accessToken)
     }
 
-    // MARK: - Sign-out
+    // MARK: - Sign-out, and a grant that is gone (any → none)
 
-    @Test func signOutForgetsTheSessionAndCallsTheHook() async throws {
+    @Test func signOutForgetsEverythingAndCallsTheHook() async throws {
         var hookCalls = 0
         let model = makeModel(service: FakeMailServiceClient(answers: [.unreachable]), onSignOut: { hookCalls += 1 })
         await model.start()
         await model.signIn()
-        #expect(try owed(in: secrets) != nil)
-        #expect(model.retryTask != nil)
+        #expect(try owed() != nil)
+        #expect(!time.pending.isEmpty)
 
         await model.signOut()
 
@@ -516,8 +684,72 @@ struct AuthModelTests {
         #expect(google.signOutCount == 1)
         #expect(model.state == .signedOut(nil))
         #expect(model.handOff == .idle)
-        #expect(model.retryTask == nil)
-        #expect(try owed(in: secrets) == nil)
+        #expect(time.pending.isEmpty)
+        #expect(try owed() == nil)
+    }
+
+    @Test func signOutWhileAPostIsInFlightIgnoresItsAnswer() async throws {
+        let service = FakeMailServiceClient()
+        let (model, signIn) = await signInWithHeldPost(service)
+
+        await model.signOut()
+        await service.release(answering: nil)
+        await signIn.value
+
+        #expect(model.handOff == .idle)
+        #expect(model.state == .signedOut(nil))
+    }
+
+    @Test func revokedGrantOnRefreshRunsSignOutOnce() async throws {
+        var hookCalls = 0
+        google.restoreResult = .success(true)
+        google.accessTokenResult = .failure(.needsSignIn)
+        try keepOwed("owed-code", issuedSecondsAgo: 30)
+        let model = makeModel(service: FakeMailServiceClient(answers: [.unreachable]), onSignOut: { hookCalls += 1 })
+        await model.start()
+        #expect(model.handOff == .owed)
+
+        await #expect(throws: AuthError.needsSignIn) { try await model.accessToken() }
+        await #expect(throws: AuthError.needsSignIn) { try await model.accessToken() }
+
+        #expect(model.state == .signedOut(.sessionEnded))
+        #expect(hookCalls == 1)
+        #expect(google.signOutCount == 1)
+        #expect(model.handOff == .idle)
+        #expect(try owed() == nil)
+        #expect(time.pending.isEmpty)
+    }
+
+    @Test func revokedGrantAtLaunchRunsSignOutOnce() async throws {
+        var hookCalls = 0
+        google.restoreResult = .failure(.needsSignIn)
+        try keepOwed("owed-code", issuedSecondsAgo: 30)
+        let service = FakeMailServiceClient()
+        let model = makeModel(service: service, onSignOut: { hookCalls += 1 })
+        await model.start()
+
+        #expect(model.state == .signedOut(.sessionEnded))
+        #expect(hookCalls == 1)
+        #expect(google.signOutCount == 1)
+        #expect(try owed() == nil)
+        #expect(await service.postedCodes.isEmpty)
+        await #expect(throws: AuthError.needsSignIn) { try await model.accessToken() }
+        #expect(hookCalls == 1)
+    }
+
+    @Test func revokedGrantAfterAnOfflineLaunchRunsSignOutOnce() async {
+        var hookCalls = 0
+        google.restoreResult = .failure(Self.offline)
+        google.accessTokenResult = .failure(.needsSignIn)
+        let model = makeModel(onSignOut: { hookCalls += 1 })
+        await model.start()
+        #expect(model.state == .signedInCantRefresh)
+
+        await model.resume()
+
+        #expect(model.state == .signedOut(.sessionEnded))
+        #expect(hookCalls == 1)
+        #expect(google.signOutCount == 1)
     }
 
     @Test func urlsGoToTheSDK() {
