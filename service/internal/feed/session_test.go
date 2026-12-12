@@ -1,12 +1,14 @@
 package feed
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,6 +58,9 @@ func TestFeedPollsWithTheSessionsToken(t *testing.T) {
 	}
 }
 
+// tokenFile is where sessionFeed put its sealed token.
+var tokenFile string
+
 // sessionFeed is a feed over a fake Gmail, authorised by a Session signed in
 // to a fake Google. Google hands out access as the access token.
 func sessionFeed(t *testing.T, access string) (*harness, *Feed, *auth.Session, *authtest.Google, *auth.Store) {
@@ -65,7 +70,8 @@ func sessionFeed(t *testing.T, access string) (*harness, *Feed, *auth.Session, *
 	google.Access = access
 	key := make([]byte, 32)
 	rand.Read(key)
-	store, err := auth.NewStore(filepath.Join(t.TempDir(), "google-token.json"), key, authtest.Account)
+	tokenFile = filepath.Join(t.TempDir(), "google-token.json")
+	store, err := auth.NewStore(tokenFile, key, authtest.Account)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,23 +177,51 @@ func TestGmail401InvalidatesTheTokenAndRecovers(t *testing.T) {
 	}
 }
 
-// A 401 that a fresh token does not cure ends the sign-in: one retry at
-// most, then signed out.
-func TestGmail401AfterARefreshSignsOut(t *testing.T) {
-	_, f, session, google, _ := sessionFeed(t, "rejected-access-token")
+// Two 401s in a row, the second on a freshly refreshed token, leave the
+// sign-in and the stored grant alone: the call fails with a retryable error,
+// sent twice at most, and the feed backs off.
+func TestTwo401sKeepTheGrantAndBackOff(t *testing.T) {
+	h, f, session, google, store := sessionFeed(t, "rejected-access-token")
+	_, before, _ := store.Load()
+	file, _ := os.ReadFile(tokenFile)
 	err := f.Poll(context.Background())
 	var api *gmail.APIError
-	if !errors.As(err, &api) || api.Status != http.StatusUnauthorized {
-		t.Fatalf("poll err = %v, want a 401", err)
+	if !errors.As(err, &api) || api.Status != http.StatusUnauthorized || !gmail.Retryable(err) {
+		t.Fatalf("poll err = %v, want a retryable 401", err)
 	}
 	if n := google.Calls("refresh_token"); n != 1 {
 		t.Errorf("%d refreshes, want exactly 1 (no loop)", n)
 	}
-	if session.SignedIn() {
-		t.Error("still signed in after a 401 on a fresh token")
+	if n := len(h.gmail.Calls()); n != 2 {
+		t.Errorf("%d Gmail requests, want 2", n)
 	}
-	if err := f.Poll(context.Background()); !errors.Is(err, token.ErrSignedOut) {
-		t.Errorf("next poll err = %v, want token.ErrSignedOut", err)
+	if !session.SignedIn() {
+		t.Error("signed out by two 401s")
+	}
+	if _, after, _ := store.Load(); after != before {
+		t.Error("the stored refresh token changed")
+	}
+	if now, _ := os.ReadFile(tokenFile); !bytes.Equal(now, file) {
+		t.Error("the token file changed")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.Interval, f.MinBackoff, f.MaxBackoff = time.Minute, time.Second, 2*time.Second
+	var waits []time.Duration
+	f.sleep = func(ctx context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		if len(waits) == 3 {
+			cancel()
+		}
+		return ctx.Err()
+	}
+	f.Run(ctx)
+	if want := []time.Duration{time.Second, 2 * time.Second, 2 * time.Second}; !slices.Equal(waits, want) {
+		t.Errorf("waits = %v, want %v", waits, want)
+	}
+	if !session.SignedIn() {
+		t.Error("signed out by repeated 401s")
 	}
 }
 
@@ -204,26 +238,65 @@ func TestGmail401ThenRevokedGrantSignsOut(t *testing.T) {
 	}
 }
 
-// A 401 never counts toward a message's skip limit.
+// A sign-in that lands while a call is in flight, between its 401s, stays
+// signed in: a 401 never marks any stored grant.
+func TestSignInDuringA401CallStaysSignedIn(t *testing.T) {
+	h, f, session, google, _ := sessionFeed(t, "rejected-access-token")
+	hc := *h.gmail.Client()
+	requests := 0
+	hc.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if requests == 2 { // the resend: a new sign-in lands first
+			google.Lock()
+			google.Refresh = "refresh-token-fake-2"
+			google.Unlock()
+			if err := session.SignIn(context.Background(), "server-code-2"); err != nil {
+				t.Error(err)
+			}
+		}
+		return h.gmail.Client().Transport.RoundTrip(r)
+	})
+	f.Gmail = gmail.New(&hc, h.gmail.BaseURL(), session)
+	if err := f.Poll(context.Background()); err == nil {
+		t.Fatal("poll succeeded on a rejected token")
+	}
+	if !session.SignedIn() {
+		t.Error("signed out with a fresh grant")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A 401 on messages.get never counts toward the skip limit, even though the
+// message fetch is where the feed counts failures.
 func TestGmail401NeverCountsTowardTheLimit(t *testing.T) {
-	h, f, _, google, _ := sessionFeed(t, gmailtest.AccessToken)
-	h.poll()
+	h := newHarness(t)
+	h.poll() // seeds the history id
 	h.gmail.Deliver(msg("u1", "INBOX"))
-	f.Gmail = gmail.New(h.gmail.Client(), h.gmail.BaseURL(), &rejectedTokens{})
-	_ = google
+	f := h.feed()
+	f.Gmail = gmail.New(h.gmail.Client(), h.gmail.BaseURL(), invalidatable{})
 	for i := 0; i < 3*DefaultMaxAttempts; i++ {
+		// history.list answers; messages.get and its resend answer 401.
+		h.gmail.FailNext(0, http.StatusUnauthorized, http.StatusUnauthorized)
 		if err := f.Poll(context.Background()); err == nil {
-			t.Fatal("poll succeeded with a rejected token")
+			t.Fatal("poll succeeded on a 401")
 		}
 	}
 	if _, ok, _ := h.store.Skipped(context.Background(), "u1"); ok {
 		t.Fatal("a message was skipped on a 401")
 	}
+	if n, _ := h.store.RecordFailure(context.Background(), "u1", time.Now()); n != 1 {
+		t.Errorf("401s recorded %d failures before this one", n-1)
+	}
 }
 
-type rejectedTokens struct{}
+// invalidatable is a token source that can be told to drop its token.
+type invalidatable struct{}
 
-func (rejectedTokens) AccessToken(context.Context) (string, error) { return "rejected", nil }
+func (invalidatable) AccessToken(context.Context) (string, error) { return gmailtest.AccessToken, nil }
+func (invalidatable) Invalidate()                                 {}
 
 // While signed out the feed waits on the session and polls as soon as a
 // sign-in stores a token, not at the next interval.

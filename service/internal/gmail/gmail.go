@@ -57,7 +57,7 @@ func IsNotFound(err error) bool {
 }
 
 // Retryable reports whether err is worth retrying after a pause: a failed
-// connection, a failure to get an access token that is not a sign-out, a 429 or 5xx, or a 403 that Gmail says is a rate limit.
+// connection, a failure to get an access token that is not a sign-out, a 401, a 429 or 5xx, or a 403 that Gmail says is a rate limit.
 func Retryable(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, token.ErrSignedOut) {
 		return false
@@ -69,6 +69,11 @@ func Retryable(err error) bool {
 		return errors.As(err, &te) || errors.As(err, &ke)
 	}
 	switch {
+	case api.Status == http.StatusUnauthorized:
+		// Gmail refused a token the client has already replaced once. The
+		// next call refreshes again; if the grant is gone, Google's token
+		// endpoint says so with invalid_grant.
+		return true
 	case api.Status == http.StatusTooManyRequests, api.Status >= 500:
 		return true
 	case api.Status == http.StatusForbidden:
@@ -110,8 +115,9 @@ func (e *tokenError) Unwrap() error { return e.err }
 
 // call sends one request. On a 401 it asks the token source, if it can be
 // asked, to drop the token and sends the request once more with a fresh one;
-// a second 401 tells the source the grant is refused. It never retries more
-// than that.
+// a second 401 is returned as it is, and Retryable, so callers back off. It
+// never resends more than once, and never touches the stored grant: only
+// Google's token endpoint answering invalid_grant signs the service out.
 func (c *Client) call(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	err := c.send(ctx, method, path, query, body, out)
 	if !isUnauthorized(err) {
@@ -122,13 +128,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 		return err
 	}
 	inv.Invalidate()
-	err = c.send(ctx, method, path, query, body, out)
-	if isUnauthorized(err) {
-		if r, ok := c.tokens.(token.Refuser); ok {
-			r.Refuse()
-		}
-	}
-	return err
+	return c.send(ctx, method, path, query, body, out)
 }
 
 func isUnauthorized(err error) bool {

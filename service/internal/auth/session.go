@@ -89,7 +89,6 @@ const (
 var (
 	_ token.Source      = (*Session)(nil)
 	_ token.Invalidator = (*Session)(nil)
-	_ token.Refuser     = (*Session)(nil)
 )
 
 // Session is the service's Google sign-in: it turns the app's server code
@@ -278,21 +277,6 @@ func (s *Session) Invalidate() {
 	s.mu.Lock()
 	s.access = ""
 	s.mu.Unlock()
-}
-
-// Refuse is for a 401 that a freshly refreshed access token did not cure: the
-// grant is gone, though Google's token endpoint hasn't said so. It drops the
-// access token and treats the stored refresh token as refused, as after
-// invalid_grant, so the service is signed out until the next sign-in.
-func (s *Session) Refuse() {
-	_, refresh, err := s.store.Load()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.access = ""
-	if err == nil {
-		s.dead = refresh
-	}
-	s.log.Warn("gmail refused a fresh access token; signed out until the next sign-in")
 }
 
 // SignedIn reports whether a stored token is readable and Google hasn't

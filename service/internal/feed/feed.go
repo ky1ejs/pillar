@@ -248,14 +248,11 @@ func (f *Feed) emit(ctx context.Context, id string) (bool, error) {
 // so the poll goes on. The log line carries ids and the reason code only,
 // never err, which could quote the message.
 func (f *Feed) failed(ctx context.Context, id, reason string, err error) error {
-	var api *gmail.APIError
-	if errors.As(err, &api) && api.Status == http.StatusUnauthorized {
-		return err // about the sign-in, not the message
-	}
 	if ctx.Err() != nil || gmail.Retryable(err) || errors.Is(err, token.ErrSignedOut) || errors.Is(err, context.Canceled) {
 		return err
 	}
 	if reason == "metadata_error" {
+		var api *gmail.APIError
 		if !errors.As(err, &api) || api.Status < 400 || api.Status >= 500 || api.Status == http.StatusNotFound {
 			return err
 		}
