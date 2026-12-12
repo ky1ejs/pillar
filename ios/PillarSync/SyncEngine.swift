@@ -43,6 +43,12 @@ public actor SyncEngine {
     private var worker: Task<Void, Never>?
     /// Bumped by `cancel()`, so a cancelled worker that is still unwinding leaves the next one's state alone.
     private var generation = 0
+    /// For tests: told how many callers wait, for this pass and the next, each time one more asks. Nothing in the
+    /// app sets it.
+    private var onCallerWaiting: (@Sendable (Int) -> Void)?
+
+    /// For tests: sets what `onCallerWaiting` describes.
+    func setOnCallerWaiting(_ observer: (@Sendable (Int) -> Void)?) { onCallerWaiting = observer }
 
     /// - Parameters:
     ///   - pageSize: threads per `threads.list` page and records per `history.list` page; each page is one
@@ -68,6 +74,7 @@ public actor SyncEngine {
             } else {
                 nextWaiters.append(waiter)
             }
+            onCallerWaiting?(currentWaiters.count + nextWaiters.count)
         }
     }
 

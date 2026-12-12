@@ -44,7 +44,7 @@ final class FakeGmail: @unchecked Sendable {
     private var oldestHistoryID = 1000
     private var recorded: [Call] = []
     private var failures: [String: [(status: Int, retryAfter: String?, reason: String?)]] = [:]
-    private var delays: [String: TimeInterval] = [:]
+    private var holds: [String: Hold] = [:]
     private var unlisted = Set<String>()
     private var hooks: [(path: String, skip: Int, action: @Sendable () -> Void)] = []
     /// When set, `history.list` names messages without their thread id.
@@ -164,14 +164,18 @@ final class FakeGmail: @unchecked Sendable {
         }
     }
 
-    /// Calls to `path` take this long to answer.
-    func delay(_ path: String, by seconds: TimeInterval) {
-        locked { delays[path] = seconds }
+    /// Holds the first call to `path` that arrives from now on: it is recorded, then waits, unanswered, until
+    /// `open()`. Lets a test act while a call is in flight, with no wait on the clock.
+    func hold(_ path: String) -> Hold {
+        let hold = Hold()
+        locked { holds[path] = hold }
+        return hold
     }
 
     // MARK: Serving
 
-    func respond(to request: URLRequest) -> (status: Int, headers: [String: String], body: Data) {
+    /// The answer to `request`, and the hold its call must wait on before the answer is delivered, if any.
+    func respond(to request: URLRequest) -> (answer: (status: Int, headers: [String: String], body: Data), hold: Hold?) {
         let url = request.url!
         let path = String(url.path.dropFirst(baseURL.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let query = Dictionary(
@@ -186,20 +190,20 @@ final class FakeGmail: @unchecked Sendable {
         }
         for action in due { action() }
 
-        let (delay, result): (TimeInterval, (Int, [String: String], Data)) = locked {
+        let (hold, result): (Hold?, (Int, [String: String], Data)) = locked {
             recorded.append(Call(path: path, query: query, authorization: request.value(forHTTPHeaderField: "Authorization")))
+            let hold = holds.removeValue(forKey: path)
             if var queued = failures[path], !queued.isEmpty {
                 let failure = queued.removeFirst()
                 failures[path] = queued
                 let headers = failure.retryAfter.map { ["Retry-After": $0] } ?? [:]
                 var error: [String: Any] = ["code": failure.status]
                 if let reason = failure.reason { error["errors"] = [["domain": "usageLimits", "reason": reason]] }
-                return (delays[path] ?? 0, (failure.status, headers, json(["error": error])))
+                return (hold, (failure.status, headers, json(["error": error])))
             }
-            return (delays[path] ?? 0, serve(path, query))
+            return (hold, serve(path, query))
         }
-        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-        return result
+        return (result, hold)
     }
 
     private func serve(_ path: String, _ query: [String: String]) -> (Int, [String: String], Data) {
@@ -343,6 +347,29 @@ extension Data {
     }
 }
 
+/// A call to the fake that waits, unanswered, until opened. See `FakeGmail.hold(_:)`.
+final class Hold: @unchecked Sendable {
+    private let released = DispatchSemaphore(value: 0)
+    private let arrivals: AsyncStream<Void>
+    private let arrival: AsyncStream<Void>.Continuation
+
+    init() { (arrivals, arrival) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1)) }
+
+    /// Returns once the held call has arrived at the fake.
+    func arrived() async {
+        for await _ in arrivals { return }
+    }
+
+    /// Lets the held call be answered. Safe to call more than once, and before the call arrives.
+    func open() { released.signal() }
+
+    func pass() {
+        arrival.yield()
+        released.wait()
+        released.signal()
+    }
+}
+
 /// Routes each request to the fake registered for its host.
 final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
@@ -368,11 +395,24 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
-        let (status, headers, body) = fake.respond(to: request)
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: body)
-        client?.urlProtocolDidFinishLoading(self)
+        let (answer, hold) = fake.respond(to: request)
+        let deliver = { [self] in
+            let response = HTTPURLResponse(
+                url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: answer.body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        if let hold {
+            // A held call waits on another thread, so the calls after it are answered meanwhile.
+            nonisolated(unsafe) let deliver = deliver
+            DispatchQueue.global().async {
+                hold.pass()
+                deliver()
+            }
+        } else {
+            deliver()
+        }
     }
 
     override func stopLoading() {}
