@@ -466,6 +466,32 @@ struct AuthModelTests {
         #expect(try owed() == nil)
     }
 
+    /// A second model on the same Keychain, as after the app is killed and launched again.
+    func relaunch(service: FakeMailServiceClient = FakeMailServiceClient()) async -> AuthModel {
+        google.restoreResult = .success(true)
+        let model = makeModel(service: service)
+        await model.start()
+        return model
+    }
+
+    @Test func relaunchAfterTheCodeExpiredStillShowsNotLinkedAndOffersLink() async throws {
+        let first = makeModel(service: FakeMailServiceClient(answers: [.unreachable]))
+        await first.start()
+        await first.signIn()
+        await time.advance(by: 600)
+        #expect(first.handOff == Self.expired)
+
+        let service = FakeMailServiceClient()
+        let second = await relaunch(service: service)
+
+        #expect(second.handOff == Self.expired)
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code"))
+        await second.linkService()
+        #expect(google.requestedScopes.count == 2)
+        #expect(await service.postedCodes == ["fresh-code"])
+        #expect(second.handOff == .delivered)
+    }
+
     @Test func owedCodeMaxAgeIsTenMinutes() {
         #expect(AuthModel.owedCodeMaxAge == 600)
         #expect(AuthModel.retryDelays.reduce(0, +) < 600)
