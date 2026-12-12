@@ -174,3 +174,23 @@ func TestAPNs(t *testing.T) {
 		}
 	}
 }
+
+func TestReportSettings(t *testing.T) {
+	c, err := Load(env(nil))
+	if err != nil || c.ReportsDir != "/data/reports" || c.OrcaAPIKey != "" {
+		t.Fatalf("defaults = %q %q %v", c.ReportsDir, c.OrcaAPIKey, err)
+	}
+	key := "orca_" + strings.Repeat("aZ0_-", 8) + "abc"
+	c, err = Load(env(map[string]string{"PILLAR_REPORTS_DIR": "/srv/reports", "PILLAR_ORCA_API_KEY": key}))
+	if err != nil || c.ReportsDir != "/srv/reports" || string(c.OrcaAPIKey) != key {
+		t.Fatalf("config = %q, %v", c.ReportsDir, err)
+	}
+	if s := fmt.Sprintf("%v %+v", c.OrcaAPIKey, c); strings.Contains(s, key) {
+		t.Errorf("the key printed: %s", s)
+	}
+	for _, bad := range []string{"not-a-key", "orca_short", key + "x", "Bearer " + key} {
+		if _, err := Load(env(map[string]string{"PILLAR_ORCA_API_KEY": bad})); err == nil || strings.Contains(err.Error(), bad) {
+			t.Errorf("key %q: err = %v", bad, err)
+		}
+	}
+}

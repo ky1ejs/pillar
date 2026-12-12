@@ -112,6 +112,10 @@ func TestServesHealthAndStopsOnSIGTERM(t *testing.T) {
 	if n := strings.Count(logs.String(), "pushes are off"); n != 1 {
 		t.Errorf("logged that pushes are off %d times, want once", n)
 	}
+	// Nor an Orca key: reports are stored, and that is said once.
+	if n := strings.Count(logs.String(), "Orca intake is off"); n != 1 {
+		t.Errorf("logged that Orca intake is off %d times, want once", n)
+	}
 }
 
 func TestBadConfigFailsToStart(t *testing.T) {

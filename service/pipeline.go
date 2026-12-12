@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/ky1ejs/pillar/service/internal/apns"
 	"github.com/ky1ejs/pillar/service/internal/config"
@@ -10,6 +11,8 @@ import (
 	"github.com/ky1ejs/pillar/service/internal/feed"
 	"github.com/ky1ejs/pillar/service/internal/gmail"
 	"github.com/ky1ejs/pillar/service/internal/notify"
+	"github.com/ky1ejs/pillar/service/internal/orca"
+	"github.com/ky1ejs/pillar/service/internal/reports"
 	"github.com/ky1ejs/pillar/service/internal/rules"
 	"github.com/ky1ejs/pillar/service/internal/snooze"
 	"github.com/ky1ejs/pillar/service/internal/store"
@@ -61,4 +64,23 @@ func newScheduler(gm *gmail.Client, st *store.Store, nt *notify.Notifier, tokens
 		sc.WaitSignIn = w.Wait
 	}
 	return sc
+}
+
+// newReports wires Bugger report intake (FOUNDING.md, follow-up C): the
+// intake stores each report, and the sender, when an Orca API key is set,
+// sends it to Orca through the egress client. With no key it logs once that
+// Orca intake is off and returns a nil sender; the reports stay stored, and a
+// later start with a key sends them.
+func newReports(ctx context.Context, st *store.Store, cfg config.Config, log *slog.Logger) (*reports.Intake, *reports.Sender, error) {
+	in := &reports.Intake{Dir: cfg.ReportsDir, Store: st, Log: log, Now: time.Now}
+	if err := in.Clean(ctx); err != nil {
+		return nil, nil, err
+	}
+	if cfg.OrcaAPIKey == "" {
+		log.Warn("Orca intake is off: PILLAR_ORCA_API_KEY is unset; Bugger reports are stored and sent once a key is set")
+		return in, nil, nil
+	}
+	sender := reports.NewSender(st, orca.New(egress.NewClient(), orca.BaseURL, string(cfg.OrcaAPIKey)), log, time.Now)
+	in.Wake = sender.Wake
+	return in, sender, nil
 }

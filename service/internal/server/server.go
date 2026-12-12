@@ -26,6 +26,7 @@ func New(version string, started time.Time, now func() time.Time, opts ...Option
 	registerAuth(mux, o)
 	registerPush(mux, o, now)
 	registerSnooze(mux, o)
+	registerReports(mux, o)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
