@@ -1,0 +1,111 @@
+name: Image
+
+# Builds the service's container image from service/Dockerfile (FOUNDING.md, follow-up B).
+#
+# - On a pull request, build-image only builds it, with a read-only token, so a broken Dockerfile can't merge.
+# - On a push to main, publish-image pushes it to ghcr.io/ky1ejs/pillar-service with a build attestation. The
+#   deploy agent on the NAS runs only an image whose attestation says this file, on main, built it.
+#
+# Both do nothing until service/Dockerfile exists.
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/ky1ejs/pillar-service
+
+jobs:
+  build-image:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for the Dockerfile
+        id: image
+        run: |
+          if [ -f service/Dockerfile ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No service/Dockerfile yet, so there is no image to build."
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.image.outputs.exists
+        with:
+          # Pin the builder too: it makes the image the NAS runs. Bump both with the action.
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - name: Build
+        if: steps.image.outputs.exists
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: service
+          push: false
+
+  publish-image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    # One publish at a time, so an older merge never lands after a newer one. GitHub keeps only the newest
+    # waiting run in a group and cancels the others, so after quick merges in a row some commits get no sha- tag,
+    # and their publish-image shows as cancelled on main. That is expected; the newest merge always publishes.
+    concurrency:
+      group: publish-image
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for the Dockerfile
+        id: image
+        run: |
+          if [ -f service/Dockerfile ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No service/Dockerfile yet, so there is no image to publish."
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.image.outputs.exists
+        with:
+          # Pin the builder too: it makes the image the NAS runs. Bump both with the action.
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.image.outputs.exists
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and push
+        id: push
+        if: steps.image.outputs.exists
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: service
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+            ${{ env.IMAGE }}:main
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Attest
+        if: steps.image.outputs.exists
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          # Storage records exist only for organisation-owned repositories.
+          create-storage-record: false

@@ -327,8 +327,8 @@ The first real notification moves to the notifications goal.
 
 **Decided:** the NAS pulls, and GitHub never reaches in.
 
-- On each merge, a GitHub Actions workflow builds the service's image and pushes it to GitHub's container registry with a build attestation.
-- A small deploy agent on the NAS checks the registry every few minutes. It takes only an image whose attestation says this repo's main-branch workflow built it, then pulls it and restarts the mail stack alone.
+- On each merge, a GitHub Actions workflow builds the service's image and pushes it to GitHub's container registry with a build attestation. That workflow is `.github/workflows/image.yml`; it publishes `ghcr.io/ky1ejs/pillar-service`, tagged `main` and `sha-<commit>`.
+- A small deploy agent on the NAS checks the registry every few minutes. It takes only an image whose attestation says this repo's main-branch workflow built it, then pulls it and restarts the mail stack alone. The check is `gh attestation verify oci://ghcr.io/ky1ejs/pillar-service@<digest> --repo ky1ejs/pillar --signer-workflow ky1ejs/pillar/.github/workflows/image.yml --source-ref refs/heads/main --deny-self-hosted-runners --bundle-from-oci`, or the same rules through the Sigstore libraries. `--bundle-from-oci` reads the attestation from the registry instead of GitHub's API. Whether `gh` on the NAS still wants a sign-in is unchecked; if it does, give it a read-only token. Pulling a public image needs none.
 - If the health check fails, the agent puts the previous image back and emails Kyle through `mailer`.
 - The sandbox has its own folder and Compose project, its own Docker network, no mounts outside its folder, and secrets only it can read. The egress allow list still applies.
 - The agent and the sandbox's config live in homelab, where Kyle reviews them, because the agent needs Docker access on the NAS, which is as strong as root there.
@@ -361,6 +361,8 @@ The first real notification moves to the notifications goal.
 ### Defaults the loop uses unless Kyle says otherwise
 
 - **Build and test:** `go build ./...`, `go vet ./...` and `go test -race ./...` for the service; `xcodebuild test` for the app.
+- **Layout and CI:** the service lives in `service/` (its `go.mod` and `Dockerfile` there) and the app in `ios/`, because CI looks for those folders and the loop can't change CI. Each CI job runs a script in `scripts/` that agents run locally too: `scripts/test-service` (already written) and `scripts/test-ios`, which the loop writes with the app, along with the app's XcodeGen or Tuist spec. `.xcode-version` pins the Xcode release on GitHub's `xcode-27` runner. A job passes with a note until its folder exists, then fails if the files it needs are missing. The image jobs wait for `service/Dockerfile`. After quick merges in a row, some `publish-image` runs on main show as cancelled, because GitHub keeps only the newest waiting run; that isn't a broken main. The loop can also change `.github/dependabot.yml`, and adds `gomod` and the app's package manager to it as they arrive.
+- **Dependabot's pull requests (proposed):** kylejs-bot doesn't approve them, because Dependabot isn't an admin, and the loop can't push to their workflow changes. Kyle starts a cold review on each, then approves and merges it.
 - **Merge method:** merge commits.
 - **Agent guidance:** an `AGENTS.md` at the repo root, written as the first task.
 - **Reviews:** the cold reviewer posts from the same GitHub account as the author.
@@ -381,15 +383,16 @@ Every decision is made. Each step says who does it. Agent steps go through Orca'
 - [x] **Agent, on Kyle's yes:** create the Orca workspace Pillar, slug `pillar` (done 11 December). Kyle's account owns it.
 - [x] **Agent, on Kyle's yes:** create the loop's labels in it (done 11 December): `goal`, `needs-human`, `loop-read`, `follow-up`, `main-fix`, `loop-owned`, `blocked`, `size:small` and `size:large`.
 - [x] **Kyle:** install Orca's GitHub app on the new repo, so pull requests link to their tasks (done 11 December).
-- [ ] **Agent drafts, Kyle merges:** add the CI workflows: the service's Go tests, the iOS build and tests on GitHub's macOS runner, the image build from follow-up B, and kstack's `loop-review.yml`. The loop is blocked from writing CI files, so another agent session opens this as a pull request.
+- [x] **Agent drafts, Kyle merges:** add the CI workflows: the service's Go tests (`test-service`), the iOS build and tests on GitHub's macOS runner (`test-ios`), the image build from follow-up B (`build-image` on pull requests, `publish-image` on main), the engineering checks (`actions-pinned`, `apple-project`), and kstack's `loop-review.yml`. Every action is pinned to a commit SHA, and Dependabot proposes bumps. The loop is blocked from writing CI files, so another agent session opened this as a pull request.
 - [x] **Agent drafts, Kyle merges:** add Bugger's `auto-approve.yml` and its script, with a `test-scripts` check that runs the script's tests (follow-up D).
-- [ ] **Kyle:** apply the ruleset that kstack's `branch-rules.sh --print-ruleset` prints to the new repo's main branch, with `required_approving_review_count` set to 1 and `require_last_push_approval` set to true (follow-up D). Pass `--check test-scripts` and `--check loop-review` with the other checks.
+- [ ] **Kyle:** apply the ruleset that kstack's `branch-rules.sh --print-ruleset` prints to the new repo's main branch, with `required_approving_review_count` set to 1 and `require_last_push_approval` set to true (follow-up D). Pass one `--check` for each of `test-scripts`, `test-service`, `test-ios`, `build-image`, `actions-pinned`, `apple-project` and `loop-review`. Apply it only once the CI workflows are on main, or every pull request waits for checks that never run.
 - [ ] **Kyle:** set up kylejs-bot for follow-up D, as `docs/approvals.md` lists, once main requires `loop-review`: install the app on the repo, add a `kylejs-bot` environment limited to main before adding `KYLEJS_BOT_APP_ID` and `KYLEJS_BOT_APP_PRIVATE_KEY` to it, add an Actions policy that allows `pull_request_target` for `.github/workflows/auto-approve.yml`, set default workflow permissions to read-only, and leave "Allow GitHub Actions to create and approve pull requests" off.
 - [ ] **Kyle:** install the `cold-review` plugin on the mac studio.
 
 ### Before the deploy and sign-in checks, at the end of goal 1
 
 - [ ] Merge the homelab change for the NAS sandbox and deploy agent, and deploy it with `homelab deploy`.
+- [ ] **Kyle:** after `publish-image` first pushes `pillar-service`, check its visibility in the package's settings. If it is private, make it public, so the deploy agent can pull it with no token.
 - [ ] Confirm Kyle's mail domain is on Google Workspace.
 - [ ] Check the consent type of the Cloud project that holds the existing OAuth client. In Testing mode, tokens expire after 7 days.
 - [ ] Create the iOS OAuth client from follow-up A.

@@ -1,0 +1,74 @@
+name: CI
+
+# Builds and tests the service and the iOS app on every pull request into main and every push to main.
+# Each job calls a script in scripts/, the same one agents run locally, so a job and a local run test the same
+# thing. The loop can't change this file, but it can change those scripts.
+#
+# A job does nothing until its folder exists: service/ for the Go service, ios/ for the app. Once the folder
+# exists, the files the job needs must exist too, or the job fails.
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+# Read-only: this runs a pull request's own code.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  test-service:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for the service
+        id: service
+        run: |
+          if [ ! -d service ]; then
+            echo "::notice::No service/ folder yet, so there is nothing to test."
+          elif [ ! -f service/go.mod ]; then
+            echo "::error::service/ exists but has no go.mod. The service is a Go module rooted at service/."
+            exit 1
+          else
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.service.outputs.exists
+        with:
+          # The go and toolchain lines in go.mod pin the version.
+          go-version-file: service/go.mod
+          cache-dependency-path: service/go.mod
+      - name: Build, vet and test
+        if: steps.service.outputs.exists
+        run: scripts/test-service
+
+  test-ios:
+    # The Xcode 27 image. .xcode-version picks the Xcode release on it.
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for the app
+        id: app
+        run: |
+          if [ -d ios ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No ios/ folder yet, so there is nothing to test."
+          fi
+      - name: Select Xcode
+        if: steps.app.outputs.exists
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
+          xcodebuild -version
+      - name: Build and test
+        if: steps.app.outputs.exists
+        run: scripts/test-ios
