@@ -1,0 +1,264 @@
+package notify
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ky1ejs/pillar/service/internal/apns"
+	"github.com/ky1ejs/pillar/service/internal/apns/apnstest"
+	"github.com/ky1ejs/pillar/service/internal/feed"
+	"github.com/ky1ejs/pillar/service/internal/gmail"
+	"github.com/ky1ejs/pillar/service/internal/gmail/gmailtest"
+	"github.com/ky1ejs/pillar/service/internal/rules"
+	"github.com/ky1ejs/pillar/service/internal/store"
+)
+
+// Made-up devices and people.
+var (
+	phone = store.Device{ID: "phone", Token: strings.Repeat("ab", 32), Env: "production"}
+	pad   = store.Device{ID: "pad", Token: strings.Repeat("cd", 32), Env: "sandbox"}
+)
+
+const (
+	vipAddr      = "vip@example.com"
+	strangerAddr = "deals@shop.example.com"
+)
+
+type harness struct {
+	t     *testing.T
+	apns  *apnstest.Server
+	store *store.Store
+	logs  *bytes.Buffer
+	n     *Notifier
+	now   time.Time
+}
+
+func newHarness(t *testing.T, devices ...store.Device) *harness {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "vip.md"), []byte("- "+vipAddr+"\n"), 0o600)
+	st, err := store.Open(ctx, filepath.Join(dir, "pillar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	key, _ := apnstest.Key(t)
+	fake := apnstest.New(t, &key.PublicKey)
+	h := &harness{t: t, apns: fake, store: st, logs: &bytes.Buffer{}, now: time.Now().UTC().Truncate(time.Second)}
+	log := slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	g := gmailtest.New(t)
+	h.n = &Notifier{
+		Rules: &rules.Rules{Gmail: g.GmailClient(), Store: st, VIP: rules.NewVIPList(filepath.Join(dir, "vip.md"), log), Log: log},
+		Store: st,
+		APNs:  fake.Client(apns.NewSigner(key, apnstest.KeyID, apnstest.TeamID), apns.DefaultTopic),
+		Log:   log,
+		now:   func() time.Time { return h.now },
+	}
+	for _, d := range devices {
+		if err := st.PutDevice(ctx, d, h.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h
+}
+
+func mail(id, from string, labels ...string) gmail.Message {
+	return gmail.Message{ID: id, ThreadID: id, LabelIDs: append([]string{"INBOX"}, labels...), Headers: []gmail.Header{
+		{Name: "From", Value: "Sam Sender <" + from + ">"},
+		{Name: "Subject", Value: "Plum harvest plans"},
+	}}
+}
+
+// alerts returns the message ids and interruption levels of the alerts APNs
+// took, per device.
+func (h *harness) alerts() map[string][]string {
+	out := map[string][]string{}
+	for _, p := range h.apns.Accepted("alert") {
+		var payload struct {
+			APS struct {
+				Level string `json:"interruption-level"`
+			} `json:"aps"`
+			MessageID string `json:"message_id"`
+		}
+		json.Unmarshal(p.Payload, &payload)
+		out[p.Device] = append(out[p.Device], payload.MessageID+":"+payload.APS.Level)
+	}
+	return out
+}
+
+func (h *harness) syncs(device string) int {
+	n := 0
+	for _, p := range h.apns.Accepted("background") {
+		if p.Device == device {
+			n++
+		}
+	}
+	return n
+}
+
+func (h *harness) notified() []string {
+	h.t.Helper()
+	list, err := h.store.NotifiedSince(context.Background(), h.now.Add(-retention))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var out []string
+	for _, n := range list {
+		out = append(out, n.MessageID+":"+n.Level+":"+n.Reason)
+	}
+	return out
+}
+
+func TestVIPAlertsEveryDeviceAndIsRecorded(t *testing.T) {
+	h := newHarness(t, phone, pad)
+	ctx := context.Background()
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.n.Handle(ctx, mail("m2", strangerAddr, "CATEGORY_PROMOTIONS")); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{phone.Token: {"m1:time-sensitive"}, pad.Token: {"m1:time-sensitive"}}
+	if got := h.alerts(); len(got) != 2 || !slices.Equal(got[phone.Token], want[phone.Token]) || !slices.Equal(got[pad.Token], want[pad.Token]) {
+		t.Errorf("alerts = %v, want %v", got, want)
+	}
+	// FR-33: every new inbox message syncs, alerting or not.
+	if h.syncs(phone.Token) != 2 || h.syncs(pad.Token) != 2 {
+		t.Errorf("syncs = %d and %d, want 2 each", h.syncs(phone.Token), h.syncs(pad.Token))
+	}
+	// FR-9: the notified list is what APNs took, once per message.
+	if got := h.notified(); !slices.Equal(got, []string{"m1:time_sensitive:vip"}) {
+		t.Errorf("notified = %v", got)
+	}
+}
+
+// TestOneDeviceFailingNeitherBlocksNorRepeats: a passing failure on one device
+// backs off and doesn't count; the retry sends to that device alone.
+func TestOneDeviceFailingNeitherBlocksNorRepeats(t *testing.T) {
+	h := newHarness(t, phone, pad)
+	ctx := context.Background()
+	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable"},
+		apnstest.Reply{Status: http.StatusTooManyRequests, Reason: "TooManyRequests"})
+	err := h.n.Handle(ctx, mail("m1", vipAddr))
+	if !feed.IsTransient(err) {
+		t.Fatalf("err = %v, want a passing failure", err)
+	}
+	if got := h.alerts(); len(got[phone.Token]) != 1 || len(got[pad.Token]) != 0 {
+		t.Errorf("after the failure: alerts = %v", got)
+	}
+	// The alert reached the phone, so it is recorded already.
+	if got := h.notified(); len(got) != 1 {
+		t.Errorf("notified = %v", got)
+	}
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := h.alerts(); len(got[phone.Token]) != 1 || len(got[pad.Token]) != 1 {
+		t.Errorf("after the retry: alerts = %v, want one each", got)
+	}
+	if h.syncs(phone.Token) != 1 || h.syncs(pad.Token) != 1 {
+		t.Errorf("syncs = %d and %d, want 1 each", h.syncs(phone.Token), h.syncs(pad.Token))
+	}
+	if got := h.notified(); len(got) != 1 {
+		t.Errorf("notified = %v, want one record", got)
+	}
+}
+
+func TestDeadTokenIsDroppedAndOthersStillAlert(t *testing.T) {
+	h := newHarness(t, phone, pad)
+	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusGone, Reason: "Unregistered"})
+	if err := h.n.Handle(context.Background(), mail("m1", vipAddr)); err != nil {
+		t.Fatalf("a dead token failed the message: %v", err)
+	}
+	devices, _ := h.store.Devices(context.Background())
+	if len(devices) != 1 || devices[0].ID != phone.ID {
+		t.Errorf("devices = %v, want the phone only", devices)
+	}
+	if got := h.alerts(); len(got[phone.Token]) != 1 || h.syncs(phone.Token) != 1 {
+		t.Errorf("the phone got alerts %v and %d syncs", got, h.syncs(phone.Token))
+	}
+}
+
+func TestRefusedPayloadIsAboutTheMessage(t *testing.T) {
+	h := newHarness(t, phone)
+	h.apns.FailNext(apnstest.Reply{Status: http.StatusBadRequest, Reason: "PayloadTooLarge"})
+	err := h.n.Handle(context.Background(), mail("m1", vipAddr))
+	if err == nil || feed.IsTransient(err) {
+		t.Fatalf("err = %v, want an error that counts toward the feed's limit", err)
+	}
+	if got := h.notified(); len(got) != 0 {
+		t.Errorf("notified = %v, want none: nothing alerted", got)
+	}
+	// The sync still went, and the retry sends the alert.
+	if err := h.n.Handle(context.Background(), mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.alerts()[phone.Token]) != 1 || h.syncs(phone.Token) != 1 {
+		t.Errorf("alerts %v, syncs %d", h.alerts(), h.syncs(phone.Token))
+	}
+}
+
+func TestUnreachableAPNsBacksOff(t *testing.T) {
+	h := newHarness(t, phone)
+	h.apns.Close()
+	err := h.n.Handle(context.Background(), mail("m1", vipAddr))
+	if !feed.IsTransient(err) {
+		t.Fatalf("err = %v, want a passing failure", err)
+	}
+	if got := h.notified(); len(got) != 0 {
+		t.Errorf("notified = %v", got)
+	}
+}
+
+func TestPushesOffSendsNothing(t *testing.T) {
+	h := newHarness(t, phone)
+	h.n.APNs = nil
+	if err := h.n.Handle(context.Background(), mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.apns.Requests()); n != 0 || len(h.notified()) != 0 {
+		t.Errorf("pushes off sent %d and recorded %v", n, h.notified())
+	}
+	if !strings.Contains(h.logs.String(), `"notify":"time_sensitive"`) {
+		t.Errorf("the decision was not logged:\n%s", h.logs)
+	}
+}
+
+func TestNormalLevelIsActive(t *testing.T) {
+	h := newHarness(t, phone)
+	if err := h.n.Alert(context.Background(), "m9", rules.Decision{Level: rules.Normal, Reason: rules.ReasonWroteTo}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m9:active"}) {
+		t.Errorf("alerts = %v", got)
+	}
+	if err := h.n.Alert(context.Background(), "m10", rules.Decision{Level: rules.Silent, Reason: rules.ReasonNoRule}); err != nil || len(h.apns.Accepted("alert")) != 1 {
+		t.Errorf("a silent decision alerted: %v", err)
+	}
+}
+
+func TestLogsHoldNoTokenOrMail(t *testing.T) {
+	h := newHarness(t, phone, pad)
+	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusGone, Reason: "Unregistered"})
+	h.apns.FailDevice(phone.Token, apnstest.Reply{Status: http.StatusServiceUnavailable})
+	h.n.Handle(context.Background(), mail("m1", vipAddr))
+	out := h.logs.String()
+	for _, s := range []string{phone.Token, pad.Token, vipAddr, "Plum", "Sam Sender", "bearer"} {
+		if strings.Contains(out, s) {
+			t.Errorf("logs hold %q:\n%s", s, out)
+		}
+	}
+	if !strings.Contains(out, TokenHash(pad.Token)) {
+		t.Errorf("logs do not name the dropped device by its hash:\n%s", out)
+	}
+}

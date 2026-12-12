@@ -1,0 +1,139 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Device is a registered APNs device token.
+type Device struct {
+	ID    string // the app's own id for its install
+	Token string // the APNs device token, lower-case hex
+	Env   string // sandbox or production
+}
+
+// PutDevice stores a device's token and environment, replacing what that id
+// held. A token held by another id moves to this one, so one phone is never
+// pushed to twice.
+func (s *Store) PutDevice(ctx context.Context, d Device, t time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM devices WHERE token = ? AND id <> ?", d.Token, d.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO devices (id, token, env, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT (id) DO UPDATE SET token = excluded.token, env = excluded.env, updated_at = excluded.updated_at`,
+		d.ID, d.Token, d.Env, t.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeleteDevice removes a device. Removing one that isn't there changes
+// nothing.
+func (s *Store) DeleteDevice(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM devices WHERE id = ?", id)
+	return err
+}
+
+// DropToken removes a device only while it still holds token, so a token
+// APNs refused can't remove the one the app registered since.
+func (s *Store) DropToken(ctx context.Context, id, token string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM devices WHERE id = ? AND token = ?", id, token)
+	return err
+}
+
+// Devices returns every registered device, by id.
+func (s *Store) Devices(ctx context.Context) ([]Device, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id, token, env FROM devices ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Device
+	for rows.Next() {
+		var d Device
+		if err := rows.Scan(&d.ID, &d.Token, &d.Env); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ClaimDelivery records that one kind of push for a message is going to a
+// device, and reports false if it was claimed before.
+func (s *Store) ClaimDelivery(ctx context.Context, messageID, deviceID, kind string, t time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		"INSERT INTO push_deliveries (message_id, device_id, kind, sent_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+		messageID, deviceID, kind, t.Unix())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// ReleaseDelivery undoes a claim whose push did not reach APNs, so a retry
+// sends it.
+func (s *Store) ReleaseDelivery(ctx context.Context, messageID, deviceID, kind string) error {
+	_, err := s.db.ExecContext(ctx,
+		"DELETE FROM push_deliveries WHERE message_id = ? AND device_id = ? AND kind = ?", messageID, deviceID, kind)
+	return err
+}
+
+// Notified is one message that alerted (FR-9). It holds ids and codes only.
+type Notified struct {
+	MessageID string
+	Level     string
+	Reason    string
+	At        time.Time
+}
+
+// RecordNotified records that a message alerted. A message is recorded once,
+// at its first alert.
+func (s *Store) RecordNotified(ctx context.Context, n Notified) error {
+	if n.MessageID == "" {
+		return errors.New("store: notified record with no message id")
+	}
+	_, err := s.db.ExecContext(ctx,
+		"INSERT INTO notified (message_id, level, reason, notified_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+		n.MessageID, n.Level, n.Reason, n.At.Unix())
+	return err
+}
+
+// NotifiedSince returns the messages that alerted at or after t, oldest
+// first.
+func (s *Store) NotifiedSince(ctx context.Context, t time.Time) ([]Notified, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT message_id, level, reason, notified_at FROM notified WHERE notified_at >= ? ORDER BY notified_at, message_id", t.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Notified{}
+	for rows.Next() {
+		var n Notified
+		var at int64
+		if err := rows.Scan(&n.MessageID, &n.Level, &n.Reason, &at); err != nil {
+			return nil, err
+		}
+		n.At = time.Unix(at, 0).UTC()
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// PrunePushes forgets deliveries and alerts recorded before t.
+func (s *Store) PrunePushes(ctx context.Context, before time.Time) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM push_deliveries WHERE sent_at < ?", before.Unix()); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "DELETE FROM notified WHERE notified_at < ?", before.Unix())
+	return err
+}
