@@ -1,0 +1,52 @@
+name: PR labels
+
+# Labels each PR with the platforms and services it changes, from .github/labeler.yml. Started by PR events:
+# workflow_run runs this file and reads the labeler config as they are on main, never a PR's copy, and gets a write
+# token even for a fork's PR. Don't move this to pull_request_target. See github.md in the engineering rules
+# (Pull request labels).
+on:
+  workflow_run:
+    workflows: [ PR events ]
+    types: [ completed ]
+
+permissions: {}
+
+jobs:
+  label:
+    # A review doesn't change which files a PR touches.
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    # The newest run for a branch wins; labelling twice changes nothing. The event is in the group so that a review's
+    # run, whose job skips, never cancels a push's run.
+    concurrency:
+      group: pr-labels-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: true
+    permissions:
+      # Reads .github/labeler.yml through the API.
+      contents: read
+      # Adds and removes labels. No issues: write, so it can't create a label.
+      pull-requests: write
+    steps:
+      - name: Find the PR
+        id: pr
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            // The run's own list of PRs is empty for a fork, so this looks the PR up by its head branch,
+            // which only one open PR into the default branch can have.
+            const run = context.payload.workflow_run;
+            const { data } = await github.rest.pulls.list({
+              ...context.repo,
+              state: "open",
+              base: context.payload.repository.default_branch,
+              head: `${run.head_repository.owner.login}:${run.head_branch}`,
+            });
+            if (data[0]) core.setOutput("number", String(data[0].number));
+      # No checkout: with no .github/labeler.yml on disk, the labeler reads it from main's latest commit.
+      - name: Label the PR
+        if: steps.pr.outputs.number
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          pr-number: ${{ steps.pr.outputs.number }}
+          # A PR that stops changing an area loses its label. Labels not named in labeler.yml are left alone.
+          sync-labels: true
