@@ -9,3 +9,11 @@ updates:
     groups:
       actions:
         patterns: [ "*" ]
+  - package-ecosystem: gomod
+    directory: /service
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /service
+    schedule:
+      interval: weekly
