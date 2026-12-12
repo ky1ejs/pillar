@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -95,5 +96,51 @@ func TestBadConfigFailsToStart(t *testing.T) {
 	err := run(context.Background(), func(k string) string { return env[k] }, &bytes.Buffer{}, nil)
 	if err == nil {
 		t.Fatal("run accepted a bad listen address")
+	}
+}
+
+func TestServesSignInStatusWhenConfigured(t *testing.T) {
+	env := map[string]string{
+		"PILLAR_LISTEN_ADDR":          "127.0.0.1:0",
+		"PILLAR_DB_PATH":              filepath.Join(t.TempDir(), "pillar.db"),
+		"PILLAR_GOOGLE_CLIENT_ID":     "made-up.apps.example.com",
+		"PILLAR_GOOGLE_CLIENT_SECRET": "made-up-secret",
+		"PILLAR_TOKEN_KEY":            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+		"PILLAR_GOOGLE_ACCOUNT":       "reader@example.com",
+		"PILLAR_TOKEN_FILE":           t.TempDir() + "/google-token.json",
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var logs syncBuffer
+	addrs := make(chan net.Addr, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, func(k string) string { return env[k] }, &logs, func(a net.Addr) { addrs <- a })
+	}()
+	var addr net.Addr
+	select {
+	case addr = <-addrs:
+	case err := <-done:
+		t.Fatalf("run returned early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("server never became ready")
+	}
+
+	resp, err := http.Get("http://" + addr.String() + "/v1/auth/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]bool
+	json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if !body["configured"] || body["signed_in"] {
+		t.Errorf("status = %v, want configured and signed out", body)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("run: %v", err)
+	}
+	if strings.Contains(logs.String(), "made-up-secret") || strings.Contains(logs.String(), "reader@example.com") {
+		t.Errorf("logs hold a secret or the account:\n%s", logs.String())
 	}
 }

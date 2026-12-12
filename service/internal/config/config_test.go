@@ -1,7 +1,9 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
@@ -49,6 +51,67 @@ func TestRejectsBadValues(t *testing.T) {
 	} {
 		if _, err := Load(env(m)); err == nil {
 			t.Errorf("%v accepted", m)
+		}
+	}
+}
+
+const testKeyHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+
+func TestAuthOffWhenUnset(t *testing.T) {
+	c, err := Load(env(nil))
+	if err != nil || c.Auth != nil {
+		t.Errorf("Auth = %+v, %v; want nil", c.Auth, err)
+	}
+}
+
+func TestReadsAuth(t *testing.T) {
+	c, err := Load(env(map[string]string{
+		"PILLAR_GOOGLE_CLIENT_ID":     "id.apps.example.com",
+		"PILLAR_GOOGLE_CLIENT_SECRET": "made-up-secret",
+		"PILLAR_TOKEN_KEY":            testKeyHex,
+		"PILLAR_GOOGLE_ACCOUNT":       " Reader@Example.com ",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := c.Auth
+	if a == nil || a.ClientID != "id.apps.example.com" || string(a.ClientSecret) != "made-up-secret" ||
+		len(a.TokenKey) != 32 || a.Account != "reader@example.com" || a.TokenFile != DefaultTokenFile {
+		t.Errorf("Auth = %#v", a)
+	}
+	c2, _ := Load(env(map[string]string{
+		"PILLAR_GOOGLE_CLIENT_ID": "id", "PILLAR_GOOGLE_CLIENT_SECRET": "s", "PILLAR_TOKEN_KEY": testKeyHex,
+		"PILLAR_TOKEN_FILE": "/elsewhere/token.json",
+	}))
+	if c2.Auth.TokenFile != "/elsewhere/token.json" || c2.Auth.Account != "" {
+		t.Errorf("Auth = %#v", c2.Auth)
+	}
+}
+
+func TestAuthRefusesPartsAndBadValues(t *testing.T) {
+	for _, m := range []map[string]string{
+		{"PILLAR_GOOGLE_CLIENT_ID": "id"},
+		{"PILLAR_GOOGLE_CLIENT_ID": "id", "PILLAR_GOOGLE_CLIENT_SECRET": "s"},
+		{"PILLAR_TOKEN_KEY": testKeyHex},
+		{"PILLAR_GOOGLE_CLIENT_ID": "id", "PILLAR_GOOGLE_CLIENT_SECRET": "s", "PILLAR_TOKEN_KEY": "short"},
+		{"PILLAR_GOOGLE_CLIENT_ID": "id", "PILLAR_GOOGLE_CLIENT_SECRET": "s", "PILLAR_TOKEN_KEY": testKeyHex, "PILLAR_GOOGLE_ACCOUNT": "nobody"},
+	} {
+		if _, err := Load(env(m)); err == nil {
+			t.Errorf("%v accepted", m)
+		}
+	}
+}
+
+func TestSecretsPrintRedacted(t *testing.T) {
+	c, _ := Load(env(map[string]string{
+		"PILLAR_GOOGLE_CLIENT_ID": "id", "PILLAR_GOOGLE_CLIENT_SECRET": "made-up-secret", "PILLAR_TOKEN_KEY": testKeyHex,
+	}))
+	var b strings.Builder
+	log := slog.New(slog.NewJSONHandler(&b, nil))
+	log.Info("config", "auth", c.Auth, "secret", c.Auth.ClientSecret)
+	for _, s := range []string{fmt.Sprintf("%v %+v %#v %s", *c.Auth, *c.Auth, *c.Auth, c.Auth.ClientSecret), b.String()} {
+		if strings.Contains(s, "made-up-secret") || strings.Contains(s, "\\x00\\x01") {
+			t.Errorf("a secret printed: %s", s)
 		}
 	}
 }

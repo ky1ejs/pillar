@@ -69,13 +69,21 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	feedDone := make(chan struct{})
 	go func() { fd.Run(feedCtx); close(feedDone) }()
 	defer func() { stopFeed(); <-feedDone }()
+	var opts []server.Option
+	session, err := newSession(cfg.Auth, log)
+	if err != nil {
+		return err
+	}
+	if session != nil {
+		opts = append(opts, server.WithAuth(session, log))
+	}
 
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           server.New(version, time.Now(), time.Now),
+		Handler:           server.New(version, time.Now(), time.Now, opts...),
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
