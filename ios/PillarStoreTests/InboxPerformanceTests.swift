@@ -8,67 +8,239 @@ import Testing
 /// The 5,000 inbox threads sit among 50,000 stored threads; the other 45,000 are archived, as most of a mailbox is
 /// after a full sync, so a read that touched archived threads would show here.
 ///
-/// The store is a database file, as in the app, filled and then opened afresh so the read starts with cold
-/// SQLite connections. The timed read is the inbox observation itself, from start to its first value, so it
-/// covers the same query and decoding the inbox view will wait on.
+/// What is timed, in every sample: opening a store on an existing database file (`MailStore(url:)`, which checks
+/// the schema), starting the inbox observation, and waiting for its first value, decoded as the inbox view will
+/// receive it. "Cold" here means a fresh store with fresh SQLite connections and a first observation value. It does
+/// not mean a cold disk: the fixture was just written, so its pages are in the operating system's cache.
+///
+/// What is held to the limit is the fastest of `samples` such reads. The question is whether the store can open
+/// and show the inbox in 200 ms. Noise on a shared CI runner only ever adds time: one sample that lands on a stalled
+/// runner says nothing about the store, but a store that is really slow is slow in every sample, so its fastest
+/// sample is slow too. Every sample is printed, so the spread reaches the log.
+///
+/// Each sample opens its own copy of the fixture file, because a store has no close: a second store opened on a
+/// file whose first store is still being released failed with "database is locked". The copy is made from a
+/// checkpointed file and read through once, both outside the timing, so that its pages are in the cache as the
+/// fixture's were when it was written.
+///
+/// What this test does not catch: a missing inbox index. With the index removed the fastest sample was still about
+/// 11 ms on the mac studio, since scanning 50,000 thread rows costs little next to decoding 5,000.
+/// `theInboxQueryReadsTheIndexWithoutAScanOrSort` guards the query plan and fails in that case; this test guards the
+/// time, for an open or a first read that has become many times slower in some other way.
+///
+/// The fixture is written straight into the tables by `FastFixture`, in one transaction. Going through
+/// `MailStore.apply` recomputes every thread's summary with several queries, and took 9.4 s on the mac studio for
+/// the same data. `FastFixtureParityTests` checks that `FastFixture` writes what `apply` writes.
 @Suite(.serialized, .timeLimit(.minutes(5)))
 struct InboxPerformanceTests {
     static let threadCount = 5_000
     static let storedThreadCount = 50_000
+    static let samples = 5
     static let limit: Duration = .milliseconds(200)
 
     @Test func readsTheInboxOf5000ThreadsInUnder200ms() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appending(path: "Mail.sqlite")
-
-        do {
-            let people = [Fixtures.ada, Fixtures.bruno, Fixtures.cleo, Fixtures.me]
-            var messages: [Message] = []
-            messages.reserveCapacity(Self.storedThreadCount + Self.threadCount)
-            let everyNth = Self.storedThreadCount / Self.threadCount
-            for n in 0..<Self.storedThreadCount {
-                let thread = "t\(n)"
-                let inInbox = n.isMultiple(of: everyNth)
-                messages.append(Fixtures.message(
-                    "m\(n)a", thread: thread, minutes: Double(n), from: people[n % 4],
-                    subject: "Fixture thread \(n)", labels: inInbox ? [Label.inboxID] : []))
-                // Inbox threads get a reply; archived ones keep one message.
-                guard inInbox else { continue }
-                messages.append(Fixtures.message(
-                    "m\(n)b", thread: thread, minutes: Double(n) + 0.5, from: people[(n + 1) % 4],
-                    subject: "Re: Fixture thread \(n)",
-                    labels: n.isMultiple(of: 3) ? [Label.inboxID, Label.unreadID] : [Label.inboxID]))
-            }
-            try MailStore(url: url).apply(SyncBatch(messages: messages, historyID: "1"))
-        }
-
-        let store = try MailStore(url: url)
+        let fixtureURL = folder.appending(path: "Fixture.sqlite")
         let clock = ContinuousClock()
-        let started = clock.now
-        var inbox = MailStore.inbox.values(in: store.reader).makeAsyncIterator()
-        let threads = try #require(try await inbox.next())
-        let elapsed = clock.now - started
 
-        // Warm reads of the same query, for the log: the cold read above is the one held to the limit.
-        var warm: [Duration] = []
-        for _ in 0..<5 {
-            let warmStart = clock.now
-            _ = try await store.reader.read(InboxThread.fetchInbox)
-            warm.append(clock.now - warmStart)
+        let buildStarted = clock.now
+        let messages = Self.messages()
+        let generateTime = clock.now - buildStarted
+        let phases = try FastFixture.write(messages, to: fixtureURL)
+        let buildTime = clock.now - buildStarted
+
+        var reads: [Duration] = []
+        var opens: [Duration] = []
+        var threads: [InboxThread] = []
+        for sample in 0..<Self.samples {
+            let url = folder.appending(path: "Sample\(sample).sqlite")
+            try FileManager.default.copyItem(at: fixtureURL, to: url)
+            // A copy is a clone on APFS, and its pages are not in the cache yet; the first read of a fresh clone
+            // took about 80 ms here, against 11 ms for the file just written. Read it through, outside the timing.
+            _ = try Data(contentsOf: url)
+            let started = clock.now
+            let store = try MailStore(url: url)
+            opens.append(clock.now - started)
+            var inbox = MailStore.inbox.values(in: store.reader).makeAsyncIterator()
+            threads = try #require(try await inbox.next())
+            reads.append(clock.now - started)
+            try? FileManager.default.removeItem(at: url)
         }
+        let fastest = try #require(reads.min())
+
         // Kept in the result bundle as an attachment, since a simulator test's standard output isn't.
-        let timing = "PillarStore inbox read, \(Self.threadCount) of \(Self.storedThreadCount) threads: cold \(ms(elapsed)), warm \(warm.map(ms).joined(separator: " "))"
+        let timing = "PillarStore inbox read, \(Self.threadCount) of \(Self.storedThreadCount) threads: fixture build \(ms(buildTime)) (messages \(ms(generateTime)), schema \(ms(phases.schema)), inserts \(ms(phases.inserts)), checkpoint \(ms(phases.checkpoint))); \(Self.samples) cold reads (fresh store, first observation value) \(reads.map(ms).joined(separator: " ")); fastest \(ms(fastest)), limit \(ms(Self.limit)); of each, opening the store took \(opens.map(ms).joined(separator: " "))"
         print(timing)
         Attachment.record(timing, named: "inbox-read-timing.txt")
 
+        let store = try MailStore(url: fixtureURL)
         let stored = try await store.reader.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM thread") }
         #expect(stored == Self.storedThreadCount)
         #expect(threads.count == Self.threadCount)
         #expect(threads.first?.id == "t\(Self.storedThreadCount - Self.storedThreadCount / Self.threadCount)")
         #expect(threads.first?.messageCount == 2)
-        #expect(elapsed < Self.limit, "inbox read took \(elapsed), over the \(Self.limit) limit")
+        #expect(fastest < Self.limit, "fastest of \(Self.samples) cold inbox reads took \(fastest), over the \(Self.limit) limit: \(timing)")
+    }
+
+    /// Every thread has a first message, and the inbox threads (every `storedThreadCount / threadCount`th) a
+    /// reply, every third of those unread.
+    static func messages() -> [Message] {
+        let people = [Fixtures.ada, Fixtures.bruno, Fixtures.cleo, Fixtures.me]
+        var messages: [Message] = []
+        messages.reserveCapacity(storedThreadCount + threadCount)
+        let everyNth = storedThreadCount / threadCount
+        for n in 0..<storedThreadCount {
+            let thread = "t\(n)"
+            let inInbox = n.isMultiple(of: everyNth)
+            messages.append(Fixtures.message(
+                "m\(n)a", thread: thread, minutes: Double(n), from: people[n % 4],
+                subject: "Fixture thread \(n)", labels: inInbox ? [Label.inboxID] : []))
+            guard inInbox else { continue }
+            messages.append(Fixtures.message(
+                "m\(n)b", thread: thread, minutes: Double(n) + 0.5, from: people[(n + 1) % 4],
+                subject: "Re: Fixture thread \(n)",
+                labels: n.isMultiple(of: 3) ? [Label.inboxID, Label.unreadID] : [Label.inboxID]))
+        }
+        return messages
+    }
+}
+
+/// Writes messages and their threads straight into a store's tables, much faster than `MailStore.apply`, which
+/// recomputes each thread's summary with queries. The summary rules below copy `ThreadSummary.refresh`;
+/// `FastFixtureParityTests` fails if they stop matching it.
+enum FastFixture {
+    /// How long each step of `write` took, so the log shows where a slow build spent its time.
+    struct Phases {
+        var schema: Duration
+        var inserts: Duration
+        var checkpoint: Duration
+    }
+
+    /// Creates the database file at `url` (the store's schema) and fills it, then checkpoints it so the file
+    /// can be copied on its own.
+    @discardableResult
+    static func write(_ messages: [Message], to url: URL) throws -> Phases {
+        let clock = ContinuousClock()
+        var started = clock.now
+        // Opening the store creates and migrates the file.
+        do { _ = try MailStore(url: url) }
+        var configuration = Configuration()
+        configuration.busyMode = .timeout(30)
+        let pool = try DatabasePool(path: url.path(percentEncoded: false), configuration: configuration)
+        let schema = clock.now - started
+        started = clock.now
+        try pool.write { db in try insert(messages, db) }
+        let inserts = clock.now - started
+        started = clock.now
+        try pool.writeWithoutTransaction { db in try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)") }
+        try pool.close()
+        return Phases(schema: schema, inserts: inserts, checkpoint: clock.now - started)
+    }
+
+    static func insert(_ messages: [Message], _ db: Database) throws {
+        let insertThread = try db.makeStatement(sql: """
+            INSERT INTO thread (id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread, isInInbox)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """)
+        let insertLabel = try db.makeStatement(sql: "INSERT INTO messageLabel (messageId, labelId) VALUES (?, ?)")
+
+        var threadOrder: [String] = []
+        var byThread: [String: [Message]] = [:]
+        for message in messages {
+            if byThread[message.threadID] == nil { threadOrder.append(message.threadID) }
+            byThread[message.threadID, default: []].append(message)
+        }
+
+        let hidden: Set<String> = [Label.trashID, Label.spamID, Label.draftID]
+        for threadID in threadOrder {
+            let all = byThread[threadID]!
+            let shown = all.filter { $0.labelIDs.isDisjoint(with: hidden) }
+                .sorted { ($0.internalDate, $0.id) < ($1.internalDate, $1.id) }
+            var senderNames: [String] = []
+            for message in shown {
+                let name = message.headers.from.displayName
+                if !senderNames.contains(name) { senderNames.append(name) }
+            }
+            try insertThread.execute(arguments: [
+                threadID,
+                shown.first?.headers.subject ?? "",
+                shown.last?.snippet ?? "",
+                ThreadSummary.joinSenderNames(senderNames),
+                shown.last?.internalDate.millisecondsSince1970 ?? 0,
+                shown.count,
+                shown.contains { $0.labelIDs.contains(Label.unreadID) },
+                shown.contains { $0.labelIDs.contains(Label.inboxID) },
+            ])
+            for message in all {
+                try MessageRecord(message).insert(db)
+                for label in message.labelIDs { try insertLabel.execute(arguments: [message.id, label]) }
+            }
+        }
+    }
+}
+
+/// `FastFixture` against the store's own write path: the same threads written through `MailStore.apply` and
+/// through `FastFixture` leave the same thread rows (which the inbox query reads), message rows and label rows.
+struct FastFixtureParityTests {
+    @Test func writesWhatApplyWrites() async throws {
+        let people = [Fixtures.ada, Fixtures.bruno, Fixtures.cleo]
+        let messages = [
+            // In the inbox, two messages from two senders, one unread.
+            Fixtures.message("a1", thread: "inbox", minutes: 1, from: people[0], subject: "Inbox thread"),
+            Fixtures.message("a2", thread: "inbox", minutes: 2, from: people[1], subject: "Re: Inbox thread",
+                             labels: [Label.inboxID, Label.unreadID]),
+            // The same sender twice.
+            Fixtures.message("b1", thread: "same", minutes: 3, from: people[2], subject: "Same sender"),
+            Fixtures.message("b2", thread: "same", minutes: 4, from: people[2], subject: "Re: Same sender"),
+            // Archived.
+            Fixtures.message("c1", thread: "archived", minutes: 5, subject: "Archived", labels: []),
+            // A reply in the trash, one in spam, one draft: all hidden from the thread's summary.
+            Fixtures.message("d1", thread: "hidden", minutes: 6, from: people[0], subject: "Hidden replies"),
+            Fixtures.message("d2", thread: "hidden", minutes: 7, from: people[1], subject: "Re: trash",
+                             labels: [Label.inboxID, Label.trashID, Label.unreadID]),
+            Fixtures.message("d3", thread: "hidden", minutes: 8, from: people[2], subject: "Re: spam",
+                             labels: [Label.spamID]),
+            Fixtures.message("d4", thread: "hidden", minutes: 9, from: people[1], subject: "Re: draft",
+                             labels: [Label.draftID]),
+            // Every message hidden: the thread stays, with an empty summary, out of the inbox.
+            Fixtures.message("e1", thread: "allhidden", minutes: 10, labels: [Label.inboxID, Label.trashID]),
+            // Two messages with the same date: ordered by id.
+            Fixtures.message("f2", thread: "tie", minutes: 11, from: people[1], subject: "Tie second"),
+            Fixtures.message("f1", thread: "tie", minutes: 11, from: people[0], subject: "Tie first"),
+        ]
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let appliedURL = folder.appending(path: "Applied.sqlite")
+        let fastURL = folder.appending(path: "Fast.sqlite")
+
+        do { try MailStore(url: appliedURL).apply(SyncBatch(messages: messages, historyID: "1")) }
+        try FastFixture.write(messages, to: fastURL)
+
+        let queries = [
+            "SELECT * FROM thread ORDER BY id",
+            "SELECT * FROM message ORDER BY id",
+            "SELECT * FROM messageLabel ORDER BY messageId, labelId",
+        ]
+        for sql in queries {
+            let applied = try await rows(sql, at: appliedURL)
+            let fast = try await rows(sql, at: fastURL)
+            #expect(!applied.isEmpty)
+            #expect(fast == applied, "\(sql): FastFixture and MailStore.apply disagree")
+        }
+    }
+
+    private func rows(_ sql: String, at url: URL) async throws -> [[String: DatabaseValue]] {
+        let pool = try DatabasePool(path: url.path(percentEncoded: false))
+        defer { try? pool.close() }
+        return try await pool.read { db in
+            try Row.fetchAll(db, sql: sql).map { row in
+                Dictionary(uniqueKeysWithValues: row.columnNames.map { ($0, row[$0] as DatabaseValue) })
+            }
+        }
     }
 }
 
