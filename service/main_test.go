@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -63,6 +64,23 @@ func TestServesHealthAndStopsOnSIGTERM(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || body.Status != "ok" || body.Version != version {
 		t.Errorf("healthz = %d %+v", resp.StatusCode, body)
+	}
+
+	// The snooze endpoints are wired to the scheduler, which, signed out,
+	// keeps the snooze.
+	req, _ := http.NewRequest(http.MethodPut, "http://"+addr.String()+"/v1/snoozes/18c0ffee", strings.NewReader(`{"return_at":"2020-01-01T00:00:00Z"}`))
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT snooze = %v, %v", resp, err)
+	}
+	if resp, err := http.Get("http://" + addr.String() + "/v1/snoozes"); err != nil {
+		t.Fatal(err)
+	} else {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if !strings.Contains(string(b), `"thread_id":"18c0ffee"`) {
+			t.Errorf("GET snoozes = %s", b)
+		}
 	}
 
 	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {

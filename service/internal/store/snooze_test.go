@@ -1,0 +1,77 @@
+package store
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestSnoozes(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	now := time.Unix(1_800_000_000, 0).UTC()
+	at := now.Add(time.Hour)
+
+	if changed, err := s.PutSnooze(ctx, "t1", at, now); err != nil || !changed {
+		t.Fatalf("put = %v, %v", changed, err)
+	}
+	// A repeat of the same thread and time is one snooze.
+	if changed, _ := s.PutSnooze(ctx, "t1", at, now); changed {
+		t.Error("a repeat changed the snooze")
+	}
+	s.PutSnooze(ctx, "t2", now.Add(-time.Minute), now)
+	got, err := s.Snoozes(ctx)
+	if err != nil || len(got) != 2 || got[0].ThreadID != "t2" || !got[1].ReturnAt.Equal(at) || got[1].State != SnoozePending {
+		t.Fatalf("snoozes = %+v, %v; want soonest first, pending", got, err)
+	}
+
+	// Moves are conditional on the time and state read.
+	z := got[1]
+	if ok, _ := s.AdvanceSnooze(ctx, z, SnoozeSnoozed, "", now); !ok {
+		t.Fatal("advance failed")
+	}
+	if ok, _ := s.AdvanceSnooze(ctx, z, SnoozeSnoozed, "", now); ok {
+		t.Error("advanced from a state the row no longer holds")
+	}
+	// A new time replaces the old and starts over; the old snooze's moves
+	// no longer apply.
+	later := at.Add(time.Hour)
+	if changed, _ := s.PutSnooze(ctx, "t1", later, now); !changed {
+		t.Error("a new time changed nothing")
+	}
+	z.State = SnoozeSnoozed
+	if ok, _ := s.AdvanceSnooze(ctx, z, SnoozeReturned, "m1", now); ok {
+		t.Error("advanced a replaced snooze")
+	}
+	s.DropSnooze(ctx, z)
+	if cur, ok, _ := s.GetSnooze(ctx, "t1"); !ok || !cur.ReturnAt.Equal(later) || cur.State != SnoozePending {
+		t.Errorf("t1 = %+v, %v; want the new time, pending", cur, ok)
+	}
+
+	// A done snooze is not listed, can't be cancelled, absorbs a repeat, and
+	// is pruned after its time.
+	z2 := got[0]
+	s.AdvanceSnooze(ctx, z2, SnoozeReturned, "m9", now)
+	z2.State = SnoozeReturned
+	s.AdvanceSnooze(ctx, z2, SnoozeDone, "m9", now)
+	s.CancelSnooze(ctx, "t2")
+	if changed, _ := s.PutSnooze(ctx, "t2", z2.ReturnAt, now); changed {
+		t.Error("a repeat of a done snooze started it again")
+	}
+	if cur, ok, _ := s.GetSnooze(ctx, "t2"); !ok || cur.State != SnoozeDone || cur.MessageID != "m9" {
+		t.Errorf("t2 = %+v, %v", cur, ok)
+	}
+	if got, _ := s.Snoozes(ctx); len(got) != 1 || got[0].ThreadID != "t1" {
+		t.Errorf("snoozes = %+v, want t1 alone", got)
+	}
+	s.PruneSnoozes(ctx, now.Add(time.Second))
+	if _, ok, _ := s.GetSnooze(ctx, "t2"); ok {
+		t.Error("done snooze not pruned")
+	}
+
+	s.CancelSnooze(ctx, "t1")
+	if got, _ := s.Snoozes(ctx); len(got) != 0 {
+		t.Errorf("after cancel: %+v", got)
+	}
+}
