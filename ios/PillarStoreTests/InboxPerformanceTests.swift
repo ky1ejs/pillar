@@ -46,7 +46,9 @@ struct InboxPerformanceTests {
         let clock = ContinuousClock()
 
         let buildStarted = clock.now
-        try FastFixture.write(Self.messages(), to: fixtureURL)
+        let messages = Self.messages()
+        let generateTime = clock.now - buildStarted
+        let phases = try FastFixture.write(messages, to: fixtureURL)
         let buildTime = clock.now - buildStarted
 
         var reads: [Duration] = []
@@ -69,7 +71,7 @@ struct InboxPerformanceTests {
         let fastest = try #require(reads.min())
 
         // Kept in the result bundle as an attachment, since a simulator test's standard output isn't.
-        let timing = "PillarStore inbox read, \(Self.threadCount) of \(Self.storedThreadCount) threads: fixture build \(ms(buildTime)); \(Self.samples) cold reads (fresh store, first observation value) \(reads.map(ms).joined(separator: " ")); fastest \(ms(fastest)), limit \(ms(Self.limit)); of each, opening the store took \(opens.map(ms).joined(separator: " "))"
+        let timing = "PillarStore inbox read, \(Self.threadCount) of \(Self.storedThreadCount) threads: fixture build \(ms(buildTime)) (messages \(ms(generateTime)), schema \(ms(phases.schema)), inserts \(ms(phases.inserts)), checkpoint \(ms(phases.checkpoint))); \(Self.samples) cold reads (fresh store, first observation value) \(reads.map(ms).joined(separator: " ")); fastest \(ms(fastest)), limit \(ms(Self.limit)); of each, opening the store took \(opens.map(ms).joined(separator: " "))"
         print(timing)
         Attachment.record(timing, named: "inbox-read-timing.txt")
 
@@ -109,17 +111,32 @@ struct InboxPerformanceTests {
 /// recomputes each thread's summary with queries. The summary rules below copy `ThreadSummary.refresh`;
 /// `FastFixtureParityTests` fails if they stop matching it.
 enum FastFixture {
+    /// How long each step of `write` took, so the log shows where a slow build spent its time.
+    struct Phases {
+        var schema: Duration
+        var inserts: Duration
+        var checkpoint: Duration
+    }
+
     /// Creates the database file at `url` (the store's schema) and fills it, then checkpoints it so the file
     /// can be copied on its own.
-    static func write(_ messages: [Message], to url: URL) throws {
+    @discardableResult
+    static func write(_ messages: [Message], to url: URL) throws -> Phases {
+        let clock = ContinuousClock()
+        var started = clock.now
         // Opening the store creates and migrates the file.
         do { _ = try MailStore(url: url) }
         var configuration = Configuration()
         configuration.busyMode = .timeout(30)
         let pool = try DatabasePool(path: url.path(percentEncoded: false), configuration: configuration)
+        let schema = clock.now - started
+        started = clock.now
         try pool.write { db in try insert(messages, db) }
+        let inserts = clock.now - started
+        started = clock.now
         try pool.writeWithoutTransaction { db in try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)") }
         try pool.close()
+        return Phases(schema: schema, inserts: inserts, checkpoint: clock.now - started)
     }
 
     static func insert(_ messages: [Message], _ db: Database) throws {
