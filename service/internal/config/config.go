@@ -28,6 +28,11 @@ type Config struct {
 	DBPath string
 	// PollInterval is how often the change feed polls Gmail.
 	PollInterval time.Duration
+	// VIPFile is the VIP list, in Keep.md's format. A missing file is an
+	// empty list.
+	VIPFile string
+	// DigestLabel names the label whose mail the notification rules ignore.
+	DigestLabel string
 	// Auth is Google sign-in's settings, or nil when none of its variables
 	// is set, in which case the sign-in endpoints answer 503.
 	Auth *Auth
@@ -69,6 +74,8 @@ const (
 	DefaultDBPath          = "/data/pillar.db"
 	DefaultPollInterval    = 30 * time.Second
 	DefaultFeedMaxAttempts = 5
+	DefaultVIPFile         = "/data/vip.md"
+	DefaultDigestLabel     = "Digest"
 )
 
 // Load reads the configuration through getenv, which is os.Getenv in
@@ -82,6 +89,8 @@ func Load(getenv func(string) string) (Config, error) {
 		PollInterval:    DefaultPollInterval,
 
 		FeedMaxAttempts: DefaultFeedMaxAttempts,
+		VIPFile:         DefaultVIPFile,
+		DigestLabel:     DefaultDigestLabel,
 	}
 	if v := getenv("PILLAR_LISTEN_ADDR"); v != "" {
 		if _, _, err := net.SplitHostPort(v); err != nil {
@@ -110,6 +119,12 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("PILLAR_POLL_INTERVAL must be a duration of at least 1s, such as 30s, got %q", v)
 		}
 		c.PollInterval = d
+	}
+	if v := getenv("PILLAR_VIP_FILE"); v != "" {
+		c.VIPFile = v
+	}
+	if v := strings.TrimSpace(getenv("PILLAR_DIGEST_LABEL")); v != "" {
+		c.DigestLabel = v
 	}
 	a, err := loadAuth(getenv)
 	if err != nil {

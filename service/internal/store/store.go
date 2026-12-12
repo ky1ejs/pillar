@@ -44,6 +44,18 @@ var migrations = []string{
 		reason     TEXT NOT NULL,
 		skipped_at INTEGER NOT NULL
 	) STRICT;`,
+	// 3: the notification rules' senders. muted_senders holds senders muted
+	// with "less like this" (FR-8); sent_to caches whether the account has
+	// sent mail to an address (DR rule 2), and when that was checked.
+	`CREATE TABLE muted_senders (
+		address  TEXT PRIMARY KEY,
+		muted_at INTEGER NOT NULL
+	) STRICT;
+	CREATE TABLE sent_to (
+		address    TEXT PRIMARY KEY,
+		wrote      INTEGER NOT NULL,
+		checked_at INTEGER NOT NULL
+	) STRICT;`,
 }
 
 // Store is an open database. It is safe for concurrent use.
