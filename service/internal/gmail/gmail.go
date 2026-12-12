@@ -83,7 +83,9 @@ type transportError struct {
 	Err          error
 }
 
-func (e *transportError) Error() string { return "gmail " + e.Method + " " + e.Path + ": " + e.Err.Error() }
+func (e *transportError) Error() string {
+	return "gmail " + e.Method + " " + e.Path + ": " + e.Err.Error()
+}
 func (e *transportError) Unwrap() error { return e.Err }
 
 // Gmail ids are short and alphanumeric. Anything else is refused rather than

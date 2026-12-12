@@ -160,4 +160,3 @@ func TestErrors(t *testing.T) {
 		t.Errorf("error carries the query: %v", err)
 	}
 }
-
