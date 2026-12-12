@@ -78,6 +78,37 @@ struct SyncEngineTests {
         }
     }
 
+    private func listedThreadIDs(_ store: MailStore) throws -> [String] {
+        try store.reader.read { db in try String.fetchAll(db, sql: "SELECT threadId FROM fullSyncListedThread ORDER BY threadId") }
+    }
+
+    /// The page token of each `threads.list` call, in order; nil for a first page.
+    private func listTokens(_ gmail: FakeGmail) -> [String?] {
+        gmail.calls.filter { $0.path == "threads" }.map { $0.query["pageToken"] }
+    }
+
+    /// Every row of every table the sync writes, as text, sorted.
+    private func contents(_ store: MailStore) throws -> [String: [String]] {
+        let tables = [
+            "thread", "message", "messageLabel", "messagePart", "label", "syncState", "fullSyncProgress",
+            "fullSyncListedThread",
+        ]
+        return try store.reader.read { db in
+            try Dictionary(uniqueKeysWithValues: tables.map { table in
+                (table, try Row.fetchAll(db, sql: "SELECT * FROM \(table)").map(\.description).sorted())
+            })
+        }
+    }
+
+    /// Runs the setUp mailbox's first sync without interruption on a fresh fake and store, and compares every row.
+    private func expectSameStoreAsAnUninterruptedRun(
+        _ store: MailStore, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        let (_, clean, engine) = setUp()
+        try await engine.sync()
+        #expect(try contents(store) == contents(clean), sourceLocation: sourceLocation)
+    }
+
     // MARK: FR-31
 
     @Test func firstSyncIsAFullSyncWithBodiesAndTheHistoryID() async throws {
@@ -643,21 +674,32 @@ struct SyncEngineTests {
 
     // MARK: Transactions and resuming
 
-    @Test func anInterruptedFullSyncResumesWithoutDuplicates() async throws {
+    @Test func anInterruptedFullSyncContinuesFromItsLastPageWithoutDuplicates() async throws {
         let (gmail, store, engine) = setUp()
         // The second page's second thread fails, after its first was fetched.
         gmail.fail("threads/t4", with: [400])
 
         await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
-        // The first page committed whole; the second not at all, and no history id yet.
+        // The first page committed whole, with its progress; the second not at all, and no history id yet.
         #expect(try inbox(store) == ["t1", "t2"])
         #expect(try store.historyID() == nil)
+        #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "1007", pageToken: "2"))
+        #expect(try listedThreadIDs(store) == ["t1", "t2"])
 
+        gmail.clearCalls()
         #expect(try await engine.sync() == .full)
-        #expect(try inbox(store) == ["t1", "t2", "t3", "t4", "t5"])
-        #expect(try storedMessageIDs(store) == ["m1", "m1b", "m2", "m3", "m4", "m5"])
+        // The listing continues at page 2 with the stored start history id: page 1 isn't listed or fetched again,
+        // and the profile isn't asked again.
+        #expect(listTokens(gmail) == ["2", "4"])
+        #expect(!gmail.calls.contains { ["profile", "threads/t1", "threads/t2"].contains($0.path) })
+        #expect(gmail.calls.filter { $0.path == "history" }.allSatisfy { $0.query["startHistoryId"] == "1007" })
+        // Finished: the progress is gone and the start history id is the history id.
+        #expect(try store.fullSyncProgress() == nil)
+        #expect(try listedThreadIDs(store).isEmpty)
+        #expect(try store.historyID() == "1007")
         #expect(try rowCounts(store, ["thread", "messagePart", "messageLabel"]) == [5, 7, 11])
         try expectInboxWholeAndCurrent(gmail, store)
+        try await expectSameStoreAsAnUninterruptedRun(store)
     }
 
     @Test func anInterruptedIncrementalSyncResumesAfterTheLastWholePage() async throws {
@@ -680,6 +722,179 @@ struct SyncEngineTests {
         #expect(gmail.calls.first?.query["startHistoryId"] == resumeFrom)
         #expect(try inbox(store) == ["t1", "t10", "t11", "t4", "t5"])
         #expect(try storedMessageIDs(store) == ["m1", "m10", "m11", "m1b", "m2", "m3", "m4", "m5"])
+        try expectInboxWholeAndCurrent(gmail, store)
+    }
+
+    // MARK: Resuming a full sync: the states a launch can find its progress in
+
+    /// Criterion 3: the reconcile at the end of the listing counts the pages an earlier run committed.
+    @Test func theReconcileCountsThreadsListedByAnEarlierRun() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.archive(thread: "t5")
+        gmail.expireHistory()
+        gmail.fail("threads/t4", with: [400])
+        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        #expect(try store.fullSyncProgress()?.pageToken == "2")
+
+        gmail.clearCalls()
+        #expect(try await engine.sync() == .full)
+        // Only t5, in the stored inbox and on no page, is confirmed. t1 and t2, listed by the first run, aren't.
+        #expect(gmail.calls.filter { $0.query["format"] == "metadata" }.map(\.path) == ["threads/t5"])
+        #expect(try inbox(store) == ["t1", "t2", "t3", "t4"])
+        try expectInboxWholeAndCurrent(gmail, store)
+    }
+
+    /// Progress beside a stored history id: the id Gmail refused isn't tried again.
+    @Test func anUnfinishedFullSyncBesideAStaleHistoryIDContinuesWithoutTryingTheStaleID() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        let stale = try store.historyID()
+        gmail.add("m6", thread: "t6", minutes: 60)
+        gmail.expireHistory()
+        gmail.fail("threads/t4", with: [400])
+        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        #expect(try store.historyID() == stale)
+        let start = try #require(try store.fullSyncProgress()).startHistoryID
+
+        gmail.clearCalls()
+        #expect(try await engine.sync() == .full)
+        #expect(gmail.calls.filter { $0.path == "history" }.allSatisfy { $0.query["startHistoryId"] == start })
+        #expect(!gmail.calls.contains { $0.path == "profile" })
+        #expect(listTokens(gmail) == ["2", "4"])
+        #expect(try store.historyID() == String(gmail.historyID))
+        #expect(try store.fullSyncProgress() == nil)
+        try expectInboxWholeAndCurrent(gmail, store)
+    }
+
+    /// Progress whose listing is done (no page token): only the replay is owed, so nothing is listed again.
+    @Test func aFullSyncInterruptedAfterItsLastPageOnlyReplays() async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.onCall("history", cancelling(engine))
+        await #expect(throws: CancellationError.self) { try await engine.sync() }
+        #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "1007", pageToken: nil))
+        #expect(try listedThreadIDs(store) == ["t1", "t2", "t3", "t4", "t5"])
+        #expect(try store.historyID() == nil)
+
+        gmail.clearCalls()
+        #expect(try await engine.sync() == .full)
+        #expect(gmail.calls.allSatisfy { $0.path == "history" || $0.path == "labels" })
+        #expect(try store.historyID() == "1007")
+        #expect(try store.fullSyncProgress() == nil)
+        try await expectSameStoreAsAnUninterruptedRun(store)
+    }
+
+    /// Progress whose start history id Gmail has dropped since: it couldn't replay what changed since its pages
+    /// were listed, so the full sync starts over rather than finish without a history id.
+    @Test func aFullSyncWhoseStartHistoryExpiredStartsOver() async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.fail("threads/t4", with: [400])
+        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        gmail.archive(thread: "t1")
+        gmail.expireHistory()
+
+        gmail.clearCalls()
+        #expect(try await engine.sync() == .full)
+        #expect(gmail.calls.first.map { "\($0.path) \($0.query["maxResults"] ?? "")" } == "history 1")
+        #expect(gmail.calls.filter { $0.path == "profile" }.count == 1)
+        #expect(listTokens(gmail) == [nil, "2"])
+        #expect(try inbox(store) == ["t2", "t3", "t4", "t5"])
+        #expect(try store.historyID() == String(gmail.historyID))
+        #expect(try store.fullSyncProgress() == nil)
+        try expectInboxWholeAndCurrent(gmail, store)
+    }
+
+    /// A stored page token Gmail refuses. Google's reference for threads.list doesn't say what it answers to a
+    /// token it no longer accepts; the engine takes a 400 or a 404 to the first call made with it as that.
+    @Test(arguments: [400, 404])
+    func aStoredPageTokenGmailRefusesStartsTheFullSyncOver(status: Int) async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.fail("threads/t4", with: [400])
+        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        gmail.fail("threads", with: [status])
+
+        gmail.clearCalls()
+        #expect(try await engine.sync() == .full)
+        #expect(listTokens(gmail) == ["2", nil, "2", "4"])
+        #expect(gmail.calls.filter { $0.path == "profile" }.count == 1)
+        #expect(try store.fullSyncProgress() == nil)
+        try expectInboxWholeAndCurrent(gmail, store)
+        try await expectSameStoreAsAnUninterruptedRun(store)
+    }
+
+    /// A 400 to a page token this run was given isn't taken as a stale token: the sync fails and keeps its progress.
+    @Test func aRefusedTokenFromThisRunStopsTheSyncAndKeepsTheProgress() async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.onCall("threads", skipping: 1) { gmail.fail("threads", with: [400]) }
+        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        #expect(listTokens(gmail) == [nil, "2"])
+        #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "1007", pageToken: "2"))
+    }
+
+    // MARK: Resuming a full sync: mail that changed between the runs
+
+    /// t1, listed on the committed page 1, is archived before the second run. The replay from the start history
+    /// id takes it out, and the offset listing, shifted by one, skips t3, which the relist fetches.
+    @Test func aThreadListedOnACommittedPageThatLeftTheInboxSinceIsTakenOut() async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.fail("threads/t4", with: [400])
+        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        gmail.archive(thread: "t1")
+
+        #expect(try await engine.sync() == .full)
+        #expect(try inbox(store) == ["t2", "t3", "t4", "t5"])
+        #expect(try store.historyID() == String(gmail.historyID))
+        #expect(try store.fullSyncProgress() == nil)
+        try expectInboxWholeAndCurrent(gmail, store)
+    }
+
+    /// t0 arrives before the second run and sorts onto page 1, which the second run doesn't list. The replay
+    /// from the start history id brings it in whole.
+    @Test func aNewThreadOnACommittedPageArrivesThroughTheReplay() async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.fail("threads/t4", with: [400])
+        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        gmail.add("m0", thread: "t0", minutes: 0)
+
+        gmail.clearCalls()
+        #expect(try await engine.sync() == .full)
+        #expect(listTokens(gmail).first == "2")
+        #expect(try inbox(store) == ["t0", "t1", "t2", "t3", "t4", "t5"])
+        #expect(try store.bodyParts(messageID: "m0").map(\.text) == ["Text of m0"])
+        #expect(try store.historyID() == String(gmail.historyID))
+        try expectInboxWholeAndCurrent(gmail, store)
+    }
+
+    /// The points a resumed full sync awaits, when t1 was archived between the runs: the start history id check,
+    /// labels, the resumed page (t4, t5; the shift skips t3), the replay, the relist, its fetch of t3, and the
+    /// second replay.
+    static let resumedAwaits: [(String, Int)] = [
+        ("history", 0), ("labels", 0), ("threads", 0), ("threads/t4", 0), ("threads/t5", 0), ("history", 1),
+        ("threads", 1), ("threads", 2), ("threads/t3", 0), ("history", 2),
+    ]
+
+    @Test(arguments: SyncEngineTests.resumedAwaits)
+    func aResumedFullSyncCancelledAtAnyAwaitKeepsItsProgressAndTheNextSyncFinishesIt(
+        path: String, skipping: Int
+    ) async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.fail("threads/t4", with: [400])
+        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        gmail.archive(thread: "t1")
+        gmail.clearCalls()
+        gmail.onCall(path, skipping: skipping, cancelling(engine))
+
+        await #expect(throws: CancellationError.self) { try await engine.sync() }
+        // The sync reached the call, and stopped there. Never a cleared progress without the history id that
+        // finishes it.
+        #expect(gmail.calls.filter { $0.path == path }.count == skipping + 1)
+        #expect(try store.historyID() == nil)
+        #expect(try store.fullSyncProgress()?.startHistoryID == "1007")
+
+        #expect(try await engine.sync() == .full)
+        #expect(try inbox(store) == ["t2", "t3", "t4", "t5"])
+        #expect(try store.historyID() == String(gmail.historyID))
+        #expect(try store.fullSyncProgress() == nil)
         try expectInboxWholeAndCurrent(gmail, store)
     }
 

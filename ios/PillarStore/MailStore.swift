@@ -1,7 +1,8 @@
 import Foundation
 import GRDB
 
-/// The app's local mail store: a SQLite database of threads, messages, labels and the Gmail history id.
+/// The app's local mail store: a SQLite database of threads, messages, labels, the Gmail history id and an
+/// unfinished full sync's progress.
 ///
 /// Views read it through GRDB value observations (`MailStore.inbox`, `MailStore.thread(id:)`, `MailStore.labels`)
 /// started on `reader`. The sync engine writes it through `apply(_:)` and the other methods here, each one a
@@ -47,7 +48,7 @@ public final class MailStore: Sendable {
     // MARK: Writes
 
     /// Applies a batch in one transaction: its messages, body parts, label changes and deletions, then its history
-    /// id. If any part fails, the transaction rolls back and the store is as it was before the call.
+    /// id and its change to the full sync's progress. If any part fails, the transaction rolls back and the store is as it was before the call.
     ///
     /// Body parts, label changes and deletions for messages the store doesn't have are skipped.
     public func apply(_ batch: SyncBatch) throws {
@@ -105,7 +106,32 @@ public final class MailStore: Sendable {
                     ON CONFLICT (id) DO UPDATE SET historyId = excluded.historyId
                     """, arguments: [historyID])
             }
+
+            switch batch.fullSync {
+            case nil:
+                break
+            case .cleared:
+                try clearFullSyncProgress(db)
+            case let .listed(progress, threadIDs):
+                let stored = try String.fetchOne(
+                    db, sql: "SELECT startHistoryId FROM \(Schema.Table.fullSyncProgress) WHERE id = 1")
+                if stored != progress.startHistoryID { try clearFullSyncProgress(db) }
+                try db.execute(sql: """
+                    INSERT INTO \(Schema.Table.fullSyncProgress) (id, startHistoryId, pageToken) VALUES (1, ?, ?)
+                    ON CONFLICT (id) DO UPDATE SET startHistoryId = excluded.startHistoryId, pageToken = excluded.pageToken
+                    """, arguments: [progress.startHistoryID, progress.pageToken])
+                for threadID in threadIDs {
+                    try db.execute(sql: """
+                        INSERT INTO \(Schema.Table.fullSyncListedThread) (threadId) VALUES (?) ON CONFLICT DO NOTHING
+                        """, arguments: [threadID])
+                }
+            }
         }
+    }
+
+    private func clearFullSyncProgress(_ db: Database) throws {
+        try db.execute(sql: "DELETE FROM \(Schema.Table.fullSyncProgress)")
+        try db.execute(sql: "DELETE FROM \(Schema.Table.fullSyncListedThread)")
     }
 
     /// Replaces the stored labels with `labels`, as `labels.list` returns them.
@@ -132,6 +158,34 @@ public final class MailStore: Sendable {
             try String.fetchOne(db, sql: "SELECT historyId FROM \(Schema.Table.syncState) WHERE id = 1")
         }
     }
+
+    /// The unfinished full sync's progress, or nil when no full sync is under way.
+    public func fullSyncProgress() throws -> FullSyncProgress? {
+        try reader.read { db in
+            try Row.fetchOne(
+                db, sql: "SELECT startHistoryId, pageToken FROM \(Schema.Table.fullSyncProgress) WHERE id = 1"
+            ).map { FullSyncProgress(startHistoryID: $0["startHistoryId"], pageToken: $0["pageToken"]) }
+        }
+    }
+
+    /// The ids of the threads in the inbox that the unfinished full sync hasn't listed on any committed page.
+    /// With no full sync under way, every inbox thread, whatever listed ids a store written by other code holds.
+    public func unlistedInboxThreadIDs() throws -> Set<String> {
+        try reader.read { db in
+            let underWay = try Bool.fetchOne(
+                db, sql: "SELECT EXISTS (SELECT 1 FROM \(Schema.Table.fullSyncProgress))") ?? false
+            let sql = underWay
+                ? Self.unlistedInboxSQL : "SELECT id FROM \(Schema.Table.thread) WHERE isInInbox = 1"
+            return Set(try String.fetchAll(db, sql: sql))
+        }
+    }
+
+    /// Reads the inbox index, and looks each inbox thread up in the listed ids by their key.
+    static let unlistedInboxSQL = """
+        SELECT id FROM \(Schema.Table.thread)
+        WHERE isInInbox = 1
+          AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.fullSyncListedThread) l WHERE l.threadId = \(Schema.Table.thread).id)
+        """
 
     /// The ids of the threads in the inbox.
     public func inboxThreadIDs() throws -> Set<String> {

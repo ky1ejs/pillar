@@ -165,19 +165,47 @@ public struct SyncBatch: Sendable {
     public var bodyParts: [String: [MessagePart]]
     /// The history id to store once the changes are in, or nil to leave it as it is.
     public var historyID: String?
+    /// The change to the unfinished full sync's progress, written in the same transaction, or nil to leave it.
+    public var fullSync: FullSyncProgress.Change?
 
     public init(
         messages: [Message] = [],
         labelChanges: [LabelChange] = [],
         deletedMessageIDs: [String] = [],
         bodyParts: [String: [MessagePart]] = [:],
-        historyID: String? = nil
+        historyID: String? = nil,
+        fullSync: FullSyncProgress.Change? = nil
     ) {
         self.messages = messages
         self.labelChanges = labelChanges
         self.deletedMessageIDs = deletedMessageIDs
         self.bodyParts = bodyParts
         self.historyID = historyID
+        self.fullSync = fullSync
+    }
+}
+
+/// How far an unfinished full sync got, as its last committed page left it. The ids of the threads it listed are
+/// kept beside it, for the end-of-listing reconcile (`MailStore.unlistedInboxThreadIDs()`).
+public struct FullSyncProgress: Sendable, Equatable {
+    /// The mailbox's history id from `users.getProfile`, taken before the listing began. History from it is
+    /// replayed once the listing is done, and it becomes the stored history id when the full sync finishes.
+    public var startHistoryID: String
+    /// The `threads.list` page token to list next, or nil when the listing is done and only the replay is owed.
+    public var pageToken: String?
+
+    public init(startHistoryID: String, pageToken: String?) {
+        self.startHistoryID = startHistoryID
+        self.pageToken = pageToken
+    }
+
+    public enum Change: Sendable, Equatable {
+        /// A page is committed: stores `progress`, and adds `threadIDs` to the threads listed so far. Progress with
+        /// another start history id, or listed ids with no progress beside them, are dropped first, so the listed
+        /// ids always belong to the stored progress.
+        case listed(FullSyncProgress, threadIDs: [String])
+        /// The full sync is finished or given up: drops the progress and the listed ids.
+        case cleared
     }
 }
 

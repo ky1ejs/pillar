@@ -11,7 +11,10 @@ struct MigrationTests {
             #expect(try Schema.migrator.hasCompletedMigrations(db))
             #expect(try Schema.migrator.appliedIdentifiers(db) == Set(Schema.migrator.migrations))
 
-            for table in ["thread", "message", "messageLabel", "messagePart", "label", "syncState"] {
+            for table in [
+                "thread", "message", "messageLabel", "messagePart", "label", "syncState", "fullSyncProgress",
+                "fullSyncListedThread",
+            ] {
                 #expect(try db.tableExists(table), "missing table \(table)")
             }
             let messageColumns = Set(try db.columns(in: "message").map(\.name))
@@ -23,7 +26,31 @@ struct MigrationTests {
             #expect(try db.foreignKeys(on: "message").map(\.destinationTable) == ["thread"])
         }
         #expect(try store.historyID() == nil)
+        #expect(try store.fullSyncProgress() == nil)
         #expect(try store.reader.read(InboxThread.fetchInbox).isEmpty)
+    }
+
+    /// A store written before the full sync progress existed opens with its data, its history id and no progress.
+    @Test func aV1DatabaseGainsFullSyncProgressAndKeepsItsData() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: Schema.v1)
+            try queue.write { db in
+                try db.execute(sql: "INSERT INTO syncState (id, historyId) VALUES (1, '42')")
+                #expect(try !db.tableExists("fullSyncProgress"))
+            }
+            try queue.close()
+        }
+        let store = try MailStore(url: url)
+        #expect(try store.historyID() == "42")
+        #expect(try store.fullSyncProgress() == nil)
+        try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "50", pageToken: "p2"), threadIDs: ["t1"])))
+        #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "50", pageToken: "p2"))
     }
 
     @Test func reopeningAFileKeepsItsData() throws {
@@ -316,5 +343,128 @@ struct InboxObservationTests {
                 "plan: \(plan)")
         #expect(!plan.contains { $0.contains("SCAN") }, "plan: \(plan)")
         #expect(!plan.contains { $0.contains("TEMP B-TREE") }, "plan: \(plan)")
+    }
+}
+
+@Suite(.timeLimit(.minutes(1)))
+struct FullSyncProgressTests {
+    private func listed(_ store: MailStore) throws -> [String] {
+        try store.reader.read { db in try String.fetchAll(db, sql: "SELECT threadId FROM fullSyncListedThread ORDER BY threadId") }
+    }
+
+    /// A store with inbox threads t1, t2 and t3, and archived thread a1.
+    private func storeWithInbox() throws -> MailStore {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("m1", thread: "t1", minutes: 1),
+            Fixtures.message("m2", thread: "t2", minutes: 2),
+            Fixtures.message("m3", thread: "t3", minutes: 3),
+            Fixtures.message("a1", thread: "a1", minutes: 4, labels: []),
+        ]))
+        return store
+    }
+
+    @Test func eachPageAddsItsListedIDsAndMovesTheToken() throws {
+        let store = try storeWithInbox()
+        try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "10", pageToken: "p2"), threadIDs: ["t1"])))
+        try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "10", pageToken: nil), threadIDs: ["t2", "t1"])))
+
+        #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "10", pageToken: nil))
+        #expect(try listed(store) == ["t1", "t2"])
+        #expect(try store.unlistedInboxThreadIDs() == ["t3"])
+    }
+
+    @Test func clearingDropsTheProgressAndTheListedIDs() throws {
+        let store = try storeWithInbox()
+        try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "10", pageToken: "p2"), threadIDs: ["t1"])))
+        try store.apply(SyncBatch(historyID: "10", fullSync: .cleared))
+
+        #expect(try store.fullSyncProgress() == nil)
+        #expect(try listed(store).isEmpty)
+        #expect(try store.historyID() == "10")
+        #expect(try store.unlistedInboxThreadIDs() == ["t1", "t2", "t3"])
+    }
+
+    /// The progress goes in the page's transaction: a page that fails leaves the progress of the page before it.
+    @Test func aFailingPageLeavesTheProgressAsItWas() throws {
+        let store = try storeWithInbox()
+        try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "10", pageToken: "p2"), threadIDs: ["t1"])))
+
+        let failing = SyncBatch(
+            messages: [Fixtures.message("", thread: "t9", minutes: 9)],
+            fullSync: .listed(FullSyncProgress(startHistoryID: "10", pageToken: "p3"), threadIDs: ["t2"]))
+        #expect(throws: DatabaseError.self) { try store.apply(failing) }
+        // And a finish whose history id the schema refuses keeps the progress too.
+        #expect(throws: DatabaseError.self) { try store.apply(SyncBatch(historyID: "", fullSync: .cleared)) }
+
+        #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "10", pageToken: "p2"))
+        #expect(try listed(store) == ["t1"])
+    }
+
+    /// Listed ids belong to one full sync: a page of a full sync with another start history id drops the old ones.
+    @Test func progressWithAnotherStartHistoryIDReplacesTheListedIDs() throws {
+        let store = try storeWithInbox()
+        try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "10", pageToken: "p2"), threadIDs: ["t1", "t2"])))
+        try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "20", pageToken: "q2"), threadIDs: ["t3"])))
+
+        #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "20", pageToken: "q2"))
+        #expect(try listed(store) == ["t3"])
+    }
+
+    /// States this store never writes, as another writer could leave them: listed ids with no progress beside them
+    /// count for nothing, and the next page drops them.
+    @Test func listedIDsWithNoProgressAreIgnoredAndDropped() throws {
+        let store = try storeWithInbox()
+        try insertRaw(store, "INSERT INTO fullSyncListedThread (threadId) VALUES ('t1'), ('t2')")
+        #expect(try store.fullSyncProgress() == nil)
+        #expect(try store.unlistedInboxThreadIDs() == ["t1", "t2", "t3"])
+
+        try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "10", pageToken: "p2"), threadIDs: ["t3"])))
+        #expect(try listed(store) == ["t3"])
+    }
+
+    /// A page token needs a start history id, and neither may be empty: the schema refuses those rows.
+    @Test(arguments: [
+        "INSERT INTO fullSyncProgress (id, startHistoryId, pageToken) VALUES (1, NULL, 'p2')",
+        "INSERT INTO fullSyncProgress (id, startHistoryId, pageToken) VALUES (1, '', 'p2')",
+        "INSERT INTO fullSyncProgress (id, startHistoryId, pageToken) VALUES (1, '10', '')",
+        "INSERT INTO fullSyncProgress (id, startHistoryId, pageToken) VALUES (2, '10', 'p2')",
+        "INSERT INTO fullSyncListedThread (threadId) VALUES ('')",
+    ])
+    func theSchemaRefusesProgressItCannotResumeFrom(sql: String) throws {
+        let store = try MailStore.inMemory()
+        #expect(throws: DatabaseError.self) { try insertRaw(store, sql) }
+        #expect(try store.fullSyncProgress() == nil)
+    }
+
+    /// An empty set of listed ids counts every inbox thread unlisted; a large one counts each by its key.
+    @Test func anEmptyOrLargeListedSetIsCountedExactly() throws {
+        let store = try storeWithInbox()
+        try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "10", pageToken: "p2"), threadIDs: [])))
+        #expect(try store.unlistedInboxThreadIDs() == ["t1", "t2", "t3"])
+
+        let many = (0..<20_000).map { "x\($0)" } + ["t2"]
+        try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "10", pageToken: "p3"), threadIDs: many)))
+        #expect(try store.unlistedInboxThreadIDs() == ["t1", "t3"])
+        #expect(try listed(store).count == 20_001)
+    }
+
+    /// The reconcile's read goes through the inbox index and looks each thread up in the listed ids by key, so it
+    /// reads no archived thread and no listed id it doesn't need.
+    @Test func theUnlistedInboxQueryReadsIndexesWithoutAScan() throws {
+        let store = try MailStore.inMemory()
+        let plan = try store.reader.read { db in
+            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + MailStore.unlistedInboxSQL).map { $0["detail"] as String }
+        }
+        #expect(plan.contains { $0.contains("SEARCH thread USING COVERING INDEX thread_on_isInInbox_lastMessageDate_id (isInInbox=?)") },
+                "plan: \(plan)")
+        #expect(plan.contains { $0.contains("SEARCH l USING PRIMARY KEY (threadId=?)") }, "plan: \(plan)")
+        #expect(!plan.contains { $0.contains("SCAN") }, "plan: \(plan)")
+    }
+
+    private func insertRaw(_ store: MailStore, _ sql: String) throws {
+        // The store has no raw write. An in-memory store's reader is its writer, a DatabaseQueue.
+        guard let queue = store.reader as? DatabaseQueue else { Issue.record("not a queue"); return }
+        try queue.write { db in try db.execute(sql: sql) }
     }
 }
