@@ -9,4 +9,4 @@
 
 **Reason.** Reason not recorded.
 
-**Reopen if.** The history needs to be linear, or the ruleset changes the allowed method.
+**Reopen if.** (proposed) The history needs to be linear, or the ruleset changes the allowed method.

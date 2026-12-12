@@ -7,6 +7,6 @@
 
 **Choice.** Orca, with one Orca project and a `Goal:` task per goal, in a workspace for this app. The repo's GitHub Issues aren't used. The loop acts through the owner's own Orca account, not a separate loop account.
 
-**Reason.** The owner: "we're switching over to use Orca." Orca's MCP servers can create workspaces, labels and tasks, so an agent can run the tracker. The owner chose their own account ("Use my account"). Decision 5's limits (0007), not Orca, stop the loop deleting the workspace or changing its members.
+**Reason.** The owner: "okay, we're switching over to use Orca." Orca PR 236 lets Orca's MCP servers create workspaces, manage members and labels, and put labels on new tasks, so an agent can create the workspace and the labels. The owner chose their own account ("Use my account"). That account owns the workspace, so only decision 5's "ruled out, but not enforced" limits (0007) stop the loop deleting the workspace or changing its members.
 
-**Reopen if.** The loop needs its own account, as kstack's Orca guide suggests, or Orca can't carry the loop's state.
+**Reopen if.** (proposed) The loop needs its own account, as kstack's Orca guide suggests, or Orca can't carry the loop's state.

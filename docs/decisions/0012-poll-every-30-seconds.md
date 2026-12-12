@@ -9,4 +9,4 @@
 
 **Reason.** The design record: "Pub/Sub ... later if 30 seconds feels slow." Polling uses 4 quota units a minute of 6,000, so quota is no constraint.
 
-**Reopen if.** 30 seconds feels slow, or NFR-3's proposed 60-second target is missed.
+**Reopen if.** 30 seconds feels slow (the design record, quoted above). (proposed) Or NFR-3's proposed 60-second target is missed.

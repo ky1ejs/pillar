@@ -7,6 +7,6 @@
 
 **Choice.** A new process with its own sealed refresh token (option A).
 
-**Reason.** `gmail-mcp` is the internet-facing container that parses strangers' mail. APNs keys and the device endpoint stay out of it.
+**Reason.** `gmail-mcp` is the internet-facing container that parses strangers' mail. Keep APNs keys and the device endpoint out of it.
 
-**Reopen if.** `gmail-mcp` stops facing the internet, or the two are merged on purpose.
+**Reopen if.** (proposed) `gmail-mcp` stops facing the internet, or the two are merged on purpose.

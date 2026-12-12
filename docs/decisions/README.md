@@ -2,7 +2,9 @@
 
 One short file per settled choice: its context, the choice, the reason, the date and what would reopen it. Read this index and open only the records your task touches.
 
-To add one, take the next number, name the file `NNNN-short-title.md`, and add a line here. A changed decision gets a new record that says which one it supersedes; the old record stays, with a "Superseded by" line added. A choice that is still open stays in `FOUNDING.md`'s "Open decisions" until it is decided.
+To add one, take the next number, name the file `NNNN-short-title.md`, and add a line here. A changed decision gets a new record that supersedes the old one. The new record names the one it supersedes, and the old record stays as it is. In this index, mark the old record's line "superseded by NNNN". A choice that is still open stays in `FOUNDING.md`'s "Open decisions" until it is decided.
+
+Each record cites its source. A "Reopen if" condition marked "(proposed)" is the record writer's suggestion, not something the source states.
 
 | No. | Decision | Date |
 |---|---|---|

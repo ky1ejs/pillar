@@ -9,4 +9,4 @@
 
 **Reason.** The project is generated from `ios/project.yml` and never committed (0024), so a `swift` entry would fail every week.
 
-**Reopen if.** The repo commits a `Package.resolved` or a manifest Dependabot can read. An open follow-up task covers that.
+**Reopen if.** The repo has a manifest Dependabot can read: the config's comment says to bump by hand "until the repo has a manifest Dependabot can read". An open follow-up task covers committing a `Package.resolved`.

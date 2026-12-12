@@ -9,4 +9,4 @@
 
 **Reason.** One shared rule set keeps the labeller and the notification filter from disagreeing.
 
-**Reopen if.** The labeller is retired or moved into the service.
+**Reopen if.** (proposed) The labeller is retired or moved into the service.

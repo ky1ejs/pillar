@@ -11,4 +11,4 @@
 
 **Not chosen.** A separate `-login` on the NAS for the service.
 
-**Reopen if.** Google stops issuing server auth codes to iOS sign-in.
+**Reopen if.** (proposed) Google stops issuing server auth codes to iOS sign-in.

@@ -7,6 +7,6 @@
 
 **Choice.** Option A, with a change: the VIP list is a file in the service's sandbox folder, in `Keep.md`'s format (`PILLAR_VIP_FILE`).
 
-**Reason.** One list, in a format already in use. The sandbox can't mount the vault, so the file lives in the sandbox.
+**Reason.** The recommendation for option A: "One list, already mounted read-only for `gmail-mcp`." The change: "the sandbox can't mount the vault".
 
-**Reopen if.** The sandbox can read the vault, or the app needs to edit the list.
+**Reopen if.** (proposed) The sandbox can read the vault, or the app needs to edit the list.

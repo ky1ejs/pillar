@@ -9,4 +9,4 @@
 
 **Reason.** The design record says "no Funnel", and the service has "no inbound port" (NFR-9).
 
-**Reopen if.** The phone must reach the service without the tailnet.
+**Reopen if.** (proposed) The phone must reach the service without the tailnet.
