@@ -77,7 +77,7 @@ The refresh token is sealed with AES-256-GCM under `PILLAR_TOKEN_KEY`, with the 
 - **Account:** Google's userinfo endpoint reports a verified address, and it is `PILLAR_GOOGLE_ACCOUNT` when that is set.
 - **Refresh token:** Google returned one.
 
-A grant refused for its scopes or account is revoked at Google's revoke endpoint, since Google has issued it and nobody would hold it. Revoking can end the whole grant for the web client, including a token already stored for the same account; the token source then finds it dead and reports signed out. A grant with no refresh token is not revoked, so a token already stored keeps working.
+A grant refused for its scopes or account is revoked at Google's revoke endpoint, since Google has issued it and nobody would hold it. Revoking can end the whole grant for the web client, including a token already stored for the same account; the token source then finds it dead and reports signed out. A grant with no refresh token is not revoked, so a token already stored keeps working. Nor is one whose sign-in fails for a passing reason (userinfo unreachable, the token file unwritable) while a working token is stored; with nothing stored, it is revoked, since nobody would hold it.
 
 ### Assumptions to check against a real sign-in
 
@@ -88,7 +88,7 @@ These come from Google's guide to server-side access for mobile sign-in, not fro
 
 ### The token source
 
-`auth.Session` is the token source the Gmail client will take. `AccessToken(ctx)` returns an access token, refreshing it two minutes before it expires. It returns an error wrapping `auth.ErrSignedOut` when no token is stored, the stored one can't be read, or Google answers `invalid_grant`. After `invalid_grant` it sends that refresh token to Google no more, so a signed-out service makes no requests to Google. Work that needs Gmail, such as the change feed and the snooze scheduler, calls `Wait(ctx)` on `ErrSignedOut`, which returns when a sign-in stores a new token, rather than retrying in a loop. `Invalidate()` drops a cached access token Gmail refused.
+`auth.Session` is the token source the Gmail client will take. `AccessToken(ctx)` returns an access token, refreshing it two minutes before it expires. It returns an error wrapping `auth.ErrSignedOut` when no token is stored, the stored one can't be read, or Google answers `invalid_grant`. After `invalid_grant` it sends that refresh token to Google no more, so a signed-out service makes no requests to Google. Work that needs Gmail, such as the change feed and the snooze scheduler, calls `Wait(ctx)` on `ErrSignedOut`, which returns when a sign-in stores a new token, rather than retrying in a loop. `Invalidate()` drops a cached access token Gmail refused. One refresh reaches Google at a time; `SignedIn`, `Wait` and `Invalidate` never wait on one in flight.
 
 ### Logs
 

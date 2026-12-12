@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -431,5 +433,96 @@ func TestErrorsHoldNoSecrets(t *testing.T) {
 		if strings.Contains(err.Error(), s) {
 			t.Errorf("error %q holds %q", err, s)
 		}
+	}
+}
+
+// sessionWith returns another session on the harness's store and logs, with
+// its Google client changed by edit.
+func (h *harness) sessionWith(t *testing.T, edit func(*auth.Google)) *auth.Session {
+	t.Helper()
+	c := h.g.Client()
+	edit(c)
+	store, err := auth.NewStore(h.path, h.key, authtest.Account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return auth.NewSession(c, store, slog.New(slog.NewJSONHandler(h.logs, nil)), h.clock.Now)
+}
+
+// A transient failure during a repeat sign-in keeps the working grant: only
+// a refused scope or account is a reason to revoke it.
+func TestTransientSignInFailureKeepsTheStoredToken(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer down.Close()
+
+	h := newHarness(t, authtest.Account)
+	s := h.sessionWith(t, func(c *auth.Google) { c.UserinfoURL = down.URL })
+
+	// With nothing stored, the unchecked grant is revoked.
+	if err := s.SignIn(context.Background(), "server-code-1"); err == nil {
+		t.Fatal("sign-in succeeded with userinfo down")
+	}
+	if len(h.g.Revoked) != 1 || h.stored() {
+		t.Fatalf("nothing stored: revoked = %v, stored = %v; want revoked and nothing stored", h.g.Revoked, h.stored())
+	}
+
+	// With a working token stored, it isn't.
+	if err := h.s.SignIn(context.Background(), "server-code-2"); err != nil {
+		t.Fatal(err)
+	}
+	h.g.Lock()
+	h.g.Refresh = "refresh-token-fake-2"
+	h.g.Unlock()
+	if err := s.SignIn(context.Background(), "server-code-3"); err == nil || errors.Is(err, auth.ErrAccountRefused) {
+		t.Fatalf("err = %v, want a transient error", err)
+	}
+	if len(h.g.Revoked) != 1 {
+		t.Errorf("revoked = %v: a transient failure revoked the working grant", h.g.Revoked)
+	}
+	store, _ := auth.NewStore(h.path, h.key, authtest.Account)
+	if _, refresh, err := store.Load(); err != nil || refresh != "refresh-token-fake-1" {
+		t.Errorf("stored token = %q, %v; want the first one kept", refresh, err)
+	}
+}
+
+// Status, Wait and Invalidate never wait on a refresh in flight.
+func TestSignedInDoesNotWaitOnARefresh(t *testing.T) {
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer slow.Close()
+	defer close(release)
+
+	h := newHarness(t, authtest.Account)
+	if err := h.s.SignIn(context.Background(), "server-code-1"); err != nil {
+		t.Fatal(err)
+	}
+	s := h.sessionWith(t, func(c *auth.Google) { c.TokenURL = slow.URL })
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		s.AccessToken(context.Background())
+	}()
+	<-started
+	time.Sleep(50 * time.Millisecond) // let the refresh reach the server
+
+	done := make(chan bool, 1)
+	go func() {
+		s.Invalidate()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		done <- s.SignedIn() && s.Wait(ctx) == nil
+	}()
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Error("not signed in with a working token stored")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SignedIn, Wait or Invalidate waited on the refresh in flight")
 	}
 }

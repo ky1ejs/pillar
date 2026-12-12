@@ -97,6 +97,10 @@ type Session struct {
 	signIn sync.Mutex
 	seen   map[[sha256.Size]byte]time.Time
 
+	// refresh serialises refreshes, so only one reaches Google at a time.
+	// It is held across the network; mu never is.
+	refresh sync.Mutex
+
 	mu     sync.Mutex
 	access string
 	expiry time.Time
@@ -106,6 +110,9 @@ type Session struct {
 	dead string
 	// changed is closed, and replaced, each time a sign-in stores a token.
 	changed chan struct{}
+	// gen counts sign-ins, so a refresh that started before one doesn't
+	// overwrite what it stored.
+	gen int
 }
 
 // NewSession returns a session over a store and Google's endpoints. now is
@@ -171,6 +178,16 @@ func (s *Session) SignIn(ctx context.Context, code string) error {
 		}
 		return err
 	}
+	// A transient failure isn't a verdict on the grant. Revoking it would
+	// also end the grant behind a working stored token for this account, so
+	// it is revoked only when nothing usable is stored.
+	fail := func(reason string, err error) error {
+		if s.SignedIn() {
+			s.log.Warn("sign-in failed; the stored token is kept", "reason", reason, "error", err)
+			return err
+		}
+		return refuse(reason, err)
+	}
 
 	if bad, ok := checkScopes(t.Scope); !ok {
 		// A scope name is not a secret, and the log is how Kyle learns
@@ -179,7 +196,7 @@ func (s *Session) SignIn(ctx context.Context, code string) error {
 	}
 	email, verified, err := s.google.email(ctx, t.AccessToken)
 	if err != nil {
-		return refuse("account check failed", fmt.Errorf("checking which account signed in: %w", err))
+		return fail("account check failed", fmt.Errorf("checking which account signed in: %w", err))
 	}
 	if email == "" || !verified || (s.store.allowed != "" && email != s.store.allowed) {
 		return refuse("account not allowed", ErrAccountRefused)
@@ -191,11 +208,12 @@ func (s *Session) SignIn(ctx context.Context, code string) error {
 		return ErrNoRefreshToken
 	}
 	if err := s.store.Save(email, t.RefreshToken, t.Scope); err != nil {
-		return refuse("saving the token failed", fmt.Errorf("saving the token: %w", err))
+		return fail("saving the token failed", fmt.Errorf("saving the token: %w", err))
 	}
 
 	s.mu.Lock()
 	s.access, s.expiry, s.dead = t.AccessToken, s.now().Add(time.Duration(t.ExpiresIn)*time.Second), ""
+	s.gen++
 	close(s.changed)
 	s.changed = make(chan struct{})
 	s.mu.Unlock()
@@ -208,23 +226,31 @@ func (s *Session) SignIn(ctx context.Context, code string) error {
 // ErrSignedOut when no token is stored, the stored one can't be read with
 // this key and account, or Google refused it. Any other error is transient.
 func (s *Session) AccessToken(ctx context.Context) (string, error) {
+	s.refresh.Lock()
+	defer s.refresh.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.access != "" && s.expiry.Sub(s.now()) > refreshMargin {
-		return s.access, nil
+	access, valid, gen := s.access, s.access != "" && s.expiry.Sub(s.now()) > refreshMargin, s.gen
+	s.mu.Unlock()
+	if valid {
+		return access, nil
 	}
-	s.access = ""
 	_, refresh, err := s.store.Load()
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrSignedOut, err)
 	}
-	if refresh == s.dead {
+	s.mu.Lock()
+	dead := refresh == s.dead
+	s.mu.Unlock()
+	if dead {
 		return "", ErrSignedOut
 	}
 	t, err := s.google.refresh(ctx, refresh)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if errors.Is(err, errInvalidGrant) {
 		// The file stays: invalid_grant can also come from a clock or
-		// client mix-up, and the next sign-in overwrites it anyway.
+		// client mix-up, and the next sign-in overwrites it anyway. dead
+		// names this token only, so a sign-in meanwhile isn't undone.
 		s.dead = refresh
 		s.log.Warn("google refused the stored token; signed out until the next sign-in")
 		return "", ErrSignedOut
@@ -232,8 +258,10 @@ func (s *Session) AccessToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.access, s.expiry = t.AccessToken, s.now().Add(time.Duration(t.ExpiresIn)*time.Second)
-	return s.access, nil
+	if s.gen == gen {
+		s.access, s.expiry = t.AccessToken, s.now().Add(time.Duration(t.ExpiresIn)*time.Second)
+	}
+	return t.AccessToken, nil
 }
 
 // Invalidate drops the cached access token, for when Gmail answers 401 to a
@@ -245,11 +273,11 @@ func (s *Session) Invalidate() {
 }
 
 // SignedIn reports whether a stored token is readable and Google hasn't
-// refused it. It makes no request to Google.
+// refused it. It makes no request to Google and never waits on a refresh.
 func (s *Session) SignedIn() bool {
+	_, refresh, err := s.store.Load()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, refresh, err := s.store.Load()
 	return err == nil && refresh != s.dead
 }
 
