@@ -20,7 +20,7 @@ packages:
     url: https://github.com/groue/GRDB.swift
     exactVersion: 7.12.1
   # Google Sign-In, pinned to an exact release. Its own dependencies (AppAuth, GTMAppAuth, GTMSessionFetcher,
-  # AppCheck, GoogleUtilities) resolve within the ranges its manifest sets.
+  # AppCheck, GoogleUtilities) are pinned by ios/Package.resolved; scripts/test-ios --update-packages rewrites it.
   GoogleSignIn:
     url: https://github.com/google/GoogleSignIn-iOS
     exactVersion: 10.1.0

@@ -11,3 +11,17 @@ scripts/test-test-ios
 ruby ios/fastlane/test/signing_test.rb
 scripts/test-check-lfs
 scripts/engineering/check-lfs.sh
+
+# ios/Package.resolved pins what ios/project.yml names: each package there with an exactVersion has a pin at that
+# version. (CI's job runs the node test above; this part needs jq, so run it locally.)
+if command -v jq >/dev/null; then
+  awk '/^packages:/ {p=1; next} /^[^ #]/ {p=0} p && /^  [A-Za-z]/ {gsub(/[: ]/, ""); name=$0} p && /url:/ {url=$2} p && /exactVersion:/ {print url, $2}' ios/project.yml \
+    | while read -r url version; do
+        repo=$(basename "$url" .git | tr 'A-Z' 'a-z')
+        got=$(jq -r --arg repo "$repo" '.pins[] | select(.identity == $repo or .identity == ($repo | sub("-ios$"; ""))) | .state.version' ios/Package.resolved)
+        [ "$got" = "$version" ] || { echo "ios/Package.resolved pins $repo at '${got:-nothing}', ios/project.yml says $version" >&2; exit 1; }
+        echo "ok: ios/Package.resolved pins $repo at $version"
+      done
+  if scripts/test-ios --bogus 2>/dev/null; then echo "test-ios accepted an unknown argument" >&2; exit 1; fi
+  echo "ok: test-ios rejects an unknown argument"
+fi

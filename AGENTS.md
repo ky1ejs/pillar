@@ -24,6 +24,7 @@ Run these before opening a pull request. Each must exit 0 once the folder it wor
 - Service: `scripts/test-service` (go build, go vet, go test -race). On the mac studio Go is not on `PATH`, so run `nix shell nixpkgs#go -c scripts/test-service`.
 - App: `scripts/test-ios`.
 - Workflow scripts: `scripts/test-scripts` (the review gate's `node --test .github/scripts/review-gate.test.cjs`, `scripts/test-testflight`, which needs `openssl`, `ruby ios/fastlane/test/signing_test.rb`, and the Git LFS check with its tests, `scripts/test-check-lfs`).
+- Swift packages: `ios/Package.resolved` pins every package, and `scripts/test-ios` builds only from it. After changing a package in `ios/project.yml`, run `scripts/test-ios --update-packages` and commit the file with the change.
 - Repo checks: `bash scripts/engineering/check-actions-pinned.sh`, `bash scripts/engineering/check-apple-project.sh` and `bash scripts/engineering/check-lfs.sh`.
 
 ## Rules
