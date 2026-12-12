@@ -209,7 +209,7 @@ final class AuthModel {
         let pickedName = picked?.email.map { " (\($0))" } ?? ""
         let expectedName = expected.email ?? "the account signed in here"
         return "Link picked a different Google account\(pickedName). Link again and pick \(expectedName); "
-            + "until then Pillar doesn't fetch mail."
+            + "until then Pillar fetches no new mail."
     }
 
     private enum HandOffRecord: Equatable {
