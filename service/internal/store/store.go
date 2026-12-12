@@ -97,6 +97,22 @@ var migrations = []string{
 		arrival    INTEGER NOT NULL DEFAULT 0,
 		updated_at INTEGER NOT NULL
 	) STRICT;`,
+	// 6: Bugger reports (FOUNDING.md, follow-up C), numbered in arrival
+	// order, one row per Bugger report id, with the file types of its stored
+	// screenshots, the Orca task body fixed at intake, and where sending it
+	// to Orca stands (store/reports.go).
+	`CREATE TABLE reports (
+		number      INTEGER PRIMARY KEY AUTOINCREMENT,
+		bugger_id   TEXT NOT NULL UNIQUE,
+		received_at INTEGER NOT NULL,
+		screenshots TEXT NOT NULL,
+		task        BLOB NOT NULL,
+		orca_state  TEXT NOT NULL,
+		orca_task   TEXT NOT NULL DEFAULT '',
+		attempts    INTEGER NOT NULL DEFAULT 0,
+		next_at     INTEGER NOT NULL
+	) STRICT;
+	CREATE INDEX reports_pending ON reports (orca_state, next_at);`,
 }
 
 // Store is an open database. It is safe for concurrent use.

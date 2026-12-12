@@ -48,6 +48,11 @@ type Config struct {
 	// APNsMaxUnknownFailures is how many pushes in a row a device may have
 	// refused for reasons the service doesn't know before it is disabled.
 	APNsMaxUnknownFailures int
+	// ReportsDir is the folder Bugger reports' screenshots are kept in.
+	ReportsDir string
+	// OrcaAPIKey is the Orca workspace API key reports are sent with, or
+	// empty, in which case reports are stored and not sent.
+	OrcaAPIKey Secret
 }
 
 // APNs is the APNs key's settings (docs/service.md, "Pushes").
@@ -95,6 +100,7 @@ const (
 	DefaultVIPFile         = "/data/vip.md"
 	DefaultDigestLabel     = "Digest"
 	DefaultAPNsTopic       = "dev.kylejs.pillar"
+	DefaultReportsDir      = "/data/reports"
 
 	DefaultAPNsMaxUnknownFailures = 5
 )
@@ -115,6 +121,7 @@ func Load(getenv func(string) string) (Config, error) {
 		APNsTopic:       DefaultAPNsTopic,
 
 		APNsMaxUnknownFailures: DefaultAPNsMaxUnknownFailures,
+		ReportsDir:             DefaultReportsDir,
 	}
 	if v := getenv("PILLAR_LISTEN_ADDR"); v != "" {
 		if _, _, err := net.SplitHostPort(v); err != nil {
@@ -175,6 +182,15 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		c.APNsMaxUnknownFailures = n
 	}
+	if v := getenv("PILLAR_REPORTS_DIR"); v != "" {
+		c.ReportsDir = v
+	}
+	if v := getenv("PILLAR_ORCA_API_KEY"); v != "" {
+		if !orcaKeyRe.MatchString(v) {
+			return Config{}, errors.New("PILLAR_ORCA_API_KEY must be an Orca API key: orca_ and 43 URL-safe characters")
+		}
+		c.OrcaAPIKey = Secret(v)
+	}
 	if c.APNs, err = loadAPNs(getenv); err != nil {
 		return Config{}, err
 	}
@@ -184,6 +200,7 @@ func Load(getenv func(string) string) (Config, error) {
 var (
 	appleIDRe = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 	topicRe   = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+	orcaKeyRe = regexp.MustCompile(`^orca_[A-Za-z0-9_-]{43}$`)
 )
 
 // loadAPNs reads the APNs key's settings. The file, key id and team id come

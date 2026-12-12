@@ -31,6 +31,11 @@ type options struct {
 
 	snoozes   Snoozes
 	snoozeLog *slog.Logger
+
+	reports     ReportIntake
+	reportStore ReportStore
+	reportsDir  string
+	reportsLog  *slog.Logger
 }
 
 // WithAuth serves the sign-in endpoints from a. Without it they answer as

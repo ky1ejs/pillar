@@ -88,6 +88,17 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	go func() { fd.Run(bgCtx); close(feedDone) }()
 	go func() { sc.Run(bgCtx); close(snoozeDone) }()
 	defer func() { stopBg(); <-feedDone; <-snoozeDone }()
+	intake, sender, err := newReports(st, cfg, log)
+	if err != nil {
+		return err
+	}
+	opts = append(opts, server.WithReports(intake, st, cfg.ReportsDir, log))
+	if sender != nil {
+		senderCtx, stopSender := context.WithCancel(ctx)
+		senderDone := make(chan struct{})
+		go func() { sender.Run(senderCtx); close(senderDone) }()
+		defer func() { stopSender(); <-senderDone }()
+	}
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return err
