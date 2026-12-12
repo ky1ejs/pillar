@@ -77,6 +77,9 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 		Interval:    cfg.PollInterval,
 		MaxAttempts: cfg.FeedMaxAttempts,
 	}
+	if w, ok := tokens.(interface{ Wait(context.Context) error }); ok {
+		fd.WaitSignIn = w.Wait
+	}
 	feedCtx, stopFeed := context.WithCancel(ctx)
 	feedDone := make(chan struct{})
 	go func() { fd.Run(feedCtx); close(feedDone) }()

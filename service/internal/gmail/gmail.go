@@ -57,7 +57,7 @@ func IsNotFound(err error) bool {
 }
 
 // Retryable reports whether err is worth retrying after a pause: a failed
-// connection, a 429 or 5xx, or a 403 that Gmail says is a rate limit.
+// connection, a failure to get an access token that is not a sign-out, a 429 or 5xx, or a 403 that Gmail says is a rate limit.
 func Retryable(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, token.ErrSignedOut) {
 		return false
@@ -65,7 +65,8 @@ func Retryable(err error) bool {
 	var api *APIError
 	if !errors.As(err, &api) {
 		var te *transportError
-		return errors.As(err, &te)
+		var ke *tokenError
+		return errors.As(err, &te) || errors.As(err, &ke)
 	}
 	switch {
 	case api.Status == http.StatusTooManyRequests, api.Status >= 500:
@@ -99,10 +100,49 @@ func checkID(id string) error {
 	return nil
 }
 
+// tokenError is a failure to get an access token that is not a sign-out: the
+// token endpoint is down or unreachable, or refused the client. It is
+// Retryable, so callers back off instead of logging on every poll.
+type tokenError struct{ err error }
+
+func (e *tokenError) Error() string { return e.err.Error() }
+func (e *tokenError) Unwrap() error { return e.err }
+
+// call sends one request. On a 401 it asks the token source, if it can be
+// asked, to drop the token and sends the request once more with a fresh one;
+// a second 401 tells the source the grant is refused. It never retries more
+// than that.
 func (c *Client) call(ctx context.Context, method, path string, query url.Values, body, out any) error {
+	err := c.send(ctx, method, path, query, body, out)
+	if !isUnauthorized(err) {
+		return err
+	}
+	inv, ok := c.tokens.(token.Invalidator)
+	if !ok {
+		return err
+	}
+	inv.Invalidate()
+	err = c.send(ctx, method, path, query, body, out)
+	if isUnauthorized(err) {
+		if r, ok := c.tokens.(token.Refuser); ok {
+			r.Refuse()
+		}
+	}
+	return err
+}
+
+func isUnauthorized(err error) bool {
+	var api *APIError
+	return errors.As(err, &api) && api.Status == http.StatusUnauthorized
+}
+
+func (c *Client) send(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	tok, err := c.tokens.AccessToken(ctx)
 	if err != nil {
-		return err
+		if errors.Is(err, token.ErrSignedOut) || errors.Is(err, context.Canceled) {
+			return err
+		}
+		return &tokenError{err}
 	}
 	var rd io.Reader = http.NoBody
 	if body != nil {

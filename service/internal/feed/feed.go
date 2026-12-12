@@ -60,6 +60,11 @@ type Feed struct {
 	// if zero. Retryable errors never count.
 	MaxAttempts int
 
+	// WaitSignIn, if set (auth.Session's Wait), is how the feed waits while
+	// signed out: it polls as soon as a sign-in stores a token, or at the
+	// next Interval, whichever is first.
+	WaitSignIn func(context.Context) error
+
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
 }
@@ -113,6 +118,12 @@ func (f *Feed) Run(ctx context.Context) {
 		case errors.Is(err, token.ErrSignedOut):
 			backoff = 0
 			f.Log.Debug("feed waiting for sign-in")
+			if f.WaitSignIn != nil {
+				wctx, cancel := context.WithTimeout(ctx, wait)
+				_ = f.WaitSignIn(wctx)
+				cancel()
+				continue
+			}
 		case gmail.Retryable(err):
 			backoff = min(max(backoff*2, f.MinBackoff), f.MaxBackoff)
 			wait = backoff
@@ -237,11 +248,14 @@ func (f *Feed) emit(ctx context.Context, id string) (bool, error) {
 // so the poll goes on. The log line carries ids and the reason code only,
 // never err, which could quote the message.
 func (f *Feed) failed(ctx context.Context, id, reason string, err error) error {
+	var api *gmail.APIError
+	if errors.As(err, &api) && api.Status == http.StatusUnauthorized {
+		return err // about the sign-in, not the message
+	}
 	if ctx.Err() != nil || gmail.Retryable(err) || errors.Is(err, token.ErrSignedOut) || errors.Is(err, context.Canceled) {
 		return err
 	}
 	if reason == "metadata_error" {
-		var api *gmail.APIError
 		if !errors.As(err, &api) || api.Status < 400 || api.Status >= 500 || api.Status == http.StatusNotFound {
 			return err
 		}
