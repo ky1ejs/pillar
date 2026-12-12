@@ -306,7 +306,8 @@ struct AuthModelTests {
         #expect(time.pending.isEmpty)
     }
 
-    @Test func inFlightPostThatSucceedsAfterTheDeadlineLinks() async throws {
+    @Test func inFlightPostThatSucceedsAfterTheDeadlineIsDropped() async throws {
+        // Criterion 3: an answer after the deadline changes nothing. The user links again with Link.
         let service = FakeMailServiceClient()
         let (model, signIn) = await signInWithHeldPost(service)
 
@@ -317,9 +318,23 @@ struct AuthModelTests {
         await service.release(answering: nil)
         await signIn.value
 
-        #expect(model.handOff == .delivered)
-        #expect(try kept()?.handOff == .linked)
+        #expect(model.handOff == Self.expired)
+        #expect(try kept()?.handOff == .notLinked(AuthModel.expiredReason))
         #expect(time.pending.isEmpty)
+    }
+
+    @Test func postAnswerAfterTheDeadlineBeforeItsTimerRanIsDropped() async throws {
+        // Suspended past the deadline with the post out: its timer hasn't run when the answer comes.
+        let service = FakeMailServiceClient()
+        let (model, signIn) = await signInWithHeldPost(service)
+        time.jump(by: 600)
+
+        await service.release(answering: nil)
+        await signIn.value
+
+        #expect(model.handOff == Self.expired)
+        #expect(try kept()?.handOff == .notLinked(AuthModel.expiredReason))
+        #expect(try owed() == nil)
     }
 
     @Test func inFlightPostThatFailsAfterTheDeadlineStaysNotLinked() async throws {
@@ -345,7 +360,8 @@ struct AuthModelTests {
         await service.release(answering: .refused(status: 400, reason: "code_rejected"))
         await signIn.value
 
-        expectNotLinked(model)
+        // The refusal is dropped too: the reason stays the expiry's.
+        #expect(model.handOff == Self.expired)
         #expect(time.pending.isEmpty)
     }
 
@@ -986,8 +1002,8 @@ struct AuthModelTests {
         #expect(try kept()?.handOff == .linked)
     }
 
-    @Test func postThatSucceedsAfterACancelledLinkStillLinks() async throws {
-        // Cancelling changes neither the SDK's account nor the hand-off: the code is this session's.
+    @Test func postThatSucceedsAfterACancelledLinkIsDropped() async throws {
+        // The code expired before Link was tapped; cancelling Link doesn't bring it back.
         let service = FakeMailServiceClient()
         let (model, signIn) = await expiredWithHeldPost(service)
         google.signInResult = .failure(.cancelled)
@@ -995,11 +1011,11 @@ struct AuthModelTests {
 
         await service.release(answering: nil)
         await signIn.value
-        #expect(model.handOff == .delivered)
+        #expect(model.handOff == Self.expired)
+        #expect(try kept()?.handOff == .notLinked(AuthModel.expiredReason))
     }
 
-    @Test func postThatSucceedsAfterAFailedLinkStillLinks() async throws {
-        // A failed Link leaves the SDK on the session's account, so the old code's success is true.
+    @Test func postThatSucceedsAfterAFailedLinkIsDropped() async throws {
         let service = FakeMailServiceClient()
         let (model, signIn) = await expiredWithHeldPost(service)
         google.signInResult = .failure(Self.offline)
@@ -1008,12 +1024,14 @@ struct AuthModelTests {
 
         await service.release(answering: nil)
         await signIn.value
-        #expect(model.handOff == .delivered)
+        expectNotLinked(model, containing: "Couldn't reach Google")
+        #expect(try owed() == nil)
+        #expect(time.pending.isEmpty)
+        // The session itself is untouched.
         #expect(try await model.accessToken() == FakeGoogleSignInClient.accessToken)
     }
 
-    @Test func statusCheckAnswerAfterTheDeadlineApplies() async throws {
-        // The deadline ends only an owed code; once the service has seen it, its status decides.
+    @Test func statusCheckAnswerAfterTheDeadlineIsDropped() async throws {
         let service = FakeMailServiceClient(
             answers: [.refused(status: 409, reason: "code_already_used")],
             status: .success(ServiceAuthStatus(configured: true, signedIn: true))
@@ -1021,8 +1039,44 @@ struct AuthModelTests {
         let (model, signIn) = await expiredWithHeldStatusCheck(service)
         await service.releaseStatus()
         await signIn.value
+        #expect(model.handOff == Self.expired)
+        #expect(try kept()?.handOff == .notLinked(AuthModel.expiredReason))
+    }
+
+    @Test func linkAfterTheDeadlineWorksWhenTheServiceAlreadyHoldsTheGrant() async throws {
+        // The dropped answer was a success: the service holds a grant the app shows as not linked. Link sends a
+        // fresh code, which the service takes again (200).
+        let service = FakeMailServiceClient(answers: [nil])
+        let (model, signIn) = await expiredWithHeldPost(service)
+        await service.release(answering: nil)
+        await signIn.value
+        #expect(model.handOff == Self.expired)
+
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code", account: FakeGoogleSignInClient.account))
+        await model.linkService()
+
         #expect(model.handOff == .delivered)
         #expect(try kept()?.handOff == .linked)
+        #expect(await service.postedCodes.last == "fresh-code")
+    }
+
+    @Test func linkAfterTheDeadlineWorksWhenTheServiceAnswers409() async throws {
+        // Had the service answered the fresh code 409, its status (signed in) decides, before the new deadline.
+        let service = FakeMailServiceClient(
+            answers: [.refused(status: 409, reason: "code_already_used")],
+            status: .success(ServiceAuthStatus(configured: true, signedIn: true))
+        )
+        let (model, signIn) = await expiredWithHeldStatusCheck(service)
+        await service.releaseStatus()
+        await signIn.value
+        #expect(model.handOff == Self.expired)
+
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code", account: FakeGoogleSignInClient.account))
+        await model.linkService()
+
+        #expect(model.handOff == .delivered)
+        #expect(await service.statusRequests == 2)
+        #expect(await service.postedCodes.last == "fresh-code")
     }
 
     @Test func statusCheckAnswerAfterSignOutIsIgnored() async throws {

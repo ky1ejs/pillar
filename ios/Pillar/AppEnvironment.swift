@@ -21,12 +21,20 @@ enum AppEnvironment {
         environment[testHostVariable] != nil
     }
 
-    /// - Parameter onSignOut: clears what the app keeps for the account; the local store wires its clear here.
+    /// Builds the real Google client. Only the app's own launch calls it; no test does, since building
+    /// `GoogleSDKClient` sets up `GIDSignIn.sharedInstance`, which reads and writes the Keychain and UserDefaults.
+    typealias GoogleClientFactory = @MainActor (GoogleConfig) -> any GoogleSignInClient
+
+    /// - Parameters:
+    ///   - onSignOut: clears what the app keeps for the account; the local store wires its clear here.
+    ///   - makeGoogle: builds the Google client for a configured build. Tests pass their own, so they can check
+    ///     this branch without building the SDK.
     static func makeAuth(
         arguments: [String],
         info: [String: Any],
         environment: [String: String],
-        onSignOut: @escaping SignOutHook
+        onSignOut: @escaping SignOutHook,
+        makeGoogle: GoogleClientFactory = { GoogleSDKClient(config: $0) }
     ) -> AuthModel {
         #if DEBUG
         if let mode = value(of: fakeAuthArgument, in: arguments) {
@@ -42,7 +50,7 @@ enum AppEnvironment {
         case .success(let config):
             return AuthModel(
                 setup: .configured(
-                    google: GoogleSDKClient(config: config.google),
+                    google: makeGoogle(config.google),
                     service: HTTPMailServiceClient(baseURL: config.serviceBaseURL)
                 ),
                 secrets: KeychainSecretStore(service: KeychainSecretStore.appService),

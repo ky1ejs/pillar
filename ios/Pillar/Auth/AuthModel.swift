@@ -130,27 +130,31 @@ struct KeptSession: Codable, Equatable, Sendable {
 /// | none       | sign-in returns a code, kept                                 | owed: posted, deadline set; R: pending   |
 /// | none       | sign-in returns a code the Keychain can't keep               | owed for one post; R: pending            |
 /// | none       | sign-in returns no code                                      | not linked; R: not linked                |
-/// | owed       | post succeeds (even after the deadline)                      | linked; code deleted; R: linked          |
+/// | owed       | post succeeds before the deadline                            | linked; code deleted; R: linked          |
 /// | owed       | post refused (400, 403, 413, 415, a 502 with a reason)       | not linked; code deleted; R: not linked  |
-/// | owed       | 409, then status signed in / signed out or unreadable        | linked / not linked; code deleted        |
+/// | owed       | 409, then before the deadline status signed in / signed out or unreadable | linked / not linked; code deleted |
 /// | owed       | no answer, 429, 503 or a bare 5xx, before the deadline       | owed; retry only if before the deadline  |
-/// | owed       | the same, after the deadline, or with the code not kept      | not linked; code deleted                 |
+/// | owed       | any answer (post or status) after the deadline               | not linked (expired); the answer dropped |
+/// | owed       | no answer, 429, 503 or a bare 5xx, with the code not kept    | not linked; code deleted                 |
 /// | owed       | deadline: its timer, a late retry, foreground, network, launch | not linked (expired); code deleted     |
 /// | owed       | app relaunched before the deadline                           | owed: posted again, original deadline    |
 /// | linked     | foreground, network return                                   | linked (nothing posted)                  |
 /// | linked     | app relaunched                                               | linked, from R                           |
-/// | not linked | a post in flight at the deadline succeeds / fails            | linked / not linked                      |
+/// | not linked | a post or status check in flight at the deadline answers     | not linked (expired); the answer dropped |
 /// | not linked | foreground, network return                                   | not linked (nothing posted)              |
 /// | not linked | app relaunched                                               | not linked, with R's reason              |
 /// | not linked | Link: the session's account, with a code                     | as from none, under a new generation     |
 /// | not linked | Link: another account                                        | not linked (refused); code not posted; a new generation, so an older post or status check still out is ignored |
-/// | not linked | Link cancelled / failed                                      | not linked / not linked with the error   |
+/// | not linked | Link cancelled / failed                                      | not linked / not linked with the error; a failed Link starts a new generation |
 /// | (launch)   | R pending but no code                                        | not linked (lost)                        |
 /// | (launch)   | no readable R, or R names no account                         | none: the session is ended (whose is it?) |
 /// | any        | sign-out, or Google says the grant is gone                   | none; code and R deleted, work cancelled |
 /// | none       | app relaunched                                               | none; any code or R left is deleted      |
 ///
-/// Each new code starts a new generation; timers and in-flight posts of an older one change nothing. A session
+/// Each new code starts a new generation, and so does every end of an owed code that isn't its own answer (the
+/// deadline, a failed Link, a Link picking another account, sign-out); timers and in-flight posts and status
+/// checks of an older generation change nothing. An answer that arrives after the code's deadline is dropped
+/// too, even before the deadline timer has run: after the deadline the user links again with Link. A session
 /// has an epoch too, bumped when it begins or ends: an answer from Google asked for in an older session (a
 /// restore, a refresh, a sign-in, a Link) is dropped. Settings
 /// derives what it shows from the record and the clock (`handOff`), so an owed code past its deadline reads as
@@ -364,7 +368,9 @@ final class AuthModel {
         } catch {
             guard epoch == sessionEpoch, isSignedIn else { return }
             if case .failed(let message) = Self.notice(for: error) {
-                dropExpiredOwedCode()
+                // The hand-off ends here with the Link's error: an older post or status check still out is
+                // dropped when it answers.
+                supersedeHandOff()
                 setNotLinked(message)
             }
             return
@@ -491,10 +497,11 @@ final class AuthModel {
         }
         guard postGeneration == generation else { return }
         inFlight = false
+        // An answer after the deadline changes nothing: the code has expired, even if the timer hasn't run yet.
+        guard clock.now() < owed.deadline else { return expire() }
 
         switch answer {
         case nil:
-            // The service has the grant, whatever the clock says now.
             link()
             log.info("mail service took the server auth code")
         case let error? where error.isReplay:
@@ -533,6 +540,8 @@ final class AuthModel {
         }
         guard checked == generation else { return }
         inFlight = false
+        // As for a post: after the code's deadline the answer changes nothing.
+        if case .owed(let owed) = record, clock.now() >= owed.deadline { return expire() }
         switch signedIn {
         case true?: link()
         case false?: setNotLinked("The mail service had already seen this code and isn't signed in.")
@@ -570,8 +579,11 @@ final class AuthModel {
         }
     }
 
-    /// Ends an owed hand-off at its deadline. A post still in flight may yet link it.
+    /// Ends an owed hand-off at its deadline. A new generation, so a post or status check still in flight is
+    /// dropped when it answers.
     private func expire() {
+        generation += 1
+        inFlight = false
         forgetOwedCode()
         cancelHandOffWork()
         setNotLinked(Self.expiredReason)
@@ -586,14 +598,6 @@ final class AuthModel {
 
     private func setNotLinked(_ reason: String) {
         setRecord(.notLinked(reason))
-    }
-
-    /// Before a failed or refused Link replaces the reason: an owed code Settings already shows as expired is
-    /// dropped with its timers. A post of it still in flight may yet link.
-    private func dropExpiredOwedCode() {
-        guard case .owed = record else { return }
-        forgetOwedCode()
-        cancelHandOffWork()
     }
 
     /// Ends the current hand-off so nothing of it applies any more: a post or status check still in flight, a

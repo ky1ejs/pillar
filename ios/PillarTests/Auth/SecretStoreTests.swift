@@ -45,9 +45,30 @@ struct AppEnvironmentTests {
     }
 
     @Test func appOutsideTestsUsesGoogleAndTheKeychain() {
-        // Builds the real clients without calling them: nothing here reaches Google, the service or the Keychain.
-        let auth = AppEnvironment.makeAuth(arguments: [], info: configured, environment: [:], onSignOut: {})
-        #expect(!auth.usesFakeGoogle)
+        // The real Google client isn't built: the factory the app passes by default builds `GoogleSDKClient`,
+        // which sets up GIDSignIn's shared instance (Keychain and UserDefaults). This one records the call.
+        var asked: [GoogleConfig] = []
+        let auth = AppEnvironment.makeAuth(arguments: [], info: configured, environment: [:], onSignOut: {}) {
+            asked.append($0)
+            return FakeGoogleSignInClient()
+        }
+        #expect(asked.map(\.clientID) == ["1234-abcd.apps.googleusercontent.com"])
+        #expect(asked.map(\.serverClientID) == ["5678-efgh.apps.googleusercontent.com"])
+        // The store is the app's Keychain service. Building it touches nothing; the model isn't started.
         #expect(auth.keepsSecretsInTheAppKeychain)
+    }
+
+    @Test func testHostNeverAsksForTheGoogleClient() {
+        var asked = 0
+        _ = AppEnvironment.makeAuth(
+            arguments: [],
+            info: configured,
+            environment: ProcessInfo.processInfo.environment,
+            onSignOut: {}
+        ) { _ in
+            asked += 1
+            return FakeGoogleSignInClient()
+        }
+        #expect(asked == 0)
     }
 }
