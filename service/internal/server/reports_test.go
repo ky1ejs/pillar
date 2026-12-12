@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ func reportsHandler(t *testing.T) (http.Handler, string) {
 	dir := filepath.Join(root, "reports")
 	log := slog.New(slog.DiscardHandler)
 	in := &reports.Intake{Dir: dir, Store: st, Log: log, Now: time.Now}
-	return New("dev", time.Now(), time.Now, WithReports(in, st, dir, log)), dir
+	return New("dev", time.Now(), time.Now, WithReports(in, log)), dir
 }
 
 // reportBody is a Bugger-shaped request with these files, each declared
@@ -67,14 +68,8 @@ func post(h http.Handler, ctype string, body []byte) *httptest.ResponseRecorder 
 	return rec
 }
 
-func get(h http.Handler, path string) *httptest.ResponseRecorder {
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-	return rec
-}
-
-func TestReportUploadAndScreenshot(t *testing.T) {
-	h, _ := reportsHandler(t)
+func TestReportUpload(t *testing.T) {
+	h, dir := reportsHandler(t)
 	var img bytes.Buffer
 	png.Encode(&img, image.NewGray(image.Rect(0, 0, 2, 2)))
 
@@ -87,29 +82,24 @@ func TestReportUploadAndScreenshot(t *testing.T) {
 	if rec := post(h, ctype, body); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"number":1`) {
 		t.Fatalf("repeat POST = %d %s", rec.Code, rec.Body)
 	}
+	if got, err := os.ReadFile(filepath.Join(dir, "1", "1.png")); err != nil || !bytes.Equal(got, img.Bytes()) {
+		t.Errorf("stored screenshot: %v", err)
+	}
+}
 
-	rec = get(h, "/v1/reports/1/screenshots/1")
-	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), img.Bytes()) {
-		t.Fatalf("GET = %d, %d bytes", rec.Code, rec.Body.Len())
+// Screenshots go to Orca and leave the NAS; nothing serves them.
+func TestNoScreenshotEndpoint(t *testing.T) {
+	h, _ := reportsHandler(t)
+	var img bytes.Buffer
+	png.Encode(&img, image.NewGray(image.Rect(0, 0, 2, 2)))
+	ctype, body := reportBody(t, img.Bytes())
+	if rec := post(h, ctype, body); rec.Code != http.StatusCreated {
+		t.Fatalf("POST = %d %s", rec.Code, rec.Body)
 	}
-	hd := rec.Header()
-	if hd.Get("Content-Type") != "image/png" || hd.Get("X-Content-Type-Options") != "nosniff" ||
-		!strings.Contains(hd.Get("Content-Security-Policy"), "default-src 'none'") {
-		t.Errorf("headers = %v", hd)
-	}
-	for _, path := range []string{
-		"/v1/reports/1/screenshots/2", // the skipped attachment was never stored
-		"/v1/reports/1/screenshots/0",
-		"/v1/reports/2/screenshots/1",
-		"/v1/reports/0/screenshots/1",
-		"/v1/reports/-1/screenshots/1",
-		"/v1/reports/1/screenshots/1.png",
-		"/v1/reports/1/screenshots/..%2f..%2fpillar.db",
-		"/v1/reports/x/screenshots/1",
-	} {
-		if rec := get(h, path); rec.Code != http.StatusNotFound {
-			t.Errorf("GET %s = %d, want 404", path, rec.Code)
-		}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/reports/1/screenshots/1", nil))
+	if rec.Code != http.StatusNotFound || rec.Header().Get("Content-Type") == "image/png" {
+		t.Errorf("GET a screenshot = %d %s, want 404", rec.Code, rec.Header().Get("Content-Type"))
 	}
 }
 
@@ -163,13 +153,9 @@ func TestReportsNotConfigured(t *testing.T) {
 	if rec := post(h, ctype, body); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("POST = %d", rec.Code)
 	}
-	if rec := get(h, "/v1/reports/1/screenshots/1"); rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("GET = %d", rec.Code)
-	}
 }
 
-// A web page in a tailnet browser can't post a report or read a screenshot
-// cross-site: a browser sends Origin or Sec-Fetch-Site, and can't add the
+// A web page in a tailnet browser can't post a report cross-site: a browser sends Origin or Sec-Fetch-Site, and can't add the
 // client header without a preflight, which gets no CORS allowance.
 func TestReportsRefuseBrowsers(t *testing.T) {
 	h, _ := reportsHandler(t)
@@ -209,30 +195,6 @@ func TestReportsRefuseBrowsers(t *testing.T) {
 	if rec.Code < 400 || rec.Header().Get("Access-Control-Allow-Origin") != "" || rec.Header().Get("Access-Control-Allow-Headers") != "" {
 		t.Errorf("preflight = %d %v", rec.Code, rec.Header())
 	}
-
-	for _, hd := range []map[string]string{{"Sec-Fetch-Site": "cross-site"}, {"Origin": "http://page.example.com"}} {
-		req := httptest.NewRequest(http.MethodGet, "/v1/reports/1/screenshots/1", nil)
-		for k, v := range hd {
-			req.Header.Set(k, v)
-		}
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Errorf("GET with %v = %d, want 403", hd, rec.Code)
-		}
-	}
-	// The loop's own fetch, with neither header, or a typed-in address.
-	for _, hd := range []map[string]string{nil, {"Sec-Fetch-Site": "none"}} {
-		req := httptest.NewRequest(http.MethodGet, "/v1/reports/1/screenshots/1", nil)
-		for k, v := range hd {
-			req.Header.Set(k, v)
-		}
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound { // report 1 has no screenshots
-			t.Errorf("GET with %v = %d, want 404", hd, rec.Code)
-		}
-	}
 }
 
 // blockingIntake holds each upload until released.
@@ -246,10 +208,7 @@ func (b blockingIntake) Receive(context.Context, *multipart.Reader) (reports.Rec
 
 func TestReportUploadsAreLimitedAtOnce(t *testing.T) {
 	b := blockingIntake{make(chan struct{}, maxUploads), make(chan struct{})}
-	_, dir := reportsHandler(t)
-	st, _ := store.Open(context.Background(), filepath.Join(t.TempDir(), "x.db"))
-	defer st.Close()
-	h := New("dev", time.Now(), time.Now, WithReports(b, st, dir, slog.New(slog.DiscardHandler)))
+	h := New("dev", time.Now(), time.Now, WithReports(b, slog.New(slog.DiscardHandler)))
 	ctype, body := reportBody(t)
 	done := make(chan int, maxUploads)
 	for range maxUploads {

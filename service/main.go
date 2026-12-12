@@ -92,7 +92,7 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	if err != nil {
 		return err
 	}
-	opts = append(opts, server.WithReports(intake, st, cfg.ReportsDir, log))
+	opts = append(opts, server.WithReports(intake, log))
 	if sender != nil {
 		senderCtx, stopSender := context.WithCancel(ctx)
 		senderDone := make(chan struct{})

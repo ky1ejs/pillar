@@ -25,7 +25,7 @@ func (f *fixture) storeReport(t *testing.T, id string) int64 {
 func (f *fixture) sender(fake *orcatest.Server, timeout time.Duration) *Sender {
 	hc := fake.Client()
 	hc.Timeout = timeout
-	return NewSender(f.st, orca.New(hc, fake.URL, orcatest.Key), f.logs.logger(), f.clock.Now)
+	return NewSender(f.st, orca.New(hc, fake.URL, orcatest.Key), f.in, f.logs.logger(), f.clock.Now)
 }
 
 func (f *fixture) report(t *testing.T, n int64) store.Report {
@@ -268,7 +268,7 @@ func TestTriesUnderAWrongKeyNeverStartTheExpiry(t *testing.T) {
 	n := f.storeReport(t, buggerID)
 	fake := orcatest.New(t)
 	hc := fake.Client()
-	wrong := NewSender(f.st, orca.New(hc, fake.URL, "orca_wrong"), f.logs.logger(), f.clock.Now)
+	wrong := NewSender(f.st, orca.New(hc, fake.URL, "orca_wrong"), f.in, f.logs.logger(), f.clock.Now)
 	for range 3 {
 		wrong.sendDue(context.Background())
 		f.clock.Add(4 * 24 * time.Hour)
