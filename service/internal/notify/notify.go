@@ -124,13 +124,20 @@ func (n *Notifier) Alert(ctx context.Context, messageID string, d rules.Decision
 // ReasonSnooze is the reason code of a snooze's return alert.
 const ReasonSnooze rules.Reason = "snooze"
 
-// SnoozeAlert sends a returning snooze's alert (FR-12), at the normal level,
-// for the thread's newest message. It is claimed apart from the message's own
-// alert and from the alerts of its other returns, by the return time: so a
-// return alerts even for a message that alerted when it arrived, and a
-// retried return never alerts a device twice. Errors are Alert's.
-func (n *Notifier) SnoozeAlert(ctx context.Context, messageID string, returnAt time.Time) error {
-	kind := "snooze:" + strconv.FormatInt(returnAt.Unix(), 10)
+// SnoozeAlert sends a returning snooze's alert (FR-12), at the normal level.
+// arrival says the change feed had not handled the message before the
+// return took it over: then this is the message's one arrival alert, claimed
+// under the same key as Handle's (message, device, alert), so whichever of
+// the feed and the return claims a device first sends and the other sends
+// nothing, at the level of the first. Otherwise the message's arrival was
+// the feed's, and this is a reminder claimed by the return time, once per
+// return. Either way a retried return never alerts a device twice. Errors are
+// Alert's.
+func (n *Notifier) SnoozeAlert(ctx context.Context, messageID string, returnAt time.Time, arrival bool) error {
+	kind := kindAlert
+	if !arrival {
+		kind = "snooze:" + strconv.FormatInt(returnAt.Unix(), 10)
+	}
 	return n.alert(ctx, messageID, kind, rules.Decision{Level: rules.Normal, Reason: ReasonSnooze})
 }
 

@@ -41,6 +41,9 @@ type Snooze struct {
 	// MessageID is the message the return alerts for, chosen just before
 	// Gmail is asked to return the thread.
 	MessageID string
+	// Arrival is whether the change feed had not yet handled that message
+	// when it was chosen, so the return's alert is its arrival alert.
+	Arrival bool
 }
 
 // PutSnooze snoozes a thread until at, to the second. A repeat of the same
@@ -52,7 +55,7 @@ func (s *Store) PutSnooze(ctx context.Context, threadID string, at, now time.Tim
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO snoozes (thread_id, return_at, state, updated_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT (thread_id) DO UPDATE SET return_at = excluded.return_at, state = excluded.state,
-		   message_id = '', updated_at = excluded.updated_at
+		   message_id = '', arrival = 0, updated_at = excluded.updated_at
 		 WHERE snoozes.return_at <> excluded.return_at OR snoozes.state = ?`,
 		threadID, at.Unix(), SnoozePending, now.Unix(), SnoozeCancelled)
 	if err != nil {
@@ -68,7 +71,7 @@ func (s *Store) PutSnooze(ctx context.Context, threadID string, at, now time.Tim
 func (s *Store) CancelSnooze(ctx context.Context, threadID string, now time.Time) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO snoozes (thread_id, return_at, state, updated_at) VALUES (?, ?, ?, ?)
-		 ON CONFLICT (thread_id) DO UPDATE SET state = excluded.state, message_id = '', updated_at = excluded.updated_at`,
+		 ON CONFLICT (thread_id) DO UPDATE SET state = excluded.state, message_id = '', arrival = 0, updated_at = excluded.updated_at`,
 		threadID, now.Unix(), SnoozeCancelled, now.Unix())
 	return err
 }
@@ -77,7 +80,7 @@ func (s *Store) CancelSnooze(ctx context.Context, threadID string, now time.Time
 // soonest first.
 func (s *Store) Snoozes(ctx context.Context) ([]Snooze, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT thread_id, return_at, state, message_id FROM snoozes WHERE state <> ? ORDER BY return_at, thread_id", SnoozeDone)
+		"SELECT thread_id, return_at, state, message_id, arrival FROM snoozes WHERE state <> ? ORDER BY return_at, thread_id", SnoozeDone)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +89,7 @@ func (s *Store) Snoozes(ctx context.Context) ([]Snooze, error) {
 	for rows.Next() {
 		var z Snooze
 		var at int64
-		if err := rows.Scan(&z.ThreadID, &at, &z.State, &z.MessageID); err != nil {
+		if err := rows.Scan(&z.ThreadID, &at, &z.State, &z.MessageID, &z.Arrival); err != nil {
 			return nil, err
 		}
 		z.ReturnAt = time.Unix(at, 0).UTC()
@@ -99,8 +102,8 @@ func (s *Store) Snoozes(ctx context.Context) ([]Snooze, error) {
 func (s *Store) GetSnooze(ctx context.Context, threadID string) (Snooze, bool, error) {
 	z := Snooze{ThreadID: threadID}
 	var at int64
-	err := s.db.QueryRowContext(ctx, "SELECT return_at, state, message_id FROM snoozes WHERE thread_id = ?", threadID).
-		Scan(&at, &z.State, &z.MessageID)
+	err := s.db.QueryRowContext(ctx, "SELECT return_at, state, message_id, arrival FROM snoozes WHERE thread_id = ?", threadID).
+		Scan(&at, &z.State, &z.MessageID, &z.Arrival)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snooze{}, false, nil
 	}
@@ -119,6 +122,43 @@ func (s *Store) AdvanceSnooze(ctx context.Context, z Snooze, to, messageID strin
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// ChooseReturn readies z's return, in one transaction, if z's row still
+// holds z's return time and state: it records each message in back (the
+// messages the return brings to the inbox) as handled by the change feed,
+// and saves messageID as the message the return alerts for, with whether its
+// arrival is the return's: true if the feed had not handled it before. It
+// reports whether the row held, and that arrival.
+func (s *Store) ChooseReturn(ctx context.Context, z Snooze, back []string, messageID string, now time.Time) (bool, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, false, err
+	}
+	defer tx.Rollback()
+	arrival := false
+	for _, id := range back {
+		res, err := tx.ExecContext(ctx,
+			"INSERT INTO feed_emitted (message_id, emitted_at) VALUES (?, ?) ON CONFLICT DO NOTHING", id, now.Unix())
+		if err != nil {
+			return false, false, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return false, false, err
+		} else if id == messageID && n == 1 {
+			arrival = true
+		}
+	}
+	res, err := tx.ExecContext(ctx,
+		"UPDATE snoozes SET message_id = ?, arrival = ?, updated_at = ? WHERE thread_id = ? AND return_at = ? AND state = ?",
+		messageID, arrival, now.Unix(), z.ThreadID, z.ReturnAt.Unix(), z.State)
+	if err != nil {
+		return false, false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, false, err
+	}
+	return true, arrival, tx.Commit()
 }
 
 // DropSnooze removes z only if its row still holds z's return time and

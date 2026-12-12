@@ -87,3 +87,37 @@ func TestSnoozes(t *testing.T) {
 		t.Errorf("t1 = %+v, %v; want the new snooze kept", cur, ok)
 	}
 }
+
+// ChooseReturn marks what the return brings back, saves its choice and
+// whether the feed had handled that message, all only if the row held.
+func TestChooseReturn(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	now := time.Unix(1_800_000_000, 0).UTC()
+	s.PutSnooze(ctx, "t1", now, now)
+	s.MarkEmitted(ctx, "old", now) // the feed handled it before
+	z, _, _ := s.GetSnooze(ctx, "t1")
+
+	stale := z
+	stale.State = SnoozeSnoozed
+	if moved, _, err := s.ChooseReturn(ctx, stale, []string{"m1"}, "m1", now); err != nil || moved {
+		t.Fatalf("chose for a row that didn't hold: %v, %v", moved, err)
+	}
+	if done, _ := s.Emitted(ctx, "m1"); done {
+		t.Error("marked although the row didn't hold")
+	}
+	if moved, arrival, _ := s.ChooseReturn(ctx, z, []string{"m1", "m2"}, "m2", now); !moved || !arrival {
+		t.Errorf("moved %v, arrival %v; want the arrival taken over", moved, arrival)
+	}
+	if cur, _, _ := s.GetSnooze(ctx, "t1"); cur.MessageID != "m2" || !cur.Arrival || cur.State != SnoozePending {
+		t.Errorf("row = %+v", cur)
+	}
+	for _, id := range []string{"m1", "m2"} {
+		if done, _ := s.Emitted(ctx, id); !done {
+			t.Errorf("%s not marked", id)
+		}
+	}
+	if _, arrival, _ := s.ChooseReturn(ctx, z, []string{"old"}, "old", now); arrival {
+		t.Error("a message the feed handled counted as an arrival")
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,13 +23,19 @@ import (
 	"github.com/ky1ejs/pillar/service/internal/store"
 )
 
-// TestSnoozeWithTheFeedAlertsOncePerEvent runs the app's snooze, the
-// scheduler, the change feed, the rules and the notifier together against the
-// fake Gmail and the fake APNs. A VIP's mail alerts when it arrives; the
-// app's snooze (INBOX removed) and the return (INBOX added) never alert
-// through the feed; the return alerts once. Mail snoozed before the feed
-// reached it alerts once in all, at the return, not again through the feed.
-func TestSnoozeWithTheFeedAlertsOncePerEvent(t *testing.T) {
+// e2e is the scheduler wired to the real change feed, rules and notifier,
+// against the fake Gmail and the fake APNs, with one device registered and
+// vip@example.com on the VIP list.
+type e2e struct {
+	t    *testing.T
+	h    *harness
+	gm   *gmail.Client
+	nt   *notify.Notifier
+	fd   *feed.Feed
+	apns *apnstest.Server
+}
+
+func newE2E(t *testing.T) (*harness, *e2e) {
 	ctx := context.Background()
 	h := newHarness(t)
 	h.now = time.Now().UTC().Truncate(time.Second) // the feed prunes by the real clock
@@ -37,8 +44,7 @@ func TestSnoozeWithTheFeedAlertsOncePerEvent(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(h.logs, nil))
 	key, _ := apnstest.Key(t)
 	fakeAPNs := apnstest.New(t, &key.PublicKey)
-	device := strings.Repeat("5a", 32)
-	h.store.PutDevice(ctx, store.Device{ID: "phone", Token: device, Env: "sandbox"}, h.now)
+	h.store.PutDevice(ctx, store.Device{ID: "phone", Token: strings.Repeat("5a", 32), Env: "sandbox"}, h.now)
 	gm := h.gmail.GmailClient()
 	nt := &notify.Notifier{
 		Rules: &rules.Rules{Gmail: gm, Store: h.store, VIP: rules.NewVIPList(filepath.Join(dir, "vip.md"), log), Log: log},
@@ -46,39 +52,136 @@ func TestSnoozeWithTheFeedAlertsOncePerEvent(t *testing.T) {
 		APNs:  fakeAPNs.Client(apns.NewSigner(key, apnstest.KeyID, apnstest.TeamID), apns.DefaultTopic),
 		Log:   log,
 	}
-	fd := &feed.Feed{Gmail: gm, Store: h.store, Handle: nt.Handle, Log: log}
 	h.s.Alert = nt
-	poll := func() {
-		t.Helper()
-		if err := fd.Poll(ctx); err != nil {
-			t.Fatal(err)
+	return h, &e2e{t: t, h: h, gm: gm, nt: nt, apns: fakeAPNs,
+		fd: &feed.Feed{Gmail: gm, Store: h.store, Handle: nt.Handle, Log: log}}
+}
+
+func (e *e2e) poll() {
+	e.t.Helper()
+	if err := e.fd.Poll(context.Background()); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *e2e) vip(id, thread string) {
+	e.h.gmail.Deliver(gmailtest.Message{ID: id, ThreadID: thread, LabelIDs: []string{"INBOX", "UNREAD"}, Headers: []gmail.Header{
+		{Name: "From", Value: "Val Important <vip@example.com>"}, {Name: "Subject", Value: "Allotment rota"}}})
+}
+
+// appSnoozes is the app's snooze: INBOX off in Gmail, then the PUT.
+func (e *e2e) appSnoozes(thread string, at time.Time) {
+	e.t.Helper()
+	if err := e.gm.ModifyThread(context.Background(), thread, nil, []string{"INBOX"}); err != nil {
+		e.t.Fatal(err)
+	}
+	e.h.snooze(thread, at)
+}
+
+// alerts returns each alert APNs took, as message id and level.
+func (e *e2e) alerts() []string {
+	var out []string
+	for _, p := range e.apns.Accepted("alert") {
+		var payload struct {
+			APS struct {
+				Level string `json:"interruption-level"`
+			} `json:"aps"`
+			MessageID string `json:"message_id"`
 		}
+		json.Unmarshal(p.Payload, &payload)
+		out = append(out, payload.MessageID+":"+payload.APS.Level)
 	}
-	vip := func(id, thread string) {
-		h.gmail.Deliver(gmailtest.Message{ID: id, ThreadID: thread, LabelIDs: []string{"INBOX", "UNREAD"}, Headers: []gmail.Header{
-			{Name: "From", Value: "Val Important <vip@example.com>"}, {Name: "Subject", Value: "Allotment rota"}}})
-	}
-	appSnoozes := func(thread string, at time.Time) {
-		t.Helper()
-		if err := gm.ModifyThread(ctx, thread, nil, []string{"INBOX"}); err != nil {
-			t.Fatal(err)
+	return out
+}
+
+// onRead runs do once, just before the feed's read of message id goes out:
+// after the feed has checked that it hasn't handled the message.
+func (e *e2e) onRead(id string, do func()) {
+	base := e.h.gmail.Client().Transport
+	var once sync.Once
+	hc := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/messages/"+id) {
+			once.Do(do)
 		}
-		h.snooze(thread, at)
+		return base.RoundTrip(r)
+	})}
+	e.fd.Gmail = gmail.New(hc, e.h.gmail.BaseURL(), gmailtest.Tokens{})
+}
+
+// alertsDuring is the snooze's alerter, wrapping the notifier, that runs do
+// just before the return's alert goes to the notifier.
+type alertsDuring struct {
+	next Alerter
+	do   func()
+}
+
+func (a alertsDuring) SnoozeAlert(ctx context.Context, id string, at time.Time, arrival bool) error {
+	a.do()
+	return a.next.SnoozeAlert(ctx, id, at, arrival)
+}
+
+// The review's race: the feed has checked that it hasn't handled b1, and
+// while its read of b1 is on the wire the return marks b1, Gmail accepts the
+// return and the return alerts. The feed's read then finds b1 in the inbox and
+// the rules pass it, but the arrival alert is claimed: one alert.
+func TestReturnDuringTheFeedsReadAlertsOnce(t *testing.T) {
+	h, e := newE2E(t)
+	e.poll()
+	e.vip("b1", "tb")
+	e.appSnoozes("tb", h.now.Add(time.Hour))
+	h.step()
+	h.advance(time.Hour)
+	e.onRead("b1", func() { h.step() })
+	e.poll()
+	if got := e.alerts(); !slices.Equal(got, []string{"b1:active"}) {
+		t.Errorf("alerts = %v, want one, the return's", got)
 	}
-	alerts := func() []string {
-		var out []string
-		for _, p := range fakeAPNs.Accepted("alert") {
-			var payload struct {
-				APS struct {
-					Level string `json:"interruption-level"`
-				} `json:"aps"`
-				MessageID string `json:"message_id"`
-			}
-			json.Unmarshal(p.Payload, &payload)
-			out = append(out, payload.MessageID+":"+payload.APS.Level)
+	if n := len(e.apns.Accepted("background")); n != 1 {
+		t.Errorf("%d sync pushes, want the feed's one", n)
+	}
+}
+
+// The mirror image: the return has chosen x1 and Gmail has accepted it, and
+// before the return's alert goes out the feed, which checked x1 before the
+// return marked it, reads x1 in the inbox and alerts through the rules. The
+// return's alert then finds the claim: one alert, the rules'.
+func TestFeedDuringTheReturnsAlertAlertsOnce(t *testing.T) {
+	h, e := newE2E(t)
+	e.poll()
+	e.vip("x1", "tx")
+	e.appSnoozes("tx", h.now.Add(time.Hour))
+	h.step()
+	h.advance(time.Hour)
+
+	atRead, readGo, polled := make(chan struct{}), make(chan struct{}), make(chan error)
+	e.onRead("x1", func() { close(atRead); <-readGo })
+	go func() { polled <- e.fd.Poll(context.Background()) }()
+	<-atRead // the feed has checked x1 and is about to read it
+	h.s.Alert = alertsDuring{next: e.nt, do: func() {
+		close(readGo)
+		if err := <-polled; err != nil {
+			t.Error(err)
 		}
-		return out
+	}}
+	h.step()
+	if got := e.alerts(); !slices.Equal(got, []string{"x1:time-sensitive"}) {
+		t.Errorf("alerts = %v, want one, the rules'", got)
 	}
+	if got := h.row("tx"); got.State != store.SnoozeDone {
+		t.Errorf("row = %+v, want done", got)
+	}
+}
+
+// TestSnoozeWithTheFeedAlertsOncePerEvent runs the app's snooze, the
+// scheduler, the change feed, the rules and the notifier together against the
+// fake Gmail and the fake APNs. A VIP's mail alerts when it arrives; the
+// app's snooze (INBOX removed) and the return (INBOX added) never alert
+// through the feed; the return alerts once. Mail snoozed before the feed
+// reached it alerts once in all, at the return, not again through the feed.
+func TestSnoozeWithTheFeedAlertsOncePerEvent(t *testing.T) {
+	ctx := context.Background()
+	h, e := newE2E(t)
+	poll, vip, appSnoozes, alerts := e.poll, e.vip, e.appSnoozes, e.alerts
 
 	poll() // stores the history id
 	// 1. The feed alerts on arrival; the snooze and the return add nothing

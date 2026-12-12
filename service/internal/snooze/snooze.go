@@ -12,10 +12,14 @@
 //     retries the alert alone, without touching Gmail again; a crash while a
 //     push is on the wire leaves it unconfirmed, and that return has no alert.
 //
-// Before returning a thread the scheduler marks the messages the return
-// brings back (those without INBOX) as handled by the change feed, so one the
-// feed has not reached yet alerts once, through the return, and not again
-// through the feed and the rules. A message already in the inbox, such as a
+// One arrival alerts once. Before returning a thread the scheduler marks the
+// messages the return brings back (those without INBOX) as handled by the
+// change feed. If the message the return alerts for had not been handled by
+// the feed yet, the return's alert is that message's arrival alert, claimed
+// under the same key as the feed's, so if the feed reads the message anyway
+// (it checks the mark before it reads), whichever claims first sends and the
+// other sends nothing. A message the feed handled before is reminded of with
+// an alert of the return's own. A message already in the inbox, such as a
 // reply that arrived while the thread was snoozed, is left to the feed.
 //
 // The endpoints only record what the app asked; the scheduler alone talks to
@@ -63,7 +67,7 @@ const (
 
 // Alerter sends a returning snooze's alert: notify.Notifier.
 type Alerter interface {
-	SnoozeAlert(ctx context.Context, messageID string, returnAt time.Time) error
+	SnoozeAlert(ctx context.Context, messageID string, returnAt time.Time, arrival bool) error
 }
 
 // Scheduler runs snoozes. Gmail, Store and Log are required.
@@ -354,42 +358,16 @@ func (s *Scheduler) returnThread(ctx context.Context, z store.Snooze) error {
 	if err != nil {
 		return err
 	}
-	newest := ""
-	for _, m := range msgs {
-		// A message the return brings back, if the feed has not reached it,
-		// would alert again through the feed once it is in the inbox. Marked
-		// before Gmail is asked, so the feed can't read it in between. If the
-		// return is then abandoned (a cancel, a 404), the mark is harmless:
-		// the feed alerts only for a message it finds in the inbox, and one
-		// whose snooze was cancelled is back there because the user just put
-		// it there.
-		if !slices.Contains(m.LabelIDs, "INBOX") {
-			if err := s.Store.MarkEmitted(ctx, m.ID, s.clock()); err != nil {
-				return err
-			}
-		}
-	}
-	// The alert is for the newest message the return brings back that the
-	// user didn't write (Gmail lists a thread's messages oldest first). One
-	// already in the inbox, such as a reply that arrived during the snooze,
-	// alerts through the feed and the rules instead, so no message alerts
-	// twice for one arrival. With none, the thread returns without an alert.
-	for _, m := range msgs {
-		if !slices.Contains(m.LabelIDs, "INBOX") && !slices.Contains(m.LabelIDs, "DRAFT") && !slices.Contains(m.LabelIDs, "SENT") {
-			newest = m.ID
-		}
-	}
-	// The choice is saved before Gmail is asked: once Gmail has accepted,
-	// every message is in the inbox, so a retry after a lost answer or a
-	// crash could no longer tell which message the return brought back.
-	if z.MessageID != "" {
-		newest = z.MessageID
-	} else if newest != "" {
-		moved, err := s.Store.AdvanceSnooze(ctx, z, z.State, newest, s.clock())
+	// The choice is made and saved once, before Gmail is asked: once Gmail
+	// has accepted, every message is in the inbox, so a retry after a lost
+	// answer or a crash could no longer tell which message came back.
+	if z.MessageID == "" {
+		back, newest := chooseReturn(msgs)
+		moved, arrival, err := s.Store.ChooseReturn(ctx, z, back, newest, s.clock())
 		if err != nil || !moved {
 			return err
 		}
-		z.MessageID = newest
+		z.MessageID, z.Arrival = newest, arrival
 	}
 	label, err := s.label(ctx, true)
 	if err != nil {
@@ -398,22 +376,52 @@ func (s *Scheduler) returnThread(ctx context.Context, z store.Snooze) error {
 	if gone, err := s.modify(ctx, z, []string{"INBOX"}, []string{label}); gone || err != nil {
 		return err
 	}
-	moved, err := s.Store.AdvanceSnooze(ctx, z, store.SnoozeReturned, newest, s.clock())
+	moved, err := s.Store.AdvanceSnooze(ctx, z, store.SnoozeReturned, z.MessageID, s.clock())
 	if err != nil || !moved {
 		// Cancelled or given a new time meanwhile: no alert, and the next
 		// step does what the row now says.
 		return err
 	}
-	s.Log.Info("snooze returned", "thread_id", z.ThreadID, "message_id", newest)
-	z.State, z.MessageID = store.SnoozeReturned, newest
+	s.Log.Info("snooze returned", "thread_id", z.ThreadID, "message_id", z.MessageID)
+	z.State = store.SnoozeReturned
 	return s.alert(ctx, z)
+}
+
+// chooseReturn returns the messages a return brings back to the inbox, those
+// without INBOX, and the one its alert is for: the newest of them (Gmail lists
+// a thread's messages oldest first) that the user neither wrote nor threw
+// away, so not SENT, DRAFT, TRASH or SPAM; "" if none.
+//
+// The ones brought back are recorded as handled by the change feed, so the
+// feed doesn't alert for them again once they are in the inbox. That record
+// is a cheap first guard with a window (the feed checks it before it reads
+// the message); what makes one alert per arrival certain is the notifier's
+// claim, shared by the feed and a return that takes the arrival over
+// (notify.SnoozeAlert). A message already in the inbox, such as a reply that
+// arrived during the snooze, is the feed's: it alerts through the rules. If
+// the return is abandoned (a cancel, a 404) the record is harmless: the feed
+// alerts only for a message it finds in the inbox, and one whose snooze was
+// cancelled is back there because the user just put it there.
+func chooseReturn(msgs []gmail.MessageRef) (back []string, newest string) {
+	for _, m := range msgs {
+		if slices.Contains(m.LabelIDs, "INBOX") {
+			continue
+		}
+		back = append(back, m.ID)
+		if !slices.ContainsFunc(m.LabelIDs, func(l string) bool {
+			return l == "SENT" || l == "DRAFT" || l == "TRASH" || l == "SPAM"
+		}) {
+			newest = m.ID
+		}
+	}
+	return back, newest
 }
 
 // alert sends a returned snooze's alert and marks it done. A passing failure
 // keeps it returned, to try the alert again; a refusal gives the alert up.
 func (s *Scheduler) alert(ctx context.Context, z store.Snooze) error {
 	if z.MessageID != "" && s.Alert != nil {
-		err := s.Alert.SnoozeAlert(ctx, z.MessageID, z.ReturnAt)
+		err := s.Alert.SnoozeAlert(ctx, z.MessageID, z.ReturnAt, z.Arrival)
 		if err != nil && (feed.IsTransient(err) || ctx.Err() != nil) {
 			return err
 		}

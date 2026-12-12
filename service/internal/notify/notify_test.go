@@ -515,7 +515,7 @@ func TestSnoozeAlertIsOncePerReturn(t *testing.T) {
 	}
 	first, second := h.now.Add(time.Hour), h.now.Add(2*time.Hour)
 	for _, at := range []time.Time{first, first, second} {
-		if err := h.n.SnoozeAlert(ctx, "m1", at); err != nil {
+		if err := h.n.SnoozeAlert(ctx, "m1", at, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -530,12 +530,42 @@ func TestSnoozeAlertIsOncePerReturn(t *testing.T) {
 	}
 
 	h2 := newHarness(t, phone)
-	h2.n.SnoozeAlert(ctx, "m2", first)
+	h2.n.SnoozeAlert(ctx, "m2", first, true)
 	if got := h2.notified(); !slices.Equal(got, []string{"m2:normal:snooze"}) {
 		t.Errorf("notified = %v", got)
 	}
 	h2.n.APNs = nil
-	if err := h2.n.SnoozeAlert(ctx, "m3", first); err != nil || len(h2.alerts()[phone.Token]) != 1 {
+	if err := h2.n.SnoozeAlert(ctx, "m3", first, true); err != nil || len(h2.alerts()[phone.Token]) != 1 {
 		t.Errorf("pushes off: err %v, alerts %v", err, h2.alerts())
+	}
+}
+
+// A return that took a message's arrival over shares the arrival alert's
+// claim with the feed's handler: whichever claims a device first sends, at its
+// level, and the other sends nothing, in either order.
+func TestArrivalAlertIsOnePerMessageWhoeverAsks(t *testing.T) {
+	ctx := context.Background()
+	at := time.Now().Add(time.Hour)
+
+	h := newHarness(t, phone)
+	h.n.SnoozeAlert(ctx, "m1", at, true)
+	h.n.SnoozeAlert(ctx, "m1", at, true)
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:active"}) {
+		t.Errorf("return first: alerts = %v, want the return's alone", got)
+	}
+	if h.syncs(phone.Token) != 1 {
+		t.Error("the feed's sync push was dropped")
+	}
+
+	h2 := newHarness(t, phone)
+	if err := h2.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	h2.n.SnoozeAlert(ctx, "m1", at, true)
+	if got := h2.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive"}) {
+		t.Errorf("feed first: alerts = %v, want the feed's alone", got)
 	}
 }

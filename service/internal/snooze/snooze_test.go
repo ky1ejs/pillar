@@ -25,6 +25,7 @@ var start = time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 type alertCall struct {
 	MessageID string
 	ReturnAt  time.Time
+	Arrival   bool
 }
 
 // alerts is a fake Alerter that records each call and answers with the
@@ -35,10 +36,10 @@ type alerts struct {
 	errs  []error
 }
 
-func (a *alerts) SnoozeAlert(_ context.Context, messageID string, at time.Time) error {
+func (a *alerts) SnoozeAlert(_ context.Context, messageID string, at time.Time, arrival bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.calls = append(a.calls, alertCall{messageID, at})
+	a.calls = append(a.calls, alertCall{messageID, at, arrival})
 	if len(a.errs) > 0 {
 		err := a.errs[0]
 		a.errs = a.errs[1:]
@@ -210,7 +211,7 @@ func TestReturnsAtItsTimeAndAlertsOnceWithTheNewestMessage(t *testing.T) {
 			t.Errorf("%s labels = %v, want INBOX and not Snoozed", m, got)
 		}
 	}
-	if got := h.alerts.got(); !slices.Equal(got, []alertCall{{"m2", at}}) {
+	if got := h.alerts.got(); !slices.Equal(got, []alertCall{{"m2", at, true}}) {
 		t.Errorf("alerts = %v, want one for m2, the newest message that isn't a draft", got)
 	}
 	if got := h.row("t1"); got.State != store.SnoozeDone {
@@ -837,5 +838,22 @@ func TestRestartAfterGmailAcceptedTheReturnAlertsOnce(t *testing.T) {
 	h.step()
 	if got := h.alerts.got(); len(got) != 1 || got[0].MessageID != "m1" {
 		t.Errorf("alerts = %v, want one for m1", got)
+	}
+}
+
+// The return never alerts for a message the user threw away: a newest
+// message in the bin or in spam is passed over for the one before it.
+func TestReturnAlertSkipsTrashAndSpam(t *testing.T) {
+	h := newHarness(t)
+	for _, c := range []struct{ thread, keep, drop, label string }{{"t1", "a1", "a2", "TRASH"}, {"t2", "b1", "b2", "SPAM"}} {
+		h.deliver(c.thread, c.keep)
+		h.gmail.Deliver(gmailtest.Message{ID: c.drop, ThreadID: c.thread, LabelIDs: []string{c.label}})
+		h.app(c.thread, nil, []string{"INBOX"})
+		h.snooze(c.thread, start.Add(-time.Minute))
+	}
+	h.step()
+	got := h.alerts.got()
+	if len(got) != 2 || got[0].MessageID != "a1" || got[1].MessageID != "b1" {
+		t.Errorf("alerts = %v, want a1 and b1", got)
 	}
 }
