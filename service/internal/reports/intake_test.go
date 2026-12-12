@@ -190,12 +190,12 @@ func TestReceiveSkipsAnOversizedImageAndCapsTheBody(t *testing.T) {
 
 func TestCleanRemovesInterruptedUploads(t *testing.T) {
 	f := newFixture(t)
-	if err := f.in.Clean(); err != nil { // no folder yet
+	if err := f.in.Clean(context.Background()); err != nil { // no folder yet
 		t.Fatal(err)
 	}
 	os.MkdirAll(filepath.Join(f.dir, incomingPrefix+"123"), 0o700)
 	os.MkdirAll(filepath.Join(f.dir, "7"), 0o700)
-	if err := f.in.Clean(); err != nil {
+	if err := f.in.Clean(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if all, _ := os.ReadDir(f.dir); len(all) != 1 || all[0].Name() != "7" {
@@ -300,7 +300,7 @@ func TestStorageAndRateCaps(t *testing.T) {
 	// The bytes, as tallied again by a restart's Clean.
 	size := int64(len(pngBytes(t)))
 	restarted := &Intake{Dir: f.dir, Store: f.st, Log: f.logs.logger(), Now: f.clock.Now, MaxBytes: 3 * size}
-	if err := restarted.Clean(); err != nil {
+	if err := restarted.Clean(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if restarted.usedBytes != 2*size || restarted.reports != 2 {
@@ -324,5 +324,39 @@ func TestStorageAndRateCaps(t *testing.T) {
 	f.clock.Add(time.Hour)
 	if _, err := f.in.Receive(context.Background(), reader(buggerRequest(ids[1], "x", nil))); err != nil {
 		t.Fatalf("an hour later: %v", err)
+	}
+}
+
+// A database started afresh numbers from 1 again. Report folders it doesn't
+// know are kept, and new reports are numbered after them, so an old Orca
+// task's screenshot address never serves another report's images.
+func TestAFreshDatabaseNeverReusesAFolder(t *testing.T) {
+	f := newFixture(t)
+	old := filepath.Join(f.dir, "5")
+	os.MkdirAll(old, 0o700)
+	os.WriteFile(filepath.Join(old, "1.png"), pngBytes(t), 0o600)
+	if err := f.in.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := f.in.Receive(context.Background(), reader(buggerRequest(buggerID, "x", []attachment{
+		{"AE6CAF7A-640B-47E7-894B-060D23DC4FFC", "s.png", "image/png", jpegBytes(t)}})))
+	if err != nil || rc.Number != 6 {
+		t.Fatalf("receipt = %+v, %v; want number 6", rc, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(old, "1.png")); !bytes.Equal(got, pngBytes(t)) {
+		t.Error("the old report's screenshot was replaced")
+	}
+}
+
+func TestCleanCountsOnlyReportFolders(t *testing.T) {
+	f := newFixture(t)
+	os.MkdirAll(filepath.Join(f.dir, "3"), 0o700)
+	os.MkdirAll(filepath.Join(f.dir, "notes"), 0o700)
+	os.WriteFile(filepath.Join(f.dir, "README"), []byte("x"), 0o600)
+	if err := f.in.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.in.reports != 1 || f.in.usedBytes != 0 {
+		t.Errorf("tallied %d reports, %d bytes; want 1 and 0", f.in.reports, f.in.usedBytes)
 	}
 }

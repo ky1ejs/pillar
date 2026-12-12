@@ -72,6 +72,7 @@ func (e *Refused) Error() string { return "report refused: " + e.Code }
 // Store is what the intake needs from store.Store.
 type Store interface {
 	ReportByBuggerID(ctx context.Context, buggerID string) (int64, bool, error)
+	ReserveReportNumbers(ctx context.Context, n int64) error
 	AddReport(ctx context.Context, buggerID string, screenshots []string, t time.Time,
 		task func(int64) ([]byte, error), place func(int64) error) (int64, bool, error)
 }
@@ -282,9 +283,9 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 		func(n int64) ([]byte, error) { return taskBody(n, &rep, len(exts), skipped, received) },
 		func(n int64) error {
 			final := filepath.Join(in.Dir, strconv.FormatInt(n, 10))
-			// A folder for a number no stored report has is what a crash
-			// between this rename and the commit leaves; this report owns the
-			// number now.
+			// Clean numbered new reports after every folder there at start,
+			// so a folder under this new number can only be one a failed
+			// commit in this run left behind: this report owns the number.
 			if err := os.RemoveAll(final); err != nil {
 				return err
 			}
@@ -311,9 +312,11 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 }
 
 // Clean removes folders that requests interrupted by a restart left behind,
-// and tallies the reports folder for the storage caps. A missing reports
-// folder is fine: it is made with the first report.
-func (in *Intake) Clean() error {
+// tallies the reports folder for the storage caps, and has new reports
+// numbered after every report folder there, so a database started afresh
+// never gives a new report an old report's number and folder. A missing
+// reports folder is fine: it is made with the first report.
+func (in *Intake) Clean(ctx context.Context) error {
 	entries, err := os.ReadDir(in.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -321,7 +324,7 @@ func (in *Intake) Clean() error {
 	if err != nil {
 		return err
 	}
-	var used int64
+	var used, highest int64
 	var count int
 	for _, e := range entries {
 		path := filepath.Join(in.Dir, e.Name())
@@ -331,8 +334,13 @@ func (in *Intake) Clean() error {
 			}
 			continue
 		}
+		n, err := strconv.ParseInt(e.Name(), 10, 64)
+		if !e.IsDir() || err != nil || n < 1 {
+			continue // not a report folder: the service never made it
+		}
 		count++
-		err := filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
+		highest = max(highest, n)
+		err = filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
@@ -344,6 +352,9 @@ func (in *Intake) Clean() error {
 		if err != nil {
 			return err
 		}
+	}
+	if err := in.Store.ReserveReportNumbers(ctx, highest); err != nil {
+		return err
 	}
 	in.mu.Lock()
 	in.usedBytes, in.reports = used, count

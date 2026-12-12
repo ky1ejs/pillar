@@ -71,9 +71,9 @@ func newScheduler(gm *gmail.Client, st *store.Store, nt *notify.Notifier, tokens
 // sends it to Orca through the egress client. With no key it logs once that
 // Orca intake is off and returns a nil sender; the reports stay stored, and a
 // later start with a key sends them.
-func newReports(st *store.Store, cfg config.Config, log *slog.Logger) (*reports.Intake, *reports.Sender, error) {
+func newReports(ctx context.Context, st *store.Store, cfg config.Config, log *slog.Logger) (*reports.Intake, *reports.Sender, error) {
 	in := &reports.Intake{Dir: cfg.ReportsDir, Store: st, Log: log, Now: time.Now}
-	if err := in.Clean(); err != nil {
+	if err := in.Clean(ctx); err != nil {
 		return nil, nil, err
 	}
 	if cfg.OrcaAPIKey == "" {

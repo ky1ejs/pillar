@@ -141,14 +141,42 @@ func TestBackoffPerReportPauseOnOutageAndRefusals(t *testing.T) {
 	}
 }
 
+// The 7 days run from the first try, since only a try uses the key: a
+// report tried for 7 days with no answer is given up, well inside Orca's 30.
 func TestGivesUpWellBeforeOrcaForgetsTheKey(t *testing.T) {
 	f := newFixture(t)
 	fake := orcatest.New(t)
 	n := f.storeReport(t, buggerID)
-	f.clock.Add(MaxAge + time.Second)
+	f.clock.Add(2 * MaxAge) // stored long before any try
+	fake.FailKey(IdempotencyKey(n, strings.ToLower(buggerID)), 503)
+	s := f.sender(fake, time.Second)
+	s.sendDue(context.Background())
+	if r := f.report(t, n); r.State != store.ReportPending || fake.Requests() != 1 {
+		t.Fatalf("first try: %s, %d requests", r.State, fake.Requests())
+	}
+	f.clock.Add(MaxAge - time.Second)
+	s.sendDue(context.Background())
+	if r := f.report(t, n); r.State != store.ReportPending {
+		t.Fatalf("within 7 days of the first try: %s", r.State)
+	}
+	requests := fake.Requests()
+	f.clock.Add(time.Minute) // past the 7 days, and the report's backoff
+	s.sendDue(context.Background())
+	if r := f.report(t, n); r.State != store.ReportExpired || fake.Requests() != requests {
+		t.Errorf("after 7 days of tries: %s, %d more requests", r.State, fake.Requests()-requests)
+	}
+}
+
+// A report stored while no key was set is sent when a key comes, however
+// long after.
+func TestAReportStoredLongBeforeAKeyIsStillSent(t *testing.T) {
+	f := newFixture(t)
+	n := f.storeReport(t, buggerID)
+	f.clock.Add(8 * 24 * time.Hour)
+	fake := orcatest.New(t)
 	f.sender(fake, time.Second).sendDue(context.Background())
-	if r := f.report(t, n); r.State != store.ReportExpired || fake.Requests() != 0 {
-		t.Errorf("report = %s, %d requests", r.State, fake.Requests())
+	if r := f.report(t, n); r.State != store.ReportSent || len(fake.Tasks()) != 1 {
+		t.Errorf("report = %s, %d tasks", r.State, len(fake.Tasks()))
 	}
 }
 

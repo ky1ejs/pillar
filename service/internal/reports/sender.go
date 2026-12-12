@@ -16,9 +16,10 @@ const (
 	// with each further try, up to maxRetry.
 	firstRetry = 5 * time.Second
 	maxRetry   = time.Hour
-	// MaxAge is how long a report is tried for. It is well inside the 30
-	// days Orca keeps an Idempotency-Key, so every retry of a request Orca
-	// did take finds the task it made rather than making another.
+	// MaxAge is how long a report is tried for, from its first try: only a
+	// try uses its Idempotency-Key. It is well inside the 30 days Orca keeps
+	// a key, so every retry of a request Orca did take finds the task it
+	// made rather than making another. A report never tried never expires.
 	MaxAge = 7 * 24 * time.Hour
 	// idle is the longest the sender sleeps with nothing due, in case a wake
 	// was missed.
@@ -29,7 +30,7 @@ const (
 type SenderStore interface {
 	DueReports(ctx context.Context, t time.Time) ([]store.Report, error)
 	NextReportAt(ctx context.Context) (time.Time, bool, error)
-	StartReportAttempt(ctx context.Context, number int64) (int, error)
+	StartReportAttempt(ctx context.Context, number int64, t time.Time) (int, error)
 	SettleReport(ctx context.Context, number int64, state, orcaTask string, next time.Time) error
 }
 
@@ -44,8 +45,8 @@ type Creator interface {
 // Bugger id, and with the body fixed when it arrived. So a retry after a
 // timeout, a 5xx or a restart, when Orca may have made the task already, gets
 // that task back (200) instead of a second one. The sender counts each try
-// in the store before the request. A report still unsent after MaxAge is
-// given up on, so no retry outlives Orca's memory of its key.
+// in the store before the request. A report still unsent MaxAge after its
+// first try is given up on, so no retry outlives Orca's memory of its key.
 type Sender struct {
 	Store SenderStore
 	Orca  Creator
@@ -126,12 +127,12 @@ func (s *Sender) sendDue(ctx context.Context) time.Duration {
 // about Orca as a whole, which pauses every report.
 func (s *Sender) send(ctx context.Context, r store.Report) bool {
 	now := s.Now()
-	if now.Sub(r.Received) > MaxAge {
+	if !r.FirstTried.IsZero() && now.Sub(r.FirstTried) > MaxAge {
 		s.settle(ctx, r.Number, store.ReportExpired, "", now)
 		s.Log.Error("report not sent to Orca in time; given up", "report", r.Number, "attempts", r.Attempts)
 		return true
 	}
-	attempt, err := s.Store.StartReportAttempt(ctx, r.Number)
+	attempt, err := s.Store.StartReportAttempt(ctx, r.Number, now)
 	if err != nil {
 		s.Log.Warn("recording a report attempt failed", "report", r.Number, "error", err)
 		return false

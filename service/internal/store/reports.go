@@ -38,6 +38,8 @@ type Report struct {
 	State    string
 	OrcaTask string
 	Attempts int
+	// FirstTried is when the sender first tried it, zero before that.
+	FirstTried time.Time
 }
 
 // ReportByBuggerID returns the number of the report with this Bugger id,
@@ -92,14 +94,17 @@ func (s *Store) AddReport(ctx context.Context, buggerID string, screenshots []st
 	return n, false, tx.Commit()
 }
 
-const reportColumns = "number, bugger_id, received_at, screenshots, task, orca_state, orca_task, attempts"
+const reportColumns = "number, bugger_id, received_at, screenshots, task, orca_state, orca_task, attempts, first_tried_at"
 
 func scanReport(row interface{ Scan(...any) error }) (Report, error) {
 	var r Report
-	var received int64
+	var received, firstTried int64
 	var shots string
-	err := row.Scan(&r.Number, &r.BuggerID, &received, &shots, &r.Task, &r.State, &r.OrcaTask, &r.Attempts)
+	err := row.Scan(&r.Number, &r.BuggerID, &received, &shots, &r.Task, &r.State, &r.OrcaTask, &r.Attempts, &firstTried)
 	r.Received = time.Unix(received, 0)
+	if firstTried != 0 {
+		r.FirstTried = time.Unix(firstTried, 0)
+	}
 	if shots != "" {
 		r.Screenshots = strings.Split(shots, ",")
 	}
@@ -147,14 +152,39 @@ func (s *Store) NextReportAt(ctx context.Context) (time.Time, bool, error) {
 	return time.Unix(at.Int64, 0), true, nil
 }
 
-// StartReportAttempt counts one more try at sending a report and returns the
-// new count. The sender calls it before each request, so a crash mid-request
-// still counts the try.
-func (s *Store) StartReportAttempt(ctx context.Context, number int64) (int, error) {
+// StartReportAttempt counts one more try at sending a report at t, records
+// t as its first try if it is one, and returns the new count. The sender
+// calls it before each request, so a crash mid-request still counts the try.
+func (s *Store) StartReportAttempt(ctx context.Context, number int64, t time.Time) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,
-		"UPDATE reports SET attempts = attempts + 1 WHERE number = ? RETURNING attempts", number).Scan(&n)
+		`UPDATE reports SET attempts = attempts + 1,
+		 first_tried_at = CASE first_tried_at WHEN 0 THEN ? ELSE first_tried_at END
+		 WHERE number = ? RETURNING attempts`, t.Unix(), number).Scan(&n)
 	return n, err
+}
+
+// ReserveReportNumbers makes sure no report is numbered n or below from now
+// on: the reports folder may hold folders from a database since replaced,
+// whose numbers a fresh database would assign again.
+func (s *Store) ReserveReportNumbers(ctx context.Context, n int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var seq int64
+	err = tx.QueryRowContext(ctx, "SELECT seq FROM sqlite_sequence WHERE name = 'reports'").Scan(&seq)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		_, err = tx.ExecContext(ctx, "INSERT INTO sqlite_sequence (name, seq) VALUES ('reports', ?)", n)
+	case err == nil && seq < n:
+		_, err = tx.ExecContext(ctx, "UPDATE sqlite_sequence SET seq = ? WHERE name = 'reports'", n)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SettleReport records where a pending report's task stands: state, the

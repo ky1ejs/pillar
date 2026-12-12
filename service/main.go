@@ -88,7 +88,7 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	go func() { fd.Run(bgCtx); close(feedDone) }()
 	go func() { sc.Run(bgCtx); close(snoozeDone) }()
 	defer func() { stopBg(); <-feedDone; <-snoozeDone }()
-	intake, sender, err := newReports(st, cfg, log)
+	intake, sender, err := newReports(ctx, st, cfg, log)
 	if err != nil {
 		return err
 	}

@@ -49,8 +49,18 @@ func TestAddReportNumbersAndRollsBack(t *testing.T) {
 	if due, _ := s.DueReports(ctx, at); len(due) != 1 || due[0].Number != 1 {
 		t.Fatalf("due at the start = %v", due)
 	}
-	if a, err := s.StartReportAttempt(ctx, 1); a != 1 || err != nil {
+	if a, err := s.StartReportAttempt(ctx, 1, at.Add(time.Second)); a != 1 || err != nil {
 		t.Fatalf("attempt = %d %v", a, err)
+	}
+	// The first try's time stays put on later tries.
+	if a, _ := s.StartReportAttempt(ctx, 1, at.Add(time.Hour)); a != 2 {
+		t.Fatalf("second attempt = %d", a)
+	}
+	if r, _, _ := s.Report(ctx, 1); !r.FirstTried.Equal(at.Add(time.Second)) {
+		t.Errorf("first tried = %v", r.FirstTried)
+	}
+	if r, _, _ := s.Report(ctx, 2); !r.FirstTried.IsZero() {
+		t.Errorf("untried report's first try = %v", r.FirstTried)
 	}
 	s.SettleReport(ctx, 1, ReportPending, "", at.Add(time.Hour))
 	if next, ok, _ := s.NextReportAt(ctx); !ok || !next.Equal(at.Add(time.Minute)) {
@@ -64,5 +74,32 @@ func TestAddReportNumbersAndRollsBack(t *testing.T) {
 	}
 	if next, ok, _ := s.NextReportAt(ctx); !ok || !next.Equal(at.Add(time.Hour)) {
 		t.Errorf("next = %v %v", next, ok)
+	}
+}
+
+func TestReserveReportNumbers(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "pillar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	at := time.Unix(1_800_000_000, 0)
+	task := func(int64) ([]byte, error) { return []byte("{}"), nil }
+	place := func(int64) error { return nil }
+	if err := s.ReserveReportNumbers(ctx, 0); err != nil { // nothing to reserve
+		t.Fatal(err)
+	}
+	if err := s.ReserveReportNumbers(ctx, 9); err != nil { // a fresh database
+		t.Fatal(err)
+	}
+	if n, _, _ := s.AddReport(ctx, "a", nil, at, task, place); n != 10 {
+		t.Fatalf("first number = %d, want 10", n)
+	}
+	if err := s.ReserveReportNumbers(ctx, 4); err != nil { // never goes back
+		t.Fatal(err)
+	}
+	if n, _, _ := s.AddReport(ctx, "b", nil, at, task, place); n != 11 {
+		t.Fatalf("second number = %d, want 11", n)
 	}
 }
