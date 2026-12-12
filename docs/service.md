@@ -1,6 +1,6 @@
 # Mail service
 
-`service/` is Pillar's mail service, a Go module (`github.com/ky1ejs/pillar/service`) that runs in Docker on the NAS. It will decide notifications and run snooze (FOUNDING.md). This page lists its settings, its endpoints and where it may connect. Each change to the service that adds a setting, an endpoint or an outbound host documents it here.
+`service/` is Pillar's mail service, a Go module (`github.com/ky1ejs/pillar/service`) that runs in Docker on the NAS. It decides notifications and pushes them, and will run snooze (FOUNDING.md). This page lists its settings, its endpoints and where it may connect. Each change to the service that adds a setting, an endpoint or an outbound host documents it here.
 
 ## Build and test
 
@@ -22,7 +22,7 @@
 | `PILLAR_VIP_FILE` | `/data/vip.md` | The VIP list for the [notification rules](#notification-rules), in Keep.md's format. A missing file is an empty list. |
 | `PILLAR_DIGEST_LABEL` | `Digest` | The name of the Gmail label whose mail the notification rules ignore (D6). |
 
-A value that doesn't parse stops the service at start with an error naming the variable. Sign-in's variables are under [Sign-in](#sign-in).
+A value that doesn't parse stops the service at start with an error naming the variable. Sign-in's variables are under [Sign-in](#sign-in), and the APNs key's under [Pushes](#pushes).
 
 ## Logs
 
@@ -38,6 +38,9 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 - `feed_skipped`: messages the change feed gave up on, with their id, a reason code (`handler_error` or `metadata_error`) and the time. Both tables are pruned after 7 days.
 - `muted_senders`: senders muted with "less like this" (FR-8), by lower-cased address.
 - `sent_to`: whether the account has sent mail to an address, and when that was last asked of Gmail (DR rule 2).
+- `devices`: registered APNs device tokens, one row per token, with the app's id for the install and the environment (`sandbox` or `production`).
+- `push_deliveries`: each push claimed for a device, by message id, device id and kind (`alert` or `sync`), so a retried message never pushes twice to one device.
+- `notified`: each message that alerted, with its level, reason code and time (FR-9). This and `push_deliveries` are pruned after 7 days.
 
 ## Change feed
 
@@ -50,13 +53,13 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 
 A 404 from `history.list` means the stored id is older than Gmail keeps: the feed stores the current id and hands on nothing from the gap. A network error, a 429, a 5xx, a 401 that a fresh token did not cure, a rate-limit 403, or a failure to get an access token that is not a sign-out (Google's token endpoint answering 5xx or unreachable, or refusing the client) waits 5 seconds, doubling to at most 5 minutes, before the next try, and logs one warning per try. While signed out (sign-in off, or no usable token) each poll gets `token.ErrSignedOut`; the feed makes no request and waits for the next interval or, when sign-in is on, for a sign-in to store a token (`auth.Session.Wait`), whichever comes first.
 
-A message that keeps failing does not block later mail. A handler error (unless the handler marks it `feed.Transient`, as a passing failure of something it depends on rather than of the message), or a `messages.get` answer that is a 4xx other than 404 and not retryable (a 400 or a plain 403, say), counts one failed attempt for that message. At `PILLAR_FEED_MAX_ATTEMPTS` (default 5) failed attempts the feed records the message in `feed_skipped`, logs one error line with its id, the reason code and the attempt count (nothing from the message), never hands it on, and carries on with later messages and the history id. Until then each failure stops the poll as before. Retryable errors (the list above), sign-out, a cancelled context and any other failure that is not an answer from Gmail (a response cut off mid-body, a token error) never count, and a 401 is one of the retryable errors. A skipped message is not offered again, even after a restart.
+A message that keeps failing does not block later mail. A handler error (unless the handler marks it `feed.Transient`, as a passing failure of something it depends on rather than of the message, or `feed.Backoff`, which is `feed.Transient` that also backs off like a retryable Gmail error), or a `messages.get` answer that is a 4xx other than 404 and not retryable (a 400 or a plain 403, say), counts one failed attempt for that message. At `PILLAR_FEED_MAX_ATTEMPTS` (default 5) failed attempts the feed records the message in `feed_skipped`, logs one error line with its id, the reason code and the attempt count (nothing from the message), never hands it on, and carries on with later messages and the history id. Until then each failure stops the poll as before. Retryable errors (the list above), sign-out, a cancelled context and any other failure that is not an answer from Gmail (a response cut off mid-body, a token error) never count, and a 401 is one of the retryable errors. A skipped message is not offered again, even after a restart.
 
 The Gmail client (`service/internal/gmail`) takes its access token from a `token.Source` (`service/internal/token`), and makes only these calls, all within `gmail.modify`: `users.getProfile`, `history.list`, `messages.get` with `format=metadata`, `messages.list` with a search query (ids only), `threads.get` with `format=minimal` and a `fields` mask of message ids and label ids (so no snippet), `messages.modify`, `threads.modify`, `labels.list` and `labels.create`. Tests run it against the fake Gmail in `service/internal/gmail/gmailtest`.
 
 ## Notification rules
 
-`service/internal/rules` decides, for each message the change feed hands on, whether it notifies: `silent`, `normal`, or `time_sensitive` (FOUNDING.md, FR-1 to FR-4, FR-8, D6, D7). It logs one `notification decision` line per message with the message id, the level (`notify`) and a reason code, and nothing else. Nothing is pushed yet.
+`service/internal/rules` decides, for each message the change feed hands on, whether it notifies: `silent`, `normal`, or `time_sensitive` (FOUNDING.md, FR-1 to FR-4, FR-8, D6, D7). It logs one `notification decision` line per message with the message id, the level (`notify`) and a reason code, and nothing else. [Pushes](#pushes) sends what it decides.
 
 The rules run in this order, and the first that matches decides:
 
@@ -85,9 +88,57 @@ Gmail's `IMPORTANT` label counts for nothing (D7). Rules 1 to 3 come first so th
 - **Offers are neither:** a subject that also names `N% off`, a sale, saving, deal, offer, discount, promo, coupon, voucher or referral, or says `add a`, is no exception, so "Your trip is confirmed - add a car for less" and "Plan your itinerary: 30% off flights" stay silent.
 - **No-reply senders:** the address's local part, or one of its `-`, `_`, `.` or `+` separated parts, is `noreply`, `no-reply`, `no_reply`, `no.reply`, `donotreply` or `do-not-reply` (with any of those separators).
 - **Digest label:** matched by name, without regard to case, among the mailbox's user labels. Its id is looked up at most once an hour, so a label made or renamed takes effect within the hour. The rule sees only a label already on the message when the feed first reads it; the digest labeller runs on a timer, so it often hasn't labelled new mail yet, and this is tracked as an open question (D6).
-- **Muting:** `Rules.MuteSender` adds a sender to `muted_senders`. Its HTTP endpoint comes with the APNs work.
+- **Muting:** `Rules.MuteSender` adds a sender to `muted_senders`. [`POST /v1/mute`](#post-v1mute) calls it.
 
 A Gmail or store error leaves the message with the change feed, which offers it again on the next poll. Only Gmail refusing with a 400 the thread or search this message asked for counts toward `PILLAR_FEED_MAX_ATTEMPTS`; a 401 or 403 is about the account's access, not the message. A store error, a failed label lookup and a Gmail error that is no answer (a network or token error) are marked `feed.Transient`; a retryable error or a sign-out stays one through the wrapping, so the feed backs off as usual.
+
+## Pushes
+
+`service/internal/notify` is the change feed's handler. For each new inbox message it asks the [notification rules](#notification-rules), then sends every registered device an alert if they pass it, and a silent push whatever they decide, so the app syncs (FR-33). `service/internal/apns` sends them to Apple over HTTP/2, through `egress.NewClient()` like every outbound call: `api.push.apple.com` for production tokens, `api.sandbox.push.apple.com` for sandbox tokens.
+
+### Variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PILLAR_APNS_KEY_FILE` | none | The APNs auth key: the `.p8` file Apple issues. Keep it apart from the data volume. |
+| `PILLAR_APNS_KEY_ID` | none | The key's ten-character id. |
+| `PILLAR_APNS_TEAM_ID` | none | The developer team's ten-character id. |
+| `PILLAR_APNS_TOPIC` | `dev.kylejs.pillar` | The app's bundle ID, which APNs takes as the topic. |
+
+The first three come as a set. With none of them set, pushes are off: the service starts, logs one warning saying so, logs each decision and sends nothing. With only some set, or a key file that isn't a PKCS #8 P-256 key, the service refuses to start. No APNs key exists yet (FOUNDING.md, "Before the notifications goal"), so nothing here has talked to Apple; the tests use a fake APNs that speaks only HTTP/2 and checks each provider token.
+
+### What a push holds (FR-5, NFR-5)
+
+No mail content passes through Apple. An alert's payload has exactly these keys, and a test fails on any other:
+
+```json
+{"aps": {"alert": {"title": "New mail"}, "mutable-content": 1, "interruption-level": "time-sensitive"}, "message_id": "18c0ffee"}
+```
+
+`interruption-level` is `time-sensitive` for a time-sensitive decision and `active` for a normal one. The title is a fixed placeholder that the app's notification service extension replaces with the sender and subject, fetched from Gmail on the phone (FR-6). Headers: `apns-push-type: alert`, `apns-priority: 10`, `apns-topic`, `apns-expiration` a day ahead, and `apns-collapse-id` set to the message id, so a repeat replaces the alert on the phone rather than showing twice.
+
+The silent push is `{"aps": {"content-available": 1}}` with `apns-push-type: background`, `apns-priority: 5` (APNs requires 5 for background pushes) and `apns-expiration` an hour ahead.
+
+### Delivery: at most once per message and device
+
+Each push is claimed in `push_deliveries` (message id, device id, kind) before it is sent. With several devices, each is sent to in turn, and one failing doesn't stop the rest:
+
+- **APNs took it (200):** the claim stands. A later retry of the same message skips that device.
+- **The device is gone** (410, or 400 `BadDeviceToken`): the token is removed from `devices`, unless the app has registered a new one since, and the message carries on. It is no error.
+- **APNs refused the push** (413, or a 400 about the payload or headers): the claim is released and the handler returns an error about the message, which counts toward `PILLAR_FEED_MAX_ATTEMPTS`.
+- **A passing failure** (APNs unreachable or timing out, 429, 5xx, a 403 about the key, or a 400 about the topic or path, which are the service's settings): the claim is released and the handler returns the error marked `feed.Backoff`, so the feed backs off and offers the message again without counting it. The retry sends only to the devices that didn't take it.
+
+So a device never gets one message's alert twice from a retry. A crash between the claim and APNs's answer loses that push rather than repeating it; a timeout whose push did land is released and may repeat once, which the collapse id folds into the first alert. The alert is recorded in `notified` once the first device takes it, with the decision's level, reason code and the time; a retry never adds a second record. With no device registered, or pushes off, nothing alerts and nothing is recorded.
+
+`Notifier.Alert(ctx, messageID, decision)` is the one call that sends a message's alert to every device and records it, for the snooze scheduler to call with a returning thread's newest message id.
+
+### The provider token
+
+APNs authenticates the service with an ES256 JWT signed with the `.p8` key (header `alg` and `kid`, claims `iss` the team id and `iat`), built with the standard library alone. It is reused for 50 minutes and then replaced, inside Apple's window: no older than 60 minutes, and replaced no more often than every 20. An `ExpiredProviderToken` answer drops a token at least 20 minutes old, so the next push signs a new one.
+
+### Logs
+
+Pushes log the message id, the push kind, APNs's status and reason, and a device as the first 8 hex digits of its token's SHA-256. Never a device token, the provider token or the key, and never mail.
 
 ## Shutdown
 
@@ -188,6 +239,55 @@ Sign-ins run one at a time, and each code is remembered by its SHA-256 for an ho
 
 **No authentication.** Like every endpoint in this goal, both have no auth of their own: the service is reachable only over the tailnet (FOUNDING.md, D15), and that is the boundary. Anyone on the tailnet can post a code. What limits that is `PILLAR_GOOGLE_ACCOUNT`: a code for another account is refused and its grant revoked, so set it in every deployment. Requiring `application/json` keeps a web page in a tailnet browser from posting a code cross-site, since that needs a CORS preflight the service never answers.
 
+### `PUT /v1/devices/{id}`
+
+Registers the phone's APNs device token with this service, so it gets pushes. This is not Apple's developer device registration, which nothing here does. `{id}` is the app's own id for its install, such as a UUID: 1 to 64 letters, digits, `-` or `_`. The body is JSON:
+
+```json
+{"token": "<APNs device token, hex>", "environment": "sandbox"}
+```
+
+`environment` is `sandbox` for a development build and `production` for TestFlight and the App Store. The token is stored lower-cased. Registering the id again replaces its token and environment; a token registered under another id moves to this one, so one phone is pushed to once. Answers 204.
+
+### `DELETE /v1/devices/{id}`
+
+Removes a device, so it gets no more pushes. Answers 204, whether or not it was registered.
+
+### `POST /v1/mute`
+
+"Less like this" (FR-8): mutes a sender, through the rules' `MuteSender`, so their later mail never alerts.
+
+```json
+{"sender": "Pat Example <pat@example.com>"}
+```
+
+`sender` is a bare address or a `From` value, up to 512 characters. Answers 204. The address is never logged.
+
+### `GET /v1/notified`
+
+The weekly list (FR-9): every message that alerted, oldest first, as ids, levels, reason codes and times only.
+
+```json
+{"since": "2026-12-01T12:00:00Z", "notified": [{"message_id": "18c0ffee", "level": "time_sensitive", "reason": "vip", "at": "2026-12-05T09:30:00Z"}]}
+```
+
+`?since=` takes an RFC 3339 time. Without it, or earlier than a week ago, the list starts a week ago, since older records are pruned.
+
+### Refusals
+
+The four endpoints above share these refusals, as `{"error": "<reason>"}`:
+
+| Status | `error` | Why |
+|---|---|---|
+| 400 | `bad_request` | Not one JSON object with only the documented fields. |
+| 400 | `bad_device_id`, `bad_token`, `bad_environment`, `bad_sender`, `bad_since` | That field is malformed. A token must be 64 to 200 hex digits, an even count. |
+| 413 | `body_too_large` | The body is over 4 KiB. |
+| 415 | `json_required` | A body's `Content-Type` isn't `application/json`. |
+| 500 | `store_error` | The database failed; the cause is logged. |
+| 503 | `not_configured` | The endpoints weren't wired (tests only). |
+
+**No authentication.** As for sign-in, the boundary is the tailnet (FOUNDING.md, D15): anyone who can reach the service can register a device, which would then get ids and levels but never mail, mute a sender, or read the notified list. Requiring JSON keeps a web page in a tailnet browser from posting cross-site, and `PUT` and `DELETE` need a CORS preflight the service never answers.
+
 ## Egress allow list
 
 Every outbound HTTP client in the service comes from `egress.NewClient()` in `service/internal/egress`. Its transport refuses, before any connection opens, a request that isn't `https` or whose host isn't one of these exactly:
@@ -205,6 +305,7 @@ The client also:
 
 - refuses every redirect, so a listed host can't send it somewhere else;
 - ignores `HTTPS_PROXY` and the other proxy variables, since a proxy would see every destination;
-- times out each request after 30 seconds.
+- times out each request after 30 seconds;
+- negotiates HTTP/2 over TLS, as the default transport it copies does (`ForceAttemptHTTP2`), which APNs requires. A test checks this against an HTTP/2-only server.
 
 A test parses every other non-test file in `service/` and fails if one makes its own `http.Client` or `http.Transport` value (a literal, `new`, or a non-pointer variable or field), uses `http.DefaultClient`, `http.Get` and the like, dials or opens a packet socket with `net` or `crypto/tls`, under any import name, or imports a package that dials for itself (`net/smtp`, `net/rpc`, `net/rpc/jsonrpc`, `log/syslog`, `net/http/httputil`). It checks names, not types, so it is a tripwire rather than proof. Changing the list needs Kyle's approval (FOUNDING.md, "Asks Kyle first"); update this table and the test in `egress_test.go` with it.
