@@ -89,7 +89,7 @@ func TestDeliveriesAndNotified(t *testing.T) {
 		t.Errorf("since a second later = %v", got)
 	}
 
-	s.MarkEmitted(ctx, "m1", day)
+	s.SetFeedPassed(ctx, day.Add(time.Hour))
 	s.PrunePushes(ctx, day.Add(time.Hour))
 	if got, _ := s.NotifiedSince(ctx, time.Time{}); len(got) != 1 || got[0].MessageID != "m2" {
 		t.Errorf("after pruning = %v", got)
@@ -144,49 +144,86 @@ func TestSettleAndUnknownFailures(t *testing.T) {
 	}
 }
 
-// A claim is pruned only once the feed has finished its message, however old.
-func TestPrunePushesKeepsClaimsOfUnfinishedMessages(t *testing.T) {
+// A claim older than the cutoff is pruned only once the change feed has
+// finished a poll begun after it; until then it is kept however old.
+func TestPrunePushesWaitsForTheFeedToPass(t *testing.T) {
 	ctx := context.Background()
 	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
 	old := time.Unix(1_800_000_000, 0)
 	later := old.Add(30 * 24 * time.Hour)
-	for _, id := range []string{"retrying", "emitted", "skipped"} {
-		s.ClaimDelivery(ctx, id, "phone", "alert", old)
+	cutoff := later.Add(-7 * 24 * time.Hour)
+	claimed := func(id string) bool {
+		t.Helper()
+		ok, _, err := s.ClaimDelivery(ctx, id, "phone", "alert", later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok {
+			s.ReleaseDelivery(ctx, id, "phone", "alert")
+		}
+		return !ok
 	}
-	s.MarkEmitted(ctx, "emitted", old)
-	s.Skip(ctx, "skipped", "handler_error", old)
-	if err := s.PrunePushes(ctx, later.Add(-7*24*time.Hour)); err != nil {
+	s.ClaimDelivery(ctx, "m1", "phone", "alert", old)
+
+	// No poll finished yet: kept.
+	if err := s.PrunePushes(ctx, cutoff); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]bool{"retrying": false, "emitted": true, "skipped": true} {
-		if ok, _, _ := s.ClaimDelivery(ctx, id, "phone", "alert", later); ok != want {
-			t.Errorf("%s: claimed again = %v, want %v", id, ok, want)
-		}
+	if !claimed("m1") {
+		t.Fatal("a claim was pruned before the feed finished any poll")
 	}
-	// A message finished after the cutoff keeps its claim too.
-	s.ClaimDelivery(ctx, "recent", "phone", "alert", old)
-	s.MarkEmitted(ctx, "recent", later)
-	s.PrunePushes(ctx, later.Add(-time.Hour))
-	if ok, _, _ := s.ClaimDelivery(ctx, "recent", "phone", "alert", later); ok {
-		t.Error("a claim for a message finished after the cutoff was pruned")
+	// The last finished poll began in the claim's second, so the claim may
+	// be of a message it hadn't listed yet: kept.
+	s.SetFeedPassed(ctx, old)
+	if s.PrunePushes(ctx, cutoff); !claimed("m1") {
+		t.Fatal("a claim the feed has not passed was pruned")
+	}
+	// Passed, but newer than the cutoff: kept.
+	s.SetFeedPassed(ctx, later)
+	if s.PrunePushes(ctx, old); !claimed("m1") {
+		t.Fatal("a claim newer than the cutoff was pruned")
+	}
+	// Passed and older than the cutoff: pruned.
+	if s.PrunePushes(ctx, cutoff); claimed("m1") {
+		t.Fatal("a claim the feed passed a month ago was kept")
 	}
 }
 
-// Forgetting a message's feed record forgets its claims in the same step.
-func TestFeedPrunesTakeClaimsWithThem(t *testing.T) {
+// The claims a snooze return makes are kept while it is still being alerted,
+// however old; claims of the same message from before the return are not.
+func TestPrunePushesKeepsAReturnStillBeingAlerted(t *testing.T) {
 	ctx := context.Background()
 	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
-	old := time.Unix(1_800_000_000, 0)
-	for _, id := range []string{"emitted", "skipped"} {
-		s.ClaimDelivery(ctx, id, "phone", "alert", old)
+	day := time.Unix(1_800_000_000, 0)
+	back := day.Add(time.Hour)
+	later := back.Add(30 * 24 * time.Hour)
+	s.PutSnooze(ctx, "t1", back, day)
+	z, _, _ := s.GetSnooze(ctx, "t1")
+	s.ClaimDelivery(ctx, "m1", "phone", "alert", day) // the feed's, before the return
+	if ok, _, _ := s.ChooseReturn(ctx, z, []string{"m1"}, "m1", back); !ok {
+		t.Fatal("ChooseReturn did not hold")
 	}
-	s.MarkEmitted(ctx, "emitted", old)
-	s.Skip(ctx, "skipped", "handler_error", old)
-	s.PruneEmitted(ctx, old.Add(time.Hour))
-	s.PruneFailures(ctx, old.Add(time.Hour))
-	for _, id := range []string{"emitted", "skipped"} {
-		if ok, _, _ := s.ClaimDelivery(ctx, id, "phone", "alert", old); !ok {
-			t.Errorf("%s: claim outlived the feed's record", id)
+	if ok, _ := s.AdvanceSnooze(ctx, z, SnoozeReturned, "m1", back); !ok {
+		t.Fatal("AdvanceSnooze did not move")
+	}
+	s.ClaimDelivery(ctx, "m1", "pad", "alert", back)
+	s.ClaimDelivery(ctx, "m1", "pad", "snooze:1", back)
+	s.SetFeedPassed(ctx, later)
+	s.PrunePushes(ctx, later.Add(-7*24*time.Hour))
+	for _, c := range []struct {
+		device, kind string
+		kept         bool
+	}{{"phone", "alert", false}, {"pad", "alert", true}, {"pad", "snooze:1", true}} {
+		if ok, _, _ := s.ClaimDelivery(ctx, "m1", c.device, c.kind, later); ok == c.kept {
+			t.Errorf("%s %s: kept %v, want %v", c.device, c.kind, !ok, c.kept)
 		}
+	}
+	z.State = SnoozeReturned
+	if ok, _ := s.AdvanceSnooze(ctx, z, SnoozeDone, "m1", later); !ok {
+		t.Fatal("AdvanceSnooze to done did not move")
+	}
+	s.PrunePushes(ctx, later.Add(-7*24*time.Hour))
+	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "pad", "snooze:1", later); !ok {
+		t.Error("a done return's claim was kept")
 	}
 }

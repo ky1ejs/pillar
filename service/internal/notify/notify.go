@@ -53,8 +53,9 @@ const (
 // DefaultMaxUnknownFailures is MaxUnknownFailures's default.
 const DefaultMaxUnknownFailures = 5
 
-// retention is how long the notified list is kept, and how long after the
-// change feed finishes with a message its delivery claims are kept.
+// retention is how long the notified list is kept, and the least time a
+// delivery claim is kept; a claim the feed or a snooze return may still try
+// again is kept longer (store.PrunePushes).
 const retention = 7 * 24 * time.Hour
 
 // Notifier is the change feed's handler. Rules, Store and Log are required.
@@ -132,9 +133,8 @@ const ReasonSnooze rules.Reason = "snooze"
 // nothing, at the level of the first. Otherwise the message's arrival was
 // the feed's, and this is a reminder claimed by the return time, once per
 // return. Either way a retried return never alerts a device twice. Claims
-// of messages the feed finished over the retention ago are pruned first, as
-// Handle does, so an old arrival alert can't silence the return. Errors are
-// Alert's.
+// past the retention that nothing will try again are pruned first, as Handle
+// does, so an old arrival alert can't silence the return. Errors are Alert's.
 func (n *Notifier) SnoozeAlert(ctx context.Context, messageID string, returnAt time.Time, arrival bool) error {
 	if err := n.Store.PrunePushes(ctx, n.clock().Add(-retention)); err != nil {
 		return feed.Transient(err)

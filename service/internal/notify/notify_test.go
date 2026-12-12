@@ -177,13 +177,18 @@ func TestOneDeviceFailingNeitherBlocksNorRepeats(t *testing.T) {
 	}
 }
 
-// TestRetriedMessageKeepsItsClaimsPastRetention is the review's probe: the
-// pad keeps failing, the clock moves past the retention, another message
-// prunes, and the retry of m1 must not alert the phone again. Once the feed
-// has finished m1, its claims go with the next prune.
+// TestRetriedMessageKeepsItsClaimsPastRetention is the task's probe: the pad
+// fails in passing, so the feed retries m1 and finishes no poll meanwhile;
+// the clock moves past the retention, another message prunes, and the retry
+// of m1 must not alert the phone again. Once the feed has finished a poll
+// begun after m1's claims, they go with the next prune past the retention.
 func TestRetriedMessageKeepsItsClaimsPastRetention(t *testing.T) {
 	h := newHarness(t, phone, pad)
 	ctx := context.Background()
+	// The feed's last finished poll began before m1 arrived.
+	if err := h.store.SetFeedPassed(ctx, h.now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable"})
 	if err := h.n.Handle(ctx, mail("m1", vipAddr)); !feed.IsTransient(err) {
 		t.Fatalf("err = %v, want a passing failure", err)
@@ -195,14 +200,14 @@ func TestRetriedMessageKeepsItsClaimsPastRetention(t *testing.T) {
 	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	if got := h.alerts(); len(got[phone.Token]) != 2 || len(got[pad.Token]) != 2 {
-		t.Errorf("alerts = %v, want m1 and m2 once per device", got)
-	}
-	if got := h.alerts()[phone.Token]; got[0] != "m1:time-sensitive" || got[1] != "m2:time-sensitive" {
+	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive", "m2:time-sensitive"}) {
 		t.Errorf("phone alerts = %v, want m1 once and m2 once", got)
 	}
-	// The feed finishes m1; a week later its claims are pruned.
-	if err := h.store.MarkEmitted(ctx, "m1", h.now); err != nil {
+	if got := h.alerts()[pad.Token]; !slices.Equal(got, []string{"m2:time-sensitive", "m1:time-sensitive"}) {
+		t.Errorf("pad alerts = %v, want m2, then m1 on the retry", got)
+	}
+	// The feed finishes a poll begun now; past the retention, m1's claims go.
+	if err := h.store.SetFeedPassed(ctx, h.now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	h.now = h.now.Add(retention + time.Hour)
@@ -210,7 +215,7 @@ func TestRetriedMessageKeepsItsClaimsPastRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ok, _, _ := h.store.ClaimDelivery(ctx, "m1", phone.ID, "alert", h.now); !ok {
-		t.Error("m1's claims survived the feed finishing it a week ago")
+		t.Error("m1's claims survived the feed passing it over a week ago")
 	}
 }
 
@@ -580,57 +585,14 @@ func TestSnoozeAlertIsOncePerReturn(t *testing.T) {
 // A feed alert older than the retention, whose feed record is gone, never
 // silences a return that takes the arrival over, even with no mail handled
 // since to prune it.
-// TestStaleClaimOfADroppedMessageDoesNotSilenceAReturn is the reachable case:
-// the feed alerted the phone, a passing failure kept it retrying, and the
-// message left the inbox (a snooze) before the retry, so the feed dropped it.
-// Two weeks later the return takes the message over, and the phone must get
-// it.
-func TestStaleClaimOfADroppedMessageDoesNotSilenceAReturn(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t, phone, pad)
-	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable"})
-	if err := h.n.Handle(ctx, mail("m1", vipAddr)); !feed.IsTransient(err) {
-		t.Fatalf("err = %v, want a passing failure", err)
-	}
-	if err := h.store.MarkDropped(ctx, "m1", h.now); err != nil { // what the feed does on the retry
-		t.Fatal(err)
-	}
-	h.now = h.now.Add(2 * retention)
-	if err := h.n.Handle(ctx, mail("m2", vipAddr)); err != nil {
-		t.Fatal(err)
-	}
-	// The return picks m1 as the scheduler does. The feed's record of m1
-	// makes the return a reminder, claimed apart from the stale arrival claim.
-	if _, err := h.store.PutSnooze(ctx, "m1", h.now, h.now); err != nil {
-		t.Fatal(err)
-	}
-	z, _, err := h.store.GetSnooze(ctx, "m1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	held, arrival, err := h.store.ChooseReturn(ctx, z, []string{"m1"}, "m1", h.now)
-	if err != nil || !held {
-		t.Fatalf("ChooseReturn = %v, %v", held, err)
-	}
-	if err := h.n.SnoozeAlert(ctx, "m1", h.now, arrival); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range []store.Device{phone, pad} {
-		got := h.alerts()[d.Token]
-		if got[len(got)-1] != "m1:active" {
-			t.Errorf("%s alerts = %v, want the return's last", d.ID, got)
-		}
-	}
-}
-
 func TestStaleArrivalClaimDoesNotSilenceAReturn(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t, phone)
 	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
 		t.Fatal(err)
 	}
-	// The feed finished the message when it alerted.
-	if err := h.store.MarkEmitted(ctx, "m1", h.now); err != nil {
+	// The feed goes on finishing polls, with no new mail.
+	if err := h.store.SetFeedPassed(ctx, h.now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	h.now = h.now.Add(retention + 24*time.Hour)
@@ -639,6 +601,94 @@ func TestStaleArrivalClaimDoesNotSilenceAReturn(t *testing.T) {
 	}
 	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive", "m1:active"}) {
 		t.Errorf("alerts = %v, want the arrival's, then the return's", got)
+	}
+}
+
+// The feed alerted the phone for m1, a passing failure on the pad kept it
+// retrying, and m1 left the inbox (a snooze) before the retry, so the feed
+// dropped it with no record and went on. Two weeks later the return takes
+// m1's arrival over, as for a message the feed never handled, and every
+// device gets it.
+func TestStaleClaimOfADroppedMessageDoesNotSilenceAReturn(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, phone, pad)
+	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable"})
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); !feed.IsTransient(err) {
+		t.Fatalf("err = %v, want a passing failure", err)
+	}
+	// The retry finds m1 out of the inbox, drops it, and the poll finishes.
+	if err := h.store.SetFeedPassed(ctx, h.now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(2 * retention)
+	if _, err := h.store.PutSnooze(ctx, "m1", h.now, h.now); err != nil {
+		t.Fatal(err)
+	}
+	z, _, err := h.store.GetSnooze(ctx, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, arrival, err := h.store.ChooseReturn(ctx, z, []string{"m1"}, "m1", h.now)
+	if err != nil || !held || !arrival {
+		t.Fatalf("ChooseReturn = %v, %v, %v; want held, the arrival", held, arrival, err)
+	}
+	if err := h.n.SnoozeAlert(ctx, "m1", h.now, arrival); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive", "m1:active"}) {
+		t.Errorf("phone alerts = %v, want the feed's, then the return's", got)
+	}
+	if got := h.alerts()[pad.Token]; !slices.Equal(got, []string{"m1:active"}) {
+		t.Errorf("pad alerts = %v, want the return's", got)
+	}
+}
+
+// A return whose alert fails in passing on one device is retried past the
+// retention, with the feed finishing polls meanwhile: the device that took
+// the return's alert never gets it twice. Once the return is done, its
+// claims go.
+func TestReturnRetriedPastRetentionKeepsItsClaims(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, phone, pad)
+	if _, err := h.store.PutSnooze(ctx, "t1", h.now, h.now); err != nil {
+		t.Fatal(err)
+	}
+	z, _, _ := h.store.GetSnooze(ctx, "t1")
+	if held, _, err := h.store.ChooseReturn(ctx, z, []string{"m1"}, "m1", h.now); err != nil || !held {
+		t.Fatalf("ChooseReturn = %v, %v", held, err)
+	}
+	if moved, err := h.store.AdvanceSnooze(ctx, z, store.SnoozeReturned, "m1", h.now); err != nil || !moved {
+		t.Fatalf("AdvanceSnooze = %v, %v", moved, err)
+	}
+	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable"})
+	if err := h.n.SnoozeAlert(ctx, "m1", z.ReturnAt, true); !feed.IsTransient(err) {
+		t.Fatalf("err = %v, want a passing failure", err)
+	}
+	h.now = h.now.Add(retention + 24*time.Hour)
+	if err := h.store.SetFeedPassed(ctx, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.n.SnoozeAlert(ctx, "m1", z.ReturnAt, true); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	for _, d := range []store.Device{phone, pad} {
+		if got := h.alerts()[d.Token]; !slices.Equal(got, []string{"m1:active"}) {
+			t.Errorf("%s alerts = %v, want the return's once", d.ID, got)
+		}
+	}
+	z.State = store.SnoozeReturned
+	if moved, err := h.store.AdvanceSnooze(ctx, z, store.SnoozeDone, "m1", h.now); err != nil || !moved {
+		t.Fatalf("AdvanceSnooze = %v, %v", moved, err)
+	}
+	h.now = h.now.Add(retention + time.Hour)
+	if err := h.store.SetFeedPassed(ctx, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.PrunePushes(ctx, h.now.Add(-retention)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, _ := h.store.ClaimDelivery(ctx, "m1", phone.ID, "alert", h.now); !ok {
+		t.Error("a done return's claims were kept")
 	}
 }
 

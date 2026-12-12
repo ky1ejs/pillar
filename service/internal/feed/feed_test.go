@@ -574,42 +574,88 @@ func TestBackoffHandlerErrorBacksOffAndNeverCounts(t *testing.T) {
 	}
 }
 
-// A message the feed alerted for, then drops on a retry (gone, or out of the
-// inbox), is recorded, so its delivery claims age out; one the feed never
-// pushed for is not recorded.
-func TestDroppedMessageIsRecordedOnlyIfItWasPushedFor(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t)
-	h.poll()
-	h.gmail.Deliver(msg("pushed1", "INBOX"))
-	h.gmail.Deliver(msg("quiet1", "INBOX"))
-	f := h.feed()
-	f.Handle = func(ctx context.Context, m gmail.Message) error {
-		if m.ID == "pushed1" {
-			h.store.ClaimDelivery(ctx, m.ID, "phone", "alert", time.Now())
-			return Transient(errors.New("another device is unavailable"))
-		}
-		return Transient(errors.New("unavailable"))
-	}
-	if err := f.Poll(ctx); err == nil {
-		t.Fatal("poll succeeded though the handler failed")
-	}
-	for _, id := range []string{"pushed1", "quiet1"} {
-		if err := h.gmail.GmailClient().ModifyMessage(ctx, id, nil, []string{"INBOX"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	h.poll()
-	if ok, _ := h.store.Emitted(ctx, "pushed1"); !ok {
-		t.Error("a dropped message the feed pushed for was not recorded")
-	}
-	if ok, _ := h.store.Emitted(ctx, "quiet1"); ok {
-		t.Error("a dropped message the feed never pushed for was recorded")
-	}
-	if err := h.store.PrunePushes(ctx, time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if ok, _, _ := h.store.ClaimDelivery(ctx, "pushed1", "phone", "alert", time.Now()); !ok {
-		t.Error("the dropped message's claim was never pruned")
+// Each way the feed can stop working on a message, after a try that claimed
+// a push and failed in passing: the claim is kept while the feed may still
+// try the message again, however old, and goes with the retention once the
+// feed has finished a poll begun after it.
+func TestClaimsAgeOutOnlyOnceTheFeedHasPassedTheMessage(t *testing.T) {
+	const week = 7 * 24 * time.Hour
+	for _, c := range []struct {
+		name string
+		exit func(h *harness) // what happens between the failed try and the next poll
+		ok   func(m gmail.Message) error
+		max  int  // MaxAttempts
+		done bool // the next poll finishes the message
+	}{
+		{name: "handled", done: true},
+		{name: "skipped", max: 1, ok: func(gmail.Message) error { return errors.New("refused") }, done: true},
+		{name: "gone", exit: func(h *harness) { h.gmail.FailNext(0, http.StatusNotFound) }, done: true},
+		{name: "out of the inbox", exit: func(h *harness) {
+			if err := h.gmail.GmailClient().ModifyMessage(context.Background(), "m1", nil, []string{"INBOX"}); err != nil {
+				h.t.Fatal(err)
+			}
+		}, done: true},
+		{name: "history expired", exit: func(h *harness) { h.gmail.Expire() }, done: true},
+		{name: "still retrying", ok: func(gmail.Message) error { return Backoff(errors.New("unavailable")) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newHarness(t)
+			clock := time.Unix(1_800_000_000, 0)
+			tries := 0
+			f := h.feed()
+			f.now = func() time.Time { return clock }
+			f.MaxAttempts = c.max
+			f.Handle = func(ctx context.Context, m gmail.Message) error {
+				tries++
+				if tries == 1 {
+					// The first try pushes to the phone and fails in passing.
+					h.store.ClaimDelivery(ctx, m.ID, "phone", "sync", clock)
+					return Backoff(errors.New("another device is unavailable"))
+				}
+				if c.ok != nil {
+					return c.ok(m)
+				}
+				return nil
+			}
+			kept := func() bool {
+				t.Helper()
+				if err := h.store.PrunePushes(ctx, clock.Add(-week)); err != nil {
+					t.Fatal(err)
+				}
+				free, _, err := h.store.ClaimDelivery(ctx, "m1", "phone", "sync", clock)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if free {
+					h.store.ReleaseDelivery(ctx, "m1", "phone", "sync")
+				}
+				return !free
+			}
+			if err := f.Poll(ctx); err != nil {
+				t.Fatal(err)
+			}
+			h.gmail.Deliver(msg("m1", "INBOX"))
+			clock = clock.Add(time.Minute)
+			if err := f.Poll(ctx); !IsTransient(err) {
+				t.Fatalf("first try: %v, want a passing failure", err)
+			}
+			// A month passes with the service stopped: another message's
+			// prune must not take the claim before the feed is back to it.
+			clock = clock.Add(30 * 24 * time.Hour)
+			if !kept() {
+				t.Fatal("the claim was pruned before the feed came back to the message")
+			}
+			if c.exit != nil {
+				c.exit(h)
+			}
+			err := f.Poll(ctx)
+			if c.done != (err == nil) {
+				t.Fatalf("poll after a month: %v", err)
+			}
+			if got := kept(); got == c.done {
+				t.Errorf("after the poll: claim kept %v, want %v", got, !c.done)
+			}
+		})
 	}
 }

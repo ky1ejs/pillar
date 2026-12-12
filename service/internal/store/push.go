@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -212,40 +214,55 @@ func (s *Store) NotifiedSince(ctx context.Context, t time.Time) ([]Notified, err
 	return out, rows.Err()
 }
 
-// MarkDropped records that the change feed stopped offering a message it
-// never finished (it was deleted, or left the inbox, before a retry), so its
-// delivery claims age out like a finished message's. It does so only if the
-// message has an alert claim, meaning the feed already alerted for it: the
-// record is the same as MarkEmitted's, which tells a snooze return that the
-// arrival alert was the feed's. A message the feed never pushed for is left
-// alone, so a return that takes it over still sends its arrival alert.
-func (s *Store) MarkDropped(ctx context.Context, messageID string, t time.Time) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO feed_emitted (message_id, emitted_at)
-		 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM push_deliveries WHERE message_id = ?1 AND kind = 'alert')
-		 ON CONFLICT DO NOTHING`, messageID, t.Unix())
-	return err
+// FeedPassedKey is the kv key of the time, in Unix seconds, the change feed
+// last began a poll that it then finished: every message that arrived before
+// it has been handled, given up or left behind, and the feed will never offer
+// it again.
+const FeedPassedKey = "feed.passed_at"
+
+// SetFeedPassed records that the change feed has passed every message that
+// arrived before t (FeedPassedKey).
+func (s *Store) SetFeedPassed(ctx context.Context, t time.Time) error {
+	return s.Set(ctx, FeedPassedKey, strconv.FormatInt(t.Unix(), 10))
 }
 
-// PrunePushes forgets alerts recorded before t, and the delivery claims of
-// messages the change feed finished (emitted or skipped) before t. A claim for
-// a message the feed has not finished is kept however old it is: the feed
-// retries a passing failure without limit, and a retry that finds no claim
-// would push again to a device that already took the message. The finish time
-// is read from feed_emitted and feed_skipped in the same statement, not
-// guessed from the claim's age. PruneEmitted and PruneFailures delete a
-// message's claims together with its feed record, so none outlives it.
+// PrunePushes forgets alerts recorded before t, and the delivery claims made
+// before t that nothing will try again. A claim is kept while either might:
+//
+//   - the change feed, until it finishes a poll begun after the claim
+//     (SetFeedPassed). It retries a passing failure without limit, and the
+//     retry, even after a restart, must find the claims of the try before;
+//     with no poll finished yet, every claim is kept;
+//   - a snooze return still being alerted (state returned), for the claims
+//     made since it returned.
+//
+// Every other claim goes once it is older than t, however the message left
+// the feed: emitted, skipped, gone, out of the inbox, or behind an expired
+// history id.
 func (s *Store) PrunePushes(ctx context.Context, before time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM push_deliveries WHERE message_id IN
-		   (SELECT message_id FROM feed_emitted WHERE emitted_at < ?1
-		    UNION SELECT message_id FROM feed_skipped WHERE skipped_at < ?1)`, before.Unix()); err != nil {
+	var passed string
+	err = tx.QueryRowContext(ctx, "SELECT value FROM kv WHERE key = ?", FeedPassedKey).Scan(&passed)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
 		return err
+	default:
+		at, err := strconv.ParseInt(passed, 10, 64)
+		if err != nil {
+			return fmt.Errorf("store: %s holds %q: %w", FeedPassedKey, passed, err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM push_deliveries WHERE claimed_at < min(?, ?)
+			 AND NOT EXISTS (SELECT 1 FROM snoozes z WHERE z.state = ? AND z.message_id = push_deliveries.message_id
+			   AND z.updated_at <= push_deliveries.claimed_at)`,
+			before.Unix(), at, SnoozeReturned); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM notified WHERE notified_at < ?", before.Unix()); err != nil {
 		return err
