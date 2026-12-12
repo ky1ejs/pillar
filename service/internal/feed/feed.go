@@ -7,8 +7,8 @@
 //     so a crash or a failed handler means the next poll sees them again;
 //   - each handled message is recorded in the store, so that next poll skips
 //     the ones already handled, even after a restart;
-//   - with the history id, the time the poll began is stored
-//     (store.SetFeedPassed): the feed never offers a message that arrived
+//   - with the history id, the poll's start is stored (store.BeginFeedPass,
+//     store.FinishFeedPass): the feed never offers a message that arrived
 //     before it again, so only then may that message's push claims age out.
 //
 // Logs carry message ids, history ids and counts only, never a header value.
@@ -199,7 +199,10 @@ func (f *Feed) Poll(ctx context.Context) error {
 
 	// Every message that arrived before this poll began is in its history,
 	// so once the poll finishes the feed has passed them all.
-	began := f.now()
+	pass, err := f.Store.BeginFeedPass(ctx, f.now())
+	if err != nil {
+		return err
+	}
 	var added []string
 	seen := map[string]bool{}
 	latest, page := start, ""
@@ -244,7 +247,7 @@ func (f *Feed) Poll(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := f.Store.SetFeedPassed(ctx, began); err != nil {
+	if err := f.Store.FinishFeedPass(ctx, pass); err != nil {
 		return err
 	}
 	if err := f.Store.PruneEmitted(ctx, f.now().Add(-emittedRetention)); err != nil {
@@ -328,7 +331,10 @@ func (f *Feed) failed(ctx context.Context, id, reason string, err error) error {
 // restart stores the mailbox's current history id without emitting anything.
 // Every message that arrived before it, handled or not, is passed for good.
 func (f *Feed) restart(ctx context.Context, level slog.Level, msg, old string) error {
-	began := f.now()
+	pass, err := f.Store.BeginFeedPass(ctx, f.now())
+	if err != nil {
+		return err
+	}
 	id, err := f.Gmail.Profile(ctx)
 	if err != nil {
 		return err
@@ -336,7 +342,7 @@ func (f *Feed) restart(ctx context.Context, level slog.Level, msg, old string) e
 	if err := f.Store.SetHistoryID(ctx, id); err != nil {
 		return err
 	}
-	if err := f.Store.SetFeedPassed(ctx, began); err != nil {
+	if err := f.Store.FinishFeedPass(ctx, pass); err != nil {
 		return err
 	}
 	f.Log.Log(ctx, level, msg, "old_history_id", old, "history_id", id)
