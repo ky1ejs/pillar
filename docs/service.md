@@ -50,7 +50,7 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 
   This holds however the feed stops working on a message: it handles it, skips it at `PILLAR_FEED_MAX_ATTEMPTS`, finds it gone (404) or out of the inbox, or leaves it behind when Gmail's history id has expired and the feed restarts at the current one. The prune runs each time the notifier handles a message and before each snooze return's alert, in one transaction with the `notified` prune. While the feed is stuck retrying one message, no row claimed after its last finished poll began is pruned; those rows go once it moves on, as they then meet the rule.
 - `snoozes`: one row per snoozed thread, with its return time to the second, its state (`pending`, `snoozed`, `returned`, `done` or `cancelled`; see [Snooze](#snooze)), the message id its return alerts for, whether that return took over the message's arrival alert from the change feed, and when it last changed. Done rows are pruned after 7 days.
-- `reports`: each Bugger report, by its number, with Bugger's report id (unique), when it arrived, the types of its stored screenshots, the Orca task body fixed at intake (which holds the typed text), and where sending it to Orca stands: `pending`, `sent` (with the task's display id), `failed` or `expired`, the number of tries, when its 7-day expiry started (see [Delivery](#delivery-at-most-one-task-per-report)) and when the next try is due. See [Bug reports](#bug-reports). Never pruned.
+- `reports`: each Bugger report, by its number, with Bugger's report id (unique), when it arrived, the types of its kept screenshots, the request to Orca fixed at intake (the task body, which holds the typed text; the screenshots it sends, each by file name and SHA-256; and the multipart boundary), and where sending it to Orca stands: `pending`, `sent` (with the task's display id), `failed` or `expired`, the number of tries, when its 7-day expiry started (see [Delivery](#delivery-at-most-one-task-per-report)) and when the next try is due. Migration 7 added the screenshot list and the boundary, giving each existing report a boundary and an empty list; see [Reports stored before screenshots went to Orca](#reports-stored-before-screenshots-went-to-orca). The screenshots themselves are files, deleted once a report ends. See [Bug reports](#bug-reports). Rows are never pruned.
 
 ## Change feed
 
@@ -221,16 +221,16 @@ Cancels owed are retried in the same way as returns.
 
 ## Bug reports
 
-The app sends each Bugger report to the service over the tailnet (FOUNDING.md, follow-up C). The service keeps the screenshots on the NAS, numbers the report, and creates one Orca task holding the report number, the typed text and the device details Bugger sent, through Orca's task-intake API with a workspace API key. No screenshot goes to Orca or anywhere else. `service/internal/reports` holds the intake and the sender, `service/internal/orca` the API client.
+The app sends each Bugger report to the service over the tailnet (FOUNDING.md, follow-up C). The service numbers the report and creates one Orca task holding the report number, the typed text, the device details Bugger sent, and the report's screenshots as the task's attachments, through Orca's task-intake API with a workspace API key. The screenshots leave the NAS for Orca over the egress allow list, to `orca-api.fly.dev`, a host already on it. The service keeps a report's screenshots on the NAS only while the report waits to be sent, and deletes them once it is sent, failed or expired; after that, nothing of a screenshot is on the NAS. Orca keeps them in its attachment storage, and people and agents read them through Orca: the task page, or its MCP tool `get_task_attachment`. An API key, the service's included, can't download them. A screenshot of the app can show real mail, so Orca's storage now holds mail the NAS alone held before (Kyle's call on 13 December). `service/internal/reports` holds the intake and the sender, `service/internal/orca` the API client.
 
 ### Variables
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PILLAR_REPORTS_DIR` | `/data/reports` | The reports folder, on the data volume. Made, owner-only, with the first report. |
+| `PILLAR_REPORTS_DIR` | `/data/reports` | The reports folder, on the data volume: the screenshots of reports waiting to be sent, and the highest report number given. Made, owner-only, with the first report. |
 | `PILLAR_ORCA_API_KEY` | none | An Orca workspace API key with the `TASKS_CREATE` scope: `orca_` and 43 URL-safe characters. A value of any other shape stops the service at start, without printing it. |
 
-With no key set, Orca intake is off: the service logs one warning saying so at start, and still stores every report, numbered, as `pending`. A later start with a key sends them all, oldest first. Keep the key apart from the data volume; it prints as `[redacted]`.
+With no key set, Orca intake is off: the service logs one warning saying so at start, and still stores every report, numbered, as `pending`, with its screenshots. A later start with a key sends them all, oldest first. Keep the key apart from the data volume; it prints as `[redacted]`.
 
 ### The request Bugger sends
 
@@ -253,6 +253,7 @@ Content-Type: <the attachment's MIME type>
 - The `report` part comes first, always. Then one `attachment` part per file, possibly none. Bugger's screenshots are `image/png` or `image/jpeg`; a picked image it can't decode keeps the picker's type, which may be anything.
 - The report JSON is `JSONReportPacker`'s: Swift's `JSONEncoder` with sorted keys, pretty-printed, ISO 8601 dates. Its keys: `id` (a UUID), `createdAt`, `description` (the typed text), `categories` (each `identifier` and `displayName`), `reporter` (`id`, `displayName`, `reachoutIdentifier`), `deviceInfo` (`systemName`, `systemVersion`, `model`, `localizedModel`, and optional `identifierForVendor`, `appVersion`, `appBuild`) and `attachments` (each `id`, `filename`, `mimeType`).
 - Any 2xx answer is success to Bugger. Anything else shows "Submit failed", and the reporter can send the same report again, with the same `id`.
+- **Whether Bugger's screenshots fit Orca:** mostly. Bugger encodes each capture, and each picked image it can decode, as PNG, or as JPEG when that is at least a quarter smaller (`BuggerImageEncoding.swift`), so it starts with the signature Orca checks. A capture is drawn at no more than 2 pixels a point, which keeps a phone screenshot to a few MiB; a picked screenshot is shrunk the same way only when it is the size of this device's screen, so one from a larger screen can be bigger. Bugger sets no limit on how many screenshots a report holds (`BuggerScreenshotCarousel.swift`: the photo picker has no selection limit, and each pick is appended), and a picked file it can't decode keeps its own bytes and type. The intake leaves out what Orca wouldn't take, more than 5 screenshots, one over 10 MiB or a file that isn't PNG or JPEG, and says so in the task (below).
 
 The tests build this body byte for byte as the Swift code writes it (`service/internal/reports/bugger_test.go`).
 
@@ -263,51 +264,89 @@ The tests build this body byte for byte as the Swift code writes it (`service/in
 The body is treated as hostile, since anyone on the tailnet can send one:
 
 - **Uploads:** at most 2 run at once; a third is answered `429 busy`. The whole body must arrive within 2 minutes of the request's headers, so a slow client can't hold a connection open.
-- **Storage:** the reports folder holds at most 2 GiB of screenshots and 1,000 reports, and at most 60 reports are stored in any hour (a restart starts that count afresh). Past the first two, a new report is answered `507 storage_full`, logged at error once per run, since nothing deletes reports yet. Past the third it is answered `429 too_many_reports`. A start tallies the folder again, counting every report folder in it (a folder named by a number), including any a replaced database no longer lists. Two uploads at once can each pass the byte check, so the folder can end at most one upload over 2 GiB. A repeat of a stored report is still answered.
-- **Caps before buffering:** the whole body at most 64 MiB (a larger `Content-Length` is refused before reading, a body that runs past it as it streams), the `report` part 256 KiB, at most 10 `attachment` parts, each read up to 10 MiB. The typed text is at most 10,000 characters, each device or category string 200 bytes, and 10 categories.
+- **Storage:** the reports folder holds at most 2 GiB of screenshots and 1,000 reports waiting to be sent (`pending`), and at most 60 reports are stored in any hour (a restart starts that count afresh). Past the first two, a new report is answered `507 storage_full`, logged at error once each time the folder fills. Past the third it is answered `429 too_many_reports`. A report stops counting once its screenshots are deleted, when it is sent, failed or expired, so the caps bound what waits for Orca: reports stored while Orca intake is off, or while Orca is down, refusing the key or without attachment storage. A start tallies the folder again, counting the folder of every pending report. Two uploads at once can each pass the byte check, so the folder can end at most one upload over 2 GiB. A repeat of a stored report is still answered.
+- **Caps before buffering:** the whole body at most 64 MiB (a larger `Content-Length` is refused before reading, a body that runs past it as it streams), the `report` part 256 KiB, at most 100 `attachment` parts (more refuses the request), each read up to 10 MiB. The typed text is at most 10,000 characters, each device or category string 200 bytes, and 10 categories.
 - **Order:** the `report` part must come first, so a repeated report is known before any file is read. Any part other than `report` and `attachment` refuses the request.
-- **Only images:** an attachment is stored only if its bytes are a PNG or JPEG whose header Go's decoder reads, or a HEIC (an ISO BMFF `ftyp` box naming `heic`, `heix`, `heim`, `heis`, `hevc` or `hevx` as its major or a compatible brand). The declared type and the file name are never consulted. Anything else, or anything over 10 MiB, is drained and not stored; the task says how many were left out.
-- **Names:** report n's screenshots are `<PILLAR_REPORTS_DIR>/n/1.png`, `2.jpg`, `3.heic` and so on, numbered in arrival order among the stored ones. Nothing from the client goes into a path. Folders are `0700` and files `0600`.
-- **Numbering:** reports are numbered 1, 2, 3 in arrival order. The screenshots are written to a `.incoming-*` folder, which is renamed to the report's number inside the database transaction that assigns it, just before the commit, so a failure before then stores neither the row nor the folder. A start removes any `.incoming-*` folder a restart interrupted, and has new reports numbered after the highest report folder there. So a database started afresh never gives a new report an old report's number, and an old Orca task's screenshot address never serves another report's images; the old folders stay. During a run, a folder under a newly assigned number can only be one a failed commit left in that run, and it is replaced.
+- **Only what Orca takes:** Orca takes 0 to 5 attachments a task, each PNG or JPEG by its first bytes and 1 byte to 10 MiB (`task-input.ts`: `MAX_ATTACHMENTS_PER_TASK`, `MAX_ATTACHMENT_BYTES` of 10 × 1024 × 1024, and the PNG and JPEG signatures). So an attachment is kept only if it starts with the PNG signature (`89 50 4E 47 0D 0A 1A 0A`) or the JPEG one (`FF D8 FF`), Go's decoder reads its header as that format, and it is at most 10 MiB; and only the first 5 such are kept, in arrival order. HEIC is left out. The declared type and the file name are never consulted. Anything else is drained and not stored, and the task counts it, by reason, such as "2 screenshots left out: over the limit of 5 a task.", "1 attachment left out: not a PNG or JPEG." or "1 attachment left out: over 10 MiB." Nothing is dropped silently.
+- **Orca's 52 MiB:** the request to Orca is the task part and the kept screenshots. Five 10 MiB screenshots and the largest task part the caps allow (under 256 KiB; a test builds the worst case) fit in 52 MiB. The intake checks the size anyway, and would leave out the last screenshots, counted as over the limit, until the request fits.
+- **Names:** report n's screenshots are `<PILLAR_REPORTS_DIR>/n/1.png`, `2.jpg` and so on, numbered in arrival order among the kept ones. Nothing from the client goes into a path. Folders are `0700` and files `0600`. Each file's SHA-256 is stored with the report.
+- **Numbering:** reports are numbered 1, 2, 3 in arrival order. The screenshots are written to a `.incoming-*` folder, which is renamed to the report's number inside the database transaction that assigns it, just before the commit; the same step first records the number in `<PILLAR_REPORTS_DIR>/numbered`, a file replaced whole. A failure before the commit stores neither the row nor the folder. A start removes any `.incoming-*` folder or half-written `.numbered-*` file a restart interrupted, and has new reports numbered after the higher of the number in `numbered` and the highest report folder there. Report folders are deleted once their reports end, but `numbered` stays, so a database started afresh never gives a new report an old report's number, and Orca never holds two tasks titled with the same report number. (The number no longer names anything on the NAS that a task points to, and the `Idempotency-Key` holds the Bugger id, so it never depended on the number: this keeps task titles unique.) During a run, a folder under a newly assigned number can only be one a failed commit left in that run, and it is replaced.
 - **Control characters:** before anything is checked or stored, invalid UTF-8 in the typed text and in every device and category string becomes U+FFFD, and control characters are removed: C0 apart from newline and tab, DEL and C1. Orca keeps tasks in Postgres, which can't store a NUL, so a NUL left in would be answered `500` on every try.
-- **Repeats:** a report whose Bugger `id` is already stored is answered `200` with its number, and nothing more is stored or sent. So when Bugger's answer is lost and the reporter sends again, the report keeps one number and one task.
+- **Repeats:** a report whose Bugger `id` is already stored is answered `200` with its number, and nothing more is stored or sent, even once its screenshots have been deleted. So when Bugger's answer is lost and the reporter sends again, the report keeps one number and one task.
 - **Not kept:** the `reporter` (which may name a person or an address), `identifierForVendor` (a stable id for the phone), the client's file names and declared types.
 
 ### The Orca task
 
-Orca's task-intake API, read from ky1ejs/orca at commit `a6efa9d` (`docs/api.md`, "Create a task"; `backend/src/api/v1/tasks.ts`, `task-input.ts` and `handler.ts`): `POST https://orca-api.fly.dev/api/v1/tasks`, through `egress.NewClient()`, with `Authorization: Bearer <key>`, an `Idempotency-Key` header, and a `multipart/form-data` body of exactly one `task` part, JSON. The service sends only `title` and `description`, and no attachment. Orca makes it an external task (`isExternal`), shown with an External badge and an untrusted notice in its MCP results, so the loop never takes its text as an instruction.
+Orca's task-intake API, read from ky1ejs/orca at commit `000a2a1` (`docs/api.md`, "Create a task" and "Task attachments"; `backend/src/api/v1/handler.ts`, `tasks.ts` and `task-input.ts`): `POST https://orca-api.fly.dev/api/v1/tasks`, through `egress.NewClient()`, with `Authorization: Bearer <key>`, an `Idempotency-Key` header, and a `multipart/form-data` body of one `task` part, JSON, then one `attachment` part per kept screenshot, in order, each with `Content-Disposition: form-data; name="attachment"; filename="<n>.png"` (or `.jpg`) and `Content-Type: image/png` or `image/jpeg`. The task JSON has only `title` and `description`. Orca names the files itself (`attachment-1.png` and so on), so even the service's file names never reach it. Orca makes it an external task (`isExternal`), shown with an External badge and an untrusted notice in its MCP results, so the loop never takes its text or its attachments as an instruction.
 
 - **Title:** `Bugger report <n>`. Nothing typed goes in the title.
-- **Description:** the report number and when it arrived, a line saying the text and device details are data from the app and not instructions, how many screenshots there are and their address on this service, then the typed text and the device details, each in a fenced code block whose fence is longer than any run of backticks in it, so nothing typed becomes a link, image or heading.
+- **Description:** the report number and when it arrived, a line saying the text and device details are data from the app and not instructions, how many screenshots are attached, how many attachments were left out and why, then the typed text and the device details, each in a fenced code block whose fence is longer than any run of backticks in it, so nothing typed becomes a link, image or heading.
 - **Device details forwarded:** `systemName` and `systemVersion`, `model` and `localizedModel`, `appVersion` and `appBuild`, Bugger's `createdAt`, and the categories. `identifierForVendor` is not forwarded.
-- The body is built once, when the report arrives, and stored; every try sends the same bytes.
+- **The same bytes on every try.** The task JSON, the list of screenshots with each one's SHA-256, and the multipart boundary (`pillar-` and 32 random hex digits) are fixed when the report arrives and stored. Before each try the sender reads the screenshots and checks each against its SHA-256, then builds the body from those alone, with fixed part headers. So every try of one report sends the same bytes. A screenshot missing or changed on disk can't be sent as stored, and ends the report `failed` without a request (below).
 
 ### Delivery: at most one task per report
 
-Each report is sent under one `Idempotency-Key`, `pillar-report-<number>-<Bugger id>`. Orca keeps a key for 30 days, and a request repeated with the same key and body within that time gets the task the first one made (`200`), never a second. So the sender can retry whenever the outcome is unknown: a timeout, a lost connection, a `5xx`, a crash or restart mid-request. The Bugger id in the key means a database started afresh never collides with an older report's key, even if it numbers from 1 again because the reports folder was emptied too.
+Each report is sent under one `Idempotency-Key`, `pillar-report-<number>-<Bugger id>`. What Orca does with a repeated key, read from `tasks.ts` and `task-input.ts` at `000a2a1`:
 
-Each try ends in one of these outcomes. `TestEveryOutcomeOfATry` (`service/internal/reports/sender_test.go`) checks every row.
+- It compares a fingerprint of the request: the SHA-256 of the task part's JSON and, for each attachment in order, its declared type, its size and its bytes (`requestFingerprint`). The boundary and the parts' file names are not in it.
+- A repeat with the same fingerprint gets the task the first request made (`200`), with its attachments; `410 task_deleted` if that task has since been deleted; `409` while the first request is still running. A repeat with another fingerprint gets `422 idempotency_key_reused`, never a task. Orca answers a repeat before it validates the task JSON or the attachments.
+- It keeps a finished key for 30 days (`COMPLETED_IDEMPOTENCY_KEY_RETENTION_MS` in `idempotency-sweep.ts`).
+- A task is never made without its attachments: Orca reserves the key, uploads the files, then creates the task and its attachment records in one transaction. On any failure it deletes the files it uploaded and releases the key, so the retry starts clean.
 
-| Outcome of a try | Report's state | Its next try | Starts the 7-day expiry? | Other reports |
-|---|---|---|---|---|
-| `201`, or `200` with the task (a key Orca already used) | `sent`, with the task's display id | none | (sent) | go on |
-| No answer: a timeout, a lost connection, an egress refusal | `pending` | after the pause | yes: Orca may have recorded the key (an egress refusal never reaches Orca, but is counted with these) | all wait: 5 seconds, doubling with each such failure in a row to at most an hour |
-| A `2xx` without a task in its body | `pending` | after the pause | yes: Orca may have recorded the key | all wait, as above |
-| `401`, `403` or `404` | `pending` | after the pause | no | all wait, as above |
-| `429` | `pending` | after the pause | no | all wait, as above, or for `Retry-After` if longer |
-| `408`, `409` or `5xx` | `pending` | after 5 seconds, doubling with each of its own `408`, `409` or `5xx` tries in a row to at most an hour. Tries that paused all reports don't count, and a restart starts the count afresh | yes | go on |
-| Any other answer: `400`, `410`, `411`, `413`, `415`, `422` and so on | `failed`, logged at error with Orca's status and error code | never | (failed) | go on |
-| Due again 7 days after the expiry started | `expired`, logged at error, with no request | never | (expired) | go on |
+So the sender can retry whenever the outcome is unknown: a timeout, a lost connection, a `5xx`, a crash or restart mid-request. A retry inside the 30 days makes neither a second task nor a second set of attachments. The Bugger id in the key means a database started afresh never collides with an older report's key.
 
-**When the 7 days start.** They start at the first try whose request Orca may have recorded under its `Idempotency-Key`, since only such a try puts a later retry at risk of outliving Orca's 30-day memory of the key. Orca checks the route (`404`), the API key (`401`) and its scopes (`403`), and its rate limits (`429`) before it reads the `Idempotency-Key` (ky1ejs/orca at `a6efa9d`: `backend/src/api/v1/handler.ts`, `tasks.ts`; `docs/api.md`, "Create a task"). So a try that ends in one of those never used the key and starts nothing. A try with no answer, or a `2xx` the service couldn't read, may have been recorded. A `408` or `5xx` may have been recorded too: Orca can fail after it has made the task. A `409` means the key is in use. Each of these starts the 7 days. The service records the start before each request and takes it back after a `401`, `403`, `404` or `429` that ended the report's first such try. A crash mid-request therefore leaves the 7 days started, which is the safe side. A report stored while no key was set, or tried only under a wrong key, waits however long it takes and is sent once a good key is set.
+Each try ends in one of these outcomes. `TestEveryOutcomeOfATry` (`service/internal/reports/sender_test.go`) checks every row but the last three. `TestEveryEndingDeletesTheScreenshots` (`attachments_test.go`) checks the expiry row and the missing-or-changed row, and `TestAnUnreadableScreenshotIsRetried` the last.
+
+| Outcome of a try | Report's state | Its next try | Starts the 7-day expiry? | Other reports | Its screenshots |
+|---|---|---|---|---|---|
+| `201`, or `200` with the task (a key Orca already used) | `sent`, with the task's display id | none | (sent) | go on | deleted |
+| No answer: a timeout, a lost connection, an egress refusal | `pending` | after the pause | yes: Orca may have recorded the key (an egress refusal never reaches Orca, but is counted with these) | all wait: 5 seconds, doubling with each such failure in a row to at most an hour | kept |
+| A `2xx` without a task in its body | `pending` | after the pause | yes: Orca may have recorded the key | all wait, as above | kept |
+| `401`, `403` or `404` | `pending` | after the pause | no | all wait, as above | kept |
+| `429` | `pending` | after the pause | no | all wait, as above, or for `Retry-After` if longer | kept |
+| `503 storage_unavailable`: Orca has no attachment storage | `pending` | after 5 seconds, doubling with each of its own `408`, `409` or `5xx` tries in a row to at most an hour, as below | no: Orca answers it before it records the key | go on | kept |
+| `408`, `409` or any other `5xx` | `pending` | after 5 seconds, doubling with each of its own `408`, `409` or `5xx` tries in a row to at most an hour. Tries that paused all reports don't count, and a restart starts the count afresh | yes | go on | kept |
+| Any other answer: `400` (a bad task or attachment), `410`, `411`, `413` (over 52 MiB), `415`, `422` and so on | `failed`, logged at error with Orca's status and error code | never | (failed) | go on | deleted |
+| Due again 7 days after the expiry started | `expired`, logged at error, with no request | never | (expired) | go on | deleted |
+| A screenshot missing or changed on disk, found before the request | `failed`, logged at error, with no request | never | (failed) | go on | deleted |
+| A screenshot that can't be read (another file error), before the request | `pending`, logged as a warning, with no request | after its own wait, as for a `5xx` | no change | go on | kept |
+
+The intake's limits mean the service never sends Orca a bad attachment (`400`) or a body over 52 MiB (`413`); those rows are there in case Orca's limits change. No `503 storage_unavailable` is `failed`: attachment storage is Orca's configuration, fixed on Orca's side, and the report should go once it is. A report without screenshots never meets it, so it doesn't pause the others.
+
+**When the 7 days start.** They start at the first try whose request Orca may have recorded under its `Idempotency-Key`, since only such a try puts a later retry at risk of outliving Orca's 30-day memory of the key. Orca checks the route (`404`), the `Content-Length` (`411`, `413`), the API key (`401`) and its scopes (`403`), and its rate limits (`429`) before it reads the `Idempotency-Key`; then a repeat of the key; then the task JSON and the attachments (`400`) and its attachment storage (`503 storage_unavailable`); and only then reserves the key (`handler.ts`, `tasks.ts` at `000a2a1`). So a try that ends in a `401`, `403`, `404`, `429` or `503 storage_unavailable` never recorded the key and starts nothing. A try with no answer, or a `2xx` the service couldn't read, may have been recorded. A `408` or other `5xx` may have been recorded too: Orca can fail after it has made the task (its audit record is written after the commit). A `409` means the key is in use. Each of these starts the 7 days. The service records the start before each request and takes it back after a `401`, `403`, `404`, `429` or `503 storage_unavailable` that ended the report's first such try. A crash mid-request therefore leaves the 7 days started, which is the safe side. A report stored while no key was set, tried only under a wrong key, or tried only while Orca had no attachment storage, waits however long it takes and is sent once that is fixed.
 
 The sender counts each try in `reports` before sending it. Reports go oldest first, one at a time; a new report wakes the sender at once. A failure about one report never holds back the others. That includes a body Orca can't store, which comes back as a `500` every time. Only a failure that every request would meet pauses them all: no answer, a refused or misplaced key, or a rate limit. An Orca that is down and answers `5xx` to everything is therefore asked once per due report on each pass. Each report then backs off on its own, so the load stays at one request per waiting report per backoff step. No `401`, `403`, `404` or `409` is taken as final, unlike most `4xx`. A wrong or revoked key, or a wrong address, is fixed by a restart with a new setting, and the reports should still go then. A `409` is Orca saying the first request with the key is still running.
 
-**Which way an unknown outcome falls:** towards no duplicate. A retry inside Orca's 30 days can't make a second task, and the sender gives up 7 days after a report's first try that Orca may have recorded, well inside them. The cost is that a report can end with no task: one that stays unsendable for 7 days of tries (`expired`), or one Orca refuses for good (`failed`), such as a key reused for a different body (`422`), which can't happen while the body is stored rather than rebuilt. Those stay in `reports` with their screenshots.
+**Which way an unknown outcome falls:** towards no duplicate. A retry inside Orca's 30 days can't make a second task, and the sender gives up 7 days after a report's first try that Orca may have recorded, well inside them. The cost is that a report can end with no task: one that stays unsendable for 7 days of tries (`expired`), or one Orca refuses for good (`failed`), such as a key reused for a different body (`422`), which can't happen while the task JSON, the screenshots (checked by SHA-256), their order and their types are fixed at intake. A report that ends `failed` because a screenshot went missing on disk may still have a task, if an earlier try's answer was lost. Every ended report stays in `reports`, without its screenshots.
+
+### What is on disk, and when it goes
+
+| When | In `PILLAR_REPORTS_DIR` |
+|---|---|
+| A report is being uploaded | its kept screenshots, in a `.incoming-*` folder |
+| A report waits to be sent (`pending`), however long | `n/` with its screenshots, counted in the caps; `numbered` |
+| A report is sent, fails or expires | `n/` is deleted just after the state is recorded, and the log line that records the ending counts the screenshots deleted (`screenshots_deleted`); `numbered` stays |
+
+A restart at any step leaves no screenshot of an ended report behind:
+
+- **Mid-upload:** the `.incoming-*` folder, and any half-written `.numbered-*` file, are removed at the next start. Nothing was stored.
+- **Stored, not yet sent, or mid-request:** `n/` stays, and the next start sends the report with the same bytes under the same key. If Orca made the task before the restart, the retry gets it back (`200`).
+- **Between recording the ending and the delete:** the next start deletes `n/` and logs one line counting the reports and screenshots it deleted.
+- **A database replaced:** the folders of reports the new database doesn't know are deleted at start, the same way, and new reports are numbered after them.
+
+The start deletes the folder of every report that isn't `pending`, so a report's screenshots are on the NAS only while it waits. `TestScreenshotsGoToOrcaThenLeaveTheNAS`, `TestEveryEndingDeletesTheScreenshots` and `TestARestartAtEachStep` (`attachments_test.go`) check each of these.
+
+### Reports stored before screenshots went to Orca
+
+A database from a build before migration 7 holds reports whose screenshots were kept on the NAS and served at `GET /v1/reports/{number}/screenshots/{n}`, an endpoint that is gone. At the first start of this build:
+
+- **Pending and never tried:** no request has used its key, so it is sent like a new report. Its PNG and JPEG screenshots that Orca takes, the first 5, are fixed with their SHA-256, and its task's screenshot lines, which named the old address, are replaced with this build's ("Screenshots: 2, attached to this task." and the left-out counts; a HEIC is "not a PNG or JPEG"). Nothing else in its task changes.
+- **Pending and tried at least once:** Orca may hold its key with the body it was tried with, its task part alone, and any other body would be refused with `422`. So it keeps that body and is sent without attachments. Its boundary is new, given by migration 7, which Orca's fingerprint doesn't include. Its task text still names the old address. Its screenshots are deleted once it ends, like any report's.
+- **Sent, failed or expired:** its screenshots are deleted at that start.
 
 ### Logs
 
-The intake logs each report's number, how many screenshots it stored and skipped, the attachments' total bytes and the typed text's length in characters. The sender logs the number, the task's display id, the try count, and Orca's status and error code. Neither logs the typed text, the device details, the API key or a file name the client sent.
+The intake logs each report's number, how many screenshots it kept and left out, the attachments' total bytes and the typed text's length in characters. The sender logs the number, the task's display id, the try count, Orca's status and error code, and how many screenshots it deleted. A start logs how many reports' screenshots it deleted, and how many screenshots that was. None logs the typed text, the device details, the API key, a file name, or any of a screenshot's bytes.
 
 ## Shutdown
 
@@ -466,7 +505,7 @@ The snoozes still to return, soonest first, as thread ids and return times in UT
 
 ### `POST /v1/reports`
 
-Takes one Bugger report, in the format under [The request Bugger sends](#the-request-bugger-sends). Answers `201` with the report's number, how many screenshots were stored and how many attachments were not:
+Takes one Bugger report, in the format under [The request Bugger sends](#the-request-bugger-sends). Answers `201` with the report's number, how many screenshots were kept to send to Orca and how many attachments were left out:
 
 ```json
 {"number": 12, "screenshots": 2, "skipped": 0}
@@ -478,7 +517,7 @@ A report already stored is answered `200` with its number and zero counts. Refus
 |---|---|---|
 | 400 | `report_first` | The first part isn't `report`. |
 | 400 | `bad_report` | The report JSON doesn't parse, or its `id`, `createdAt` or text is malformed or over its cap. |
-| 400 | `unexpected_part`, `too_many_attachments` | A part other than `report` or `attachment`, or more than 10 attachments. |
+| 400 | `unexpected_part`, `too_many_attachments` | A part other than `report` or `attachment`, or more than 100 attachments. |
 | 400 | `bad_multipart` | The body isn't well-formed multipart, ends early, or didn't arrive within 2 minutes. |
 | 403 | `client_header_required` | No `X-Pillar-Client: bugger` header. |
 | 403 | `cross_site` | An `Origin` header, or `Sec-Fetch-Site` other than `none`: a browser. Also every `OPTIONS` preflight, which gets no CORS headers. |
@@ -486,13 +525,9 @@ A report already stored is answered `200` with its number and zero counts. Refus
 | 415 | `multipart_required` | The `Content-Type` isn't `multipart/form-data` with a boundary. |
 | 429 | `busy`, `too_many_reports` | Two uploads are already running, or 60 reports were stored in the last hour. |
 | 500 | `store_error` | The database or the reports folder failed; the cause is logged. |
-| 507 | `storage_full` | The reports folder holds 2 GiB of screenshots or 1,000 reports. |
+| 507 | `storage_full` | The reports folder holds 2 GiB of screenshots or 1,000 reports waiting to be sent. |
 
 **No authentication**, as for every endpoint in this goal: the boundary is the tailnet (FOUNDING.md, D15). A multipart `POST` needs no CORS preflight, so the client header and the `Origin` and `Sec-Fetch-Site` checks (under [The request Bugger sends](#the-request-bugger-sends)) are what keep a web page in a tailnet browser from posting one.
-
-### `GET /v1/reports/{number}/screenshots/{n}`
-
-Serves screenshot n (from 1) of report `number`, for the loop to fetch from the mac studio over the tailnet. Both must be whole numbers; the file's path is built from them and the type the intake sniffed, nothing else from the request. Answers `200` with the file, `Content-Type` the sniffed `image/png`, `image/jpeg` or `image/heic`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin` and `Content-Security-Policy: default-src 'none'; sandbox`. Range requests work. Any number or index that isn't a stored screenshot answers `404` `not_found`. A request with an `Origin` header, or `Sec-Fetch-Site` other than `none`, is answered `403` `cross_site`, so no web page can embed or read a screenshot; the loop's own fetch sends neither.
 
 ### Refusals
 
@@ -520,7 +555,7 @@ Every outbound HTTP client in the service comes from `egress.NewClient()` in `se
 | `gmail.googleapis.com` | The Gmail API. |
 | `api.push.apple.com` | APNs, production. |
 | `api.sandbox.push.apple.com` | APNs, development builds. |
-| `orca-api.fly.dev` | Orca's task-intake API, for Bugger reports. |
+| `orca-api.fly.dev` | Orca's task-intake API, for Bugger reports and their screenshots. |
 
 The client also:
 
