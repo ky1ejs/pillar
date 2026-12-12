@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/mail"
 	"os"
 	"regexp"
 	"strings"
@@ -17,13 +18,20 @@ import (
 // maxVIPBytes bounds the VIP file, as homelab's keep list is bounded.
 const maxVIPBytes = 64 << 10
 
-// plainAddrRe is what an address must look like to be listed, or to go into a
-// Gmail search. Anything else (quotes, spaces, brackets, braces) could change
+// plainAddrRe is what an address must look like to go into a Gmail search.
+// Anything else (quotes, spaces, brackets, braces) could change
 // a search around it. Copied from homelab's gmail-mcp labeller.
 var plainAddrRe = regexp.MustCompile(`^[a-z0-9._%+=-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$`)
 
 // domainRe is a list item naming a whole domain, such as @example.com.
 var domainRe = regexp.MustCompile(`^@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$`)
+
+// isBareAddress reports whether item is one address alone, as net/mail
+// parses it, such as pat.o'brien@example.com, with no display name.
+func isBareAddress(item string) bool {
+	a, err := mail.ParseAddress(item)
+	return err == nil && a.Name == "" && strings.ToLower(a.Address) == item
+}
 
 // senderList is a set of senders: whole addresses, and domains that cover
 // their subdomains too.
@@ -52,7 +60,9 @@ func (l senderList) size() int { return len(l.addrs) + len(l.domains) }
 
 // parseList reads a list in Keep.md's format, as homelab's gmail-mcp parses
 // its keep list: only Markdown list items count ("- ", "* " or "+ "), each
-// holding one address or one @domain, matched without regard to case. Any
+// holding one address or one @domain, matched without regard to case. An
+// address is anything net/mail reads as one bare address, so one with an
+// apostrophe can be listed too. Any
 // other line is prose and is passed over. ignored counts the list items that
 // are neither, so a typo shows in the log.
 func parseList(r io.Reader) (l senderList, ignored int, err error) {
@@ -74,7 +84,7 @@ func parseList(r io.Reader) (l senderList, ignored int, err error) {
 		switch {
 		case domainRe.MatchString(item):
 			l.domains = append(l.domains, item[1:])
-		case plainAddrRe.MatchString(item):
+		case isBareAddress(item):
 			l.addrs[item] = true
 		default:
 			ignored++

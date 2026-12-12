@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/mail"
 	"regexp"
 	"slices"
@@ -113,10 +114,10 @@ func (r *Rules) clock() time.Time {
 // Handle decides for one message and logs the decision with the message id
 // and reason code only. It is the change feed's handler. An error leaves the
 // message for the feed to offer again. Only an error about this message
-// counts toward the feed's limit on attempts: Gmail refusing, with a 4xx, the
+// counts toward the feed's limit on attempts: Gmail refusing, with a 400, the
 // thread or search this message's sender or thread asked for. A store error,
-// a failed label lookup, and any Gmail error that is not such an answer (a
-// network error, a token error) are marked feed.Transient; a retryable Gmail
+// a failed label lookup, a 401 or 403, and any Gmail error that is no answer
+// (a network error, a token error) are marked feed.Transient; a retryable Gmail
 // error or a sign-out stays visible as one through the wrapping.
 func (r *Rules) Handle(ctx context.Context, m gmail.Message) error {
 	d, err := r.Decide(ctx, m)
@@ -181,12 +182,10 @@ func (r *Rules) Decide(ctx context.Context, m gmail.Message) (Decision, error) {
 
 	// DR rule 3 (FR-4): sign-in codes and bookings notify; bulk categories
 	// and no-reply senders stay silent.
-	subject := m.Header("Subject")
+	if reason, ok := exception(m.Header("Subject")); ok {
+		return Decision{Normal, reason}, nil
+	}
 	switch {
-	case signInCodeRe.MatchString(subject):
-		return Decision{Normal, ReasonSignInCode}, nil
-	case bookingRe.MatchString(subject):
-		return Decision{Normal, ReasonBooking}, nil
 	case slices.ContainsFunc(bulkCategories, m.HasLabel):
 		return Decision{Silent, ReasonBulkCategory}, nil
 	case isNoReply(sender):
@@ -199,28 +198,25 @@ func (r *Rules) Decide(ctx context.Context, m gmail.Message) (Decision, error) {
 
 // MuteSender mutes the sender of a From header value, or a bare address, so
 // their later mail stays silent (FR-8). It returns an error if from holds no
-// plain address.
+// address.
 func (r *Rules) MuteSender(ctx context.Context, from string) error {
 	addr := senderAddress(from)
 	if addr == "" {
-		return fmt.Errorf("rules: no plain sender address to mute")
+		return fmt.Errorf("rules: no sender address to mute")
 	}
 	return r.Store.MuteSender(ctx, addr, r.clock())
 }
 
-// senderAddress returns the lower-cased address in a From header, or "" if
-// it has none that looks like a plain address. Only a plain address is muted,
-// looked up or put into a search.
+// senderAddress returns the lower-cased address in a From header, as
+// net/mail parses it, or "" if it holds none. Mute, the VIP list and the
+// sent_to cache take it as it is, since they never build a query from it;
+// only the Gmail search asks for a plain address (wroteTo).
 func senderAddress(from string) string {
 	a, err := mail.ParseAddress(from)
 	if err != nil {
 		return ""
 	}
-	addr := strings.ToLower(a.Address)
-	if !plainAddrRe.MatchString(addr) {
-		return ""
-	}
-	return addr
+	return strings.ToLower(a.Address)
 }
 
 // digestLabel returns the digest label's id, or "" if the mailbox has no
@@ -276,8 +272,13 @@ func (r *Rules) wroteInThread(ctx context.Context, m gmail.Message) (bool, error
 
 // wroteTo reports whether the account's sent mail has ever gone to addr, as
 // homelab's gmail-mcp labeller asks it, caching the answer in the store.
-// addr has passed plainAddrRe, so it cannot change the search around it.
+// An address that fails plainAddrRe (quotes, spaces, braces, an apostrophe)
+// is never put into a search, where it could change the query around it: it
+// counts as not written to.
 func (r *Rules) wroteTo(ctx context.Context, addr string) (bool, error) {
+	if !plainAddrRe.MatchString(addr) {
+		return false, nil
+	}
 	now := r.clock()
 	wrote, checked, ok, err := r.Store.SentTo(ctx, addr)
 	if err != nil {
@@ -302,11 +303,12 @@ func (r *Rules) wroteTo(ctx context.Context, addr string) (bool, error) {
 
 // aboutMessage passes on a Gmail error from a call this message asked for
 // (its thread, its sender's search) as about the message only when it is
-// Gmail's answer refusing that call: a 4xx that is not retryable. Anything
-// else is marked feed.Transient, so it never counts toward the feed's limit.
+// Gmail refusing that call itself: a 400. A 401 or 403 is about the
+// account's access, and anything else not about the message either, so it
+// is marked feed.Transient and never counts toward the feed's limit.
 func aboutMessage(err error) error {
 	var api *gmail.APIError
-	if errors.As(err, &api) && api.Status >= 400 && api.Status < 500 && !gmail.Retryable(err) {
+	if errors.As(err, &api) && api.Status == http.StatusBadRequest {
 		return err
 	}
 	return feed.Transient(err)
@@ -327,18 +329,35 @@ func isNoReply(addr string) bool {
 // service never reads a body. A sign-in code's subject names the code; a
 // booking's names a confirmed booking or reservation, a ticket, a boarding
 // pass or an itinerary. The patterns ask for a phrase, not a lone word, so
-// "Book now" or "Complete your booking and save" stay silent. They are a
-// stranger's words used as data: matched, never logged.
+// "Book now", "Complete your booking and save" or "Change your passcode
+// settings" stay silent. A subject that also reads as an offer (promoRe) is
+// neither, so "Your trip is confirmed - add a car for less" stays silent.
+// They are a stranger's words used as data: matched, never logged.
 var (
 	signInCodeRe = regexp.MustCompile(`(?i)\b(` +
 		`(verification|security|sign[- ]?in|log[- ]?in|one[- ]time|confirmation|authentication|2fa|two[- ]factor)[- ](code|passcode|pin)` +
-		`|one[- ]time password|passcode|otp` +
-		`|\d{4,8} is your( [a-z0-9]+)* code` +
+		`|one[- ]time password|otp` +
+		`|\d{4,8} is your( [a-z0-9]+)* (code|passcode)` +
+		`|your( [a-z0-9]+)* (code|passcode)( is)?:? ?\d{4,8}` +
 		`)\b`)
 	bookingRe = regexp.MustCompile(`(?i)\b(` +
 		`(booking|reservation) (is )?(confirmed|confirmation|reference|number)` +
 		`|confirm(ed|ation)(:| of| for)? your (booking|reservation|stay|flight|table|trip)` +
 		`|(flight|hotel|table|trip|stay) (is )?confirmed` +
-		`|boarding pass|e-?tickets?|your itinerary` +
+		`|boarding pass|e-?tickets?|itinerary (for|is ready)|(trip|travel|flight) itinerary` +
 		`)\b`)
+	promoRe = regexp.MustCompile(`(?i)(\d+ ?% off|\b(sale|save|savings?|deals?|offers?|discount|promo|coupon|voucher|referral|add a)\b)`)
 )
+
+// exception reports which of DR rule 3's exceptions a subject names, if any.
+func exception(subject string) (Reason, bool) {
+	switch {
+	case promoRe.MatchString(subject):
+		return "", false
+	case signInCodeRe.MatchString(subject):
+		return ReasonSignInCode, true
+	case bookingRe.MatchString(subject):
+		return ReasonBooking, true
+	}
+	return "", false
+}

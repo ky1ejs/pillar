@@ -3,8 +3,10 @@ package rules
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,6 +53,7 @@ type harness struct {
 	rules *Rules
 	now   time.Time
 	n     int
+	db    string // the store's file
 }
 
 func newHarness(t *testing.T) *harness {
@@ -64,7 +68,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	h := &harness{t: t, gmail: gmailtest.New(t), store: st, logs: &bytes.Buffer{}, now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	h := &harness{t: t, gmail: gmailtest.New(t), store: st, logs: &bytes.Buffer{}, now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), db: filepath.Join(dir, "pillar.db")}
 	log := slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	h.rules = &Rules{
 		Gmail: h.gmail.GmailClient(),
@@ -354,12 +358,41 @@ func TestThreadStarterAsksGmailNoThread(t *testing.T) {
 	}
 }
 
-func TestMuteSenderNeedsAPlainAddress(t *testing.T) {
+func TestMuteSenderNeedsAnAddress(t *testing.T) {
 	h := newHarness(t)
-	for _, from := range []string{"", "not an address", `"a b"@example.com`, "x@{y}.example.com"} {
+	for _, from := range []string{"", "not an address", "undisclosed-recipients:;"} {
 		if err := h.rules.MuteSender(context.Background(), from); err == nil {
 			t.Errorf("MuteSender(%q) succeeded", from)
 		}
+	}
+}
+
+// An address outside plainAddrRe, such as one with an apostrophe, can still be
+// a VIP and be muted; it is only never put into a search.
+func TestFR8AddressOutsideTheSearchPatternCanBeListedAndMuted(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	const pat = "Pat O'Brien <pat.o'brien@example.com>"
+	if err := os.WriteFile(h.rules.VIP.path, []byte("- pat.o'brien@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.decide(h.message(pat, "Hi", "")); got != (Decision{TimeSensitive, ReasonVIP}) {
+		t.Errorf("listed: %+v, want vip", got)
+	}
+	if err := os.WriteFile(h.rules.VIP.path, []byte("- someone@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.decide(h.message(pat, "Your verification code", "")); got != (Decision{Normal, ReasonSignInCode}) {
+		t.Errorf("unlisted: %+v, want sign_in_code", got)
+	}
+	if n := h.searches(); n != 0 {
+		t.Errorf("searched Gmail %d times for an address outside plainAddrRe", n)
+	}
+	if err := h.rules.MuteSender(ctx, pat); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.decide(h.message(pat, "Your verification code", "")); got != (Decision{Silent, ReasonMuted}) {
+		t.Errorf("muted: %+v, want muted", got)
 	}
 }
 
@@ -417,6 +450,9 @@ func TestExceptionDetection(t *testing.T) {
 		{"Log-in code: 381920", ReasonSignInCode},
 		{"Security code for your account", ReasonSignInCode},
 		{"Your one-time passcode", ReasonSignInCode},
+		{"Your code is 482913", ReasonSignInCode},
+		{"Your Example code: 482913", ReasonSignInCode},
+		{"Your passcode is 4829", ReasonSignInCode},
 		{"Your one-time password", ReasonSignInCode},
 		{"Two-factor code", ReasonSignInCode},
 		{"Your OTP for Example Bank", ReasonSignInCode},
@@ -433,6 +469,7 @@ func TestExceptionDetection(t *testing.T) {
 		{"Your boarding pass for EX123", ReasonBooking},
 		{"Your e-tickets", ReasonBooking},
 		{"Your itinerary for Friday", ReasonBooking},
+		{"Your trip itinerary", ReasonBooking},
 		// Neither.
 		{"Book now and save", ""},
 		{"Complete your booking and save 20%", ""},
@@ -441,16 +478,14 @@ func TestExceptionDetection(t *testing.T) {
 		{"Your weekly summary", ""},
 		{"Hotels near you from £40", ""},
 		{"Topic: login trouble", ""},
+		{"Plan your itinerary: 30% off flights", ""},
+		{"Your trip is confirmed - add a car for less", ""},
+		{"Change your passcode settings", ""},
+		{"Your discount code is 2024", ""},
+		{"Your booking is confirmed: save 10% on your next stay", ""},
 	}
 	for _, c := range cases {
-		var got Reason
-		switch {
-		case signInCodeRe.MatchString(c.subject):
-			got = ReasonSignInCode
-		case bookingRe.MatchString(c.subject):
-			got = ReasonBooking
-		}
-		if got != c.want {
+		if got, _ := exception(c.subject); got != c.want {
 			t.Errorf("%q: got %q, want %q", c.subject, got, c.want)
 		}
 	}
@@ -548,4 +583,114 @@ type badTokens struct{}
 
 func (badTokens) AccessToken(context.Context) (string, error) {
 	return "", errors.New("token refresh failed")
+}
+
+// tokensFor is a token source that gives the fake's token for its first ok
+// calls and fails after, as a token that stops refreshing would.
+type tokensFor struct {
+	mu sync.Mutex
+	ok int
+}
+
+func (s *tokensFor) AccessToken(context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ok == 0 {
+		return "", errors.New("token refresh failed")
+	}
+	s.ok--
+	return gmailtest.AccessToken, nil
+}
+
+// pollTransient runs one feed poll with a limit of one attempt over a message
+// delivered by deliver, and checks the error is transient and the message
+// not skipped. The feed's own Gmail client always works; r's may not.
+func (h *harness) pollTransient(r *Rules, deliver func() gmail.Message) {
+	h.t.Helper()
+	ctx := context.Background()
+	fd := &feed.Feed{Gmail: h.gmail.GmailClient(), Store: h.store, Handle: r.Handle, Log: r.Log, MaxAttempts: 1}
+	if err := fd.Poll(ctx); err != nil { // stores the current history id
+		h.t.Fatal(err)
+	}
+	m := deliver()
+	if err := fd.Poll(ctx); !feed.IsTransient(err) {
+		h.t.Errorf("poll = %v, want a transient error", err)
+	}
+	if _, skipped, _ := h.store.Skipped(ctx, m.ID); skipped {
+		h.t.Error("a failure not about the message skipped it")
+	}
+}
+
+// The paths past the label lookup: a token error on the sender's search and
+// on the thread fetch, a 401 or permission 403 on either, and a store error
+// reading or writing the sent_to cache. None is about the message.
+func TestDependencyErrorsPastTheLabelLookupNeverSkip(t *testing.T) {
+	ctx := context.Background()
+	// warmed returns Rules over a client whose token works only for the
+	// label lookup a first decision makes.
+	warmed := func(h *harness) *Rules {
+		r := &Rules{Gmail: gmail.New(h.gmail.Server.Client(), h.gmail.BaseURL(), &tokensFor{ok: 1}), Store: h.store, VIP: h.rules.VIP, Log: h.rules.Log}
+		if d, err := r.Decide(ctx, h.message(vip, "Warm the label lookup", "")); err != nil || d.Reason != ReasonVIP {
+			t.Fatalf("warm-up: %+v, %v", d, err)
+		}
+		return r
+	}
+	t.Run("token error on the search", func(t *testing.T) {
+		h := newHarness(t)
+		h.t = t
+		h.pollTransient(warmed(h), func() gmail.Message { return h.message(unknown, "Hello", "") })
+	})
+	t.Run("token error on the thread", func(t *testing.T) {
+		h := newHarness(t)
+		h.t = t
+		h.pollTransient(warmed(h), func() gmail.Message { return h.message("other@example.com", "Re: Hello", "q1") })
+	})
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(fmt.Sprintf("%d on the search", status), func(t *testing.T) {
+			h := newHarness(t)
+			h.t = t
+			h.decide(h.message(vip, "Warm the label lookup", ""))
+			h.pollTransient(h.rules, func() gmail.Message {
+				m := h.message(unknown, "Hello", "")
+				h.gmail.FailNext(0, 0, status) // history and metadata pass
+				return m
+			})
+		})
+		t.Run(fmt.Sprintf("%d on the thread", status), func(t *testing.T) {
+			h := newHarness(t)
+			h.t = t
+			h.decide(h.message(vip, "Warm the label lookup", ""))
+			h.pollTransient(h.rules, func() gmail.Message {
+				m := h.message("other@example.com", "Re: Hello", "q1")
+				h.gmail.FailNext(0, 0, status)
+				return m
+			})
+		})
+	}
+	// sqlStmt changes the store's file under it through a second connection.
+	sqlStmt := func(h *harness, stmt string) {
+		db, err := sql.Open("sqlite", h.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("store error reading sent_to", func(t *testing.T) {
+		h := newHarness(t)
+		h.t = t
+		h.decide(h.message(vip, "Warm the label lookup", ""))
+		sqlStmt(h, "DROP TABLE sent_to")
+		h.pollTransient(h.rules, func() gmail.Message { return h.message(unknown, "Hello", "") })
+	})
+	t.Run("store error writing sent_to", func(t *testing.T) {
+		h := newHarness(t)
+		h.t = t
+		h.decide(h.message(vip, "Warm the label lookup", ""))
+		// A view reads as empty and refuses writes.
+		sqlStmt(h, "DROP TABLE sent_to; CREATE VIEW sent_to AS SELECT '' AS address, 0 AS wrote, 0 AS checked_at WHERE 0")
+		h.pollTransient(h.rules, func() gmail.Message { return h.message(unknown, "Hello", "") })
+	})
 }
