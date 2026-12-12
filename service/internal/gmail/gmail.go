@@ -1,6 +1,7 @@
 // Package gmail is the service's Gmail API client. It covers only the calls
 // the service needs, all within the gmail.modify scope: the profile's history
 // id, history.list, message metadata (headers and label ids, never a body),
+// a search that returns message ids, a thread's message ids and label ids,
 // label changes on messages and threads, and listing and creating labels.
 //
 // Errors carry the method, the path without its query and Gmail's status, and
@@ -97,6 +98,10 @@ func (e *transportError) Unwrap() error { return e.Err }
 // Gmail ids are short and alphanumeric. Anything else is refused rather than
 // escaped, so an id can't steer a request to another path.
 var idRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// ValidID reports whether id looks like a Gmail id, which every method
+// taking one requires.
+func ValidID(id string) bool { return idRe.MatchString(id) }
 
 func checkID(id string) error {
 	if !idRe.MatchString(id) {
@@ -308,6 +313,51 @@ func (c *Client) Metadata(ctx context.Context, id string, headers ...string) (Me
 		return Message{}, err
 	}
 	return Message{ID: m.ID, ThreadID: m.ThreadID, LabelIDs: m.LabelIDs, Headers: m.Payload.Headers}, nil
+}
+
+// Search returns the ids of up to limit messages that match a Gmail search
+// query, newest first. Gmail sends ids only from messages.list. The query is
+// sent as given: a caller putting a stranger's words in it must check them
+// first, so they can't change the search around them.
+func (c *Client) Search(ctx context.Context, query string, limit int) ([]string, error) {
+	if limit < 1 || limit > 500 {
+		return nil, fmt.Errorf("gmail: search limit %d is outside 1 to 500", limit)
+	}
+	q := url.Values{"q": {query}, "maxResults": {fmt.Sprint(limit)}}
+	var r struct {
+		Messages []struct {
+			ID string `json:"id"`
+		} `json:"messages"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/messages", q, nil, &r); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(r.Messages))
+	for _, m := range r.Messages {
+		ids = append(ids, m.ID)
+	}
+	return ids, nil
+}
+
+// ThreadFields is the partial-response mask Thread asks for, so Gmail
+// sends each message's ids and labels and leaves out the snippet that
+// format=minimal otherwise carries.
+const ThreadFields = "messages(id,threadId,labelIds)"
+
+// Thread returns the ids and label ids of every message in a thread, and no
+// header, snippet or body.
+func (c *Client) Thread(ctx context.Context, id string) ([]MessageRef, error) {
+	if err := checkID(id); err != nil {
+		return nil, err
+	}
+	q := url.Values{"format": {"minimal"}, "fields": {ThreadFields}}
+	var t struct {
+		Messages []MessageRef `json:"messages"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/threads/"+id, q, nil, &t); err != nil {
+		return nil, err
+	}
+	return t.Messages, nil
 }
 
 type modifyRequest struct {

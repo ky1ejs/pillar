@@ -125,3 +125,20 @@ func TestSecretsPrintRedacted(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationRuleSettings(t *testing.T) {
+	c, err := Load(env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.VIPFile != "/data/vip.md" || c.DigestLabel != "Digest" {
+		t.Errorf("defaults: VIPFile %q, DigestLabel %q", c.VIPFile, c.DigestLabel)
+	}
+	c, err = Load(env(map[string]string{"PILLAR_VIP_FILE": "/data/lists/vip.md", "PILLAR_DIGEST_LABEL": " Bulk reading "}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.VIPFile != "/data/lists/vip.md" || c.DigestLabel != "Bulk reading" {
+		t.Errorf("set: VIPFile %q, DigestLabel %q", c.VIPFile, c.DigestLabel)
+	}
+}

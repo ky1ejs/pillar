@@ -23,6 +23,7 @@ import (
 	"github.com/ky1ejs/pillar/service/internal/egress"
 	"github.com/ky1ejs/pillar/service/internal/feed"
 	"github.com/ky1ejs/pillar/service/internal/gmail"
+	"github.com/ky1ejs/pillar/service/internal/rules"
 	"github.com/ky1ejs/pillar/service/internal/server"
 	"github.com/ky1ejs/pillar/service/internal/store"
 	"github.com/ky1ejs/pillar/service/internal/token"
@@ -68,11 +69,14 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	}
 	defer st.Close()
 	// The change feed. While signed out it gets token.ErrSignedOut and waits
-	// out each interval; until the rules land it hands new mail to no one.
+	// out each interval. Each new message goes to the notification rules,
+	// which log their decision; nothing is pushed yet.
+	gm := gmail.New(egress.NewClient(), gmail.BaseURL, tokens)
+	rl := &rules.Rules{Gmail: gm, Store: st, VIP: rules.NewVIPList(cfg.VIPFile, log), Log: log, DigestLabel: cfg.DigestLabel}
 	fd := &feed.Feed{
-		Gmail:       gmail.New(egress.NewClient(), gmail.BaseURL, tokens),
+		Gmail:       gm,
 		Store:       st,
-		Handle:      func(context.Context, gmail.Message) error { return nil },
+		Handle:      rl.Handle,
 		Log:         log,
 		Interval:    cfg.PollInterval,
 		MaxAttempts: cfg.FeedMaxAttempts,

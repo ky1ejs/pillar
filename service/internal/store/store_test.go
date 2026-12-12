@@ -183,3 +183,41 @@ func TestFailuresAndSkips(t *testing.T) {
 		t.Errorf("new failure count was pruned: %d", n)
 	}
 }
+
+func TestMutedSendersAndSentToCache(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "pillar.db")
+	s := open(t, path)
+	t0 := time.Unix(1_800_000_000, 0)
+	if m, err := s.Muted(ctx, "a@example.com"); m || err != nil {
+		t.Fatalf("fresh store: muted=%v err=%v", m, err)
+	}
+	for range 2 { // muting twice is no error
+		if err := s.MuteSender(ctx, "a@example.com", t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, ok, err := s.SentTo(ctx, "b@example.com"); ok || err != nil {
+		t.Fatalf("fresh store: cached=%v err=%v", ok, err)
+	}
+	if err := s.SetSentTo(ctx, "b@example.com", false, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSentTo(ctx, "b@example.com", true, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// Both survive a restart.
+	s = open(t, path)
+	if m, err := s.Muted(ctx, "a@example.com"); !m || err != nil {
+		t.Errorf("after reopen: muted=%v err=%v", m, err)
+	}
+	if m, _ := s.Muted(ctx, "b@example.com"); m {
+		t.Error("an unmuted sender reads as muted")
+	}
+	wrote, at, ok, err := s.SentTo(ctx, "b@example.com")
+	if !ok || err != nil || !wrote || !at.Equal(t0.Add(time.Hour)) {
+		t.Errorf("SentTo = %v, %v, %v, %v; want the later answer", wrote, at, ok, err)
+	}
+}

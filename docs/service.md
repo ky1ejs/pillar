@@ -19,6 +19,8 @@
 | `PILLAR_DB_PATH` | `/data/pillar.db` | The SQLite database file. The image declares `/data` a volume; mount one there to keep the database. |
 | `PILLAR_POLL_INTERVAL` | `30s` | How often the change feed polls Gmail, as a Go duration of at least `1s`. |
 | `PILLAR_FEED_MAX_ATTEMPTS` | `5` | How many non-retryable failures one message gets before the change feed skips it, a whole number of at least 1. |
+| `PILLAR_VIP_FILE` | `/data/vip.md` | The VIP list for the [notification rules](#notification-rules), in Keep.md's format. A missing file is an empty list. |
+| `PILLAR_DIGEST_LABEL` | `Digest` | The name of the Gmail label whose mail the notification rules ignore (D6). |
 
 A value that doesn't parse stops the service at start with an error naming the variable. Sign-in's variables are under [Sign-in](#sign-in).
 
@@ -34,6 +36,8 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 - `feed_emitted`: message ids the change feed has handed on in the past 7 days, so none is handed on twice.
 - `feed_failures`: how many times each message has failed non-retryably, so the count survives a restart.
 - `feed_skipped`: messages the change feed gave up on, with their id, a reason code (`handler_error` or `metadata_error`) and the time. Both tables are pruned after 7 days.
+- `muted_senders`: senders muted with "less like this" (FR-8), by lower-cased address.
+- `sent_to`: whether the account has sent mail to an address, and when that was last asked of Gmail (DR rule 2).
 
 ## Change feed
 
@@ -46,9 +50,44 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 
 A 404 from `history.list` means the stored id is older than Gmail keeps: the feed stores the current id and hands on nothing from the gap. A network error, a 429, a 5xx, a 401 that a fresh token did not cure, a rate-limit 403, or a failure to get an access token that is not a sign-out (Google's token endpoint answering 5xx or unreachable, or refusing the client) waits 5 seconds, doubling to at most 5 minutes, before the next try, and logs one warning per try. While signed out (sign-in off, or no usable token) each poll gets `token.ErrSignedOut`; the feed makes no request and waits for the next interval or, when sign-in is on, for a sign-in to store a token (`auth.Session.Wait`), whichever comes first.
 
-A message that keeps failing does not block later mail. A handler error, or a `messages.get` answer that is a 4xx other than 404 and not retryable (a 400 or a plain 403, say), counts one failed attempt for that message. At `PILLAR_FEED_MAX_ATTEMPTS` (default 5) failed attempts the feed records the message in `feed_skipped`, logs one error line with its id, the reason code and the attempt count (nothing from the message), never hands it on, and carries on with later messages and the history id. Until then each failure stops the poll as before. Retryable errors (the list above), sign-out, a cancelled context and any other failure that is not an answer from Gmail (a response cut off mid-body, a token error) never count, and a 401 is one of the retryable errors. A skipped message is not offered again, even after a restart.
+A message that keeps failing does not block later mail. A handler error (unless the handler marks it `feed.Transient`, as a passing failure of something it depends on rather than of the message), or a `messages.get` answer that is a 4xx other than 404 and not retryable (a 400 or a plain 403, say), counts one failed attempt for that message. At `PILLAR_FEED_MAX_ATTEMPTS` (default 5) failed attempts the feed records the message in `feed_skipped`, logs one error line with its id, the reason code and the attempt count (nothing from the message), never hands it on, and carries on with later messages and the history id. Until then each failure stops the poll as before. Retryable errors (the list above), sign-out, a cancelled context and any other failure that is not an answer from Gmail (a response cut off mid-body, a token error) never count, and a 401 is one of the retryable errors. A skipped message is not offered again, even after a restart.
 
-The Gmail client (`service/internal/gmail`) takes its access token from a `token.Source` (`service/internal/token`), and makes only these calls, all within `gmail.modify`: `users.getProfile`, `history.list`, `messages.get` with `format=metadata`, `messages.modify`, `threads.modify`, `labels.list` and `labels.create`. Tests run it against the fake Gmail in `service/internal/gmail/gmailtest`.
+The Gmail client (`service/internal/gmail`) takes its access token from a `token.Source` (`service/internal/token`), and makes only these calls, all within `gmail.modify`: `users.getProfile`, `history.list`, `messages.get` with `format=metadata`, `messages.list` with a search query (ids only), `threads.get` with `format=minimal` and a `fields` mask of message ids and label ids (so no snippet), `messages.modify`, `threads.modify`, `labels.list` and `labels.create`. Tests run it against the fake Gmail in `service/internal/gmail/gmailtest`.
+
+## Notification rules
+
+`service/internal/rules` decides, for each message the change feed hands on, whether it notifies: `silent`, `normal`, or `time_sensitive` (FOUNDING.md, FR-1 to FR-4, FR-8, D6, D7). It logs one `notification decision` line per message with the message id, the level (`notify`) and a reason code, and nothing else. Nothing is pushed yet.
+
+The rules run in this order, and the first that matches decides:
+
+| # | Rule | Level | Reason code | Why |
+|---|---|---|---|---|
+| 1 | The sender is muted | silent | `muted` | FR-8: nothing overrides "less like this". |
+| 2 | The message carries the digest label (`PILLAR_DIGEST_LABEL`) | silent | `digest` | D6: the digest labeller's mail is ignored. |
+| 3 | The message carries `SENT` | silent | `own_mail` | Mail the account sent itself, such as a note to self. |
+| 4 | The sender is on the VIP list | time-sensitive | `vip` | DR rule 1, FR-2. |
+| 5 | Another message in its thread carries `SENT` | time-sensitive | `thread_reply` | DR rule 1, FR-2: a reply in a thread the account wrote in. |
+| 6 | The account has sent mail to the sender | normal | `wrote_to` | DR rule 2, FR-3. |
+| 7 | The subject names a sign-in code | normal | `sign_in_code` | DR rule 3's exception, FR-4. |
+| 8 | The subject names a booking | normal | `booking` | DR rule 3's exception, FR-4. |
+| 9 | Promotions, Social, Forums or Updates | silent | `bulk_category` | DR rule 3, FR-4. |
+| 10 | A no-reply sender | silent | `no_reply` | DR rule 3, FR-4. |
+| 11 | Anything else | silent | `no_rule` | FR-1: only mail a rule passes notifies. |
+
+Gmail's `IMPORTANT` label counts for nothing (D7). Rules 1 to 3 come first so that a muted, digest or own message is silent whoever sent it. Rules 4 to 6 come before the bulk rules (9 and 10), so a VIP or a known sender is heard even from a bulk category. The exceptions (7 and 8) apply to any mail that reaches them, not only bulk mail.
+
+- **Sender:** the address in `From` as Go's `net/mail` parses it, lower-cased. A `From` with no address matches no sender rule. Mute, the VIP list and the `sent_to` cache take any address, such as `pat.o'brien@example.com`; only the search below asks for a plain address (letters, digits and `._%+=-` before one `@` and a dotted domain).
+- **VIP list:** a file at `PILLAR_VIP_FILE` in the format of homelab's Keep.md (D8). Only Markdown list items count (`- `, `* ` or `+ `), each one bare address (as `net/mail` reads it, so an apostrophe is fine) or one `@domain`, which covers the domain's subdomains too; other lines are prose. Items that are neither are counted in a warning. Each message checks the file's size and modification time and reads it again when either changed, so an edit takes effect without a restart. A missing file is an empty list, logged once until it appears; a file over 64 KiB or not a plain file is an empty list too, logged once per change.
+- **Thread reply:** one `threads.get` for the message's thread, asking for message ids and label ids only. A message whose id is its thread's id started the thread, so nothing the account sent comes before it and Gmail isn't asked.
+- **Has written to:** one search, `in:sent {to:A cc:A bcc:A}` with at most one result, as homelab's gmail-mcp labeller asks it, for a plain address only; any other address, which could change the query, counts as not written to. The answer is cached in `sent_to`: a yes for 30 days, a no for one day, since a first reply turns it.
+- **Sign-in codes**, from the subject alone (the service never reads a body): a code or passcode named with what it's for (`verification`, `security`, `sign-in`, `log-in`/`login`, `one-time`, `confirmation`, `authentication`, `2FA`, `two-factor`), `one-time password`, `OTP`, `<4 to 8 digits> is your ... code` (or passcode), or `your ... code` (or passcode) followed by 4 to 8 digits, as in `Your code is 482913`. A lone `passcode` doesn't count.
+- **Bookings**, from the subject alone: `booking` or `reservation` followed by `confirmed`, `confirmation`, `reference` or `number`; `confirmed`/`confirmation` (`of`/`for`) `your` booking, reservation, stay, flight, table or trip; a flight, hotel, table, trip or stay `confirmed`; `boarding pass`; `e-ticket`; `itinerary for` or `itinerary is ready`; a trip, travel or flight `itinerary`. A lone word such as "booking" doesn't count, so "Complete your booking and save" stays silent.
+- **Offers are neither:** a subject that also names `N% off`, a sale, saving, deal, offer, discount, promo, coupon, voucher or referral, or says `add a`, is no exception, so "Your trip is confirmed - add a car for less" and "Plan your itinerary: 30% off flights" stay silent.
+- **No-reply senders:** the address's local part, or one of its `-`, `_`, `.` or `+` separated parts, is `noreply`, `no-reply`, `no_reply`, `no.reply`, `donotreply` or `do-not-reply` (with any of those separators).
+- **Digest label:** matched by name, without regard to case, among the mailbox's user labels. Its id is looked up at most once an hour, so a label made or renamed takes effect within the hour. The rule sees only a label already on the message when the feed first reads it; the digest labeller runs on a timer, so it often hasn't labelled new mail yet, and this is tracked as an open question (D6).
+- **Muting:** `Rules.MuteSender` adds a sender to `muted_senders`. Its HTTP endpoint comes with the APNs work.
+
+A Gmail or store error leaves the message with the change feed, which offers it again on the next poll. Only Gmail refusing with a 400 the thread or search this message asked for counts toward `PILLAR_FEED_MAX_ATTEMPTS`; a 401 or 403 is about the account's access, not the message. A store error, a failed label lookup and a Gmail error that is no answer (a network or token error) are marked `feed.Transient`; a retryable error or a sign-out stays one through the wrapping, so the feed backs off as usual.
 
 ## Shutdown
 

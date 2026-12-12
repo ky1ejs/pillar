@@ -160,3 +160,66 @@ func TestErrors(t *testing.T) {
 		t.Errorf("error carries the query: %v", err)
 	}
 }
+
+func TestSearchFindsSentMailToAnAddress(t *testing.T) {
+	ctx := context.Background()
+	f := gmailtest.New(t)
+	f.Deliver(gmailtest.Message{ID: "s1", LabelIDs: []string{"SENT"}, Headers: []gmail.Header{{Name: "To", Value: "Ada <ada@example.com>, bo@example.com"}}})
+	f.Deliver(gmailtest.Message{ID: "s2", LabelIDs: []string{"SENT"}, Headers: []gmail.Header{{Name: "Cc", Value: "ada@example.com"}}})
+	f.Deliver(gmailtest.Message{ID: "i1", LabelIDs: []string{"INBOX"}, Headers: []gmail.Header{{Name: "To", Value: "cy@example.com"}}})
+	c := f.GmailClient()
+	q := func(a string) string { return "in:sent {to:" + a + " cc:" + a + " bcc:" + a + "}" }
+	for addr, want := range map[string][]string{"ada@example.com": {"s1"}, "bo@example.com": {"s1"}, "cy@example.com": {}} {
+		ids, err := c.Search(ctx, q(addr), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("search for %s = %v, want %v", addr, ids, want)
+		}
+	}
+	calls := f.Calls()
+	last := calls[len(calls)-1]
+	if last.Path != "/gmail/v1/users/me/messages" || !strings.Contains(last.Query, "maxResults=1") || !strings.Contains(last.Query, "q=in%3Asent") {
+		t.Errorf("request = %s?%s", last.Path, last.Query)
+	}
+	if _, err := c.Search(ctx, "from:anyone", 1); err == nil {
+		t.Error("the fake answered a query it doesn't understand")
+	}
+	for _, n := range []int{0, 501} {
+		if _, err := c.Search(ctx, q("ada@example.com"), n); err == nil {
+			t.Errorf("Search with limit %d succeeded", n)
+		}
+	}
+}
+
+func TestThreadReturnsIDsAndLabelsOnly(t *testing.T) {
+	ctx := context.Background()
+	f := gmailtest.New(t)
+	m1 := fixture("a1", "INBOX")
+	m1.ThreadID = "t1"
+	m2 := fixture("a2", "SENT")
+	m2.ThreadID = "t1"
+	f.Deliver(m1)
+	f.Deliver(m2)
+	f.Deliver(fixture("other", "INBOX"))
+	c := f.GmailClient()
+	got, err := c.Thread(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []gmail.MessageRef{{ID: "a1", ThreadID: "t1", LabelIDs: []string{"INBOX"}}, {ID: "a2", ThreadID: "t1", LabelIDs: []string{"SENT"}}}
+	if len(got) != 2 || got[0].ID != want[0].ID || !slices.Equal(got[1].LabelIDs, want[1].LabelIDs) {
+		t.Errorf("thread = %+v, want %+v", got, want)
+	}
+	last := f.Calls()[len(f.Calls())-1]
+	if !strings.Contains(last.Query, "format=minimal") || !strings.Contains(last.Query, "fields=messages%28id%2CthreadId%2ClabelIds%29") {
+		t.Errorf("query = %s; want format=minimal with the fields mask", last.Query)
+	}
+	if _, err := c.Thread(ctx, "missing"); !gmail.IsNotFound(err) {
+		t.Errorf("missing thread: %v, want 404", err)
+	}
+	if _, err := c.Thread(ctx, "../labels"); err == nil {
+		t.Error("a path in a thread id was sent")
+	}
+}

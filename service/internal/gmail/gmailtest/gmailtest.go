@@ -12,8 +12,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -80,7 +83,9 @@ func New(t testing.TB) *Server {
 	const p = "/gmail/v1/users/me"
 	mux.HandleFunc("GET "+p+"/profile", f.profile)
 	mux.HandleFunc("GET "+p+"/history", f.listHistory)
+	mux.HandleFunc("GET "+p+"/messages", f.search)
 	mux.HandleFunc("GET "+p+"/messages/{id}", f.getMessage)
+	mux.HandleFunc("GET "+p+"/threads/{id}", f.getThread)
 	mux.HandleFunc("POST "+p+"/messages/{id}/modify", f.modifyMessage)
 	mux.HandleFunc("POST "+p+"/threads/{id}/modify", f.modifyThread)
 	mux.HandleFunc("GET "+p+"/labels", f.listLabels)
@@ -271,6 +276,88 @@ func (f *Server) getMessage(w http.ResponseWriter, r *http.Request) {
 		"historyId": strconv.FormatUint(f.historyID, 10),
 		"payload":   map[string]any{"mimeType": "multipart/alternative", "headers": headers},
 	})
+}
+
+// sentToRe is the one search the fake understands: sent mail to, copied to
+// or blind-copied to one address. Any other query answers 400, so a change to
+// the query the service sends fails its tests rather than matching nothing.
+var sentToRe = regexp.MustCompile(`^in:sent \{to:(\S+) cc:(\S+) bcc:(\S+)\}$`)
+
+func (f *Server) search(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	sm := sentToRe.FindStringSubmatch(q.Get("q"))
+	if sm == nil || sm[1] != sm[2] || sm[1] != sm[3] {
+		writeError(w, http.StatusBadRequest, "fake only searches in:sent {to:A cc:A bcc:A}")
+		return
+	}
+	limit, err := strconv.Atoi(q.Get("maxResults"))
+	if err != nil || limit < 1 {
+		writeError(w, http.StatusBadRequest, "invalidArgument")
+		return
+	}
+	addr := strings.ToLower(sm[1])
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ids := []string{}
+	for id, m := range f.messages {
+		if slices.Contains(m.LabelIDs, "SENT") && sentTo(m, addr) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	out := []map[string]string{}
+	for _, id := range ids[:min(limit, len(ids))] {
+		out = append(out, map[string]string{"id": id, "threadId": f.messages[id].ThreadID})
+	}
+	resp := map[string]any{"resultSizeEstimate": len(out)}
+	if len(out) > 0 {
+		resp["messages"] = out
+	}
+	writeJSON(w, resp)
+}
+
+// sentTo reports whether addr is among a message's To, Cc or Bcc addresses.
+func sentTo(m *Message, addr string) bool {
+	for _, h := range m.Headers {
+		if !slices.Contains([]string{"to", "cc", "bcc"}, strings.ToLower(h.Name)) {
+			continue
+		}
+		list, err := mail.ParseAddressList(h.Value)
+		if err != nil {
+			continue
+		}
+		for _, a := range list {
+			if strings.EqualFold(a.Address, addr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *Server) getThread(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("format") != "minimal" || q.Get("fields") != gmail.ThreadFields {
+		// format=minimal alone carries each message's snippet; the service
+		// must ask for ids and labels only.
+		writeError(w, http.StatusBadRequest, "fake only serves format=minimal with fields="+gmail.ThreadFields)
+		return
+	}
+	id := r.PathValue("id")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var msgs []gmail.MessageRef
+	for _, m := range f.messages {
+		if m.ThreadID == id {
+			msgs = append(msgs, gmail.MessageRef{ID: m.ID, ThreadID: m.ThreadID, LabelIDs: slices.Clone(m.LabelIDs)})
+		}
+	}
+	if msgs == nil {
+		writeError(w, http.StatusNotFound, "notFound")
+		return
+	}
+	slices.SortFunc(msgs, func(a, b gmail.MessageRef) int { return strings.Compare(a.ID, b.ID) })
+	writeJSON(w, map[string]any{"messages": msgs})
 }
 
 type modifyBody struct {

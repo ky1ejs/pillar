@@ -41,8 +41,32 @@ const (
 var Headers = []string{"From", "To", "Cc", "Subject", "Date", "List-Id"}
 
 // Handler takes one new inbox message. An error stops the poll, and the
-// message is offered again on the next one.
+// message is offered again on the next one. An error counts toward
+// MaxAttempts unless it is retryable, a sign-out, or marked with Transient.
 type Handler func(context.Context, gmail.Message) error
+
+// Transient marks a handler error as a passing failure of something the
+// handler depends on (its store, a lookup unrelated to this message), not of
+// the message: it never counts toward MaxAttempts. errors.Is and errors.As
+// still see the error it wraps. Transient(nil) is nil.
+func Transient(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &transientError{err}
+}
+
+type transientError struct{ err error }
+
+func (e *transientError) Error() string { return e.err.Error() }
+func (e *transientError) Unwrap() error { return e.err }
+
+// IsTransient reports whether err, or an error it wraps, was marked with
+// Transient.
+func IsTransient(err error) bool {
+	var t *transientError
+	return errors.As(err, &t)
+}
 
 // Feed polls Gmail. Gmail, Store, Handle and Log are required.
 type Feed struct {
@@ -238,7 +262,8 @@ func (f *Feed) emit(ctx context.Context, id string) (bool, error) {
 }
 
 // failed deals with a message that failed with err. Only an error that is
-// known to be about the message counts one attempt: a handler error, or an
+// known to be about the message counts one attempt: a handler error not
+// marked with Transient, or an
 // HTTP answer from Gmail that is a 4xx other than 404 and is not Retryable.
 // Anything else says nothing about the message and is returned as it is: a
 // retryable error, a sign-out, a cancelled context (checked on ctx itself too,
@@ -248,7 +273,7 @@ func (f *Feed) emit(ctx context.Context, id string) (bool, error) {
 // so the poll goes on. The log line carries ids and the reason code only,
 // never err, which could quote the message.
 func (f *Feed) failed(ctx context.Context, id, reason string, err error) error {
-	if ctx.Err() != nil || gmail.Retryable(err) || errors.Is(err, token.ErrSignedOut) || errors.Is(err, context.Canceled) {
+	if ctx.Err() != nil || gmail.Retryable(err) || errors.Is(err, token.ErrSignedOut) || errors.Is(err, context.Canceled) || IsTransient(err) {
 		return err
 	}
 	if reason == "metadata_error" {

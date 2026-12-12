@@ -502,3 +502,37 @@ func TestTokenSourceErrorNeverCountsTowardTheLimit(t *testing.T) {
 		t.Fatal("a message was skipped on a token error")
 	}
 }
+
+func TestTransientHandlerErrorNeverCountsTowardTheLimit(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(gmailtest.Message{ID: "tr1", LabelIDs: []string{"INBOX"}})
+	f := h.feed()
+	f.MaxAttempts = 1
+	calls := 0
+	f.Handle = func(context.Context, gmail.Message) error {
+		calls++
+		if calls <= 3 {
+			return Transient(errors.New("store busy"))
+		}
+		return nil
+	}
+	for range 3 {
+		err := f.Poll(context.Background())
+		if !IsTransient(err) {
+			t.Fatalf("poll = %v, want the transient error", err)
+		}
+	}
+	if _, ok, _ := h.store.Skipped(context.Background(), "tr1"); ok {
+		t.Fatal("a transient error skipped the message")
+	}
+	if err := f.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if done, _ := h.store.Emitted(context.Background(), "tr1"); !done {
+		t.Error("the message was not handled once the error passed")
+	}
+	if Transient(nil) != nil {
+		t.Error("Transient(nil) is not nil")
+	}
+}
