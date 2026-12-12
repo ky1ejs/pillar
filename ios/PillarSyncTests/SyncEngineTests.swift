@@ -306,13 +306,10 @@ struct SyncEngineTests {
 
     @Test func aFirstSyncWhoseListingShiftsStillFindsEveryInboxThread() async throws {
         let (gmail, store, engine) = setUp()
-        gmail.delay("threads/t2", by: 0.6)
+        // Page 1 (t1, t2) is stored. Archiving t1 as page 2 is listed shifts the offset listing, so it skips t3.
+        gmail.onCall("threads", skipping: 1) { gmail.archive(thread: "t1") }
 
-        let running = Task { try await engine.sync() }
-        try await Task.sleep(for: .milliseconds(300))
-        // Page 1 (t1, t2) is being fetched. Archiving t1 shifts the offset listing, so page 2 skips t3.
-        gmail.archive(thread: "t1")
-        #expect(try await running.value == .full)
+        #expect(try await engine.sync() == .full)
 
         #expect(try inbox(store) == ["t2", "t3", "t4", "t5"])
         #expect(gmail.calls.filter { $0.path == "threads" }.count > 3)
@@ -690,12 +687,17 @@ struct SyncEngineTests {
 
     @Test func requestsDuringASyncShareOneMorePass() async throws {
         let (gmail, store, engine) = setUp()
-        gmail.delay("profile", by: 0.5)
+        let profile = gmail.hold("profile")
+        defer { profile.open() }
+        let queued = AsyncStream<Int>.makeStream()
+        await engine.setObservers(callerWaiting: { queued.continuation.yield($0) })
 
         let first = Task { try await engine.sync() }
-        try await Task.sleep(for: .milliseconds(150))
+        await profile.arrived()                         // the first sync is running
         async let second = engine.sync()
         async let third = engine.sync()
+        for await count in queued.stream where count == 3 { break }   // the first and both others are waiting
+        profile.open()
         let outcomes = try await [first.value, second, third]
 
         // One full sync (ending in its own history replay), then one incremental pass for both requests made
@@ -712,13 +714,19 @@ struct SyncEngineTests {
         try await engine.sync()
         gmail.clearCalls()
         gmail.add("m6", thread: "t2", minutes: 100)
-        gmail.delay("messages/m6", by: 1)
+        let fetch = gmail.hold("messages/m6")
+        defer { fetch.open() }
+        let queued = AsyncStream<Int>.makeStream()
+        await engine.setObservers(callerWaiting: { queued.continuation.yield($0) })
 
         // The first sync has read history and is fetching m6 when m7 arrives and the second request is made.
         let first = Task { try await engine.sync() }
-        try await Task.sleep(for: .milliseconds(400))
+        await fetch.arrived()
         gmail.add("m7", thread: "t3", minutes: 101)
-        let second = try await engine.sync()
+        async let secondRequest = engine.sync()
+        for await count in queued.stream where count == 2 { break }   // the first and the second request are waiting
+        fetch.open()
+        let second = try await secondRequest
 
         #expect(try await first.value == .incremental)
         #expect(second == .incremental)
@@ -728,32 +736,38 @@ struct SyncEngineTests {
 
     @Test func cancellingStopsBeforeTheNextBatch() async throws {
         let (gmail, store, engine) = setUp()
-        gmail.delay("threads/t3", by: 1)
+        let page2 = gmail.hold("threads/t3")
+        defer { page2.open() }
+        let ended = AsyncStream<Void>.makeStream()
+        await engine.setObservers(workerEnded: { ended.continuation.yield() })
 
         let running = Task { try await engine.sync() }
-        try await Task.sleep(for: .milliseconds(300))
+        await page2.arrived()                           // page 1 is stored, page 2's first fetch is in flight
         await engine.cancel()
+        page2.open()
 
         await #expect(throws: CancellationError.self) { try await running.value }
+        for await _ in ended.stream { break }           // the cancelled worker has stopped, or run on to the end
         // The first page was applied whole; nothing after it, and no history id.
         #expect(try inbox(store) == ["t1", "t2"])
         #expect(try store.historyID() == nil)
 
-        gmail.delay("threads/t3", by: 0)
         #expect(try await engine.sync() == .full)
         #expect(try inbox(store).count == 5)
     }
 
     @Test func aSyncRequestedRightAfterCancelRunsAfresh() async throws {
         let (gmail, store, engine) = setUp()
-        gmail.delay("threads/t1", by: 0.6)
+        let stuck = gmail.hold("threads/t1")
+        defer { stuck.open() }
 
         let cancelled = Task { try await engine.sync() }
-        try await Task.sleep(for: .milliseconds(200))
+        await stuck.arrived()
         await engine.cancel()
-        gmail.delay("threads/t1", by: 0)
-        // The cancelled sync may still be unwinding; a new request doesn't wait for it or share its fate.
+        // The cancelled sync is still unwinding, its fetch unanswered; a new request doesn't wait for it or share
+        // its fate.
         #expect(try await engine.sync() == .full)
+        stuck.open()
         await #expect(throws: CancellationError.self) { try await cancelled.value }
         #expect(try inbox(store).count == 5)
     }
