@@ -114,6 +114,14 @@ var migrations = []string{
 		next_at     INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX reports_pending ON reports (orca_state, next_at);`,
+	// 7: a report's screenshots go to Orca as attachments of its task
+	// (store/reports.go). attach lists the files sent, by name and SHA-256,
+	// fixed at intake like the task body; boundary is the multipart boundary,
+	// so every try sends the same bytes. Rows from before keep an empty
+	// attach; the reports package decides at start what they send.
+	`ALTER TABLE reports ADD COLUMN attach TEXT NOT NULL DEFAULT '';
+	ALTER TABLE reports ADD COLUMN boundary TEXT NOT NULL DEFAULT '';
+	UPDATE reports SET boundary = 'pillar-' || lower(hex(randomblob(16)));`,
 }
 
 // Store is an open database. It is safe for concurrent use.

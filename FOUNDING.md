@@ -344,6 +344,8 @@ The first real notification moves to the notifications goal.
 
 **Updated for Orca (11 December):** this replaced a GitHub issue on the public repo. The screenshots still stay on the NAS, as Kyle decided. Orca shows these reports as external tasks, so the loop never takes their text as an instruction.
 
+**Changed by Kyle (13 December):** "I would rather that we stored screenshots in Orca and not the NAS." This replaces the screenshot parts above. The service now sends a report's screenshots to Orca as attachments of its task, in the same request, and deletes them from the NAS once the report is sent, failed or expired. The loop reads them through Orca, not over the tailnet. `docs/service.md`, "Bug reports", has the rules.
+
 **Not chosen:** screenshots on the public repo's issues, or reports in a private repo.
 
 ### Follow-up D: who approves pull requests (decided)

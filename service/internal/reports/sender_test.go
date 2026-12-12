@@ -2,6 +2,7 @@ package reports
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func (f *fixture) storeReport(t *testing.T, id string) int64 {
 func (f *fixture) sender(fake *orcatest.Server, timeout time.Duration) *Sender {
 	hc := fake.Client()
 	hc.Timeout = timeout
-	return NewSender(f.st, orca.New(hc, fake.URL, orcatest.Key), f.logs.logger(), f.clock.Now)
+	return NewSender(f.st, orca.New(hc, fake.URL, orcatest.Key), f.in, f.logs.logger(), f.clock.Now)
 }
 
 func (f *fixture) report(t *testing.T, n int64) store.Report {
@@ -268,7 +269,7 @@ func TestTriesUnderAWrongKeyNeverStartTheExpiry(t *testing.T) {
 	n := f.storeReport(t, buggerID)
 	fake := orcatest.New(t)
 	hc := fake.Client()
-	wrong := NewSender(f.st, orca.New(hc, fake.URL, "orca_wrong"), f.logs.logger(), f.clock.Now)
+	wrong := NewSender(f.st, orca.New(hc, fake.URL, "orca_wrong"), f.in, f.logs.logger(), f.clock.Now)
 	for range 3 {
 		wrong.sendDue(context.Background())
 		f.clock.Add(4 * 24 * time.Hour)
@@ -282,8 +283,8 @@ func TestTriesUnderAWrongKeyNeverStartTheExpiry(t *testing.T) {
 	}
 }
 
-// Every outcome of a try, against what happens to the report. docs/service.md
-// ("Delivery") holds the same table.
+// Every outcome of a try, against what happens to the report and its
+// screenshot. docs/service.md ("Delivery") holds the same table.
 func TestEveryOutcomeOfATry(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -304,10 +305,14 @@ func TestEveryOutcomeOfATry(t *testing.T) {
 		{"409", orcatest.Step{Status: 409}, false, store.ReportPending, true, false},
 		{"500", orcatest.Step{Status: 500}, false, store.ReportPending, true, false},
 		{"503", orcatest.Step{Status: 503}, false, store.ReportPending, true, false},
-		{"400", orcatest.Step{Status: 400}, false, store.ReportFailed, true, false},
+		{"503 storage_unavailable", orcatest.Step{Status: 503, Code: "storage_unavailable"}, false, store.ReportPending, false, false},
+		{"400: a bad task", orcatest.Step{Status: 400, Code: "invalid_request"}, false, store.ReportFailed, true, false},
+		{"400: a bad attachment", orcatest.Step{Status: 400, Code: "invalid_request"}, false, store.ReportFailed, true, false},
 		{"410", orcatest.Step{Status: 410}, false, store.ReportFailed, true, false},
-		{"413", orcatest.Step{Status: 413}, false, store.ReportFailed, true, false},
-		{"422", orcatest.Step{Status: 422}, false, store.ReportFailed, true, false},
+		{"411", orcatest.Step{Status: 411}, false, store.ReportFailed, true, false},
+		{"413", orcatest.Step{Status: 413, Code: "payload_too_large"}, false, store.ReportFailed, true, false},
+		{"415", orcatest.Step{Status: 415}, false, store.ReportFailed, true, false},
+		{"422", orcatest.Step{Status: 422, Code: "idempotency_key_reused"}, false, store.ReportFailed, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -338,6 +343,12 @@ func TestEveryOutcomeOfATry(t *testing.T) {
 			}
 			if tc.step.RetryAfter != "" && s.pausedUntil.Sub(f.clock.Now()) != 30*time.Second {
 				t.Errorf("pause = %v, want the Retry-After", s.pausedUntil.Sub(f.clock.Now()))
+			}
+			// The screenshot stays while the report waits, and is deleted
+			// once it ends.
+			kept := dirNames(t, filepath.Join(f.dir, "1")) == "1.png"
+			if want := tc.state == store.ReportPending; kept != want {
+				t.Errorf("screenshot kept = %v, want %v", kept, want)
 			}
 		})
 	}

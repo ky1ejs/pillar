@@ -1,18 +1,22 @@
 // Package reports takes Bugger reports from the app (FOUNDING.md, follow-up
-// C): it stores each one's screenshots under a reports folder, numbers it,
-// and sends Orca a task with its typed text and device details. The request
-// format is Bugger 2.0.0's HTTPReportSubmitter; docs/service.md states it.
+// C): it keeps each one's screenshots in a reports folder until Orca has its
+// task, numbers it, and sends Orca one task with its typed text, its device
+// details and its screenshots as attachments. The request format is Bugger
+// 2.0.0's HTTPReportSubmitter; docs/service.md states it.
 //
 // Everything in a report came from a phone and is treated as hostile: sizes
 // and counts are capped before anything is buffered, a screenshot is kept
-// only if its bytes are PNG, JPEG or HEIC, files are named from the report
-// number alone, and the typed text is never logged.
+// only if its bytes are PNG or JPEG, files are named from the report number
+// alone, and neither the typed text nor a screenshot is ever logged.
 package reports
 
 import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,16 +35,24 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ky1ejs/pillar/service/internal/orca"
+	"github.com/ky1ejs/pillar/service/internal/store"
 )
 
 // Limits on what one request may hold.
 const (
 	// MaxBody bounds a whole request.
 	MaxBody = 64 << 20
-	// MaxAttachments bounds the attachment parts.
-	MaxAttachments = 10
-	// MaxImage bounds one screenshot. A larger attachment is not stored.
-	MaxImage = 10 << 20
+	// MaxAttachments bounds the attachment parts. Past it the request is
+	// refused; below it, attachments past MaxScreenshots are left out.
+	MaxAttachments = 100
+	// MaxScreenshots bounds the screenshots kept for one report: as many as
+	// Orca takes with one task.
+	MaxScreenshots = orca.MaxAttachments
+	// MaxImage bounds one screenshot, as Orca does. A larger attachment is
+	// left out.
+	MaxImage = orca.MaxAttachmentBytes
 	// maxReportJSON bounds the report part.
 	maxReportJSON = 256 << 10
 	// MaxText bounds the typed text, in characters. With its fences and the
@@ -51,9 +63,14 @@ const (
 	maxField = 200
 	// maxCategories bounds the categories.
 	maxCategories = 10
-	// DefaultMaxBytes bounds the screenshots kept in the reports folder, and
-	// DefaultMaxReports the reports stored, so reports can't fill the volume
-	// the database lives on. Past either, new reports are refused.
+	// maxTaskJSON bounds the task part's JSON, for fitting a report's request
+	// within Orca's 52 MiB before its number is known. A test checks the
+	// worst case stays under it.
+	maxTaskJSON = 256 << 10
+	// DefaultMaxBytes bounds the screenshots waiting in the reports folder,
+	// and DefaultMaxReports the reports waiting to be sent, so reports can't
+	// fill the volume the database lives on. Past either, new reports are
+	// refused.
 	DefaultMaxBytes   = 2 << 30
 	DefaultMaxReports = 1000
 	// DefaultMaxPerHour bounds the reports stored in any hour.
@@ -61,6 +78,9 @@ const (
 	// incomingPrefix names the folder a request's screenshots wait in until
 	// the report has a number.
 	incomingPrefix = ".incoming-"
+	// numberedFile, in the reports folder, holds the highest number given to
+	// a report, so a database started afresh numbers after it.
+	numberedFile = "numbered"
 )
 
 // Refused is a request the intake won't take. Code is the error code the
@@ -73,14 +93,17 @@ func (e *Refused) Error() string { return "report refused: " + e.Code }
 type Store interface {
 	ReportByBuggerID(ctx context.Context, buggerID string) (int64, bool, error)
 	ReserveReportNumbers(ctx context.Context, n int64) error
-	AddReport(ctx context.Context, buggerID string, screenshots []string, t time.Time,
+	AddReport(ctx context.Context, r store.NewReport, t time.Time,
 		task func(int64) ([]byte, error), place func(int64) error) (int64, bool, error)
+	Report(ctx context.Context, number int64) (store.Report, bool, error)
+	UndecidedReports(ctx context.Context) ([]store.Report, error)
+	AttachToReport(ctx context.Context, number int64, task []byte, shots []store.Screenshot) (bool, error)
 }
 
-// Intake receives reports.
+// Intake receives reports, and keeps their screenshots until each is sent.
 type Intake struct {
 	// Dir is the reports folder. Report n's screenshots are Dir/n/1.png and
-	// so on.
+	// so on, until the report stops waiting to be sent.
 	Dir   string
 	Store Store
 	Log   *slog.Logger
@@ -93,8 +116,8 @@ type Intake struct {
 	MaxPerHour int
 
 	mu         sync.Mutex
-	usedBytes  int64       // screenshots' bytes in Dir, tallied by Clean
-	reports    int         // report folders in Dir, tallied by Clean
+	usedBytes  int64       // waiting reports' screenshot bytes in Dir
+	reports    int         // waiting reports' folders in Dir
 	recent     []time.Time // when the reports of the last hour were stored
 	fullLogged bool
 }
@@ -187,8 +210,17 @@ func (r *report) valid() bool {
 	return true
 }
 
+// leftOut counts a report's attachments that are not sent, by reason.
+type leftOut struct {
+	overLimit, notImage, tooBig, missing int
+}
+
+func (l leftOut) total() int { return l.overLimit + l.notImage + l.tooBig + l.missing }
+
 // Receive reads one request's parts: the report part first, then up to
-// MaxAttachments attachment parts. The caller bounds the body with MaxBody.
+// MaxAttachments attachment parts, of which the first MaxScreenshots PNG or
+// JPEG files of at most MaxImage are kept. The caller bounds the body with
+// MaxBody.
 func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, error) {
 	part, err := mr.NextPart()
 	if err != nil {
@@ -228,9 +260,16 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 	}
 	defer os.RemoveAll(tmp) // emptied by the rename on success
 
-	var exts []string
-	var skipped, parts int
+	var shots []store.Screenshot
+	var sizes []int64
+	var left leftOut
+	var parts int
 	var bytesIn int64
+	drain := func(p io.Reader) error {
+		n, err := io.Copy(io.Discard, p) // the body's own cap bounds it
+		bytesIn += n
+		return err
+	}
 	for {
 		part, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -245,47 +284,71 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 		if parts++; parts > MaxAttachments {
 			return Receipt{}, &Refused{"too_many_attachments"}
 		}
+		if len(shots) >= MaxScreenshots {
+			left.overLimit++
+			if err := drain(part); err != nil {
+				return Receipt{}, partError(err)
+			}
+			continue
+		}
 		img, err := io.ReadAll(io.LimitReader(part, MaxImage+1))
+		bytesIn += int64(len(img))
 		if err != nil {
 			return Receipt{}, partError(err)
 		}
-		bytesIn += int64(len(img))
 		ext := sniff(img)
-		if ext == "" || len(img) > MaxImage {
-			// Drain the rest; the body's own cap still bounds it.
-			if _, err := io.Copy(io.Discard, part); err != nil {
+		switch {
+		case len(img) > MaxImage:
+			left.tooBig++
+		case ext == "":
+			left.notImage++
+		}
+		if len(img) > MaxImage || ext == "" {
+			if err := drain(part); err != nil {
 				return Receipt{}, partError(err)
 			}
-			skipped++
 			continue
 		}
-		name := filepath.Join(tmp, strconv.Itoa(len(exts)+1)+"."+ext)
-		if err := writeNew(name, img); err != nil {
+		name := strconv.Itoa(len(shots)+1) + "." + ext
+		if err := writeNew(filepath.Join(tmp, name), img); err != nil {
 			return Receipt{}, err
 		}
-		exts = append(exts, ext)
+		sum := sha256.Sum256(img)
+		shots = append(shots, store.Screenshot{Name: name, SHA256: hex.EncodeToString(sum[:])})
+		sizes = append(sizes, int64(len(img)))
 	}
 
-	var stored int64
-	for i, ext := range exts {
-		fi, err := os.Stat(filepath.Join(tmp, strconv.Itoa(i+1)+"."+ext))
-		if err != nil {
+	boundary := newBoundary()
+	// The request to Orca must fit its 52 MiB. Five screenshots of 10 MiB
+	// and the largest task do, so this only guards the arithmetic.
+	for len(shots) > 0 && requestSize(boundary, shots, sizes) > orca.MaxBody {
+		last := len(shots) - 1
+		if err := os.Remove(filepath.Join(tmp, shots[last].Name)); err != nil {
 			return Receipt{}, err
 		}
-		stored += fi.Size()
+		shots, sizes = shots[:last], sizes[:last]
+		left.overLimit++
+	}
+	var stored int64
+	for _, n := range sizes {
+		stored += n
 	}
 	if err := in.admit(stored); err != nil {
 		return Receipt{}, err
 	}
 
 	received := in.Now().UTC()
-	n, dup, err := in.Store.AddReport(ctx, buggerID, exts, received,
-		func(n int64) ([]byte, error) { return taskBody(n, &rep, len(exts), skipped, received) },
+	n, dup, err := in.Store.AddReport(ctx, store.NewReport{BuggerID: buggerID, Screenshots: shots, Boundary: boundary},
+		received,
+		func(n int64) ([]byte, error) { return taskBody(n, &rep, len(shots), left, received) },
 		func(n int64) error {
+			if err := in.writeNumbered(n); err != nil {
+				return err
+			}
 			final := filepath.Join(in.Dir, strconv.FormatInt(n, 10))
-			// Clean numbered new reports after every folder there at start,
-			// so a folder under this new number can only be one a failed
-			// commit in this run left behind: this report owns the number.
+			// Numbers only grow, in a run and across a database started
+			// afresh, so a folder under this new number can only be one a
+			// failed commit in this run left behind: this report owns it.
 			if err := os.RemoveAll(final); err != nil {
 				return err
 			}
@@ -303,19 +366,61 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 	in.reports++
 	in.recent = append(in.recent, in.Now())
 	in.mu.Unlock()
-	in.Log.Info("report stored", "report", n, "screenshots", len(exts), "skipped", skipped,
+	in.Log.Info("report stored", "report", n, "screenshots", len(shots), "skipped", left.total(),
 		"attachment_bytes", bytesIn, "text_chars", utf8.RuneCountInString(rep.Description))
 	if in.Wake != nil {
 		in.Wake()
 	}
-	return Receipt{Number: n, Screenshots: len(exts), Skipped: skipped}, nil
+	return Receipt{Number: n, Screenshots: len(shots), Skipped: left.total()}, nil
 }
 
-// Clean removes folders that requests interrupted by a restart left behind,
-// tallies the reports folder for the storage caps, and has new reports
-// numbered after every report folder there, so a database started afresh
-// never gives a new report an old report's number and folder. A missing
-// reports folder is fine: it is made with the first report.
+// requestSize is the size of the request to Orca for these screenshots,
+// with the largest task part.
+func requestSize(boundary string, shots []store.Screenshot, sizes []int64) int64 {
+	frame := orca.Request{Boundary: boundary}
+	n := int64(maxTaskJSON)
+	for i, sh := range shots {
+		frame.Attachments = append(frame.Attachments, orca.Attachment{Name: sh.Name, ContentType: contentType(sh.Name)})
+		n += sizes[i]
+	}
+	return n + frame.Size()
+}
+
+// newBoundary returns a random multipart boundary for a report's request.
+func newBoundary() string {
+	b := make([]byte, 16)
+	rand.Read(b) // never fails (crypto/rand)
+	return "pillar-" + hex.EncodeToString(b)
+}
+
+// writeNumbered records n as the highest number given to a report, replacing
+// the file whole.
+func (in *Intake) writeNumbered(n int64) error {
+	f, err := os.CreateTemp(in.Dir, "."+numberedFile+"-")
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(strconv.FormatInt(n, 10) + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), filepath.Join(in.Dir, numberedFile))
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
+}
+
+// Clean runs at start, before the sender. It removes what requests a restart
+// interrupted, decides what reports stored by a build before screenshots went
+// to Orca send, deletes the screenshots of every report no longer waiting to
+// be sent (sent, failed, expired, or unknown to the database), tallies the
+// rest for the storage caps, and has new reports numbered after the highest
+// number the folder records, so a database started afresh never gives a new
+// report an old report's number. A missing reports folder is fine: it is
+// made with the first report.
 func (in *Intake) Clean(ctx context.Context) error {
 	entries, err := os.ReadDir(in.Dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -324,47 +429,237 @@ func (in *Intake) Clean(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var used, highest int64
-	var count int
+	highest, err := in.readNumbered()
+	if err != nil {
+		return err
+	}
+	var folders []int64
 	for _, e := range entries {
 		path := filepath.Join(in.Dir, e.Name())
-		if e.IsDir() && strings.HasPrefix(e.Name(), incomingPrefix) {
+		if strings.HasPrefix(e.Name(), incomingPrefix) || strings.HasPrefix(e.Name(), "."+numberedFile+"-") {
 			if err := os.RemoveAll(path); err != nil {
 				return err
 			}
 			continue
 		}
 		n, err := strconv.ParseInt(e.Name(), 10, 64)
-		if !e.IsDir() || err != nil || n < 1 {
+		if !e.IsDir() || err != nil || n < 1 || e.Name() != strconv.FormatInt(n, 10) {
 			continue // not a report folder: the service never made it
 		}
-		count++
 		highest = max(highest, n)
-		err = filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if fi, err := d.Info(); err == nil && fi.Mode().IsRegular() {
-				used += fi.Size()
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
+		folders = append(folders, n)
 	}
 	if err := in.Store.ReserveReportNumbers(ctx, highest); err != nil {
 		return err
 	}
+	if err := in.decide(ctx); err != nil {
+		return err
+	}
+
+	var used int64
+	var waiting, removed, removedShots int
+	for _, n := range folders {
+		r, ok, err := in.Store.Report(ctx, n)
+		if err != nil {
+			return err
+		}
+		files, bytes, err := folderSize(filepath.Join(in.Dir, strconv.FormatInt(n, 10)))
+		if err != nil {
+			return err
+		}
+		if ok && r.State == store.ReportPending {
+			waiting++
+			used += bytes
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(in.Dir, strconv.FormatInt(n, 10))); err != nil {
+			return err
+		}
+		removed++
+		removedShots += files
+	}
+	if removed > 0 {
+		in.Log.Info("deleted the screenshots of reports no longer waiting to be sent", "reports", removed,
+			"screenshots", removedShots)
+	}
 	in.mu.Lock()
-	in.usedBytes, in.reports = used, count
+	in.usedBytes, in.reports = used, waiting
 	in.mu.Unlock()
 	return nil
 }
 
-// admit refuses a new report whose screenshots take adding bytes when the reports
-// folder is full or too many reports came in the last hour. Being full is
-// logged once: nothing in the service deletes reports.
+// readNumbered returns the highest number the reports folder records, zero
+// if it records none.
+func (in *Intake) readNumbered() (int64, error) {
+	b, err := os.ReadFile(filepath.Join(in.Dir, numberedFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || n < 0 {
+		// The file is replaced whole, so this is damage from outside. The
+		// report folders still give a floor; the next report rewrites it.
+		in.Log.Warn("the reports folder's record of the highest report number is unreadable; numbering after its folders")
+		return 0, nil
+	}
+	return n, nil
+}
+
+// decide settles what each report stored by a build before screenshots went
+// to Orca, never tried and still pending, sends: its PNG and JPEG
+// screenshots, as a new report's would be, with its task's screenshot lines
+// rewritten to say so. No request has used its Idempotency-Key, so a new body
+// is safe. A pending report that was tried keeps the body it was tried with,
+// its task part alone, since Orca may hold its key with that body.
+func (in *Intake) decide(ctx context.Context) error {
+	undecided, err := in.Store.UndecidedReports(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range undecided {
+		dir := filepath.Join(in.Dir, strconv.FormatInt(r.Number, 10))
+		var shots []store.Screenshot
+		var sizes []int64
+		var left leftOut
+		for i, ext := range r.Screenshots {
+			if len(shots) >= MaxScreenshots {
+				left.overLimit++
+				continue
+			}
+			name := strconv.Itoa(i+1) + "." + ext
+			img, err := readLimited(filepath.Join(dir, name))
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				left.missing++
+				continue
+			case err != nil:
+				return err
+			case len(img) > MaxImage:
+				left.tooBig++
+				continue
+			case sniff(img) == "" || sniff(img) != ext:
+				left.notImage++ // a HEIC, which Orca doesn't take
+				continue
+			}
+			sum := sha256.Sum256(img)
+			shots = append(shots, store.Screenshot{Name: name, SHA256: hex.EncodeToString(sum[:])})
+			sizes = append(sizes, int64(len(img)))
+		}
+		for len(shots) > 0 && requestSize(r.Boundary, shots, sizes) > orca.MaxBody {
+			shots, sizes = shots[:len(shots)-1], sizes[:len(sizes)-1]
+			left.overLimit++
+		}
+		task, ok := rewriteScreenshotLines(r.Task, len(shots), left)
+		if !ok {
+			// Not a body this service built: send it as stored.
+			task, shots = r.Task, nil
+		}
+		if _, err := in.Store.AttachToReport(ctx, r.Number, task, shots); err != nil {
+			return err
+		}
+		in.Log.Info("decided what a report from an earlier build sends", "report", r.Number,
+			"screenshots", len(shots), "skipped", left.total())
+	}
+	return nil
+}
+
+// ErrScreenshotLost is a screenshot the sender can't send as the report was
+// stored: its file is missing, or its bytes changed.
+var ErrScreenshotLost = errors.New("a screenshot is missing or changed on disk")
+
+var shotName = regexp.MustCompile(`^[1-9][0-9]{0,3}\.(png|jpg)$`)
+
+// Load reads the screenshots a report sends with its task, in order, and
+// checks each against the SHA-256 stored with it, so every try sends the same
+// bytes. It returns ErrScreenshotLost if one is missing or changed.
+func (in *Intake) Load(r store.Report) ([]orca.Attachment, error) {
+	var out []orca.Attachment
+	for i, sh := range r.Attach {
+		if !shotName.MatchString(sh.Name) {
+			return nil, ErrScreenshotLost
+		}
+		img, err := readLimited(filepath.Join(in.Dir, strconv.FormatInt(r.Number, 10), sh.Name))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrScreenshotLost
+		}
+		if err != nil {
+			return nil, fmt.Errorf("screenshot %d: %w", i+1, pathless(err))
+		}
+		if sum := sha256.Sum256(img); hex.EncodeToString(sum[:]) != sh.SHA256 {
+			return nil, ErrScreenshotLost
+		}
+		out = append(out, orca.Attachment{Name: sh.Name, ContentType: contentType(sh.Name), Data: img})
+	}
+	return out, nil
+}
+
+// Discard deletes report n's folder, once the report no longer waits to be
+// sent, and returns how many screenshots it held. A folder already gone
+// holds none.
+func (in *Intake) Discard(n int64) (int, error) {
+	dir := filepath.Join(in.Dir, strconv.FormatInt(n, 10))
+	files, bytes, err := folderSize(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, pathless(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return 0, pathless(err)
+	}
+	in.mu.Lock()
+	in.usedBytes -= bytes
+	in.reports--
+	in.fullLogged = false // a later fill is logged again
+	in.mu.Unlock()
+	return files, nil
+}
+
+// pathless drops the path from a file error, which the sender logs: the
+// cause is kept, never a path or file name.
+func pathless(err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
+	}
+	return err
+}
+
+// folderSize counts the regular files in a report folder and their bytes.
+func folderSize(dir string) (files int, size int64, err error) {
+	if _, err := os.Stat(dir); err != nil {
+		return 0, 0, err
+	}
+	err = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if fi, err := d.Info(); err == nil && fi.Mode().IsRegular() {
+			files++
+			size += fi.Size()
+		}
+		return nil
+	})
+	return files, size, err
+}
+
+// readLimited reads a screenshot file, at most MaxImage+1 bytes of it.
+func readLimited(name string) ([]byte, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, MaxImage+1))
+}
+
+// admit refuses a new report whose screenshots take adding bytes when the
+// reports folder is full of reports waiting to be sent, or too many reports
+// came in the last hour. Being full is logged once until a report leaves.
 func (in *Intake) admit(adding int64) error {
 	maxBytes, maxReports, perHour := cmp.Or(in.MaxBytes, DefaultMaxBytes), cmp.Or(in.MaxReports, DefaultMaxReports),
 		cmp.Or(in.MaxPerHour, DefaultMaxPerHour)
@@ -373,8 +668,8 @@ func (in *Intake) admit(adding int64) error {
 	if in.usedBytes+adding > maxBytes || in.reports >= maxReports {
 		if !in.fullLogged {
 			in.fullLogged = true
-			in.Log.Error("reports folder is full; new reports are refused", "reports", in.reports,
-				"bytes", in.usedBytes, "max_reports", maxReports, "max_bytes", maxBytes)
+			in.Log.Error("reports folder is full of reports waiting to be sent; new reports are refused",
+				"reports", in.reports, "bytes", in.usedBytes, "max_reports", maxReports, "max_bytes", maxBytes)
 		}
 		return &Refused{"storage_full"}
 	}
@@ -412,47 +707,40 @@ func writeNew(name string, data []byte) error {
 	return f.Close()
 }
 
-// ContentTypes maps a stored screenshot's extension to its content type.
-var ContentTypes = map[string]string{"png": "image/png", "jpg": "image/jpeg", "heic": "image/heic"}
+// contentType is the type a stored screenshot is sent as, from its name.
+func contentType(name string) string {
+	if strings.HasSuffix(name, ".jpg") {
+		return "image/jpeg"
+	}
+	return "image/png"
+}
 
-// heicBrands are the ISO BMFF brands of HEIC still images.
-var heicBrands = map[string]bool{"heic": true, "heix": true, "heim": true, "heis": true, "hevc": true, "hevx": true}
+var (
+	pngSignature  = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	jpegSignature = []byte{0xff, 0xd8, 0xff}
+)
 
-// sniff returns the extension the bytes are stored under ("png", "jpg" or
-// "heic"), or "" if they are none of those. PNG and JPEG must decode as far
-// as their header; HEIC must open with an ftyp box naming a HEIC brand, as
-// its major brand or a compatible one. The declared type and file name are
-// never consulted.
+// sniff returns the extension the bytes are stored under ("png" or "jpg"),
+// or "" if they are neither. They must start with the format's signature,
+// which is what Orca checks, and decode as far as their header, so a file
+// that only starts like an image is left out. The declared type and file name
+// are never consulted.
 func sniff(b []byte) string {
-	if _, format, err := image.DecodeConfig(bytes.NewReader(b)); err == nil {
-		switch format {
-		case "png":
-			return "png"
-		case "jpeg":
-			return "jpg"
-		}
-	}
-	if len(b) < 16 || string(b[4:8]) != "ftyp" {
+	_, format, err := image.DecodeConfig(bytes.NewReader(b))
+	switch {
+	case err != nil:
 		return ""
-	}
-	size := int(b[0])<<24 | int(b[1])<<16 | int(b[2])<<8 | int(b[3])
-	if size < 16 || size > len(b) || size > 4096 {
-		return ""
-	}
-	if heicBrands[string(b[8:12])] {
-		return "heic"
-	}
-	for i := 16; i+4 <= size; i += 4 {
-		if heicBrands[string(b[i:i+4])] {
-			return "heic"
-		}
+	case format == "png" && bytes.HasPrefix(b, pngSignature):
+		return "png"
+	case format == "jpeg" && bytes.HasPrefix(b, jpegSignature):
+		return "jpg"
 	}
 	return ""
 }
 
 // IdempotencyKey is the Idempotency-Key a report's task is created under:
-// its number and Bugger id, so a database started afresh, which numbers
-// from 1 again, never reuses a key.
+// its number and Bugger id, so two reports never share a key, even from a
+// database started afresh.
 func IdempotencyKey(number int64, buggerID string) string {
 	return fmt.Sprintf("pillar-report-%d-%s", number, buggerID)
 }
