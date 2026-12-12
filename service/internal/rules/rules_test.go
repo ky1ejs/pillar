@@ -508,6 +508,7 @@ func TestSubjectCorpus(t *testing.T) {
 	quiet := Decision{Silent, ReasonNoRule}
 	quietNoReply := Decision{Silent, ReasonNoReply}
 	quietPromo := Decision{Silent, ReasonBulkCategory}
+	quietPromoUpdates := quietPromo
 	rows := []struct {
 		subject, from, label string
 		want                 Decision
@@ -586,9 +587,75 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Save time with Example", plain, "", quiet},
 		{"Confirm your subscription", noRepl, "", quietNoReply},
 		{"Your weekly summary", plain, "", quiet},
+
+		// Brands named after a veto word: the veto reads only the word right
+		// after "your", so a brand there doesn't hide a code.
+		{"Your Example Rewards code is 482913", noRepl, "", code},
+		{"Your Example Delivery verification code", noRepl, "", code},
+		// Confirmation codes: a sign-in confirmation, an order's, a flight's.
+		{"Your Example confirmation code: 482913", noRepl, "", code},
+		{"Your order confirmation code ABC123", noRepl, "", quietNoReply},
+		{"Your flight confirmation code ABC123", noRepl, "", book},
+		// A code to use to sign in, and a delivery handover code.
+		{"Use 482913 to sign in to Example", noRepl, "", code},
+		{"Your Example account code is 482913", noRepl, "", code},
+		{"Your Example PIN is 4829", noRepl, "", code},
+		{"Your Delivery code: 482913", noRepl, "", quietNoReply},
+		// Magic links are sign-ins: FR-4 keeps sign-in codes loud, and a link
+		// opens the same door, so it alerts under the same reason code.
+		{"Your Example sign-in link", noRepl, "", code},
+		{"Your magic link for Example", noRepl, updates, code},
+		{"Log in link for Example", noRepl, "", code},
+		{"Link your account to Example", plain, "", quiet},
+		{"Share this link with friends", plain, promos, quietPromo},
+		// Tickets: confirmed ones alert; sales and support tickets don't.
+		{"Your e-tickets", noRepl, "", book},
+		{"Your event tickets", noRepl, "", book},
+		{"Your tickets for Example Fest are confirmed", noRepl, "", book},
+		{"Your ticket is confirmed", noRepl, "", book},
+		{"Get your tickets before they sell out", plain, promos, quietPromo},
+		{"Your ticket to summer savings", plain, promos, quietPromo},
+		{"Your ticket #48213 has been updated", noRepl, updates, quietPromoUpdates},
+		{"Your support ticket has been updated", noRepl, "", quietNoReply},
+		// Promotional copy that borrows a booking phrase.
+		{"Free booking changes on every fare", plain, promos, quietPromo},
+		{"Flight changes made easy", plain, promos, quietPromo},
+		{"Hotel deals confirmed for summer", plain, promos, quietPromo},
+		{"Your trip is confirmed - see today's deals", noRepl, "", quietNoReply},
+		{"Your booking has changed", noRepl, "", book},
+	}
+	// Known misjudgements: subjects the patterns get wrong, pinned at what they
+	// do today. Each has its place in docs/service.md, "What the patterns
+	// still get wrong". When a pattern improves, move the row up and expect
+	// the right answer. Extra alerts first, then missed ones.
+	known := []struct {
+		subject, from, label string
+		want                 Decision
+	}{
+		// Extra alerts.
+		{"Your booking is confirmed - ask about our spa", plain, promos, book}, // a promotion with no veto word
+		{"Flight change: fees waived this summer", plain, promos, book},        // a promotion that borrows "flight change:"
+		{"Get your train tickets before they sell out", plain, promos, book},   // a ticket sale that names the kind
+		{"Your Example order code is 12345678", noRepl, "", code},              // the veto reads only the word right after "your"
+		// Missed alerts.
+		{"Example code: 482913", noRepl, "", quietNoReply},                    // no "your"
+		{"Sign in to Example", noRepl, "", quietNoReply},                      // no code phrase at all
+		{"Your Example Deals booking is confirmed", noRepl, "", quietNoReply}, // a brand named after an offer word, on a booking
+		{"Booking confirmed - save 10% next time", noRepl, "", quietNoReply},  // a real booking that quotes an offer
+		{"Your tickets for Example Fest", noRepl, "", quietNoReply},           // a ticket with no word that says it is confirmed
+		{"You're going to Leeds!", noRepl, "", quietNoReply},                  // a booking worded without a booking phrase
 	}
 	if len(rows) < 45 {
 		t.Fatalf("the corpus has %d rows, want at least 45", len(rows))
+	}
+	if len(known) < 8 {
+		t.Fatalf("the corpus has %d known misjudgements, want at least 8", len(known))
+	}
+	for _, r := range known {
+		rows = append(rows, struct {
+			subject, from, label string
+			want                 Decision
+		}{r.subject, r.from, r.label, r.want})
 	}
 	for _, r := range rows {
 		h := newHarness(t) // message ids grow with each message, so one harness a row

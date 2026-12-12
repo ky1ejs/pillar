@@ -327,41 +327,46 @@ func isNoReply(addr string) bool {
 
 // The exceptions to DR rule 3 are told apart by the subject alone, since the
 // service never reads a body. They are a few plain patterns, tested against the
-// corpus in TestSubjectCorpus; docs/service.md says what each one lets through
-// and misses. They ask for a phrase, not a lone word, so "Book now" or "Change
-// your passcode settings" stay silent. They lean toward alerting: a missed
-// sign-in code costs more than an extra alert. A stranger's words are used as
-// data: matched, never logged.
+// corpus in TestSubjectCorpus; docs/service.md, "What the patterns still get
+// wrong", lists what each lets through and misses, and the corpus's known
+// misjudgement rows pin every item on that list. They ask for a phrase, not a
+// lone word, so "Book now" or "Change your passcode settings" stay silent. They
+// lean toward alerting: a missed sign-in code costs more than an extra alert. A
+// stranger's words are used as data: matched, never logged.
 //
-//   - signInCodeRe: a code named for what it is for ("verification code"), or a
-//     code's digits next to "your code" ("482913 is your code", "Your code is
-//     482913"). notCodeRe vetoes a code that is for something else ("order
-//     code", "gift card code", "zip code"). No offer veto: a brand called
-//     "Deals" or "Offers" still sends sign-in codes.
+//   - signInCodeRe: a code named for what it is for ("verification code"), a
+//     sign-in or magic link, "use 482913 to sign in", or a code's digits next
+//     to "your code" ("482913 is your code", "Your code is 482913"). notCodeRe
+//     vetoes a code that is for something else, when the word that says so
+//     follows "your" directly ("Your order code is ..."). No offer veto: a
+//     brand called "Deals" or "Offers" still sends sign-in codes.
 //   - bookingRe: a confirmed booking, reservation, appointment, flight, stay,
-//     table or trip, a ticket, a boarding pass or an itinerary or its change.
-//     offerRe vetoes it, so "Your trip is confirmed - add a car for less"
-//     stays silent. "save time" and "Save the date" are no offer.
+//     table, trip or ticket, a train, rail, flight or event ticket, a boarding
+//     pass or an itinerary or its change. offerRe vetoes it, so "Your trip is
+//     confirmed - add a car for less" stays silent. "save time" and "Save the
+//     date" are no offer.
 var (
 	// codeDigits is a code's digits: 4 to 8 together, or 3 and 3 around a dash
 	// or a space.
 	codeDigits   = `(\d{4,8}|\d{3}[- ]\d{3})`
 	signInCodeRe = regexp.MustCompile(`(?i)\b(` +
 		`(verification|security|sign[- ]?in|log[- ]?in|one[- ]time|access|confirmation|authentication|2fa|two[- ]factor)[- ](code|passcode|pin)` +
+		`|(sign[- ]?in|log[- ]?in|magic)[- ]links?` +
 		`|one[- ]time password|otp` +
+		`|(use|enter) ` + codeDigits + ` to (sign[- ]?in|log[- ]?in|verify|confirm)` +
 		`|` + codeDigits + ` is your( [a-z0-9]+)* (code|passcode)` +
-		`|your( [a-z0-9]+)? (code|passcode)( is:?|:) ?` + codeDigits +
+		`|your( [a-z0-9]+){0,2} (code|passcode|pin)( is:?|:) ?` + codeDigits +
 		`)\b`)
-	notCodeRe = regexp.MustCompile(`(?i)\b(order|tracking|gift( card)?|zip|post(al)?|promo(tion(al)?)?|discount|coupon|voucher|referral|parcel|delivery|reward|invite) (code|passcode)`)
+	notCodeRe = regexp.MustCompile(`(?i)\byour (order|purchase|(order|purchase|flight|booking|reservation|hotel|trip) confirmation|tracking|gift( card)?|zip|post(al)?|promo(tion(al)?)?|discount|coupon|voucher|referral|parcel|delivery|reward|invite) (code|passcode)`)
 	bookingRe = regexp.MustCompile(`(?i)\b(` +
-		`(booking|reservation|appointment) (is )?(confirmed|confirmation|reference|number)` +
-		`|(booking|reservation|appointment|flight|hotel|table|trip|stay|train)( \w+){0,4} (is )?confirmed` +
+		`(booking|reservation|appointment|flight|hotel|trip|train) (is )?(confirmed|confirmation|reference|number)` +
+		`|(booking|reservation|appointment|flight|hotel|table|trip|stay|train|tickets?)( \w+){0,4} (is |are )?confirmed` +
 		`|confirm(ed|ation)(:| of| for)? your (booking|reservation|appointment|stay|flight|table|trip)` +
-		`|your (train |rail |flight |event )?tickets?` +
+		`|your (train|rail|flight|event) tickets?` +
 		`|boarding pass|e-?tickets?|itinerary (for|is ready|update)|(trip|travel|flight) itinerary` +
-		`|(itinerary|flight|booking|reservation) (has |have )?(changes?|changed)` +
+		`|(itinerary|flight|booking|reservation) (has |have )?changed|(itinerary|flight|booking|reservation) changes?: \w+` +
 		`)\b`)
-	offerRe = regexp.MustCompile(`(?i)(\d+ ?% off|[£$€] ?\d+ off|\bsave (up to )?[£$€]?\d|\bdiscount|\bcoupon|\bpromo|\bvoucher|\bfor less\b|\badd a (car|hotel|room|flight)\b)`)
+	offerRe = regexp.MustCompile(`(?i)(\d+ ?% off|[£$€] ?\d+ off|\bsave (up to )?[£$€]?\d|\bdiscount|\bcoupon|\bpromo|\bvoucher|\bfor less\b|\badd a (car|hotel|room|flight)\b|\b(deals?|offers?)\b)`)
 )
 
 // exception reports which of DR rule 3's exceptions a subject names, if any.
