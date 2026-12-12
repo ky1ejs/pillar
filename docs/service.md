@@ -295,7 +295,7 @@ Each try ends in one of these outcomes. `TestEveryOutcomeOfATry` (`service/inter
 | A `2xx` without a task in its body | `pending` | after the pause | yes: Orca may have recorded the key | all wait, as above |
 | `401`, `403` or `404` | `pending` | after the pause | no | all wait, as above |
 | `429` | `pending` | after the pause | no | all wait, as above, or for `Retry-After` if longer |
-| `408`, `409` or `5xx` | `pending` | after 5 seconds, doubling with each of its tries to at most an hour | yes | go on |
+| `408`, `409` or `5xx` | `pending` | after 5 seconds, doubling with each of its own `408`, `409` or `5xx` tries in a row to at most an hour. Tries that paused all reports don't count, and a restart starts the count afresh | yes | go on |
 | Any other answer: `400`, `410`, `411`, `413`, `415`, `422` and so on | `failed`, logged at error with Orca's status and error code | never | (failed) | go on |
 | Due again 7 days after the expiry started | `expired`, logged at error, with no request | never | (expired) | go on |
 
