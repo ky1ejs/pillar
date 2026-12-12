@@ -1,4 +1,5 @@
 import Foundation
+import PillarSync
 import Testing
 @testable import Pillar
 
@@ -771,7 +772,7 @@ struct AuthModelTests {
         #expect(try kept()?.account == FakeGoogleSignInClient.account)
         #expect(try owed() == nil)
         // The SDK keeps one session and now holds the other account: no token of it goes out.
-        await #expect(throws: AuthError.cannotRefreshNow) { try await model.accessToken() }
+        await #expect(throws: AccessTokenError.refreshUnavailable) { try await model.accessToken() }
         #expect(model.state == .signedIn)
     }
 
@@ -802,7 +803,7 @@ struct AuthModelTests {
 
         expectNotLinked(second, containing: "different Google account")
         #expect(second.state == .signedIn)
-        await #expect(throws: AuthError.cannotRefreshNow) { try await second.accessToken() }
+        await #expect(throws: AccessTokenError.refreshUnavailable) { try await second.accessToken() }
     }
 
     @Test func refusedAccountDropsAnExpiredOwedCode() async throws {
@@ -957,7 +958,7 @@ struct AuthModelTests {
         #expect(model.isSignedIn)
 
         // Still offline: the token provider says so, without asking for a sign-in.
-        await #expect(throws: AuthError.cannotRefreshNow) { try await model.accessToken() }
+        await #expect(throws: AccessTokenError.refreshUnavailable) { try await model.accessToken() }
         #expect(model.state == .signedInCantRefresh)
 
         // The network returns: resume() refreshes and the session is whole again.
@@ -988,7 +989,7 @@ struct AuthModelTests {
     @Test func accessTokenNeedsSignInWhenSignedOut() async {
         let model = makeModel()
         await model.start()
-        await #expect(throws: AuthError.needsSignIn) { try await model.accessToken() }
+        await #expect(throws: AccessTokenError.needsSignIn) { try await model.accessToken() }
         #expect(google.accessTokenRequests == 0)
     }
 
@@ -997,7 +998,7 @@ struct AuthModelTests {
         google.accessTokenResult = .failure(Self.offline)
         let model = makeModel()
         await model.start()
-        await #expect(throws: AuthError.cannotRefreshNow) { try await model.accessToken() }
+        await #expect(throws: AccessTokenError.refreshUnavailable) { try await model.accessToken() }
         #expect(model.state == .signedInCantRefresh)
         #expect(model.isSignedIn)
     }
@@ -1006,8 +1007,18 @@ struct AuthModelTests {
         google.restoreResult = .success(true)
         let model = makeModel()
         await model.start()
-        let provider: any AccessTokenProvider = model
+        // The Gmail client's own protocol, from PillarSync: sign-in supplies it, with no second protocol.
+        let provider: any PillarSync.AccessTokenProvider = model
         #expect(try await provider.accessToken() == FakeGoogleSignInClient.accessToken)
+    }
+
+    @Test func gmailClientTakesTheModelAsItsTokenProvider() async {
+        // Signed out: the Gmail client stops at the token, before any request (the base URL is never reached).
+        let model = makeModel()
+        await model.start()
+        let gmail = GmailClient(tokens: model, baseURL: URL(string: "https://gmail.invalid/")!)
+        await #expect(throws: GmailError.needsSignIn) { try await gmail.profile() }
+        #expect(google.accessTokenRequests == 0)
     }
 
     // MARK: - Sign-out, and a grant that is gone (any → none)
@@ -1053,8 +1064,8 @@ struct AuthModelTests {
         await model.start()
         #expect(model.handOff == .owed)
 
-        await #expect(throws: AuthError.needsSignIn) { try await model.accessToken() }
-        await #expect(throws: AuthError.needsSignIn) { try await model.accessToken() }
+        await #expect(throws: AccessTokenError.needsSignIn) { try await model.accessToken() }
+        await #expect(throws: AccessTokenError.needsSignIn) { try await model.accessToken() }
 
         #expect(model.state == .signedOut(.sessionEnded))
         #expect(hookCalls == 1)
@@ -1079,7 +1090,7 @@ struct AuthModelTests {
         #expect(try owed() == nil)
         #expect(try kept() == nil)
         #expect(await service.postedCodes.isEmpty)
-        await #expect(throws: AuthError.needsSignIn) { try await model.accessToken() }
+        await #expect(throws: AccessTokenError.needsSignIn) { try await model.accessToken() }
         #expect(hookCalls == 1)
     }
 

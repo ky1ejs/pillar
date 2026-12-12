@@ -67,6 +67,8 @@ targets:
       - path: Pillar
     dependencies:
       - target: PillarStore
+      # For its AccessTokenProvider protocol, which the app's sign-in (AuthModel) supplies to the Gmail client.
+      - target: PillarSync
       - package: GRDB
         product: GRDB-dynamic
       - package: GoogleSignIn
@@ -180,6 +182,9 @@ targets:
       - path: PillarTests
     dependencies:
       - target: Pillar
+      # The tests name PillarSync's AccessTokenError. The app embeds the framework, so the tests only link it.
+      - target: PillarSync
+        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.tests

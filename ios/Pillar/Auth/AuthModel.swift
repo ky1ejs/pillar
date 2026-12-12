@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PillarSync
 import os
 
 /// Where sign-in stands.
@@ -41,22 +42,6 @@ enum HandOffState: Equatable, Sendable {
     /// expired or was lost before it could be delivered, or Link picked another account. Mail still works
     /// (FR-38); `linkService()` gets a fresh code. The message says why. Kept across launches.
     case notLinked(String)
-}
-
-/// Thrown by `AccessTokenProvider.accessToken()`.
-enum AuthError: Error, Equatable {
-    /// No session, or Google says the grant is gone. Only a sign-in helps.
-    case needsSignIn
-    /// Google can't be reached right now, or the SDK holds another account than the one this session is for
-    /// (after Link picked another; Link with the right one ends it). The session stands; try again later.
-    case cannotRefreshNow
-}
-
-/// Gives the Gmail client an access token, refreshed when needed.
-protocol AccessTokenProvider: Sendable {
-    /// A current access token. Throws `AuthError.needsSignIn` when there is no session or Google refused it, and
-    /// `AuthError.cannotRefreshNow` when Google can't be reached; the session stands then.
-    func accessToken() async throws -> String
 }
 
 /// Called on sign-out after the session is forgotten, to clear what the app keeps for the account. The app's
@@ -662,18 +647,23 @@ final class AuthModel {
     }
 }
 
+/// The Gmail client's token provider (`PillarSync.AccessTokenProvider`). Throws `AccessTokenError.needsSignIn`
+/// when there is no session or Google says the grant is gone (the session is ended), and
+/// `AccessTokenError.refreshUnavailable` when the session stands but no token can be had now: Google can't be
+/// reached, or the SDK holds another account than this session's (after Link picked another; Link with the right
+/// one ends that).
 extension AuthModel: AccessTokenProvider {
     func accessToken() async throws -> String {
-        guard case .configured(let google, _) = setup, isSignedIn else { throw AuthError.needsSignIn }
+        guard case .configured(let google, _) = setup, isSignedIn else { throw AccessTokenError.needsSignIn }
         let token: String
         do throws(GoogleSignInClientError) {
             token = try await google.freshAccessToken()
         } catch .needsSignIn {
             await endSession(.sessionEnded)
-            throw AuthError.needsSignIn
+            throw AccessTokenError.needsSignIn
         } catch {
             if state == .signedIn { state = .signedInCantRefresh }
-            throw AuthError.cannotRefreshNow
+            throw AccessTokenError.refreshUnavailable
         }
         if state == .signedInCantRefresh { state = .signedIn }
         guard let current = google.currentAccount else { return token }
@@ -681,7 +671,7 @@ extension AuthModel: AccessTokenProvider {
             // Link picked another account, and the SDK keeps one session: its tokens aren't for this session's
             // data. None goes out until Link picks this session's account again.
             log.error("the SDK holds a different Google account; no access token until Link")
-            throw AuthError.cannotRefreshNow
+            throw AccessTokenError.refreshUnavailable
         }
         if account == nil {
             account = current
