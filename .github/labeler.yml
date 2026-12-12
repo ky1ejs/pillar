@@ -1,0 +1,25 @@
+# Labels each pull request with the platform or service it changes. Read by
+# actions/labeler from workflows/pr-labels.yml. See github.md in the engineering
+# rules (Pull request labels).
+#
+# One label per platform or service, named after its folder, plus ci for
+# .github/. Changes to only scripts/, docs/ or root files carry no label. Every
+# label here must exist in the repo before the labeler runs: its token can't
+# create one. A new top-level platform or service needs its label and an entry
+# here.
+#
+# Use only changed-files rules. The labeler runs from workflow_run, which
+# carries no pull request event, so head-branch and base-branch rules never
+# match. A change to this file takes effect once it is on the default branch.
+
+ios:
+  - changed-files:
+      - any-glob-to-any-file: 'ios/**'
+
+service:
+  - changed-files:
+      - any-glob-to-any-file: 'service/**'
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file: '.github/**'

@@ -34,6 +34,7 @@ Run these before opening a pull request. Each must exit 0 once the folder it wor
 - Do not edit workflows under `.github/workflows`. Scripts in `scripts/` and `.github/dependabot.yml` may be edited.
 - No mail content in pushes, logs, pull requests or screenshots.
 - Decisions: settled choices, with their reasons, are records in `docs/decisions/`. Read its `README.md` index and open the records your task touches. Record a new lasting choice there. A changed decision gets a new record that supersedes the old one, and the old record stays as it is; the index notes which record supersedes it.
+- Labels: pull requests are labelled by area (`ios`, `service`, `ci`) from the paths they change, by `.github/labeler.yml`; this takes effect only once Kyle adds the `pr-events.yml` and `pr-labels.yml` workflows. A new top-level platform or service needs a label created and an entry in `.github/labeler.yml`.
 - Engineering rules: before you start a project, write or change code, add or upgrade a dependency, change CI, the build or a release, add or change a token or secret, add a platform service, or review a pull request, read the `engineering` skill's index and the areas your task touches. If that skill isn't installed, read https://raw.githubusercontent.com/ky1ejs/kstack/main/plugins/engineering/skills/engineering/SKILL.md and the area files beside it.
 
 ## Pull requests
