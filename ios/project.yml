@@ -1,5 +1,9 @@
 # XcodeGen spec for the Pillar app. The .xcodeproj is generated from this file and never committed:
 # scripts/test-ios generates it, or run `xcodegen generate` in this folder.
+#
+# XcodeGen's setting presets are off (settingPresets: none) and every build setting the project needs is set
+# below, so the generated project doesn't depend on which XcodeGen build makes it. Some packagings of XcodeGen
+# ship without the preset files, and silently drop those defaults.
 name: Pillar
 
 options:
@@ -7,16 +11,40 @@ options:
   deploymentTarget:
     iOS: "27.0"
   createIntermediateGroups: true
-  # The scheme is defined below, so XcodeGen makes no others.
-  generateEmptyDirectories: false
+  settingPresets: none
 
 settings:
   base:
-    SWIFT_VERSION: "6.0"
+    SDKROOT: iphoneos
     IPHONEOS_DEPLOYMENT_TARGET: "27.0"
-    CODE_SIGN_STYLE: Automatic
-    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    TARGETED_DEVICE_FAMILY: "1"
+    PRODUCT_NAME: $(TARGET_NAME)
+    SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGN_STYLE: Automatic
+    ALWAYS_SEARCH_USER_PATHS: NO
+    CLANG_ENABLE_MODULES: YES
+    CLANG_ENABLE_OBJC_ARC: YES
+    COPY_PHASE_STRIP: NO
+    ENABLE_STRICT_OBJC_MSGSEND: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    GENERATE_INFOPLIST_FILE: YES
+    LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks"]
+  configs:
+    Debug:
+      DEBUG_INFORMATION_FORMAT: dwarf
+      ENABLE_TESTABILITY: YES
+      ONLY_ACTIVE_ARCH: YES
+      GCC_OPTIMIZATION_LEVEL: "0"
+      GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "DEBUG=1"]
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+      SWIFT_OPTIMIZATION_LEVEL: -Onone
+    Release:
+      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+      ENABLE_NS_ASSERTIONS: NO
+      SWIFT_COMPILATION_MODE: wholemodule
+      SWIFT_OPTIMIZATION_LEVEL: -O
+      VALIDATE_PRODUCT: YES
 
 targets:
   Pillar:
@@ -30,8 +58,7 @@ targets:
         PRODUCT_NAME: Pillar
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
-        TARGETED_DEVICE_FAMILY: "1"
-        GENERATE_INFOPLIST_FILE: YES
+        ENABLE_PREVIEWS: YES
         INFOPLIST_KEY_CFBundleDisplayName: Pillar
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
@@ -48,9 +75,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.tests
-        GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pillar.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Pillar"
         BUNDLE_LOADER: "$(TEST_HOST)"
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"]
 
   PillarUITests:
     type: bundle.ui-testing
@@ -62,8 +89,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.uitests
-        GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: Pillar
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"]
 
 schemes:
   Pillar:

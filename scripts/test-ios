@@ -4,9 +4,12 @@
 #
 # Environment:
 #   PILLAR_TEST_SIMULATOR  Name of the simulator to test on (default: "Pillar Tests"). If an available simulator
-#                          has this name, the script uses it and leaves it alone. Otherwise it creates one with
-#                          that name on the iOS runtime that matches the selected Xcode's simulator SDK, as the
-#                          newest iPhone that runtime supports, and deletes it when the run ends.
+#                          has this name, on an iOS version from the app's deployment target to the selected
+#                          Xcode's simulator SDK, the script uses it and leaves it alone. If the only ones with
+#                          the name run some other iOS version, it stops. Otherwise it creates one with that name
+#                          on the iOS runtime that matches the SDK (or the newest one between the deployment
+#                          target and the SDK), as the newest iPhone that runtime supports, and deletes it when
+#                          the run ends.
 #                          On the mac studio, agents set it to a name ending in " @<session ID>", as that Mac's
 #                          guidance requires, for example "Pillar Tests @any/X".
 #   PILLAR_FETCH_XCODEGEN  Set to 1 to use the pinned XcodeGen release below even if xcodegen is on PATH.
@@ -68,7 +71,13 @@ else
 fi
 
 log "generating the project with $("$XCODEGEN" --version) ($XCODEGEN)"
-(cd "$IOS" && "$XCODEGEN" generate --quiet --spec project.yml)
+GEN_OUT=$(cd "$IOS" && "$XCODEGEN" generate --quiet --spec project.yml 2>&1) || { echo "$GEN_OUT" >&2; die "XcodeGen failed."; }
+[ -z "$GEN_OUT" ] || echo "$GEN_OUT" >&2
+# An XcodeGen that can't find its setting presets says so and carries on. project.yml turns the presets off,
+# so this only fires if that changes; the project would then differ between XcodeGen builds.
+if grep -q 'settings found' <<<"$GEN_OUT"; then
+  die "XcodeGen couldn't load its setting presets. Keep settingPresets: none in ios/project.yml and set what the targets need there."
+fi
 
 # --- Simulator ------------------------------------------------------------------------------------------------
 
@@ -86,20 +95,41 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-SIM_UDID=$(xcrun simctl list devices available -j \
-  | jq -r --arg name "$SIM_NAME" '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name == $name)][0].udid // empty')
+SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version)
+# The app's deployment target, from the project-level setting in project.yml.
+MIN_VERSION=$(awk -F'"' '/^[[:space:]]+IPHONEOS_DEPLOYMENT_TARGET:/ { print $2; exit }' "$IOS/project.yml")
+[ -n "$MIN_VERSION" ] || die "couldn't read IPHONEOS_DEPLOYMENT_TARGET from ios/project.yml."
+
+# A simulator with the name, on an iOS runtime from the deployment target up to the SDK's version.
+EXISTING=$(xcrun simctl list devices available -j \
+  | jq -r --arg name "$SIM_NAME" '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .key as $rt
+      | .value[] | select(.name == $name) | "\(.udid) \($rt)"] | .[]')
+while read -r udid runtime_id; do
+  [ -n "$udid" ] || continue
+  # Runtime identifiers end in iOS-<major>-<minor>.
+  version=$(echo "${runtime_id##*.iOS-}" | tr '-' '.')
+  if jq -en --arg v "$version" --arg min "$MIN_VERSION" --arg sdk "$SDK_VERSION" '
+      def ver: split(".") | map(tonumber);
+      ($v | ver) >= ($min | ver) and ($v | ver) <= ($sdk | ver)' >/dev/null; then
+    SIM_UDID=$udid
+    break
+  fi
+  log "skipping simulator \"$SIM_NAME\" ($udid): iOS $version is outside $MIN_VERSION to $SDK_VERSION"
+done <<<"$EXISTING"
 
 if [ -n "$SIM_UDID" ]; then
   log "using the existing simulator \"$SIM_NAME\" ($SIM_UDID)"
+elif [ -n "$EXISTING" ]; then
+  die "the simulator named \"$SIM_NAME\" runs an iOS version outside $MIN_VERSION (the deployment target) to $SDK_VERSION (the SDK). Delete it or set PILLAR_TEST_SIMULATOR to another name."
 else
-  SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version)
   RUNTIMES=$(xcrun simctl list runtimes available -j)
-  # The runtime for the SDK's version, or else the newest one older than it.
-  RUNTIME=$(echo "$RUNTIMES" | jq -c --arg sdk "$SDK_VERSION" '
+  # The runtime for the SDK's version, or else the newest one between the deployment target and it.
+  RUNTIME=$(echo "$RUNTIMES" | jq -c --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
     def ver: split(".") | map(tonumber);
-    [.runtimes[] | select(.platform == "iOS" and .isAvailable) | select((.version | ver) <= ($sdk | ver))]
+    [.runtimes[] | select(.platform == "iOS" and .isAvailable)
+      | select((.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver))]
     | sort_by(.version | ver) | last // empty')
-  [ -n "$RUNTIME" ] || die "no available iOS simulator runtime for the iOS $SDK_VERSION simulator SDK. Install one in Xcode's Components settings."
+  [ -n "$RUNTIME" ] || die "no available iOS simulator runtime from iOS $MIN_VERSION (the deployment target) to $SDK_VERSION (the simulator SDK). Install one in Xcode's Components settings."
   RUNTIME_ID=$(echo "$RUNTIME" | jq -r .identifier)
   # The runtime lists the device types it supports, oldest first; take the newest iPhone.
   DEVICE_TYPE=$(echo "$RUNTIME" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | last | .identifier // empty')
