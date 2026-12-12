@@ -721,3 +721,28 @@ func TestArrivalAlertIsOnePerMessageWhoeverAsks(t *testing.T) {
 		t.Errorf("feed first: alerts = %v, want the feed's alone", got)
 	}
 }
+
+// A poll finishes while the clock runs an hour fast, and the clock is then set
+// back. The feed is stuck retrying m1 past the retention: the phone, which
+// took m1's alert, must not get it a second time.
+func TestRetriedMessageKeepsItsClaimsAfterAClockSetBack(t *testing.T) {
+	h := newHarness(t, phone, pad)
+	ctx := context.Background()
+	if err := h.store.SetFeedPassed(ctx, h.now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable"})
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); !feed.IsTransient(err) {
+		t.Fatalf("err = %v, want a passing failure", err)
+	}
+	h.now = h.now.Add(retention + 24*time.Hour)
+	if err := h.n.Handle(ctx, mail("m2", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive", "m2:time-sensitive"}) {
+		t.Errorf("phone alerts = %v, want m1 once and m2 once", got)
+	}
+}
