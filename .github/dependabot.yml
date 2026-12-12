@@ -1,0 +1,11 @@
+# Proposes bumps for the pinned GitHub Actions each week. Add an entry for each new package manager as the code
+# arrives: gomod in /service, and the app's, if it has one.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: [ "*" ]

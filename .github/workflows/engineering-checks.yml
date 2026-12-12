@@ -1,0 +1,37 @@
+name: Engineering checks
+
+# The engineering rules a script can check, from kstack's engineering plugin. The scripts are copies in
+# scripts/engineering/, so a change to the rules reaches this repo only when someone copies them again.
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  actions-pinned:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Actions pinned to a commit SHA
+        run: bash scripts/engineering/check-actions-pinned.sh
+
+  apple-project:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generated project, deployment target, Xcode selected
+        run: |
+          if [ ! -d ios ]; then
+            echo "::notice::No ios/ folder yet, so there is no project to check."
+            exit 0
+          fi
+          bash scripts/engineering/check-apple-project.sh
