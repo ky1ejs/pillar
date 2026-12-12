@@ -15,6 +15,7 @@ Repo-wide settings for the agent loop. Each value carries its source in square b
 - deny: `homelab[[:space:]]+deploy` [given: FOUNDING.md decision 5, the NAS is Kyle's]
 - deny: `docker[[:space:]].*(-H|--host|--context)[[:space:]=]` [given: FOUNDING.md decision 5, no docker against the NAS]
 - deny: `docker[[:space:]].*-H[^[:space:]]` [given: FOUNDING.md decision 5, no docker against the NAS; joined `-H` value]
+- deny: `docker[[:space:]]+(-[^[:space:]]+[[:space:]]+)*-c([[:space:]=]|[^[:space:]-])` [given: FOUNDING.md decision 5, no docker against the NAS; short `-c` context flag before the subcommand]
 - deny: `DOCKER_(HOST|CONTEXT)=` [given: FOUNDING.md decision 5, no docker against the NAS; environment form]
 - deny: `docker[[:space:]]+context[[:space:]]+use` [given: FOUNDING.md decision 5, no docker against the NAS; switching context]
 
@@ -26,7 +27,7 @@ Repo-wide settings for the agent loop. Each value carries its source in square b
 - Build and test, app: `scripts/test-ios` (xcodegen, then xcodebuild test) [given: FOUNDING.md]
 - Other checks: `node --test .github/scripts/auto-approve.test.cjs`; `bash scripts/engineering/check-actions-pinned.sh`; `bash scripts/engineering/check-apple-project.sh` [inferred: workflows]
 - Merge method: merge commits (`gh pr merge <n> --merge --match-head-commit <sha>`) [given: FOUNDING.md defaults]
-- Approvals: main needs one approval; the auto-approve workflow gives it through kylejs-bot for pushes from Kyle's account, once Kyle sets kylejs-bot up (FOUNDING.md setup checklist); until then Kyle approves by hand [given: docs/approvals.md]
+- Approvals: main needs one approval; the auto-approve workflow gives it through kylejs-bot for pushes from Kyle's account, once Kyle sets kylejs-bot up (FOUNDING.md setup checklist); until then no pull request of Kyle's or the loop's can be approved or merged, and the loop raises a decision for it (docs/approvals.md, Requirements) [given: docs/approvals.md]
 - Reverts when main breaks: no, ask [given]
 - Worktrees: beside the main checkout, prefix `loop-`; branch `loop/<goal>/pillar-<n>` [default; Orca guide for the branch's ending]
 - PR media: `loop-media` branch, fixture mail only [given]
