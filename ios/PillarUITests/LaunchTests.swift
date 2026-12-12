@@ -6,12 +6,15 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
-    func testLaunchShowsRootView() {
+    func testLaunchShowsSignIn() {
+        // A launch on the fake Google client and service with no session kept. Tests never take the real sign-in
+        // path, which would reach Google and the service once a local config holds real client IDs.
         let app = XCUIApplication()
+        app.launchArguments = ["--pillar-fake-auth=signed-out"]
         app.launch()
 
-        // Kept in step with RootView.accessibilityIdentifier, which the unit tests pin.
-        let root = app.descendants(matching: .any)["root-view"]
-        XCTAssertTrue(root.waitForExistence(timeout: 10), "The root view didn't appear after launch")
+        // Kept in step with SignInView.ID, which the unit tests pin.
+        let signIn = app.descendants(matching: .any)["sign-in-view"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10), "The sign-in screen didn't appear after launch")
     }
 }
