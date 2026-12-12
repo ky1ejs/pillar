@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/ky1ejs/pillar/service/internal/feed"
 	"github.com/ky1ejs/pillar/service/internal/gmail"
@@ -334,14 +335,13 @@ func isNoReply(addr string) bool {
 // logged.
 //
 // A sign-in code is an allow list, not a veto list: a purpose word right
-// before code, passcode, PIN, password or link (purposeRe), one of two bare
-// forms that carry the code's digits (bareCodeRe), or a code with a sign-in
-// verb after it (afterCodeRe). Only the bare and after-code forms have vetoes,
-// notSignInWords and offerRe, since only they name no purpose word. A
-// booking is a booking noun with a booking-state word, or one of a few fixed
-// phrases (bookingRe); offerRe vetoes it. Each pattern is a few short
-// alternatives built from the word lists below, so each can be read against
-// the docs.
+// before code, passcode, PIN, password or link, or OTP (purposeRe), which is
+// never vetoed; or one of four code forms that name no purpose word (codeForms),
+// each vetoed by notSignInWords and offerRe. A booking is a booking noun with a
+// booking-state word, or one of a few fixed phrases (bookingRe); offerRe vetoes
+// it. A word, here and in the docs, is a run of characters between spaces, so
+// patterns match words as [^ ]+. Each pattern is a few short alternatives built
+// from the word lists below, so each can be read against the docs.
 var (
 	// codeDigits is a code's digits: 4 to 8 together, or 3 and 3 around a
 	// dash or a space.
@@ -352,49 +352,54 @@ var (
 	purposeRe    = regexp.MustCompile(`(?i)\b(` +
 		purposeWords + `[- ](codes?|passcodes?|pins?|passwords?|links?)` + // "verification code", "magic link"
 		`|otp` + // a one-time password by its initials
-		`|(use|enter) ` + codeDigits + ` to (sign[- ]?in|log[- ]?in|verify|confirm)` +
 		`)\b`)
 
-	// bareCodeRe is a code with no purpose word: up to two words, then code
-	// or passcode, then optionally "is" and a colon, then the digits, at the
-	// start of the subject or after "your"; or the digits, "is your", up to
-	// three words, then code or passcode. The words before code (group 2 or
-	// 8) name the code, and notSignInWords vetoes it by them.
-	bareCodeRe = regexp.MustCompile(`(?i)(^|\byour )(([\w'-]+ ){0,2})(code|passcode)( is)?:? ?` + codeDigits + `\b` +
-		`|\b` + codeDigits + ` is your (([\w'-]+ ){0,3})(code|passcode)\b`)
+	// signInWords say a code is for signing in, after the code or its digits.
+	signInWords = `(sign(ing)?[- ]?in(to)?|log(ging)?[- ]?in(to)?|verify(ing)?|verification|authenticat(e|ing|ion)|confirm(ing)?)`
 
-	// afterCodeRe is a code whose purpose follows it: code or passcode,
-	// optionally "below", then to or for, then a sign-in verb or noun. Like a bare code it names no purpose
-	// word, so it has the same vetoes: the words before code ("before") and
-	// the words after the verb or noun ("after") are checked against notSignInWords.
-	afterCodeRe = regexp.MustCompile(`(?i)\b(?P<before>([\w'-]+ ){0,2})(code|passcode)( below)? (to|for) ` +
-		`(sign(ing)?[- ]?in(to)?|log(ging)?[- ]?in(to)?|verify(ing)?|verification|authenticat(e|ing|ion))\b(?P<after>( [\w'-]+){0,3})`)
+	// codeForms are the codes that name no purpose word. In each, the group
+	// "code" marks where the code is named: every word before it is checked
+	// against notSignInWords. The group "after", where there is one, holds
+	// the three words after the sign-in word, which are checked too.
+	codeForms = []*regexp.Regexp{
+		// Up to two words, then code or passcode, optionally "is" and a
+		// colon, then the digits, at the start or after "your".
+		regexp.MustCompile(`(?i)(^|\byour )([^ ]+ ){0,2}(?P<code>code|passcode)( is)?:? ?` + codeDigits + `\b`),
+		// The digits, "is your", up to three words, then code or passcode.
+		regexp.MustCompile(`(?i)\b` + codeDigits + ` is your ([^ ]+ ){0,3}(?P<code>code|passcode)\b`),
+		// Code or passcode, optionally "below", to or for, then a sign-in word.
+		regexp.MustCompile(`(?i)\b(?P<code>code|passcode)( below)? (to|for) ` + signInWords + `\b(?P<after>[^ ]*( [^ ]+){0,3})`),
+		// Use or enter, the digits, to, then a sign-in word.
+		regexp.MustCompile(`(?i)\b(use|enter) (?P<code>` + codeDigits + `) to ` + signInWords + `\b(?P<after>[^ ]*( [^ ]+){0,3})`),
+	}
 
-	// bookingNouns name a booking; bookingStates say what happened to it.
-	// "number" counts only with a number after it, optionally after "is", that
-	// has a digit in it.
-	bookingNouns  = `(booking|reservation|appointment|flight|hotel|stay|table|trip|train|tickets?|e-?tickets?|rental|itinerary)(['’]s)?`
-	bookingStates = `(confirmed|confirmation|changed|cancell?ed|canceled|delayed|rescheduled|reminder|reference|change: \w+|number( is)?:? #?\w*\d\w*)`
+	// bookingNouns name a booking, in the singular or plural; bookingStates
+	// say what happened to it. "number" counts only with a word after it,
+	// optionally after "is", that has a digit in it.
+	bookingNouns  = `(bookings?|reservations?|appointments?|flights?|hotels?|stays?|tables?|trips?|trains?|e-?tickets?|tickets?|rentals?|itinerary|itineraries)(['’]s)?`
+	bookingStates = `(confirmed|confirmation|changed|cancell?ed|canceled|delayed|rescheduled|reminder|reference|change: [^ ]+|number( is)?:? [^ ]*\d[^ ]*)`
 	bookingRe     = regexp.MustCompile(`(?i)\b(` +
-		bookingNouns + `( #?\w*\d\w*)?( (is|are|was|were|has|have|been|now)){0,2}:? ` + bookingStates + // "Booking confirmed", "Flight EX123 is delayed"
+		bookingNouns + `( [^ ]*\d[^ ]*)?( (is|are|was|were|has|have|been|now)){0,2}:? ` + bookingStates + // "Booking confirmed", "Flight EX123 is delayed"
 		`|your( [^ ]+){0,2} ` + bookingNouns + `( [^ ]+){0,4} ` + bookingStates + // "Your reservation at Example Bistro is confirmed"
-		`|(confirmed|confirmation|reminder)(:| of| for)? your ` + bookingNouns + // "Confirmed: your table for two"
+		`|(confirmed|confirmation|reminder|changed|cancell?ed|canceled|delayed|rescheduled)(:| -| of| for)? your( [^ ]+){0,2} ` + bookingNouns + // "Confirmed: your table for two"
 		`|your upcoming ` + bookingNouns +
-		`|your (train|rail|flight|event) tickets?|e-?tickets?|boarding pass(es)?` +
+		`|your (train|rail|flight|event) tickets?|your( [^ ]+){0,2} e-?tickets?|boarding pass(es)?` +
 		`|itinerary (for|is ready|update)|(trip|travel|flight) itinerary` +
-		`|check[- ]?in (now )?for your ` + bookingNouns + `|check[- ]?in (is )?(now )?open|online check[- ]?in` +
+		`|check[- ]?in (now )?for your ` + bookingNouns + `|check[- ]?in (is )?(now )?open` +
 		`)\b`)
 	// offerRe is an offer phrase anywhere in the subject. It vetoes bookings
-	// and bare codes, never a purpose phrase. discount, coupon, promo and
+	// and the code forms, never a purpose phrase. discount, coupon, promo and
 	// voucher match as word starts (discounted, promotion); the rest as whole
-	// words.
-	offerRe = regexp.MustCompile(`(?i)(\d+ ?% off\b|[£$€] ?\d+ off\b|\bsave (up to )?[£$€]?\d|\b(and|to) save\b|\bfrom [£$€] ?\d` +
+	// words. "and save" and "to save" count only before an amount, "up to",
+	// "on", "big" or "more", or at the end of the subject.
+	offerRe = regexp.MustCompile(`(?i)(\d+ ?% off\b|[£$€] ?\d+([.,]\d+)? off\b|\bsave (up to )?[£$€]?\d` +
+		`|\b(and|to) save( (up to|on|big|more|[£$€]?\d)\b|[[:punct:]]*$)|\bfrom [£$€] ?\d` +
 		`|\b(discount|coupon|promo|voucher)|\b(deals?|offers?|sales?)\b|\bfor less\b|\badd a (car|hotel|room|flight)\b)`)
 )
 
 // notSignInWords name codes that are for something other than signing in. A
-// bare code (bareCodeRe) named with any of them is no sign-in code. A code
-// named with a purpose word is never vetoed.
+// code form with any of them before the code, or in the three words after its
+// sign-in word, is no sign-in code. A purpose phrase is never vetoed.
 var notSignInWords = map[string]bool{
 	// Shopping and money.
 	"order": true, "purchase": true, "product": true, "gift": true, "card": true, "promo": true,
@@ -413,8 +418,8 @@ var notSignInWords = map[string]bool{
 }
 
 // isSignInCode reports whether a subject names a sign-in code: a purpose
-// phrase, or, in a subject with no offer phrase, a bare or after-code form none
-// of whose naming words is in notSignInWords.
+// phrase, or, in a subject with no offer phrase, a code form with no word of
+// notSignInWords before its code or after its sign-in word.
 func isSignInCode(subject string) bool {
 	if purposeRe.MatchString(subject) {
 		return true
@@ -422,24 +427,26 @@ func isSignInCode(subject string) bool {
 	if offerRe.MatchString(subject) {
 		return false
 	}
-	for _, m := range bareCodeRe.FindAllStringSubmatch(subject, -1) {
-		if !namesOther(m[2] + " " + m[8]) {
-			return true
-		}
-	}
-	before, after := afterCodeRe.SubexpIndex("before"), afterCodeRe.SubexpIndex("after")
-	for _, m := range afterCodeRe.FindAllStringSubmatch(subject, -1) {
-		if !namesOther(m[before] + " " + m[after]) {
-			return true
+	for _, re := range codeForms {
+		code, after := re.SubexpIndex("code"), re.SubexpIndex("after")
+		for _, m := range re.FindAllStringSubmatchIndex(subject, -1) {
+			words := subject[:m[2*code]]
+			if after > 0 && m[2*after] >= 0 {
+				words += " " + subject[m[2*after]:m[2*after+1]]
+			}
+			if !namesOther(words) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// namesOther reports whether any of the words naming a bare code is in
-// notSignInWords.
+// namesOther reports whether any of the words is in notSignInWords, once
+// punctuation is stripped from its ends ("Parcel:" is "parcel").
 func namesOther(words string) bool {
 	for _, w := range strings.Fields(strings.ToLower(words)) {
+		w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 		if notSignInWords[w] {
 			return true
 		}
