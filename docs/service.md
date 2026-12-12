@@ -50,7 +50,7 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 
   This holds however the feed stops working on a message: it handles it, skips it at `PILLAR_FEED_MAX_ATTEMPTS`, finds it gone (404) or out of the inbox, or leaves it behind when Gmail's history id has expired and the feed restarts at the current one. The prune runs each time the notifier handles a message and before each snooze return's alert, in one transaction with the `notified` prune. While the feed is stuck retrying one message, no row claimed after its last finished poll began is pruned; those rows go once it moves on, as they then meet the rule.
 - `snoozes`: one row per snoozed thread, with its return time to the second, its state (`pending`, `snoozed`, `returned`, `done` or `cancelled`; see [Snooze](#snooze)), the message id its return alerts for, whether that return took over the message's arrival alert from the change feed, and when it last changed. Done rows are pruned after 7 days.
-- `reports`: each Bugger report, by its number, with Bugger's report id (unique), when it arrived, the types of its stored screenshots, the Orca task body fixed at intake (which holds the typed text), and where sending it to Orca stands: `pending`, `sent` (with the task's display id), `failed` or `expired`, the number of tries, when the first was made and when the next is due. See [Bug reports](#bug-reports). Never pruned.
+- `reports`: each Bugger report, by its number, with Bugger's report id (unique), when it arrived, the types of its stored screenshots, the Orca task body fixed at intake (which holds the typed text), and where sending it to Orca stands: `pending`, `sent` (with the task's display id), `failed` or `expired`, the number of tries, when its 7-day expiry started (see [Delivery](#delivery-at-most-one-task-per-report)) and when the next try is due. See [Bug reports](#bug-reports). Never pruned.
 
 ## Change feed
 
@@ -286,17 +286,24 @@ Orca's task-intake API, read from ky1ejs/orca at commit `a6efa9d` (`docs/api.md`
 
 Each report is sent under one `Idempotency-Key`, `pillar-report-<number>-<Bugger id>`. Orca keeps a key for 30 days, and a request repeated with the same key and body within that time gets the task the first one made (`200`), never a second. So the sender can retry whenever the outcome is unknown: a timeout, a lost connection, a `5xx`, a crash or restart mid-request. The Bugger id in the key means a database started afresh never collides with an older report's key, even if it numbers from 1 again because the reports folder was emptied too.
 
-| What happened | State | Tried again? |
-|---|---|---|
-| `201`, or `200` for a key Orca already used | `sent`, with the task's display id | no |
-| `408`, `409` or `5xx`: a failure of this request | `pending` | yes: this report alone waits 5 seconds, doubling with each of its tries to at most an hour. Other reports go on. |
-| No answer (network, timeout, egress refusal), `401`, `403`, `404` or `429`: a failure of Orca or of the service's access to it | `pending` | yes, and every report waits: 5 seconds, doubling with each such failure in a row to at most an hour, or `Retry-After` if longer |
-| Any other answer: `400`, `410`, `411`, `413`, `415`, `422` and so on | `failed`, logged at error with Orca's status and error code | no |
-| Still `pending` 7 days after its first try | `expired`, logged at error | no |
+Each try ends in one of these outcomes. `TestEveryOutcomeOfATry` (`service/internal/reports/sender_test.go`) checks every row.
+
+| Outcome of a try | Report's state | Its next try | Starts the 7-day expiry? | Other reports |
+|---|---|---|---|---|
+| `201`, or `200` with the task (a key Orca already used) | `sent`, with the task's display id | none | (sent) | go on |
+| No answer: a timeout, a lost connection, an egress refusal | `pending` | after the pause | yes: Orca may have recorded the key (an egress refusal never reaches Orca, but is counted with these) | all wait: 5 seconds, doubling with each such failure in a row to at most an hour |
+| A `2xx` without a task in its body | `pending` | after the pause | yes: Orca may have recorded the key | all wait, as above |
+| `401`, `403` or `404` | `pending` | after the pause | no | all wait, as above |
+| `429` | `pending` | after the pause | no | all wait, as above, or for `Retry-After` if longer |
+| `408`, `409` or `5xx` | `pending` | after 5 seconds, doubling with each of its tries to at most an hour | yes | go on |
+| Any other answer: `400`, `410`, `411`, `413`, `415`, `422` and so on | `failed`, logged at error with Orca's status and error code | never | (failed) | go on |
+| Due again 7 days after the expiry started | `expired`, logged at error, with no request | never | (expired) | go on |
+
+**When the 7 days start.** They start at the first try whose request Orca may have recorded under its `Idempotency-Key`, since only such a try puts a later retry at risk of outliving Orca's 30-day memory of the key. Orca checks the route (`404`), the API key (`401`) and its scopes (`403`), and its rate limits (`429`) before it reads the `Idempotency-Key` (ky1ejs/orca at `a6efa9d`: `backend/src/api/v1/handler.ts`, `tasks.ts`; `docs/api.md`, "Create a task"). So a try that ends in one of those never used the key and starts nothing. A try with no answer, or a `2xx` the service couldn't read, may have been recorded. A `408` or `5xx` may have been recorded too: Orca can fail after it has made the task. A `409` means the key is in use. Each of these starts the 7 days. The service records the start before each request and takes it back after a `401`, `403`, `404` or `429` that ended the report's first such try. A crash mid-request therefore leaves the 7 days started, which is the safe side. A report stored while no key was set, or tried only under a wrong key, waits however long it takes and is sent once a good key is set.
 
 The sender counts each try in `reports` before sending it. Reports go oldest first, one at a time; a new report wakes the sender at once. A failure about one report never holds back the others. That includes a body Orca can't store, which comes back as a `500` every time. Only a failure that every request would meet pauses them all: no answer, a refused or misplaced key, or a rate limit. An Orca that is down and answers `5xx` to everything is therefore asked once per due report on each pass. Each report then backs off on its own, so the load stays at one request per waiting report per backoff step. No `401`, `403`, `404` or `409` is taken as final, unlike most `4xx`. A wrong or revoked key, or a wrong address, is fixed by a restart with a new setting, and the reports should still go then. A `409` is Orca saying the first request with the key is still running.
 
-**Which way an unknown outcome falls:** towards no duplicate. A retry inside Orca's 30 days can't make a second task, and the sender gives up 7 days after a report's first try, well inside them. The days run from the first try because only a try uses the key: a report stored while no key was set waits, however long, and is sent when a key comes. The cost is that a report can end with no task: one that stays unsendable for 7 days of tries (`expired`), or one Orca refuses for good (`failed`), such as a key reused for a different body (`422`), which can't happen while the body is stored rather than rebuilt. Those stay in `reports` with their screenshots.
+**Which way an unknown outcome falls:** towards no duplicate. A retry inside Orca's 30 days can't make a second task, and the sender gives up 7 days after a report's first try that Orca may have recorded, well inside them. The cost is that a report can end with no task: one that stays unsendable for 7 days of tries (`expired`), or one Orca refuses for good (`failed`), such as a key reused for a different body (`422`), which can't happen while the body is stored rather than rebuilt. Those stay in `reports` with their screenshots.
 
 ### Logs
 

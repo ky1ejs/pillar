@@ -74,7 +74,10 @@ func (e *StatusError) Retryable() bool {
 
 // Global reports whether the failure is about the service's access to Orca
 // rather than this request: the key (401, 403), the address (404) or a rate
-// limit (429). Every other request would meet it too.
+// limit (429). Every other request would meet it too. Orca gives each of
+// these before it reads the Idempotency-Key (backend/src/api/v1/handler.ts
+// and tasks.ts at a6efa9d: the route, the key's scopes and the rate limit
+// are checked first), so such a request never used its key.
 func (e *StatusError) Global() bool {
 	switch e.Status {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:

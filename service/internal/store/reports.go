@@ -154,7 +154,8 @@ func (s *Store) NextReportAt(ctx context.Context) (time.Time, bool, error) {
 
 // StartReportAttempt counts one more try at sending a report at t, records
 // t as its first try if it is one, and returns the new count. The sender
-// calls it before each request, so a crash mid-request still counts the try.
+// calls it before each request, so a crash mid-request still counts the try
+// and has started the report's expiry.
 func (s *Store) StartReportAttempt(ctx context.Context, number int64, t time.Time) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,
@@ -162,6 +163,13 @@ func (s *Store) StartReportAttempt(ctx context.Context, number int64, t time.Tim
 		 first_tried_at = CASE first_tried_at WHEN 0 THEN ? ELSE first_tried_at END
 		 WHERE number = ? RETURNING attempts`, t.Unix(), number).Scan(&n)
 	return n, err
+}
+
+// ClearFirstTry forgets a report's first try, for a first try Orca refused
+// before it could use the report's Idempotency-Key.
+func (s *Store) ClearFirstTry(ctx context.Context, number int64) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE reports SET first_tried_at = 0 WHERE number = ?", number)
+	return err
 }
 
 // ReserveReportNumbers makes sure no report is numbered n or below from now

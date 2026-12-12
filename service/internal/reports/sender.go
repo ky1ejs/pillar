@@ -16,8 +16,8 @@ const (
 	// with each further try, up to maxRetry.
 	firstRetry = 5 * time.Second
 	maxRetry   = time.Hour
-	// MaxAge is how long a report is tried for, from its first try: only a
-	// try uses its Idempotency-Key. It is well inside the 30 days Orca keeps
+	// MaxAge is how long a report is tried for, from its first try that Orca
+	// may have recorded: only such a try uses its Idempotency-Key. It is well inside the 30 days Orca keeps
 	// a key, so every retry of a request Orca did take finds the task it
 	// made rather than making another. A report never tried never expires.
 	MaxAge = 7 * 24 * time.Hour
@@ -31,6 +31,7 @@ type SenderStore interface {
 	DueReports(ctx context.Context, t time.Time) ([]store.Report, error)
 	NextReportAt(ctx context.Context) (time.Time, bool, error)
 	StartReportAttempt(ctx context.Context, number int64, t time.Time) (int, error)
+	ClearFirstTry(ctx context.Context, number int64) error
 	SettleReport(ctx context.Context, number int64, state, orcaTask string, next time.Time) error
 }
 
@@ -46,7 +47,8 @@ type Creator interface {
 // timeout, a 5xx or a restart, when Orca may have made the task already, gets
 // that task back (200) instead of a second one. The sender counts each try
 // in the store before the request. A report still unsent MaxAge after its
-// first try is given up on, so no retry outlives Orca's memory of its key.
+// first try that Orca may have recorded is given up on, so no retry outlives
+// Orca's memory of its key.
 type Sender struct {
 	Store SenderStore
 	Orca  Creator
@@ -167,6 +169,14 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 	wait := backoff(s.outages)
 	if se != nil {
 		wait = max(wait, se.RetryAfter)
+		// A 401, 403, 404 or 429 never used the key. If this try started
+		// the report's 7 days, it didn't: a report tried only under a wrong
+		// key still goes once the key is right, however long that takes.
+		if r.FirstTried.IsZero() {
+			if err := s.Store.ClearFirstTry(ctx, r.Number); err != nil {
+				s.Log.Warn("recording a report's state failed", "report", r.Number, "error", err)
+			}
+		}
 	}
 	s.pausedUntil = s.Now().Add(wait)
 	s.settle(ctx, r.Number, store.ReportPending, "", s.pausedUntil)

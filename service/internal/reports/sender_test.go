@@ -259,3 +259,86 @@ func TestAnOutagePausesEveryReport(t *testing.T) {
 		t.Errorf("second = %s after the pause", r.State)
 	}
 }
+
+// Orca refuses a wrong key before it looks at the Idempotency-Key, so such a
+// try never used the key and must not start the 7 days: after a restart with
+// the right key, the report still goes.
+func TestTriesUnderAWrongKeyNeverStartTheExpiry(t *testing.T) {
+	f := newFixture(t)
+	n := f.storeReport(t, buggerID)
+	fake := orcatest.New(t)
+	hc := fake.Client()
+	wrong := NewSender(f.st, orca.New(hc, fake.URL, "orca_wrong"), f.logs.logger(), f.clock.Now)
+	for range 3 {
+		wrong.sendDue(context.Background())
+		f.clock.Add(4 * 24 * time.Hour)
+	}
+	if r := f.report(t, n); r.State != store.ReportPending || r.Attempts != 3 || !r.FirstTried.IsZero() {
+		t.Fatalf("after 12 days of a wrong key: %s, %d attempts, first tried %v", r.State, r.Attempts, r.FirstTried)
+	}
+	f.sender(fake, time.Second).sendDue(context.Background())
+	if r := f.report(t, n); r.State != store.ReportSent || len(fake.Tasks()) != 1 {
+		t.Errorf("with the right key: %s, %d tasks", r.State, len(fake.Tasks()))
+	}
+}
+
+// Every outcome of a try, against what happens to the report. docs/service.md
+// ("Delivery") holds the same table.
+func TestEveryOutcomeOfATry(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		step      orcatest.Step
+		timeout   bool
+		state     string
+		clock     bool // the 7 days have started
+		pausesAll bool
+	}{
+		{"201", orcatest.Step{}, false, store.ReportSent, true, false},
+		{"no answer: timeout", orcatest.Step{Hang: 5 * time.Second}, true, store.ReportPending, true, true},
+		{"2xx without a task", orcatest.Step{Status: 200}, false, store.ReportPending, true, true},
+		{"401", orcatest.Step{Status: 401}, false, store.ReportPending, false, true},
+		{"403", orcatest.Step{Status: 403}, false, store.ReportPending, false, true},
+		{"404", orcatest.Step{Status: 404}, false, store.ReportPending, false, true},
+		{"429", orcatest.Step{Status: 429, RetryAfter: "30"}, false, store.ReportPending, false, true},
+		{"408", orcatest.Step{Status: 408}, false, store.ReportPending, true, false},
+		{"409", orcatest.Step{Status: 409}, false, store.ReportPending, true, false},
+		{"500", orcatest.Step{Status: 500}, false, store.ReportPending, true, false},
+		{"503", orcatest.Step{Status: 503}, false, store.ReportPending, true, false},
+		{"400", orcatest.Step{Status: 400}, false, store.ReportFailed, true, false},
+		{"410", orcatest.Step{Status: 410}, false, store.ReportFailed, true, false},
+		{"413", orcatest.Step{Status: 413}, false, store.ReportFailed, true, false},
+		{"422", orcatest.Step{Status: 422}, false, store.ReportFailed, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			fake := orcatest.New(t)
+			first := f.storeReport(t, buggerID)
+			second := f.storeReport(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9")
+			fake.Script(tc.step)
+			timeout := time.Second
+			if tc.timeout {
+				timeout = 100 * time.Millisecond
+			}
+			s := f.sender(fake, timeout)
+			s.sendDue(context.Background())
+
+			r := f.report(t, first)
+			if r.State != tc.state || r.Attempts != 1 {
+				t.Errorf("state %s after %d attempts, want %s after 1", r.State, r.Attempts, tc.state)
+			}
+			if started := !r.FirstTried.IsZero(); started != tc.clock {
+				t.Errorf("expiry started = %v, want %v", started, tc.clock)
+			}
+			tried := f.report(t, second).Attempts > 0
+			if tried == tc.pausesAll {
+				t.Errorf("second report tried = %v; the sender should pause all = %v", tried, tc.pausesAll)
+			}
+			if !s.pausedUntil.IsZero() != tc.pausesAll {
+				t.Errorf("paused until %v", s.pausedUntil)
+			}
+			if tc.step.RetryAfter != "" && s.pausedUntil.Sub(f.clock.Now()) != 30*time.Second {
+				t.Errorf("pause = %v, want the Retry-After", s.pausedUntil.Sub(f.clock.Now()))
+			}
+		})
+	}
+}
