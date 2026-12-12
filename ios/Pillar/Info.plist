@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(PILLAR_GOOGLE_URL_SCHEME)</string>
+			</array>
+		</dict>
+	</array>
+	<key>PillarGoogleClientID</key>
+	<string>$(PILLAR_GOOGLE_IOS_CLIENT_ID)</string>
+	<key>PillarGoogleURLScheme</key>
+	<string>$(PILLAR_GOOGLE_URL_SCHEME)</string>
+	<key>PillarGoogleServerClientID</key>
+	<string>$(PILLAR_GOOGLE_SERVER_CLIENT_ID)</string>
+	<key>PillarServiceBaseURL</key>
+	<string>$(PILLAR_SERVICE_BASE_URL)</string>
+</dict>
+</plist>
