@@ -46,20 +46,44 @@ func TestMigratesAndKeepsHistoryIDAcrossReopen(t *testing.T) {
 	}
 }
 
+// Open must open the file the path names, absolute or relative to the
+// working folder, whatever URI syntax its name holds, and keep the pragmas.
 func TestOpensExactlyTheNamedFileWithItsPragmas(t *testing.T) {
 	ctx := context.Background()
-	for _, name := range []string{"a?b.db", "a#b.db", "a%41b.db", "with space.db"} {
-		dir := t.TempDir()
-		s := open(t, filepath.Join(dir, name))
-		var mode string
-		if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
-			t.Errorf("%q: journal_mode = %q, %v; want wal", name, mode, err)
-		}
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			entries, _ := os.ReadDir(dir)
-			t.Errorf("%q: not created (%v); folder holds %v", name, err, entries)
+	t.Chdir(t.TempDir())
+	for _, name := range []string{"plain.db", "a?b.db", "a#b.db", "a%41b.db", "with space.db"} {
+		abs := filepath.Join(t.TempDir(), name)
+		for _, path := range []string{abs, name, filepath.Join("sub", name), "./" + filepath.Join("sub2", name), filepath.Join("..", filepath.Base(mustGetwd(t)), "sub3", name)} {
+			if dir := filepath.Dir(path); dir != "." {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, err := Open(ctx, path)
+			if err != nil {
+				t.Errorf("%q: %v", path, err)
+				continue
+			}
+			var mode string
+			if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
+				t.Errorf("%q: journal_mode = %q, %v; want wal", path, mode, err)
+			}
+			s.Close()
+			if _, err := os.Stat(path); err != nil {
+				entries, _ := os.ReadDir(filepath.Dir(path))
+				t.Errorf("%q: not created (%v); its folder holds %v", path, err, entries)
+			}
 		}
 	}
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
 }
 
 func TestRefusesANewerDatabase(t *testing.T) {
