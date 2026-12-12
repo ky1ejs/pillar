@@ -21,9 +21,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -136,8 +138,12 @@ type Error struct {
 func (e *Error) Error() string { return fmt.Sprintf("apns: %d %s", e.Status, e.Reason) }
 
 // transportError is a push that got no answer, without the URL, which holds
-// the device token.
-type transportError struct{ err error }
+// the device token. written says whether any of the request may have reached
+// APNs: its headers had begun to go out on the connection.
+type transportError struct {
+	err     error
+	written bool
+}
 
 func (e *transportError) Error() string { return "apns: " + e.err.Error() }
 func (e *transportError) Unwrap() error { return e.err }
@@ -159,8 +165,8 @@ const (
 	// Message: this push's payload or headers. Sending it again fails the
 	// same way, so it counts toward the message's attempts.
 	Message
-	// Unknown: a reason this table doesn't know. It counts toward the
-	// message's attempts, so the feed's limit bounds it, and drops no device.
+	// Unknown: a reason this table doesn't know. It is that device's failure
+	// for this push, not the message's; a run of them disables the device.
 	Unknown
 )
 
@@ -202,6 +208,18 @@ var reasons = map[string]Class{
 	"InternalServerError":         Passing,
 	"ServiceUnavailable":          Passing,
 	"Shutdown":                    Passing,
+}
+
+// MaybeDelivered reports whether err, from Send, leaves it unknown whether
+// APNs took the push: the request had begun to go out and no answer was read
+// (a timeout, a reset connection, a context cancelled mid-send). Every other
+// error from Send is certain: either APNs answered, which is an *Error, or
+// the failure came before any of the request was written (a dial, DNS or TLS
+// handshake failure, the egress allow list, signing, a context cancelled
+// before sending), so APNs never saw it.
+func MaybeDelivered(err error) bool {
+	var te *transportError
+	return errors.As(err, &te) && te.written
 }
 
 // Classify says what err, from Send, is about. A reason in the table decides;
@@ -247,7 +265,7 @@ func (c *Client) Send(ctx context.Context, env Env, device string, p Push) error
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+host+"/3/device/"+device, bytes.NewReader(p.Payload))
 	if err != nil {
-		return &transportError{errors.New("building the request failed")}
+		return &transportError{err: errors.New("building the request failed")}
 	}
 	req.Header.Set("authorization", "bearer "+tok)
 	req.Header.Set("apns-topic", c.topic)
@@ -258,6 +276,15 @@ func (c *Client) Send(ctx context.Context, env Env, device string, p Push) error
 		req.Header.Set("apns-collapse-id", p.CollapseID)
 	}
 	req.Header.Set("content-type", "application/json")
+	// The transport reports when it starts writing the request's headers.
+	// Until then nothing of this push has left the service, so APNs can't
+	// have taken it; after it, a failure with no answer may hide a push APNs
+	// took (MaybeDelivered).
+	var written atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteHeaderField: func(string, []string) { written.Store(true) },
+		WroteHeaders:     func() { written.Store(true) },
+	}))
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// A *url.Error prints the URL, and the URL holds the device token.
@@ -265,7 +292,7 @@ func (c *Client) Send(ctx context.Context, env Env, device string, p Push) error
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return &transportError{err}
+		return &transportError{err: err, written: written.Load()}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {

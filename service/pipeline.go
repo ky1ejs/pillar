@@ -37,7 +37,7 @@ func newPusher(a *config.APNs, topic string, log *slog.Logger) (notify.Sender, e
 // the mute endpoint calls, and the notifier, to Recover before the feed runs.
 func newPipeline(gm *gmail.Client, st *store.Store, pusher notify.Sender, tokens token.Source, cfg config.Config, log *slog.Logger) (*feed.Feed, *rules.Rules, *notify.Notifier) {
 	rl := &rules.Rules{Gmail: gm, Store: st, VIP: rules.NewVIPList(cfg.VIPFile, log), Log: log, DigestLabel: cfg.DigestLabel}
-	nt := &notify.Notifier{Rules: rl, Store: st, APNs: pusher, Log: log}
+	nt := &notify.Notifier{Rules: rl, Store: st, APNs: pusher, Log: log, MaxUnknownFailures: cfg.APNsMaxUnknownFailures}
 	fd := &feed.Feed{
 		Gmail:       gm,
 		Store:       st,

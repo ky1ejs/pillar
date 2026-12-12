@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ky1ejs/pillar/service/internal/apns"
 )
@@ -54,10 +55,13 @@ type Push struct {
 	Status  int // what the fake answered
 }
 
-// Reply is an answer the fake gives instead of 200.
+// Reply is an answer the fake gives in place of an immediate 200. A Delay
+// holds the answer back, after the push is recorded with its status, so a
+// client that times out leaves a push the fake took and never heard about.
 type Reply struct {
 	Status int
 	Reason string
+	Delay  time.Duration
 }
 
 // Server is the fake. Its methods are safe to call while requests run.
@@ -131,6 +135,13 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.pushes = append(f.pushes, Push{Device: device, Proto: r.ProtoMajor, Header: r.Header.Clone(), Payload: body, Status: reply.Status})
 	f.mu.Unlock()
+	if reply.Delay > 0 {
+		select {
+		case <-time.After(reply.Delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if reply.Status == http.StatusOK {
 		w.WriteHeader(http.StatusOK)
 		return
@@ -144,28 +155,28 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 func (f *Server) reply(r *http.Request, device string) Reply {
 	switch {
 	case r.ProtoMajor != 2:
-		return Reply{http.StatusHTTPVersionNotSupported, "HTTP2Required"}
+		return Reply{Status: http.StatusHTTPVersionNotSupported, Reason: "HTTP2Required"}
 	case r.Method != http.MethodPost:
-		return Reply{http.StatusMethodNotAllowed, "MethodNotAllowed"}
+		return Reply{Status: http.StatusMethodNotAllowed, Reason: "MethodNotAllowed"}
 	case !apns.ValidToken(device):
-		return Reply{http.StatusBadRequest, "BadDeviceToken"}
+		return Reply{Status: http.StatusBadRequest, Reason: "BadDeviceToken"}
 	case r.Header.Get("apns-topic") == "":
-		return Reply{http.StatusBadRequest, "MissingTopic"}
+		return Reply{Status: http.StatusBadRequest, Reason: "MissingTopic"}
 	case !f.validToken(strings.TrimPrefix(r.Header.Get("authorization"), "bearer ")):
-		return Reply{http.StatusForbidden, "InvalidProviderToken"}
+		return Reply{Status: http.StatusForbidden, Reason: "InvalidProviderToken"}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	var reply Reply
 	if q := f.devices[device]; len(q) > 0 {
-		f.devices[device] = q[1:]
-		return q[0]
+		reply, f.devices[device] = q[0], q[1:]
+	} else if len(f.next) > 0 {
+		reply, f.next = f.next[0], f.next[1:]
 	}
-	if len(f.next) > 0 {
-		r := f.next[0]
-		f.next = f.next[1:]
-		return r
+	if reply.Status == 0 {
+		reply.Status = http.StatusOK
 	}
-	return Reply{Status: http.StatusOK}
+	return reply
 }
 
 // validToken checks an ES256 provider token's header, claims and signature.

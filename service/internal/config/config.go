@@ -45,6 +45,9 @@ type Config struct {
 	APNs *APNs
 	// APNsTopic is the app's bundle ID, which APNs takes as the topic.
 	APNsTopic string
+	// APNsMaxUnknownFailures is how many pushes in a row a device may have
+	// refused for reasons the service doesn't know before it is disabled.
+	APNsMaxUnknownFailures int
 }
 
 // APNs is the APNs key's settings (docs/service.md, "Pushes").
@@ -92,6 +95,8 @@ const (
 	DefaultVIPFile         = "/data/vip.md"
 	DefaultDigestLabel     = "Digest"
 	DefaultAPNsTopic       = "dev.kylejs.pillar"
+
+	DefaultAPNsMaxUnknownFailures = 5
 )
 
 // Load reads the configuration through getenv, which is os.Getenv in
@@ -108,6 +113,8 @@ func Load(getenv func(string) string) (Config, error) {
 		VIPFile:         DefaultVIPFile,
 		DigestLabel:     DefaultDigestLabel,
 		APNsTopic:       DefaultAPNsTopic,
+
+		APNsMaxUnknownFailures: DefaultAPNsMaxUnknownFailures,
 	}
 	if v := getenv("PILLAR_LISTEN_ADDR"); v != "" {
 		if _, _, err := net.SplitHostPort(v); err != nil {
@@ -160,6 +167,13 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("PILLAR_APNS_TOPIC must be a bundle ID, such as %s, got %q", DefaultAPNsTopic, v)
 		}
 		c.APNsTopic = v
+	}
+	if v := getenv("PILLAR_APNS_MAX_UNKNOWN_FAILURES"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return Config{}, fmt.Errorf("PILLAR_APNS_MAX_UNKNOWN_FAILURES must be a whole number of at least 1, such as 5, got %q", v)
+		}
+		c.APNsMaxUnknownFailures = n
 	}
 	if c.APNs, err = loadAPNs(getenv); err != nil {
 		return Config{}, err

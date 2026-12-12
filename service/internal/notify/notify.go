@@ -4,15 +4,23 @@
 // app syncs (FR-33), and records each alert for the weekly list (FR-9).
 //
 // Delivery is at most once per message, device and kind of push. Each push is
-// claimed in the store before it is sent and marked sent once APNs takes it.
-// When APNs did not take it (unreachable, 429, 5xx, a refused payload) the
-// claim is released, so the feed's retry of the message sends to those
-// devices alone and never again to one that took it. A claim a crash left
-// unsent is marked unconfirmed at the next start (Recover): it is never sent
-// again and never counts as sent. A push whose answer never came (a timeout)
-// is released too, so if APNs did take it, the retry alerts that device a
-// second time; the alert's collapse id, its message id, makes the second
-// replace the first in Notification Centre, but it can still sound.
+// claimed in the store before it is sent, and the claim then settles by what
+// is known of the send (the table is on store.Claimed):
+//
+//   - APNs answered 200: sent.
+//   - APNs answered with a refusal the service knows, or the request was never
+//     written (dial, DNS or TLS failure, signing, the allow list): released,
+//     so the feed's retry of the message sends it, to that device alone.
+//   - APNs answered with a reason the service doesn't know: failed, for that
+//     device and this push only. The message carries on, and a device that
+//     runs to MaxUnknownFailures of these in a row is disabled.
+//   - The request was written and no answer came (a timeout, a reset, a
+//     context cancelled mid-send): unconfirmed. APNs may have taken it, so it
+//     is never sent again, even though the alert may have been lost.
+//   - A claim still open at start (a crash mid-send): unconfirmed, by Recover.
+//
+// Only a sent push counts: the notified list holds a message once APNs took
+// its alert for at least one device.
 //
 // Logs carry message ids, a short hash of a device token, and APNs's status
 // and reason. Never a token, never mail.
@@ -41,6 +49,9 @@ const (
 	kindSync  = "sync"
 )
 
+// DefaultMaxUnknownFailures is MaxUnknownFailures's default.
+const DefaultMaxUnknownFailures = 5
+
 // retention is how long deliveries and the notified list are kept: the
 // weekly list's week.
 const retention = 7 * 24 * time.Hour
@@ -53,6 +64,10 @@ type Notifier struct {
 	// and nothing is sent or recorded.
 	APNs Sender
 	Log  *slog.Logger
+	// MaxUnknownFailures is how many pushes in a row a device may have
+	// refused for reasons the service doesn't know before it is disabled;
+	// DefaultMaxUnknownFailures if zero.
+	MaxUnknownFailures int
 
 	now func() time.Time
 }
@@ -67,10 +82,11 @@ func (n *Notifier) clock() time.Time {
 // Handle decides for one message, logs the decision (message id, level and
 // reason code only), then sends its alert, if it has one, and the silent
 // push. Errors follow the feed's contract, by apns.Classify: a push APNs
-// refused for its payload or headers, or for a reason the service doesn't
-// know, counts toward the feed's limit; APNs unreachable or busy, or refusing
-// the service's key or settings, is marked feed.Backoff; a store error is
-// marked feed.Transient; a refused device token is dropped and is no error.
+// refused for its payload or headers counts toward the feed's limit; APNs
+// unreachable, busy or silent after a send, or refusing the service's key or
+// settings, is marked feed.Backoff; a store error is marked feed.Transient; a
+// refused device token, or a reason the service doesn't know, is that
+// device's failure and no error.
 func (n *Notifier) Handle(ctx context.Context, m gmail.Message) error {
 	d, err := n.Rules.Decide(ctx, m)
 	if err != nil {
@@ -116,7 +132,7 @@ func (n *Notifier) Alert(ctx context.Context, messageID string, d rules.Decision
 	return err
 }
 
-// Recover marks every push a crash left claimed but unsent as unconfirmed, so
+// Recover marks every push a crash left claimed but unsettled as unconfirmed, so
 // it is neither sent again nor counted as sent, and logs the message ids. Call
 // it once at start, before the feed runs.
 func (n *Notifier) Recover(ctx context.Context) error {
@@ -131,17 +147,24 @@ func (n *Notifier) Recover(ctx context.Context) error {
 }
 
 // fanout sends p to every device that has no claim on this message's push of
-// this kind. It returns how many devices APNs took the push for, now or
-// before, and the error that matters most: one that counts toward the
-// message's attempts (a refused payload, an unknown reason), else a passing
+// this kind, and settles each claim. It returns how many devices APNs took
+// the push for, now or before, and the error that matters most: one that
+// counts toward the message's attempts (a refused payload), else a passing
 // one.
 func (n *Notifier) fanout(ctx context.Context, messageID, kind string, p apns.Push) (int, error) {
 	devices, err := n.Store.Devices(ctx)
 	if err != nil {
 		return 0, feed.Transient(err)
 	}
+	// Settling must outlive a cancelled send, or the claim stays open.
+	settleCtx := context.WithoutCancel(ctx)
 	held := 0
 	var counts, passing error
+	storeErr := func(err error) {
+		if err != nil {
+			passing = feed.Transient(err)
+		}
+	}
 	for _, d := range devices {
 		claimed, state, err := n.Store.ClaimDelivery(ctx, messageID, d.ID, kind, n.clock())
 		if err != nil {
@@ -149,54 +172,73 @@ func (n *Notifier) fanout(ctx context.Context, messageID, kind string, p apns.Pu
 			continue
 		}
 		if !claimed {
+			// Sent counts; failed and unconfirmed are never sent again (they
+			// were logged when they settled), nor is a claim still open.
 			if state == store.Sent {
 				held++
-			} else {
-				// Claimed or unconfirmed: APNs may have it. At most once means
-				// it is not sent again, and it doesn't count as sent.
-				n.Log.Info("push not confirmed; not sent again", "message_id", messageID, "device", apns.TokenHash(d.Token), "kind", kind)
 			}
 			continue
 		}
 		err = n.APNs.Send(ctx, apns.Env(d.Env), d.Token, p)
 		if err == nil {
 			held++
-			if merr := n.Store.MarkSent(context.WithoutCancel(ctx), messageID, d.ID, kind); merr != nil {
-				passing = feed.Transient(merr)
-			}
+			storeErr(n.Store.SettleDelivery(settleCtx, messageID, d.ID, kind, store.Sent))
+			storeErr(n.Store.DeviceDelivered(settleCtx, d.ID))
 			continue
 		}
 		log := n.Log.With("message_id", messageID, "device", apns.TokenHash(d.Token), "kind", kind, "err", err)
-		// The push did not land. Release it so a retry sends it, even if ctx
-		// was cancelled mid-send.
-		if rerr := n.Store.ReleaseDelivery(context.WithoutCancel(ctx), messageID, d.ID, kind); rerr != nil {
-			passing = feed.Transient(rerr)
+		if apns.MaybeDelivered(err) {
+			// APNs may have taken it: never send it again, never count it.
+			storeErr(n.Store.SettleDelivery(settleCtx, messageID, d.ID, kind, store.Unconfirmed))
+			log.Warn("no answer from APNs after sending; the push is unconfirmed and won't be sent again")
+			passing = feed.Backoff(err)
+			continue
 		}
-		switch apns.Classify(err) {
+		class := apns.Classify(err)
+		if class == apns.Unknown {
+			// APNs answered, about this device or this push: not the
+			// message's fault, so it carries on. A run of these disables the
+			// device.
+			storeErr(n.Store.SettleDelivery(settleCtx, messageID, d.ID, kind, store.Failed))
+			log.Error("APNs refused a push for a reason the service doesn't know")
+			run, ferr := n.Store.UnknownFailure(settleCtx, d.ID)
+			storeErr(ferr)
+			if ferr == nil && run >= n.maxUnknown() {
+				storeErr(n.Store.DisableDevice(settleCtx, d.ID))
+				n.Log.Error("disabled a device after a run of refusals for reasons the service doesn't know; registering it again enables it",
+					"device", apns.TokenHash(d.Token), "refusals", run)
+			}
+			continue
+		}
+		// APNs answered with a refusal it explains, or never saw the
+		// request: release the claim so a retry may send it.
+		storeErr(n.Store.ReleaseDelivery(settleCtx, messageID, d.ID, kind))
+		switch class {
 		case apns.Device:
 			// The token is dead or not for this app, not the message: drop it
 			// and carry on.
-			if derr := n.Store.DropToken(ctx, d.ID, d.Token); derr != nil {
-				passing = feed.Transient(derr)
-			}
+			storeErr(n.Store.DropToken(settleCtx, d.ID, d.Token))
 			log.Info("dropped a device token APNs refused")
 		case apns.Message:
 			counts = err
 			log.Error("APNs refused this push")
-		case apns.Unknown:
-			// Counted, so the feed's limit bounds it; the device is kept.
-			counts = err
-			log.Error("APNs refused a push for a reason the service doesn't know")
 		case apns.Service:
 			passing = feed.Backoff(err)
 			log.Error("APNs refused the service's key or settings; backing off")
 		default:
 			passing = feed.Backoff(err)
-			log.Warn("push failed; backing off")
+			log.Warn("push failed before APNs took it; backing off")
 		}
 	}
 	if counts != nil {
 		return held, counts
 	}
 	return held, passing
+}
+
+func (n *Notifier) maxUnknown() int {
+	if n.MaxUnknownFailures > 0 {
+		return n.MaxUnknownFailures
+	}
+	return DefaultMaxUnknownFailures
 }

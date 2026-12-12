@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 )
@@ -14,8 +15,8 @@ type Device struct {
 }
 
 // PutDevice stores a device's token and environment, replacing what that id
-// held. A token held by another id moves to this one, so one phone is never
-// pushed to twice.
+// held, and enables it again if it was disabled. A token held by another id
+// moves to this one, so one phone is never pushed to twice.
 func (s *Store) PutDevice(ctx context.Context, d Device, t time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -27,7 +28,8 @@ func (s *Store) PutDevice(ctx context.Context, d Device, t time.Time) error {
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO devices (id, token, env, updated_at) VALUES (?, ?, ?, ?)
-		 ON CONFLICT (id) DO UPDATE SET token = excluded.token, env = excluded.env, updated_at = excluded.updated_at`,
+		 ON CONFLICT (id) DO UPDATE SET token = excluded.token, env = excluded.env, updated_at = excluded.updated_at,
+		   unknown_failures = 0, disabled = 0`,
 		d.ID, d.Token, d.Env, t.Unix()); err != nil {
 		return err
 	}
@@ -48,9 +50,9 @@ func (s *Store) DropToken(ctx context.Context, id, token string) error {
 	return err
 }
 
-// Devices returns every registered device, by id.
+// Devices returns every registered device that isn't disabled, by id.
 func (s *Store) Devices(ctx context.Context) ([]Device, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, token, env FROM devices ORDER BY id")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, token, env FROM devices WHERE disabled = 0 ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -66,11 +68,24 @@ func (s *Store) Devices(ctx context.Context) ([]Device, error) {
 	return out, rows.Err()
 }
 
-// Delivery states.
+// Delivery states. A push is claimed before it is sent; then exactly one of
+// these happens to the claim:
+//
+//	event                                                   claim becomes
+//	APNs answers 200                                        Sent
+//	APNs answers with a known refusal, or the request was   released: the row is deleted,
+//	  never written (dial, TLS, signing, allow list)          so a retry may send it
+//	APNs answers with a reason the service doesn't know     Failed: not sent again
+//	the request was written and no answer came (timeout,    Unconfirmed: not sent again
+//	  reset, cancelled mid-send), or a restart finds it
+//	  still Claimed
+//
+// Only Sent counts as delivered.
 const (
-	Claimed     = "claimed"     // about to be sent
-	Sent        = "sent"        // APNs took it
-	Unconfirmed = "unconfirmed" // claimed, but a restart found it never marked sent
+	Claimed     = "claimed"
+	Sent        = "sent"
+	Failed      = "failed"
+	Unconfirmed = "unconfirmed"
 )
 
 // ClaimDelivery records that one kind of push for a message is going to a
@@ -92,18 +107,44 @@ func (s *Store) ClaimDelivery(ctx context.Context, messageID, deviceID, kind str
 	return false, state, err
 }
 
-// MarkSent records that APNs took a claimed push.
-func (s *Store) MarkSent(ctx context.Context, messageID, deviceID, kind string) error {
+// SettleDelivery moves a claimed push to Sent, Failed or Unconfirmed. A push
+// that isn't Claimed is left as it is.
+func (s *Store) SettleDelivery(ctx context.Context, messageID, deviceID, kind, state string) error {
 	_, err := s.db.ExecContext(ctx,
-		"UPDATE push_deliveries SET state = ? WHERE message_id = ? AND device_id = ? AND kind = ?", Sent, messageID, deviceID, kind)
+		"UPDATE push_deliveries SET state = ? WHERE message_id = ? AND device_id = ? AND kind = ? AND state = ?",
+		state, messageID, deviceID, kind, Claimed)
 	return err
 }
 
-// ReleaseDelivery undoes a claim whose push did not reach APNs, so a retry
-// sends it.
+// ReleaseDelivery deletes a claimed push that certainly never reached APNs,
+// so a retry sends it. A settled push is left as it is.
 func (s *Store) ReleaseDelivery(ctx context.Context, messageID, deviceID, kind string) error {
 	_, err := s.db.ExecContext(ctx,
 		"DELETE FROM push_deliveries WHERE message_id = ? AND device_id = ? AND kind = ? AND state = ?", messageID, deviceID, kind, Claimed)
+	return err
+}
+
+// UnknownFailure counts one more push a device's token was refused for a
+// reason the service doesn't know, and returns the run's length.
+func (s *Store) UnknownFailure(ctx context.Context, deviceID string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		"UPDATE devices SET unknown_failures = unknown_failures + 1 WHERE id = ? RETURNING unknown_failures", deviceID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
+// DeviceDelivered ends a device's run of unknown failures.
+func (s *Store) DeviceDelivered(ctx context.Context, deviceID string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE devices SET unknown_failures = 0 WHERE id = ? AND unknown_failures <> 0", deviceID)
+	return err
+}
+
+// DisableDevice stops pushes to a device until the app registers it again.
+func (s *Store) DisableDevice(ctx context.Context, deviceID string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE devices SET disabled = 1 WHERE id = ?", deviceID)
 	return err
 }
 

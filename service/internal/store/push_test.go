@@ -60,7 +60,7 @@ func TestDeliveriesAndNotified(t *testing.T) {
 	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); !ok {
 		t.Error("a released push could not be claimed again")
 	}
-	s.MarkSent(ctx, "m1", "phone", "alert")
+	s.SettleDelivery(ctx, "m1", "phone", "alert", Sent)
 	s.ReleaseDelivery(ctx, "m1", "phone", "alert") // a sent push is never released
 	if ok, state, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); ok || state != Sent {
 		t.Errorf("after MarkSent: claim = %v %q, want refused and sent", ok, state)
@@ -95,5 +95,50 @@ func TestDeliveriesAndNotified(t *testing.T) {
 	}
 	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", day); !ok {
 		t.Error("a pruned delivery was still claimed")
+	}
+}
+
+func TestSettleAndUnknownFailures(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	now := time.Unix(1_800_000_000, 0)
+	for _, state := range []string{Failed, Unconfirmed} {
+		s.ClaimDelivery(ctx, "m-"+state, "phone", "alert", now)
+		s.SettleDelivery(ctx, "m-"+state, "phone", "alert", state)
+		s.ReleaseDelivery(ctx, "m-"+state, "phone", "alert") // a settled push is never released
+		if ok, got, _ := s.ClaimDelivery(ctx, "m-"+state, "phone", "alert", now); ok || got != state {
+			t.Errorf("after settling %s: claim = %v %q", state, ok, got)
+		}
+		s.SettleDelivery(ctx, "m-"+state, "phone", "alert", Sent) // only a claimed push settles
+		if _, got, _ := s.ClaimDelivery(ctx, "m-"+state, "phone", "alert", now); got != state {
+			t.Errorf("a %s push moved to %q", state, got)
+		}
+	}
+
+	tok := strings.Repeat("ab", 32)
+	s.PutDevice(ctx, Device{"phone", tok, "sandbox"}, now)
+	for want := 1; want <= 3; want++ {
+		if n, err := s.UnknownFailure(ctx, "phone"); n != want || err != nil {
+			t.Fatalf("failure %d: n = %d, %v", want, n, err)
+		}
+	}
+	s.DeviceDelivered(ctx, "phone")
+	if n, _ := s.UnknownFailure(ctx, "phone"); n != 1 {
+		t.Errorf("after a delivery the run is %d, want 1", n)
+	}
+	s.DisableDevice(ctx, "phone")
+	if got, _ := s.Devices(ctx); len(got) != 0 {
+		t.Errorf("a disabled device is listed: %v", got)
+	}
+	// Registering again enables it, with a fresh run.
+	s.PutDevice(ctx, Device{"phone", tok, "sandbox"}, now)
+	if got, _ := s.Devices(ctx); len(got) != 1 {
+		t.Errorf("re-registering didn't enable the device: %v", got)
+	}
+	if n, _ := s.UnknownFailure(ctx, "phone"); n != 1 {
+		t.Errorf("after re-registering the run is %d, want 1", n)
+	}
+	if n, err := s.UnknownFailure(ctx, "gone"); n != 0 || err != nil {
+		t.Errorf("unknown device: %d, %v", n, err)
 	}
 }

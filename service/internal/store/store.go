@@ -57,15 +57,18 @@ var migrations = []string{
 		checked_at INTEGER NOT NULL
 	) STRICT;`,
 	// 4: pushes. devices holds each registered APNs device token, one row per
-	// token; push_deliveries records each push claimed for a device and its
-	// state (claimed, sent once APNs took it, or unconfirmed for a claim a
-	// restart found unsent), so a retried message never pushes twice to a
-	// device; notified records each message that alerted (FR-9).
+	// token, with its run of failures for reasons the service doesn't know
+	// and whether that run disabled it; push_deliveries records each push
+	// claimed for a device and its state (store/push.go), so a retried
+	// message never pushes twice to a device; notified records each message
+	// that alerted (FR-9).
 	`CREATE TABLE devices (
 		id         TEXT PRIMARY KEY,
 		token      TEXT NOT NULL UNIQUE,
 		env        TEXT NOT NULL,
-		updated_at INTEGER NOT NULL
+		updated_at INTEGER NOT NULL,
+		unknown_failures INTEGER NOT NULL DEFAULT 0,
+		disabled   INTEGER NOT NULL DEFAULT 0
 	) STRICT;
 	CREATE TABLE push_deliveries (
 		message_id TEXT NOT NULL,

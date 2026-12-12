@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -34,12 +35,13 @@ const (
 )
 
 type harness struct {
-	t     *testing.T
-	apns  *apnstest.Server
-	store *store.Store
-	logs  *bytes.Buffer
-	n     *Notifier
-	now   time.Time
+	t      *testing.T
+	apns   *apnstest.Server
+	store  *store.Store
+	logs   *bytes.Buffer
+	n      *Notifier
+	now    time.Time
+	signer *apns.Signer
 }
 
 func newHarness(t *testing.T, devices ...store.Device) *harness {
@@ -54,13 +56,14 @@ func newHarness(t *testing.T, devices ...store.Device) *harness {
 	t.Cleanup(func() { st.Close() })
 	key, _ := apnstest.Key(t)
 	fake := apnstest.New(t, &key.PublicKey)
-	h := &harness{t: t, apns: fake, store: st, logs: &bytes.Buffer{}, now: time.Now().UTC().Truncate(time.Second)}
+	h := &harness{t: t, apns: fake, store: st, logs: &bytes.Buffer{}, now: time.Now().UTC().Truncate(time.Second),
+		signer: apns.NewSigner(key, apnstest.KeyID, apnstest.TeamID)}
 	log := slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	g := gmailtest.New(t)
 	h.n = &Notifier{
 		Rules: &rules.Rules{Gmail: g.GmailClient(), Store: st, VIP: rules.NewVIPList(filepath.Join(dir, "vip.md"), log), Log: log},
 		Store: st,
-		APNs:  fake.Client(apns.NewSigner(key, apnstest.KeyID, apnstest.TeamID), apns.DefaultTopic),
+		APNs:  fake.Client(h.signer, apns.DefaultTopic),
 		Log:   log,
 		now:   func() time.Time { return h.now },
 	}
@@ -218,6 +221,11 @@ func TestUnreachableAPNsBacksOff(t *testing.T) {
 	if got := h.notified(); len(got) != 0 {
 		t.Errorf("notified = %v", got)
 	}
+	// A refused dial never reached APNs, so the claim is released for the
+	// retry.
+	if ok, state, _ := h.store.ClaimDelivery(context.Background(), "m1", phone.ID, kindAlert, h.now); !ok {
+		t.Errorf("the claim after a dial failure is %q, want released", state)
+	}
 }
 
 func TestPushesOffSendsNothing(t *testing.T) {
@@ -295,7 +303,7 @@ func TestErrorClassesAndTheFeed(t *testing.T) {
 		{apnstest.Reply{Status: 400, Reason: "BadTopic"}, false, true, true, "ERROR"},
 		{apnstest.Reply{Status: 400, Reason: "IdleTimeout"}, false, true, true, "WARN"},
 		{apnstest.Reply{Status: 400, Reason: "BadCollapseId"}, true, false, true, "ERROR"},
-		{apnstest.Reply{Status: 400, Reason: "SomethingNew"}, true, false, true, "ERROR"},
+		{apnstest.Reply{Status: 400, Reason: "SomethingNew"}, false, false, true, "ERROR"},
 		{apnstest.Reply{Status: 410, Reason: "ExpiredToken"}, false, false, false, "INFO"},
 	}
 	for _, c := range cases {
@@ -350,5 +358,148 @@ func TestRestartLeavesAStaleClaimUnconfirmed(t *testing.T) {
 	}
 	if len(h2.apns.Accepted("alert")) != 0 || len(h2.notified()) != 0 {
 		t.Errorf("a stale claim was sent or listed: alerts %v, notified %v", h2.alerts(), h2.notified())
+	}
+}
+
+// clientWith points the notifier at the fake through a client whose
+// transport is wrapped, with a timeout.
+func (h *harness) clientWith(wrap func(http.RoundTripper) http.RoundTripper, timeout time.Duration) {
+	base := h.apns.Server.Client().Transport
+	c := apns.New(&http.Client{Transport: wrap(base), Timeout: timeout}, h.signer, apns.DefaultTopic)
+	host := h.apns.Listener.Addr().String()
+	c.Hosts = map[apns.Env]string{apns.Sandbox: host, apns.Production: host}
+	h.n.APNs = c
+}
+
+// loseAnswer passes each request to APNs and then drops the answer, as a
+// connection lost after the write would.
+type loseAnswer struct{ base http.RoundTripper }
+
+func (l loseAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := l.base.RoundTrip(r)
+	if err == nil {
+		resp.Body.Close()
+	}
+	return nil, errors.New("net/http: timeout awaiting response headers")
+}
+
+func (h *harness) state(messageID, deviceID, kind string) string {
+	h.t.Helper()
+	ok, state, err := h.store.ClaimDelivery(context.Background(), messageID, deviceID, kind, h.now)
+	if err != nil || ok {
+		h.t.Fatalf("no claim for %s on %s (%v)", messageID, deviceID, err)
+	}
+	return state
+}
+
+// TestLostAnswerIsNeverResent is the review's probe: APNs took the alert and
+// the answer was lost. The push is unconfirmed, the retry sends nothing, and
+// the device got one alert.
+func TestLostAnswerIsNeverResent(t *testing.T) {
+	h := newHarness(t, phone)
+	h.clientWith(func(b http.RoundTripper) http.RoundTripper { return loseAnswer{b} }, 0)
+	ctx := context.Background()
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); !feed.IsTransient(err) {
+		t.Fatalf("err = %v, want a passing failure", err)
+	}
+	if got := h.state("m1", phone.ID, kindAlert); got != store.Unconfirmed {
+		t.Errorf("alert state = %q, want unconfirmed", got)
+	}
+	h.n.APNs = h.apns.Client(h.signer, apns.DefaultTopic) // the network is back
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := h.alerts()[phone.Token]; len(got) != 1 {
+		t.Errorf("the phone got alerts %v, want exactly one", got)
+	}
+	if h.syncs(phone.Token) != 1 {
+		t.Errorf("the phone got %d syncs, want one", h.syncs(phone.Token))
+	}
+	if got := h.notified(); len(got) != 0 {
+		t.Errorf("notified = %v, want nothing: no send was confirmed", got)
+	}
+	if n := strings.Count(h.logs.String(), "unconfirmed and won't be sent again"); n != 2 {
+		t.Errorf("logged %d unconfirmed pushes, want 2 (alert and sync), once each:\n%s", n, h.logs)
+	}
+}
+
+// TestTimeoutIsUnconfirmed: APNs never answers in time. Unconfirmed, and the
+// retry doesn't send it again.
+func TestTimeoutIsUnconfirmed(t *testing.T) {
+	h := newHarness(t, phone)
+	h.clientWith(func(b http.RoundTripper) http.RoundTripper { return b }, 200*time.Millisecond)
+	h.apns.FailNext(apnstest.Reply{Delay: 2 * time.Second}, apnstest.Reply{Delay: 2 * time.Second})
+	ctx := context.Background()
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); !feed.IsTransient(err) {
+		t.Fatalf("err = %v, want a passing failure", err)
+	}
+	if got := h.state("m1", phone.ID, kindAlert); got != store.Unconfirmed {
+		t.Errorf("alert state = %q, want unconfirmed", got)
+	}
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.apns.Requests()); n != 2 {
+		t.Errorf("APNs got %d requests, want the first alert and sync only", n)
+	}
+}
+
+// TestCancelledBeforeSendingIsReleased: a context cancelled before the
+// request is written never reached APNs.
+func TestCancelledBeforeSendingIsReleased(t *testing.T) {
+	h := newHarness(t, phone)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := h.n.fanout(ctx, "m1", kindAlert, apns.Alert("m1", true, h.now))
+	if err == nil || apns.MaybeDelivered(err) {
+		t.Fatalf("err = %v, want a failure before sending", err)
+	}
+	if ok, state, _ := h.store.ClaimDelivery(context.Background(), "m1", phone.ID, kindAlert, h.now); !ok {
+		t.Errorf("claim is %q, want released", state)
+	}
+	if n := len(h.apns.Requests()); n != 0 {
+		t.Errorf("APNs got %d requests", n)
+	}
+}
+
+// TestUnknownReasonIsTheDevicesFailure: a device that keeps answering a
+// reason the service doesn't know fails only its own pushes, never the
+// message, and is disabled after a run of them; a success ends the run.
+func TestUnknownReasonIsTheDevicesFailure(t *testing.T) {
+	h := newHarness(t, phone, pad)
+	h.n.MaxUnknownFailures = 3
+	odd := apnstest.Reply{Status: http.StatusBadRequest, Reason: "SomeNewReason"}
+	ctx := context.Background()
+	// Two refusals (alert and sync of m1), then a success ends the run.
+	h.apns.FailDevice(phone.Token, odd, odd)
+	for _, id := range []string{"m1", "m2"} {
+		if err := h.n.Handle(ctx, mail(id, vipAddr)); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+	}
+	if got := h.state("m1", phone.ID, kindAlert); got != store.Failed {
+		t.Errorf("m1 alert state = %q, want failed", got)
+	}
+	// Now three in a row: the phone is disabled; the pad never misses.
+	h.apns.FailDevice(phone.Token, odd, odd, odd, odd)
+	for _, id := range []string{"m3", "m4"} {
+		if err := h.n.Handle(ctx, mail(id, vipAddr)); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+	}
+	devices, _ := h.store.Devices(ctx)
+	if len(devices) != 1 || devices[0].ID != pad.ID {
+		t.Errorf("devices = %v, want the phone disabled", devices)
+	}
+	if got := h.alerts(); len(got[pad.Token]) != 4 || len(got[phone.Token]) != 1 {
+		t.Errorf("alerts = %v, want 4 on the pad and m2's on the phone", got)
+	}
+	if !strings.Contains(h.logs.String(), "SomeNewReason") || !strings.Contains(h.logs.String(), "disabled a device") {
+		t.Errorf("logs don't name the reason or the disabling:\n%s", h.logs)
+	}
+	// Registering again enables it.
+	h.store.PutDevice(ctx, phone, h.now)
+	if devices, _ := h.store.Devices(ctx); len(devices) != 2 {
+		t.Errorf("re-registering didn't enable the phone: %v", devices)
 	}
 }
