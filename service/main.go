@@ -70,11 +70,12 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	// The change feed. While signed out it gets token.ErrSignedOut and waits
 	// out each interval; until the rules land it hands new mail to no one.
 	fd := &feed.Feed{
-		Gmail:    gmail.New(egress.NewClient(), gmail.BaseURL, tokens),
-		Store:    st,
-		Handle:   func(context.Context, gmail.Message) error { return nil },
-		Log:      log,
-		Interval: cfg.PollInterval,
+		Gmail:       gmail.New(egress.NewClient(), gmail.BaseURL, tokens),
+		Store:       st,
+		Handle:      func(context.Context, gmail.Message) error { return nil },
+		Log:         log,
+		Interval:    cfg.PollInterval,
+		MaxAttempts: cfg.FeedMaxAttempts,
 	}
 	feedCtx, stopFeed := context.WithCancel(ctx)
 	feedDone := make(chan struct{})

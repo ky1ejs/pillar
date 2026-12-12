@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -264,5 +265,240 @@ func TestLogsCarryMessageIDsOnly(t *testing.T) {
 		if strings.Contains(out, s) {
 			t.Errorf("logs carry mail content %q:\n%s", s, out)
 		}
+	}
+}
+
+func TestKeepsFailingMessageIsSkippedAndLaterMailFlows(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("bad1", "INBOX"))
+	h.gmail.Deliver(msg("good1", "INBOX"))
+	h.fail = "bad1"
+	for i := 1; i < DefaultMaxAttempts; i++ {
+		if err := h.feed().Poll(context.Background()); err == nil {
+			t.Fatalf("attempt %d: poll succeeded before the limit", i)
+		}
+		if got := h.emitted(); got != nil {
+			t.Fatalf("attempt %d: emitted %v before the limit", i, got)
+		}
+	}
+	h.poll() // the last attempt: bad1 is skipped, good1 goes through
+	if got := h.emitted(); !slices.Equal(got, []string{"good1"}) {
+		t.Fatalf("emitted %v, want [good1]", got)
+	}
+	if got := h.storedHistoryID(); got != h.gmail.HistoryID() {
+		t.Errorf("stored history id = %q, want %q", got, h.gmail.HistoryID())
+	}
+	reason, ok, err := h.store.Skipped(context.Background(), "bad1")
+	if err != nil || !ok || reason != "handler_error" {
+		t.Errorf("Skipped(bad1) = %q, %v, %v", reason, ok, err)
+	}
+
+	h.reopen()
+	h.gmail.Deliver(msg("next1", "INBOX"))
+	h.fail = ""
+	h.poll()
+	if got := h.emitted(); !slices.Equal(got, []string{"good1", "next1"}) {
+		t.Errorf("emitted %v, want [good1 next1]", got)
+	}
+
+	out := h.logs.String()
+	if !strings.Contains(out, "bad1") || !strings.Contains(out, "handler_error") {
+		t.Errorf("skip not logged with id and reason:\n%s", out)
+	}
+	for _, s := range []string{"Grace", "grace.sender", "example.com", "plum", "Quarterly", "orchard", "handler refused"} {
+		if strings.Contains(out, s) {
+			t.Errorf("logs carry %q:\n%s", s, out)
+		}
+	}
+}
+
+// The poll that skips bad1 must not store the history id, so that bad1 is
+// listed again after a restart and only the skipped record keeps it back.
+func TestSkippedMessageIsNotOfferedAgainAfterARestart(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("bad1", "INBOX"))
+	h.gmail.Deliver(msg("late1", "INBOX"))
+	h.fail = "bad1"
+	before := h.storedHistoryID()
+	f := h.feed()
+	f.MaxAttempts = 2
+	if err := f.Poll(context.Background()); err == nil {
+		t.Fatal("first poll succeeded")
+	}
+	// history.list and bad1 pass; late1's messages.get is retryable, so the
+	// poll ends before the history id is stored.
+	h.gmail.FailNext(0, 0, http.StatusTooManyRequests)
+	if err := f.Poll(context.Background()); !gmail.Retryable(err) {
+		t.Fatalf("second poll: %v, want a retryable error", err)
+	}
+	if r, ok, _ := h.store.Skipped(context.Background(), "bad1"); !ok || r != "handler_error" {
+		t.Fatalf("bad1 not skipped: %q, %v", r, ok)
+	}
+	if got := h.storedHistoryID(); got != before {
+		t.Fatalf("history id moved to %q, want %q", got, before)
+	}
+
+	h.reopen()
+	h.fail = "" // the handler would take bad1 now
+	f = h.feed()
+	f.MaxAttempts = 2
+	if err := f.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.emitted(); !slices.Equal(got, []string{"late1"}) {
+		t.Errorf("emitted %v, want [late1]", got)
+	}
+}
+
+// A response body that breaks off mid-read is a network error, not a fault of
+// the message, though gmail.Retryable does not class it.
+type cutBody struct{ http.RoundTripper }
+
+func (c cutBody) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := c.RoundTripper.RoundTrip(r)
+	if err == nil && strings.Contains(r.URL.Path, "/messages/") {
+		resp.Body.Close()
+		resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(`{"id":"cut1","labelIds":["INB`), errReader{}))
+	}
+	return resp, err
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestCutOffResponseNeverCountsTowardTheLimit(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("cut1", "INBOX"))
+	hc := h.gmail.Server.Client()
+	f := h.feed()
+	f.Gmail = gmail.New(&http.Client{Transport: cutBody{hc.Transport}}, h.gmail.BaseURL(), gmailtest.Tokens{})
+	for i := 0; i < 3*DefaultMaxAttempts; i++ {
+		if err := f.Poll(context.Background()); err == nil {
+			t.Fatal("poll succeeded on a cut-off response")
+		}
+	}
+	if _, ok, _ := h.store.Skipped(context.Background(), "cut1"); ok {
+		t.Fatal("a message was skipped on a cut-off response")
+	}
+	h.poll() // the network recovers
+	if got := h.emitted(); !slices.Equal(got, []string{"cut1"}) {
+		t.Errorf("emitted %v, want [cut1]", got)
+	}
+}
+
+// doneCtx reports a cancelled context through Err only, so the store, which
+// waits on Done, still works and only the feed's own check can tell.
+type doneCtx struct{ context.Context }
+
+func (doneCtx) Err() error { return context.Canceled }
+
+func TestCancelledContextNeverCountsTowardTheLimit(t *testing.T) {
+	h := newHarness(t)
+	f := h.feed()
+	f.MaxAttempts = 1
+	f.defaults()
+	// An error that does not wrap context.Canceled, while ctx is done.
+	err := f.failed(doneCtx{context.Background()}, "c1", "handler_error", errors.New("interrupted"))
+	if err == nil {
+		t.Fatal("failed swallowed the error")
+	}
+	if _, ok, _ := h.store.Skipped(context.Background(), "c1"); ok {
+		t.Error("skipped on a cancelled context")
+	}
+	if n, _ := h.store.RecordFailure(context.Background(), "c1", time.Now()); n != 1 {
+		t.Errorf("an attempt was counted on a cancelled context: next count %d, want 1", n)
+	}
+}
+
+func TestAttemptCountSurvivesARestart(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("bad1", "INBOX"))
+	h.fail = "bad1"
+	for i := 1; i < DefaultMaxAttempts; i++ {
+		h.feed().Poll(context.Background())
+		h.reopen()
+	}
+	h.poll() // the limit is reached across restarts
+	if _, ok, _ := h.store.Skipped(context.Background(), "bad1"); !ok {
+		t.Error("bad1 not skipped after the limit across restarts")
+	}
+}
+
+func TestPermanentMetadataErrorIsSkipped(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("bad2", "INBOX"))
+	h.gmail.Deliver(msg("good2", "INBOX"))
+	f := h.feed()
+	f.MaxAttempts = 2
+	// A 0 lets history.list through; the 400 hits the first messages.get.
+	h.gmail.FailNext(0, http.StatusBadRequest)
+	if err := f.Poll(context.Background()); err == nil {
+		t.Fatal("poll succeeded on a 400")
+	}
+	h.gmail.FailNext(0, http.StatusBadRequest)
+	if err := f.Poll(context.Background()); err != nil {
+		t.Fatalf("second poll: %v", err)
+	}
+	if got := h.emitted(); !slices.Equal(got, []string{"good2"}) {
+		t.Errorf("emitted %v, want [good2]", got)
+	}
+	if r, ok, _ := h.store.Skipped(context.Background(), "bad2"); !ok || r != "metadata_error" {
+		t.Errorf("Skipped(bad2) = %q, %v", r, ok)
+	}
+}
+
+func TestRetryableErrorsNeverCountTowardTheLimit(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("slow1", "INBOX"))
+	f := h.feed()
+	f.MaxAttempts = 2
+	for i := 0; i < 6; i++ {
+		h.gmail.FailNext(0, http.StatusTooManyRequests) // on messages.get
+		err := f.Poll(context.Background())
+		if !gmail.Retryable(err) {
+			t.Fatalf("poll %d: err = %v, want a retryable error", i, err)
+		}
+	}
+	if _, ok, _ := h.store.Skipped(context.Background(), "slow1"); ok {
+		t.Fatal("a message was skipped on retryable errors")
+	}
+	h.poll()
+	if got := h.emitted(); !slices.Equal(got, []string{"slow1"}) {
+		t.Errorf("emitted %v, want [slow1]", got)
+	}
+}
+
+// flakyTokens serves the first call (history.list) and then fails like a
+// session whose refresh hit a token endpoint that is down.
+type flakyTokens struct{ calls int }
+
+func (f *flakyTokens) AccessToken(ctx context.Context) (string, error) {
+	f.calls++
+	if f.calls%2 == 0 { // the messages.get after each history.list
+		return "", errors.New("token endpoint answered 503")
+	}
+	return gmailtest.AccessToken, nil
+}
+
+func TestTokenSourceErrorNeverCountsTowardTheLimit(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("tok1", "INBOX"))
+	f := h.feed()
+	f.Gmail = gmail.New(h.gmail.Server.Client(), h.gmail.BaseURL(), &flakyTokens{})
+	for i := 0; i < 3*DefaultMaxAttempts; i++ {
+		if err := f.Poll(context.Background()); err == nil {
+			t.Fatal("poll succeeded without a token")
+		}
+	}
+	if _, ok, _ := h.store.Skipped(context.Background(), "tok1"); ok {
+		t.Fatal("a message was skipped on a token error")
 	}
 }

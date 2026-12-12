@@ -18,6 +18,7 @@
 | `PILLAR_SHUTDOWN_TIMEOUT` | `10s` | How long in-flight requests get to finish after SIGTERM, as a Go duration. |
 | `PILLAR_DB_PATH` | `/data/pillar.db` | The SQLite database file. The image declares `/data` a volume; mount one there to keep the database. |
 | `PILLAR_POLL_INTERVAL` | `30s` | How often the change feed polls Gmail, as a Go duration of at least `1s`. |
+| `PILLAR_FEED_MAX_ATTEMPTS` | `5` | How many non-retryable failures one message gets before the change feed skips it, a whole number of at least 1. |
 
 A value that doesn't parse stops the service at start with an error naming the variable. Sign-in's variables are under [Sign-in](#sign-in).
 
@@ -31,6 +32,8 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 
 - `kv`: key-value settings. `gmail.history_id` is the last Gmail history id the change feed fully handled.
 - `feed_emitted`: message ids the change feed has handed on in the past 7 days, so none is handed on twice.
+- `feed_failures`: how many times each message has failed non-retryably, so the count survives a restart.
+- `feed_skipped`: messages the change feed gave up on, with their id, a reason code (`handler_error` or `metadata_error`) and the time. Both tables are pruned after 7 days.
 
 ## Change feed
 
@@ -42,6 +45,8 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 4. Only after every message is handled does it store the new history id. A failed handler stops the poll; the next one offers that message again.
 
 A 404 from `history.list` means the stored id is older than Gmail keeps: the feed stores the current id and hands on nothing from the gap. A network error, a 429, a 5xx or a rate-limit 403 waits 5 seconds, doubling to at most 5 minutes, before the next try. While signed out (sign-in off, or no usable token) each poll gets `token.ErrSignedOut` and the feed waits out the interval; it reaches Gmail only once a sign-in stores a token.
+
+A message that keeps failing does not block later mail. A handler error, or a `messages.get` answer that is a 4xx other than 404 and not retryable (a 400 or a plain 403, say), counts one failed attempt for that message. At `PILLAR_FEED_MAX_ATTEMPTS` (default 5) failed attempts the feed records the message in `feed_skipped`, logs one error line with its id, the reason code and the attempt count (nothing from the message), never hands it on, and carries on with later messages and the history id. Until then each failure stops the poll as before. Retryable errors (the list above), sign-out, a cancelled context and any other failure that is not an answer from Gmail (a response cut off mid-body, a token error) never count. A skipped message is not offered again, even after a restart.
 
 The Gmail client (`service/internal/gmail`) takes its access token from a `token.Source` (`service/internal/token`), and makes only these calls, all within `gmail.modify`: `users.getProfile`, `history.list`, `messages.get` with `format=metadata`, `messages.modify`, `threads.modify`, `labels.list` and `labels.create`. Tests run it against the fake Gmail in `service/internal/gmail/gmailtest`.
 
