@@ -9,15 +9,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ky1ejs/pillar/service/internal/token"
 )
 
 // Errors SignIn and AccessToken return. Callers tell them apart with
 // errors.Is; none of their messages holds a code, a token or an address.
 var (
-	// ErrSignedOut means there is no usable token: nobody has signed in, or
-	// Google refused the stored refresh token. Work that needs Gmail idles
-	// until Wait returns.
-	ErrSignedOut = errors.New("signed out of Google")
+	// ErrSignedOut is token.ErrSignedOut, the service's one "signed out":
+	// nobody has signed in, or Google refused the stored refresh token.
+	ErrSignedOut = token.ErrSignedOut
 	// ErrCodeReplayed means this server code was already presented. Google
 	// codes are single use, so the service never sends one twice.
 	ErrCodeReplayed = errors.New("this sign-in code was already used")
@@ -83,6 +84,9 @@ const (
 	// refreshMargin is how long before expiry an access token is replaced.
 	refreshMargin = 2 * time.Minute
 )
+
+// Session is a token.Source.
+var _ token.Source = (*Session)(nil)
 
 // Session is the service's Google sign-in: it turns the app's server code
 // into a sealed refresh token, and is the token source the Gmail client asks

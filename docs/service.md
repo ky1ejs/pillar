@@ -41,7 +41,7 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 3. For each message added with the `INBOX` label, and not handed on before, it reads the message's metadata (`From`, `To`, `Cc`, `Subject`, `Date`, `List-Id` and the label ids; never a body) and, if it is still in the inbox, hands it on.
 4. Only after every message is handled does it store the new history id. A failed handler stops the poll; the next one offers that message again.
 
-A 404 from `history.list` means the stored id is older than Gmail keeps: the feed stores the current id and hands on nothing from the gap. A network error, a 429, a 5xx or a rate-limit 403 waits 5 seconds, doubling to at most 5 minutes, before the next try. Until the Google sign-in exists the feed has no token and waits.
+A 404 from `history.list` means the stored id is older than Gmail keeps: the feed stores the current id and hands on nothing from the gap. A network error, a 429, a 5xx or a rate-limit 403 waits 5 seconds, doubling to at most 5 minutes, before the next try. While signed out (sign-in off, or no usable token) each poll gets `token.ErrSignedOut` and the feed waits out the interval; it reaches Gmail only once a sign-in stores a token.
 
 The Gmail client (`service/internal/gmail`) takes its access token from a `token.Source` (`service/internal/token`), and makes only these calls, all within `gmail.modify`: `users.getProfile`, `history.list`, `messages.get` with `format=metadata`, `messages.modify`, `threads.modify`, `labels.list` and `labels.create`. Tests run it against the fake Gmail in `service/internal/gmail/gmailtest`.
 
@@ -88,7 +88,7 @@ These come from Google's guide to server-side access for mobile sign-in, not fro
 
 ### The token source
 
-`auth.Session` is the token source the Gmail client will take. `AccessToken(ctx)` returns an access token, refreshing it two minutes before it expires. It returns an error wrapping `auth.ErrSignedOut` when no token is stored, the stored one can't be read, or Google answers `invalid_grant`. After `invalid_grant` it sends that refresh token to Google no more, so a signed-out service makes no requests to Google. Work that needs Gmail, such as the change feed and the snooze scheduler, calls `Wait(ctx)` on `ErrSignedOut`, which returns when a sign-in stores a new token, rather than retrying in a loop. `Invalidate()` drops a cached access token Gmail refused. One refresh reaches Google at a time; `SignedIn`, `Wait` and `Invalidate` never wait on one in flight.
+`auth.Session` is the `token.Source` the Gmail client and the change feed take; with sign-in off they get `token.None`. `AccessToken(ctx)` returns an access token, refreshing it two minutes before it expires. It returns an error wrapping `token.ErrSignedOut` (which `auth.ErrSignedOut` is) when no token is stored, the stored one can't be read, or Google answers `invalid_grant`. After `invalid_grant` it sends that refresh token to Google no more, so a signed-out service makes no requests to Google. `Wait(ctx)` returns when a sign-in stores a new token, for work that would rather block than poll; the change feed doesn't use it yet and waits out its interval instead, at no cost to Google. `Invalidate()` drops a cached access token Gmail refused. One refresh reaches Google at a time; `SignedIn`, `Wait` and `Invalidate` never wait on one in flight.
 
 ### Logs
 

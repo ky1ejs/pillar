@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,9 @@ type Google struct {
 	// (such as invalid_grant) the token endpoint answers with.
 	ExchangeError string
 	RefreshError  string
+	// Access, if set, is the access token every grant hands out, so a fake
+	// Gmail that accepts one fixed token can take it.
+	Access string
 	// What userinfo reports.
 	Email    string
 	Verified bool
@@ -100,12 +104,15 @@ func (g *Google) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.issued++
 		access := fmt.Sprintf("access-token-fake-%d", g.issued)
+		if g.Access != "" {
+			access = g.Access
+		}
 		g.Issued = append(g.Issued, access)
 		body["access_token"] = access
 		json.NewEncoder(w).Encode(body)
 	case "/userinfo":
 		g.Userinfo++
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer access-token-fake-") {
+		if !slices.Contains(g.Issued, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
