@@ -3,7 +3,7 @@
 - **Date:** 2026-12-11
 - **Source:** AGENTS.md and `.loop/settings.md` (approved dependencies); docs/service.md, "Build and test"
 
-**Context.** The service keeps its state (history id, device tokens, snoozes, delivery claims) in SQLite. Otherwise it uses Go's standard library only.
+**Context.** The service keeps its state (history id, device tokens, snoozes, delivery claims, Bugger reports) in SQLite. Otherwise it uses Go's standard library only.
 
 **Choice.** `modernc.org/sqlite`, a pure-Go SQLite driver.
 
