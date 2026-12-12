@@ -26,7 +26,7 @@ Kyle is this repository's only admin, and GitHub doesn't let an author approve t
 - **"The activity log doesn't show every push":** GitHub can take more than a few seconds to log a push. Re-run the Auto-approve job from the pull request's checks, or edit the pull request's description. Either runs `main`'s copy again.
 - **Someone else pushed, or the branch is older than the log reaches:** push the commits you vouch for to a new branch from your account, and open a new pull request from it.
 - **"Couldn't check this PR":** a read failed. Re-run the job.
-- **"This job can't see KYLEJS_BOT_APP_ID" (or the private key):** the secret isn't in the `kylejs-bot` environment, or has another name. `gh secret list --env kylejs-bot` lists what the environment holds. Set the app ID with `gh secret set KYLEJS_BOT_APP_ID --env kylejs-bot --body <app ID>`, and the key from its file with `gh secret set KYLEJS_BOT_APP_PRIVATE_KEY --env kylejs-bot < <path to the .pem>`, because a key pasted at the prompt keeps only its first line. Then re-run the job.
+- **"This job can't see KYLEJS_BOT_APP_ID" (or the private key):** the secret isn't in the `kylejs-bot` environment, or has another name. `gh secret list --repo ky1ejs/pillar --env kylejs-bot` lists what the environment holds. Set the app ID with `gh secret set KYLEJS_BOT_APP_ID --repo ky1ejs/pillar --env kylejs-bot --body <app ID>`, and the key from its file with `gh secret set KYLEJS_BOT_APP_PRIVATE_KEY --repo ky1ejs/pillar --env kylejs-bot < <path to the .pem>`, because a key pasted at the prompt may keep only its first line. Then re-run the job.
 
 ## Requirements
 
