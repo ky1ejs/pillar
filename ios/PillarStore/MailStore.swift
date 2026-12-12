@@ -141,6 +141,32 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// For each of `threadIDs` the store has, whether the thread is in the inbox. Threads it lacks are left out.
+    public func inboxStates(threadIDs: some Collection<String>) throws -> [String: Bool] {
+        guard !threadIDs.isEmpty else { return [:] }
+        return try reader.read { db in
+            var states: [String: Bool] = [:]
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT id, isInInbox FROM \(Schema.Table.thread) WHERE id IN (\(placeholders(threadIDs.count)))
+                """, arguments: StatementArguments(Array(threadIDs)))
+            while let row = try rows.next() { states[row["id"]] = row["isInInbox"] }
+            return states
+        }
+    }
+
+    /// The stored message ids of each of `threadIDs`, hidden messages included. Threads the store lacks are left out.
+    public func messageIDs(inThreads threadIDs: some Collection<String>) throws -> [String: Set<String>] {
+        guard !threadIDs.isEmpty else { return [:] }
+        return try reader.read { db in
+            var ids: [String: Set<String>] = [:]
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT id, threadId FROM \(Schema.Table.message) WHERE threadId IN (\(placeholders(threadIDs.count)))
+                """, arguments: StatementArguments(Array(threadIDs)))
+            while let row = try rows.next() { ids[row["threadId"], default: []].insert(row["id"]) }
+            return ids
+        }
+    }
+
     /// A message's stored body parts in order; empty if its body hasn't been fetched.
     public func bodyParts(messageID: String) throws -> [MessagePart] {
         try reader.read { db in
@@ -198,6 +224,10 @@ public final class MailStore: Sendable {
 
     private func threadID(ofMessage messageID: String, _ db: Database) throws -> String? {
         try String.fetchOne(db, sql: "SELECT threadId FROM \(Schema.Table.message) WHERE id = ?", arguments: [messageID])
+    }
+
+    private func placeholders(_ count: Int) -> String {
+        Array(repeating: "?", count: count).joined(separator: ", ")
     }
 
     private func replaceBodyParts(_ parts: [MessagePart], messageID: String, _ db: Database) throws {

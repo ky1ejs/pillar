@@ -7,7 +7,7 @@ public enum GmailError: Error, Sendable, Equatable {
     case needsSignIn
     /// Gmail answered 404: the thread or message is gone, or `history.list`'s start history id is too old.
     case notFound
-    /// Any other status that isn't a success, including a 429 or 5xx that outlasted the retries.
+    /// Any other status that isn't a success, including a retryable status that outlasted the retries.
     case http(status: Int)
     /// The response wasn't HTTP, or its body didn't decode.
     case invalidResponse
@@ -15,7 +15,7 @@ public enum GmailError: Error, Sendable, Equatable {
 
 /// A Gmail API client for the calls the sync engine makes, on `URLSession`.
 ///
-/// Every call is a GET under `baseURL` with the provider's token. A 429 or 5xx is retried with exponential backoff
+/// Every call is a GET under `baseURL` with the provider's token. A 429, 5xx or rate-limit 403 is retried with backoff
 /// (or after the response's `Retry-After`, when it gives seconds), up to `RetryPolicy.maxAttempts` tries in all.
 public struct GmailClient: Sendable {
     /// The signed-in user's mailbox in the Gmail API.
@@ -87,9 +87,17 @@ public struct GmailClient: Sendable {
         try await get("threads/\(id)", [URLQueryItem(name: "format", value: "full")])
     }
 
-    /// `messages.get` with `format=full`.
-    public func message(id: String) async throws -> GmailMessage {
-        try await get("messages/\(id)", [URLQueryItem(name: "format", value: "full")])
+    /// How much of a message `messages.get` returns.
+    public enum MessageFormat: String, Sendable {
+        /// Headers, labels and body parts.
+        case full
+        /// Headers and labels, no body.
+        case metadata
+    }
+
+    /// `messages.get`.
+    public func message(id: String, format: MessageFormat = .full) async throws -> GmailMessage {
+        try await get("messages/\(id)", [URLQueryItem(name: "format", value: format.rawValue)])
     }
 
     /// `history.list` from `startHistoryID`, one page. Throws `GmailError.notFound` when the id is too old.
@@ -136,7 +144,7 @@ public struct GmailClient: Sendable {
                 throw GmailError.needsSignIn
             case 404:
                 throw GmailError.notFound
-            case let status where (status == 429 || (500..<600).contains(status)) && attempt < retry.maxAttempts:
+            case let status where isRetryable(status, data) && attempt < retry.maxAttempts:
                 try await retry.sleep(min(retryAfter(http) ?? delay, retry.maxDelay))
                 attempt += 1
                 delay = min(delay * 2, retry.maxDelay)
@@ -146,10 +154,31 @@ public struct GmailClient: Sendable {
         }
     }
 
+    /// 429, 5xx, and a 403 whose reason is a rate limit: Gmail reports per-user and per-project rate limits as 403
+    /// `rateLimitExceeded` or `userRateLimitExceeded`. Other 403s, such as a missing scope, are not retried.
+    private func isRetryable(_ status: Int, _ body: Data) -> Bool {
+        if status == 429 || (500..<600).contains(status) { return true }
+        guard status == 403, let error = try? JSONDecoder().decode(GmailErrorBody.self, from: body) else { return false }
+        return (error.error.errors ?? []).contains { ["rateLimitExceeded", "userRateLimitExceeded"].contains($0.reason) }
+    }
+
     /// The response's `Retry-After`, when it is a number of seconds.
     private func retryAfter(_ response: HTTPURLResponse) -> Duration? {
         guard let value = response.value(forHTTPHeaderField: "Retry-After"), let seconds = Int(value), seconds >= 0
         else { return nil }
         return .seconds(seconds)
     }
+}
+
+/// Gmail's error body: `{"error": {"code": 403, "errors": [{"reason": "rateLimitExceeded", ...}], ...}}`.
+private struct GmailErrorBody: Decodable {
+    struct Detail: Decodable {
+        var errors: [Reason]?
+    }
+
+    struct Reason: Decodable {
+        var reason: String?
+    }
+
+    var error: Detail
 }

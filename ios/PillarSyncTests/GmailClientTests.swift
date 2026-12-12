@@ -50,6 +50,23 @@ struct GmailClientTests {
         #expect(sleeps.delays == [.seconds(5), .seconds(5)])
     }
 
+    @Test func retriesRateLimit403sButNotOther403s() async throws {
+        let gmail = FakeGmail()
+        gmail.fail("profile", with: [403], reason: "userRateLimitExceeded")
+        gmail.fail("profile", with: [403], reason: "rateLimitExceeded")
+        let sleeps = SleepRecorder()
+        let client = gmail.client(sleep: sleeps.sleep)
+
+        _ = try await client.profile()
+        #expect(gmail.calls.count == 3)
+        #expect(sleeps.delays == [.seconds(1), .seconds(2)])
+
+        gmail.clearCalls()
+        gmail.fail("labels", with: [403], reason: "insufficientPermissions")
+        await #expect(throws: GmailError.http(status: 403)) { try await client.labels() }
+        #expect(gmail.calls.count == 1)
+    }
+
     @Test func surfaces401AsNeedsSignInWithoutRetrying() async throws {
         let gmail = FakeGmail()
         gmail.fail("profile", with: [401])

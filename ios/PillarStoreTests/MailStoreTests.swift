@@ -155,6 +155,12 @@ struct SyncBatchTests {
         ]))
         #expect(try store.messageIDs(labelledWith: Label.inboxID) == ["m1", "m2"])
         #expect(try store.messageIDs(labelledWith: "Label_9").isEmpty)
+
+        #expect(try store.messageIDs(inThreads: ["t1", "t2", "t9"]) == ["t1": ["m1"], "t2": ["m2"]])
+        #expect(try store.messageIDs(inThreads: [String]()).isEmpty)
+        // t2's only message is trashed, so the thread is stored but out of the inbox.
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2", "t3", "t9"]) == ["t1": true, "t2": false, "t3": false])
+        #expect(try store.inboxStates(threadIDs: [String]()).isEmpty)
     }
 
     @Test func deletingAThreadsLastMessageRemovesTheThread() throws {

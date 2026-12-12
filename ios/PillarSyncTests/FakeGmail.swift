@@ -41,7 +41,7 @@ final class FakeGmail: @unchecked Sendable {
     /// `history.list` from an id below this answers 404.
     private var oldestHistoryID = 1000
     private var recorded: [Call] = []
-    private var failures: [String: [(status: Int, retryAfter: String?)]] = [:]
+    private var failures: [String: [(status: Int, retryAfter: String?, reason: String?)]] = [:]
     private var delays: [String: TimeInterval] = [:]
 
     init() {
@@ -116,9 +116,9 @@ final class FakeGmail: @unchecked Sendable {
     }
 
     /// The next calls to `path` answer these statuses, one call each, before it answers normally again. Each
-    /// failure sends `retryAfter` as its `Retry-After` header, if given.
-    func fail(_ path: String, with statuses: [Int], retryAfter: String? = nil) {
-        locked { failures[path, default: []].append(contentsOf: statuses.map { ($0, retryAfter) }) }
+    /// failure sends `retryAfter` as its `Retry-After` header, and `reason` as its error reason, if given.
+    func fail(_ path: String, with statuses: [Int], retryAfter: String? = nil, reason: String? = nil) {
+        locked { failures[path, default: []].append(contentsOf: statuses.map { ($0, retryAfter, reason) }) }
     }
 
     /// Calls to `path` take this long to answer.
@@ -141,7 +141,9 @@ final class FakeGmail: @unchecked Sendable {
                 let failure = queued.removeFirst()
                 failures[path] = queued
                 let headers = failure.retryAfter.map { ["Retry-After": $0] } ?? [:]
-                return (delays[path] ?? 0, (failure.status, headers, json(["error": ["code": failure.status]])))
+                var error: [String: Any] = ["code": failure.status]
+                if let reason = failure.reason { error["errors"] = [["domain": "usageLimits", "reason": reason]] }
+                return (delays[path] ?? 0, (failure.status, headers, json(["error": error])))
             }
             return (delays[path] ?? 0, serve(path, query))
         }
@@ -170,7 +172,12 @@ final class FakeGmail: @unchecked Sendable {
             return ok(["id": parts[1], "messages": messages.map(full)])
         case ("messages", 2):
             guard let message = mail[parts[1]] else { return notFound }
-            return ok(full(message))
+            var body = full(message)
+            if query["format"] == "metadata", var payload = body["payload"] as? [String: Any] {
+                payload["parts"] = nil
+                body["payload"] = payload
+            }
+            return ok(body)
         case ("history", 1):
             guard let start = Int(query["startHistoryId"] ?? ""), start >= oldestHistoryID else { return notFound }
             let records = history.filter { Int($0["id"] as! String)! > start }
