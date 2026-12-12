@@ -61,6 +61,7 @@ func reportBody(t *testing.T, files ...[]byte) (string, []byte) {
 func post(h http.Handler, ctype string, body []byte) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/v1/reports", bytes.NewReader(body))
 	req.Header.Set("Content-Type", ctype)
+	req.Header.Set("X-Pillar-Client", "bugger")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -135,6 +136,7 @@ func TestReportRefusals(t *testing.T) {
 	// A declared length over the cap is refused before any of it is read.
 	req := httptest.NewRequest(http.MethodPost, "/v1/reports", bytes.NewReader(body))
 	req.Header.Set("Content-Type", ctype)
+	req.Header.Set("X-Pillar-Client", "bugger")
 	req.ContentLength = reports.MaxBody + 1
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -146,6 +148,7 @@ func TestReportRefusals(t *testing.T) {
 	ctype, body = reportBody(t, big)
 	req = httptest.NewRequest(http.MethodPost, "/v1/reports", bytes.NewReader(body))
 	req.Header.Set("Content-Type", ctype)
+	req.Header.Set("X-Pillar-Client", "bugger")
 	req.ContentLength = -1
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -162,5 +165,106 @@ func TestReportsNotConfigured(t *testing.T) {
 	}
 	if rec := get(h, "/v1/reports/1/screenshots/1"); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("GET = %d", rec.Code)
+	}
+}
+
+// A web page in a tailnet browser can't post a report or read a screenshot
+// cross-site: a browser sends Origin or Sec-Fetch-Site, and can't add the
+// client header without a preflight, which gets no CORS allowance.
+func TestReportsRefuseBrowsers(t *testing.T) {
+	h, _ := reportsHandler(t)
+	ctype, body := reportBody(t)
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		status  int
+		code    string
+	}{
+		{"no client header", nil, http.StatusForbidden, "client_header_required"},
+		{"wrong client header", map[string]string{"X-Pillar-Client": "web"}, http.StatusForbidden, "client_header_required"},
+		{"origin", map[string]string{"X-Pillar-Client": "bugger", "Origin": "http://page.example.com"}, http.StatusForbidden, "cross_site"},
+		{"null origin", map[string]string{"X-Pillar-Client": "bugger", "Origin": "null"}, http.StatusForbidden, "cross_site"},
+		{"sec-fetch-site", map[string]string{"X-Pillar-Client": "bugger", "Sec-Fetch-Site": "cross-site"}, http.StatusForbidden, "cross_site"},
+		{"same-site", map[string]string{"X-Pillar-Client": "bugger", "Sec-Fetch-Site": "same-site"}, http.StatusForbidden, "cross_site"},
+		{"native client", map[string]string{"X-Pillar-Client": "bugger"}, http.StatusCreated, `"number":1`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/reports", bytes.NewReader(body))
+		req.Header.Set("Content-Type", ctype)
+		for k, v := range tc.headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
+			t.Errorf("%s: %d %s, want %d %s", tc.name, rec.Code, rec.Body, tc.status, tc.code)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodOptions, "/v1/reports", nil)
+	req.Header.Set("Origin", "http://page.example.com")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	req.Header.Set("Access-Control-Request-Headers", "x-pillar-client")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code < 400 || rec.Header().Get("Access-Control-Allow-Origin") != "" || rec.Header().Get("Access-Control-Allow-Headers") != "" {
+		t.Errorf("preflight = %d %v", rec.Code, rec.Header())
+	}
+
+	for _, hd := range []map[string]string{{"Sec-Fetch-Site": "cross-site"}, {"Origin": "http://page.example.com"}} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/reports/1/screenshots/1", nil)
+		for k, v := range hd {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("GET with %v = %d, want 403", hd, rec.Code)
+		}
+	}
+	// The loop's own fetch, with neither header, or a typed-in address.
+	for _, hd := range []map[string]string{nil, {"Sec-Fetch-Site": "none"}} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/reports/1/screenshots/1", nil)
+		for k, v := range hd {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound { // report 1 has no screenshots
+			t.Errorf("GET with %v = %d, want 404", hd, rec.Code)
+		}
+	}
+}
+
+// blockingIntake holds each upload until released.
+type blockingIntake struct{ entered, release chan struct{} }
+
+func (b blockingIntake) Receive(context.Context, *multipart.Reader) (reports.Receipt, error) {
+	b.entered <- struct{}{}
+	<-b.release
+	return reports.Receipt{Number: 1}, nil
+}
+
+func TestReportUploadsAreLimitedAtOnce(t *testing.T) {
+	b := blockingIntake{make(chan struct{}, maxUploads), make(chan struct{})}
+	_, dir := reportsHandler(t)
+	st, _ := store.Open(context.Background(), filepath.Join(t.TempDir(), "x.db"))
+	defer st.Close()
+	h := New("dev", time.Now(), time.Now, WithReports(b, st, dir, slog.New(slog.DiscardHandler)))
+	ctype, body := reportBody(t)
+	done := make(chan int, maxUploads)
+	for range maxUploads {
+		go func() { done <- post(h, ctype, body).Code }()
+	}
+	for range maxUploads {
+		<-b.entered
+	}
+	if rec := post(h, ctype, body); rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "busy") {
+		t.Errorf("third upload = %d %s, want 429 busy", rec.Code, rec.Body)
+	}
+	close(b.release)
+	for range maxUploads {
+		if code := <-done; code != http.StatusCreated {
+			t.Errorf("held upload = %d", code)
+		}
 	}
 }

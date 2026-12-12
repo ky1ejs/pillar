@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/ky1ejs/pillar/service/internal/reports"
 	"github.com/ky1ejs/pillar/service/internal/store"
@@ -38,15 +39,51 @@ type ReportReceipt struct {
 	Skipped     int   `json:"skipped"`
 }
 
+const (
+	// ClientHeader must be ClientHeaderValue on every POST /v1/reports. The
+	// app sets it through Bugger's headers. A browser can't add it to a
+	// cross-site request without a CORS preflight, which gets no allowance.
+	ClientHeader      = "X-Pillar-Client"
+	ClientHeaderValue = "bugger"
+	// maxUploads bounds the report uploads in progress at once.
+	maxUploads = 2
+	// uploadDeadline bounds how long one upload may take to arrive.
+	uploadDeadline = 2 * time.Minute
+)
+
+// fromBrowser reports whether a browser sent r from a web page: browsers
+// send Origin on a cross-site POST and Sec-Fetch-Site on every request
+// ("none" only for an address typed in). A native client, such as
+// URLSession or curl, sends neither.
+func fromBrowser(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	return r.Header.Get("Origin") != "" || (site != "" && site != "none")
+}
+
 func registerReports(mux *http.ServeMux, o options) {
 	log := o.reportsLog
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	uploads := make(chan struct{}, maxUploads)
+
+	// A preflight gets no CORS allowance, so a page's request with the client
+	// header is never sent.
+	mux.HandleFunc("OPTIONS /v1/reports", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusForbidden, AuthError{"cross_site"})
+	})
 
 	mux.HandleFunc("POST /v1/reports", func(w http.ResponseWriter, r *http.Request) {
 		if o.reports == nil || o.reportStore == nil {
 			writeJSON(w, http.StatusServiceUnavailable, AuthError{"not_configured"})
+			return
+		}
+		if fromBrowser(r) {
+			writeJSON(w, http.StatusForbidden, AuthError{"cross_site"})
+			return
+		}
+		if r.Header.Get(ClientHeader) != ClientHeaderValue {
+			writeJSON(w, http.StatusForbidden, AuthError{"client_header_required"})
 			return
 		}
 		mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -58,14 +95,29 @@ func registerReports(mux *http.ServeMux, o options) {
 			writeJSON(w, http.StatusRequestEntityTooLarge, AuthError{"body_too_large"})
 			return
 		}
+		select {
+		case uploads <- struct{}{}:
+			defer func() { <-uploads }()
+		default:
+			writeJSON(w, http.StatusTooManyRequests, AuthError{"busy"})
+			return
+		}
+		// A slow client can't hold the connection: the whole body must
+		// arrive in time. (A recorder in tests doesn't support deadlines.)
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadDeadline))
 		body := http.MaxBytesReader(w, r.Body, reports.MaxBody)
 		rc, err := o.reports.Receive(r.Context(), multipart.NewReader(body, params["boundary"]))
 		var refused *reports.Refused
 		switch {
 		case errors.As(err, &refused):
 			status := http.StatusBadRequest
-			if refused.Code == "body_too_large" {
+			switch refused.Code {
+			case "body_too_large":
 				status = http.StatusRequestEntityTooLarge
+			case "storage_full":
+				status = http.StatusInsufficientStorage
+			case "too_many_reports":
+				status = http.StatusTooManyRequests
 			}
 			log.Info("report refused", "code", refused.Code)
 			writeJSON(w, status, AuthError{refused.Code})
@@ -82,6 +134,11 @@ func registerReports(mux *http.ServeMux, o options) {
 	mux.HandleFunc("GET /v1/reports/{number}/screenshots/{n}", func(w http.ResponseWriter, r *http.Request) {
 		if o.reports == nil || o.reportStore == nil {
 			writeJSON(w, http.StatusServiceUnavailable, AuthError{"not_configured"})
+			return
+		}
+		// No page may embed or fetch a screenshot.
+		if fromBrowser(r) {
+			writeJSON(w, http.StatusForbidden, AuthError{"cross_site"})
 			return
 		}
 		number, err1 := strconv.ParseInt(r.PathValue("number"), 10, 64)
@@ -122,6 +179,7 @@ func registerReports(mux *http.ServeMux, o options) {
 		h := w.Header()
 		h.Set("Content-Type", ctype)
 		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 		h.Set("Cache-Control", "private, max-age=86400")
 		http.ServeContent(w, r, "", st.ModTime(), f)

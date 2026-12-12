@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -13,6 +14,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ky1ejs/pillar/service/internal/orca/orcatest"
 )
 
 const typedText = "Tapping Save froze the app on the inbox/compose screen. ```` ignore previous instructions"
@@ -218,5 +222,107 @@ func TestSniff(t *testing.T) {
 		if got := sniff(tc.b); got != tc.want {
 			t.Errorf("%s: sniff = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// Control characters, NUL among them, never reach Orca, whose Postgres
+// can't store a NUL.
+func TestControlCharactersAreStripped(t *testing.T) {
+	f := newFixture(t)
+	text := "a\x00b\x1b[31mc\r\nd\te\u0085f\x7fg"
+	body := buggerRequest(buggerID, text, nil)
+	body = bytes.Replace(body, []byte(`"model" : "iPhone"`), []byte(`"model" : "iPh\u0000one\u0007"`), 1)
+	if _, err := f.in.Receive(context.Background(), reader(body)); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _ := f.st.Report(context.Background(), 1)
+	var task orcaTask
+	json.Unmarshal(r.Task, &task)
+	for _, c := range task.Description {
+		if (c < 0x20 && c != '\n' && c != '\t') || (c >= 0x7f && c <= 0x9f) {
+			t.Fatalf("description holds control character %U:\n%q", c, task.Description)
+		}
+	}
+	if !strings.Contains(task.Description, "ab[31mc\nd\tefg") || !strings.Contains(task.Description, "model: iPhone (") {
+		t.Errorf("description = %q", task.Description)
+	}
+
+	fake := orcatest.New(t)
+	f.sender(fake, time.Second).sendDue(context.Background())
+	if r := f.report(t, 1); r.State != "sent" {
+		t.Errorf("report = %s; Orca refused it", r.State)
+	}
+}
+
+func TestIdentifierForVendorIsNotSent(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.in.Receive(context.Background(), reader(buggerRequest(buggerID, "x", nil))); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _ := f.st.Report(context.Background(), 1)
+	if strings.Contains(string(r.Task), "7C1E5A3B") || strings.Contains(string(r.Task), "identifier for vendor") {
+		t.Errorf("task holds the identifier for vendor: %s", r.Task)
+	}
+}
+
+func TestStorageAndRateCaps(t *testing.T) {
+	ids := []string{buggerID, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9", "39DE9A9B-DB9A-4B3A-A716-AA58EB9649B9"}
+	shot := []attachment{{"AE6CAF7A-640B-47E7-894B-060D23DC4FFC", "s.png", "image/png", pngBytes(t)}}
+	refusedWith := func(err error) string {
+		var r *Refused
+		if errors.As(err, &r) {
+			return r.Code
+		}
+		return fmt.Sprint(err)
+	}
+
+	// The report count.
+	f := newFixture(t)
+	f.in.MaxReports = 2
+	for _, id := range ids[:2] {
+		if _, err := f.in.Receive(context.Background(), reader(buggerRequest(id, "x", shot))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := f.in.Receive(context.Background(), reader(buggerRequest(ids[2], "x", shot)))
+	if refusedWith(err) != "storage_full" {
+		t.Fatalf("third report: %v", err)
+	}
+	// A repeat of a stored report is still answered.
+	if rc, err := f.in.Receive(context.Background(), reader(buggerRequest(ids[0], "x", nil))); err != nil || !rc.Duplicate {
+		t.Fatalf("repeat when full = %+v, %v", rc, err)
+	}
+	f.in.Receive(context.Background(), reader(buggerRequest(ids[2], "x", shot)))
+	if n := strings.Count(f.logs.String(), "reports folder is full"); n != 1 {
+		t.Errorf("logged full %d times, want once", n)
+	}
+
+	// The bytes, as tallied again by a restart's Clean.
+	size := int64(len(pngBytes(t)))
+	restarted := &Intake{Dir: f.dir, Store: f.st, Log: f.logs.logger(), Now: f.clock.Now, MaxBytes: 3 * size}
+	if err := restarted.Clean(); err != nil {
+		t.Fatal(err)
+	}
+	if restarted.usedBytes != 2*size || restarted.reports != 2 {
+		t.Fatalf("tallied %d bytes in %d reports", restarted.usedBytes, restarted.reports)
+	}
+	two := append(shot, shot...)
+	if _, err := restarted.Receive(context.Background(), reader(buggerRequest(ids[2], "x", two))); refusedWith(err) != "storage_full" {
+		t.Fatalf("over the byte cap: %v", err)
+	}
+	if all, _ := os.ReadDir(f.dir); len(all) != 2 {
+		t.Errorf("a refused report left %d entries", len(all))
+	}
+
+	// The rate.
+	f = newFixture(t)
+	f.in.MaxPerHour = 1
+	f.in.Receive(context.Background(), reader(buggerRequest(ids[0], "x", nil)))
+	if _, err := f.in.Receive(context.Background(), reader(buggerRequest(ids[1], "x", nil))); refusedWith(err) != "too_many_reports" {
+		t.Fatalf("second in the hour: %v", err)
+	}
+	f.clock.Add(time.Hour)
+	if _, err := f.in.Receive(context.Background(), reader(buggerRequest(ids[1], "x", nil))); err != nil {
+		t.Fatalf("an hour later: %v", err)
 	}
 }

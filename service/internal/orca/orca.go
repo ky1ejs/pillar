@@ -72,6 +72,17 @@ func (e *StatusError) Retryable() bool {
 	return e.Status >= 500
 }
 
+// Global reports whether the failure is about the service's access to Orca
+// rather than this request: the key (401, 403), the address (404) or a rate
+// limit (429). Every other request would meet it too.
+func (e *StatusError) Global() bool {
+	switch e.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:
+		return true
+	}
+	return false
+}
+
 // CreateTask sends task, the JSON of Orca's task part, as a new task with no
 // attachments, under idempotencyKey. It returns the task on 201, and on 200
 // when an earlier request with this key already created it. Any other answer

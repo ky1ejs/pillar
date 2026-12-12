@@ -51,7 +51,6 @@ func taskBody(n int64, r *report, screenshots, skipped int, received time.Time) 
 		"system: " + d.SystemName + " " + d.SystemVersion,
 		"model: " + d.Model + " (" + d.LocalizedModel + ")",
 		"app version: " + opt(d.AppVersion) + " (build " + opt(d.AppBuild) + ")",
-		"identifier for vendor: " + opt(d.IdentifierForVendor),
 		"created on the device: " + r.CreatedAt,
 		"categories: " + strings.Join(cats, ", "),
 	}, "\n"))

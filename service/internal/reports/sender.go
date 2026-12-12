@@ -53,10 +53,12 @@ type Sender struct {
 	Now   func() time.Time
 
 	wake chan struct{}
-	// pausedUntil holds every report back after a passing failure, as the
-	// change feed backs off, so a down or rate-limiting Orca isn't asked
-	// once per waiting report.
+	// pausedUntil holds every report back after a failure about Orca as a
+	// whole (no answer, the key, the address, a rate limit), so a down or
+	// rate-limiting Orca isn't asked once per waiting report. outages counts
+	// such failures in a row, for the pause's length.
 	pausedUntil time.Time
+	outages     int
 }
 
 // NewSender returns a sender. Run it, and call Wake when a report arrives.
@@ -92,9 +94,9 @@ func (s *Sender) Run(ctx context.Context) {
 	}
 }
 
-// sendDue tries every due report once, stopping at the first that Orca or
-// the network fails for a passing reason, and returns how long to wait
-// before looking again.
+// sendDue tries every due report once, oldest first, stopping only at a
+// failure about Orca as a whole, and returns how long to wait before looking
+// again. A failure about one report backs off that report alone.
 func (s *Sender) sendDue(ctx context.Context) time.Duration {
 	if wait := s.pausedUntil.Sub(s.Now()); wait > 0 {
 		return min(wait, idle)
@@ -120,8 +122,8 @@ func (s *Sender) sendDue(ctx context.Context) time.Duration {
 	return min(max(next.Sub(s.Now()), s.pausedUntil.Sub(s.Now()), 0), idle)
 }
 
-// send tries one report and settles it. It returns false if the failure was
-// a passing one, after which the sender stops trying others for now.
+// send tries one report and settles it. It returns false after a failure
+// about Orca as a whole, which pauses every report.
 func (s *Sender) send(ctx context.Context, r store.Report) bool {
 	now := s.Now()
 	if now.Sub(r.Received) > MaxAge {
@@ -141,23 +143,41 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 	var se *orca.StatusError
 	switch {
 	case err == nil:
+		s.outages = 0
 		s.settle(ctx, r.Number, store.ReportSent, task.DisplayID, now)
 		s.Log.Info("report sent to Orca", "report", r.Number, "task", task.DisplayID, "attempts", attempt)
 		return true
 	case errors.As(err, &se) && !se.Retryable():
+		s.outages = 0
 		s.settle(ctx, r.Number, store.ReportFailed, "", now)
 		s.Log.Error("Orca refused a report; not retried", "report", r.Number, "status", se.Status, "code", se.Code)
 		return true
+	case errors.As(err, &se) && !se.Global():
+		// A 408, 409 or 5xx for this request: this report waits alone, so
+		// one Orca can't store never holds back the others.
+		s.outages = 0
+		wait := backoff(attempt)
+		s.settle(ctx, r.Number, store.ReportPending, "", s.Now().Add(wait))
+		s.Log.Warn("Orca failed a report; will retry it", "report", r.Number, "attempts", attempt,
+			"retry_in", wait.String(), "status", se.Status, "code", se.Code)
+		return true
 	}
-	wait := min(firstRetry<<min(attempt-1, 20), maxRetry)
-	if errors.As(err, &se) {
+	s.outages++
+	wait := backoff(s.outages)
+	if se != nil {
 		wait = max(wait, se.RetryAfter)
 	}
 	s.pausedUntil = s.Now().Add(wait)
 	s.settle(ctx, r.Number, store.ReportPending, "", s.pausedUntil)
-	s.Log.Warn("sending a report to Orca failed; will retry", "report", r.Number, "attempts", attempt,
-		"retry_in", wait.String(), "error", err)
+	s.Log.Warn("Orca is unreachable or refusing the service; all reports wait", "report", r.Number,
+		"attempts", attempt, "retry_in", wait.String(), "error", err)
 	return false
+}
+
+// backoff is the wait after the nth failure in a row: firstRetry, doubling
+// to at most maxRetry.
+func backoff(n int) time.Duration {
+	return min(firstRetry<<min(max(n-1, 0), 20), maxRetry)
 }
 
 func (s *Sender) settle(ctx context.Context, n int64, state, task string, next time.Time) {

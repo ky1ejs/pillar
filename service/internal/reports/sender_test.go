@@ -96,41 +96,47 @@ func TestRetryAfterATimeoutMakesNoSecondTask(t *testing.T) {
 	}
 }
 
-func TestBacksOffOnPassingFailuresAndStopsOnRefusals(t *testing.T) {
+func TestBackoffPerReportPauseOnOutageAndRefusals(t *testing.T) {
 	f := newFixture(t)
 	fake := orcatest.New(t)
 	first := f.storeReport(t, buggerID)
 	second := f.storeReport(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9")
 	s := f.sender(fake, time.Second)
 
-	// A 503 holds back the report and the ones after it.
+	// A 503 is about this report: it waits alone, and the second is sent.
 	fake.Script(orcatest.Step{Status: 503})
 	s.sendDue(context.Background())
-	if fake.Requests() != 1 || f.report(t, second).Attempts != 0 {
-		t.Fatalf("requests %d after a 503; the second report was tried too", fake.Requests())
+	if fake.Requests() != 2 || f.report(t, second).State != store.ReportSent {
+		t.Fatalf("requests %d after a 503; the second report was held back", fake.Requests())
 	}
-	// The wait doubles; a Retry-After longer than it wins.
+	// Its wait doubles with each failure.
+	f.clock.Add(firstRetry)
+	fake.Script(orcatest.Step{Status: 503})
+	s.sendDue(context.Background())
+	f.clock.Add(firstRetry)
+	s.sendDue(context.Background())
+	if fake.Requests() != 3 {
+		t.Fatalf("requests %d; want the doubled wait honoured", fake.Requests())
+	}
+	// A 429 is about Orca as a whole; a Retry-After longer than the backoff wins.
 	f.clock.Add(firstRetry)
 	fake.Script(orcatest.Step{Status: 429, RetryAfter: "120"})
 	s.sendDue(context.Background())
 	f.clock.Add(2 * firstRetry)
 	s.sendDue(context.Background())
-	if fake.Requests() != 2 {
+	if fake.Requests() != 4 {
 		t.Fatalf("requests %d; want the Retry-After honoured\n%s", fake.Requests(), f.logs.String())
 	}
 	f.clock.Add(2 * time.Minute)
-	// A 400 is final for the first; the second then goes through.
+	// A 400 is final.
 	fake.Script(orcatest.Step{Status: 400})
 	s.sendDue(context.Background())
-	if r := f.report(t, first); r.State != store.ReportFailed || r.Attempts != 3 {
+	if r := f.report(t, first); r.State != store.ReportFailed || r.Attempts != 4 {
 		t.Errorf("first = %s after %d attempts", r.State, r.Attempts)
-	}
-	if r := f.report(t, second); r.State != store.ReportSent {
-		t.Errorf("second = %s", r.State)
 	}
 	f.clock.Add(time.Hour)
 	s.sendDue(context.Background())
-	if fake.Requests() != 4 {
+	if fake.Requests() != 5 {
 		t.Errorf("requests %d; a failed report was tried again", fake.Requests())
 	}
 }
@@ -178,5 +184,50 @@ func TestReportsStoredWithoutAKeyAreSentOnALaterStart(t *testing.T) {
 	}
 	if len(fake.Tasks()) != 2 {
 		t.Errorf("tasks = %d, want 2", len(fake.Tasks()))
+	}
+}
+
+// A report Orca fails every time, here a 500, backs off alone: the reports
+// after it are still sent.
+func TestAReportOrcaAlwaysFailsDoesNotHoldBackOthers(t *testing.T) {
+	f := newFixture(t)
+	fake := orcatest.New(t)
+	first := f.storeReport(t, buggerID)
+	second := f.storeReport(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9")
+	fake.FailKey(IdempotencyKey(first, strings.ToLower(buggerID)), 500)
+	s := f.sender(fake, time.Second)
+
+	s.sendDue(context.Background())
+	if r := f.report(t, second); r.State != store.ReportSent {
+		t.Fatalf("second = %s after the first failed", r.State)
+	}
+	third := f.storeReport(t, "39DE9A9B-DB9A-4B3A-A716-AA58EB9649B9")
+	f.clock.Add(firstRetry)
+	s.sendDue(context.Background())
+	if r := f.report(t, third); r.State != store.ReportSent {
+		t.Fatalf("third = %s", r.State)
+	}
+	if r := f.report(t, first); r.State != store.ReportPending || r.Attempts != 2 {
+		t.Errorf("first = %s after %d attempts", r.State, r.Attempts)
+	}
+}
+
+// A failure about Orca as a whole, here no answer at all, pauses every
+// report, so a down Orca isn't asked once per waiting report.
+func TestAnOutagePausesEveryReport(t *testing.T) {
+	f := newFixture(t)
+	fake := orcatest.New(t)
+	f.storeReport(t, buggerID)
+	second := f.storeReport(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9")
+	fake.Script(orcatest.Step{Status: 429, RetryAfter: "60"})
+	s := f.sender(fake, time.Second)
+	s.sendDue(context.Background())
+	if fake.Requests() != 1 || f.report(t, second).Attempts != 0 {
+		t.Fatalf("requests %d; the second report was tried during the pause", fake.Requests())
+	}
+	f.clock.Add(time.Minute)
+	s.sendDue(context.Background())
+	if r := f.report(t, second); r.State != store.ReportSent {
+		t.Errorf("second = %s after the pause", r.State)
 	}
 }

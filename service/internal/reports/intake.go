@@ -11,6 +11,7 @@ package reports
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -49,6 +51,13 @@ const (
 	maxField = 200
 	// maxCategories bounds the categories.
 	maxCategories = 10
+	// DefaultMaxBytes bounds the screenshots kept in the reports folder, and
+	// DefaultMaxReports the reports stored, so reports can't fill the volume
+	// the database lives on. Past either, new reports are refused.
+	DefaultMaxBytes   = 2 << 30
+	DefaultMaxReports = 1000
+	// DefaultMaxPerHour bounds the reports stored in any hour.
+	DefaultMaxPerHour = 60
 	// incomingPrefix names the folder a request's screenshots wait in until
 	// the report has a number.
 	incomingPrefix = ".incoming-"
@@ -77,6 +86,16 @@ type Intake struct {
 	Now   func() time.Time
 	// Wake, if set, tells the sender a report is waiting.
 	Wake func()
+	// MaxBytes, MaxReports and MaxPerHour override the defaults when set.
+	MaxBytes   int64
+	MaxReports int
+	MaxPerHour int
+
+	mu         sync.Mutex
+	usedBytes  int64       // screenshots' bytes in Dir, tallied by Clean
+	reports    int         // report folders in Dir, tallied by Clean
+	recent     []time.Time // when the reports of the last hour were stored
+	fullLogged bool
 }
 
 // Receipt is what the intake did with a request.
@@ -91,20 +110,20 @@ type Receipt struct {
 }
 
 // report is the JSON in Bugger's report part, as much of it as is used.
-// The reporter and the attachment list are left out: the reporter may name a
-// person, and the files themselves are what count.
+// The reporter, identifierForVendor and the attachment list are left out:
+// the first two identify a person or their phone, and the files themselves
+// are what count.
 type report struct {
 	ID          string `json:"id"`
 	CreatedAt   string `json:"createdAt"`
 	Description string `json:"description"`
 	DeviceInfo  struct {
-		SystemName          string  `json:"systemName"`
-		SystemVersion       string  `json:"systemVersion"`
-		Model               string  `json:"model"`
-		LocalizedModel      string  `json:"localizedModel"`
-		IdentifierForVendor *string `json:"identifierForVendor"`
-		AppVersion          *string `json:"appVersion"`
-		AppBuild            *string `json:"appBuild"`
+		SystemName     string  `json:"systemName"`
+		SystemVersion  string  `json:"systemVersion"`
+		Model          string  `json:"model"`
+		LocalizedModel string  `json:"localizedModel"`
+		AppVersion     *string `json:"appVersion"`
+		AppBuild       *string `json:"appBuild"`
 	} `json:"deviceInfo"`
 	Categories []struct {
 		Identifier  string `json:"identifier"`
@@ -114,8 +133,33 @@ type report struct {
 
 var uuidRe = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
 
+// clean makes every string Orca will get safe to store and show: invalid
+// UTF-8 becomes U+FFFD, and control characters (C0 but newline and tab,
+// DEL, and C1) are removed. Orca's Postgres can't store a NUL, and would
+// answer such a task 500 for as long as it was retried.
+func (r *report) clean() {
+	d := &r.DeviceInfo
+	fields := []*string{&r.Description, &r.CreatedAt, &d.SystemName, &d.SystemVersion, &d.Model, &d.LocalizedModel}
+	for _, p := range []*string{d.AppVersion, d.AppBuild} {
+		if p != nil {
+			fields = append(fields, p)
+		}
+	}
+	for i := range r.Categories {
+		fields = append(fields, &r.Categories[i].Identifier, &r.Categories[i].DisplayName)
+	}
+	for _, f := range fields {
+		*f = strings.Map(func(c rune) rune {
+			if (c < 0x20 && c != '\n' && c != '\t') || (c >= 0x7f && c <= 0x9f) {
+				return -1
+			}
+			return c
+		}, strings.ToValidUTF8(*f, "\uFFFD"))
+	}
+}
+
 func (r *report) valid() bool {
-	if !uuidRe.MatchString(r.ID) || !utf8.ValidString(r.Description) || utf8.RuneCountInString(r.Description) > MaxText {
+	if !uuidRe.MatchString(r.ID) || utf8.RuneCountInString(r.Description) > MaxText {
 		return false
 	}
 	if _, err := time.Parse(time.RFC3339, r.CreatedAt); err != nil {
@@ -123,7 +167,7 @@ func (r *report) valid() bool {
 	}
 	d := r.DeviceInfo
 	fields := []string{r.CreatedAt, d.SystemName, d.SystemVersion, d.Model, d.LocalizedModel}
-	for _, p := range []*string{d.IdentifierForVendor, d.AppVersion, d.AppBuild} {
+	for _, p := range []*string{d.AppVersion, d.AppBuild} {
 		if p != nil {
 			fields = append(fields, *p)
 		}
@@ -135,7 +179,7 @@ func (r *report) valid() bool {
 		fields = append(fields, c.Identifier, c.DisplayName)
 	}
 	for _, f := range fields {
-		if len(f) > maxField || !utf8.ValidString(f) {
+		if len(f) > maxField {
 			return false
 		}
 	}
@@ -157,7 +201,10 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 		return Receipt{}, partError(err)
 	}
 	var rep report
-	if len(data) > maxReportJSON || json.Unmarshal(data, &rep) != nil || !rep.valid() {
+	if len(data) > maxReportJSON || json.Unmarshal(data, &rep) != nil {
+		return Receipt{}, &Refused{"bad_report"}
+	}
+	if rep.clean(); !rep.valid() {
 		return Receipt{}, &Refused{"bad_report"}
 	}
 	buggerID := strings.ToLower(rep.ID)
@@ -166,6 +213,9 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 	} else if ok {
 		in.Log.Info("report already stored", "report", n)
 		return Receipt{Number: n, Duplicate: true}, nil
+	}
+	if err := in.admit(0); err != nil {
+		return Receipt{}, err
 	}
 
 	if err := os.MkdirAll(in.Dir, 0o700); err != nil {
@@ -215,6 +265,18 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 		exts = append(exts, ext)
 	}
 
+	var stored int64
+	for i, ext := range exts {
+		fi, err := os.Stat(filepath.Join(tmp, strconv.Itoa(i+1)+"."+ext))
+		if err != nil {
+			return Receipt{}, err
+		}
+		stored += fi.Size()
+	}
+	if err := in.admit(stored); err != nil {
+		return Receipt{}, err
+	}
+
 	received := in.Now().UTC()
 	n, dup, err := in.Store.AddReport(ctx, buggerID, exts, received,
 		func(n int64) ([]byte, error) { return taskBody(n, &rep, len(exts), skipped, received) },
@@ -235,6 +297,11 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 		in.Log.Info("report already stored", "report", n)
 		return Receipt{Number: n, Duplicate: true}, nil
 	}
+	in.mu.Lock()
+	in.usedBytes += stored
+	in.reports++
+	in.recent = append(in.recent, in.Now())
+	in.mu.Unlock()
 	in.Log.Info("report stored", "report", n, "screenshots", len(exts), "skipped", skipped,
 		"attachment_bytes", bytesIn, "text_chars", utf8.RuneCountInString(rep.Description))
 	if in.Wake != nil {
@@ -243,8 +310,9 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 	return Receipt{Number: n, Screenshots: len(exts), Skipped: skipped}, nil
 }
 
-// Clean removes folders that requests interrupted by a restart left behind.
-// A missing reports folder is fine: it is made with the first report.
+// Clean removes folders that requests interrupted by a restart left behind,
+// and tallies the reports folder for the storage caps. A missing reports
+// folder is fine: it is made with the first report.
 func (in *Intake) Clean() error {
 	entries, err := os.ReadDir(in.Dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -253,12 +321,58 @@ func (in *Intake) Clean() error {
 	if err != nil {
 		return err
 	}
+	var used int64
+	var count int
 	for _, e := range entries {
+		path := filepath.Join(in.Dir, e.Name())
 		if e.IsDir() && strings.HasPrefix(e.Name(), incomingPrefix) {
-			if err := os.RemoveAll(filepath.Join(in.Dir, e.Name())); err != nil {
+			if err := os.RemoveAll(path); err != nil {
 				return err
 			}
+			continue
 		}
+		count++
+		err := filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if fi, err := d.Info(); err == nil && fi.Mode().IsRegular() {
+				used += fi.Size()
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	in.mu.Lock()
+	in.usedBytes, in.reports = used, count
+	in.mu.Unlock()
+	return nil
+}
+
+// admit refuses a new report whose screenshots take adding bytes when the reports
+// folder is full or too many reports came in the last hour. Being full is
+// logged once: nothing in the service deletes reports.
+func (in *Intake) admit(adding int64) error {
+	maxBytes, maxReports, perHour := cmp.Or(in.MaxBytes, DefaultMaxBytes), cmp.Or(in.MaxReports, DefaultMaxReports),
+		cmp.Or(in.MaxPerHour, DefaultMaxPerHour)
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.usedBytes+adding > maxBytes || in.reports >= maxReports {
+		if !in.fullLogged {
+			in.fullLogged = true
+			in.Log.Error("reports folder is full; new reports are refused", "reports", in.reports,
+				"bytes", in.usedBytes, "max_reports", maxReports, "max_bytes", maxBytes)
+		}
+		return &Refused{"storage_full"}
+	}
+	hourAgo := in.Now().Add(-time.Hour)
+	for len(in.recent) > 0 && !in.recent[0].After(hourAgo) {
+		in.recent = in.recent[1:]
+	}
+	if len(in.recent) >= perHour {
+		return &Refused{"too_many_reports"}
 	}
 	return nil
 }

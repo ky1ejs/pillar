@@ -3,6 +3,7 @@ package reports
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -80,7 +81,11 @@ func buggerReportJSON(id, text string, atts []attachment) string {
 
 // swiftString quotes s as JSONEncoder does, escaping "/".
 func swiftString(s string) string {
-	return strings.ReplaceAll(fmt.Sprintf("%q", s), "/", `\/`)
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.Encode(s)
+	return strings.ReplaceAll(strings.TrimSuffix(b.String(), "\n"), "/", `\/`)
 }
 
 // buggerBody is HTTPReportSubmitter.writeMultipartBody's output for this

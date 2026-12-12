@@ -2,7 +2,8 @@
 // for tests. It checks each request as Orca does (docs/api.md in
 // ky1ejs/orca): the API key, an Idempotency-Key, one task part of JSON with
 // only known fields, and no attachments. Like Orca, a repeated key with the
-// same body gets the task it made (200), and with another body 422.
+// same body gets the task it made (200), and with another body 422. Like
+// Orca's Postgres, it can't store a NUL: a description holding one gets 500.
 package orcatest
 
 import (
@@ -46,6 +47,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	steps    []Step
+	failKeys map[string]int
 	tasks    []Task
 	byKey    map[string]int
 	requests int
@@ -54,7 +56,7 @@ type Server struct {
 
 // New starts a fake that the test closes when it ends.
 func New(t testing.TB) *Server {
-	s := &Server{byKey: map[string]int{}}
+	s := &Server{byKey: map[string]int{}, failKeys: map[string]int{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(func() {
 		s.Close()
@@ -70,6 +72,13 @@ func (s *Server) Script(steps ...Step) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.steps = append(s.steps, steps...)
+}
+
+// FailKey answers every request with this Idempotency-Key with status.
+func (s *Server) FailKey(key string, status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failKeys[key] = status
 }
 
 // Tasks returns the tasks created so far.
@@ -105,6 +114,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	var step Step
 	if len(s.steps) > 0 {
 		step, s.steps = s.steps[0], s.steps[1:]
+	}
+	if st, ok := s.failKeys[r.Header.Get("Idempotency-Key")]; ok {
+		step = Step{Status: st}
 	}
 	s.mu.Unlock()
 	if step.Status != 0 {
@@ -190,6 +202,9 @@ func (s *Server) create(r *http.Request) (int, string) {
 		len(in.Description) > 50000 {
 		s.problems = append(s.problems, fmt.Sprintf("task JSON %s", taskJSON))
 		return http.StatusBadRequest, `{"error":{"code":"invalid_request","message":"fake"}}`
+	}
+	if strings.ContainsRune(in.Title+in.Description, 0) {
+		return http.StatusInternalServerError, `{"error":{"code":"internal","message":"fake"}}`
 	}
 	t := Task{DisplayID: fmt.Sprintf("BUG-%d", len(s.tasks)+1), IdempotencyKey: key, Title: in.Title,
 		Description: in.Description, body: string(taskJSON)}

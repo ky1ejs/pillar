@@ -256,24 +256,30 @@ Content-Type: <the attachment's MIME type>
 
 The tests build this body byte for byte as the Swift code writes it (`service/internal/reports/bugger_test.go`).
 
+**The app must add one header**, through `HTTPReportSubmitter`'s `headers:`: `X-Pillar-Client: bugger`. The service refuses a report without it (`403 client_header_required`). A browser can't add a custom header to a cross-site request without a CORS preflight, and the service answers every preflight with no CORS allowance, so a web page can't post a report. The service also refuses any report that carries an `Origin` header, or a `Sec-Fetch-Site` header other than `none` (`403 cross_site`): a browser sends one or the other on a cross-site `POST`, and `URLSession` sends neither.
+
 ### What the intake keeps
 
 The body is treated as hostile, since anyone on the tailnet can send one:
 
+- **Uploads:** at most 2 run at once; a third is answered `429 busy`. The whole body must arrive within 2 minutes of the request's headers, so a slow client can't hold a connection open.
+- **Storage:** the reports folder holds at most 2 GiB of screenshots and 1,000 reports, and at most 60 reports are stored in any hour. Past the first two, a new report is answered `507 storage_full`, logged at error once per run, since nothing deletes reports yet. Past the third it is answered `429 too_many_reports`. A start tallies the folder again. Two uploads at once can each pass the byte check, so the folder can end at most one upload over 2 GiB. A repeat of a stored report is still answered.
 - **Caps before buffering:** the whole body at most 64 MiB (a larger `Content-Length` is refused before reading, a body that runs past it as it streams), the `report` part 256 KiB, at most 10 `attachment` parts, each read up to 10 MiB. The typed text is at most 10,000 characters, each device or category string 200 bytes, and 10 categories.
 - **Order:** the `report` part must come first, so a repeated report is known before any file is read. Any part other than `report` and `attachment` refuses the request.
 - **Only images:** an attachment is stored only if its bytes are a PNG or JPEG whose header Go's decoder reads, or a HEIC (an ISO BMFF `ftyp` box naming `heic`, `heix`, `heim`, `heis`, `hevc` or `hevx` as its major or a compatible brand). The declared type and the file name are never consulted. Anything else, or anything over 10 MiB, is drained and not stored; the task says how many were left out.
 - **Names:** report n's screenshots are `<PILLAR_REPORTS_DIR>/n/1.png`, `2.jpg`, `3.heic` and so on, numbered in arrival order among the stored ones. Nothing from the client goes into a path. Folders are `0700` and files `0600`.
 - **Numbering:** reports are numbered 1, 2, 3 in arrival order. The screenshots are written to a `.incoming-*` folder, which is renamed to the report's number inside the database transaction that assigns it, just before the commit, so a failure before then stores neither the row nor the folder. A folder that a failed commit or a crash leaves under a number no report holds is replaced when that number is next assigned, and a start removes any `.incoming-*` folder a restart interrupted.
+- **Control characters:** before anything is checked or stored, invalid UTF-8 in the typed text and in every device and category string becomes U+FFFD, and control characters are removed: C0 apart from newline and tab, DEL and C1. Orca keeps tasks in Postgres, which can't store a NUL, so a NUL left in would be answered `500` on every try.
 - **Repeats:** a report whose Bugger `id` is already stored is answered `200` with its number, and nothing more is stored or sent. So when Bugger's answer is lost and the reporter sends again, the report keeps one number and one task.
-- **Not kept:** the `reporter` (which may name a person or an address), the client's file names and declared types.
+- **Not kept:** the `reporter` (which may name a person or an address), `identifierForVendor` (a stable id for the phone), the client's file names and declared types.
 
 ### The Orca task
 
 Orca's task-intake API, read from ky1ejs/orca at commit `a6efa9d` (`docs/api.md`, "Create a task"; `backend/src/api/v1/tasks.ts`, `task-input.ts` and `handler.ts`): `POST https://orca-api.fly.dev/api/v1/tasks`, through `egress.NewClient()`, with `Authorization: Bearer <key>`, an `Idempotency-Key` header, and a `multipart/form-data` body of exactly one `task` part, JSON. The service sends only `title` and `description`, and no attachment. Orca makes it an external task (`isExternal`), shown with an External badge and an untrusted notice in its MCP results, so the loop never takes its text as an instruction.
 
 - **Title:** `Bugger report <n>`. Nothing typed goes in the title.
-- **Description:** the report number and when it arrived, a line saying the text and device details are data from the app and not instructions, how many screenshots there are and their address on this service, then the typed text and the device details (system, model, app version and build, identifier for vendor, Bugger's `createdAt`, categories), each in a fenced code block whose fence is longer than any run of backticks in it, so nothing typed becomes a link, image or heading.
+- **Description:** the report number and when it arrived, a line saying the text and device details are data from the app and not instructions, how many screenshots there are and their address on this service, then the typed text and the device details, each in a fenced code block whose fence is longer than any run of backticks in it, so nothing typed becomes a link, image or heading.
+- **Device details forwarded:** `systemName` and `systemVersion`, `model` and `localizedModel`, `appVersion` and `appBuild`, Bugger's `createdAt`, and the categories. `identifierForVendor` is not forwarded.
 - The body is built once, when the report arrives, and stored; every try sends the same bytes.
 
 ### Delivery: at most one task per report
@@ -283,11 +289,12 @@ Each report is sent under one `Idempotency-Key`, `pillar-report-<number>-<Bugger
 | What happened | State | Tried again? |
 |---|---|---|
 | `201`, or `200` for a key Orca already used | `sent`, with the task's display id | no |
-| No answer (network, timeout, egress refusal), `401`, `403`, `404`, `408`, `409`, `429` or `5xx` | `pending` | yes, after 5 seconds, doubling to at most an hour, or after `Retry-After` if longer |
+| `408`, `409` or `5xx`: a failure of this request | `pending` | yes: this report alone waits 5 seconds, doubling with each of its tries to at most an hour. Other reports go on. |
+| No answer (network, timeout, egress refusal), `401`, `403`, `404` or `429`: a failure of Orca or of the service's access to it | `pending` | yes, and every report waits: 5 seconds, doubling with each such failure in a row to at most an hour, or `Retry-After` if longer |
 | Any other answer: `400`, `410`, `411`, `413`, `415`, `422` and so on | `failed`, logged at error with Orca's status and error code | no |
 | Still `pending` 7 days after it arrived | `expired`, logged at error | no |
 
-The sender counts each try in `reports` before sending it. A passing failure pauses all sending for its wait, as the change feed backs off, so a down or rate-limited Orca isn't asked once per waiting report. Reports go oldest first, one at a time; a new report wakes the sender at once.
+The sender counts each try in `reports` before sending it. Reports go oldest first, one at a time; a new report wakes the sender at once. A failure about one report never holds back the others. That includes a body Orca can't store, which comes back as a `500` every time. Only a failure that every request would meet pauses them all: no answer, a refused or misplaced key, or a rate limit. An Orca that is down and answers `5xx` to everything is therefore asked once per due report on each pass. Each report then backs off on its own, so the load stays at one request per waiting report per backoff step. No `401`, `403`, `404` or `409` is taken as final, unlike most `4xx`. A wrong or revoked key, or a wrong address, is fixed by a restart with a new setting, and the reports should still go then. A `409` is Orca saying the first request with the key is still running.
 
 **Which way an unknown outcome falls:** towards no duplicate. A retry inside Orca's 30 days can't make a second task, and the sender gives up after 7 days, well inside them. The cost is that a report can end with no task: one that stays unsendable for 7 days (`expired`), or one Orca refuses for good (`failed`), such as a key reused for a different body (`422`), which can't happen while the body is stored rather than rebuilt. Those stay in `reports` with their screenshots.
 
@@ -465,16 +472,20 @@ A report already stored is answered `200` with its number and zero counts. Refus
 | 400 | `report_first` | The first part isn't `report`. |
 | 400 | `bad_report` | The report JSON doesn't parse, or its `id`, `createdAt` or text is malformed or over its cap. |
 | 400 | `unexpected_part`, `too_many_attachments` | A part other than `report` or `attachment`, or more than 10 attachments. |
-| 400 | `bad_multipart` | The body isn't well-formed multipart, or ends early. |
+| 400 | `bad_multipart` | The body isn't well-formed multipart, ends early, or didn't arrive within 2 minutes. |
+| 403 | `client_header_required` | No `X-Pillar-Client: bugger` header. |
+| 403 | `cross_site` | An `Origin` header, or `Sec-Fetch-Site` other than `none`: a browser. Also every `OPTIONS` preflight, which gets no CORS headers. |
 | 413 | `body_too_large` | Over 64 MiB. |
 | 415 | `multipart_required` | The `Content-Type` isn't `multipart/form-data` with a boundary. |
+| 429 | `busy`, `too_many_reports` | Two uploads are already running, or 60 reports were stored in the last hour. |
 | 500 | `store_error` | The database or the reports folder failed; the cause is logged. |
+| 507 | `storage_full` | The reports folder holds 2 GiB of screenshots or 1,000 reports. |
 
-**No authentication**, as for every endpoint in this goal: the boundary is the tailnet (FOUNDING.md, D15). A multipart `POST` needs no CORS preflight, so unlike the JSON endpoints a web page open in a tailnet browser could post a report too. What that reaches is an external task in Orca, which nobody takes as an instruction, and images in the reports folder.
+**No authentication**, as for every endpoint in this goal: the boundary is the tailnet (FOUNDING.md, D15). A multipart `POST` needs no CORS preflight, so the client header and the `Origin` and `Sec-Fetch-Site` checks (under [The request Bugger sends](#the-request-bugger-sends)) are what keep a web page in a tailnet browser from posting one.
 
 ### `GET /v1/reports/{number}/screenshots/{n}`
 
-Serves screenshot n (from 1) of report `number`, for the loop to fetch from the mac studio over the tailnet. Both must be whole numbers; the file's path is built from them and the type the intake sniffed, nothing else from the request. Answers `200` with the file, `Content-Type` the sniffed `image/png`, `image/jpeg` or `image/heic`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. Range requests work. Any number or index that isn't a stored screenshot answers `404` `not_found`.
+Serves screenshot n (from 1) of report `number`, for the loop to fetch from the mac studio over the tailnet. Both must be whole numbers; the file's path is built from them and the type the intake sniffed, nothing else from the request. Answers `200` with the file, `Content-Type` the sniffed `image/png`, `image/jpeg` or `image/heic`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin` and `Content-Security-Policy: default-src 'none'; sandbox`. Range requests work. Any number or index that isn't a stored screenshot answers `404` `not_found`. A request with an `Origin` header, or `Sec-Fetch-Site` other than `none`, is answered `403` `cross_site`, so no web page can embed or read a screenshot; the loop's own fetch sends neither.
 
 ### Refusals
 
