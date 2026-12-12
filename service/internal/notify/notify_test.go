@@ -580,6 +580,49 @@ func TestSnoozeAlertIsOncePerReturn(t *testing.T) {
 // A feed alert older than the retention, whose feed record is gone, never
 // silences a return that takes the arrival over, even with no mail handled
 // since to prune it.
+// TestStaleClaimOfADroppedMessageDoesNotSilenceAReturn is the reachable case:
+// the feed alerted the phone, a passing failure kept it retrying, and the
+// message left the inbox (a snooze) before the retry, so the feed dropped it.
+// Two weeks later the return takes the message over, and the phone must get
+// it.
+func TestStaleClaimOfADroppedMessageDoesNotSilenceAReturn(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, phone, pad)
+	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable"})
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); !feed.IsTransient(err) {
+		t.Fatalf("err = %v, want a passing failure", err)
+	}
+	if err := h.store.MarkDropped(ctx, "m1", h.now); err != nil { // what the feed does on the retry
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(2 * retention)
+	if err := h.n.Handle(ctx, mail("m2", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	// The return picks m1 as the scheduler does. The feed's record of m1
+	// makes the return a reminder, claimed apart from the stale arrival claim.
+	if _, err := h.store.PutSnooze(ctx, "m1", h.now, h.now); err != nil {
+		t.Fatal(err)
+	}
+	z, _, err := h.store.GetSnooze(ctx, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, arrival, err := h.store.ChooseReturn(ctx, z, []string{"m1"}, "m1", h.now)
+	if err != nil || !held {
+		t.Fatalf("ChooseReturn = %v, %v", held, err)
+	}
+	if err := h.n.SnoozeAlert(ctx, "m1", h.now, arrival); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []store.Device{phone, pad} {
+		got := h.alerts()[d.Token]
+		if got[len(got)-1] != "m1:active" {
+			t.Errorf("%s alerts = %v, want the return's last", d.ID, got)
+		}
+	}
+}
+
 func TestStaleArrivalClaimDoesNotSilenceAReturn(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t, phone)

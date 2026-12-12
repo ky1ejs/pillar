@@ -573,3 +573,43 @@ func TestBackoffHandlerErrorBacksOffAndNeverCounts(t *testing.T) {
 		t.Error("Backoff is not Transient, or Backoff(nil) is not nil")
 	}
 }
+
+// A message the feed alerted for, then drops on a retry (gone, or out of the
+// inbox), is recorded, so its delivery claims age out; one the feed never
+// pushed for is not recorded.
+func TestDroppedMessageIsRecordedOnlyIfItWasPushedFor(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("pushed1", "INBOX"))
+	h.gmail.Deliver(msg("quiet1", "INBOX"))
+	f := h.feed()
+	f.Handle = func(ctx context.Context, m gmail.Message) error {
+		if m.ID == "pushed1" {
+			h.store.ClaimDelivery(ctx, m.ID, "phone", "alert", time.Now())
+			return Transient(errors.New("another device is unavailable"))
+		}
+		return Transient(errors.New("unavailable"))
+	}
+	if err := f.Poll(ctx); err == nil {
+		t.Fatal("poll succeeded though the handler failed")
+	}
+	for _, id := range []string{"pushed1", "quiet1"} {
+		if err := h.gmail.GmailClient().ModifyMessage(ctx, id, nil, []string{"INBOX"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.poll()
+	if ok, _ := h.store.Emitted(ctx, "pushed1"); !ok {
+		t.Error("a dropped message the feed pushed for was not recorded")
+	}
+	if ok, _ := h.store.Emitted(ctx, "quiet1"); ok {
+		t.Error("a dropped message the feed never pushed for was recorded")
+	}
+	if err := h.store.PrunePushes(ctx, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, _ := h.store.ClaimDelivery(ctx, "pushed1", "phone", "alert", time.Now()); !ok {
+		t.Error("the dropped message's claim was never pruned")
+	}
+}

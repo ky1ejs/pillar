@@ -212,6 +212,21 @@ func (s *Store) NotifiedSince(ctx context.Context, t time.Time) ([]Notified, err
 	return out, rows.Err()
 }
 
+// MarkDropped records that the change feed stopped offering a message it
+// never finished (it was deleted, or left the inbox, before a retry), so its
+// delivery claims age out like a finished message's. It does so only if the
+// message has an alert claim, meaning the feed already alerted for it: the
+// record is the same as MarkEmitted's, which tells a snooze return that the
+// arrival alert was the feed's. A message the feed never pushed for is left
+// alone, so a return that takes it over still sends its arrival alert.
+func (s *Store) MarkDropped(ctx context.Context, messageID string, t time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO feed_emitted (message_id, emitted_at)
+		 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM push_deliveries WHERE message_id = ?1 AND kind = 'alert')
+		 ON CONFLICT DO NOTHING`, messageID, t.Unix())
+	return err
+}
+
 // PrunePushes forgets alerts recorded before t, and the delivery claims of
 // messages the change feed finished (emitted or skipped) before t. A claim for
 // a message the feed has not finished is kept however old it is: the feed

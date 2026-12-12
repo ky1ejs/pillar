@@ -263,13 +263,13 @@ func (f *Feed) emit(ctx context.Context, id string) (bool, error) {
 	m, err := f.Gmail.Metadata(ctx, id, Headers...)
 	if gmail.IsNotFound(err) {
 		f.Log.Debug("new message gone before it was read", "message_id", id)
-		return false, nil
+		return false, f.Store.MarkDropped(ctx, id, f.now())
 	}
 	if err != nil {
 		return false, f.failed(ctx, id, "metadata_error", err)
 	}
 	if !m.HasLabel("INBOX") {
-		return false, nil
+		return false, f.Store.MarkDropped(ctx, id, f.now())
 	}
 	if err := f.Handle(ctx, m); err != nil {
 		return false, f.failed(ctx, id, "handler_error", fmt.Errorf("handling message %s: %w", id, err))
