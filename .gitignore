@@ -1,0 +1,11 @@
+# Xcode: the project is generated from ios/project.yml by XcodeGen, never committed.
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+*.xcresult/
+
+# Build output: derived data, test results and the fetched XcodeGen (scripts/test-ios).
+/ios/build/
+
+.DS_Store

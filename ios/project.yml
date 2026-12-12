@@ -1,0 +1,84 @@
+# XcodeGen spec for the Pillar app. The .xcodeproj is generated from this file and never committed:
+# scripts/test-ios generates it, or run `xcodegen generate` in this folder.
+name: Pillar
+
+options:
+  bundleIdPrefix: dev.kylejs
+  deploymentTarget:
+    iOS: "27.0"
+  createIntermediateGroups: true
+  # The scheme is defined below, so XcodeGen makes no others.
+  generateEmptyDirectories: false
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_STRICT_CONCURRENCY: complete
+
+targets:
+  Pillar:
+    type: application
+    platform: iOS
+    sources:
+      - path: Pillar
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar
+        PRODUCT_NAME: Pillar
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Pillar
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+
+  PillarTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PillarTests
+    dependencies:
+      - target: Pillar
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pillar.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Pillar"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+  PillarUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: PillarUITests
+    dependencies:
+      - target: Pillar
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Pillar
+
+schemes:
+  Pillar:
+    build:
+      targets:
+        Pillar: all
+        PillarTests: [test]
+        PillarUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets:
+        - name: PillarTests
+        - name: PillarUITests
+    archive:
+      config: Release
