@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -124,13 +125,52 @@ func TestSnoozeWithTheFeedAlertsOncePerEvent(t *testing.T) {
 		t.Errorf("alerts = %v, want c1's return alone", got)
 	}
 
+	// 4. The review's first probe: a VIP reply lands in the snoozed thread
+	// (with INBOX, as Gmail delivers it; the older message stays out) 10 s
+	// before the return. The rules decide the reply; the return alerts for
+	// the message it brings back.
+	vip("d1", "td")
+	poll()
+	appSnoozes("td", h.now.Add(time.Hour))
+	h.step()
+	h.advance(time.Hour - 10*time.Second)
+	vip("d2", "td")
+	h.advance(10 * time.Second)
+	h.step()
+	poll()
+	if got := alerts()[4:]; !slices.Equal(got, []string{"d1:time-sensitive", "d1:active", "d2:time-sensitive"}) {
+		t.Errorf("alerts = %v, want d1's arrival and return, and d2 decided by the rules", got)
+	}
+
+	// 5. The review's second probe: a VIP reply lands at the return time,
+	// Gmail refuses the return, then the snooze is cancelled. The reply
+	// still alerts, through the rules.
+	vip("e1", "te")
+	poll()
+	appSnoozes("te", h.now.Add(time.Hour))
+	h.step()
+	h.advance(time.Hour)
+	vip("e2", "te")
+	h.gmail.FailNext(0, http.StatusBadRequest) // threads.get passes, the modify is refused
+	h.step()
+	poll()
+	h.s.Cancel(ctx, "te")
+	h.step()
+	poll()
+	if got := alerts()[7:]; !slices.Equal(got, []string{"e1:time-sensitive", "e2:time-sensitive"}) {
+		t.Errorf("alerts = %v, want e1's arrival and e2 decided by the rules", got)
+	}
+	if !slices.Contains(h.gmail.Labels("e1"), "INBOX") {
+		t.Error("the cancel didn't put e1 back")
+	}
+
 	list, _ := h.store.NotifiedSince(ctx, h.now.Add(-24*time.Hour))
 	var listed []string
 	for _, n := range list {
 		listed = append(listed, n.MessageID+":"+n.Reason)
 	}
 	slices.Sort(listed)
-	if !slices.Equal(listed, []string{"a1:vip", "b1:snooze", "c1:snooze"}) {
+	if !slices.Equal(listed, []string{"a1:vip", "b1:snooze", "c1:snooze", "d1:vip", "d2:vip", "e1:vip", "e2:vip"}) {
 		t.Errorf("notified = %v", listed)
 	}
 }

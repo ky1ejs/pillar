@@ -10,6 +10,9 @@ import (
 // Snooze states. A snooze moves through them in order; every move is
 // conditional on the row still holding the return time and state the
 // scheduler read, so a snooze changed or cancelled meanwhile is left alone.
+// The endpoints only record what the app asked (PutSnooze, CancelSnooze);
+// the scheduler alone talks to Gmail, one row at a time, so the work on one
+// thread never interleaves.
 //
 //	SnoozePending   stored; the service has not yet made sure Gmail has the
 //	                thread out of the inbox and labelled Snoozed (FR-11)
@@ -17,6 +20,8 @@ import (
 //	SnoozeReturned  Gmail accepted the return (FR-12); the alert is still to go
 //	SnoozeDone      returned and alerted, or the alert given up. Kept for a week
 //	                so a repeat of the same thread and time is still one snooze
+//	SnoozeCancelled cancelled (FR-15); the service still owes Gmail putting the
+//	                thread back in the inbox if it carries Snoozed
 //
 // Only the first two are listed to the app.
 const (
@@ -24,6 +29,8 @@ const (
 	SnoozeSnoozed  = "snoozed"
 	SnoozeReturned = "returned"
 	SnoozeDone     = "done"
+	// SnoozeCancelled is a cancel owed to Gmail.
+	SnoozeCancelled = "cancelled"
 )
 
 // Snooze is one thread's snooze.
@@ -31,21 +38,23 @@ type Snooze struct {
 	ThreadID string
 	ReturnAt time.Time // to the second
 	State    string
-	// MessageID is the message the return alerts for, once returned.
+	// MessageID is the message the return alerts for, chosen just before
+	// Gmail is asked to return the thread.
 	MessageID string
 }
 
 // PutSnooze snoozes a thread until at, to the second. A repeat of the same
-// thread and time changes nothing, whatever the snooze's state, so a replayed
-// request is one snooze; a new time replaces the old and starts the snooze
-// over. It reports whether anything changed.
+// thread and time changes nothing, whatever the snooze's state but
+// cancelled, so a replayed request is one snooze; a new time, or a snooze
+// after a cancel, replaces the old and starts the snooze over. It reports
+// whether anything changed.
 func (s *Store) PutSnooze(ctx context.Context, threadID string, at, now time.Time) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO snoozes (thread_id, return_at, state, updated_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT (thread_id) DO UPDATE SET return_at = excluded.return_at, state = excluded.state,
 		   message_id = '', updated_at = excluded.updated_at
-		 WHERE snoozes.return_at <> excluded.return_at`,
-		threadID, at.Unix(), SnoozePending, now.Unix())
+		 WHERE snoozes.return_at <> excluded.return_at OR snoozes.state = ?`,
+		threadID, at.Unix(), SnoozePending, now.Unix(), SnoozeCancelled)
 	if err != nil {
 		return false, err
 	}
@@ -53,14 +62,19 @@ func (s *Store) PutSnooze(ctx context.Context, threadID string, at, now time.Tim
 	return n > 0, err
 }
 
-// CancelSnooze removes a thread's snooze unless it is done. Cancelling one
-// that isn't there changes nothing.
-func (s *Store) CancelSnooze(ctx context.Context, threadID string) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM snoozes WHERE thread_id = ? AND state <> ?", threadID, SnoozeDone)
+// CancelSnooze cancels a thread's snooze, in any state, and records that
+// Gmail is owed the thread back in the inbox. A thread with no snooze gets
+// the same record, so a thread left labelled Snoozed is put back too.
+func (s *Store) CancelSnooze(ctx context.Context, threadID string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO snoozes (thread_id, return_at, state, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT (thread_id) DO UPDATE SET state = excluded.state, message_id = '', updated_at = excluded.updated_at`,
+		threadID, now.Unix(), SnoozeCancelled, now.Unix())
 	return err
 }
 
-// Snoozes returns every snooze that isn't done, soonest first.
+// Snoozes returns every snooze that isn't done, cancels owed included,
+// soonest first.
 func (s *Store) Snoozes(ctx context.Context) ([]Snooze, error) {
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT thread_id, return_at, state, message_id FROM snoozes WHERE state <> ? ORDER BY return_at, thread_id", SnoozeDone)
@@ -107,11 +121,11 @@ func (s *Store) AdvanceSnooze(ctx context.Context, z Snooze, to, messageID strin
 	return n > 0, err
 }
 
-// DropSnooze removes z only if its row still holds z's return time and isn't
-// done.
+// DropSnooze removes z only if its row still holds z's return time and
+// state.
 func (s *Store) DropSnooze(ctx context.Context, z Snooze) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM snoozes WHERE thread_id = ? AND return_at = ? AND state <> ?",
-		z.ThreadID, z.ReturnAt.Unix(), SnoozeDone)
+	_, err := s.db.ExecContext(ctx, "DELETE FROM snoozes WHERE thread_id = ? AND return_at = ? AND state = ?",
+		z.ThreadID, z.ReturnAt.Unix(), z.State)
 	return err
 }
 

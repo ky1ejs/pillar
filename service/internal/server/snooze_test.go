@@ -63,8 +63,12 @@ func TestSnoozeEndpoints(t *testing.T) {
 	if c := do(h, "DELETE", "/v1/snoozes/18c0ffee", "", "").Code; c != http.StatusNoContent {
 		t.Errorf("second DELETE = %d", c)
 	}
-	if got, _ := st.Snoozes(context.Background()); len(got) != 1 {
-		t.Errorf("rows = %+v", got)
+	// The cancels are owed to the scheduler, and no longer listed.
+	if z, _, _ := st.GetSnooze(context.Background(), "18c0ffee"); z.State != store.SnoozeCancelled {
+		t.Errorf("row = %+v, want a cancel owed", z)
+	}
+	if rec := do(h, "GET", "/v1/snoozes", "", ""); !strings.Contains(rec.Body.String(), `"snoozes":[{"thread_id":"18c0ffef"`) || strings.Contains(rec.Body.String(), "18c0ffee") {
+		t.Errorf("GET after cancel = %s", rec.Body)
 	}
 }
 

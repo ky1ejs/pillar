@@ -12,10 +12,18 @@
 //     retries the alert alone, without touching Gmail again; a crash while a
 //     push is on the wire leaves it unconfirmed, and that return has no alert.
 //
-// Before returning a thread the scheduler marks its messages as handled by
-// the change feed, so a message the feed has not reached yet, which is back
-// in the inbox once the thread returns, alerts once through the return and
-// not again through the feed and the rules.
+// Before returning a thread the scheduler marks the messages the return
+// brings back (those without INBOX) as handled by the change feed, so one the
+// feed has not reached yet alerts once, through the return, and not again
+// through the feed and the rules. A message already in the inbox, such as a
+// reply that arrived while the thread was snoozed, is left to the feed.
+//
+// The endpoints only record what the app asked; the scheduler alone talks to
+// Gmail, one row at a time, and does what the row says when it gets to it.
+// So the work on one thread never interleaves: a cancel or a new time that
+// arrives while Gmail is being asked is carried out on the next step, after
+// the call in flight. A cancel (FR-15) puts the thread back in the inbox if
+// it still carries Snoozed, as a safe repeat of what the app did.
 //
 // Logs carry thread and message ids only, never mail.
 package snooze
@@ -86,7 +94,8 @@ type Scheduler struct {
 
 // hold is one snooze waiting after Gmail refused it.
 type hold struct {
-	returnAt time.Time // the snooze it is for
+	returnAt time.Time // the snooze it is for, and its state: a new time
+	state    string    // or a cancel ends the wait
 	fails    int
 	until    time.Time
 }
@@ -146,10 +155,16 @@ func (s *Scheduler) Snooze(ctx context.Context, threadID string, at time.Time) e
 	return nil
 }
 
-// Cancel removes a thread's snooze. Gmail is left as it is: the app puts the
-// thread back in the inbox itself (FR-15).
+// Cancel cancels a thread's snooze, so it doesn't return or alert, and has
+// the scheduler put the thread back in the inbox if it carries Snoozed
+// (FR-15): the app normally did that first, so it is a safe repeat. A thread
+// with no snooze is put back too, so one left snoozed with no row is rescued.
 func (s *Scheduler) Cancel(ctx context.Context, threadID string) error {
-	return s.Store.CancelSnooze(ctx, threadID)
+	if err := s.Store.CancelSnooze(ctx, threadID, s.clock()); err != nil {
+		return err
+	}
+	s.Wake()
+	return nil
 }
 
 // List returns the snoozes still waiting to return, soonest first.
@@ -231,7 +246,7 @@ func (s *Scheduler) Step(ctx context.Context) (time.Duration, error) {
 			when = z.ReturnAt
 		}
 		h, held := s.held[z.ThreadID]
-		if held && !h.returnAt.Equal(z.ReturnAt) {
+		if held && (!h.returnAt.Equal(z.ReturnAt) || h.state != z.State) {
 			delete(s.held, z.ThreadID)
 			held = false
 		}
@@ -254,7 +269,7 @@ func (s *Scheduler) Step(ctx context.Context) (time.Duration, error) {
 			}
 			continue
 		}
-		h.returnAt = z.ReturnAt
+		h.returnAt, h.state = z.ReturnAt, z.State
 		h.fails++
 		d := min(s.MinBackoff<<min(h.fails-1, 20), rowMaxBackoff)
 		h.until = now.Add(d)
@@ -274,6 +289,8 @@ func (s *Scheduler) Step(ctx context.Context) (time.Duration, error) {
 // work does the one thing a due snooze needs next.
 func (s *Scheduler) work(ctx context.Context, z store.Snooze, now time.Time) error {
 	switch {
+	case z.State == store.SnoozeCancelled:
+		return s.unsnooze(ctx, z)
 	case z.State == store.SnoozeReturned:
 		return s.alert(ctx, z)
 	case !z.ReturnAt.After(now):
@@ -287,27 +304,44 @@ func (s *Scheduler) work(ctx context.Context, z store.Snooze, now time.Time) err
 // apply makes sure Gmail has the thread labelled Snoozed and out of the inbox
 // (FR-11). The app normally did this already; repeating it is harmless.
 func (s *Scheduler) apply(ctx context.Context, z store.Snooze) error {
-	label, err := s.label(ctx)
+	label, err := s.label(ctx, true)
 	if err != nil {
 		return err
 	}
 	if gone, err := s.modify(ctx, z, []string{label}, []string{"INBOX"}); gone || err != nil {
 		return err
 	}
-	moved, err := s.Store.AdvanceSnooze(ctx, z, store.SnoozeSnoozed, "", s.clock())
-	if err != nil || moved {
+	// If the snooze changed meanwhile (a new time, a cancel), the row says
+	// what to do next and the next step does it.
+	_, err = s.Store.AdvanceSnooze(ctx, z, store.SnoozeSnoozed, "", s.clock())
+	return err
+}
+
+// unsnooze carries out a cancel: if the thread carries Snoozed, it adds INBOX
+// and removes Snoozed, and then the row goes. A thread without the label is
+// left alone, so a late or repeated cancel never pulls an archived thread back
+// into the inbox. Errors are classed as for a return.
+func (s *Scheduler) unsnooze(ctx context.Context, z store.Snooze) error {
+	label, err := s.label(ctx, false)
+	if err != nil {
 		return err
 	}
-	// The snooze changed while Gmail was asked. A new time is applied on the
-	// next step; a cancel wants the thread in the inbox, so undo.
-	if _, ok, err := s.Store.GetSnooze(ctx, z.ThreadID); err != nil || ok {
-		return err
+	if label != "" {
+		msgs, err := s.Gmail.Thread(ctx, z.ThreadID)
+		if gmail.IsNotFound(err) {
+			return s.drop(ctx, z)
+		}
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(msgs, func(m gmail.MessageRef) bool { return slices.Contains(m.LabelIDs, label) }) {
+			if gone, err := s.modify(ctx, z, []string{"INBOX"}, []string{label}); gone || err != nil {
+				return err
+			}
+			s.Log.Info("snooze cancelled; thread put back in the inbox", "thread_id", z.ThreadID)
+		}
 	}
-	if err := s.Gmail.ModifyThread(ctx, z.ThreadID, []string{"INBOX"}, []string{label}); err != nil && !gmail.IsNotFound(err) {
-		s.Log.Error("snooze cancelled while it was applied, and the thread could not be put back in the inbox",
-			"thread_id", z.ThreadID, "err", err)
-	}
-	return nil
+	return s.Store.DropSnooze(ctx, z)
 }
 
 // returnThread puts the thread back in the inbox and takes Snoozed off
@@ -322,16 +356,42 @@ func (s *Scheduler) returnThread(ctx context.Context, z store.Snooze) error {
 	}
 	newest := ""
 	for _, m := range msgs {
-		// Back in the inbox, a message the feed has not reached would
-		// alert again through it.
-		if err := s.Store.MarkEmitted(ctx, m.ID, s.clock()); err != nil {
-			return err
-		}
-		if !slices.Contains(m.LabelIDs, "DRAFT") {
-			newest = m.ID // Gmail lists a thread's messages oldest first
+		// A message the return brings back, if the feed has not reached it,
+		// would alert again through the feed once it is in the inbox. Marked
+		// before Gmail is asked, so the feed can't read it in between. If the
+		// return is then abandoned (a cancel, a 404), the mark is harmless:
+		// the feed alerts only for a message it finds in the inbox, and one
+		// whose snooze was cancelled is back there because the user just put
+		// it there.
+		if !slices.Contains(m.LabelIDs, "INBOX") {
+			if err := s.Store.MarkEmitted(ctx, m.ID, s.clock()); err != nil {
+				return err
+			}
 		}
 	}
-	label, err := s.label(ctx)
+	// The alert is for the newest message the return brings back that the
+	// user didn't write (Gmail lists a thread's messages oldest first). One
+	// already in the inbox, such as a reply that arrived during the snooze,
+	// alerts through the feed and the rules instead, so no message alerts
+	// twice for one arrival. With none, the thread returns without an alert.
+	for _, m := range msgs {
+		if !slices.Contains(m.LabelIDs, "INBOX") && !slices.Contains(m.LabelIDs, "DRAFT") && !slices.Contains(m.LabelIDs, "SENT") {
+			newest = m.ID
+		}
+	}
+	// The choice is saved before Gmail is asked: once Gmail has accepted,
+	// every message is in the inbox, so a retry after a lost answer or a
+	// crash could no longer tell which message the return brought back.
+	if z.MessageID != "" {
+		newest = z.MessageID
+	} else if newest != "" {
+		moved, err := s.Store.AdvanceSnooze(ctx, z, z.State, newest, s.clock())
+		if err != nil || !moved {
+			return err
+		}
+		z.MessageID = newest
+	}
+	label, err := s.label(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -340,8 +400,8 @@ func (s *Scheduler) returnThread(ctx context.Context, z store.Snooze) error {
 	}
 	moved, err := s.Store.AdvanceSnooze(ctx, z, store.SnoozeReturned, newest, s.clock())
 	if err != nil || !moved {
-		// Cancelled meanwhile: the thread is in the inbox, as a cancel
-		// wants, with no alert. A new time snoozes it again on the next step.
+		// Cancelled or given a new time meanwhile: no alert, and the next
+		// step does what the row now says.
 		return err
 	}
 	s.Log.Info("snooze returned", "thread_id", z.ThreadID, "message_id", newest)
@@ -386,8 +446,9 @@ func (s *Scheduler) drop(ctx context.Context, z store.Snooze) error {
 	return s.Store.DropSnooze(ctx, z)
 }
 
-// label returns the Snoozed label's id, making the label if Gmail lacks it.
-func (s *Scheduler) label(ctx context.Context) (string, error) {
+// label returns the Snoozed label's id. If Gmail lacks the label, it makes
+// it when create is set, and otherwise returns "".
+func (s *Scheduler) label(ctx context.Context, create bool) (string, error) {
 	if s.labelID != "" {
 		return s.labelID, nil
 	}
@@ -401,6 +462,9 @@ func (s *Scheduler) label(ctx context.Context) (string, error) {
 				s.labelID = l.ID
 				return l.ID, nil
 			}
+		}
+		if !create {
+			return "", nil
 		}
 		l, err := s.Gmail.CreateLabel(ctx, Label)
 		var api *gmail.APIError

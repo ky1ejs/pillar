@@ -49,13 +49,12 @@ func TestSnoozes(t *testing.T) {
 		t.Errorf("t1 = %+v, %v; want the new time, pending", cur, ok)
 	}
 
-	// A done snooze is not listed, can't be cancelled, absorbs a repeat, and
-	// is pruned after its time.
+	// A done snooze is not listed, absorbs a repeat, and is pruned after its
+	// time.
 	z2 := got[0]
 	s.AdvanceSnooze(ctx, z2, SnoozeReturned, "m9", now)
 	z2.State = SnoozeReturned
 	s.AdvanceSnooze(ctx, z2, SnoozeDone, "m9", now)
-	s.CancelSnooze(ctx, "t2")
 	if changed, _ := s.PutSnooze(ctx, "t2", z2.ReturnAt, now); changed {
 		t.Error("a repeat of a done snooze started it again")
 	}
@@ -70,8 +69,21 @@ func TestSnoozes(t *testing.T) {
 		t.Error("done snooze not pruned")
 	}
 
-	s.CancelSnooze(ctx, "t1")
-	if got, _ := s.Snoozes(ctx); len(got) != 0 {
-		t.Errorf("after cancel: %+v", got)
+	// A cancel records a cancel owed, for a snooze or for none; a snooze
+	// after it, even at the same time, starts over; a drop needs the state
+	// read.
+	s.CancelSnooze(ctx, "t1", now)
+	s.CancelSnooze(ctx, "t3", now)
+	got, _ = s.Snoozes(ctx)
+	if len(got) != 2 || got[0].State != SnoozeCancelled || got[1].State != SnoozeCancelled {
+		t.Fatalf("after cancel: %+v", got)
+	}
+	cancelled, _, _ := s.GetSnooze(ctx, "t1")
+	if changed, _ := s.PutSnooze(ctx, "t1", cancelled.ReturnAt, now); !changed {
+		t.Error("a snooze after a cancel changed nothing")
+	}
+	s.DropSnooze(ctx, cancelled)
+	if cur, ok, _ := s.GetSnooze(ctx, "t1"); !ok || cur.State != SnoozePending {
+		t.Errorf("t1 = %+v, %v; want the new snooze kept", cur, ok)
 	}
 }

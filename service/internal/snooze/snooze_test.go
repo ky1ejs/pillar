@@ -310,17 +310,25 @@ func TestARepeatIsOneSnoozeAndANewTimeReplaces(t *testing.T) {
 	}
 }
 
-func TestCancelStopsTheReturn(t *testing.T) {
+func TestCancelStopsTheReturnAndPutsTheThreadBack(t *testing.T) {
 	h := newHarness(t)
 	h.deliver("t1", "m1")
 	h.snooze("t1", start.Add(time.Hour))
 	h.step()
+	label := h.snoozedLabel()
 	if err := h.s.Cancel(context.Background(), "t1"); err != nil {
 		t.Fatal(err)
 	}
+	if list, _ := h.s.List(context.Background()); len(list) != 0 {
+		t.Errorf("a cancelled snooze is listed: %v", list)
+	}
+	h.step()
+	if got := h.gmail.Labels("m1"); !slices.Contains(got, "INBOX") || slices.Contains(got, label) {
+		t.Errorf("labels = %v, want back in the inbox", got)
+	}
 	h.advance(2 * time.Hour)
 	h.step()
-	if len(h.alerts.got()) != 0 || h.modifies("t1") != 1 {
+	if len(h.alerts.got()) != 0 || h.modifies("t1") != 2 {
 		t.Errorf("a cancelled snooze returned: %d alerts, %d modifies", len(h.alerts.got()), h.modifies("t1"))
 	}
 	if _, ok, _ := h.store.GetSnooze(context.Background(), "t1"); ok {
@@ -473,6 +481,7 @@ func TestAlertFailures(t *testing.T) {
 	h := newHarness(t)
 	h.deliver("t1", "a1")
 	h.deliver("t2", "b1")
+	h.app("t1", nil, []string{"INBOX"}) // the app took it out
 	h.snooze("t1", start.Add(-time.Minute))
 	h.alerts.errs = []error{feed.Backoff(errors.New("APNs busy"))}
 	if _, err := h.s.Step(context.Background()); !feed.IsTransient(err) {
@@ -493,6 +502,7 @@ func TestAlertFailures(t *testing.T) {
 		t.Errorf("row = %+v after %d alert calls", got, len(h.alerts.got()))
 	}
 
+	h.app("t2", nil, []string{"INBOX"}) // the app took it out
 	h.snooze("t2", start.Add(-time.Minute))
 	h.alerts.errs = []error{errors.New("PayloadTooLarge")}
 	h.step()
@@ -504,13 +514,14 @@ func TestAlertFailures(t *testing.T) {
 	}
 }
 
-// cancelOn cancels t's snooze just as Gmail is asked to modify it, so the
-// cancel lands between Gmail accepting and the row moving on.
-func (h *harness) cancelOn(thread string) {
+// onModify runs do once, just as the scheduler's next modify of thread goes
+// out to Gmail: an endpoint call that lands while Gmail is being asked.
+func (h *harness) onModify(thread string, do func()) {
 	base := h.gmail.Client().Transport
+	var once sync.Once
 	hc := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/threads/"+thread+"/modify") {
-			h.store.CancelSnooze(context.Background(), thread)
+			once.Do(do)
 		}
 		return base.RoundTrip(r)
 	})}
@@ -521,25 +532,229 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestCancelWhileGmailIsAskedLeavesTheThreadInTheInbox(t *testing.T) {
+func (h *harness) cancel(thread string) {
+	h.t.Helper()
+	if err := h.s.Cancel(context.Background(), thread); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// app is the app's own label change on a thread, straight to Gmail.
+func (h *harness) app(thread string, add, remove []string) {
+	h.t.Helper()
+	if err := h.gmail.GmailClient().ModifyThread(context.Background(), thread, add, remove); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) inInbox(id string) bool {
+	got := h.gmail.Labels(id)
+	return slices.Contains(got, "INBOX") && !slices.Contains(got, h.snoozedLabel())
+}
+
+// The review's order of events: the app snoozes, the app's undo puts the
+// thread back in Gmail, the service's FR-11 apply runs, then the DELETE
+// lands. The cancel puts the thread back again; it is never stranded.
+func TestUndoBeforeTheApplyAndCancelAfterItLeavesTheThreadInTheInbox(t *testing.T) {
 	h := newHarness(t)
-	h.deliver("t1", "a1")
-	h.cancelOn("t1")
+	h.deliver("t1", "m1")
+	h.app("t1", nil, []string{"INBOX"})
 	h.snooze("t1", start.Add(time.Hour))
-	h.step() // labels it, finds it cancelled, puts it back
-	if got := h.gmail.Labels("a1"); !slices.Contains(got, "INBOX") || slices.Contains(got, h.snoozedLabel()) {
-		t.Errorf("labels = %v, want back in the inbox", got)
+	h.app("t1", []string{"INBOX"}, nil)
+	h.step() // the apply: out of the inbox again
+	if h.inInbox("m1") {
+		t.Fatal("the apply didn't run")
+	}
+	h.cancel("t1")
+	h.step()
+	h.advance(48 * time.Hour)
+	h.step()
+	if !h.inInbox("m1") || len(h.alerts.got()) != 0 {
+		t.Errorf("labels = %v, alerts = %v; want in the inbox, no alert", h.gmail.Labels("m1"), h.alerts.got())
+	}
+	if _, ok, _ := h.store.GetSnooze(context.Background(), "t1"); ok {
+		t.Error("row kept")
+	}
+}
+
+// Endpoint calls that land while Gmail is asked to change the same thread run
+// after it, on the next step, and the latest call wins.
+func TestCallsDuringAGmailCallRunAfterIt(t *testing.T) {
+	ctx := context.Background()
+	t.Run("cancel during the apply", func(t *testing.T) {
+		h := newHarness(t)
+		h.deliver("t1", "m1")
+		h.snooze("t1", start.Add(time.Hour))
+		h.onModify("t1", func() { h.cancel("t1") })
+		h.step()
+		h.step()
+		if !h.inInbox("m1") {
+			t.Errorf("labels = %v, want back in the inbox", h.gmail.Labels("m1"))
+		}
+		if _, ok, _ := h.store.GetSnooze(ctx, "t1"); ok {
+			t.Error("row kept")
+		}
+	})
+	t.Run("new time during the apply", func(t *testing.T) {
+		h := newHarness(t)
+		h.deliver("t1", "m1")
+		later := start.Add(2 * time.Hour)
+		h.snooze("t1", start.Add(time.Hour))
+		h.onModify("t1", func() { h.snooze("t1", later) })
+		h.step()
+		if got := h.row("t1"); got.State != store.SnoozePending || !got.ReturnAt.Equal(later) {
+			t.Fatalf("row = %+v, want the new time, pending", got)
+		}
+		h.step()
+		h.advance(time.Hour)
+		h.step()
+		if len(h.alerts.got()) != 0 || h.inInbox("m1") {
+			t.Fatal("returned at the old time")
+		}
+		h.advance(time.Hour)
+		h.step()
+		if got := h.alerts.got(); len(got) != 1 || !got[0].ReturnAt.Equal(later) {
+			t.Errorf("alerts = %v", got)
+		}
+	})
+	t.Run("cancel during the return", func(t *testing.T) {
+		h := newHarness(t)
+		h.deliver("t1", "m1")
+		h.snooze("t1", start.Add(time.Hour))
+		h.step()
+		h.advance(time.Hour)
+		h.onModify("t1", func() { h.cancel("t1") })
+		h.step()
+		h.step()
+		if !h.inInbox("m1") || len(h.alerts.got()) != 0 {
+			t.Errorf("labels = %v, alerts = %v; want back, no alert", h.gmail.Labels("m1"), h.alerts.got())
+		}
+		if _, ok, _ := h.store.GetSnooze(ctx, "t1"); ok {
+			t.Error("row kept")
+		}
+	})
+	t.Run("new time during the return", func(t *testing.T) {
+		h := newHarness(t)
+		h.deliver("t1", "m1")
+		later := start.Add(3 * time.Hour)
+		h.snooze("t1", start.Add(time.Hour))
+		h.step()
+		h.advance(time.Hour)
+		h.onModify("t1", func() { h.snooze("t1", later) })
+		h.step() // returned, but the row now says snooze again: no alert
+		if len(h.alerts.got()) != 0 {
+			t.Fatalf("alerts = %v", h.alerts.got())
+		}
+		h.step() // the new snooze takes it out again
+		if h.inInbox("m1") {
+			t.Error("the new time lost")
+		}
+		h.advance(2 * time.Hour)
+		h.step()
+		if got := h.alerts.got(); len(got) != 1 || !got[0].ReturnAt.Equal(later) {
+			t.Errorf("alerts = %v, want one at the new time", got)
+		}
+	})
+	t.Run("snooze again during the cancel", func(t *testing.T) {
+		h := newHarness(t)
+		h.deliver("t1", "m1")
+		at := start.Add(time.Hour)
+		h.snooze("t1", at)
+		h.step()
+		h.cancel("t1")
+		h.onModify("t1", func() { h.snooze("t1", at) }) // the same time again
+		h.step()                                        // the cancel puts it back
+		if got := h.row("t1"); got.State != store.SnoozePending {
+			t.Fatalf("row = %+v, want the new snooze pending", got)
+		}
+		h.step() // the new snooze takes it out again
+		if h.inInbox("m1") {
+			t.Error("the snooze after the cancel lost")
+		}
+		h.advance(time.Hour)
+		h.step()
+		if !h.inInbox("m1") || len(h.alerts.got()) != 1 {
+			t.Errorf("alerts = %v", h.alerts.got())
+		}
+	})
+}
+
+// A cancel owed when the return time has passed cancels: the thread goes
+// back with no alert. A passing failure keeps the cancel owed, and a restart
+// carries it out.
+func TestCancelOwedOutlivesFailuresAndRestarts(t *testing.T) {
+	h := newHarness(t)
+	h.deliver("t1", "m1")
+	h.snooze("t1", start.Add(time.Hour))
+	h.step()
+	h.advance(2 * time.Hour)
+	h.cancel("t1")
+	h.gmail.FailNext(http.StatusServiceUnavailable)
+	if _, err := h.s.Step(context.Background()); !gmail.Retryable(err) {
+		t.Fatalf("err = %v, want the 503", err)
+	}
+	if got := h.row("t1"); got.State != store.SnoozeCancelled {
+		t.Fatalf("row = %+v, want the cancel still owed", got)
+	}
+	h.s = h.scheduler() // a restart
+	h.step()
+	if !h.inInbox("m1") || len(h.alerts.got()) != 0 {
+		t.Errorf("labels = %v, alerts = %v", h.gmail.Labels("m1"), h.alerts.got())
+	}
+}
+
+// A cancel for a thread with no snooze rescues it if it carries Snoozed, and
+// leaves it alone if not, so a late DELETE never un-archives a thread.
+func TestCancelWithNoSnooze(t *testing.T) {
+	h := newHarness(t)
+	h.deliver("t1", "m1")
+	h.deliver("t2", "m2")
+	h.snooze("t1", start.Add(time.Hour))
+	h.step()
+	label := h.snoozedLabel()
+	h.store.DropSnooze(context.Background(), h.row("t1")) // stranded: labelled, no row
+	h.app("t2", nil, []string{"INBOX"})                   // archived
+	h.cancel("t1")
+	h.cancel("t2")
+	h.cancel("gone")
+	h.step()
+	if !h.inInbox("m1") {
+		t.Errorf("t1 labels = %v, want rescued", h.gmail.Labels("m1"))
+	}
+	if got := h.gmail.Labels("m2"); slices.Contains(got, "INBOX") || slices.Contains(got, label) {
+		t.Errorf("t2 labels = %v, want left archived", got)
+	}
+	if rows, _ := h.store.Snoozes(context.Background()); len(rows) != 0 {
+		t.Errorf("rows = %+v", rows)
 	}
 
-	h.deliver("t2", "b1")
-	h.s.Gmail = h.gmail.GmailClient()
-	h.snooze("t2", start.Add(time.Hour))
+	// With no Snoozed label in Gmail at all, a cancel makes none.
+	h2 := newHarness(t)
+	h2.deliver("t3", "m3")
+	h2.cancel("t3")
+	h2.step()
+	if h2.snoozedLabel() != "" || h2.modifies("t3") != 0 {
+		t.Error("a cancel made the label or touched the thread")
+	}
+}
+
+// The return alerts for the newest message the user didn't send; a thread of
+// the user's own messages alone returns without an alert.
+func TestReturnAlertSkipsTheUsersOwnMail(t *testing.T) {
+	h := newHarness(t)
+	h.deliver("t1", "a1")
+	h.gmail.Deliver(gmailtest.Message{ID: "a2", ThreadID: "t1", LabelIDs: []string{"SENT"}})
+	h.gmail.Deliver(gmailtest.Message{ID: "b1", ThreadID: "t2", LabelIDs: []string{"SENT"}})
+	h.app("t1", nil, []string{"INBOX"}) // the app took it out
+	h.snooze("t1", start.Add(-time.Minute))
+	h.app("t2", nil, []string{"INBOX"}) // the app took it out
+	h.snooze("t2", start.Add(-time.Minute))
 	h.step()
-	h.cancelOn("t2")
-	h.advance(time.Hour)
-	h.step() // returns it, finds it cancelled: no alert
-	if !slices.Contains(h.gmail.Labels("b1"), "INBOX") || len(h.alerts.got()) != 0 {
-		t.Errorf("labels = %v, alerts = %v", h.gmail.Labels("b1"), h.alerts.got())
+	if got := h.alerts.got(); len(got) != 1 || got[0].MessageID != "a1" {
+		t.Errorf("alerts = %v, want a1's alone", got)
+	}
+	if !slices.Contains(h.gmail.Labels("b1"), "INBOX") || h.row("t2").State != store.SnoozeDone {
+		t.Errorf("t2 not returned: %v, %+v", h.gmail.Labels("b1"), h.row("t2"))
 	}
 }
 
@@ -580,6 +795,7 @@ func TestRunWakesForANewSnooze(t *testing.T) {
 func TestLogsCarryIdsOnly(t *testing.T) {
 	h := newHarness(t)
 	h.deliver("t1", "m1")
+	h.app("t1", nil, []string{"INBOX"}) // the app took it out
 	h.snooze("t1", start.Add(-time.Minute))
 	h.step()
 	for _, s := range []string{"robin@example.com", "Quince"} {
@@ -589,5 +805,37 @@ func TestLogsCarryIdsOnly(t *testing.T) {
 	}
 	if !strings.Contains(h.logs.String(), `"thread_id":"t1"`) {
 		t.Errorf("logs:\n%s", h.logs)
+	}
+}
+
+// Gmail accepts the return but its answer is lost, then the process
+// restarts: the retry finds every message in the inbox, and still alerts
+// once, for the message chosen before Gmail was asked.
+func TestRestartAfterGmailAcceptedTheReturnAlertsOnce(t *testing.T) {
+	h := newHarness(t)
+	h.deliver("t1", "m1")
+	h.snooze("t1", start.Add(time.Hour))
+	h.step()
+	h.advance(time.Hour)
+	base := h.gmail.Client().Transport
+	lost := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		resp, err := base.RoundTrip(r)
+		if err == nil && r.Method == http.MethodPost {
+			resp.Body.Close()
+			return nil, errors.New("connection reset")
+		}
+		return resp, err
+	})}
+	h.s.Gmail = gmail.New(lost, h.gmail.BaseURL(), gmailtest.Tokens{})
+	if _, err := h.s.Step(context.Background()); !gmail.Retryable(err) {
+		t.Fatalf("err = %v, want the lost answer", err)
+	}
+	if !h.inInbox("m1") || h.row("t1").State != store.SnoozeSnoozed {
+		t.Fatalf("labels = %v, row = %+v; want Gmail changed, the row not", h.gmail.Labels("m1"), h.row("t1"))
+	}
+	h.s = h.scheduler()
+	h.step()
+	if got := h.alerts.got(); len(got) != 1 || got[0].MessageID != "m1" {
+		t.Errorf("alerts = %v, want one for m1", got)
 	}
 }
