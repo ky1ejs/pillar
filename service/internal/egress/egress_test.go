@@ -3,13 +3,18 @@ package egress
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -131,24 +136,79 @@ func TestIgnoresProxy(t *testing.T) {
 	}
 }
 
+// outboundLeaks parses one Go file and lists each way it could reach the
+// network without NewClient: an http.Client or http.Transport value (a
+// literal, new(...), or a non-pointer var or field), net/http's package-level
+// client, or a direct dial, whatever name the package is imported under.
+func outboundLeaks(name string, src []byte) ([]string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	banned := map[string]map[string]bool{
+		"net/http":   {"Client": true, "Transport": true, "DefaultClient": true, "DefaultTransport": true, "Get": true, "Head": true, "Post": true, "PostForm": true},
+		"net":        {"Dial": true, "DialTimeout": true, "DialTCP": true, "DialUDP": true, "DialIP": true, "DialUnix": true, "Dialer": true},
+		"crypto/tls": {"Dial": true, "DialWithDialer": true, "Dialer": true},
+	}
+	names := map[string]string{} // local import name -> path
+	var leaks []string
+	for _, imp := range f.Imports {
+		p, _ := strconv.Unquote(imp.Path.Value)
+		if banned[p] == nil {
+			continue
+		}
+		local := path.Base(p)
+		if imp.Name != nil {
+			local = imp.Name.Name
+		}
+		if local == "." {
+			leaks = append(leaks, "dot import of "+p)
+		}
+		names[local] = p
+	}
+	pointee := map[ast.Node]bool{} // *http.Client and *http.Transport are fine
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.StarExpr:
+			pointee[n.X] = true
+		case *ast.SelectorExpr:
+			id, ok := n.X.(*ast.Ident)
+			if !ok || !banned[names[id.Name]][n.Sel.Name] || pointee[n] {
+				return true
+			}
+			leaks = append(leaks, names[id.Name]+"."+n.Sel.Name)
+		}
+		return true
+	})
+	return leaks, nil
+}
+
+func TestOutboundLeaksCatchesBypasses(t *testing.T) {
+	src := `package leak
+import (
+	h "net/http"
+	"net"
+)
+type s struct{ c h.Client }
+func a() { var c h.Client; c.Get("https://example.com") }
+func b() { new(h.Client).Get("https://example.com") }
+func c() { _ = &h.Transport{}; h.Get("https://example.com") }
+func d() { net.Dial("tcp", "example.com:443") }
+func ok(c *h.Client, t *h.Transport) { _ = c.Transport.(*h.Transport) }
+`
+	leaks, err := outboundLeaks("leak.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leaks) != 6 {
+		t.Errorf("leaks = %v, want 6: field, var, new, literal, Get, Dial, and none from ok", leaks)
+	}
+}
+
 // TestNoOtherOutboundClients keeps NewClient the only way out: it fails if
-// any other non-test file in the service builds a client or transport, or
-// uses net/http's package-level client.
+// any other non-test file in the service has an outboundLeaks finding.
 func TestNoOtherOutboundClients(t *testing.T) {
 	root := filepath.Join("..", "..")
-	banned := []string{
-		"http.Client{",
-		"http.Transport{",
-		"http.DefaultClient",
-		"http.DefaultTransport",
-		"http.Get(",
-		"http.Head(",
-		"http.Post(",
-		"http.PostForm(",
-		"net.Dial",
-		"tls.Dial",
-		"net.Dialer{",
-	}
 	self, _ := filepath.Abs("egress.go")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -164,12 +224,11 @@ func TestNoOtherOutboundClients(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, b := range banned {
-			if strings.Contains(string(src), b) {
-				t.Errorf("%s uses %s: build outbound clients with egress.NewClient", path, b)
-			}
+		leaks, err := outboundLeaks(path, src)
+		for _, l := range leaks {
+			t.Errorf("%s uses %s: build outbound clients with egress.NewClient", path, l)
 		}
-		return nil
+		return err
 	})
 	if err != nil {
 		t.Fatal(err)

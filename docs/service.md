@@ -37,7 +37,7 @@ Answers 200 with:
 {"status": "ok", "version": "dev", "uptime_seconds": 42}
 ```
 
-- `version`: the version the image was built with.
+- `version`: the `VERSION` build argument the image was built with. CI passes none yet, so images it publishes report `dev`.
 - `uptime_seconds`: whole seconds since the process started.
 
 Any other method gets 405. It needs no authentication and reveals nothing about mail.
@@ -61,4 +61,4 @@ The client also:
 - ignores `HTTPS_PROXY` and the other proxy variables, since a proxy would see every destination;
 - times out each request after 30 seconds.
 
-A test fails if any other non-test file in `service/` builds its own `http.Client` or `http.Transport`, uses `http.DefaultClient`, `http.Get` and the like, or dials directly. Changing the list needs Kyle's approval (FOUNDING.md, "Asks Kyle first"); update this table and the test in `egress_test.go` with it.
+A test parses every other non-test file in `service/` and fails if one makes its own `http.Client` or `http.Transport` value (a literal, `new`, or a non-pointer variable or field), uses `http.DefaultClient`, `http.Get` and the like, or dials with `net` or `crypto/tls`, under any import name. Changing the list needs Kyle's approval (FOUNDING.md, "Asks Kyle first"); update this table and the test in `egress_test.go` with it.
