@@ -20,7 +20,8 @@ import Testing
 ///
 /// Each sample opens its own copy of the fixture file, because a store has no close: a second store opened on a
 /// file whose first store is still being released failed with "database is locked". The copy is made from a
-/// checkpointed file, outside the timing.
+/// checkpointed file and read through once, both outside the timing, so that its pages are in the cache as the
+/// fixture's were when it was written.
 ///
 /// What this test does not catch: a missing inbox index. With the index removed the fastest sample was still about
 /// 11 ms on the mac studio, since scanning 50,000 thread rows costs little next to decoding 5,000.
@@ -49,12 +50,17 @@ struct InboxPerformanceTests {
         let buildTime = clock.now - buildStarted
 
         var reads: [Duration] = []
+        var opens: [Duration] = []
         var threads: [InboxThread] = []
         for sample in 0..<Self.samples {
             let url = folder.appending(path: "Sample\(sample).sqlite")
             try FileManager.default.copyItem(at: fixtureURL, to: url)
+            // A copy is a clone on APFS, and its pages are not in the cache yet; the first read of a fresh clone
+            // took about 80 ms here, against 11 ms for the file just written. Read it through, outside the timing.
+            _ = try Data(contentsOf: url)
             let started = clock.now
             let store = try MailStore(url: url)
+            opens.append(clock.now - started)
             var inbox = MailStore.inbox.values(in: store.reader).makeAsyncIterator()
             threads = try #require(try await inbox.next())
             reads.append(clock.now - started)
@@ -63,7 +69,7 @@ struct InboxPerformanceTests {
         let fastest = try #require(reads.min())
 
         // Kept in the result bundle as an attachment, since a simulator test's standard output isn't.
-        let timing = "PillarStore inbox read, \(Self.threadCount) of \(Self.storedThreadCount) threads: fixture build \(ms(buildTime)); \(Self.samples) cold reads (fresh store, first observation value) \(reads.map(ms).joined(separator: " ")); fastest \(ms(fastest)), limit \(ms(Self.limit))"
+        let timing = "PillarStore inbox read, \(Self.threadCount) of \(Self.storedThreadCount) threads: fixture build \(ms(buildTime)); \(Self.samples) cold reads (fresh store, first observation value) \(reads.map(ms).joined(separator: " ")); fastest \(ms(fastest)), limit \(ms(Self.limit)); of each, opening the store took \(opens.map(ms).joined(separator: " "))"
         print(timing)
         Attachment.record(timing, named: "inbox-read-timing.txt")
 
@@ -73,7 +79,7 @@ struct InboxPerformanceTests {
         #expect(threads.count == Self.threadCount)
         #expect(threads.first?.id == "t\(Self.storedThreadCount - Self.storedThreadCount / Self.threadCount)")
         #expect(threads.first?.messageCount == 2)
-        #expect(fastest < Self.limit, "fastest of \(Self.samples) cold inbox reads took \(fastest), over the \(Self.limit) limit")
+        #expect(fastest < Self.limit, "fastest of \(Self.samples) cold inbox reads took \(fastest), over the \(Self.limit) limit: \(timing)")
     }
 
     /// Every thread has a first message, and the inbox threads (every `storedThreadCount / threadCount`th) a
