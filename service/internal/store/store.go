@@ -85,6 +85,18 @@ var migrations = []string{
 		notified_at INTEGER NOT NULL
 	) STRICT;
 	CREATE INDEX notified_by_time ON notified (notified_at);`,
+	// 5: snoozes (FR-11 to FR-13), one row per thread, with its return time,
+	// its state (store/snooze.go), the message id its return alerts for, and
+	// whether that return took over the message's arrival from the change
+	// feed.
+	`CREATE TABLE snoozes (
+		thread_id  TEXT PRIMARY KEY,
+		return_at  INTEGER NOT NULL,
+		state      TEXT NOT NULL,
+		message_id TEXT NOT NULL DEFAULT '',
+		arrival    INTEGER NOT NULL DEFAULT 0,
+		updated_at INTEGER NOT NULL
+	) STRICT;`,
 }
 
 // Store is an open database. It is safe for concurrent use.

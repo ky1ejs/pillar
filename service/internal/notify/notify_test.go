@@ -503,3 +503,87 @@ func TestUnknownReasonIsTheDevicesFailure(t *testing.T) {
 		t.Errorf("re-registering didn't enable the phone: %v", devices)
 	}
 }
+
+// A snooze's return alerts at the normal level, even for a message that
+// alerted when it arrived, once per return and device however often it is
+// retried, and a later return of the same thread alerts again.
+func TestSnoozeAlertIsOncePerReturn(t *testing.T) {
+	h := newHarness(t, phone)
+	ctx := context.Background()
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	first, second := h.now.Add(time.Hour), h.now.Add(2*time.Hour)
+	for _, at := range []time.Time{first, first, second} {
+		if err := h.n.SnoozeAlert(ctx, "m1", at, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive", "m1:active", "m1:active"}) {
+		t.Errorf("alerts = %v, want the arrival's, then one per return", got)
+	}
+	if h.syncs(phone.Token) != 1 {
+		t.Errorf("a return sent a sync push")
+	}
+	if got := h.notified(); !slices.Equal(got, []string{"m1:time_sensitive:vip"}) {
+		t.Errorf("notified = %v, want the first alert's record kept", got)
+	}
+
+	h2 := newHarness(t, phone)
+	h2.n.SnoozeAlert(ctx, "m2", first, true)
+	if got := h2.notified(); !slices.Equal(got, []string{"m2:normal:snooze"}) {
+		t.Errorf("notified = %v", got)
+	}
+	h2.n.APNs = nil
+	if err := h2.n.SnoozeAlert(ctx, "m3", first, true); err != nil || len(h2.alerts()[phone.Token]) != 1 {
+		t.Errorf("pushes off: err %v, alerts %v", err, h2.alerts())
+	}
+}
+
+// A feed alert older than the retention, whose feed record is gone, never
+// silences a return that takes the arrival over, even with no mail handled
+// since to prune it.
+func TestStaleArrivalClaimDoesNotSilenceAReturn(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, phone)
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(retention + 24*time.Hour)
+	if err := h.n.SnoozeAlert(ctx, "m1", h.now, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive", "m1:active"}) {
+		t.Errorf("alerts = %v, want the arrival's, then the return's", got)
+	}
+}
+
+// A return that took a message's arrival over shares the arrival alert's
+// claim with the feed's handler: whichever claims a device first sends, at its
+// level, and the other sends nothing, in either order.
+func TestArrivalAlertIsOnePerMessageWhoeverAsks(t *testing.T) {
+	ctx := context.Background()
+	at := time.Now().Add(time.Hour)
+
+	h := newHarness(t, phone)
+	h.n.SnoozeAlert(ctx, "m1", at, true)
+	h.n.SnoozeAlert(ctx, "m1", at, true)
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:active"}) {
+		t.Errorf("return first: alerts = %v, want the return's alone", got)
+	}
+	if h.syncs(phone.Token) != 1 {
+		t.Error("the feed's sync push was dropped")
+	}
+
+	h2 := newHarness(t, phone)
+	if err := h2.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	h2.n.SnoozeAlert(ctx, "m1", at, true)
+	if got := h2.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive"}) {
+		t.Errorf("feed first: alerts = %v, want the feed's alone", got)
+	}
+}

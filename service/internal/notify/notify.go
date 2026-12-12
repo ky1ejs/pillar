@@ -29,6 +29,7 @@ package notify
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/ky1ejs/pillar/service/internal/apns"
@@ -115,14 +116,41 @@ func (n *Notifier) Handle(ctx context.Context, m gmail.Message) error {
 
 // Alert sends the alert for messageID at d's level to every registered device
 // that has not had it, and records it in the notified list once any device
-// has. A silent decision, or pushes off, sends nothing. It is one call for
-// any caller with a message id and a decision, such as a snooze returning a
-// thread with its newest message.
+// has. A silent decision, or pushes off, sends nothing.
 func (n *Notifier) Alert(ctx context.Context, messageID string, d rules.Decision) error {
+	return n.alert(ctx, messageID, kindAlert, d)
+}
+
+// ReasonSnooze is the reason code of a snooze's return alert.
+const ReasonSnooze rules.Reason = "snooze"
+
+// SnoozeAlert sends a returning snooze's alert (FR-12), at the normal level.
+// arrival says the change feed had not handled the message before the
+// return took it over: then this is the message's one arrival alert, claimed
+// under the same key as Handle's (message, device, alert), so whichever of
+// the feed and the return claims a device first sends and the other sends
+// nothing, at the level of the first. Otherwise the message's arrival was
+// the feed's, and this is a reminder claimed by the return time, once per
+// return. Either way a retried return never alerts a device twice. Claims
+// past the retention are pruned first, as Handle does, so an arrival alert
+// older than the feed's record of it can't silence the return. Errors are
+// Alert's.
+func (n *Notifier) SnoozeAlert(ctx context.Context, messageID string, returnAt time.Time, arrival bool) error {
+	if err := n.Store.PrunePushes(ctx, n.clock().Add(-retention)); err != nil {
+		return feed.Transient(err)
+	}
+	kind := kindAlert
+	if !arrival {
+		kind = "snooze:" + strconv.FormatInt(returnAt.Unix(), 10)
+	}
+	return n.alert(ctx, messageID, kind, rules.Decision{Level: rules.Normal, Reason: ReasonSnooze})
+}
+
+func (n *Notifier) alert(ctx context.Context, messageID, kind string, d rules.Decision) error {
 	if d.Level == rules.Silent || n.APNs == nil {
 		return nil
 	}
-	held, err := n.fanout(ctx, messageID, kindAlert, apns.Alert(messageID, d.Level == rules.TimeSensitive, n.clock()))
+	held, err := n.fanout(ctx, messageID, kind, apns.Alert(messageID, d.Level == rules.TimeSensitive, n.clock()))
 	if held > 0 {
 		rec := store.Notified{MessageID: messageID, Level: d.Level.String(), Reason: string(d.Reason), At: n.clock()}
 		if rerr := n.Store.RecordNotified(ctx, rec); rerr != nil && err == nil {

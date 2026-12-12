@@ -1,6 +1,6 @@
 # Mail service
 
-`service/` is Pillar's mail service, a Go module (`github.com/ky1ejs/pillar/service`) that runs in Docker on the NAS. It decides notifications and pushes them, and will run snooze (FOUNDING.md). This page lists its settings, its endpoints and where it may connect. Each change to the service that adds a setting, an endpoint or an outbound host documents it here.
+`service/` is Pillar's mail service, a Go module (`github.com/ky1ejs/pillar/service`) that runs in Docker on the NAS. It decides notifications and pushes them, and runs snooze (FOUNDING.md). This page lists its settings, its endpoints and where it may connect. Each change to the service that adds a setting, an endpoint or an outbound host documents it here.
 
 ## Build and test
 
@@ -39,8 +39,9 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 - `muted_senders`: senders muted with "less like this" (FR-8), by lower-cased address.
 - `sent_to`: whether the account has sent mail to an address, and when that was last asked of Gmail (DR rule 2).
 - `devices`: registered APNs device tokens, one row per token, with the app's id for the install, the environment (`sandbox` or `production`), the device's current run of refusals for reasons the service doesn't know, and whether that run disabled it.
-- `push_deliveries`: each push claimed for a device, by message id, device id and kind (`alert` or `sync`), with its state (`claimed`, `sent`, `failed` or `unconfirmed`; see [Delivery](#delivery-at-most-once-per-message-and-device)). A retried message never pushes twice to one device.
+- `push_deliveries`: each push claimed for a device, by message id, device id and kind (`alert` for a message's arrival alert, whoever sends it; `sync`; or `snooze:<return time in Unix seconds>` for a [snooze's return](#snooze) reminding of a message that already arrived), with its state (`claimed`, `sent`, `failed` or `unconfirmed`; see [Delivery](#delivery-at-most-once-per-message-and-device)). A retried message never pushes twice to one device.
 - `notified`: each message that alerted, with its level, reason code and time (FR-9). This and `push_deliveries` are pruned after 7 days.
+- `snoozes`: one row per snoozed thread, with its return time to the second, its state (`pending`, `snoozed`, `returned`, `done` or `cancelled`; see [Snooze](#snooze)), the message id its return alerts for, whether that return took over the message's arrival alert from the change feed, and when it last changed. Done rows are pruned after 7 days.
 
 ## Change feed
 
@@ -148,7 +149,7 @@ What APNs's answers mean is decided by `apns.Classify`, from one table of Apple'
 
 The alert is recorded in `notified` once APNs has answered 200 to it for at least one device, with the decision's level, reason code and the time. A retry never adds a second record. A push that is `failed` or `unconfirmed` is never recorded, so the list holds only alerts APNs is known to have taken; an `unconfirmed` one it did take is missing from it. With no device registered, or pushes off, nothing alerts and nothing is recorded.
 
-`Notifier.Alert(ctx, messageID, decision)` is the one call that sends a message's alert to every device and records it, for the snooze scheduler to call with a returning thread's newest message id.
+`Notifier.Alert(ctx, messageID, decision)` is the one call that sends a message's alert to every device and records it. `Notifier.SnoozeAlert(ctx, messageID, returnAt, arrival)` is the [snooze](#snooze) scheduler's: the same alert at the normal level with reason code `snooze`. If the change feed had not handled the message before the return took it over (`arrival`), this is the message's one arrival alert, claimed under the same key as the feed's (message, device, `alert`, whoever asks and at whatever level): whichever of the feed and the return claims a device first sends, at its own level, and the other sends nothing. Otherwise the arrival was the feed's, and the return is a reminder claimed under `snooze:<return time>`, once per return and device. Before it claims, it prunes claims past the 7-day retention, as each handled message does, so a feed alert whose `feed_emitted` record has been pruned never silences a return, even after days with no new mail.
 
 ### The provider token
 
@@ -158,9 +159,60 @@ APNs authenticates the service with an ES256 JWT signed with the `.p8` key (head
 
 Pushes log the message id, the push kind, APNs's status and reason, and a device as the first 8 hex digits of its token's SHA-256. Never a device token, the provider token or the key, and never mail.
 
+## Snooze
+
+`service/internal/snooze` runs snoozes (FOUNDING.md, FR-11 to FR-13, and "Snooze to return"). The app takes the thread out of the inbox and labels it `Snoozed` itself, then sends the return time with [`PUT /v1/snoozes/{threadId}`](#put-v1snoozesthreadid). The scheduler then:
+
+1. **Snoozes (FR-11).** It makes sure Gmail has the thread labelled `Snoozed` and out of the inbox, with one `threads.modify`. The app has normally done this already, and repeating it is harmless. If the mailbox has no user label named `Snoozed` (in any case), it creates one.
+2. **Returns (FR-12).** At the return time it reads the thread's message ids and labels (`threads.get`, no content) and picks the message to alert for: the newest one the return brings back (without `INBOX`) that the user neither wrote nor threw away (not `SENT`, `DRAFT`, `TRASH` or `SPAM`). In one transaction it saves that choice on the row and records the messages it brings back as handled by the change feed (below). It then adds `INBOX` and removes `Snoozed` with one `threads.modify`, and once Gmail has accepted that, sends one alert for it through `Notifier.SnoozeAlert` ([Pushes](#pushes)). A thread with no such message, such as one holding only the user's own replies, returns without an alert.
+3. **Cancels (FR-15).** After a `DELETE`, if the thread carries `Snoozed`, it adds `INBOX` and removes `Snoozed`; then the row goes. The app normally did this already, so this too is a safe repeat. A thread without the label is left alone, so a late or repeated cancel never pulls an archived thread back into the inbox.
+4. **Catches up (FR-13).** Its first step at start returns every snooze whose time has passed, before it first waits.
+
+It steps at once on start, at the next return time, when a snooze or cancel arrives, and at least once a minute. Times are absolute instants, kept to the second.
+
+### States, and what a crash leaves
+
+A row moves `pending` (stored, the snooze not yet confirmed in Gmail) to `snoozed`, then at its time to `returned` (Gmail has accepted the return; the alert is still to go) and `done`. A cancel, in any state, makes it `cancelled` (a cancel owed to Gmail) until the scheduler has carried it out. Each move is made only if the row still holds the time and state the scheduler read, so a snooze changed or cancelled meanwhile is left as the app last asked.
+
+**One thread's work never interleaves.** The endpoints only write what the app asked into the row; only the scheduler talks to Gmail, one row at a time. A cancel or a new time that arrives while Gmail is being asked about that thread changes the row; the scheduler's next step, after the call in flight, finds the row changed, leaves it, and does what it now says. So the app's undo can't strand a thread: if the undo's Gmail change comes before the service's FR-11 call and its `DELETE` after, the cancel puts the thread back again.
+
+| The process dies | On restart | Alerts |
+|---|---|---|
+| before Gmail accepted the return | The row is still `snoozed` and overdue, so it returns at once. Gmail's change is repeatable. | one |
+| after Gmail accepted the return, before the row recorded it (or Gmail's answer was lost) | The row is still `snoozed`, so the return runs again. Every message is in the inbox by then, so it alerts for the message it saved on the row before asking Gmail. | one |
+| after Gmail accepted the return, before the alert was claimed | The row is `returned`: only the alert is sent, Gmail isn't asked again. | one |
+| with a cancel owed | The row is `cancelled`, so the cancel is carried out. | none |
+| while the alert was on the wire to APNs | The claim is still open, and the notifier marks it `unconfirmed` at start ([Delivery](#delivery-at-most-once-per-message-and-device)). It is never sent again. | **none**: the thread is back in the inbox with no alert |
+| after APNs took the alert, before the row was marked `done` | The alert's claim is `sent`, so the retry sends nothing. | one |
+
+So a return never alerts a device twice, and the row leaves the snooze list only after Gmail accepts the return. The price, as for every push, is that a crash at the wrong moment can mean a return with no alert. Pushes off, or no device registered, means no alert at all.
+
+A `done` row is kept for 7 days, unlisted, so a repeat of the same thread and time (the app's outbox replaying a request it already sent, FOUNDING.md, "Outbox design") is still one snooze, even after the return.
+
+### Errors
+
+The scheduler classes errors as the change feed does:
+
+Cancels owed are retried in the same way as returns.
+
+- **Signed out:** no request is made; it waits for a sign-in (`auth.Session.Wait`) or a minute, whichever is first. Rows are kept.
+- **Passing** (a network error, a 401 a fresh token didn't cure, a 429, a 5xx, a rate-limit 403, a token endpoint outage, a store error, or APNs busy, unreachable or refusing the service's key): the step stops and waits 5 seconds, doubling to at most 5 minutes, logging one warning per try. The row is never dropped, and an alert that failed this way is retried alone.
+- **404 on the thread:** the thread is gone from Gmail; the row is dropped, logged once, and Gmail isn't asked again.
+- **Any other refusal from Gmail** (a 400, a plain 403): that snooze alone waits, 5 seconds doubling to at most an hour, logging one error per try with the thread id and Gmail's status, while the other snoozes carry on. It is never dropped: it goes through once Gmail takes it, or until the app cancels it or gives it a new time, which ends the wait at once. A 400 also drops the cached `Snoozed` label id, in case the label was deleted, so the next try looks it up or makes it again.
+- **APNs refusing the alert itself** (`PayloadTooLarge` and the like): the alert is given up, logged at error, and the row is `done`. The thread is back; it has no alert.
+
+### Cancel, change, and the change feed
+
+- `DELETE` makes the row a cancel owed, and the scheduler puts the thread back in the inbox if it carries `Snoozed` (above). A cancel that lands during the return means no alert. A cancel for a thread with no snooze is carried out the same way: it is the only way to rescue a thread left labelled `Snoozed` with no row.
+- A new time for a thread, or a snooze after a cancel (even at the same time), replaces the old one and starts over from `pending`, whatever state the old one had reached.
+- The change feed asks Gmail only for messages added to the mailbox (`messageAdded`), so the app's snooze (`INBOX` removed) and the return (`INBOX` added to messages that already exist) never reach the rules. One case would: a message that arrived and was snoozed before the feed read it. The feed reads a message's labels when it handles it, so after the return it would find it in the inbox and alert a second time. Before each return the scheduler therefore records the messages the return brings back (those without `INBOX`) as handled by the feed (`feed_emitted`), before asking Gmail. That record is only a cheap first guard. The feed checks it before it reads the message from Gmail, so a return accepted during that read would still reach the rules. What makes one alert per arrival certain is the claim: when the return's message had not been handled by the feed, the return's alert is that message's arrival alert, under the same claim as the feed's (see [Pushes](#pushes)), so only the first of the two sends. **Which level wins:** the first claim's. If the rules claim first, the alert has their level (a VIP's is time-sensitive); if the return claims first, it is normal. A message the feed handled before the snooze gets the return's own reminder, and its arrival alert stays as it was. Tests pause each side at its worst moment (the feed between its check and its read, the return between choosing and alerting) and count one alert. If that return is then abandoned (a cancel, a 404), the record is harmless: the feed alerts only for a message it finds in the inbox, and one whose snooze was cancelled is back there because the user just put it there.
+- Mail that arrives in a snoozed thread is the feed's. Gmail delivers it with `INBOX`, the thread's older messages stay without it, and the rules decide it as usual, at its own level, even if it lands just before the return or the return then fails. The return still comes at its time and alerts for the newest message it brings back, so no message alerts twice. Ending a snooze when a reply arrives, as Gmail's own snooze does, is not done yet.
+- A test runs the feed, the rules, the notifier and the scheduler against the fake Gmail and the fake APNs for each of these orders of events.
+- A return sends no silent push; the alert's arrival is the app's cue.
+
 ## Shutdown
 
-On SIGTERM or SIGINT the service stops accepting connections, gives in-flight requests up to `PILLAR_SHUTDOWN_TIMEOUT` to finish, logs `stopped` and exits 0. A second signal during that wait kills it at once.
+On SIGTERM or SIGINT the change feed and the snooze scheduler stop at once (a snooze cut off mid-return finishes on the next start), and the service stops accepting connections, gives in-flight requests up to `PILLAR_SHUTDOWN_TIMEOUT` to finish, logs `stopped` and exits 0. A second signal during that wait kills it at once.
 
 ## Sign-in
 
@@ -291,20 +343,42 @@ The weekly list (FR-9): every message that alerted, oldest first, as ids, levels
 
 `?since=` takes an RFC 3339 time. Without it, or earlier than a week ago, the list starts a week ago, since older records are pruned.
 
+### `PUT /v1/snoozes/{threadId}`
+
+Snoozes a thread until a time (FR-11, FR-12). `{threadId}` is a Gmail thread id: 1 to 64 letters, digits, `-` or `_`. The body is JSON, at most 1 KiB:
+
+```json
+{"return_at": "2026-12-09T08:30:00+01:00"}
+```
+
+`return_at` is an RFC 3339 time with an offset (`Z` or `+hh:mm`); fractions of a second are dropped. A time in the past is taken, and the thread returns at once: the app's outbox may deliver a request late, and refusing it would leave the thread out of the inbox. A repeat of the same thread and time changes nothing, even after the snooze has returned (for 7 days); a new time replaces the old. Answers 204. The scheduler then confirms the snooze in Gmail; the endpoint doesn't wait for it, so a Gmail outage never refuses a snooze.
+
+### `DELETE /v1/snoozes/{threadId}`
+
+Cancels a thread's snooze, so it doesn't return or alert, and has the scheduler put the thread back in the inbox if it carries `Snoozed` (FR-15; [Snooze](#snooze)). The app normally did that already. Answers 204, whether or not the thread was snoozed: a thread with no snooze is put back too if it carries the label.
+
+### `GET /v1/snoozes`
+
+The snoozes still to return, soonest first, as thread ids and return times in UTC (FR-15). A thread whose return Gmail has accepted is no longer listed.
+
+```json
+{"snoozes": [{"thread_id": "18c0ffee", "return_at": "2026-12-09T07:30:00Z"}]}
+```
+
 ### Refusals
 
-The four endpoints above share these refusals, as `{"error": "<reason>"}`:
+The endpoints above share these refusals, as `{"error": "<reason>"}`:
 
 | Status | `error` | Why |
 |---|---|---|
 | 400 | `bad_request` | Not one JSON object with only the documented fields. |
-| 400 | `bad_device_id`, `bad_token`, `bad_environment`, `bad_sender`, `bad_since` | That field is malformed. A token must be 64 to 200 hex digits, an even count. |
-| 413 | `body_too_large` | The body is over 4 KiB. |
+| 400 | `bad_device_id`, `bad_token`, `bad_environment`, `bad_sender`, `bad_since`, `bad_thread_id`, `bad_return_at` | That field is malformed. A token must be 64 to 200 hex digits, an even count. |
+| 413 | `body_too_large` | The body is over 4 KiB (1 KiB for a snooze). |
 | 415 | `json_required` | A body's `Content-Type` isn't `application/json`. |
 | 500 | `store_error` | The database failed; the cause is logged. |
 | 503 | `not_configured` | The endpoints weren't wired (tests only). |
 
-**No authentication.** As for sign-in, the boundary is the tailnet (FOUNDING.md, D15): anyone who can reach the service can register a device, which would then get ids and levels but never mail, mute a sender, or read the notified list. Requiring JSON keeps a web page in a tailnet browser from posting cross-site, and `PUT` and `DELETE` need a CORS preflight the service never answers.
+**No authentication.** As for sign-in, the boundary is the tailnet (FOUNDING.md, D15): anyone who can reach the service can register a device, which would then get ids and levels but never mail, mute a sender, read the notified list, or snooze, cancel or list snoozes by thread id. A snooze from someone else could take a thread out of the inbox until its time; it can't read or delete mail. Requiring JSON keeps a web page in a tailnet browser from posting cross-site, and `PUT` and `DELETE` need a CORS preflight the service never answers.
 
 ## Egress allow list
 
