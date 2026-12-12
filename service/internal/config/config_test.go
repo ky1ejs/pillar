@@ -18,24 +18,25 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.ListenAddr != ":8080" || c.LogLevel != slog.LevelInfo || c.ShutdownTimeout != 10*time.Second ||
-		c.DBPath != "/data/pillar.db" || c.PollInterval != 30*time.Second {
+		c.DBPath != "/data/pillar.db" || c.PollInterval != 30*time.Second || c.FeedMaxAttempts != 5 {
 		t.Errorf("defaults = %+v", c)
 	}
 }
 
 func TestReadsEnvironment(t *testing.T) {
 	c, err := Load(env(map[string]string{
-		"PILLAR_LISTEN_ADDR":      "127.0.0.1:9000",
-		"PILLAR_LOG_LEVEL":        "DEBUG",
-		"PILLAR_SHUTDOWN_TIMEOUT": "3s",
-		"PILLAR_DB_PATH":          "/tmp/x.db",
-		"PILLAR_POLL_INTERVAL":    "1m",
+		"PILLAR_LISTEN_ADDR":       "127.0.0.1:9000",
+		"PILLAR_LOG_LEVEL":         "DEBUG",
+		"PILLAR_SHUTDOWN_TIMEOUT":  "3s",
+		"PILLAR_DB_PATH":           "/tmp/x.db",
+		"PILLAR_POLL_INTERVAL":     "1m",
+		"PILLAR_FEED_MAX_ATTEMPTS": "3",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.ListenAddr != "127.0.0.1:9000" || c.LogLevel != slog.LevelDebug || c.ShutdownTimeout != 3*time.Second ||
-		c.DBPath != "/tmp/x.db" || c.PollInterval != time.Minute {
+		c.DBPath != "/tmp/x.db" || c.PollInterval != time.Minute || c.FeedMaxAttempts != 3 {
 		t.Errorf("config = %+v", c)
 	}
 }
@@ -48,9 +49,18 @@ func TestRejectsBadValues(t *testing.T) {
 		{"PILLAR_SHUTDOWN_TIMEOUT": "-1s"},
 		{"PILLAR_POLL_INTERVAL": "often"},
 		{"PILLAR_POLL_INTERVAL": "100ms"},
+		{"PILLAR_FEED_MAX_ATTEMPTS": "0"},
+		{"PILLAR_FEED_MAX_ATTEMPTS": "-1"},
+		{"PILLAR_FEED_MAX_ATTEMPTS": "abc"},
 	} {
-		if _, err := Load(env(m)); err == nil {
+		_, err := Load(env(m))
+		if err == nil {
 			t.Errorf("%v accepted", m)
+		}
+		for k := range m {
+			if err != nil && !strings.Contains(err.Error(), k) {
+				t.Errorf("%v: error %q does not name %s", m, err, k)
+			}
 		}
 	}
 }

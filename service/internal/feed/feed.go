@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/ky1ejs/pillar/service/internal/gmail"
@@ -225,15 +226,25 @@ func (f *Feed) emit(ctx context.Context, id string) (bool, error) {
 	return true, nil
 }
 
-// failed deals with a message that failed with err. A retryable error, a
-// sign-out or a cancelled context says nothing about the message, so it is
-// returned as it is and not counted. Any other error counts one attempt; at
-// MaxAttempts the message is recorded as skipped and nil is returned, so the
-// poll goes on. The log line carries ids and the reason code only, never err,
-// which could quote the message.
+// failed deals with a message that failed with err. Only an error that is
+// known to be about the message counts one attempt: a handler error, or an
+// HTTP answer from Gmail that is a 4xx other than 404 and is not Retryable.
+// Anything else says nothing about the message and is returned as it is: a
+// retryable error, a sign-out, a cancelled context (checked on ctx itself too,
+// since a handler may not wrap context.Canceled), and any error that is not
+// an answer from Gmail, such as a response body cut off mid-read or a token
+// error. At MaxAttempts the message is recorded as skipped and nil is returned,
+// so the poll goes on. The log line carries ids and the reason code only,
+// never err, which could quote the message.
 func (f *Feed) failed(ctx context.Context, id, reason string, err error) error {
-	if gmail.Retryable(err) || errors.Is(err, token.ErrSignedOut) || errors.Is(err, context.Canceled) {
+	if ctx.Err() != nil || gmail.Retryable(err) || errors.Is(err, token.ErrSignedOut) || errors.Is(err, context.Canceled) {
 		return err
+	}
+	if reason == "metadata_error" {
+		var api *gmail.APIError
+		if !errors.As(err, &api) || api.Status < 400 || api.Status >= 500 || api.Status == http.StatusNotFound {
+			return err
+		}
 	}
 	n, serr := f.Store.RecordFailure(ctx, id, f.now())
 	if serr != nil {

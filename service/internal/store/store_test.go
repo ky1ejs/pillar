@@ -122,3 +122,64 @@ func TestEmittedAndPrune(t *testing.T) {
 		}
 	}
 }
+
+func TestFailuresAndSkips(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "pillar.db")
+	s := open(t, path)
+	t0 := time.Unix(1_000_000, 0)
+
+	for want := 1; want <= 3; want++ {
+		if n, err := s.RecordFailure(ctx, "m1", t0); err != nil || n != want {
+			t.Fatalf("RecordFailure = %d, %v; want %d", n, err, want)
+		}
+	}
+	if n, _ := s.RecordFailure(ctx, "m2", t0); n != 1 {
+		t.Errorf("a second message starts at %d, want 1", n)
+	}
+	if _, ok, err := s.Skipped(ctx, "m1"); ok || err != nil {
+		t.Fatalf("Skipped before Skip = %v, %v", ok, err)
+	}
+	if err := s.Skip(ctx, "m1", "handler_error", t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Skip(ctx, "m1", "other", t0); err != nil { // a second skip changes nothing
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// Counts and skips survive a reopen; Skip cleared m1's count.
+	s = open(t, path)
+	if r, ok, err := s.Skipped(ctx, "m1"); err != nil || !ok || r != "handler_error" {
+		t.Fatalf("Skipped = %q, %v, %v", r, ok, err)
+	}
+	if n, _ := s.RecordFailure(ctx, "m1", t0); n != 1 {
+		t.Errorf("count after Skip = %d, want 1", n)
+	}
+	if n, _ := s.RecordFailure(ctx, "m2", t0); n != 2 {
+		t.Errorf("m2 count after reopen = %d, want 2", n)
+	}
+
+	// Prune drops what is older than the cutoff and keeps the rest.
+	if err := s.Skip(ctx, "new1", "handler_error", t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecordFailure(ctx, "new2", t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PruneFailures(ctx, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.Skipped(ctx, "m1"); ok {
+		t.Error("old skip survived the prune")
+	}
+	if _, ok, _ := s.Skipped(ctx, "new1"); !ok {
+		t.Error("new skip was pruned")
+	}
+	if n, _ := s.RecordFailure(ctx, "m2", t0.Add(time.Hour)); n != 1 {
+		t.Errorf("old failure count survived the prune: %d", n)
+	}
+	if n, _ := s.RecordFailure(ctx, "new2", t0.Add(time.Hour)); n != 2 {
+		t.Errorf("new failure count was pruned: %d", n)
+	}
+}

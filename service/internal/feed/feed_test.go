@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -293,10 +294,9 @@ func TestKeepsFailingMessageIsSkippedAndLaterMailFlows(t *testing.T) {
 		t.Errorf("Skipped(bad1) = %q, %v, %v", reason, ok, err)
 	}
 
-	// After a restart, with the handler healthy again, it is never emitted.
 	h.reopen()
-	h.fail = ""
 	h.gmail.Deliver(msg("next1", "INBOX"))
+	h.fail = ""
 	h.poll()
 	if got := h.emitted(); !slices.Equal(got, []string{"good1", "next1"}) {
 		t.Errorf("emitted %v, want [good1 next1]", got)
@@ -310,6 +310,102 @@ func TestKeepsFailingMessageIsSkippedAndLaterMailFlows(t *testing.T) {
 		if strings.Contains(out, s) {
 			t.Errorf("logs carry %q:\n%s", s, out)
 		}
+	}
+}
+
+// The poll that skips bad1 must not store the history id, so that bad1 is
+// listed again after a restart and only the skipped record keeps it back.
+func TestSkippedMessageIsNotOfferedAgainAfterARestart(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("bad1", "INBOX"))
+	h.gmail.Deliver(msg("late1", "INBOX"))
+	h.fail = "bad1"
+	before := h.storedHistoryID()
+	f := h.feed()
+	f.MaxAttempts = 2
+	if err := f.Poll(context.Background()); err == nil {
+		t.Fatal("first poll succeeded")
+	}
+	// history.list and bad1 pass; late1's messages.get is retryable, so the
+	// poll ends before the history id is stored.
+	h.gmail.FailNext(0, 0, http.StatusTooManyRequests)
+	if err := f.Poll(context.Background()); !gmail.Retryable(err) {
+		t.Fatalf("second poll: %v, want a retryable error", err)
+	}
+	if r, ok, _ := h.store.Skipped(context.Background(), "bad1"); !ok || r != "handler_error" {
+		t.Fatalf("bad1 not skipped: %q, %v", r, ok)
+	}
+	if got := h.storedHistoryID(); got != before {
+		t.Fatalf("history id moved to %q, want %q", got, before)
+	}
+
+	h.reopen()
+	h.fail = "" // the handler would take bad1 now
+	f = h.feed()
+	f.MaxAttempts = 2
+	if err := f.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.emitted(); !slices.Equal(got, []string{"late1"}) {
+		t.Errorf("emitted %v, want [late1]", got)
+	}
+}
+
+// A response body that breaks off mid-read is a network error, not a fault of
+// the message, though gmail.Retryable does not class it.
+type cutBody struct{ http.RoundTripper }
+
+func (c cutBody) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := c.RoundTripper.RoundTrip(r)
+	if err == nil && strings.Contains(r.URL.Path, "/messages/") {
+		resp.Body.Close()
+		resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(`{"id":"cut1","labelIds":["INB`), errReader{}))
+	}
+	return resp, err
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestCutOffResponseNeverCountsTowardTheLimit(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("cut1", "INBOX"))
+	hc := h.gmail.Server.Client()
+	f := h.feed()
+	f.Gmail = gmail.New(&http.Client{Transport: cutBody{hc.Transport}}, h.gmail.BaseURL(), gmailtest.Tokens{})
+	for i := 0; i < 3*DefaultMaxAttempts; i++ {
+		if err := f.Poll(context.Background()); err == nil {
+			t.Fatal("poll succeeded on a cut-off response")
+		}
+	}
+	if _, ok, _ := h.store.Skipped(context.Background(), "cut1"); ok {
+		t.Fatal("a message was skipped on a cut-off response")
+	}
+	h.poll() // the network recovers
+	if got := h.emitted(); !slices.Equal(got, []string{"cut1"}) {
+		t.Errorf("emitted %v, want [cut1]", got)
+	}
+}
+
+func TestCancelledContextNeverCountsTowardTheLimit(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("c1", "INBOX"))
+	ctx, cancel := context.WithCancel(context.Background())
+	f := h.feed()
+	f.MaxAttempts = 1
+	f.Handle = func(context.Context, gmail.Message) error {
+		cancel()
+		return errors.New("interrupted") // does not wrap context.Canceled
+	}
+	if err := f.Poll(ctx); err == nil {
+		t.Fatal("poll succeeded")
+	}
+	if _, ok, _ := h.store.Skipped(context.Background(), "c1"); ok {
+		t.Fatal("skipped on a cancelled context")
 	}
 }
 
