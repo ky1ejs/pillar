@@ -112,16 +112,30 @@ func (s *Store) GetSnooze(ctx context.Context, threadID string) (Snooze, bool, e
 }
 
 // AdvanceSnooze moves z to state to, with messageID, only if its row still
-// holds z's return time and state. It reports whether it moved.
+// holds z's return time and state. It reports whether it moved. A move
+// takes the next number in the store's event order (SeqKey), so the push
+// claims made since it can be told from those made before, whatever the
+// wall clock read.
 func (s *Store) AdvanceSnooze(ctx context.Context, z Snooze, to, messageID string, now time.Time) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
-		"UPDATE snoozes SET state = ?, message_id = ?, updated_at = ? WHERE thread_id = ? AND return_at = ? AND state = ?",
-		to, messageID, now.Unix(), z.ThreadID, z.ReturnAt.Unix(), z.State)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	defer tx.Rollback()
+	seq, err := nextSeq(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx,
+		"UPDATE snoozes SET state = ?, message_id = ?, updated_at = ?, moved_seq = ? WHERE thread_id = ? AND return_at = ? AND state = ?",
+		to, messageID, now.Unix(), seq, z.ThreadID, z.ReturnAt.Unix(), z.State)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // ChooseReturn readies z's return, in one transaction, if z's row still

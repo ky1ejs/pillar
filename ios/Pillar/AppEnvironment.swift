@@ -1,0 +1,120 @@
+import Foundation
+
+/// Builds the app's sign-in from its config, or, in Debug builds, from fakes a launch argument selects.
+@MainActor
+enum AppEnvironment {
+    /// Debug builds only: `--pillar-fake-auth=<mode>` runs sign-in on fakes, never reaching Google or the service.
+    /// Modes: `signed-out` (sign-in succeeds), `signed-in` (a session is restored, the service linked),
+    /// `signed-in-expired` (a session is restored whose owed code expired before a relaunch, so the service isn't
+    /// linked), `link-other-account` (as `signed-in-expired`, and Link picks another Google account), `offline` (a
+    /// session is kept but Google can't be reached), `sign-in-fails`, `not-configured`. `--pillar-fake-service=unreachable` makes
+    /// the fake service unreachable; `--pillar-fake-service=refuses` makes it refuse the first code.
+    static let fakeAuthArgument = "--pillar-fake-auth="
+    static let fakeServiceArgument = "--pillar-fake-service="
+
+    /// Set by XCTest in the process that hosts unit tests.
+    static let testHostVariable = "XCTestConfigurationFilePath"
+
+    /// Whether this process hosts unit tests. Tests never reach Google, the service or the real Keychain, so the
+    /// host runs on the fakes even when a local config holds real client IDs.
+    static func isTestHost(_ environment: [String: String]) -> Bool {
+        environment[testHostVariable] != nil
+    }
+
+    /// Builds the real Google client. Only the app's own launch calls it; no test does, since building
+    /// `GoogleSDKClient` sets up `GIDSignIn.sharedInstance`, which reads and writes the Keychain and UserDefaults.
+    typealias GoogleClientFactory = @MainActor (GoogleConfig) -> any GoogleSignInClient
+
+    /// - Parameters:
+    ///   - onSignOut: clears what the app keeps for the account; the local store wires its clear here.
+    ///   - makeGoogle: builds the Google client for a configured build. Tests pass their own, so they can check
+    ///     this branch without building the SDK.
+    static func makeAuth(
+        arguments: [String],
+        info: [String: Any],
+        environment: [String: String],
+        onSignOut: @escaping SignOutHook,
+        makeGoogle: GoogleClientFactory = { GoogleSDKClient(config: $0) }
+    ) -> AuthModel {
+        #if DEBUG
+        if let mode = value(of: fakeAuthArgument, in: arguments) {
+            return makeFakeAuth(mode: mode, service: value(of: fakeServiceArgument, in: arguments), onSignOut: onSignOut)
+        }
+        if isTestHost(environment) {
+            return makeFakeAuth(mode: "signed-out", service: nil, onSignOut: onSignOut)
+        }
+        #endif
+        switch AppConfig.load(from: info) {
+        case .failure(let problem):
+            return AuthModel(setup: .notConfigured(problem), secrets: InMemorySecretStore(), onSignOut: onSignOut)
+        case .success(let config):
+            return AuthModel(
+                setup: .configured(
+                    google: makeGoogle(config.google),
+                    service: HTTPMailServiceClient(baseURL: config.serviceBaseURL)
+                ),
+                secrets: KeychainSecretStore(service: KeychainSecretStore.appService),
+                onSignOut: onSignOut
+            )
+        }
+    }
+
+    private static func value(of prefix: String, in arguments: [String]) -> String? {
+        arguments.last { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+    }
+
+    #if DEBUG
+    private static func makeFakeAuth(mode: String, service: String?, onSignOut: @escaping SignOutHook) -> AuthModel {
+        if mode == "not-configured" {
+            return AuthModel(
+                setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)),
+                secrets: InMemorySecretStore(),
+                onSignOut: onSignOut
+            )
+        }
+        let google = FakeGoogleSignInClient()
+        let secrets = InMemorySecretStore()
+        func keep(_ handOff: KeptSession.HandOff) {
+            let record = KeptSession(account: FakeGoogleSignInClient.account, handOff: handOff)
+            try? secrets.write(try JSONEncoder().encode(record), for: AuthModel.sessionKey)
+        }
+        let offline = GoogleSignInClientError.unavailable(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        switch mode {
+        case "signed-in":
+            google.restoreResult = .success(true)
+            keep(.linked)
+        case "signed-in-expired":
+            google.restoreResult = .success(true)
+            keep(.notLinked(AuthModel.expiredReason))
+        case "link-other-account":
+            google.restoreResult = .success(true)
+            keep(.notLinked(AuthModel.expiredReason))
+            google.signInResult = .success(GoogleSignInResult(
+                serverAuthCode: "fake-other-server-auth-code",
+                account: FakeGoogleSignInClient.otherAccount
+            ))
+        case "offline":
+            // A kept session whose restore can't reach Google.
+            google.restoreResult = .failure(offline)
+            keep(.linked)
+            google.accessTokenResult = .failure(offline)
+        case "sign-in-fails":
+            google.signInResult = .failure(offline)
+        default:
+            break
+        }
+        let answers: [MailServiceError?] = switch service {
+        case "unreachable": [.unreachable]
+        // Refuses the first code, then takes the next, so linking again from Settings works.
+        case "refuses": [.refused(status: 400, reason: "code_rejected"), nil]
+        default: []
+        }
+        let fakeService = FakeMailServiceClient(answers: answers)
+        return AuthModel(
+            setup: .configured(google: google, service: fakeService),
+            secrets: secrets,
+            onSignOut: onSignOut
+        )
+    }
+    #endif
+}
