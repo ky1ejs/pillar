@@ -390,22 +390,27 @@ func TestCutOffResponseNeverCountsTowardTheLimit(t *testing.T) {
 	}
 }
 
+// doneCtx reports a cancelled context through Err only, so the store, which
+// waits on Done, still works and only the feed's own check can tell.
+type doneCtx struct{ context.Context }
+
+func (doneCtx) Err() error { return context.Canceled }
+
 func TestCancelledContextNeverCountsTowardTheLimit(t *testing.T) {
 	h := newHarness(t)
-	h.poll()
-	h.gmail.Deliver(msg("c1", "INBOX"))
-	ctx, cancel := context.WithCancel(context.Background())
 	f := h.feed()
 	f.MaxAttempts = 1
-	f.Handle = func(context.Context, gmail.Message) error {
-		cancel()
-		return errors.New("interrupted") // does not wrap context.Canceled
-	}
-	if err := f.Poll(ctx); err == nil {
-		t.Fatal("poll succeeded")
+	f.defaults()
+	// An error that does not wrap context.Canceled, while ctx is done.
+	err := f.failed(doneCtx{context.Background()}, "c1", "handler_error", errors.New("interrupted"))
+	if err == nil {
+		t.Fatal("failed swallowed the error")
 	}
 	if _, ok, _ := h.store.Skipped(context.Background(), "c1"); ok {
-		t.Fatal("skipped on a cancelled context")
+		t.Error("skipped on a cancelled context")
+	}
+	if n, _ := h.store.RecordFailure(context.Background(), "c1", time.Now()); n != 1 {
+		t.Errorf("an attempt was counted on a cancelled context: next count %d, want 1", n)
 	}
 }
 
