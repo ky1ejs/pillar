@@ -162,7 +162,8 @@ public final class MailStore: Sendable {
         ValueObservation.tracking(InboxThread.fetchInbox)
     }
 
-    /// One thread's messages, oldest first. Empty when the store has no such thread.
+    /// One thread's messages, oldest first, leaving out trashed, spam and draft messages. Empty when the store
+    /// has no such thread.
     public static func thread(id threadID: String) -> ValueObservation<ValueReducers.Fetch<[Message]>> {
         ValueObservation.tracking { db in try fetchThreadMessages(threadID, db) }
     }
@@ -174,16 +175,21 @@ public final class MailStore: Sendable {
 
     // MARK: Helpers
 
+    /// The messages a thread shows, oldest first. Like the thread's inbox row, this leaves out messages labelled
+    /// `TRASH`, `SPAM` or `DRAFT` (`ThreadSummary.hiddenLabelIDs` says why).
     static func fetchThreadMessages(_ threadID: String, _ db: Database) throws -> [Message] {
+        let hidden = StatementArguments(ThreadSummary.hiddenLabelIDs)
         let records = try MessageRecord.fetchAll(db, sql: """
-            SELECT * FROM \(Schema.Table.message) WHERE threadId = ? ORDER BY internalDate, id
-            """, arguments: [threadID])
+            SELECT m.* FROM \(Schema.Table.message) m
+            WHERE m.threadId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+            ORDER BY m.internalDate, m.id
+            """, arguments: StatementArguments([threadID]) + hidden)
         var labels: [String: Set<String>] = [:]
         let labelRows = try Row.fetchCursor(db, sql: """
             SELECT ml.messageId, ml.labelId
             FROM \(Schema.Table.messageLabel) ml JOIN \(Schema.Table.message) m ON m.id = ml.messageId
-            WHERE m.threadId = ?
-            """, arguments: [threadID])
+            WHERE m.threadId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+            """, arguments: StatementArguments([threadID]) + hidden)
         while let row = try labelRows.next() {
             labels[row["messageId"], default: []].insert(row["labelId"])
         }

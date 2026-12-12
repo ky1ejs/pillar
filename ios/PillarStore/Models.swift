@@ -93,6 +93,11 @@ public struct Label: Sendable, Hashable, Identifiable {
     public static let inboxID = "INBOX"
     /// Gmail's id for the label that marks a message unread.
     public static let unreadID = "UNREAD"
+    /// Gmail's ids for trashed, spam and draft messages. A thread's inbox row and its message list leave these
+    /// messages out (see `ThreadSummary.hiddenLabelIDs`).
+    public static let trashID = "TRASH"
+    public static let spamID = "SPAM"
+    public static let draftID = "DRAFT"
 
     public var id: String
     public var name: String
@@ -171,7 +176,8 @@ public struct SyncBatch: Sendable {
     }
 }
 
-/// One row of the inbox list: a thread with at least one message labelled `INBOX`.
+/// One row of the inbox list: a thread with at least one message labelled `INBOX`. It summarises the messages the
+/// thread shows, so trashed, spam and draft messages count for nothing here.
 public struct InboxThread: Sendable, Hashable, Identifiable {
     /// Gmail's thread id.
     public var id: String

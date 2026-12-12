@@ -121,15 +121,21 @@ extension InboxThread: FetchableRecord {
         isUnread = row["isUnread"]
     }
 
-    /// The inbox list: threads with a message labelled `INBOX`, newest message first. `MailStore.inbox` observes
-    /// this query.
+    /// The inbox list query: threads with a message labelled `INBOX`, newest message first.
+    ///
+    /// `isInInbox = 1` is written as a comparison because SQLite only uses an index for one: a bare
+    /// `WHERE isInInbox` scans every thread, archived ones too. With the comparison, SQLite walks
+    /// `thread_on_isInInbox_lastMessageDate_id` backwards and needs no sort. A test asserts that plan.
+    static let inboxSQL = """
+        SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread
+        FROM thread
+        WHERE isInInbox = 1
+        ORDER BY lastMessageDate DESC, id DESC
+        """
+
+    /// The inbox list. `MailStore.inbox` observes this query.
     static func fetchInbox(_ db: Database) throws -> [InboxThread] {
-        try InboxThread.fetchAll(db, sql: """
-            SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread
-            FROM thread
-            WHERE isInInbox
-            ORDER BY lastMessageDate DESC, id DESC
-            """)
+        try InboxThread.fetchAll(db, sql: inboxSQL)
     }
 }
 

@@ -3,6 +3,24 @@ import GRDB
 /// Keeps a `thread` row's summary columns in step with its messages. Every write that changes a thread's
 /// messages or their labels calls `refresh` in the same transaction.
 enum ThreadSummary {
+    /// Messages with any of these labels are left out of a thread's inbox row (count, subject, snippet, date,
+    /// senders, unread, in inbox) and its message list (`MailStore.thread(id:)`):
+    /// - `TRASH`: Gmail deletes a message by adding this label, so a deleted reply stays in its thread.
+    /// - `SPAM`: spam is never shown as part of a conversation.
+    /// - `DRAFT`: drafts belong to compose, a later goal. Until then they are not shown and not counted.
+    /// The messages stay stored, so a later Trash, Spam or Drafts view can read them.
+    static let hiddenLabelIDs = [Label.trashID, Label.spamID, Label.draftID]
+
+    /// A condition, for `message` aliased as `alias`, that holds for messages a thread shows. Bind
+    /// `hiddenLabelIDs` to its placeholders.
+    static func shownMessageCondition(alias: String) -> String {
+        let placeholders = hiddenLabelIDs.map { _ in "?" }.joined(separator: ", ")
+        return """
+            NOT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) hidden
+                        WHERE hidden.messageId = \(alias).id AND hidden.labelId IN (\(placeholders)))
+            """
+    }
+
     /// Joins sender names in the `senderNames` column. A control character no display name contains; one that
     /// did would have it removed.
     static let separator: Character = "\u{1F}"
@@ -22,18 +40,24 @@ enum ThreadSummary {
             arguments: [threadID])
     }
 
-    /// Recomputes the thread's summary from its messages, or deletes the thread when it has none left.
+    /// Recomputes the thread's summary from the messages it shows, or deletes the thread when it has no messages
+    /// stored at all. A thread whose messages are all hidden keeps its row, with an empty summary, out of the
+    /// inbox.
     static func refresh(_ threadID: String, _ db: Database) throws {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT subject, snippet, fromName, fromAddress, internalDate
-            FROM \(Schema.Table.message)
-            WHERE threadId = ?
-            ORDER BY internalDate, id
-            """, arguments: [threadID])
-        guard let first = rows.first, let last = rows.last else {
+        let stored = try Int.fetchOne(
+            db, sql: "SELECT COUNT(*) FROM \(Schema.Table.message) WHERE threadId = ?", arguments: [threadID]) ?? 0
+        guard stored > 0 else {
             try db.execute(sql: "DELETE FROM \(Schema.Table.thread) WHERE id = ?", arguments: [threadID])
             return
         }
+
+        let hidden = StatementArguments(hiddenLabelIDs)
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT m.subject, m.snippet, m.fromName, m.fromAddress, m.internalDate
+            FROM \(Schema.Table.message) m
+            WHERE m.threadId = ? AND \(shownMessageCondition(alias: "m"))
+            ORDER BY m.internalDate, m.id
+            """, arguments: StatementArguments([threadID]) + hidden)
 
         var senderNames: [String] = []
         for row in rows {
@@ -44,10 +68,11 @@ enum ThreadSummary {
         let flags = try Row.fetchOne(db, sql: """
             SELECT
               EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) ml JOIN \(Schema.Table.message) m ON m.id = ml.messageId
-                      WHERE m.threadId = ?1 AND ml.labelId = ?2) AS isUnread,
+                      WHERE m.threadId = ? AND ml.labelId = ? AND \(shownMessageCondition(alias: "m"))) AS isUnread,
               EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) ml JOIN \(Schema.Table.message) m ON m.id = ml.messageId
-                      WHERE m.threadId = ?1 AND ml.labelId = ?3) AS isInInbox
-            """, arguments: [threadID, Label.unreadID, Label.inboxID])
+                      WHERE m.threadId = ? AND ml.labelId = ? AND \(shownMessageCondition(alias: "m"))) AS isInInbox
+            """, arguments: StatementArguments([threadID, Label.unreadID]) + hidden
+                + StatementArguments([threadID, Label.inboxID]) + hidden)
 
         try db.execute(sql: """
             UPDATE \(Schema.Table.thread)
@@ -55,10 +80,10 @@ enum ThreadSummary {
                 isUnread = ?, isInInbox = ?
             WHERE id = ?
             """, arguments: [
-                first["subject"] as String,
-                last["snippet"] as String,
+                rows.first?["subject"] as String? ?? "",
+                rows.last?["snippet"] as String? ?? "",
                 joinSenderNames(senderNames),
-                last["internalDate"] as Int64,
+                rows.last?["internalDate"] as Int64? ?? 0,
                 rows.count,
                 flags?["isUnread"] as Bool? ?? false,
                 flags?["isInInbox"] as Bool? ?? false,

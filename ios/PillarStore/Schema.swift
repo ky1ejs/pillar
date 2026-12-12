@@ -31,8 +31,9 @@ enum Schema {
                 t.column("isUnread", .boolean).notNull().defaults(to: false)
                 t.column("isInInbox", .boolean).notNull().defaults(to: false)
             }
-            try db.create(index: "thread_on_isInInbox_lastMessageDate", on: Table.thread,
-                          columns: ["isInInbox", "lastMessageDate"])
+            // Serves the inbox query (InboxThread.inboxSQL) with no sort, including its id tie-break.
+            try db.create(index: "thread_on_isInInbox_lastMessageDate_id", on: Table.thread,
+                          columns: ["isInInbox", "lastMessageDate", "id"])
 
             try db.create(table: Table.message) { t in
                 t.primaryKey("id", .text).check { length($0) > 0 }

@@ -238,4 +238,50 @@ struct InboxObservationTests {
         let back = try await nextValue(&inbox) { $0.count == 2 }
         #expect(back.map(\.id) == ["t1", "t2"])
     }
+
+    @Test(arguments: [Label.trashID, Label.spamID, Label.draftID])
+    func aHiddenMessageIsLeftOutOfItsThread(label: String) async throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("m1", thread: "t1", minutes: 0, from: Fixtures.ada, subject: "Plans"),
+            Fixtures.message("m2", thread: "t1", minutes: 10, from: Fixtures.bruno, subject: "Re: Plans"),
+        ]))
+        var inbox = MailStore.inbox.values(in: store.reader).makeAsyncIterator()
+        var thread = MailStore.thread(id: "t1").values(in: store.reader).makeAsyncIterator()
+        #expect(try await inbox.next()?.first?.messageCount == 2)
+        #expect(try await thread.next()?.count == 2)
+
+        // The newer message gets the label (and is unread): the row falls back to the older one.
+        try store.apply(SyncBatch(labelChanges: [LabelChange(messageID: "m2", added: [label, Label.unreadID])]))
+        let row = try #require(try await nextValue(&inbox) { $0.first?.messageCount == 1 }.first)
+        #expect(row == InboxThread(
+            id: "t1", subject: "Plans", snippet: "Snippet of m1", senderNames: ["Ada Fernsby"],
+            lastMessageDate: Fixtures.start, messageCount: 1, isUnread: false))
+        #expect(try await nextValue(&thread) { $0.count == 1 }.map(\.id) == ["m1"])
+
+        // With the label on the thread's last shown message too, the thread leaves the inbox and shows nothing,
+        // though its messages stay stored.
+        try store.apply(SyncBatch(labelChanges: [LabelChange(messageID: "m1", added: [label])]))
+        #expect(try await nextValue(&inbox) { $0.isEmpty }.isEmpty)
+        #expect(try await nextValue(&thread) { $0.isEmpty }.isEmpty)
+        #expect(try await store.reader.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message") } == 2)
+
+        // Taking the label off brings both back.
+        try store.apply(SyncBatch(labelChanges: [
+            LabelChange(messageID: "m1", removed: [label]),
+            LabelChange(messageID: "m2", removed: [label]),
+        ]))
+        #expect(try await nextValue(&inbox) { $0.first?.messageCount == 2 }.first?.snippet == "Snippet of m2")
+    }
+
+    @Test func theInboxQueryReadsTheIndexWithoutAScanOrSort() throws {
+        let store = try MailStore.inMemory()
+        let plan = try store.reader.read { db in
+            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + InboxThread.inboxSQL).map { $0["detail"] as String }
+        }
+        #expect(plan.contains { $0.contains("SEARCH thread USING INDEX thread_on_isInInbox_lastMessageDate_id (isInInbox=?)") },
+                "plan: \(plan)")
+        #expect(!plan.contains { $0.contains("SCAN") }, "plan: \(plan)")
+        #expect(!plan.contains { $0.contains("TEMP B-TREE") }, "plan: \(plan)")
+    }
 }
