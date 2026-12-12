@@ -491,6 +491,117 @@ func TestExceptionDetection(t *testing.T) {
 	}
 }
 
+// TestSubjectCorpus is the specification of DR rule 3's exceptions: one row per
+// subject, each with its sender and Gmail category, run through the whole
+// rules. Add a row for every subject a review or a real misjudgement turns up,
+// then change the patterns until every row passes. Every sender is a stranger
+// on example.com, so only rule 3 and what follows it can decide.
+func TestSubjectCorpus(t *testing.T) {
+	const (
+		plain   = "Example <alerts@example.com>"
+		noRepl  = "Example <noreply@example.com>"
+		promos  = "CATEGORY_PROMOTIONS"
+		updates = "CATEGORY_UPDATES"
+	)
+	code := Decision{Normal, ReasonSignInCode}
+	book := Decision{Normal, ReasonBooking}
+	quiet := Decision{Silent, ReasonNoRule}
+	quietNoReply := Decision{Silent, ReasonNoReply}
+	quietPromo := Decision{Silent, ReasonBulkCategory}
+	rows := []struct {
+		subject, from, label string
+		want                 Decision
+	}{
+		// Sign-in codes: a word that says what the code is for, before "code".
+		{"Your verification code", noRepl, "", code},
+		{"Your security code", noRepl, "", code},
+		{"Your Example sign-in code", plain, "", code},
+		{"Your login code for Example", noRepl, "", code},
+		{"Your access code", noRepl, "", code},
+		{"Your one-time passcode", noRepl, "", code},
+		{"Your 2FA code", noRepl, "", code},
+		{"Your two-factor code", noRepl, "", code},
+		{"Your one-time password", noRepl, "", code},
+		{"OTP 482913", noRepl, "", code},
+		{"Your verification code", noRepl, updates, code},
+		{"Your verification code", plain, promos, code},
+		// Brand names that hold an offer word.
+		{"Your Example Deals verification code", noRepl, "", code},
+		{"Your Example Offers login code", noRepl, "", code},
+		{"SaveMore Example security code", noRepl, "", code},
+		{"Save Example sign-in code: 482913", noRepl, "", code},
+		// Digits first, and a bare "your code".
+		{"482913 is your code", noRepl, "", code},
+		{"482913 is your Example login code", noRepl, updates, code},
+		{"123-456 is your Example verification code", noRepl, "", code},
+		{"123 456 is your code", noRepl, "", code},
+		{"Your code is 482913", noRepl, "", code},
+		{"Your code is 123-456", noRepl, "", code},
+		{"Your Example code: 482913", noRepl, "", code},
+		{"Your passcode is 4829", noRepl, "", code},
+		// Codes that are not for signing in.
+		{"Your order code 12345678", plain, "", quiet},
+		{"Your order code is 12345678", plain, "", quiet},
+		{"Your tracking code 12345678", noRepl, "", quietNoReply},
+		{"Your gift card code 1234", plain, "", quiet},
+		{"Your gift card code is 12345678", plain, "", quiet},
+		{"Your Zip code 94107 delivery update", plain, "", quiet},
+		{"Your post code is 94107", plain, "", quiet},
+		{"Your promo code is 123456", plain, promos, quietPromo},
+		{"Your discount code is 2024", plain, promos, quietPromo},
+		{"Your referral code is 482913", plain, "", quiet},
+		{"Use code SAVE20 at checkout", plain, promos, quietPromo},
+		{"Codes for 20% off", plain, promos, quietPromo},
+		{"Change your passcode settings", plain, "", quiet},
+		{"Topic: login trouble", plain, "", quiet},
+
+		// Bookings.
+		{"Booking confirmed: London to Leeds", noRepl, "", book},
+		{"Your flight is confirmed", noRepl, "", book},
+		{"Your hotel booking confirmation", plain, promos, book},
+		{"Confirmation of your stay at Hotel Example", plain, promos, book},
+		{"Reservation confirmation #A1B2C3", noRepl, "", book},
+		{"Your reservation at Example Bistro is confirmed", noRepl, "", book},
+		{"Confirmed: your table for two", plain, "", book},
+		{"Your train tickets", noRepl, "", book},
+		{"Your boarding pass for EX123", noRepl, updates, book},
+		{"Your appointment is confirmed", noRepl, "", book},
+		{"Appointment confirmation: Dr Example", noRepl, "", book},
+		{"Your itinerary for Friday", plain, "", book},
+		{"Your itinerary has changed", noRepl, "", book},
+		{"Flight change: EX123 now departs at 9:40", noRepl, "", book},
+		// "Save" in a confirmation that is not an offer.
+		{"Your booking is confirmed - save time and check in online", noRepl, "", book},
+		{"Your reservation is confirmed. Save the date!", noRepl, "", book},
+		// Offers and prompts to book.
+		{"Your booking could be cheaper", plain, promos, quietPromo},
+		{"Book now and save", plain, promos, quietPromo},
+		{"Complete your booking and save 20%", plain, promos, quietPromo},
+		{"Your trip is confirmed - add a car for less", noRepl, "", quietNoReply},
+		{"Your booking is confirmed: save 10% on your next stay", noRepl, "", quietNoReply},
+		{"Your reservation is confirmed - £20 off your next stay", noRepl, "", quietNoReply},
+		{"Plan your itinerary: 30% off flights", plain, promos, quietPromo},
+		{"Hotels near you from £40", plain, promos, quietPromo},
+		{"Save the date for our launch", plain, "", quiet},
+		{"Save time with Example", plain, "", quiet},
+		{"Confirm your subscription", noRepl, "", quietNoReply},
+		{"Your weekly summary", plain, "", quiet},
+	}
+	if len(rows) < 45 {
+		t.Fatalf("the corpus has %d rows, want at least 45", len(rows))
+	}
+	for _, r := range rows {
+		h := newHarness(t) // message ids grow with each message, so one harness a row
+		var labels []string
+		if r.label != "" {
+			labels = []string{r.label}
+		}
+		if got := h.decide(h.message(r.from, r.subject, "", labels...)); got != r.want {
+			t.Errorf("%q (%s %s): got %+v, want %+v", r.subject, r.from, r.label, got, r.want)
+		}
+	}
+}
+
 func TestNoReply(t *testing.T) {
 	for addr, want := range map[string]bool{
 		"noreply@example.com":         true,
