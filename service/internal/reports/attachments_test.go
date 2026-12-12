@@ -388,19 +388,21 @@ const oldTask = "Bugger report 1, received by the mail service at 2026-12-12T10:
 	"Attachments not stored (not PNG, JPEG or HEIC, or over 10 MiB): 1.\n\n" +
 	"## Typed text\n\n```text\nmade up\n```\n\n## Device\n\n```text\nsystem: iOS 26.1\n```\n"
 
-// Reports stored by the build before: a never-tried pending one is sent with
-// its PNG and JPEG screenshots and its screenshot lines rewritten; a tried
-// one sends the body it was tried with, its task part alone; a settled one's
-// folder is deleted at start.
+// Reports stored by the build before: a pending one Orca never recorded
+// (never tried, or tried only under a wrong key) is sent with its PNG and
+// JPEG screenshots and its screenshot lines rewritten; one Orca may have
+// recorded sends the body it was tried with, its task part alone; a settled
+// one's folder is deleted at start.
 func TestReportsFromTheBuildBefore(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	// Three reports, rewritten in the database to look as that build stored
 	// them: types only, no files listed for Orca, and its task body.
-	for _, id := range []string{buggerID, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9", "39DE9A9B-DB9A-4B3A-A716-AA58EB9649B9"} {
+	for _, id := range []string{buggerID, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9", "39DE9A9B-DB9A-4B3A-A716-AA58EB9649B9",
+		"49DE9A9B-DB9A-4B3A-A716-AA58EB9649B9"} {
 		f.receive(t, id, nil)
 	}
-	for n, files := range map[string][]string{"1": {"1.png", "2.heic", "3.jpg"}, "2": {"1.png"}, "3": {"1.png"}} {
+	for n, files := range map[string][]string{"1": {"1.png", "2.heic", "3.jpg"}, "2": {"1.png"}, "3": {"1.png"}, "4": {"1.png"}} {
 		os.MkdirAll(filepath.Join(f.dir, n), 0o700)
 		for _, name := range files {
 			data := pngBytes(t)
@@ -427,6 +429,9 @@ func TestReportsFromTheBuildBefore(t *testing.T) {
 		{"UPDATE reports SET task = ?, attach = '', screenshots = 'png', attempts = 2, first_tried_at = ? WHERE number = 2",
 			[]any{old, f.clock.Now().Unix()}},
 		{"UPDATE reports SET attach = '', screenshots = 'png', orca_state = 'sent', orca_task = 'BUG-9' WHERE number = 3", nil},
+		// Tried three times, each answered 401: its start was taken back.
+		{"UPDATE reports SET task = ?, attach = '', screenshots = 'png', attempts = 3, first_tried_at = 0 WHERE number = 4",
+			[]any{old}},
 	} {
 		if _, err := db.Exec(q.sql, q.args...); err != nil {
 			t.Fatal(err)
@@ -437,14 +442,18 @@ func TestReportsFromTheBuildBefore(t *testing.T) {
 	if err := f.in.Clean(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := dirNames(t, f.dir); got != "1 2 numbered" {
+	if got := dirNames(t, f.dir); got != "1 2 4 numbered" {
 		t.Errorf("after the start the folder holds %s; the sent report's should be gone", got)
 	}
 	fake := orcatest.New(t)
 	f.sender(fake, time.Second).sendDue(ctx)
 	tasks := fake.Tasks()
-	if len(tasks) != 2 {
+	if len(tasks) != 3 {
 		t.Fatalf("tasks = %d", len(tasks))
+	}
+	if wrongKey := tasks[2]; len(wrongKey.Attachments) != 1 ||
+		!strings.Contains(wrongKey.Description, "Screenshots: 1, attached to this task.") {
+		t.Errorf("the report tried only under a wrong key: %d attachments\n%s", len(wrongKey.Attachments), wrongKey.Description)
 	}
 	untried, tried := tasks[0], tasks[1]
 	if len(untried.Attachments) != 2 || untried.Attachments[1].ContentType != "image/jpeg" {
@@ -567,4 +576,38 @@ func TestTheStartRecordsTheDatabasesHighestNumber(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(f.dir, numberedFile)); string(b) != "2\n" {
 		t.Errorf("record after the start = %q, want 2", b)
 	}
+}
+
+// An old report's screenshot that can't be read (here a folder in its
+// place) doesn't stop the start: the report is decided without it, and its
+// task counts it as left out.
+func TestAnUnreadableOldScreenshotDoesNotStopTheStart(t *testing.T) {
+	f := newFixture(t)
+	f.receive(t, buggerID, nil)
+	os.MkdirAll(filepath.Join(f.dir, "1", "1.png"), 0o700)
+	os.WriteFile(filepath.Join(f.dir, "1", "2.jpg"), jpegBytes(t), 0o600)
+	old, _ := json.Marshal(orcaTask{Title: "Bugger report 1", Description: oldTask})
+	db, err := sql.Open("sqlite", filepath.Join(filepath.Dir(f.dir), "pillar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE reports SET task = ?, attach = '', screenshots = 'png,jpg' WHERE number = 1", old); err != nil {
+		t.Fatal(err)
+	}
+	f.in = &Intake{Dir: f.dir, Store: f.st, Log: f.logs.logger(), Now: f.clock.Now}
+	if err := f.in.Clean(context.Background()); err != nil {
+		t.Fatalf("the start failed: %v", err)
+	}
+	fake := orcatest.New(t)
+	f.sender(fake, time.Second).sendDue(context.Background())
+	tasks := fake.Tasks()
+	if len(tasks) != 1 || len(tasks[0].Attachments) != 1 || tasks[0].Attachments[0].ContentType != "image/jpeg" ||
+		!strings.Contains(tasks[0].Description, "1 screenshot left out: missing or unreadable on the mail service.") {
+		t.Fatalf("tasks = %+v", tasks)
+	}
+	if !strings.Contains(f.logs.String(), "an earlier build's screenshot can't be read; left out") {
+		t.Errorf("logs:\n%s", f.logs.String())
+	}
+	noLeaks(t, f.logs.String())
 }

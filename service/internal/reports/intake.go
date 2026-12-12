@@ -483,9 +483,11 @@ func (in *Intake) Clean(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		// A folder that can't be read or deleted is logged, without its
+		// path, and left: it must not stop the service.
 		files, bytes, err := folderSize(filepath.Join(in.Dir, strconv.FormatInt(n, 10)))
 		if err != nil {
-			return err
+			in.Log.Warn("a report folder can't be read", "report", n, "error", pathless(err))
 		}
 		if ok && r.State == store.ReportPending {
 			waiting++
@@ -493,7 +495,9 @@ func (in *Intake) Clean(ctx context.Context) error {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(in.Dir, strconv.FormatInt(n, 10))); err != nil {
-			return err
+			in.Log.Warn("deleting an ended report's screenshots failed; the next start tries again", "report", n,
+				"error", pathless(err))
+			continue
 		}
 		removed++
 		removedShots += files
@@ -528,12 +532,14 @@ func (in *Intake) readNumbered() (int64, error) {
 	return n, nil
 }
 
-// decide settles what each report stored by a build before screenshots went
-// to Orca, never tried and still pending, sends: its PNG and JPEG
-// screenshots, as a new report's would be, with its task's screenshot lines
-// rewritten to say so. No request has used its Idempotency-Key, so a new body
-// is safe. A pending report that was tried keeps the body it was tried with,
-// its task part alone, since Orca may hold its key with that body.
+// decide settles what each pending report stored by a build before
+// screenshots went to Orca, whose key Orca has never recorded, sends: its
+// PNG and JPEG screenshots, as a new report's would be, with its task's
+// screenshot lines rewritten to say so. That covers a report never tried and
+// one tried only under answers Orca gives before it reads the key (401, 403,
+// 404, 429), so a new body is safe. A pending report Orca may have recorded
+// keeps the body it was tried with, its task part alone, since another body
+// under its key would get 422.
 func (in *Intake) decide(ctx context.Context) error {
 	undecided, err := in.Store.UndecidedReports(ctx)
 	if err != nil {
@@ -556,7 +562,12 @@ func (in *Intake) decide(ctx context.Context) error {
 				left.missing++
 				continue
 			case err != nil:
-				return err
+				// One bad file must not stop the service: this report goes
+				// without it, and its task counts it.
+				in.Log.Warn("an earlier build's screenshot can't be read; left out", "report", r.Number,
+					"screenshot", i+1, "error", pathless(err))
+				left.missing++
+				continue
 			case len(img) > MaxImage:
 				left.tooBig++
 				continue

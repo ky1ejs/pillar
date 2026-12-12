@@ -123,14 +123,17 @@ func TestMigrationFromSixKeepsReports(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// As the build before wrote them: an untried report with screenshots, a
-	// tried one, a sent one, and one with none.
+	// As the build before wrote them: an untried report with screenshots, one
+	// tried in a way Orca may have recorded (its 7 days started), a sent one,
+	// one with none, and one tried only under a wrong key (its start taken
+	// back), which Orca never recorded.
 	if _, err := old.Exec(`PRAGMA user_version = 6;
-		INSERT INTO reports (bugger_id, received_at, screenshots, task, orca_state, next_at, attempts) VALUES
-		('a', 1, 'png,heic', x'7b7d', 'pending', 1, 0),
-		('b', 1, 'jpg', x'7b7d', 'pending', 1, 2),
-		('c', 1, 'png', x'7b7d', 'sent', 1, 1),
-		('d', 1, '', x'7b7d', 'pending', 1, 0)`); err != nil {
+		INSERT INTO reports (bugger_id, received_at, screenshots, task, orca_state, next_at, attempts, first_tried_at) VALUES
+		('a', 1, 'png,heic', x'7b7d', 'pending', 1, 0, 0),
+		('b', 1, 'jpg', x'7b7d', 'pending', 1, 2, 5),
+		('c', 1, 'png', x'7b7d', 'sent', 1, 1, 5),
+		('d', 1, '', x'7b7d', 'pending', 1, 0, 0),
+		('e', 1, 'png', x'7b7d', 'pending', 1, 3, 0)`); err != nil {
 		t.Fatal(err)
 	}
 	old.Close()
@@ -144,7 +147,7 @@ func TestMigrationFromSixKeepsReports(t *testing.T) {
 		t.Fatalf("version %d", v)
 	}
 	seen := map[string]bool{}
-	for n := int64(1); n <= 4; n++ {
+	for n := int64(1); n <= 5; n++ {
 		r, ok, err := s.Report(ctx, n)
 		if !ok || err != nil || len(r.Attach) != 0 || !strings.HasPrefix(r.Boundary, "pillar-") || len(r.Boundary) != 39 ||
 			seen[r.Boundary] {
@@ -153,7 +156,7 @@ func TestMigrationFromSixKeepsReports(t *testing.T) {
 		seen[r.Boundary] = true
 	}
 	undecided, err := s.UndecidedReports(ctx)
-	if err != nil || len(undecided) != 1 || undecided[0].Number != 1 ||
+	if err != nil || len(undecided) != 2 || undecided[0].Number != 1 || undecided[1].Number != 5 ||
 		strings.Join(undecided[0].Screenshots, ",") != "png,heic" {
 		t.Fatalf("undecided = %+v %v", undecided, err)
 	}
@@ -162,7 +165,10 @@ func TestMigrationFromSixKeepsReports(t *testing.T) {
 		t.Fatalf("attach = %v %v", ok, err)
 	}
 	if ok, _ := s.AttachToReport(ctx, 2, []byte(`{"x":1}`), nil); ok {
-		t.Error("a tried report was changed")
+		t.Error("a report whose key Orca may have recorded was changed")
+	}
+	if ok, err := s.AttachToReport(ctx, 5, []byte(`{"x":5}`), []Screenshot{{"1.png", "ee"}}); !ok || err != nil {
+		t.Errorf("a report tried only under a wrong key wasn't decided: %v %v", ok, err)
 	}
 	r, _, _ := s.Report(ctx, 1)
 	if string(r.Task) != `{"x":1}` || strings.Join(r.Screenshots, ",") != "png" || len(r.Attach) != 1 {

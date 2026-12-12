@@ -71,7 +71,7 @@ func screenshotLines(b *strings.Builder, attached int, left leftOut) {
 		{left.overLimit, "screenshot", fmt.Sprintf("over the limit of %d a task", MaxScreenshots)},
 		{left.notImage, "attachment", "not a PNG or JPEG"},
 		{left.tooBig, "attachment", "over 10 MiB"},
-		{left.missing, "screenshot", "missing from the mail service"},
+		{left.missing, "screenshot", "missing or unreadable on the mail service"},
 	} {
 		if l.n == 0 {
 			continue

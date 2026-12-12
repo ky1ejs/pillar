@@ -171,17 +171,21 @@ func (s *Store) Report(ctx context.Context, number int64) (Report, bool, error) 
 }
 
 // UndecidedReports returns the pending reports stored before migration 7
-// with screenshots and never tried: they list screenshots but attach none
-// yet, and no request has used their Idempotency-Key.
+// with screenshots whose Idempotency-Key Orca has never recorded: they list
+// screenshots but attach none yet, and their 7 days haven't started. The
+// sender starts the 7 days before every request and takes the start back
+// only after an answer Orca gives before it reads the key (401, 403, 404,
+// 429), so first_tried_at = 0 means never tried, or tried only under such
+// answers.
 func (s *Store) UndecidedReports(ctx context.Context) ([]Report, error) {
 	return s.reports(ctx, "SELECT "+reportColumns+
-		" FROM reports WHERE orca_state = ? AND attempts = 0 AND attach = '' AND screenshots != '' ORDER BY number",
+		" FROM reports WHERE orca_state = ? AND first_tried_at = 0 AND attach = '' AND screenshots != '' ORDER BY number",
 		ReportPending)
 }
 
-// AttachToReport replaces a never-tried pending report's task body and sets
-// the screenshots it sends, and false if the report was tried or settled in
-// the meantime. screenshots becomes the extensions of shots, so the report
+// AttachToReport replaces an undecided pending report's task body and sets
+// the screenshots it sends, and false if Orca may have recorded its key or
+// it was settled in the meantime. screenshots becomes the extensions of shots, so the report
 // is decided whether shots is empty or not.
 func (s *Store) AttachToReport(ctx context.Context, number int64, task []byte, shots []Screenshot) (bool, error) {
 	var exts []string
@@ -190,7 +194,7 @@ func (s *Store) AttachToReport(ctx context.Context, number int64, task []byte, s
 	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE reports SET task = ?, attach = ?, screenshots = ?
-		 WHERE number = ? AND orca_state = ? AND attempts = 0 AND attach = ''`,
+		 WHERE number = ? AND orca_state = ? AND first_tried_at = 0 AND attach = ''`,
 		task, encodeAttach(shots), strings.Join(exts, ","), number, ReportPending)
 	if err != nil {
 		return false, err
