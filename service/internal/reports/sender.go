@@ -53,6 +53,10 @@ type Sender struct {
 	Now   func() time.Time
 
 	wake chan struct{}
+	// pausedUntil holds every report back after a passing failure, as the
+	// change feed backs off, so a down or rate-limiting Orca isn't asked
+	// once per waiting report.
+	pausedUntil time.Time
 }
 
 // NewSender returns a sender. Run it, and call Wake when a report arrives.
@@ -92,6 +96,9 @@ func (s *Sender) Run(ctx context.Context) {
 // the network fails for a passing reason, and returns how long to wait
 // before looking again.
 func (s *Sender) sendDue(ctx context.Context) time.Duration {
+	if wait := s.pausedUntil.Sub(s.Now()); wait > 0 {
+		return min(wait, idle)
+	}
 	due, err := s.Store.DueReports(ctx, s.Now())
 	if err != nil {
 		s.Log.Warn("reading due reports failed", "error", err)
@@ -110,7 +117,7 @@ func (s *Sender) sendDue(ctx context.Context) time.Duration {
 	if !ok {
 		return idle
 	}
-	return min(max(next.Sub(s.Now()), 0), idle)
+	return min(max(next.Sub(s.Now()), s.pausedUntil.Sub(s.Now()), 0), idle)
 }
 
 // send tries one report and settles it. It returns false if the failure was
@@ -146,7 +153,8 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 	if errors.As(err, &se) {
 		wait = max(wait, se.RetryAfter)
 	}
-	s.settle(ctx, r.Number, store.ReportPending, "", s.Now().Add(wait))
+	s.pausedUntil = s.Now().Add(wait)
+	s.settle(ctx, r.Number, store.ReportPending, "", s.pausedUntil)
 	s.Log.Warn("sending a report to Orca failed; will retry", "report", r.Number, "attempts", attempt,
 		"retry_in", wait.String(), "error", err)
 	return false
