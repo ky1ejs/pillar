@@ -14,9 +14,13 @@ import Testing
 ///
 /// What is held to the limit is the fastest of `samples` reads (the first cold, the rest warm). The question is
 /// whether the store can read the inbox in 200 ms, and noise on a shared CI runner only ever adds time: one read
-/// that lands on a stalled runner says nothing about the store, but a store that scans instead of walking the
-/// index is slow on every read, so its fastest read is slow too. `theInboxQueryReadsTheIndexWithoutAScanOrSort`
-/// guards the query plan; this test guards the time.
+/// that lands on a stalled runner says nothing about the store, but a store that is really slow is slow on every
+/// read, so its fastest read is slow too.
+///
+/// On the mac studio the fastest read is about 11 ms. With the inbox index removed it was still about 11 ms,
+/// because scanning 50,000 thread rows costs little next to decoding 5,000, so this test cannot see a missing
+/// index. `theInboxQueryReadsTheIndexWithoutAScanOrSort` guards the query plan and fails in that case; this test
+/// guards the time, for a read that has become many times slower in some other way.
 ///
 /// The fixture is written with prepared statements in one transaction, straight into the tables, with the
 /// summary columns `ThreadSummary` would compute. Going through `MailStore.apply` instead recomputes every
