@@ -313,14 +313,24 @@ func TestFeedWakesOnSignIn(t *testing.T) {
 	session := auth.NewSession(google.Client(), store, slog.New(slog.DiscardHandler), time.Now)
 	f := h.feed()
 	f.Gmail = gmail.New(h.gmail.Client(), h.gmail.BaseURL(), session)
-	f.WaitSignIn = session.Wait
+	// waiting closes when the feed has polled signed out and is in the wake
+	// path, so the sign-in below cannot come before it.
+	waiting := make(chan struct{})
+	f.WaitSignIn = func(ctx context.Context) error {
+		close(waiting)
+		return session.Wait(ctx)
+	}
 	f.Interval = time.Hour
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
 	go func() { f.Run(ctx); close(done) }()
-	time.Sleep(50 * time.Millisecond) // let it poll once and wait
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the feed never waited for a sign-in")
+	}
 	if err := session.SignIn(ctx, "server-code-1"); err != nil {
 		t.Fatal(err)
 	}
