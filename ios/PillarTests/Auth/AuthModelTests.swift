@@ -74,6 +74,10 @@ struct AuthModelTests {
         try (store ?? secrets).read(AuthModel.owedCodeKey).map { try JSONDecoder().decode(OwedCode.self, from: $0) }
     }
 
+    func kept(in store: (any SecretStore)? = nil) throws -> KeptSession? {
+        try (store ?? secrets).read(AuthModel.sessionKey).map { try JSONDecoder().decode(KeptSession.self, from: $0) }
+    }
+
     func keepOwed(_ code: String, issuedSecondsAgo age: TimeInterval) throws {
         let owed = OwedCode(code: code, issuedAt: time.now.addingTimeInterval(-age))
         try secrets.write(try JSONEncoder().encode(owed), for: AuthModel.owedCodeKey)
@@ -195,6 +199,7 @@ struct AuthModelTests {
         #expect(model.handOff == .delivered)
         #expect(await service.postedCodes.count == 3)
         #expect(try owed() == nil)
+        #expect(try kept()?.handOff == .linked)
         #expect(time.pending.isEmpty)
     }
 
@@ -213,13 +218,14 @@ struct AuthModelTests {
 
         #expect(model.handOff == Self.expired)
         #expect(try owed() == nil)
+        #expect(try kept()?.handOff == .notLinked(AuthModel.expiredReason))
         #expect(time.pending.isEmpty)
         // At sign-in, then after 5, 20, 50, 110, 230 and 470 seconds; none at or after the deadline.
         #expect(await service.postedCodes.count == 7)
         #expect(model.state == .signedIn) // mail still works (FR-38)
 
         // Settings offers Link, which gets a fresh code interactively.
-        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code"))
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code", account: FakeGoogleSignInClient.account))
         await model.linkService()
         #expect(google.requestedScopes.count == 2)
         #expect(await service.postedCodes.last == "fresh-code")
@@ -239,6 +245,7 @@ struct AuthModelTests {
         #expect(await service.postedCodes.count == 6)
         #expect(model.handOff == Self.expired)
         #expect(try owed() == nil)
+        #expect(try kept()?.handOff == .notLinked(AuthModel.expiredReason))
         #expect(time.pending.isEmpty)
     }
 
@@ -264,6 +271,7 @@ struct AuthModelTests {
 
         #expect(model.handOff == Self.expired)
         #expect(try owed() == nil)
+        #expect(try kept()?.handOff == .notLinked(AuthModel.expiredReason))
         #expect(await service.postedCodes.count == 1)
         #expect(time.pending.isEmpty)
     }
@@ -294,6 +302,7 @@ struct AuthModelTests {
         await signIn.value
 
         #expect(model.handOff == .delivered)
+        #expect(try kept()?.handOff == .linked)
         #expect(time.pending.isEmpty)
     }
 
@@ -309,6 +318,7 @@ struct AuthModelTests {
         #expect(time.pending.isEmpty) // no retry after the deadline
         #expect(await service.postedCodes.count == 1)
         #expect(try owed() == nil)
+        #expect(try kept()?.handOff == .notLinked(AuthModel.expiredReason))
     }
 
     @Test func inFlightPostRefusedAfterTheDeadlineStaysNotLinked() async throws {
@@ -361,6 +371,7 @@ struct AuthModelTests {
         #expect(model.handOff == .delivered)
         #expect(await service.statusRequests == 1)
         #expect(try owed() == nil)
+        #expect(try kept()?.handOff == .linked)
         #expect(time.pending.isEmpty)
     }
 
@@ -452,7 +463,7 @@ struct AuthModelTests {
 
         #expect(await service.postedCodes.isEmpty)
         #expect(try secrets.read(AuthModel.owedCodeKey) == nil)
-        #expect(model.handOff == .idle)
+        #expect(model.handOff == .notLinked(AuthModel.unknownReason))
     }
 
     @Test func owedCodeIsDroppedAtLaunchWithoutASession() async throws {
@@ -468,6 +479,7 @@ struct AuthModelTests {
 
     /// A second model on the same Keychain, as after the app is killed and launched again.
     func relaunch(service: FakeMailServiceClient = FakeMailServiceClient()) async -> AuthModel {
+        google.simulateRelaunch()
         google.restoreResult = .success(true)
         let model = makeModel(service: service)
         await model.start()
@@ -485,11 +497,185 @@ struct AuthModelTests {
         let second = await relaunch(service: service)
 
         #expect(second.handOff == Self.expired)
-        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code"))
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code", account: FakeGoogleSignInClient.account))
         await second.linkService()
         #expect(google.requestedScopes.count == 2)
         #expect(await service.postedCodes == ["fresh-code"])
         #expect(second.handOff == .delivered)
+    }
+
+    @Test func relaunchAfterLinkingStillShowsLinked() async throws {
+        let first = makeModel()
+        await first.start()
+        await first.signIn()
+        #expect(try kept() == KeptSession(account: FakeGoogleSignInClient.account, handOff: .linked))
+
+        let service = FakeMailServiceClient()
+        let second = await relaunch(service: service)
+
+        #expect(second.handOff == .delivered)
+        #expect(await service.postedCodes.isEmpty)
+    }
+
+    @Test func relaunchAfterARefusalKeepsItsReason() async throws {
+        let first = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected")]))
+        await first.start()
+        await first.signIn()
+
+        let second = await relaunch()
+
+        expectNotLinked(second, containing: "code_rejected")
+        #expect(try kept()?.handOff == .notLinked(AuthModel.handOffMessage(for: .refused(status: 400, reason: "code_rejected"))))
+    }
+
+    @Test func relaunchAfterAReplayTheServiceDeniedIsNotLinked() async throws {
+        let first = makeModel(service: FakeMailServiceClient(
+            answers: [.refused(status: 409, reason: "code_already_used")],
+            status: .success(ServiceAuthStatus(configured: true, signedIn: false))
+        ))
+        await first.start()
+        await first.signIn()
+
+        let second = await relaunch()
+
+        expectNotLinked(second, containing: "already seen")
+    }
+
+    @Test func relaunchAfterSignInGaveNoCodeIsNotLinked() async throws {
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: nil, account: FakeGoogleSignInClient.account))
+        let first = makeModel()
+        await first.start()
+        await first.signIn()
+
+        let second = await relaunch()
+
+        expectNotLinked(second, containing: "no code")
+    }
+
+    @Test func relaunchWhileOwedBeforeTheDeadlinePostsAgainAndKeepsTheDeadline() async throws {
+        let first = makeModel(service: FakeMailServiceClient(answers: [.unreachable]))
+        await first.start()
+        await first.signIn()
+        #expect(try kept()?.handOff == .pending)
+        time.jump(by: 100) // killed after 100 s; its timers die with it
+
+        let service = FakeMailServiceClient(answers: [.unreachable])
+        let second = await relaunch(service: service)
+
+        #expect(second.handOff == .owed)
+        #expect(await service.postedCodes == [FakeGoogleSignInClient.serverAuthCode])
+        #expect(time.pending.contains(time.now.addingTimeInterval(500)))
+    }
+
+    @Test func relaunchAfterTheAppWasKilledPastTheDeadlineIsNotLinked() async throws {
+        let first = makeModel(service: FakeMailServiceClient(answers: [.unreachable]))
+        await first.start()
+        await first.signIn()
+        time.jump(by: 3600) // killed while owed; no timer ever ran
+
+        let service = FakeMailServiceClient()
+        let second = await relaunch(service: service)
+
+        #expect(second.handOff == Self.expired)
+        #expect(await service.postedCodes.isEmpty)
+        #expect(try owed() == nil)
+        #expect(try kept()?.handOff == .notLinked(AuthModel.expiredReason))
+    }
+
+    @Test func relaunchWithTheCodeLostIsNotLinked() async throws {
+        // The Keychain kept the record but not the code; the app was killed before the one post answered.
+        try secrets.write(
+            try JSONEncoder().encode(KeptSession(account: FakeGoogleSignInClient.account, handOff: .pending)),
+            for: AuthModel.sessionKey
+        )
+        let service = FakeMailServiceClient()
+        let model = await relaunch(service: service)
+
+        #expect(model.handOff == .notLinked(AuthModel.lostReason))
+        #expect(await service.postedCodes.isEmpty)
+        #expect(try kept()?.handOff == .notLinked(AuthModel.lostReason))
+    }
+
+    @Test func relaunchOfflineKeepsTheHandOffState() async throws {
+        let first = makeModel()
+        await first.start()
+        await first.signIn()
+
+        google.simulateRelaunch()
+        google.restoreResult = .failure(Self.offline)
+        let second = makeModel()
+        await second.start()
+
+        #expect(second.state == .signedInCantRefresh)
+        #expect(second.handOff == .delivered)
+    }
+
+    @Test func relaunchAfterSignOutHasNothingKept() async throws {
+        let first = makeModel(service: FakeMailServiceClient(answers: [.unreachable]))
+        await first.start()
+        await first.signIn()
+        await first.signOut()
+
+        google.simulateRelaunch()
+        google.restoreResult = .success(false)
+        let second = makeModel()
+        await second.start()
+
+        #expect(second.state == .signedOut(nil))
+        #expect(second.handOff == .idle)
+        #expect(try owed() == nil)
+        #expect(try kept() == nil)
+    }
+
+    @Test func launchWithoutASessionDropsAStaleRecord() async throws {
+        try secrets.write(
+            try JSONEncoder().encode(KeptSession(account: FakeGoogleSignInClient.account, handOff: .linked)),
+            for: AuthModel.sessionKey
+        )
+        let model = makeModel()
+        await model.start()
+
+        #expect(model.state == .signedOut(nil))
+        #expect(try kept() == nil)
+    }
+
+    @Test func unreadableSessionRecordIsDropped() async throws {
+        try secrets.write(Data("not json".utf8), for: AuthModel.sessionKey)
+        let model = await relaunch()
+
+        #expect(model.handOff == .notLinked(AuthModel.unknownReason))
+        #expect(try kept()?.handOff == .notLinked(AuthModel.unknownReason))
+    }
+
+    @Test func foregroundAndNetworkReturnDoNothingWhenSignedOut() async throws {
+        let service = FakeMailServiceClient()
+        let model = makeModel(service: service)
+        await model.start()
+
+        await model.resume()
+
+        #expect(model.state == .signedOut(nil))
+        #expect(google.accessTokenRequests == 0)
+        #expect(await service.postedCodes.isEmpty)
+        #expect(try kept() == nil)
+    }
+
+    @Test func foregroundAndNetworkReturnChangeNothingOnceLinkedOrNotLinked() async throws {
+        for answers: [MailServiceError?] in [[nil], [.refused(status: 400, reason: "code_rejected")]] {
+            let service = FakeMailServiceClient(answers: answers)
+            let model = makeModel(service: service)
+            await model.start()
+            await model.signIn()
+            let before = model.handOff
+            let keptBefore = try kept()
+
+            await model.resume()
+
+            #expect(model.handOff == before)
+            #expect(try kept() == keptBefore)
+            #expect(await service.postedCodes.count == 1)
+            await model.signOut()
+        }
     }
 
     @Test func owedCodeMaxAgeIsTenMinutes() {
@@ -518,7 +704,7 @@ struct AuthModelTests {
         let service = FakeMailServiceClient()
         let (model, signIn) = await signInWithHeldPost(service)
         await time.advance(by: 600)
-        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code"))
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code", account: FakeGoogleSignInClient.account))
 
         await model.linkService()
         #expect(model.handOff == .delivered)
@@ -528,16 +714,134 @@ struct AuthModelTests {
         #expect(model.handOff == .delivered)
     }
 
-    @Test func cancelledLinkLeavesTheServiceNotLinked() async {
+    @Test func cancelledLinkLeavesTheServiceNotLinked() async throws {
         let model = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected")]))
         await model.start()
         await model.signIn()
         google.signInResult = .failure(.cancelled)
 
+        let keptBefore = try kept()
         await model.linkService()
 
         expectNotLinked(model, containing: "code_rejected")
         #expect(model.state == .signedIn)
+        #expect(try kept() == keptBefore)
+    }
+
+    @Test func linkHintsTheSignedInAccount() async {
+        let model = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected"), nil]))
+        await model.start()
+        await model.signIn()
+        await model.linkService()
+
+        // The first sign-in has no account to hint; Link offers the session's.
+        #expect(google.hints == [nil, FakeGoogleSignInClient.account.email])
+        #expect(model.handOff == .delivered)
+    }
+
+    @Test func linkHintsTheKeptAccountAfterARelaunch() async {
+        let first = makeModel(service: FakeMailServiceClient(answers: [.unreachable]))
+        await first.start()
+        await first.signIn()
+        await time.advance(by: 600)
+
+        let second = await relaunch()
+        await second.linkService()
+
+        #expect(google.hints.last == FakeGoogleSignInClient.account.email)
+        #expect(second.handOff == .delivered)
+    }
+
+    @Test func linkWithADifferentAccountIsRefusedAndLeavesTheSessionAlone() async throws {
+        var hookCalls = 0
+        let service = FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected")])
+        let model = makeModel(service: service, onSignOut: { hookCalls += 1 })
+        await model.start()
+        await model.signIn()
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "other-code", account: FakeGoogleSignInClient.otherAccount))
+
+        await model.linkService()
+
+        expectNotLinked(model, containing: "different Google account (sam@example.com)")
+        expectNotLinked(model, containing: "pick pat@example.com")
+        #expect(await service.postedCodes == [FakeGoogleSignInClient.serverAuthCode]) // not "other-code"
+        #expect(model.state == .signedIn)
+        #expect(hookCalls == 0)
+        #expect(google.signOutCount == 0)
+        #expect(try kept()?.account == FakeGoogleSignInClient.account)
+        #expect(try owed() == nil)
+        // The SDK keeps one session and now holds the other account: no token of it goes out.
+        await #expect(throws: AuthError.cannotRefreshNow) { try await model.accessToken() }
+        #expect(model.state == .signedIn)
+    }
+
+    @Test func linkWithTheRightAccountAfterARefusedOneLinksAndTokensFlowAgain() async throws {
+        let service = FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected"), nil])
+        let model = makeModel(service: service)
+        await model.start()
+        await model.signIn()
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "other-code", account: FakeGoogleSignInClient.otherAccount))
+        await model.linkService()
+
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code", account: FakeGoogleSignInClient.account))
+        await model.linkService()
+
+        #expect(model.handOff == .delivered)
+        #expect(await service.postedCodes == [FakeGoogleSignInClient.serverAuthCode, "fresh-code"])
+        #expect(try await model.accessToken() == FakeGoogleSignInClient.accessToken)
+    }
+
+    @Test func relaunchAfterARefusedAccountKeepsTheRefusalAndWithholdsTokens() async throws {
+        let first = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected")]))
+        await first.start()
+        await first.signIn()
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "other-code", account: FakeGoogleSignInClient.otherAccount))
+        await first.linkService()
+
+        let second = await relaunch() // the SDK restores the other account's session
+
+        expectNotLinked(second, containing: "different Google account")
+        #expect(second.state == .signedIn)
+        await #expect(throws: AuthError.cannotRefreshNow) { try await second.accessToken() }
+    }
+
+    @Test func refusedAccountDropsAnExpiredOwedCode() async throws {
+        let service = FakeMailServiceClient(answers: [.unreachable])
+        let model = makeModel(service: service)
+        await model.start()
+        await model.signIn()
+        time.jump(by: 600) // reads expired; the deadline timer hasn't run
+        google.signInResult = .success(GoogleSignInResult(serverAuthCode: "other-code", account: FakeGoogleSignInClient.otherAccount))
+
+        await model.linkService()
+
+        expectNotLinked(model, containing: "different Google account")
+        #expect(try owed() == nil)
+        #expect(time.pending.isEmpty)
+    }
+
+    @Test func failedLinkIsNotLinkedWithItsMessageAcrossARelaunch() async throws {
+        let model = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected")]))
+        await model.start()
+        await model.signIn()
+        google.signInResult = .failure(Self.offline)
+
+        await model.linkService()
+        expectNotLinked(model, containing: "Couldn't reach Google")
+
+        let second = await relaunch()
+        expectNotLinked(second, containing: "Couldn't reach Google")
+    }
+
+    @Test func accessTokenAdoptsTheAccountWhenTheRecordHasNone() async throws {
+        try secrets.write(try JSONEncoder().encode(KeptSession(account: nil, handOff: .linked)), for: AuthModel.sessionKey)
+        google.simulateRelaunch()
+        google.restoreResult = .failure(Self.offline) // the SDK has no current user yet
+        let model = makeModel()
+        await model.start()
+
+        #expect(try await model.accessToken() == FakeGoogleSignInClient.accessToken)
+        #expect(try kept() == KeptSession(account: FakeGoogleSignInClient.account, handOff: .linked))
     }
 
     @Test func linkServiceDoesNothingWhileLinkedOrOwed() async {
@@ -590,7 +894,10 @@ struct AuthModelTests {
 
     @Test func owedCodeGoesToTheKeychainNotUserDefaults() async throws {
         let keychain = KeychainSecretStore(service: "dev.kylejs.pillar.tests.\(UUID().uuidString)")
-        defer { try? keychain.delete(AuthModel.owedCodeKey) }
+        defer {
+            try? keychain.delete(AuthModel.owedCodeKey)
+            try? keychain.delete(AuthModel.sessionKey)
+        }
         let model = makeModel(service: FakeMailServiceClient(answers: [.unreachable]), secrets: keychain)
         await model.start()
         await model.signIn()
@@ -600,8 +907,16 @@ struct AuthModelTests {
         let leaked = defaults.filter { "\($0.value)".contains(FakeGoogleSignInClient.serverAuthCode) }
         #expect(leaked.isEmpty)
 
+        let record = try #require(try kept(in: keychain))
+        #expect(record.handOff == .pending)
+        let recordLeaked = defaults.filter { "\($0.value)".contains(FakeGoogleSignInClient.account.userID) }
+        #expect(recordLeaked.isEmpty)
+
         await time.advance(by: 600)
         #expect(try owed(in: keychain) == nil)
+        #expect(try kept(in: keychain)?.handOff == .notLinked(AuthModel.expiredReason))
+        await model.signOut()
+        #expect(try kept(in: keychain) == nil)
     }
 
     // MARK: - Restoring the session
@@ -619,7 +934,8 @@ struct AuthModelTests {
         let model = makeModel()
         await model.start()
         #expect(model.state == .signedIn)
-        #expect(model.handOff == .idle)
+        // No record of a hand-off: Settings offers Link rather than claiming nothing is wrong.
+        #expect(model.handOff == .notLinked(AuthModel.unknownReason))
     }
 
     @Test func noPreviousSessionIsSignedOut() async {
@@ -712,6 +1028,7 @@ struct AuthModelTests {
         #expect(model.handOff == .idle)
         #expect(time.pending.isEmpty)
         #expect(try owed() == nil)
+        #expect(try kept() == nil)
     }
 
     @Test func signOutWhileAPostIsInFlightIgnoresItsAnswer() async throws {
@@ -724,6 +1041,7 @@ struct AuthModelTests {
 
         #expect(model.handOff == .idle)
         #expect(model.state == .signedOut(nil))
+        #expect(try kept() == nil)
     }
 
     @Test func revokedGrantOnRefreshRunsSignOutOnce() async throws {
@@ -743,6 +1061,7 @@ struct AuthModelTests {
         #expect(google.signOutCount == 1)
         #expect(model.handOff == .idle)
         #expect(try owed() == nil)
+        #expect(try kept() == nil)
         #expect(time.pending.isEmpty)
     }
 
@@ -758,12 +1077,13 @@ struct AuthModelTests {
         #expect(hookCalls == 1)
         #expect(google.signOutCount == 1)
         #expect(try owed() == nil)
+        #expect(try kept() == nil)
         #expect(await service.postedCodes.isEmpty)
         await #expect(throws: AuthError.needsSignIn) { try await model.accessToken() }
         #expect(hookCalls == 1)
     }
 
-    @Test func revokedGrantAfterAnOfflineLaunchRunsSignOutOnce() async {
+    @Test func revokedGrantAfterAnOfflineLaunchRunsSignOutOnce() async throws {
         var hookCalls = 0
         google.restoreResult = .failure(Self.offline)
         google.accessTokenResult = .failure(.needsSignIn)
@@ -776,6 +1096,7 @@ struct AuthModelTests {
         #expect(model.state == .signedOut(.sessionEnded))
         #expect(hookCalls == 1)
         #expect(google.signOutCount == 1)
+        #expect(try kept() == nil)
     }
 
     @Test func urlsGoToTheSDK() {

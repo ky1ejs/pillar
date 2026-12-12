@@ -72,6 +72,38 @@ final class SignInTests: XCTestCase {
     }
 
     @MainActor
+    func testNotLinkedSurvivesARelaunchAndCanBeLinked() {
+        // A session restored after its owed code expired: Settings still says not linked and offers Link.
+        let app = launch(auth: "signed-in-expired")
+        XCTAssertTrue(element(app, "root-view").waitForExistence(timeout: 10))
+        app.buttons["settings-button"].tap()
+        let handOff = element(app, "service-hand-off")
+        XCTAssertTrue(handOff.waitForExistence(timeout: 10))
+        XCTAssertTrue(handOff.label.contains("isn't linked"), "Got: \(handOff.label)")
+        XCTAssertTrue(handOff.label.contains("expired"), "Got: \(handOff.label)")
+
+        app.buttons["link-service-button"].tap()
+        let linked = NSPredicate(format: "label == %@", "The mail service has the sign-in.")
+        expectation(for: linked, evaluatedWith: handOff)
+        waitForExpectations(timeout: 10)
+    }
+
+    @MainActor
+    func testLinkWithAnotherAccountIsRefused() {
+        let app = launch(auth: "link-other-account")
+        XCTAssertTrue(element(app, "root-view").waitForExistence(timeout: 10))
+        app.buttons["settings-button"].tap()
+        XCTAssertTrue(app.buttons["link-service-button"].waitForExistence(timeout: 10))
+        app.buttons["link-service-button"].tap()
+
+        let handOff = element(app, "service-hand-off")
+        let refused = NSPredicate(format: "label CONTAINS %@", "different Google account (sam@example.com)")
+        expectation(for: refused, evaluatedWith: handOff)
+        waitForExpectations(timeout: 10)
+        XCTAssertTrue(app.buttons["link-service-button"].exists, "Link should still be offered")
+    }
+
+    @MainActor
     func testOfflineLaunchWithAKeptSessionOpensOnTheRootView() {
         let app = launch(auth: "offline")
         XCTAssertTrue(element(app, "root-view").waitForExistence(timeout: 10))
@@ -81,6 +113,11 @@ final class SignInTests: XCTestCase {
     func testRestoredSessionOpensOnTheRootView() {
         let app = launch(auth: "signed-in")
         XCTAssertTrue(element(app, "root-view").waitForExistence(timeout: 10))
+        // The hand-off state comes from the kept session record.
+        app.buttons["settings-button"].tap()
+        let handOff = element(app, "service-hand-off")
+        XCTAssertTrue(handOff.waitForExistence(timeout: 10))
+        XCTAssertEqual(handOff.label, "The mail service has the sign-in.")
     }
 
     @MainActor

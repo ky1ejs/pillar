@@ -4,8 +4,10 @@ import Foundation
 @MainActor
 enum AppEnvironment {
     /// Debug builds only: `--pillar-fake-auth=<mode>` runs sign-in on fakes, never reaching Google or the service.
-    /// Modes: `signed-out` (sign-in succeeds), `signed-in` (a session is restored), `offline` (a session is kept
-    /// but Google can't be reached), `sign-in-fails`, `not-configured`. `--pillar-fake-service=unreachable` makes
+    /// Modes: `signed-out` (sign-in succeeds), `signed-in` (a session is restored, the service linked),
+    /// `signed-in-expired` (a session is restored whose owed code expired before a relaunch, so the service isn't
+    /// linked), `link-other-account` (as `signed-in-expired`, and Link picks another Google account), `offline` (a
+    /// session is kept but Google can't be reached), `sign-in-fails`, `not-configured`. `--pillar-fake-service=unreachable` makes
     /// the fake service unreachable; `--pillar-fake-service=refuses` makes it refuse the first code.
     static let fakeAuthArgument = "--pillar-fake-auth="
     static let fakeServiceArgument = "--pillar-fake-service="
@@ -50,10 +52,26 @@ enum AppEnvironment {
             )
         }
         let google = FakeGoogleSignInClient()
+        let secrets = InMemorySecretStore()
+        func keep(_ handOff: KeptSession.HandOff) {
+            let record = KeptSession(account: FakeGoogleSignInClient.account, handOff: handOff)
+            try? secrets.write(try JSONEncoder().encode(record), for: AuthModel.sessionKey)
+        }
         let offline = GoogleSignInClientError.unavailable(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
         switch mode {
         case "signed-in":
             google.restoreResult = .success(true)
+            keep(.linked)
+        case "signed-in-expired":
+            google.restoreResult = .success(true)
+            keep(.notLinked(AuthModel.expiredReason))
+        case "link-other-account":
+            google.restoreResult = .success(true)
+            keep(.notLinked(AuthModel.expiredReason))
+            google.signInResult = .success(GoogleSignInResult(
+                serverAuthCode: "fake-other-server-auth-code",
+                account: FakeGoogleSignInClient.otherAccount
+            ))
         case "offline":
             // A kept session whose restore can't reach Google.
             google.restoreResult = .failure(offline)
@@ -72,7 +90,7 @@ enum AppEnvironment {
         let fakeService = FakeMailServiceClient(answers: answers)
         return AuthModel(
             setup: .configured(google: google, service: fakeService),
-            secrets: InMemorySecretStore(),
+            secrets: secrets,
             onSignOut: onSignOut
         )
     }

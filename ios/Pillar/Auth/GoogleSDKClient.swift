@@ -27,15 +27,22 @@ final class GoogleSDKClient: GoogleSignInClient {
         return try result.get()
     }
 
-    func signIn(scopes: [String]) async throws(GoogleSignInClientError) -> GoogleSignInResult {
+    var currentAccount: GoogleAccount? {
+        signIn.currentUser.flatMap(Self.account(of:))
+    }
+
+    func signIn(scopes: [String], hint: String?) async throws(GoogleSignInClientError) -> GoogleSignInResult {
         guard let presenter = Self.topViewController() else { throw .failed(domain: "Pillar", code: 1) }
         let result: Result<GoogleSignInResult, GoogleSignInClientError> = await withCheckedContinuation {
             continuation in
-            signIn.signIn(withPresenting: presenter, hint: nil, additionalScopes: scopes) { result, error in
+            signIn.signIn(withPresenting: presenter, hint: hint, additionalScopes: scopes) { result, error in
                 if let error {
                     continuation.resume(returning: .failure(GoogleErrorClassifier.classify(error)))
                 } else {
-                    continuation.resume(returning: .success(GoogleSignInResult(serverAuthCode: result?.serverAuthCode)))
+                    continuation.resume(returning: .success(GoogleSignInResult(
+                        serverAuthCode: result?.serverAuthCode,
+                        account: result.flatMap { Self.account(of: $0.user) }
+                    )))
                 }
             }
         }
@@ -68,6 +75,10 @@ final class GoogleSDKClient: GoogleSignInClient {
 
     func handle(_ url: URL) -> Bool {
         signIn.handle(url)
+    }
+
+    private nonisolated static func account(of user: GIDGoogleUser) -> GoogleAccount? {
+        user.userID.map { GoogleAccount(userID: $0, email: user.profile?.email) }
     }
 
     /// The view controller Google's sheet is presented from: the key window's topmost one.

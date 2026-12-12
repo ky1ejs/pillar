@@ -28,7 +28,7 @@ enum SignInNotice: Equatable, Sendable {
 
 /// Where handing the server auth code to the mail service stands, as Settings shows it.
 enum HandOffState: Equatable, Sendable {
-    /// Nothing to hand off: signed out, or signed in with no hand-off this launch.
+    /// Signed out: nothing to hand off. A session always has one of the other states.
     case idle
     /// Owed, with a post in flight.
     case sending
@@ -37,8 +37,9 @@ enum HandOffState: Equatable, Sendable {
     /// The service couldn't be reached. The code is in the Keychain and is posted again, with backoff and on
     /// foreground, until the service takes it or its deadline (`AuthModel.owedCodeMaxAge`) passes.
     case owed
-    /// The service doesn't hold this sign-in: it refused the code, or the code expired before it could be
-    /// delivered. Mail still works (FR-38); `linkService()` gets a fresh code. The message says why.
+    /// The service doesn't hold this sign-in, or the app can't tell that it does: it refused the code, the code
+    /// expired or was lost before it could be delivered, or Link picked another account. Mail still works
+    /// (FR-38); `linkService()` gets a fresh code. The message says why. Kept across launches.
     case notLinked(String)
 }
 
@@ -46,7 +47,8 @@ enum HandOffState: Equatable, Sendable {
 enum AuthError: Error, Equatable {
     /// No session, or Google says the grant is gone. Only a sign-in helps.
     case needsSignIn
-    /// Google can't be reached right now. The session stands; try again later.
+    /// Google can't be reached right now, or the SDK holds another account than the one this session is for
+    /// (after Link picked another; Link with the right one ends it). The session stands; try again later.
     case cannotRefreshNow
 }
 
@@ -113,32 +115,62 @@ struct OwedCode: Codable, Equatable, Sendable {
     var deadline: Date { issuedAt.addingTimeInterval(AuthModel.owedCodeMaxAge) }
 }
 
+/// What the app keeps in the Keychain beside the SDK's own session: the account the session (and the app's
+/// data) is for, and where the hand-off stands. Written while signed in, deleted at sign-out, so Settings shows
+/// the same hand-off state after a relaunch.
+struct KeptSession: Codable, Equatable, Sendable {
+    enum HandOff: Codable, Equatable, Sendable {
+        /// A code is owed; its own Keychain entry (`OwedCode`) holds it.
+        case pending
+        case linked
+        case notLinked(String)
+    }
+
+    var account: GoogleAccount?
+    var handOff: HandOff
+}
+
 /// Sign-in, the hand-off of the server auth code to the mail service, sign-out and the access token.
 ///
 /// ## The hand-off
 ///
-/// The server auth code is a credential that lives 10 minutes. Its record (`HandOffRecord`) moves like this:
+/// The server auth code is a credential that lives 10 minutes. Two Keychain entries hold the hand-off: the owed
+/// code (`owedCodeKey`, an `OwedCode`), and the session record (`sessionKey`, a `KeptSession`: the account and
+/// pending, linked or not linked). The record lives from sign-in to sign-out; the owed code from the moment a
+/// sign-in returns it until the service answers, its deadline passes, or the session ends. The hand-off
+/// (`HandOffRecord`) moves like this; "R:" is what the session record then holds:
 ///
-/// | From          | Event                                                    | To                                     |
-/// |---------------|----------------------------------------------------------|----------------------------------------|
-/// | none          | sign-in or Link returns a code, kept in the Keychain     | owed: post now, deadline scheduled     |
-/// | none          | sign-in or Link returns a code the Keychain can't keep   | owed for this one post only            |
-/// | none          | sign-in or Link returns no code                          | not linked                             |
-/// | owed          | post succeeds (even after the deadline)                  | linked; Keychain entry deleted         |
-/// | owed          | post refused (400, 403, 413, 415, a 502 with a reason)   | not linked; Keychain entry deleted     |
-/// | owed          | 409 `code_already_used`, then status says signed in     | linked; Keychain entry deleted         |
-/// | owed          | 409, then status signed out or unreadable                | not linked; Keychain entry deleted     |
-/// | owed          | no answer, 429, 503 or a bare 5xx, before the deadline   | owed; next retry only if before it     |
-/// | owed          | the same, at or after the deadline, or code not kept     | not linked (expired); entry deleted    |
-/// | owed          | deadline: timer, foreground, network return or launch    | not linked (expired); entry deleted, retries cancelled |
-/// | not linked    | a post already in flight at the deadline succeeds        | linked                                 |
-/// | not linked    | a post already in flight at the deadline fails           | not linked (unchanged)                 |
-/// | not linked    | Link: a new code                                         | as from none, under a new generation   |
-/// | any           | sign-out, or Google says the grant is gone               | none; entry deleted, work cancelled    |
+/// | From       | Event                                                        | To                                       |
+/// |------------|--------------------------------------------------------------|------------------------------------------|
+/// | none       | sign-in returns a code, kept                                 | owed: posted, deadline set; R: pending   |
+/// | none       | sign-in returns a code the Keychain can't keep               | owed for one post; R: pending            |
+/// | none       | sign-in returns no code                                      | not linked; R: not linked                |
+/// | owed       | post succeeds (even after the deadline)                      | linked; code deleted; R: linked          |
+/// | owed       | post refused (400, 403, 413, 415, a 502 with a reason)       | not linked; code deleted; R: not linked  |
+/// | owed       | 409, then status signed in / signed out or unreadable        | linked / not linked; code deleted        |
+/// | owed       | no answer, 429, 503 or a bare 5xx, before the deadline       | owed; retry only if before the deadline  |
+/// | owed       | the same, after the deadline, or with the code not kept      | not linked; code deleted                 |
+/// | owed       | deadline: its timer, a late retry, foreground, network, launch | not linked (expired); code deleted     |
+/// | owed       | app relaunched before the deadline                           | owed: posted again, original deadline    |
+/// | linked     | foreground, network return                                   | linked (nothing posted)                  |
+/// | linked     | app relaunched                                               | linked, from R                           |
+/// | not linked | a post in flight at the deadline succeeds / fails            | linked / not linked                      |
+/// | not linked | foreground, network return                                   | not linked (nothing posted)              |
+/// | not linked | app relaunched                                               | not linked, with R's reason              |
+/// | not linked | Link: the session's account, with a code                     | as from none, under a new generation     |
+/// | not linked | Link: another account                                        | not linked (refused); code not posted    |
+/// | not linked | Link cancelled / failed                                      | not linked / not linked with the error   |
+/// | (launch)   | R pending but no code / no R at all                          | not linked (lost / no record)            |
+/// | any        | sign-out, or Google says the grant is gone                   | none; code and R deleted, work cancelled |
+/// | none       | app relaunched                                               | none; any code or R left is deleted      |
 ///
 /// Each new code starts a new generation; timers and in-flight posts of an older one change nothing. Settings
 /// derives what it shows from the record and the clock (`handOff`), so an owed code past its deadline reads as
 /// not linked even in the instant before the deadline timer runs.
+///
+/// Google's SDK keeps one session, and an interactive sign-in replaces it with the account picked. So when
+/// Link picks another account, its code isn't posted and the record keeps the session's account, and
+/// `accessToken()` gives no token while the SDK holds another account than the record's.
 @MainActor
 @Observable
 final class AuthModel {
@@ -157,6 +189,8 @@ final class AuthModel {
 
     /// The Keychain key of the server auth code the service hasn't taken yet.
     static let owedCodeKey = "owed-server-auth-code"
+    /// The Keychain key of the session record (`KeptSession`).
+    static let sessionKey = "session-record"
     /// How long an owed code is kept. Google's authorization codes live 10 minutes ("Token types", Google Cloud
     /// authentication docs: authorization codes, lifetime 10 minutes, single use), so after that the service
     /// could only be refused, and the code is dropped.
@@ -165,6 +199,18 @@ final class AuthModel {
     /// after the deadline isn't scheduled; the deadline timer ends the hand-off instead.
     static let retryDelays: [TimeInterval] = [5, 15, 30, 60, 120, 240]
     static let expiredReason = "The mail service couldn't be reached before the sign-in code expired."
+    /// At launch: the record says a code was owed, but the code itself is gone (it couldn't be kept, or the app
+    /// was stopped while the service was asked about a replayed code).
+    static let lostReason = "The sign-in code was lost before the mail service took it."
+    /// At launch: a session with no record of a hand-off, which only a failed Keychain write leaves.
+    static let unknownReason = "Pillar has no record of handing this sign-in to the mail service."
+
+    static func differentAccountReason(picked: GoogleAccount?, expected: GoogleAccount) -> String {
+        let pickedName = picked?.email.map { " (\($0))" } ?? ""
+        let expectedName = expected.email ?? "the account signed in here"
+        return "Link picked a different Google account\(pickedName). Link again and pick \(expectedName); "
+            + "until then Pillar doesn't fetch mail."
+    }
 
     private enum HandOffRecord: Equatable {
         case none
@@ -175,6 +221,8 @@ final class AuthModel {
 
     private var record: HandOffRecord = .none
     private var inFlight = false
+    /// The account this session is for. From the kept record, or the first account seen.
+    @ObservationIgnored private var account: GoogleAccount?
 
     @ObservationIgnored private let setup: AuthSetup
     @ObservationIgnored private let secrets: any SecretStore
@@ -226,9 +274,11 @@ final class AuthModel {
             state = .signedInCantRefresh
         }
         if isSignedIn {
+            loadHandOff(google: google)
             await reconcileOwedCode()
         } else {
             forgetOwedCode()
+            forgetSessionRecord()
         }
     }
 
@@ -254,7 +304,7 @@ final class AuthModel {
         state = .signingIn
         let result: GoogleSignInResult
         do throws(GoogleSignInClientError) {
-            result = try await google.signIn(scopes: AuthScopes.requested)
+            result = try await google.signIn(scopes: AuthScopes.requested, hint: nil)
         } catch .cancelled {
             state = .signedOut(nil)
             return
@@ -262,25 +312,38 @@ final class AuthModel {
             state = .signedOut(Self.notice(for: error))
             return
         }
+        account = result.account
         state = .signedIn
         await handOffNewCode(result.serverAuthCode)
     }
 
     /// Gets a fresh server auth code for a service that doesn't hold the sign-in. The SDK only mints one in an
-    /// interactive sign-in, so this shows Google's sheet again; the app's own session is unaffected.
+    /// interactive sign-in, so this shows Google's sheet again, with the session's account as the hint. A
+    /// different account is refused: its code isn't posted, and the session and the app's data stay as they are.
     func linkService() async {
         guard case .configured(let google, _) = setup, isSignedIn else { return }
         guard case .notLinked = handOff else { return }
+        let expected = account ?? google.currentAccount
         let result: GoogleSignInResult
         do throws(GoogleSignInClientError) {
-            result = try await google.signIn(scopes: AuthScopes.requested)
+            result = try await google.signIn(scopes: AuthScopes.requested, hint: expected?.email)
         } catch .cancelled {
             return
         } catch {
-            if case .failed(let message) = Self.notice(for: error) { setNotLinked(message) }
+            if case .failed(let message) = Self.notice(for: error) {
+                dropExpiredOwedCode()
+                setNotLinked(message)
+            }
             return
         }
         guard isSignedIn else { return }
+        if let expected, result.account?.userID != expected.userID {
+            log.error("Link returned a different Google account; its code isn't posted")
+            dropExpiredOwedCode()
+            setNotLinked(Self.differentAccountReason(picked: result.account, expected: expected))
+            return
+        }
+        if account == nil { account = result.account }
         state = .signedIn
         await handOffNewCode(result.serverAuthCode)
     }
@@ -312,7 +375,9 @@ final class AuthModel {
         cancelHandOffWork()
         google.signOut()
         forgetOwedCode()
+        forgetSessionRecord()
         record = .none
+        account = nil
         inFlight = false
         state = .signedOut(notice)
         await onSignOut()
@@ -340,33 +405,40 @@ final class AuthModel {
             log.error("couldn't keep the server auth code in the Keychain: \(String(describing: error), privacy: .public)")
             owedIsKept = false
         }
-        record = .owed(owed)
+        setRecord(.owed(owed))
         scheduleDeadline(for: owed)
         await post(owed)
+    }
+
+    /// At launch, with a session: reads the hand-off from the Keychain. An owed code wins; otherwise the session
+    /// record says linked or not linked. A record still waiting on a code that is gone, or no record at all,
+    /// reads as not linked, so Settings always offers Link when the app can't show the service has the sign-in.
+    private func loadHandOff(google: any GoogleSignInClient) {
+        let kept = loadSessionRecord()
+        account = kept?.account ?? google.currentAccount
+        if let owed = loadOwedCode() {
+            generation += 1
+            owedIsKept = true
+            failedPosts = 0
+            setRecord(.owed(owed))
+            return
+        }
+        switch kept?.handOff {
+        case .linked?: setRecord(.linked)
+        case .notLinked(let reason)?: setRecord(.notLinked(reason))
+        case .pending?: setRecord(.notLinked(Self.lostReason))
+        case nil: setRecord(.notLinked(Self.unknownReason))
+        }
     }
 
     /// At launch, on foreground and on network return: drops an owed code past its deadline, otherwise posts it
     /// (unless a post is already in flight) and makes sure its deadline is scheduled.
     private func reconcileOwedCode() async {
-        if case .owed(let owed) = record {
-            guard clock.now() < owed.deadline else { return expire() }
-            if deadlineWork == nil { scheduleDeadline(for: owed) }
-            guard !inFlight else { return }
-            await post(owed)
-            return
-        }
-        // Nothing owed in memory: look in the Keychain, as at launch.
-        guard record == .none, let owed = loadOwedCode() else { return }
-        generation += 1
-        owedIsKept = true
-        failedPosts = 0
+        guard case .owed(let owed) = record else { return }
         // A code issued in the future means the clock moved back since: its real age is unknown, so drop it.
-        guard clock.now() < owed.deadline, owed.issuedAt <= clock.now() else {
-            record = .owed(owed)
-            return expire()
-        }
-        record = .owed(owed)
-        scheduleDeadline(for: owed)
+        guard clock.now() < owed.deadline, owed.issuedAt <= clock.now() else { return expire() }
+        if deadlineWork == nil { scheduleDeadline(for: owed) }
+        guard !inFlight else { return }
         await post(owed)
     }
 
@@ -474,11 +546,64 @@ final class AuthModel {
     private func link() {
         forgetOwedCode()
         cancelHandOffWork()
-        record = .linked
+        setRecord(.linked)
     }
 
     private func setNotLinked(_ reason: String) {
-        record = .notLinked(reason)
+        setRecord(.notLinked(reason))
+    }
+
+    /// Before a failed or refused Link replaces the reason: an owed code Settings already shows as expired is
+    /// dropped with its timers. A post of it still in flight may yet link.
+    private func dropExpiredOwedCode() {
+        guard case .owed = record else { return }
+        forgetOwedCode()
+        cancelHandOffWork()
+    }
+
+    /// Sets the hand-off and keeps it, with the session's account, in the Keychain.
+    private func setRecord(_ new: HandOffRecord) {
+        record = new
+        persistSessionRecord()
+    }
+
+    private func persistSessionRecord() {
+        let handOff: KeptSession.HandOff
+        switch record {
+        case .none: return
+        case .owed: handOff = .pending
+        case .linked: handOff = .linked
+        case .notLinked(let reason): handOff = .notLinked(reason)
+        }
+        do {
+            try secrets.write(try JSONEncoder().encode(KeptSession(account: account, handOff: handOff)), for: Self.sessionKey)
+        } catch {
+            log.error("couldn't keep the session record: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    private func loadSessionRecord() -> KeptSession? {
+        let data: Data?
+        do {
+            data = try secrets.read(Self.sessionKey)
+        } catch {
+            log.error("couldn't read the session record: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+        guard let data else { return nil }
+        guard let kept = try? JSONDecoder().decode(KeptSession.self, from: data) else {
+            forgetSessionRecord()
+            return nil
+        }
+        return kept
+    }
+
+    private func forgetSessionRecord() {
+        do {
+            try secrets.delete(Self.sessionKey)
+        } catch {
+            log.error("couldn't delete the session record: \(String(describing: error), privacy: .public)")
+        }
     }
 
     private func cancelHandOffWork() {
@@ -540,10 +665,9 @@ final class AuthModel {
 extension AuthModel: AccessTokenProvider {
     func accessToken() async throws -> String {
         guard case .configured(let google, _) = setup, isSignedIn else { throw AuthError.needsSignIn }
+        let token: String
         do throws(GoogleSignInClientError) {
-            let token = try await google.freshAccessToken()
-            if state == .signedInCantRefresh { state = .signedIn }
-            return token
+            token = try await google.freshAccessToken()
         } catch .needsSignIn {
             await endSession(.sessionEnded)
             throw AuthError.needsSignIn
@@ -551,5 +675,18 @@ extension AuthModel: AccessTokenProvider {
             if state == .signedIn { state = .signedInCantRefresh }
             throw AuthError.cannotRefreshNow
         }
+        if state == .signedInCantRefresh { state = .signedIn }
+        guard let current = google.currentAccount else { return token }
+        if let account, current.userID != account.userID {
+            // Link picked another account, and the SDK keeps one session: its tokens aren't for this session's
+            // data. None goes out until Link picks this session's account again.
+            log.error("the SDK holds a different Google account; no access token until Link")
+            throw AuthError.cannotRefreshNow
+        }
+        if account == nil {
+            account = current
+            persistSessionRecord()
+        }
+        return token
     }
 }
