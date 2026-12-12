@@ -142,3 +142,31 @@ func TestNotificationRuleSettings(t *testing.T) {
 		t.Errorf("set: VIPFile %q, DigestLabel %q", c.VIPFile, c.DigestLabel)
 	}
 }
+
+func TestAPNs(t *testing.T) {
+	c, err := Load(env(nil))
+	if err != nil || c.APNs != nil || c.APNsTopic != "dev.kylejs.pillar" {
+		t.Fatalf("defaults: %+v, %v", c, err)
+	}
+	c, err = Load(env(map[string]string{
+		"PILLAR_APNS_KEY_FILE": "/run/secrets/apns.p8",
+		"PILLAR_APNS_KEY_ID":   "ABCDE12345",
+		"PILLAR_APNS_TEAM_ID":  "TEAM123456",
+		"PILLAR_APNS_TOPIC":    "dev.kylejs.pillar.beta",
+	}))
+	if err != nil || *c.APNs != (APNs{"/run/secrets/apns.p8", "ABCDE12345", "TEAM123456"}) || c.APNsTopic != "dev.kylejs.pillar.beta" {
+		t.Errorf("config = %+v %+v, %v", c, c.APNs, err)
+	}
+	for _, m := range []map[string]string{
+		{"PILLAR_APNS_KEY_FILE": "/k.p8"},
+		{"PILLAR_APNS_KEY_FILE": "/k.p8", "PILLAR_APNS_KEY_ID": "ABCDE12345"},
+		{"PILLAR_APNS_KEY_FILE": "/k.p8", "PILLAR_APNS_KEY_ID": "abcde12345", "PILLAR_APNS_TEAM_ID": "TEAM123456"},
+		{"PILLAR_APNS_KEY_FILE": "/k.p8", "PILLAR_APNS_KEY_ID": "ABCDE12345", "PILLAR_APNS_TEAM_ID": "TEAM12345"},
+		{"PILLAR_APNS_TOPIC": "pillar"},
+		{"PILLAR_APNS_TOPIC": "dev.kylejs.pillar/../x"},
+	} {
+		if _, err := Load(env(m)); err == nil {
+			t.Errorf("%v accepted", m)
+		}
+	}
+}

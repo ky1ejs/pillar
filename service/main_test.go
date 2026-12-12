@@ -89,6 +89,11 @@ func TestServesHealthAndStopsOnSIGTERM(t *testing.T) {
 	if last["msg"] != "stopped" {
 		t.Errorf("last log line = %v, want msg stopped", last)
 	}
+	// With no APNs key the service still starts, and says once that pushes
+	// are off.
+	if n := strings.Count(logs.String(), "pushes are off"); n != 1 {
+		t.Errorf("logged that pushes are off %d times, want once", n)
+	}
 }
 
 func TestBadConfigFailsToStart(t *testing.T) {

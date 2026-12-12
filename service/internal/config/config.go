@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,20 @@ type Config struct {
 	// FeedMaxAttempts is how many non-retryable failures one message gets
 	// before the change feed skips it.
 	FeedMaxAttempts int
+	// APNs is the push settings, or nil when none of the key's variables is
+	// set, in which case pushes are off.
+	APNs *APNs
+	// APNsTopic is the app's bundle ID, which APNs takes as the topic.
+	APNsTopic string
+}
+
+// APNs is the APNs key's settings (docs/service.md, "Pushes").
+type APNs struct {
+	// KeyFile is the .p8 auth key's path.
+	KeyFile string
+	// KeyID and TeamID are the key's ten-character id and the developer
+	// team's.
+	KeyID, TeamID string
 }
 
 // Auth is Google sign-in's settings (docs/service.md, "Sign-in").
@@ -76,6 +91,7 @@ const (
 	DefaultFeedMaxAttempts = 5
 	DefaultVIPFile         = "/data/vip.md"
 	DefaultDigestLabel     = "Digest"
+	DefaultAPNsTopic       = "dev.kylejs.pillar"
 )
 
 // Load reads the configuration through getenv, which is os.Getenv in
@@ -91,6 +107,7 @@ func Load(getenv func(string) string) (Config, error) {
 		FeedMaxAttempts: DefaultFeedMaxAttempts,
 		VIPFile:         DefaultVIPFile,
 		DigestLabel:     DefaultDigestLabel,
+		APNsTopic:       DefaultAPNsTopic,
 	}
 	if v := getenv("PILLAR_LISTEN_ADDR"); v != "" {
 		if _, _, err := net.SplitHostPort(v); err != nil {
@@ -138,7 +155,37 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		c.FeedMaxAttempts = n
 	}
+	if v := strings.TrimSpace(getenv("PILLAR_APNS_TOPIC")); v != "" {
+		if !topicRe.MatchString(v) {
+			return Config{}, fmt.Errorf("PILLAR_APNS_TOPIC must be a bundle ID, such as %s, got %q", DefaultAPNsTopic, v)
+		}
+		c.APNsTopic = v
+	}
+	if c.APNs, err = loadAPNs(getenv); err != nil {
+		return Config{}, err
+	}
 	return c, nil
+}
+
+var (
+	appleIDRe = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+	topicRe   = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+)
+
+// loadAPNs reads the APNs key's settings. The file, key id and team id come
+// as a set: none of them turns pushes off, some of them is a mistake.
+func loadAPNs(getenv func(string) string) (*APNs, error) {
+	a := &APNs{KeyFile: getenv("PILLAR_APNS_KEY_FILE"), KeyID: getenv("PILLAR_APNS_KEY_ID"), TeamID: getenv("PILLAR_APNS_TEAM_ID")}
+	if a.KeyFile == "" && a.KeyID == "" && a.TeamID == "" {
+		return nil, nil
+	}
+	if a.KeyFile == "" || a.KeyID == "" || a.TeamID == "" {
+		return nil, errors.New("pushes need PILLAR_APNS_KEY_FILE, PILLAR_APNS_KEY_ID and PILLAR_APNS_TEAM_ID together")
+	}
+	if !appleIDRe.MatchString(a.KeyID) || !appleIDRe.MatchString(a.TeamID) {
+		return nil, errors.New("PILLAR_APNS_KEY_ID and PILLAR_APNS_TEAM_ID must each be ten capital letters or digits")
+	}
+	return a, nil
 }
 
 // loadAuth reads sign-in's settings. The client ID, secret and key come as
