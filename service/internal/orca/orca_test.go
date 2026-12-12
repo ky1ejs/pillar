@@ -178,3 +178,37 @@ func TestStorageUnavailable(t *testing.T) {
 		}
 	}
 }
+
+// A request's deadline scales with its body: 30 seconds to answer plus the
+// body at 256 KiB a second, so the largest body Orca takes gets about 4
+// minutes, not the egress client's 30 seconds.
+func TestUploadDeadline(t *testing.T) {
+	if got := orca.UploadDeadline(0); got != 30*time.Second {
+		t.Errorf("empty body: %v", got)
+	}
+	if got := orca.UploadDeadline(orca.MaxBody); got != 238*time.Second {
+		t.Errorf("52 MiB: %v", got)
+	}
+
+	// An upload Orca reads too slowly for the deadline times out, and makes
+	// no task; one it reads in time goes.
+	f := orcatest.New(t)
+	c := orca.New(f.Client(), f.URL, orcatest.Key)
+	var sizes []int64
+	c.Deadline = func(size int64) time.Duration { sizes = append(sizes, size); return 100 * time.Millisecond }
+	f.Script(orcatest.Step{ReadDelay: 2 * time.Second})
+	_, err := c.CreateTask(context.Background(), "pillar-report-2-x", withShots())
+	var ne interface{ Timeout() bool }
+	if !errors.As(err, &ne) || !ne.Timeout() || len(f.Tasks()) != 0 {
+		t.Fatalf("slow upload: err = %v, %d tasks", err, len(f.Tasks()))
+	}
+	body, _, _ := withShots().Body()
+	if len(sizes) != 1 || sizes[0] != int64(len(body)) {
+		t.Errorf("deadline asked for %v, want the body's %d bytes", sizes, len(body))
+	}
+	c.Deadline = nil
+	f.Script(orcatest.Step{ReadDelay: 100 * time.Millisecond})
+	if got, err := c.CreateTask(context.Background(), "pillar-report-2-x", withShots()); err != nil || got.DisplayID != "BUG-1" {
+		t.Errorf("in time: %+v, %v", got, err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"time"
 
 	"github.com/ky1ejs/pillar/service/internal/orca"
@@ -219,6 +220,19 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 			"retry_in", wait.String(), "status", se.Status, "code", se.Code)
 		return true
 	}
+	if se == nil && len(atts) > 0 && timedOut(err) {
+		// No answer in time to a request carrying screenshots: its own
+		// size may be too much for the uplink in its deadline, which other
+		// reports wouldn't meet, so it waits alone, as for a 5xx. Orca may
+		// have recorded the key, so its 7 days stay started.
+		s.outages = 0
+		s.own[r.Number]++
+		wait := backoff(s.own[r.Number])
+		s.settle(ctx, r.Number, store.ReportPending, "", s.Now().Add(wait))
+		s.Log.Warn("Orca didn't answer a report with screenshots in time; will retry it", "report", r.Number,
+			"attempts", attempt, "retry_in", wait.String())
+		return true
+	}
 	s.outages++
 	wait := backoff(s.outages)
 	if se != nil {
@@ -233,6 +247,12 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 	s.Log.Warn("Orca is unreachable or refusing the service; all reports wait", "report", r.Number,
 		"attempts", attempt, "retry_in", wait.String(), "error", err)
 	return false
+}
+
+// timedOut reports whether err is a request that ran out of time.
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
 }
 
 // clearFirstTry takes back the start of a report's 7 days if the try that

@@ -69,7 +69,8 @@ func newScheduler(gm *gmail.Client, st *store.Store, nt *notify.Notifier, tokens
 // newReports wires Bugger report intake (FOUNDING.md, follow-up C): the
 // intake stores each report, and the sender, when an Orca API key is set,
 // sends it to Orca with its screenshots through the egress client, then
-// deletes them. With no key it logs once that
+// deletes them. Its egress client may take as long as the largest upload
+// needs; each request gets a deadline scaled to its body. With no key it logs once that
 // Orca intake is off and returns a nil sender; the reports stay stored, and a
 // later start with a key sends them.
 func newReports(ctx context.Context, st *store.Store, cfg config.Config, log *slog.Logger) (*reports.Intake, *reports.Sender, error) {
@@ -81,7 +82,7 @@ func newReports(ctx context.Context, st *store.Store, cfg config.Config, log *sl
 		log.Warn("Orca intake is off: PILLAR_ORCA_API_KEY is unset; Bugger reports are stored and sent once a key is set")
 		return in, nil, nil
 	}
-	sender := reports.NewSender(st, orca.New(egress.NewClient(), orca.BaseURL, string(cfg.OrcaAPIKey)), in, log, time.Now)
+	sender := reports.NewSender(st, orca.New(egress.NewClientTimeout(orca.UploadDeadline(orca.MaxBody)), orca.BaseURL, string(cfg.OrcaAPIKey)), in, log, time.Now)
 	in.Wake = sender.Wake
 	return in, sender, nil
 }

@@ -119,6 +119,24 @@ type Client struct {
 	hc   *http.Client
 	base string
 	key  string
+	// Deadline gives a request with a body of size bytes its deadline,
+	// UploadDeadline if nil. The client hc's own timeout still applies, so
+	// give it one at least UploadDeadline(MaxBody).
+	Deadline func(size int64) time.Duration
+}
+
+// The upload a deadline allows for: 30 seconds for Orca to answer, plus the
+// body at 256 KiB a second (2 Mbit/s), a slow home uplink. A 52 MiB body
+// gets 238 seconds.
+const (
+	answerTime    = 30 * time.Second
+	minUploadRate = 256 << 10 // bytes a second
+)
+
+// UploadDeadline is how long a request with a body of size bytes may take,
+// upload and answer.
+func UploadDeadline(size int64) time.Duration {
+	return answerTime + time.Duration(size)*time.Second/minUploadRate
 }
 
 // New returns a client that sends through hc, which is egress.NewClient() in
@@ -197,6 +215,12 @@ func (c *Client) CreateTask(ctx context.Context, idempotencyKey string, r Reques
 	if err != nil {
 		return Task{}, err
 	}
+	deadline := c.Deadline
+	if deadline == nil {
+		deadline = UploadDeadline
+	}
+	ctx, cancel := context.WithTimeout(ctx, deadline(int64(len(body))))
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/v1/tasks", bytes.NewReader(body))
 	if err != nil {
 		return Task{}, err

@@ -44,12 +44,16 @@ const (
 // Step scripts one request. A Status answers with that error, with Code as
 // its error code ("scripted" if empty), instead of handling the request.
 // Otherwise the request is handled, and Hang delays the answer, as when Orca
-// made the task but its answer was lost.
+// made the task but its answer was lost. A step is taken when the request's
+// headers arrive.
 type Step struct {
 	Status     int
 	Code       string
 	RetryAfter string
 	Hang       time.Duration
+	// ReadDelay holds off reading the request's body, as a slow upload
+	// does: the client is still sending when it gives up.
+	ReadDelay time.Duration
 }
 
 // Attachment is a file the fake stored with a task.
@@ -83,6 +87,7 @@ type Server struct {
 	steps     []Step
 	failKeys  map[string]int
 	noStorage bool
+	refusals  bool
 	tasks     []Task
 	byKey     map[string]int
 	requests  []Request
@@ -125,6 +130,14 @@ func (s *Server) NoStorage(on bool) {
 	s.noStorage = on
 }
 
+// ExpectRefusals makes a bad task or attachment an answer the test wants:
+// the fake refuses it with 400 as Orca does, without failing the test.
+func (s *Server) ExpectRefusals() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refusals = true
+}
+
 // Tasks returns the tasks created so far.
 func (s *Server) Tasks() []Task {
 	s.mu.Lock()
@@ -158,13 +171,7 @@ func apiError(status int, code string) (int, string) {
 }
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		return
-	}
-	sum := sha256.Sum256(raw)
 	s.mu.Lock()
-	s.requests = append(s.requests, Request{r.Header.Get("Idempotency-Key"), hex.EncodeToString(sum[:])})
 	var step Step
 	if len(s.steps) > 0 {
 		step, s.steps = s.steps[0], s.steps[1:]
@@ -172,6 +179,21 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	if st, ok := s.failKeys[r.Header.Get("Idempotency-Key")]; ok {
 		step = Step{Status: st}
 	}
+	s.mu.Unlock()
+	if step.ReadDelay > 0 {
+		select {
+		case <-time.After(step.ReadDelay):
+		case <-r.Context().Done():
+			return
+		}
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return
+	}
+	sum := sha256.Sum256(raw)
+	s.mu.Lock()
+	s.requests = append(s.requests, Request{r.Header.Get("Idempotency-Key"), hex.EncodeToString(sum[:])})
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if step.Status != 0 {
@@ -304,7 +326,9 @@ func (s *Server) create(r *http.Request, raw []byte) (int, string) {
 	for i, f := range files {
 		sig, known := signatures[f.ContentType]
 		if !known || len(f.Data) == 0 || len(f.Data) > maxAttachment || !bytes.HasPrefix(f.Data, sig) {
-			s.problems = append(s.problems, fmt.Sprintf("attachment %d: %s, %d bytes", i+1, f.ContentType, len(f.Data)))
+			if !s.refusals {
+				s.problems = append(s.problems, fmt.Sprintf("attachment %d: %s, %d bytes", i+1, f.ContentType, len(f.Data)))
+			}
 			return apiError(http.StatusBadRequest, "invalid_request")
 		}
 	}

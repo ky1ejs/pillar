@@ -611,3 +611,40 @@ func TestAnUnreadableOldScreenshotDoesNotStopTheStart(t *testing.T) {
 	}
 	noLeaks(t, f.logs.String())
 }
+
+// An old report whose reports folder is gone altogether is still decided:
+// its task's old screenshot lines are replaced, its files counted as
+// missing, and the database's numbers recorded.
+func TestAnOldReportWithNoReportsFolder(t *testing.T) {
+	f := newFixture(t)
+	f.receive(t, buggerID, nil)
+	old, _ := json.Marshal(orcaTask{Title: "Bugger report 1", Description: oldTask})
+	f.exec(t, "UPDATE reports SET task = ?, attach = '', screenshots = 'png,png' WHERE number = 1", old)
+	os.RemoveAll(f.dir)
+	f.in = &Intake{Dir: f.dir, Store: f.st, Log: f.logs.logger(), Now: f.clock.Now}
+	if err := f.in.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.dir, numberedFile)); string(b) != "1\n" {
+		t.Errorf("record = %q", b)
+	}
+	fake := orcatest.New(t)
+	f.sender(fake, time.Second).sendDue(context.Background())
+	if tasks := fake.Tasks(); len(tasks) != 1 || strings.Contains(tasks[0].Description, "/v1/reports") ||
+		!strings.Contains(tasks[0].Description, "Screenshots: none attached.\n\n2 screenshots left out: missing or unreadable") {
+		t.Errorf("tasks = %+v", tasks)
+	}
+}
+
+// A damaged record is rewritten at the start even with no report yet.
+func TestADamagedRecordIsRewrittenAtTheStart(t *testing.T) {
+	f := newFixture(t)
+	os.MkdirAll(f.dir, 0o700)
+	os.WriteFile(filepath.Join(f.dir, numberedFile), []byte("garbage"), 0o600)
+	if err := f.in.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.dir, numberedFile)); string(b) != "0\n" {
+		t.Errorf("record = %q", b)
+	}
+}

@@ -425,15 +425,21 @@ func (in *Intake) Clean(ctx context.Context) error {
 	entries, err := os.ReadDir(in.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		// Nothing to delete. Still record the database's numbers, so a
-		// database started afresh later numbers after them.
+		// database started afresh later numbers after them, and decide what
+		// reports from an earlier build send: their files are all gone.
 		highest, err := in.Store.ReserveReportNumbers(ctx, 0)
-		if err != nil || highest == 0 {
+		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(in.Dir, 0o700); err != nil {
-			return err
+		if highest > 0 {
+			if err := os.MkdirAll(in.Dir, 0o700); err != nil {
+				return err
+			}
+			if err := in.writeNumbered(highest); err != nil {
+				return err
+			}
 		}
-		return in.writeNumbered(highest)
+		return in.decide(ctx)
 	}
 	if err != nil {
 		return err
@@ -442,7 +448,7 @@ func (in *Intake) Clean(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	highest := recorded
+	highest := max(recorded, 0)
 	var folders []int64
 	for _, e := range entries {
 		path := filepath.Join(in.Dir, e.Name())
@@ -467,7 +473,7 @@ func (in *Intake) Clean(ctx context.Context) error {
 	// or by the sender: a folder of main's, or one whose number a damaged
 	// record lost, may be the only trace of its number. A crash before this
 	// write deletes nothing.
-	if highest > recorded {
+	if highest > recorded { // recorded is -1 if damaged, so a damaged record is always rewritten
 		if err := in.writeNumbered(highest); err != nil {
 			return err
 		}
@@ -513,7 +519,7 @@ func (in *Intake) Clean(ctx context.Context) error {
 }
 
 // readNumbered returns the highest number the reports folder records, zero
-// if it records none.
+// if it records none, and -1 if the record is damaged.
 func (in *Intake) readNumbered() (int64, error) {
 	b, err := os.ReadFile(filepath.Join(in.Dir, numberedFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -527,7 +533,7 @@ func (in *Intake) readNumbered() (int64, error) {
 		// The file is replaced whole, so this is damage from outside. The
 		// report folders still give a floor; the next report rewrites it.
 		in.Log.Warn("the reports folder's record of the highest report number is unreadable; numbering after its folders")
-		return 0, nil
+		return -1, nil
 	}
 	return n, nil
 }
