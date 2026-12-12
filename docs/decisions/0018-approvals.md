@@ -7,7 +7,7 @@
 
 **Choice.** Main's ruleset requires one approval. The Auto-approve workflow, copied from Bugger, approves a pull request through the kylejs-bot GitHub App when admins made every push to its branch. The app's secrets sit in a `kylejs-bot` environment that only main can use. The app is installed only once main requires kstack's `loop-review` check.
 
-**State of the setup.** On 2026-12-11 the owner said in the loop's session "PRs are being approved now", and the loop saw kylejs-bot's approvals on PRs 3, 4 and 5. The loop could not check the environment's branch limit, the Actions policy or the default workflow permissions, because its token can't read them. `FOUNDING.md`'s checklist item for setting up kylejs-bot is still unticked.
+**State of the setup.** On 2026-12-11 the owner said "PRs are being approved now" in the loop's session, and the loop recorded those words as the answer to Orca decision PILLAR-23. The loop then saw kylejs-bot's approvals on PRs 3, 4 and 5. On 2026-12-12 the GitHub API showed the `kylejs-bot` environment with one deployment branch policy, `main`, and with `can_admins_bypass: true`. Whether that bypass lets an admin's run on another branch use the environment wasn't checked. The loop can't read the Actions policy or the default workflow permissions. `FOUNDING.md`'s checklist item for setting up kylejs-bot is still unticked.
 
 **Reason.** The owner: "I prefer to require one so that if people start contributing, they do not automatically get approval." The `loop-review` check is what stops a leaked key from merging a fork's pull request, and a merge deploys (follow-up D).
 

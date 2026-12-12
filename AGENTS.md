@@ -10,6 +10,11 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 - `.github/`: workflows, Dependabot config and the scripts the workflows run.
 - `docs/approvals.md`: how pull requests into `main` are approved.
 
+## Setup and build
+
+- Setup: there's no setup step and no setup script. The scripts below need these tools on `PATH`: Go for the service, at the release `service/go.mod`'s `toolchain` line names; Xcode at the version in `.xcode-version`, with `xcodebuild`, `xcrun` and `jq` for the app; and `node` for the approval-script tests. `scripts/test-ios` uses the `xcodegen` on `PATH`. With `PILLAR_FETCH_XCODEGEN=1`, or on CI, it fetches its own pinned XcodeGen into `ios/build/` instead.
+- Build the service: `scripts/build` (`nix shell nixpkgs#go -c scripts/build` on the mac studio). The app has no build-only script: `scripts/test-ios` builds it as part of its test run.
+
 ## Test commands
 
 Run these before opening a pull request. Each must exit 0 once the folder it works on exists. CI skips a job until its folder exists, so run the service command once `service/` exists, and the app command and `check-apple-project.sh` once `ios/` exists (`scripts/test-ios` is written along with the app). Until then those commands fail by design; that is not a failure of your change.

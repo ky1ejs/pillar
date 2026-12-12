@@ -9,4 +9,4 @@
 
 **Reason.** The owner: "I don't want to go with a sidecar first." The full client fixes all six wants, including swipes, wrong mail on tap, slow bulk triage, alias pickup, search scope, speed and offline.
 
-**Reopen if.** A finished Gmail-native client ships. The owner: "A finished Gmail-native client would beat any first version of mine." (FOUNDING.md, "Outside check").
+**Reopen if.** (proposed) A finished Gmail-native client ships. This rests on the owner's words under FOUNDING.md's "Outside check": "A finished Gmail-native client would beat any first version of mine."
