@@ -3,6 +3,7 @@ package reports
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -84,9 +85,14 @@ func screenshotLines(b *strings.Builder, attached int, left leftOut) {
 	}
 }
 
+// earlierLeftOut is the earlier build's line counting the attachments its
+// intake didn't store: their reasons and the count.
+var earlierLeftOut = regexp.MustCompile(`(?m)^Attachments not stored \(([^)\n]{1,200})\): ([0-9]{1,6})\.$`)
+
 // rewriteScreenshotLines replaces the screenshot lines of a task body built
 // by an earlier build, which said where the screenshots were kept on the
-// mail service, with this build's. It returns false if the body isn't one
+// mail service, with this build's, keeping its count of attachments not
+// stored. It returns false if the body isn't one
 // this service built.
 func rewriteScreenshotLines(task []byte, attached int, left leftOut) ([]byte, bool) {
 	var t orcaTask
@@ -101,6 +107,15 @@ func rewriteScreenshotLines(task []byte, attached int, left leftOut) ([]byte, bo
 	var b strings.Builder
 	b.WriteString(t.Description[:i+len(dataNotice)])
 	screenshotLines(&b, attached, left)
+	// The earlier build's count of attachments its intake didn't store is
+	// recorded nowhere else, so it is kept, with its reasons.
+	if m := earlierLeftOut.FindStringSubmatch(t.Description[i+len(dataNotice) : j]); m != nil {
+		noun := "attachment"
+		if m[2] != "1" {
+			noun += "s"
+		}
+		fmt.Fprintf(&b, "%s %s left out by the earlier build: %s.\n\n", m[2], noun, m[1])
+	}
 	b.WriteString(t.Description[j:])
 	t.Description = b.String()
 	out, err := json.Marshal(t)
