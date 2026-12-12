@@ -29,6 +29,7 @@ package notify
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/ky1ejs/pillar/service/internal/apns"
@@ -115,14 +116,29 @@ func (n *Notifier) Handle(ctx context.Context, m gmail.Message) error {
 
 // Alert sends the alert for messageID at d's level to every registered device
 // that has not had it, and records it in the notified list once any device
-// has. A silent decision, or pushes off, sends nothing. It is one call for
-// any caller with a message id and a decision, such as a snooze returning a
-// thread with its newest message.
+// has. A silent decision, or pushes off, sends nothing.
 func (n *Notifier) Alert(ctx context.Context, messageID string, d rules.Decision) error {
+	return n.alert(ctx, messageID, kindAlert, d)
+}
+
+// ReasonSnooze is the reason code of a snooze's return alert.
+const ReasonSnooze rules.Reason = "snooze"
+
+// SnoozeAlert sends a returning snooze's alert (FR-12), at the normal level,
+// for the thread's newest message. It is claimed apart from the message's own
+// alert and from the alerts of its other returns, by the return time: so a
+// return alerts even for a message that alerted when it arrived, and a
+// retried return never alerts a device twice. Errors are Alert's.
+func (n *Notifier) SnoozeAlert(ctx context.Context, messageID string, returnAt time.Time) error {
+	kind := "snooze:" + strconv.FormatInt(returnAt.Unix(), 10)
+	return n.alert(ctx, messageID, kind, rules.Decision{Level: rules.Normal, Reason: ReasonSnooze})
+}
+
+func (n *Notifier) alert(ctx context.Context, messageID, kind string, d rules.Decision) error {
 	if d.Level == rules.Silent || n.APNs == nil {
 		return nil
 	}
-	held, err := n.fanout(ctx, messageID, kindAlert, apns.Alert(messageID, d.Level == rules.TimeSensitive, n.clock()))
+	held, err := n.fanout(ctx, messageID, kind, apns.Alert(messageID, d.Level == rules.TimeSensitive, n.clock()))
 	if held > 0 {
 		rec := store.Notified{MessageID: messageID, Level: d.Level.String(), Reason: string(d.Reason), At: n.clock()}
 		if rerr := n.Store.RecordNotified(ctx, rec); rerr != nil && err == nil {

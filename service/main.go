@@ -1,5 +1,5 @@
 // Command pillar-service is Pillar's mail service: it decides notifications
-// and pushes them, and will run snooze (FOUNDING.md). It reads its config,
+// and pushes them, and runs snooze (FOUNDING.md). It reads its config,
 // logs structured lines, serves its endpoints and shuts down cleanly on
 // SIGTERM.
 //
@@ -79,11 +79,15 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	if err := nt.Recover(ctx); err != nil {
 		return err
 	}
-	opts = append(opts, server.WithPushes(st, rl, log))
-	feedCtx, stopFeed := context.WithCancel(ctx)
-	feedDone := make(chan struct{})
-	go func() { fd.Run(feedCtx); close(feedDone) }()
-	defer func() { stopFeed(); <-feedDone }()
+	sc := newScheduler(gm, st, nt, tokens, log)
+	opts = append(opts, server.WithPushes(st, rl, log), server.WithSnoozes(sc, log))
+	// The feed and the snooze scheduler run until shutdown. The scheduler's
+	// first step returns every overdue snooze (FR-13).
+	bgCtx, stopBg := context.WithCancel(ctx)
+	feedDone, snoozeDone := make(chan struct{}), make(chan struct{})
+	go func() { fd.Run(bgCtx); close(feedDone) }()
+	go func() { sc.Run(bgCtx); close(snoozeDone) }()
+	defer func() { stopBg(); <-feedDone; <-snoozeDone }()
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return err

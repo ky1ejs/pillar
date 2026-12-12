@@ -28,6 +28,9 @@ type options struct {
 	pushes  Pushes
 	muter   Muter
 	pushLog *slog.Logger
+
+	snoozes   Snoozes
+	snoozeLog *slog.Logger
 }
 
 // WithAuth serves the sign-in endpoints from a. Without it they answer as

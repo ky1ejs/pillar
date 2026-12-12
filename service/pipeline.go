@@ -11,6 +11,7 @@ import (
 	"github.com/ky1ejs/pillar/service/internal/gmail"
 	"github.com/ky1ejs/pillar/service/internal/notify"
 	"github.com/ky1ejs/pillar/service/internal/rules"
+	"github.com/ky1ejs/pillar/service/internal/snooze"
 	"github.com/ky1ejs/pillar/service/internal/store"
 	"github.com/ky1ejs/pillar/service/internal/token"
 )
@@ -50,4 +51,14 @@ func newPipeline(gm *gmail.Client, st *store.Store, pusher notify.Sender, tokens
 		fd.WaitSignIn = w.Wait
 	}
 	return fd, rl, nt
+}
+
+// newScheduler builds the snooze scheduler, whose returns alert through the
+// notifier. Like the feed, it waits on the session while signed out.
+func newScheduler(gm *gmail.Client, st *store.Store, nt *notify.Notifier, tokens token.Source, log *slog.Logger) *snooze.Scheduler {
+	sc := &snooze.Scheduler{Gmail: gm, Store: st, Alert: nt, Log: log}
+	if w, ok := tokens.(interface{ Wait(context.Context) error }); ok {
+		sc.WaitSignIn = w.Wait
+	}
+	return sc
 }
