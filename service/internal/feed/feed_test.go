@@ -469,3 +469,31 @@ func TestRetryableErrorsNeverCountTowardTheLimit(t *testing.T) {
 		t.Errorf("emitted %v, want [slow1]", got)
 	}
 }
+
+// flakyTokens serves the first call (history.list) and then fails like a
+// session whose refresh hit a token endpoint that is down.
+type flakyTokens struct{ calls int }
+
+func (f *flakyTokens) AccessToken(ctx context.Context) (string, error) {
+	f.calls++
+	if f.calls%2 == 0 { // the messages.get after each history.list
+		return "", errors.New("token endpoint answered 503")
+	}
+	return gmailtest.AccessToken, nil
+}
+
+func TestTokenSourceErrorNeverCountsTowardTheLimit(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("tok1", "INBOX"))
+	f := h.feed()
+	f.Gmail = gmail.New(h.gmail.Server.Client(), h.gmail.BaseURL(), &flakyTokens{})
+	for i := 0; i < 3*DefaultMaxAttempts; i++ {
+		if err := f.Poll(context.Background()); err == nil {
+			t.Fatal("poll succeeded without a token")
+		}
+	}
+	if _, ok, _ := h.store.Skipped(context.Background(), "tok1"); ok {
+		t.Fatal("a message was skipped on a token error")
+	}
+}
