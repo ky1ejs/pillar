@@ -31,6 +31,19 @@ var migrations = []string{
 		message_id TEXT PRIMARY KEY,
 		emitted_at INTEGER NOT NULL
 	) STRICT;`,
+	// 2: messages the change feed gave up on. feed_failures counts a message's
+	// failed attempts, so the count survives a restart; feed_skipped records
+	// each message the feed stopped retrying, with a reason code.
+	`CREATE TABLE feed_failures (
+		message_id TEXT PRIMARY KEY,
+		attempts   INTEGER NOT NULL,
+		failed_at  INTEGER NOT NULL
+	) STRICT;
+	CREATE TABLE feed_skipped (
+		message_id TEXT PRIMARY KEY,
+		reason     TEXT NOT NULL,
+		skipped_at INTEGER NOT NULL
+	) STRICT;`,
 }
 
 // Store is an open database. It is safe for concurrent use.
@@ -156,5 +169,55 @@ func (s *Store) MarkEmitted(ctx context.Context, messageID string, t time.Time) 
 // PruneEmitted forgets messages emitted before t.
 func (s *Store) PruneEmitted(ctx context.Context, before time.Time) error {
 	_, err := s.db.ExecContext(ctx, "DELETE FROM feed_emitted WHERE emitted_at < ?", before.Unix())
+	return err
+}
+
+// RecordFailure counts one more failed attempt on a message at t and returns
+// the new count.
+func (s *Store) RecordFailure(ctx context.Context, messageID string, t time.Time) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`INSERT INTO feed_failures (message_id, attempts, failed_at) VALUES (?, 1, ?)
+		 ON CONFLICT (message_id) DO UPDATE SET attempts = attempts + 1, failed_at = excluded.failed_at
+		 RETURNING attempts`, messageID, t.Unix()).Scan(&n)
+	return n, err
+}
+
+// Skip records that the change feed gave up on a message, for a reason code,
+// and forgets its failed attempts.
+func (s *Store) Skip(ctx context.Context, messageID, reason string, t time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO feed_skipped (message_id, reason, skipped_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+		messageID, reason, t.Unix()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM feed_failures WHERE message_id = ?", messageID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Skipped returns the reason code the change feed skipped this message for,
+// and false if it did not.
+func (s *Store) Skipped(ctx context.Context, messageID string) (string, bool, error) {
+	var r string
+	err := s.db.QueryRowContext(ctx, "SELECT reason FROM feed_skipped WHERE message_id = ?", messageID).Scan(&r)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return r, err == nil, err
+}
+
+// PruneFailures forgets failed attempts and skips recorded before t.
+func (s *Store) PruneFailures(ctx context.Context, before time.Time) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM feed_failures WHERE failed_at < ?", before.Unix()); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "DELETE FROM feed_skipped WHERE skipped_at < ?", before.Unix())
 	return err
 }

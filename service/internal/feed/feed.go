@@ -28,6 +28,9 @@ const (
 	DefaultInterval   = 30 * time.Second
 	DefaultMinBackoff = 5 * time.Second
 	DefaultMaxBackoff = 5 * time.Minute
+	// DefaultMaxAttempts is how many non-retryable failures one message gets
+	// before the feed skips it.
+	DefaultMaxAttempts = 5
 	// How long a handled message id is kept. Far longer than one poll
 	// interval, so a retried poll always finds it.
 	emittedRetention = 7 * 24 * time.Hour
@@ -50,6 +53,11 @@ type Feed struct {
 	Interval   time.Duration // between polls; DefaultInterval if zero
 	MinBackoff time.Duration // first wait after a retryable error
 	MaxBackoff time.Duration // the longest wait after repeated errors
+	// MaxAttempts is how many non-retryable failures (a handler error, or a
+	// messages.get error that is neither 404 nor retryable) one message gets
+	// before the feed records it as skipped and moves on; DefaultMaxAttempts
+	// if zero. Retryable errors never count.
+	MaxAttempts int
 
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
@@ -64,6 +72,9 @@ func (f *Feed) defaults() {
 	}
 	if f.MaxBackoff < f.MinBackoff {
 		f.MaxBackoff = max(DefaultMaxBackoff, f.MinBackoff)
+	}
+	if f.MaxAttempts <= 0 {
+		f.MaxAttempts = DefaultMaxAttempts
 	}
 	if f.now == nil {
 		f.now = time.Now
@@ -174,6 +185,9 @@ func (f *Feed) Poll(ctx context.Context) error {
 	if err := f.Store.PruneEmitted(ctx, f.now().Add(-emittedRetention)); err != nil {
 		return err
 	}
+	if err := f.Store.PruneFailures(ctx, f.now().Add(-emittedRetention)); err != nil {
+		return err
+	}
 	if emitted > 0 {
 		f.Log.Info("feed poll", "emitted", emitted, "history_id", latest)
 	}
@@ -187,25 +201,52 @@ func (f *Feed) emit(ctx context.Context, id string) (bool, error) {
 	if err != nil || done {
 		return false, err
 	}
+	if _, skipped, err := f.Store.Skipped(ctx, id); err != nil || skipped {
+		return false, err
+	}
 	m, err := f.Gmail.Metadata(ctx, id, Headers...)
 	if gmail.IsNotFound(err) {
 		f.Log.Debug("new message gone before it was read", "message_id", id)
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, f.failed(ctx, id, "metadata_error", err)
 	}
 	if !m.HasLabel("INBOX") {
 		return false, nil
 	}
 	if err := f.Handle(ctx, m); err != nil {
-		return false, fmt.Errorf("handling message %s: %w", id, err)
+		return false, f.failed(ctx, id, "handler_error", fmt.Errorf("handling message %s: %w", id, err))
 	}
 	if err := f.Store.MarkEmitted(ctx, id, f.now()); err != nil {
 		return false, err
 	}
 	f.Log.Debug("new inbox message", "message_id", id, "thread_id", m.ThreadID)
 	return true, nil
+}
+
+// failed deals with a message that failed with err. A retryable error, a
+// sign-out or a cancelled context says nothing about the message, so it is
+// returned as it is and not counted. Any other error counts one attempt; at
+// MaxAttempts the message is recorded as skipped and nil is returned, so the
+// poll goes on. The log line carries ids and the reason code only, never err,
+// which could quote the message.
+func (f *Feed) failed(ctx context.Context, id, reason string, err error) error {
+	if gmail.Retryable(err) || errors.Is(err, token.ErrSignedOut) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	n, serr := f.Store.RecordFailure(ctx, id, f.now())
+	if serr != nil {
+		return serr
+	}
+	if n < f.MaxAttempts {
+		return err
+	}
+	if serr := f.Store.Skip(ctx, id, reason, f.now()); serr != nil {
+		return serr
+	}
+	f.Log.Error("feed skipped a message that kept failing", "message_id", id, "reason", reason, "attempts", n)
+	return nil
 }
 
 // restart stores the mailbox's current history id without emitting anything.

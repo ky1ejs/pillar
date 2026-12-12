@@ -266,3 +266,110 @@ func TestLogsCarryMessageIDsOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestKeepsFailingMessageIsSkippedAndLaterMailFlows(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("bad1", "INBOX"))
+	h.gmail.Deliver(msg("good1", "INBOX"))
+	h.fail = "bad1"
+	for i := 1; i < DefaultMaxAttempts; i++ {
+		if err := h.feed().Poll(context.Background()); err == nil {
+			t.Fatalf("attempt %d: poll succeeded before the limit", i)
+		}
+		if got := h.emitted(); got != nil {
+			t.Fatalf("attempt %d: emitted %v before the limit", i, got)
+		}
+	}
+	h.poll() // the last attempt: bad1 is skipped, good1 goes through
+	if got := h.emitted(); !slices.Equal(got, []string{"good1"}) {
+		t.Fatalf("emitted %v, want [good1]", got)
+	}
+	if got := h.storedHistoryID(); got != h.gmail.HistoryID() {
+		t.Errorf("stored history id = %q, want %q", got, h.gmail.HistoryID())
+	}
+	reason, ok, err := h.store.Skipped(context.Background(), "bad1")
+	if err != nil || !ok || reason != "handler_error" {
+		t.Errorf("Skipped(bad1) = %q, %v, %v", reason, ok, err)
+	}
+
+	// After a restart, with the handler healthy again, it is never emitted.
+	h.reopen()
+	h.fail = ""
+	h.gmail.Deliver(msg("next1", "INBOX"))
+	h.poll()
+	if got := h.emitted(); !slices.Equal(got, []string{"good1", "next1"}) {
+		t.Errorf("emitted %v, want [good1 next1]", got)
+	}
+
+	out := h.logs.String()
+	if !strings.Contains(out, "bad1") || !strings.Contains(out, "handler_error") {
+		t.Errorf("skip not logged with id and reason:\n%s", out)
+	}
+	for _, s := range []string{"Grace", "grace.sender", "example.com", "plum", "Quarterly", "orchard", "handler refused"} {
+		if strings.Contains(out, s) {
+			t.Errorf("logs carry %q:\n%s", s, out)
+		}
+	}
+}
+
+func TestAttemptCountSurvivesARestart(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("bad1", "INBOX"))
+	h.fail = "bad1"
+	for i := 1; i < DefaultMaxAttempts; i++ {
+		h.feed().Poll(context.Background())
+		h.reopen()
+	}
+	h.poll() // the limit is reached across restarts
+	if _, ok, _ := h.store.Skipped(context.Background(), "bad1"); !ok {
+		t.Error("bad1 not skipped after the limit across restarts")
+	}
+}
+
+func TestPermanentMetadataErrorIsSkipped(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("bad2", "INBOX"))
+	h.gmail.Deliver(msg("good2", "INBOX"))
+	f := h.feed()
+	f.MaxAttempts = 2
+	// A 0 lets history.list through; the 400 hits the first messages.get.
+	h.gmail.FailNext(0, http.StatusBadRequest)
+	if err := f.Poll(context.Background()); err == nil {
+		t.Fatal("poll succeeded on a 400")
+	}
+	h.gmail.FailNext(0, http.StatusBadRequest)
+	if err := f.Poll(context.Background()); err != nil {
+		t.Fatalf("second poll: %v", err)
+	}
+	if got := h.emitted(); !slices.Equal(got, []string{"good2"}) {
+		t.Errorf("emitted %v, want [good2]", got)
+	}
+	if r, ok, _ := h.store.Skipped(context.Background(), "bad2"); !ok || r != "metadata_error" {
+		t.Errorf("Skipped(bad2) = %q, %v", r, ok)
+	}
+}
+
+func TestRetryableErrorsNeverCountTowardTheLimit(t *testing.T) {
+	h := newHarness(t)
+	h.poll()
+	h.gmail.Deliver(msg("slow1", "INBOX"))
+	f := h.feed()
+	f.MaxAttempts = 2
+	for i := 0; i < 6; i++ {
+		h.gmail.FailNext(0, http.StatusTooManyRequests) // on messages.get
+		err := f.Poll(context.Background())
+		if !gmail.Retryable(err) {
+			t.Fatalf("poll %d: err = %v, want a retryable error", i, err)
+		}
+	}
+	if _, ok, _ := h.store.Skipped(context.Background(), "slow1"); ok {
+		t.Fatal("a message was skipped on retryable errors")
+	}
+	h.poll()
+	if got := h.emitted(); !slices.Equal(got, []string{"slow1"}) {
+		t.Errorf("emitted %v, want [slow1]", got)
+	}
+}

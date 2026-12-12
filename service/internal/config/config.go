@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,9 @@ type Config struct {
 	// Auth is Google sign-in's settings, or nil when none of its variables
 	// is set, in which case the sign-in endpoints answer 503.
 	Auth *Auth
+	// FeedMaxAttempts is how many non-retryable failures one message gets
+	// before the change feed skips it.
+	FeedMaxAttempts int
 }
 
 // Auth is Google sign-in's settings (docs/service.md, "Sign-in").
@@ -64,6 +68,7 @@ const (
 	DefaultShutdownTimeout = 10 * time.Second
 	DefaultDBPath          = "/data/pillar.db"
 	DefaultPollInterval    = 30 * time.Second
+	DefaultFeedMaxAttempts = 5
 )
 
 // Load reads the configuration through getenv, which is os.Getenv in
@@ -75,6 +80,8 @@ func Load(getenv func(string) string) (Config, error) {
 		ShutdownTimeout: DefaultShutdownTimeout,
 		DBPath:          DefaultDBPath,
 		PollInterval:    DefaultPollInterval,
+
+		FeedMaxAttempts: DefaultFeedMaxAttempts,
 	}
 	if v := getenv("PILLAR_LISTEN_ADDR"); v != "" {
 		if _, _, err := net.SplitHostPort(v); err != nil {
@@ -109,6 +116,13 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.Auth = a
+	if v := getenv("PILLAR_FEED_MAX_ATTEMPTS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return Config{}, fmt.Errorf("PILLAR_FEED_MAX_ATTEMPTS must be a whole number of at least 1, such as 5, got %q", v)
+		}
+		c.FeedMaxAttempts = n
+	}
 	return c, nil
 }
 
