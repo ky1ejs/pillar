@@ -34,4 +34,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0024](0024-dependency-xcodegen.md) | Dependency: XcodeGen | 2026-12-11 |
 | [0025](0025-dependency-modernc-sqlite.md) | Dependency: modernc.org/sqlite | 2026-12-11 |
 | [0026](0026-swift-packages-bumped-by-hand.md) | Swift packages are bumped by hand, not by Dependabot | 2026-12-12 |
-| [0027](0027-pr-labels-by-area.md) | Pull requests are labelled `ios`, `service` and `ci` by the paths they change | 2026-12-13 |
+| [0027](0027-pr-labels-by-area.md) | Pull requests are labelled `ios`, `service` and `ci` by the paths they change | 2026-12-12 |
