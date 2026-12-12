@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Builds the Go service. On the mac studio Go is not on PATH: run `nix shell nixpkgs#go -c scripts/build`.
+# scripts/test-service builds it too, before vetting and testing. The app has no build-only script yet:
+# scripts/test-ios generates the project and builds it as part of its test run.
+set -euo pipefail
+cd "$(dirname "$0")/../service"
+go build ./...
