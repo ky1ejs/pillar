@@ -160,4 +160,18 @@ if command -v xcbeautify >/dev/null; then
 else
   xcodebuild_test
 fi
+
+# Tests on a simulator can't print to this log, so a test that measures something (the store's inbox read time)
+# attaches its numbers as a .txt file. Print those, so a local run and CI's log both show them.
+ATTACHMENTS="$BUILD/attachments"
+rm -rf "$ATTACHMENTS"
+mkdir -p "$ATTACHMENTS"
+if xcrun xcresulttool export attachments --path "$RESULT" --output-path "$ATTACHMENTS" >/dev/null 2>&1 \
+    && [ -f "$ATTACHMENTS/manifest.json" ]; then
+  jq -r '.[] | .testIdentifier as $test | .attachments[] | select(.exportedFileName | endswith(".txt"))
+      | "\($test)\t\(.exportedFileName)"' "$ATTACHMENTS/manifest.json" \
+    | while IFS=$'\t' read -r test file; do
+        log "$test: $(cat "$ATTACHMENTS/$file")"
+      done
+fi
 log "passed"
