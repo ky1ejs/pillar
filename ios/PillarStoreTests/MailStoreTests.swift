@@ -129,6 +129,39 @@ struct SyncBatchTests {
         #expect(throws: DatabaseError.self) { try store.saveBodyParts(parts, messageID: "unknown") }
     }
 
+    @Test func appliesBodyPartsWithTheirMessageInOneBatch() throws {
+        let store = try seededStore()
+        let parts = [MessagePart(partID: "0", mimeType: "text/plain", text: "Hello", size: 5)]
+        try store.apply(SyncBatch(
+            messages: [Fixtures.message("m2", thread: "t2", minutes: 5)],
+            bodyParts: ["m2": parts, "never-stored": parts],
+            historyID: "101"))
+        #expect(try store.bodyParts(messageID: "m2") == parts)
+        #expect(try store.bodyParts(messageID: "never-stored").isEmpty)
+
+        // A failing history id rolls the body parts back with everything else.
+        let replacement = [MessagePart(partID: "0", mimeType: "text/plain", text: "Changed", size: 7)]
+        #expect(throws: DatabaseError.self) {
+            try store.apply(SyncBatch(bodyParts: ["m2": replacement], historyID: ""))
+        }
+        #expect(try store.bodyParts(messageID: "m2") == parts)
+    }
+
+    @Test func readsThreadsAndTheirMessageIDs() throws {
+        let store = try seededStore()
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("m2", thread: "t2", minutes: 5, labels: [Label.inboxID, Label.trashID]),
+            Fixtures.message("m3", thread: "t3", minutes: 6, labels: ["SENT"]),
+        ]))
+        #expect(try store.inboxThreadIDs() == ["t1"])
+
+        #expect(try store.messageIDs(inThreads: ["t1", "t2", "t9"]) == ["t1": ["m1"], "t2": ["m2"]])
+        #expect(try store.messageIDs(inThreads: [String]()).isEmpty)
+        // t2's only message is trashed, so the thread is stored but out of the inbox.
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2", "t3", "t9"]) == ["t1": true, "t2": false, "t3": false])
+        #expect(try store.inboxStates(threadIDs: [String]()).isEmpty)
+    }
+
     @Test func deletingAThreadsLastMessageRemovesTheThread() throws {
         let store = try seededStore()
         try store.saveBodyParts([MessagePart(partID: "0", mimeType: "text/plain", text: "Hi", size: 2)], messageID: "m1")

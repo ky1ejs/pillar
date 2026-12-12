@@ -46,10 +46,10 @@ public final class MailStore: Sendable {
 
     // MARK: Writes
 
-    /// Applies a batch in one transaction: its messages, label changes and deletions, then its history id. If any
-    /// part fails, the transaction rolls back and the store is as it was before the call.
+    /// Applies a batch in one transaction: its messages, body parts, label changes and deletions, then its history
+    /// id. If any part fails, the transaction rolls back and the store is as it was before the call.
     ///
-    /// Label changes and deletions for messages the store doesn't have are skipped.
+    /// Body parts, label changes and deletions for messages the store doesn't have are skipped.
     public func apply(_ batch: SyncBatch) throws {
         try writer.write { db in
             var touchedThreads = Set<String>()
@@ -69,6 +69,11 @@ public final class MailStore: Sendable {
                     try insertLabel(labelID, messageID: message.id, db)
                 }
                 touchedThreads.insert(message.threadID)
+            }
+
+            for (messageID, parts) in batch.bodyParts {
+                guard try threadID(ofMessage: messageID, db) != nil else { continue }
+                try replaceBodyParts(parts, messageID: messageID, db)
             }
 
             for change in batch.labelChanges {
@@ -116,20 +121,7 @@ public final class MailStore: Sendable {
     /// Stores a message's fetched body parts, in order, replacing any stored before. Throws if the store doesn't
     /// have the message.
     public func saveBodyParts(_ parts: [MessagePart], messageID: String) throws {
-        try writer.write { db in
-            try db.execute(
-                sql: "DELETE FROM \(Schema.Table.messagePart) WHERE messageId = ?", arguments: [messageID])
-            for (position, part) in parts.enumerated() {
-                try db.execute(sql: """
-                    INSERT INTO \(Schema.Table.messagePart)
-                      (messageId, partId, position, mimeType, filename, text, attachmentId, size)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """, arguments: [
-                        messageID, part.partID, position, part.mimeType, part.filename, part.text,
-                        part.attachmentID, part.size,
-                    ])
-            }
-        }
+        try writer.write { db in try replaceBodyParts(parts, messageID: messageID, db) }
     }
 
     // MARK: Reads
@@ -138,6 +130,39 @@ public final class MailStore: Sendable {
     public func historyID() throws -> String? {
         try reader.read { db in
             try String.fetchOne(db, sql: "SELECT historyId FROM \(Schema.Table.syncState) WHERE id = 1")
+        }
+    }
+
+    /// The ids of the threads in the inbox.
+    public func inboxThreadIDs() throws -> Set<String> {
+        try reader.read { db in
+            Set(try String.fetchAll(db, sql: "SELECT id FROM \(Schema.Table.thread) WHERE isInInbox = 1"))
+        }
+    }
+
+    /// For each of `threadIDs` the store has, whether the thread is in the inbox. Threads it lacks are left out.
+    public func inboxStates(threadIDs: some Collection<String>) throws -> [String: Bool] {
+        guard !threadIDs.isEmpty else { return [:] }
+        return try reader.read { db in
+            var states: [String: Bool] = [:]
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT id, isInInbox FROM \(Schema.Table.thread) WHERE id IN (\(placeholders(threadIDs.count)))
+                """, arguments: StatementArguments(Array(threadIDs)))
+            while let row = try rows.next() { states[row["id"]] = row["isInInbox"] }
+            return states
+        }
+    }
+
+    /// The stored message ids of each of `threadIDs`, hidden messages included. Threads the store lacks are left out.
+    public func messageIDs(inThreads threadIDs: some Collection<String>) throws -> [String: Set<String>] {
+        guard !threadIDs.isEmpty else { return [:] }
+        return try reader.read { db in
+            var ids: [String: Set<String>] = [:]
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT id, threadId FROM \(Schema.Table.message) WHERE threadId IN (\(placeholders(threadIDs.count)))
+                """, arguments: StatementArguments(Array(threadIDs)))
+            while let row = try rows.next() { ids[row["threadId"], default: []].insert(row["id"]) }
+            return ids
         }
     }
 
@@ -198,6 +223,24 @@ public final class MailStore: Sendable {
 
     private func threadID(ofMessage messageID: String, _ db: Database) throws -> String? {
         try String.fetchOne(db, sql: "SELECT threadId FROM \(Schema.Table.message) WHERE id = ?", arguments: [messageID])
+    }
+
+    private func placeholders(_ count: Int) -> String {
+        Array(repeating: "?", count: count).joined(separator: ", ")
+    }
+
+    private func replaceBodyParts(_ parts: [MessagePart], messageID: String, _ db: Database) throws {
+        try db.execute(sql: "DELETE FROM \(Schema.Table.messagePart) WHERE messageId = ?", arguments: [messageID])
+        for (position, part) in parts.enumerated() {
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.messagePart)
+                  (messageId, partId, position, mimeType, filename, text, attachmentId, size)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [
+                    messageID, part.partID, position, part.mimeType, part.filename, part.text,
+                    part.attachmentID, part.size,
+                ])
+        }
     }
 
     private func insertLabel(_ labelID: String, messageID: String, _ db: Database) throws {

@@ -160,6 +160,9 @@ public struct SyncBatch: Sendable {
     public var messages: [Message]
     public var labelChanges: [LabelChange]
     public var deletedMessageIDs: [String]
+    /// Fetched body parts by message id, each list replacing the parts stored for that message. Written after
+    /// `messages`, so a body can arrive with its message. Parts for a message the store doesn't have are skipped.
+    public var bodyParts: [String: [MessagePart]]
     /// The history id to store once the changes are in, or nil to leave it as it is.
     public var historyID: String?
 
@@ -167,11 +170,13 @@ public struct SyncBatch: Sendable {
         messages: [Message] = [],
         labelChanges: [LabelChange] = [],
         deletedMessageIDs: [String] = [],
+        bodyParts: [String: [MessagePart]] = [:],
         historyID: String? = nil
     ) {
         self.messages = messages
         self.labelChanges = labelChanges
         self.deletedMessageIDs = deletedMessageIDs
+        self.bodyParts = bodyParts
         self.historyID = historyID
     }
 }
