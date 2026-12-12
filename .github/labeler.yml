@@ -3,8 +3,8 @@
 # rules (Pull request labels).
 #
 # One label per platform or service, named after its folder, plus ci for
-# .github/. Changes to only scripts/, docs/ or root files carry no label. Every
-# label here must exist in the repo before the labeler runs: its token can't
+# .github/. Changes to only scripts/, docs/, .loop/ or root files carry no
+# label. Every label here must exist in the repo before the labeler runs: its token can't
 # create one. A new top-level platform or service needs its label and an entry
 # here.
 #
