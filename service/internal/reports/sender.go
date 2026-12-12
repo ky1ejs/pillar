@@ -62,11 +62,15 @@ type Sender struct {
 	// such failures in a row, for the pause's length.
 	pausedUntil time.Time
 	outages     int
+	// own counts each report's own 408, 409 and 5xx tries in a row, for its
+	// own wait. Tries that paused every report don't count. It is kept in
+	// memory, so a restart starts every report's count afresh.
+	own map[int64]int
 }
 
 // NewSender returns a sender. Run it, and call Wake when a report arrives.
 func NewSender(st SenderStore, c Creator, log *slog.Logger, now func() time.Time) *Sender {
-	return &Sender{Store: st, Orca: c, Log: log, Now: now, wake: make(chan struct{}, 1)}
+	return &Sender{Store: st, Orca: c, Log: log, Now: now, wake: make(chan struct{}, 1), own: map[int64]int{}}
 }
 
 // Wake makes Run look for due reports now. It never blocks.
@@ -130,6 +134,7 @@ func (s *Sender) sendDue(ctx context.Context) time.Duration {
 func (s *Sender) send(ctx context.Context, r store.Report) bool {
 	now := s.Now()
 	if !r.FirstTried.IsZero() && now.Sub(r.FirstTried) > MaxAge {
+		delete(s.own, r.Number)
 		s.settle(ctx, r.Number, store.ReportExpired, "", now)
 		s.Log.Error("report not sent to Orca in time; given up", "report", r.Number, "attempts", r.Attempts)
 		return true
@@ -144,6 +149,9 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 		return false // shutting down; the next start tries again with the same key
 	}
 	var se *orca.StatusError
+	if err == nil || (errors.As(err, &se) && !se.Retryable()) {
+		delete(s.own, r.Number) // settled for good
+	}
 	switch {
 	case err == nil:
 		s.outages = 0
@@ -159,7 +167,8 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 		// A 408, 409 or 5xx for this request: this report waits alone, so
 		// one Orca can't store never holds back the others.
 		s.outages = 0
-		wait := backoff(attempt)
+		s.own[r.Number]++
+		wait := backoff(s.own[r.Number])
 		s.settle(ctx, r.Number, store.ReportPending, "", s.Now().Add(wait))
 		s.Log.Warn("Orca failed a report; will retry it", "report", r.Number, "attempts", attempt,
 			"retry_in", wait.String(), "status", se.Status, "code", se.Code)

@@ -342,3 +342,50 @@ func TestEveryOutcomeOfATry(t *testing.T) {
 		})
 	}
 }
+
+// A report's own wait counts only its own 408, 409 and 5xx tries in a row,
+// not the tries that paused every report: after a wrong key is fixed, its
+// first 503 waits 5 seconds, not an hour.
+func TestAReportsBackoffCountsOnlyItsOwnFailures(t *testing.T) {
+	f := newFixture(t)
+	fake := orcatest.New(t)
+	f.storeReport(t, buggerID)
+	s := f.sender(fake, time.Second)
+	ctx := context.Background()
+	for range 12 {
+		fake.Script(orcatest.Step{Status: 401})
+		s.sendDue(ctx)
+		f.clock.Add(2 * time.Hour)
+	}
+	nextIn := func() time.Duration {
+		next, ok, err := f.st.NextReportAt(ctx)
+		if err != nil || !ok {
+			t.Fatalf("next report: %v %v", ok, err)
+		}
+		return next.Sub(f.clock.Now())
+	}
+	fake.Script(orcatest.Step{Status: 503})
+	s.sendDue(ctx)
+	if got := nextIn(); got != firstRetry {
+		t.Fatalf("first 503 after 12 refused tries waits %v, want %v", got, firstRetry)
+	}
+	// Its own failures still double, and a 401 between them neither resets
+	// nor advances that count.
+	f.clock.Add(firstRetry)
+	fake.Script(orcatest.Step{Status: 401})
+	s.sendDue(ctx)
+	f.clock.Add(2 * time.Hour)
+	fake.Script(orcatest.Step{Status: 503})
+	s.sendDue(ctx)
+	if got := nextIn(); got != 2*firstRetry {
+		t.Fatalf("second 503 waits %v, want %v", got, 2*firstRetry)
+	}
+	// A restart forgets the count: the first 503 after it waits 5 seconds.
+	f.clock.Add(2 * firstRetry)
+	s = f.sender(fake, time.Second)
+	fake.Script(orcatest.Step{Status: 503})
+	s.sendDue(ctx)
+	if got := nextIn(); got != firstRetry {
+		t.Fatalf("first 503 after a restart waits %v, want %v", got, firstRetry)
+	}
+}
