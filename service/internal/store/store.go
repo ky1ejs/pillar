@@ -1,0 +1,160 @@
+// Package store is the service's SQLite database: one file at a configured
+// path, with versioned migrations. It uses modernc.org/sqlite, a pure-Go
+// driver, so the image builds with CGO disabled.
+//
+// Later features add their tables by appending to migrations. Never edit or
+// reorder a migration that has shipped: a database records how many it has
+// applied and runs only the ones after that.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite" // registers the "sqlite" driver
+)
+
+// migrations, in order. Entry i takes a database from version i to i+1.
+var migrations = []string{
+	// 1: key-value settings, such as the Gmail history id, and the messages
+	// the change feed has emitted, so none is emitted twice.
+	`CREATE TABLE kv (
+		key   TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	) STRICT;
+	CREATE TABLE feed_emitted (
+		message_id TEXT PRIMARY KEY,
+		emitted_at INTEGER NOT NULL
+	) STRICT;`,
+}
+
+// Store is an open database. It is safe for concurrent use.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens or creates the database at path and applies any migrations it
+// lacks.
+func Open(ctx context.Context, path string) (*Store, error) {
+	// One connection: SQLite allows one writer anyway, and a single
+	// connection makes every pragma below apply to every query.
+	// The path is made absolute, so the URI below has an empty authority
+	// (a relative path's first segment would otherwise be read as a host),
+	// then escaped, so a ?, # or % in it names the file rather than starting
+	// the query or an escape.
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("store %s: %w", path, err)
+	}
+	dsn := (&url.URL{Scheme: "file", Path: abs,
+		RawQuery: "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store %s: %w", path, err)
+	}
+	return s, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// Version reports how many migrations the database has applied.
+func (s *Store) Version(ctx context.Context) (int, error) {
+	var v int
+	err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v)
+	return v, err
+}
+
+func (s *Store) migrate(ctx context.Context) error {
+	v, err := s.Version(ctx)
+	if err != nil {
+		return err
+	}
+	if v > len(migrations) {
+		return fmt.Errorf("database is at version %d, newer than this build's %d", v, len(migrations))
+	}
+	for ; v < len(migrations); v++ {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: %w", v+1, err)
+		}
+		// PRAGMA takes no bound parameters; v is our own integer.
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", v+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Get returns the value stored under key, and false if there is none.
+func (s *Store) Get(ctx context.Context, key string) (string, bool, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM kv WHERE key = ?", key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return v, err == nil, err
+}
+
+// Set stores value under key, replacing any earlier value.
+func (s *Store) Set(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx,
+		"INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, value)
+	return err
+}
+
+// HistoryIDKey is the kv key of the last Gmail history id the change feed
+// has fully handled.
+const HistoryIDKey = "gmail.history_id"
+
+// HistoryID returns the stored Gmail history id, and false if there is none.
+func (s *Store) HistoryID(ctx context.Context) (string, bool, error) {
+	return s.Get(ctx, HistoryIDKey)
+}
+
+// SetHistoryID stores the Gmail history id.
+func (s *Store) SetHistoryID(ctx context.Context, id string) error {
+	return s.Set(ctx, HistoryIDKey, id)
+}
+
+// Emitted reports whether the change feed has emitted this message.
+func (s *Store) Emitted(ctx context.Context, messageID string) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx, "SELECT 1 FROM feed_emitted WHERE message_id = ?", messageID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// MarkEmitted records that the change feed emitted this message at t.
+func (s *Store) MarkEmitted(ctx context.Context, messageID string, t time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		"INSERT INTO feed_emitted (message_id, emitted_at) VALUES (?, ?) ON CONFLICT DO NOTHING", messageID, t.Unix())
+	return err
+}
+
+// PruneEmitted forgets messages emitted before t.
+func (s *Store) PruneEmitted(ctx context.Context, before time.Time) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM feed_emitted WHERE emitted_at < ?", before.Unix())
+	return err
+}
