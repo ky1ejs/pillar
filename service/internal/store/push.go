@@ -93,10 +93,18 @@ const (
 // ClaimDelivery records that one kind of push for a message is going to a
 // device. It reports true if this call claimed it, and otherwise the state
 // of the earlier claim.
+//
+// The claim's time is never earlier than feed.passed_at (FeedPassedKey). On a
+// clock that only moves forward that changes nothing; if the clock was set
+// back after a poll finished, it keeps the claim from reading as older than
+// the feed's last pass, which would let PrunePushes drop it while the feed
+// retries.
 func (s *Store) ClaimDelivery(ctx context.Context, messageID, deviceID, kind string, t time.Time) (bool, string, error) {
 	res, err := s.db.ExecContext(ctx,
-		"INSERT INTO push_deliveries (message_id, device_id, kind, state, claimed_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-		messageID, deviceID, kind, Claimed, t.Unix())
+		`INSERT INTO push_deliveries (message_id, device_id, kind, state, claimed_at)
+		 VALUES (?, ?, ?, ?, max(?, COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = ?), 0)))
+		 ON CONFLICT DO NOTHING`,
+		messageID, deviceID, kind, Claimed, t.Unix(), FeedPassedKey)
 	if err != nil {
 		return false, "", err
 	}

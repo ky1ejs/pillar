@@ -227,3 +227,37 @@ func TestPrunePushesKeepsAReturnStillBeingAlerted(t *testing.T) {
 		t.Error("a done return's claim was kept")
 	}
 }
+
+// A wall clock set back after a poll finished leaves feed.passed_at ahead of
+// the claims made since. Such a claim must still be kept while the feed may
+// retry it, and must go once the clock has caught up and a later poll has
+// finished.
+func TestPrunePushesSurvivesAClockSetBack(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "pillar.db"))
+	t0 := time.Unix(1_800_000_000, 0)
+	// A poll finished while the clock ran an hour ahead; then it was set back.
+	if err := s.SetFeedPassed(ctx, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, err := s.ClaimDelivery(ctx, "m1", "phone", "alert", t0); err != nil || !ok {
+		t.Fatalf("claim: %v, %v", ok, err)
+	}
+	// The feed is stuck on m1, so no poll finishes. A week and a day on:
+	if err := s.PrunePushes(ctx, t0.Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", t0.Add(8*24*time.Hour)); ok {
+		t.Fatal("a claim the feed may still retry was pruned after the clock was set back")
+	}
+	// The feed finishes m1 and a later poll ends, past the old mark.
+	if err := s.SetFeedPassed(ctx, t0.Add(8*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PrunePushes(ctx, t0.Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, _ := s.ClaimDelivery(ctx, "m1", "phone", "alert", t0.Add(9*24*time.Hour)); !ok {
+		t.Fatal("the claim was never pruned once the feed had passed it")
+	}
+}
