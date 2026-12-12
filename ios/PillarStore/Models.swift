@@ -1,0 +1,189 @@
+import Foundation
+
+/// A mail address with an optional display name, as in a `From` or `To` header.
+public struct EmailAddress: Sendable, Hashable, Codable {
+    public var name: String
+    public var address: String
+
+    public init(name: String = "", address: String) {
+        self.name = name
+        self.address = address
+    }
+
+    /// The name to show for this address: the display name, or the address when there is none.
+    public var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? address : trimmed
+    }
+}
+
+/// The headers of a message the app shows or needs to reply.
+public struct MessageHeaders: Sendable, Hashable {
+    public var subject: String
+    public var from: EmailAddress
+    public var to: [EmailAddress]
+    public var cc: [EmailAddress]
+    public var replyTo: [EmailAddress]
+    /// The RFC 822 `Message-ID` header, which a reply puts in its `In-Reply-To` and `References`.
+    public var rfc822MessageID: String?
+    public var inReplyTo: String?
+    public var references: String?
+
+    public init(
+        subject: String,
+        from: EmailAddress,
+        to: [EmailAddress] = [],
+        cc: [EmailAddress] = [],
+        replyTo: [EmailAddress] = [],
+        rfc822MessageID: String? = nil,
+        inReplyTo: String? = nil,
+        references: String? = nil
+    ) {
+        self.subject = subject
+        self.from = from
+        self.to = to
+        self.cc = cc
+        self.replyTo = replyTo
+        self.rfc822MessageID = rfc822MessageID
+        self.inReplyTo = inReplyTo
+        self.references = references
+    }
+}
+
+/// One Gmail message: what the sync engine stores and what a thread view reads back.
+public struct Message: Sendable, Hashable, Identifiable {
+    /// Gmail's message id.
+    public var id: String
+    /// Gmail's thread id. Messages with the same thread id are one thread (FR-20).
+    public var threadID: String
+    /// Gmail's `internalDate`: when Gmail received the message. Threads and messages are ordered by it.
+    public var internalDate: Date
+    /// Gmail label ids, system (`INBOX`, `UNREAD`, ...) and user (`Label_...`).
+    public var labelIDs: Set<String>
+    public var snippet: String
+    public var headers: MessageHeaders
+
+    public init(
+        id: String,
+        threadID: String,
+        internalDate: Date,
+        labelIDs: Set<String>,
+        snippet: String,
+        headers: MessageHeaders
+    ) {
+        self.id = id
+        self.threadID = threadID
+        self.internalDate = internalDate
+        self.labelIDs = labelIDs
+        self.snippet = snippet
+        self.headers = headers
+    }
+
+    public var isUnread: Bool { labelIDs.contains(Label.unreadID) }
+}
+
+/// A Gmail label.
+public struct Label: Sendable, Hashable, Identifiable {
+    public enum Kind: String, Sendable {
+        case system
+        case user
+    }
+
+    /// Gmail's id for the label that puts a message in the inbox.
+    public static let inboxID = "INBOX"
+    /// Gmail's id for the label that marks a message unread.
+    public static let unreadID = "UNREAD"
+
+    public var id: String
+    public var name: String
+    public var kind: Kind
+
+    public init(id: String, name: String, kind: Kind) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+    }
+}
+
+/// One MIME part of a fetched message body. Bodies are fetched after headers, so a message may have none yet.
+public struct MessagePart: Sendable, Hashable {
+    /// Gmail's `partId`, such as `0` or `1.2`.
+    public var partID: String
+    public var mimeType: String
+    public var filename: String?
+    /// The decoded text of a text part (`text/plain`, `text/html`); nil for a binary part.
+    public var text: String?
+    /// Gmail's attachment id, for a part whose data is fetched separately.
+    public var attachmentID: String?
+    /// The part's size in bytes, as Gmail reports it.
+    public var size: Int
+
+    public init(
+        partID: String,
+        mimeType: String,
+        filename: String? = nil,
+        text: String? = nil,
+        attachmentID: String? = nil,
+        size: Int
+    ) {
+        self.partID = partID
+        self.mimeType = mimeType
+        self.filename = filename
+        self.text = text
+        self.attachmentID = attachmentID
+        self.size = size
+    }
+}
+
+/// Labels added to and removed from one message, as `history.list` reports them or as triage makes them.
+public struct LabelChange: Sendable, Hashable {
+    public var messageID: String
+    public var added: Set<String>
+    public var removed: Set<String>
+
+    public init(messageID: String, added: Set<String> = [], removed: Set<String> = []) {
+        self.messageID = messageID
+        self.added = added
+        self.removed = removed
+    }
+}
+
+/// Changes that belong together, such as one page of a sync: `MailStore.apply(_:)` commits all of them, and the
+/// new history id, in one transaction, or none.
+public struct SyncBatch: Sendable {
+    /// Messages to insert or replace. A replaced message keeps its fetched body parts.
+    public var messages: [Message]
+    public var labelChanges: [LabelChange]
+    public var deletedMessageIDs: [String]
+    /// The history id to store once the changes are in, or nil to leave it as it is.
+    public var historyID: String?
+
+    public init(
+        messages: [Message] = [],
+        labelChanges: [LabelChange] = [],
+        deletedMessageIDs: [String] = [],
+        historyID: String? = nil
+    ) {
+        self.messages = messages
+        self.labelChanges = labelChanges
+        self.deletedMessageIDs = deletedMessageIDs
+        self.historyID = historyID
+    }
+}
+
+/// One row of the inbox list: a thread with at least one message labelled `INBOX`.
+public struct InboxThread: Sendable, Hashable, Identifiable {
+    /// Gmail's thread id.
+    public var id: String
+    /// The subject of the thread's first message.
+    public var subject: String
+    /// The snippet of the thread's newest message.
+    public var snippet: String
+    /// The display names of the thread's senders, each once, in the order they first wrote.
+    public var senderNames: [String]
+    /// The `internalDate` of the thread's newest message. The inbox is sorted by it, newest first.
+    public var lastMessageDate: Date
+    public var messageCount: Int
+    /// True when any message in the thread is unread.
+    public var isUnread: Bool
+}

@@ -1,0 +1,203 @@
+import Foundation
+import GRDB
+
+/// The app's local mail store: a SQLite database of threads, messages, labels and the Gmail history id.
+///
+/// Views read it through GRDB value observations (`MailStore.inbox`, `MailStore.thread(id:)`, `MailStore.labels`)
+/// started on `reader`. The sync engine writes it through `apply(_:)` and the other methods here, each one a
+/// single transaction. The store has no network code and no UI.
+public final class MailStore: Sendable {
+    private let writer: any DatabaseWriter
+
+    /// Read-only access, for starting observations and one-off reads.
+    public var reader: any DatabaseReader { writer }
+
+    private init(writer: any DatabaseWriter) throws {
+        self.writer = writer
+        try Schema.migrator.migrate(writer)
+    }
+
+    /// Opens, or creates, the store's database file at `url`, and brings its schema up to date.
+    public convenience init(url: URL) throws {
+        var configuration = Configuration()
+        configuration.label = "PillarStore"
+        try self.init(writer: DatabasePool(path: url.path(percentEncoded: false), configuration: configuration))
+    }
+
+    /// A store in memory, for tests and previews. Nothing is written to disk.
+    public static func inMemory() throws -> MailStore {
+        var configuration = Configuration()
+        configuration.label = "PillarStore (memory)"
+        return try MailStore(writer: DatabaseQueue(configuration: configuration))
+    }
+
+    /// Where the app keeps its store: `Application Support/Pillar/Mail.sqlite` in the app's container. Creates
+    /// the folder if needed. Its files stay readable after the first unlock, so a background sync can write them
+    /// while the phone is locked.
+    public static func defaultURL() throws -> URL {
+        let folder = try FileManager.default
+            .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appending(path: "Pillar", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        return folder.appending(path: "Mail.sqlite", directoryHint: .notDirectory)
+    }
+
+    // MARK: Writes
+
+    /// Applies a batch in one transaction: its messages, label changes and deletions, then its history id. If any
+    /// part fails, the transaction rolls back and the store is as it was before the call.
+    ///
+    /// Label changes and deletions for messages the store doesn't have are skipped.
+    public func apply(_ batch: SyncBatch) throws {
+        try writer.write { db in
+            var touchedThreads = Set<String>()
+
+            for message in batch.messages {
+                let record = try MessageRecord(message)
+                if let previous = try String.fetchOne(
+                    db, sql: "SELECT threadId FROM \(Schema.Table.message) WHERE id = ?", arguments: [message.id]) {
+                    touchedThreads.insert(previous)
+                }
+                try ThreadSummary.ensureThread(message.threadID, db)
+                // An upsert, not a replace: a replace deletes the row first and would cascade to its body parts.
+                try record.upsert(db)
+                try db.execute(
+                    sql: "DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ?", arguments: [message.id])
+                for labelID in message.labelIDs {
+                    try insertLabel(labelID, messageID: message.id, db)
+                }
+                touchedThreads.insert(message.threadID)
+            }
+
+            for change in batch.labelChanges {
+                guard let threadID = try threadID(ofMessage: change.messageID, db) else { continue }
+                for labelID in change.removed {
+                    try db.execute(
+                        sql: "DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ? AND labelId = ?",
+                        arguments: [change.messageID, labelID])
+                }
+                for labelID in change.added {
+                    try insertLabel(labelID, messageID: change.messageID, db)
+                }
+                touchedThreads.insert(threadID)
+            }
+
+            for messageID in batch.deletedMessageIDs {
+                guard let threadID = try threadID(ofMessage: messageID, db) else { continue }
+                try db.execute(sql: "DELETE FROM \(Schema.Table.message) WHERE id = ?", arguments: [messageID])
+                touchedThreads.insert(threadID)
+            }
+
+            for threadID in touchedThreads {
+                try ThreadSummary.refresh(threadID, db)
+            }
+
+            if let historyID = batch.historyID {
+                try db.execute(sql: """
+                    INSERT INTO \(Schema.Table.syncState) (id, historyId) VALUES (1, ?)
+                    ON CONFLICT (id) DO UPDATE SET historyId = excluded.historyId
+                    """, arguments: [historyID])
+            }
+        }
+    }
+
+    /// Replaces the stored labels with `labels`, as `labels.list` returns them.
+    public func replaceLabels(_ labels: [Label]) throws {
+        try writer.write { db in
+            try Label.deleteAll(db)
+            for label in labels {
+                try label.insert(db)
+            }
+        }
+    }
+
+    /// Stores a message's fetched body parts, in order, replacing any stored before. Throws if the store doesn't
+    /// have the message.
+    public func saveBodyParts(_ parts: [MessagePart], messageID: String) throws {
+        try writer.write { db in
+            try db.execute(
+                sql: "DELETE FROM \(Schema.Table.messagePart) WHERE messageId = ?", arguments: [messageID])
+            for (position, part) in parts.enumerated() {
+                try db.execute(sql: """
+                    INSERT INTO \(Schema.Table.messagePart)
+                      (messageId, partId, position, mimeType, filename, text, attachmentId, size)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [
+                        messageID, part.partID, position, part.mimeType, part.filename, part.text,
+                        part.attachmentID, part.size,
+                    ])
+            }
+        }
+    }
+
+    // MARK: Reads
+
+    /// The Gmail history id the next incremental sync starts from, or nil before the first full sync.
+    public func historyID() throws -> String? {
+        try reader.read { db in
+            try String.fetchOne(db, sql: "SELECT historyId FROM \(Schema.Table.syncState) WHERE id = 1")
+        }
+    }
+
+    /// A message's stored body parts in order; empty if its body hasn't been fetched.
+    public func bodyParts(messageID: String) throws -> [MessagePart] {
+        try reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT partId, mimeType, filename, text, attachmentId, size
+                FROM \(Schema.Table.messagePart)
+                WHERE messageId = ?
+                ORDER BY position
+                """, arguments: [messageID])
+                .map(MessagePart.init(row:))
+        }
+    }
+
+    // MARK: Observations
+
+    /// The inbox: every thread with a message labelled `INBOX`, newest message first. Start it on `reader`, for
+    /// example `MailStore.inbox.values(in: store.reader)`.
+    public static var inbox: ValueObservation<ValueReducers.Fetch<[InboxThread]>> {
+        ValueObservation.tracking(InboxThread.fetchInbox)
+    }
+
+    /// One thread's messages, oldest first. Empty when the store has no such thread.
+    public static func thread(id threadID: String) -> ValueObservation<ValueReducers.Fetch<[Message]>> {
+        ValueObservation.tracking { db in try fetchThreadMessages(threadID, db) }
+    }
+
+    /// The stored labels, by name.
+    public static var labels: ValueObservation<ValueReducers.Fetch<[Label]>> {
+        ValueObservation.tracking { db in try Label.order(Column("name")).fetchAll(db) }
+    }
+
+    // MARK: Helpers
+
+    static func fetchThreadMessages(_ threadID: String, _ db: Database) throws -> [Message] {
+        let records = try MessageRecord.fetchAll(db, sql: """
+            SELECT * FROM \(Schema.Table.message) WHERE threadId = ? ORDER BY internalDate, id
+            """, arguments: [threadID])
+        var labels: [String: Set<String>] = [:]
+        let labelRows = try Row.fetchCursor(db, sql: """
+            SELECT ml.messageId, ml.labelId
+            FROM \(Schema.Table.messageLabel) ml JOIN \(Schema.Table.message) m ON m.id = ml.messageId
+            WHERE m.threadId = ?
+            """, arguments: [threadID])
+        while let row = try labelRows.next() {
+            labels[row["messageId"], default: []].insert(row["labelId"])
+        }
+        return try records.map { try $0.message(labelIDs: labels[$0.id] ?? []) }
+    }
+
+    private func threadID(ofMessage messageID: String, _ db: Database) throws -> String? {
+        try String.fetchOne(db, sql: "SELECT threadId FROM \(Schema.Table.message) WHERE id = ?", arguments: [messageID])
+    }
+
+    private func insertLabel(_ labelID: String, messageID: String, _ db: Database) throws {
+        try db.execute(sql: """
+            INSERT INTO \(Schema.Table.messageLabel) (messageId, labelId) VALUES (?, ?)
+            ON CONFLICT DO NOTHING
+            """, arguments: [messageID, labelID])
+    }
+}

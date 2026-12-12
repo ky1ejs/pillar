@@ -11,6 +11,15 @@ options:
   createIntermediateGroups: true
   settingPresets: none
 
+# Swift packages, each pinned to an exact version. XcodeGen writes the pin into the generated project, so every
+# build resolves the same release. ios/PillarStore is the only target that needs GRDB, but the app and the store's
+# tests link it too: they use the store's GRDB observations. All three link GRDB's dynamic product, so the app
+# ships one copy of GRDB rather than one inside the store framework and another in the app.
+packages:
+  GRDB:
+    url: https://github.com/groue/GRDB.swift
+    exactVersion: 7.12.1
+
 settings:
   base:
     SDKROOT: iphoneos
@@ -51,6 +60,10 @@ targets:
     platform: iOS
     sources:
       - path: Pillar
+    dependencies:
+      - target: PillarStore
+      - package: GRDB
+        product: GRDB-dynamic
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar
@@ -63,6 +76,46 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+
+  # The local mail store (threads, messages, labels, history id), in its own framework so the app, the sync
+  # engine and later extensions share it. No UI and no network code.
+  PillarStore:
+    type: framework
+    platform: iOS
+    sources:
+      - path: PillarStore
+    dependencies:
+      - package: GRDB
+        product: GRDB-dynamic
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.store
+        PRODUCT_NAME: PillarStore
+        # What XcodeGen's framework preset would set; presets are off (see the top of this file).
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        INSTALL_PATH: "$(LOCAL_LIBRARY_DIR)/Frameworks"
+        DYLIB_INSTALL_NAME_BASE: "@rpath"
+        DYLIB_COMPATIBILITY_VERSION: "1"
+        DYLIB_CURRENT_VERSION: "1"
+        CURRENT_PROJECT_VERSION: "1"
+        VERSIONING_SYSTEM: apple-generic
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"]
+
+  # The store's unit tests. No host app: they open in-memory and temporary databases.
+  PillarStoreTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PillarStoreTests
+    dependencies:
+      - target: PillarStore
+      - package: GRDB
+        product: GRDB-dynamic
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.store.tests
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"]
 
   PillarTests:
     type: bundle.unit-test
@@ -97,6 +150,7 @@ schemes:
       targets:
         Pillar: all
         PillarTests: [test]
+        PillarStoreTests: [test]
         PillarUITests: [test]
     run:
       config: Debug
@@ -105,6 +159,7 @@ schemes:
       gatherCoverageData: false
       targets:
         - name: PillarTests
+        - name: PillarStoreTests
         - name: PillarUITests
     archive:
       config: Release

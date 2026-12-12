@@ -2,8 +2,6 @@
 # arrives: gomod in /service, and the app's, if it has one.
 version: 2
 updates:
-  # The app (ios/project.yml) declares no Swift packages yet. The task that adds the first one adds a `swift`
-  # entry for directory /ios here.
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -17,5 +15,13 @@ updates:
       interval: weekly
   - package-ecosystem: docker
     directory: /service
+    schedule:
+      interval: weekly
+  # The app's Swift packages, pinned in ios/project.yml. Dependabot's swift ecosystem reads only a Package.swift
+  # or a committed .xcodeproj/.xcworkspace with its Package.resolved. This repo has neither: the project is
+  # generated from project.yml and never committed. Until that changes, this entry finds no manifest and proposes
+  # no GRDB bumps; bump GRDB by hand in ios/project.yml.
+  - package-ecosystem: swift
+    directory: /ios
     schedule:
       interval: weekly
