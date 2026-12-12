@@ -49,7 +49,32 @@ final class SignInTests: XCTestCase {
         app.buttons["settings-button"].tap()
         let handOff = element(app, "service-hand-off")
         XCTAssertTrue(handOff.waitForExistence(timeout: 10))
-        XCTAssertTrue(handOff.label.contains("next launch"), "Got: \(handOff.label)")
+        XCTAssertTrue(handOff.label.contains("keeps trying"), "Got: \(handOff.label)")
+    }
+
+    @MainActor
+    func testRefusedHandOffCanBeLinkedAgain() {
+        let app = launch(auth: "signed-out", service: "refuses")
+        let button = app.buttons["sign-in-button"]
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+
+        XCTAssertTrue(element(app, "root-view").waitForExistence(timeout: 10))
+        app.buttons["settings-button"].tap()
+        let handOff = element(app, "service-hand-off")
+        XCTAssertTrue(handOff.waitForExistence(timeout: 10))
+        XCTAssertTrue(handOff.label.contains("isn't linked"), "Got: \(handOff.label)")
+
+        app.buttons["link-service-button"].tap()
+        let linked = NSPredicate(format: "label == %@", "The mail service has the sign-in.")
+        expectation(for: linked, evaluatedWith: handOff)
+        waitForExpectations(timeout: 10)
+    }
+
+    @MainActor
+    func testOfflineLaunchWithAKeptSessionOpensOnTheRootView() {
+        let app = launch(auth: "offline")
+        XCTAssertTrue(element(app, "root-view").waitForExistence(timeout: 10))
     }
 
     @MainActor

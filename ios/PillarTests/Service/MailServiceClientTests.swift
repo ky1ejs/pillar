@@ -71,6 +71,28 @@ struct MailServiceClientTests {
         await #expect(throws: MailServiceError.unreachable) { try await client.postAuthCode("code") }
     }
 
+    @Test func readsTheAuthStatus() async throws {
+        let transport = StubTransport(status: 200, body: #"{"configured": true, "signed_in": false}"#)
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        let status = try await client.authStatus()
+
+        #expect(status == ServiceAuthStatus(configured: true, signedIn: false))
+        let request = try #require(transport.requests.first)
+        #expect(request.httpMethod == "GET")
+        #expect(request.url == URL(string: "https://pillar.example.com/v1/auth/status"))
+    }
+
+    @Test func unreadableAuthStatusIsAnError() async {
+        let client = HTTPMailServiceClient(baseURL: base, transport: StubTransport(status: 200, body: "<html>"))
+        await #expect(throws: MailServiceError.refused(status: 200, reason: nil)) { try await client.authStatus() }
+    }
+
+    @Test func onlyCodeAlreadyUsedIsAReplay() {
+        #expect(MailServiceError.refused(status: 409, reason: "code_already_used").isReplay)
+        #expect(!MailServiceError.refused(status: 400, reason: "code_rejected").isReplay)
+        #expect(!MailServiceError.unreachable.isReplay)
+    }
+
     @Test(arguments: [
         (MailServiceError.unreachable, true),
         (.refused(status: 429, reason: "too_many_attempts"), true),

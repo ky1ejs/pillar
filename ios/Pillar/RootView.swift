@@ -6,7 +6,7 @@ struct RootView: View {
 
     var body: some View {
         switch auth.state {
-        case .signedIn:
+        case .signedIn, .signedInCantRefresh:
             MainView(auth: auth)
         case .starting:
             ProgressView()

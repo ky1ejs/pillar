@@ -12,13 +12,16 @@ struct GoogleSignInResult: Equatable, Sendable {
     var serverAuthCode: String?
 }
 
-/// How a call into Google Sign-In failed, sorted by what the app does about it.
+/// How a call into Google Sign-In failed, sorted by what the app does about it (`GoogleErrorClassifier`).
 enum GoogleSignInClientError: Error, Equatable, Sendable {
     /// The user closed the sign-in sheet.
     case cancelled
-    /// No session to restore, or Google refused the stored one (revoked, expired): sign in again.
+    /// No session is kept, or Google says the grant is gone (revoked or expired): sign in again.
     case needsSignIn
-    /// Anything else, such as no network. Says nothing about the stored session.
+    /// Google couldn't be reached or answered with a passing error (no network, a 5xx, a locked Keychain).
+    /// The kept session stands; try again later.
+    case unavailable(domain: String, code: Int)
+    /// Anything else. Says nothing about whether the grant is gone, so a kept session stands.
     case failed(domain: String, code: Int)
 }
 
@@ -26,11 +29,13 @@ enum GoogleSignInClientError: Error, Equatable, Sendable {
 /// `FakeGoogleSignInClient` stands in for it in tests. Everything the app decides lives in `AuthModel`.
 @MainActor
 protocol GoogleSignInClient: AnyObject {
-    /// Restores the session the SDK kept in the Keychain. False if there is none.
+    /// Restores the session the SDK kept in the Keychain. False if none is kept. Throws only when one is kept
+    /// but couldn't be restored: `needsSignIn` if Google refused it, otherwise it may work later.
     func restorePreviousSignIn() async throws(GoogleSignInClientError) -> Bool
     /// Shows Google's sign-in sheet asking for `scopes` on top of sign-in's own, and a server auth code.
     func signIn(scopes: [String]) async throws(GoogleSignInClientError) -> GoogleSignInResult
-    /// A current access token, refreshed first if it is about to expire.
+    /// A current access token, refreshed first if it is about to expire. Restores the kept session first if an
+    /// earlier restore couldn't.
     func freshAccessToken() async throws(GoogleSignInClientError) -> String
     /// Forgets the local session. The grant the service holds stays.
     func signOut()
