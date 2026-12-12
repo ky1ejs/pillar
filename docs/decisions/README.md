@@ -1,0 +1,36 @@
+# Decision records
+
+One short file per settled choice: its context, the choice, the reason, the date and what would reopen it. Read this index and open only the records your task touches.
+
+To add one, take the next number, name the file `NNNN-short-title.md`, and add a line here. A changed decision gets a new record that supersedes the old one. The new record names the one it supersedes, and the old record stays as it is. In this index, mark the old record's line "superseded by NNNN". A choice that is still open stays in `FOUNDING.md`'s "Open decisions" until it is decided.
+
+Each record cites its source. A "Reopen if" condition marked "(proposed)" is the record writer's suggestion, not something the source states.
+
+| No. | Decision | Date |
+|---|---|---|
+| [0001](0001-full-client-no-sidecar.md) | Build the full client, with no sidecar stage | 2026-12-11 |
+| [0002](0002-name-and-bundle-id.md) | Name Pillar, bundle ID `dev.kylejs.pillar` | 2026-12-11 |
+| [0003](0003-one-public-monorepo.md) | One public repo for the service and the app | 2026-12-11 |
+| [0004](0004-tracker-orca.md) | Track work in Orca | 2026-12-11 |
+| [0005](0005-where-the-loop-and-ci-run.md) | The loop runs on the owner's Mac; CI runs on GitHub's hosted runners | 2026-12-11 |
+| [0006](0006-first-goal-scope.md) | The first goal: service, app core, sign-in and Bugger | 2026-12-11 |
+| [0007](0007-loop-limits.md) | What the loop must not touch, and what needs the owner's yes | 2026-12-11 |
+| [0008](0008-service-own-process-and-token.md) | The service is its own process with its own sealed token | 2026-12-11 |
+| [0009](0009-ignore-digest-label.md) | The notification rules ignore mail carrying the Digest label | 2026-12-11 |
+| [0010](0010-drop-gmail-important.md) | Gmail's IMPORTANT label is not a notification signal | 2026-12-11 |
+| [0011](0011-vip-list-file.md) | The VIP list is a file in the sandbox, in Keep.md's format | 2026-12-11 |
+| [0012](0012-poll-every-30-seconds.md) | The change feed polls Gmail every 30 seconds | 2026-12-11 |
+| [0013](0013-local-store-grdb.md) | The app's local store is GRDB over SQLite | 2026-12-11 |
+| [0014](0014-tailnet-only-https.md) | The phone reaches the service over tailnet-only HTTPS | 2026-12-11 |
+| [0015](0015-one-sign-in-in-the-app.md) | One sign-in, in the app | 2026-12-11 |
+| [0016](0016-nas-pulls-attested-images.md) | A merge reaches the NAS by the NAS pulling an attested image | 2026-12-11 |
+| [0017](0017-bugger-reports-to-orca.md) | Bugger reports go through the service to an Orca task | 2026-12-11 |
+| [0018](0018-approvals.md) | Main needs one approval; a GitHub App approves admins' pull requests | 2026-12-11 |
+| [0019](0019-layout-and-scripts.md) | Layout: `service/`, `ios/`, and one script per CI job in `scripts/` | 2026-12-11 |
+| [0020](0020-merge-commits.md) | Pull requests merge with merge commits | 2026-12-11 |
+| [0021](0021-loop-defaults.md) | The loop's working defaults | 2026-12-11 |
+| [0022](0022-dependency-googlesignin-ios.md) | Dependency: GoogleSignIn-iOS | 2026-12-11 |
+| [0023](0023-dependency-bugger.md) | Dependency: Bugger 2.0.0 | 2026-12-11 |
+| [0024](0024-dependency-xcodegen.md) | Dependency: XcodeGen | 2026-12-11 |
+| [0025](0025-dependency-modernc-sqlite.md) | Dependency: modernc.org/sqlite | 2026-12-11 |
+| [0026](0026-swift-packages-bumped-by-hand.md) | Swift packages are bumped by hand, not by Dependabot | 2026-12-12 |
