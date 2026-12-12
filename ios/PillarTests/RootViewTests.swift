@@ -12,6 +12,8 @@ struct RootViewTests {
         #expect(SignInView.ID.error == "sign-in-error")
         #expect(SignInView.ID.notConfigured == "sign-in-not-configured")
         #expect(SettingsView.ID.signOut == "sign-out-button")
+        #expect(SettingsView.ID.handOff == "service-hand-off")
+        #expect(SettingsView.ID.linkService == "link-service-button")
     }
 
     @Test func viewsBuildTheirBodies() {
@@ -24,7 +26,7 @@ struct RootViewTests {
         _ = MainView(auth: auth).body
         _ = SettingsView(auth: auth).body
         for state: AuthState in [
-            .starting, .signingIn, .signedIn, .signedOut(nil), .signedOut(.sessionEnded),
+            .starting, .signingIn, .signedIn, .signedInCantRefresh, .signedOut(nil), .signedOut(.sessionEnded),
             .signedOut(.failed("Sign-in didn't finish.")), .notConfigured(.invalid(setting: AppConfig.Setting.urlScheme)),
         ] {
             _ = SignInView(state: state) {}.body
@@ -33,9 +35,11 @@ struct RootViewTests {
     }
 
     @Test func settingsDescribesEveryHandOffState() {
-        let states: [HandOffState] = [.idle, .sending, .delivered, .owed, .failed("Refused.")]
+        let states: [HandOffState] = [.idle, .sending, .delivered, .owed, .notLinked("Refused.")]
         let lines = states.map(SettingsView.describe)
         #expect(Set(lines).count == states.count)
-        #expect(SettingsView.describe(.failed("Refused.")) == "Refused.")
+        let notLinked = SettingsView.describe(.notLinked("Refused."))
+        #expect(notLinked.contains("isn't linked"))
+        #expect(notLinked.contains("Refused."))
     }
 }

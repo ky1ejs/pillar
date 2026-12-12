@@ -4,8 +4,9 @@ import Foundation
 @MainActor
 enum AppEnvironment {
     /// Debug builds only: `--pillar-fake-auth=<mode>` runs sign-in on fakes, never reaching Google or the service.
-    /// Modes: `signed-out` (sign-in succeeds), `signed-in` (a session is restored), `sign-in-fails`,
-    /// `not-configured`. `--pillar-fake-service=unreachable` makes the fake service unreachable.
+    /// Modes: `signed-out` (sign-in succeeds), `signed-in` (a session is restored), `offline` (a session is kept
+    /// but Google can't be reached), `sign-in-fails`, `not-configured`. `--pillar-fake-service=unreachable` makes
+    /// the fake service unreachable; `--pillar-fake-service=refuses` makes it refuse the first code.
     static let fakeAuthArgument = "--pillar-fake-auth="
     static let fakeServiceArgument = "--pillar-fake-service="
 
@@ -49,15 +50,26 @@ enum AppEnvironment {
             )
         }
         let google = FakeGoogleSignInClient()
+        let offline = GoogleSignInClientError.unavailable(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
         switch mode {
         case "signed-in":
             google.restoreResult = .success(true)
+        case "offline":
+            // A kept session whose restore can't reach Google.
+            google.restoreResult = .failure(offline)
+            google.accessTokenResult = .failure(offline)
         case "sign-in-fails":
-            google.signInResult = .failure(.failed(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))
+            google.signInResult = .failure(offline)
         default:
             break
         }
-        let fakeService = FakeMailServiceClient(answers: service == "unreachable" ? [.unreachable] : [])
+        let answers: [MailServiceError?] = switch service {
+        case "unreachable": [.unreachable]
+        // Refuses the first code, then takes the next, so linking again from Settings works.
+        case "refuses": [.refused(status: 400, reason: "code_rejected"), nil]
+        default: []
+        }
+        let fakeService = FakeMailServiceClient(answers: answers)
         return AuthModel(
             setup: .configured(google: google, service: fakeService),
             secrets: InMemorySecretStore(),

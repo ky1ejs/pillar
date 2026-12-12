@@ -27,6 +27,34 @@ struct GoogleErrorClassifierTests {
 
     @Test func networkErrorKeepsTheSession() {
         let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
-        #expect(GoogleErrorClassifier.classify(error) == .failed(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))
+        #expect(GoogleErrorClassifier.classify(error) == .unavailable(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))
+    }
+}
+
+struct GoogleErrorClassesTests {
+    typealias C = GoogleErrorClassifier
+
+    @Test func sdkCodesAreTheOnesTheClassifierAssumes() {
+        #expect(C.refreshTokenExpiredCode == -11)
+        #expect(C.keychainCode == -2)
+    }
+
+    @Test(arguments: [
+        // The grant is gone: sign in again.
+        (C.signInDomain, -4, GoogleSignInClientError.needsSignIn),
+        (C.signInDomain, -11, .needsSignIn),
+        ("org.openid.appauth.oauth_token", -10, .needsSignIn),
+        // Google can't be reached right now: the session stands.
+        (NSURLErrorDomain, NSURLErrorTimedOut, .unavailable(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)),
+        ("org.openid.appauth.general", -5, .unavailable(domain: "org.openid.appauth.general", code: -5)),
+        ("org.openid.appauth.general", -6, .unavailable(domain: "org.openid.appauth.general", code: -6)),
+        ("org.openid.appauth.remote-http", 503, .unavailable(domain: "org.openid.appauth.remote-http", code: 503)),
+        (C.signInDomain, -2, .unavailable(domain: C.signInDomain, code: -2)),
+        // Anything else.
+        (C.signInDomain, -1, .failed(domain: C.signInDomain, code: -1)),
+        ("org.openid.appauth.oauth_token", -9, .failed(domain: "org.openid.appauth.oauth_token", code: -9)),
+    ])
+    func classes(domain: String, code: Int, expected: GoogleSignInClientError) {
+        #expect(C.classify(NSError(domain: domain, code: code)) == expected)
     }
 }

@@ -43,6 +43,10 @@ final class GoogleSDKClient: GoogleSignInClient {
     }
 
     func freshAccessToken() async throws(GoogleSignInClientError) -> String {
+        // After a launch whose restore couldn't reach Google, the SDK has no current user yet: restore it now.
+        if signIn.currentUser == nil {
+            guard try await restorePreviousSignIn() else { throw .needsSignIn }
+        }
         guard let user = signIn.currentUser else { throw .needsSignIn }
         let result: Result<String, GoogleSignInClientError> = await withCheckedContinuation { continuation in
             user.refreshTokensIfNeeded { user, error in
@@ -78,24 +82,38 @@ final class GoogleSDKClient: GoogleSignInClient {
     }
 }
 
-/// Sorts the SDK's errors into what the app does about them. Pure, so unit tests pin it.
+/// Sorts the SDK's errors into what the app does about them. Pure, so unit tests pin it. The codes come from
+/// GoogleSignIn 10.1.0's `GIDSignIn.h` and AppAuth 3's `OIDError.h`; which ones a real device produces for
+/// each case is unverified until a sign-in on a device.
 enum GoogleErrorClassifier {
-    /// Google Sign-In's own error domain.
+    /// Google Sign-In's own error domain, `kGIDSignInErrorDomain`.
     static let signInDomain = kGIDSignInErrorDomain
-    static let cancelledCode = GIDSignInError.canceled.rawValue
-    static let noAuthInKeychainCode = GIDSignInError.hasNoAuthInKeychain.rawValue
+    static let cancelledCode = GIDSignInError.canceled.rawValue // -5
+    static let noAuthInKeychainCode = GIDSignInError.hasNoAuthInKeychain.rawValue // -4
+    static let refreshTokenExpiredCode = GIDSignInError.refreshTokenExpired.rawValue // -11
+    static let keychainCode = GIDSignInError.keychain.rawValue // -2
     /// AppAuth's domain for an OAuth error answer from Google's token endpoint (`OIDOAuthTokenErrorDomain`), and
     /// its code for `invalid_grant` (`OIDErrorCodeOAuthInvalidGrant`): the refresh token was revoked or expired.
     static let oauthTokenDomain = "org.openid.appauth.oauth_token"
     static let invalidGrantCode = -10
+    /// AppAuth's general domain (`OIDGeneralErrorDomain`), with its network (-5) and server (-6) error codes.
+    static let appAuthGeneralDomain = "org.openid.appauth.general"
+    static let appAuthNetworkCode = -5
+    static let appAuthServerCode = -6
+    /// AppAuth's domain for a non-OAuth HTTP error answer (`OIDHTTPErrorDomain`), coded by HTTP status.
+    static let appAuthHTTPDomain = "org.openid.appauth.remote-http"
 
     static func classify(_ error: any Error) -> GoogleSignInClientError {
         let error = error as NSError
         switch (error.domain, error.code) {
         case (signInDomain, cancelledCode):
             return .cancelled
-        case (signInDomain, noAuthInKeychainCode), (oauthTokenDomain, invalidGrantCode):
+        case (signInDomain, noAuthInKeychainCode), (signInDomain, refreshTokenExpiredCode),
+             (oauthTokenDomain, invalidGrantCode):
             return .needsSignIn
+        case (NSURLErrorDomain, _), (appAuthHTTPDomain, _), (appAuthGeneralDomain, appAuthNetworkCode),
+             (appAuthGeneralDomain, appAuthServerCode), (signInDomain, keychainCode):
+            return .unavailable(domain: error.domain, code: error.code)
         default:
             return .failed(domain: error.domain, code: error.code)
         }

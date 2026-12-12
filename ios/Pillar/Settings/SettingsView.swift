@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A minimal settings screen: whether the mail service has the sign-in, and sign-out.
+/// A minimal settings screen: whether Google and the mail service have the sign-in, and sign-out.
 struct SettingsView: View {
     let auth: AuthModel
     @Environment(\.dismiss) private var dismiss
@@ -9,14 +9,28 @@ struct SettingsView: View {
         static let view = "settings-view"
         static let signOut = "sign-out-button"
         static let handOff = "service-hand-off"
+        static let linkService = "link-service-button"
+        static let session = "google-session"
     }
 
     var body: some View {
         NavigationStack {
             List {
+                if auth.state == .signedInCantRefresh {
+                    Section("Google") {
+                        Text("Google can't be reached right now. Pillar tries again when the network is back.")
+                            .accessibilityIdentifier(ID.session)
+                    }
+                }
                 Section("Mail service") {
                     Text(Self.describe(auth.handOff))
                         .accessibilityIdentifier(ID.handOff)
+                    if case .notLinked = auth.handOff {
+                        Button("Link the mail service") {
+                            Task { await auth.linkService() }
+                        }
+                        .accessibilityIdentifier(ID.linkService)
+                    }
                 }
                 Section {
                     Button("Sign out", role: .destructive) {
@@ -43,8 +57,10 @@ struct SettingsView: View {
         case .idle: "Signed in on this iPhone."
         case .sending: "Handing the sign-in to the mail service…"
         case .delivered: "The mail service has the sign-in."
-        case .owed: "The mail service couldn't be reached. Pillar hands it the sign-in at the next launch."
-        case .failed(let message): message
+        case .owed: "The mail service couldn't be reached. Pillar keeps trying for a few minutes."
+        case .notLinked(let reason):
+            "The mail service isn't linked to this sign-in, so it can't watch for new mail. \(reason) "
+                + "Mail on this iPhone still works. Linking shows Google's sign-in again."
         }
     }
 }
