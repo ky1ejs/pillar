@@ -500,7 +500,10 @@ func (in *Intake) readNumbered() (int64, error) {
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
 	if err != nil || n < 0 {
-		return 0, fmt.Errorf("reports folder: %s holds no number", numberedFile)
+		// The file is replaced whole, so this is damage from outside. The
+		// report folders still give a floor; the next report rewrites it.
+		in.Log.Warn("the reports folder's record of the highest report number is unreadable; numbering after its folders")
+		return 0, nil
 	}
 	return n, nil
 }
@@ -557,7 +560,7 @@ func (in *Intake) decide(ctx context.Context) error {
 		if _, err := in.Store.AttachToReport(ctx, r.Number, task, shots); err != nil {
 			return err
 		}
-		in.Log.Info("report from an earlier build will be sent with its screenshots", "report", r.Number,
+		in.Log.Info("decided what a report from an earlier build sends", "report", r.Number,
 			"screenshots", len(shots), "skipped", left.total())
 	}
 	return nil
@@ -574,7 +577,7 @@ var shotName = regexp.MustCompile(`^[1-9][0-9]{0,3}\.(png|jpg)$`)
 // bytes. It returns ErrScreenshotLost if one is missing or changed.
 func (in *Intake) Load(r store.Report) ([]orca.Attachment, error) {
 	var out []orca.Attachment
-	for _, sh := range r.Attach {
+	for i, sh := range r.Attach {
 		if !shotName.MatchString(sh.Name) {
 			return nil, ErrScreenshotLost
 		}
@@ -583,7 +586,7 @@ func (in *Intake) Load(r store.Report) ([]orca.Attachment, error) {
 			return nil, ErrScreenshotLost
 		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("screenshot %d: %w", i+1, pathless(err))
 		}
 		if sum := sha256.Sum256(img); hex.EncodeToString(sum[:]) != sh.SHA256 {
 			return nil, ErrScreenshotLost
@@ -603,10 +606,10 @@ func (in *Intake) Discard(n int64) (int, error) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, pathless(err)
 	}
 	if err := os.RemoveAll(dir); err != nil {
-		return 0, err
+		return 0, pathless(err)
 	}
 	in.mu.Lock()
 	in.usedBytes -= bytes
@@ -614,6 +617,16 @@ func (in *Intake) Discard(n int64) (int, error) {
 	in.fullLogged = false // a later fill is logged again
 	in.mu.Unlock()
 	return files, nil
+}
+
+// pathless drops the path from a file error, which the sender logs: the
+// cause is kept, never a path or file name.
+func pathless(err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
+	}
+	return err
 }
 
 // folderSize counts the regular files in a report folder and their bytes.

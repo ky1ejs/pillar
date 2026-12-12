@@ -466,3 +466,54 @@ func TestReportsFromTheBuildBefore(t *testing.T) {
 		t.Errorf("after sending, the folder holds %s", got)
 	}
 }
+
+// A screenshot that can't be read for another reason than being gone, here a
+// folder in its place, holds its report back without a request, on the
+// report's own wait; once it reads again, the report goes.
+func TestAnUnreadableScreenshotIsRetried(t *testing.T) {
+	f := newFixture(t)
+	fake := orcatest.New(t)
+	f.receive(t, buggerID, shots(t, 1))
+	f.receive(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9", nil)
+	name := filepath.Join(f.dir, "1", "1.png")
+	data, _ := os.ReadFile(name)
+	os.Remove(name)
+	os.Mkdir(name, 0o700)
+	s := f.sender(fake, time.Second)
+	s.sendDue(context.Background())
+	r := f.report(t, 1)
+	if r.State != store.ReportPending || r.Attempts != 0 || !r.FirstTried.IsZero() || fake.Requests() != 1 {
+		t.Fatalf("report = %s after %d attempts, %d requests", r.State, r.Attempts, fake.Requests())
+	}
+	if f.report(t, 2).State != store.ReportSent {
+		t.Fatal("the other report was held back")
+	}
+	if next, _, _ := f.st.NextReportAt(context.Background()); next.Sub(f.clock.Now()) != firstRetry {
+		t.Errorf("next try in %v, want %v", next.Sub(f.clock.Now()), firstRetry)
+	}
+	os.Remove(name)
+	os.WriteFile(name, data, 0o600)
+	f.clock.Add(firstRetry)
+	s.sendDue(context.Background())
+	if r := f.report(t, 1); r.State != store.ReportSent || len(fake.Tasks()[1].Attachments) != 1 {
+		t.Errorf("once readable: %s", r.State)
+	}
+	noLeaks(t, f.logs.String())
+}
+
+// A damaged record of the highest number doesn't stop the service: the report
+// folders still give a floor, and the next report rewrites the record.
+func TestADamagedNumberRecordIsNotFatal(t *testing.T) {
+	f := newFixture(t)
+	os.MkdirAll(filepath.Join(f.dir, "4"), 0o700)
+	os.WriteFile(filepath.Join(f.dir, numberedFile), []byte("garbage"), 0o600)
+	if err := f.in.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.receive(t, buggerID, nil).Number; n != 5 {
+		t.Errorf("number = %d, want 5", n)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.dir, numberedFile)); string(b) != "5\n" {
+		t.Errorf("record = %q", b)
+	}
+}

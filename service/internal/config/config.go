@@ -48,7 +48,8 @@ type Config struct {
 	// APNsMaxUnknownFailures is how many pushes in a row a device may have
 	// refused for reasons the service doesn't know before it is disabled.
 	APNsMaxUnknownFailures int
-	// ReportsDir is the folder Bugger reports' screenshots are kept in.
+	// ReportsDir is the folder Bugger reports' screenshots wait in until
+	// their reports are sent to Orca.
 	ReportsDir string
 	// OrcaAPIKey is the Orca workspace API key reports are sent with, or
 	// empty, in which case reports are stored and not sent.
