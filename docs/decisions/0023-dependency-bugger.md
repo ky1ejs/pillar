@@ -13,4 +13,4 @@
 
 **License.** MIT (checked 2026-12-12).
 
-**Reopen if.** The app needs a Bugger release newer than 2.0.0. That bump needs the owner's yes.
+**Reopen if.** (proposed) The app needs a Bugger release newer than 2.0.0. That bump needs the owner's yes.

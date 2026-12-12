@@ -15,4 +15,4 @@
 
 **License.** MIT (checked 2026-12-12).
 
-**Reopen if.** SwiftData gains explicit transactions and full-text search, or GRDB stops being maintained.
+**Reopen if.** (proposed) SwiftData gains explicit transactions and full-text search, or GRDB stops being maintained.

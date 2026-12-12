@@ -9,8 +9,8 @@
 
 **Reason.** A generated project has no merge conflicts and reads well in review. Presets are off because some packagings of XcodeGen ship without them and silently drop their defaults, so a local XcodeGen and CI's would generate different projects. Why XcodeGen rather than Tuist: reason not recorded.
 
-**Alternative.** Tuist.
+**Alternative.** Tuist, which `FOUNDING.md` ("an XcodeGen or Tuist spec") and the engineering rules both allow.
 
 **License.** MIT (checked 2026-12-12).
 
-**Reopen if.** XcodeGen stops being maintained, or the app needs something only Tuist does.
+**Reopen if.** (proposed) XcodeGen stops being maintained, or the app needs something only Tuist does.

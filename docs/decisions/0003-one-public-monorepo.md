@@ -9,4 +9,4 @@
 
 **Reason.** The owner preferred "a public monorepo for this new mail app from the beginning". One repo means one agent loop for both. Because it is public, fixtures, pull requests, screenshots and logs carry no real mail, token or account detail.
 
-**Reopen if.** Something the project needs can't be public.
+**Reopen if.** (proposed) Something the project needs can't be public.

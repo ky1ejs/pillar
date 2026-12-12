@@ -9,10 +9,10 @@
 
 **Reason.** It is pure Go, so the image builds with CGO disabled.
 
-**Alternative.** Alternative not recorded.
+**Alternative.** Alternative not recorded. No source (`FOUNDING.md`, `docs/service.md`, or the pull requests that added the service and its store) names one. Ask the owner, and record the answer here.
 
 **Pin and updates.** v1.64.0 in `service/go.mod`, with hashes in `service/go.sum`. Dependabot's `gomod` entry proposes bumps.
 
 **License.** BSD-3-Clause, with SQLite itself in the public domain (the module's `LICENSE` and `LICENSE-SQLITE`, checked 2026-12-12). The modules it links in are MIT or BSD-3-Clause.
 
-**Reopen if.** The service needs CGO anyway, or the driver stops being maintained.
+**Reopen if.** (proposed) The service needs CGO anyway, or the driver stops being maintained.

@@ -11,4 +11,4 @@
 
 **Not chosen.** A GitHub workflow that joins the tailnet and deploys directly. It is quicker to build, but it puts a tailnet key in a public repo's secrets.
 
-**Reopen if.** The NAS can't verify attestations, or the service moves off the NAS.
+**Reopen if.** (proposed) The NAS can't verify attestations, or the service moves off the NAS.

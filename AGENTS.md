@@ -9,6 +9,7 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 - `scripts/`: scripts that CI and agents both run. `scripts/engineering/` holds the repo checks.
 - `.github/`: workflows, Dependabot config and the scripts the workflows run.
 - `docs/approvals.md`: how pull requests into `main` are approved.
+
 ## Test commands
 
 Run these before opening a pull request. Each must exit 0 once the folder it works on exists. CI skips a job until its folder exists, so run the service command once `service/` exists, and the app command and `check-apple-project.sh` once `ios/` exists (`scripts/test-ios` is written along with the app). Until then those commands fail by design; that is not a failure of your change.
@@ -27,7 +28,7 @@ Run these before opening a pull request. Each must exit 0 once the folder it wor
 - Approved dependencies: GRDB, GoogleSignIn-iOS, Bugger 2.0.0 and XcodeGen for the app; Go's standard library and modernc.org/sqlite for the service. Any other dependency needs Kyle's yes.
 - Do not edit workflows under `.github/workflows`. Scripts in `scripts/` and `.github/dependabot.yml` may be edited.
 - No mail content in pushes, logs, pull requests or screenshots.
-- Decisions: settled choices, with their reasons, are records in `docs/decisions/`. Read its `README.md` index and open the records your task touches. Record a new lasting choice there, and supersede a record with a new one rather than editing it.
+- Decisions: settled choices, with their reasons, are records in `docs/decisions/`. Read its `README.md` index and open the records your task touches. Record a new lasting choice there. A changed decision gets a new record that supersedes the old one, and the old record stays as it is; the index notes which record supersedes it.
 - Engineering rules: before you start a project, write or change code, add or upgrade a dependency, change CI, the build or a release, add or change a token or secret, add a platform service, or review a pull request, read the `engineering` skill's index and the areas your task touches. If that skill isn't installed, read https://raw.githubusercontent.com/ky1ejs/kstack/main/plugins/engineering/skills/engineering/SKILL.md and the area files beside it.
 
 ## Pull requests

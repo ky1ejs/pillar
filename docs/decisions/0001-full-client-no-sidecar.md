@@ -7,6 +7,6 @@
 
 **Choice.** Build the full iOS client in one go, with the homelab mail service as its notification and snooze backend. FR-14, D2 and D13, which only the sidecar needed, were dropped.
 
-**Reason.** The owner: "I don't want to go with a sidecar first." Only the full client fixes all six wants, including swipes, tap accuracy, bulk triage, alias pickup, search scope, speed and offline.
+**Reason.** The owner: "I don't want to go with a sidecar first." The full client fixes all six wants, including swipes, wrong mail on tap, slow bulk triage, alias pickup, search scope, speed and offline.
 
-**Reopen if.** A finished Gmail-native iOS client covers the six wants, or the build runs far past the 22 to 34 day estimate.
+**Reopen if.** A finished Gmail-native client ships. The owner: "A finished Gmail-native client would beat any first version of mine." (FOUNDING.md, "Outside check").
