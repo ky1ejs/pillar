@@ -12,7 +12,7 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 
 ## Test commands
 
-Run these before opening a pull request. Each must exit 0.
+Run these before opening a pull request. Each must exit 0 once the folder it works on exists. CI skips a job until its folder exists, so run the service command once `service/` exists, and the app command and `check-apple-project.sh` once `ios/` exists (`scripts/test-ios` is written along with the app). Until then those commands fail by design; that is not a failure of your change.
 
 - Service: `scripts/test-service` (go build, go vet, go test -race). On the mac studio Go is not on `PATH`, so run `nix shell nixpkgs#go -c scripts/test-service`.
 - App: `scripts/test-ios`.
