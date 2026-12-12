@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path"
 	"strings"
 	"time"
 )
@@ -23,23 +24,55 @@ const (
 	ReportExpired = "expired"
 )
 
-// Report is a stored Bugger report, as the sender and the screenshot
-// endpoint need it. Its typed text is only inside Task.
+// Report is a stored Bugger report, as the sender needs it. Its typed text
+// is only inside Task.
 type Report struct {
 	Number   int64
 	BuggerID string
 	Received time.Time
-	// Screenshots holds each stored screenshot's file extension, in order:
-	// screenshot n is Screenshots[n-1].
+	// Screenshots holds the file extension of each screenshot the intake
+	// stored, in order. For a report stored before screenshots went to Orca
+	// (migration 7), those are files 1.<ext>, 2.<ext> and so on.
 	Screenshots []string
-	// Task is the JSON of Orca's task part, fixed when the report arrived,
-	// so every retry sends the same body under the same Idempotency-Key.
+	// Attach lists the screenshots sent to Orca with the task, in order,
+	// fixed when the report arrived. Empty for a report with none, and for a
+	// report stored before migration 7 until the reports package decides
+	// what it sends.
+	Attach []Screenshot
+	// Task is the JSON of Orca's task part, and Boundary the multipart
+	// boundary, both fixed when the report arrived, so every retry sends the
+	// same body under the same Idempotency-Key.
 	Task     []byte
+	Boundary string
 	State    string
 	OrcaTask string
 	Attempts int
 	// FirstTried is when the sender first tried it, zero before that.
 	FirstTried time.Time
+}
+
+// Screenshot is one file in a report's folder that is sent to Orca: its name
+// there and the SHA-256 of its bytes, in hex.
+type Screenshot struct {
+	Name, SHA256 string
+}
+
+func encodeAttach(shots []Screenshot) string {
+	var parts []string
+	for _, s := range shots {
+		parts = append(parts, s.Name+"="+s.SHA256)
+	}
+	return strings.Join(parts, ",")
+}
+
+func decodeAttach(s string) []Screenshot {
+	var out []Screenshot
+	for _, p := range strings.Split(s, ",") {
+		if name, sum, ok := strings.Cut(p, "="); ok {
+			out = append(out, Screenshot{name, sum})
+		}
+	}
+	return out
 }
 
 // ReportByBuggerID returns the number of the report with this Bugger id,
@@ -53,14 +86,27 @@ func (s *Store) ReportByBuggerID(ctx context.Context, buggerID string) (int64, b
 	return n, err == nil, err
 }
 
+// NewReport is a report as the intake stores it: its Bugger id, the
+// screenshots to send with its task, in order, and its multipart boundary.
+type NewReport struct {
+	BuggerID    string
+	Screenshots []Screenshot
+	Boundary    string
+}
+
 // AddReport stores a report in one transaction: it assigns the next number,
 // asks task for the Orca task body that names it, and calls place to move
 // the screenshots into that number's folder. place runs last, so a failure
 // anywhere stores nothing; if place itself fails it must leave no folder.
 // A report whose Bugger id is already stored is not stored again: AddReport
 // returns its number and true, and calls neither function.
-func (s *Store) AddReport(ctx context.Context, buggerID string, screenshots []string, t time.Time,
+func (s *Store) AddReport(ctx context.Context, r NewReport, t time.Time,
 	task func(number int64) ([]byte, error), place func(number int64) error) (int64, bool, error) {
+	buggerID := r.BuggerID
+	var exts []string
+	for _, sh := range r.Screenshots {
+		exts = append(exts, path.Ext(sh.Name)[1:])
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
@@ -75,9 +121,10 @@ func (s *Store) AddReport(ctx context.Context, buggerID string, screenshots []st
 		return 0, false, err
 	}
 	err = tx.QueryRowContext(ctx,
-		`INSERT INTO reports (bugger_id, received_at, screenshots, task, orca_state, next_at)
-		 VALUES (?, ?, ?, x'', ?, ?) RETURNING number`,
-		buggerID, t.Unix(), strings.Join(screenshots, ","), ReportPending, t.Unix()).Scan(&n)
+		`INSERT INTO reports (bugger_id, received_at, screenshots, attach, boundary, task, orca_state, next_at)
+		 VALUES (?, ?, ?, ?, ?, x'', ?, ?) RETURNING number`,
+		buggerID, t.Unix(), strings.Join(exts, ","), encodeAttach(r.Screenshots), r.Boundary, ReportPending,
+		t.Unix()).Scan(&n)
 	if err != nil {
 		return 0, false, err
 	}
@@ -94,13 +141,16 @@ func (s *Store) AddReport(ctx context.Context, buggerID string, screenshots []st
 	return n, false, tx.Commit()
 }
 
-const reportColumns = "number, bugger_id, received_at, screenshots, task, orca_state, orca_task, attempts, first_tried_at"
+const reportColumns = "number, bugger_id, received_at, screenshots, attach, boundary, task, orca_state, orca_task, " +
+	"attempts, first_tried_at"
 
 func scanReport(row interface{ Scan(...any) error }) (Report, error) {
 	var r Report
 	var received, firstTried int64
-	var shots string
-	err := row.Scan(&r.Number, &r.BuggerID, &received, &shots, &r.Task, &r.State, &r.OrcaTask, &r.Attempts, &firstTried)
+	var shots, attach string
+	err := row.Scan(&r.Number, &r.BuggerID, &received, &shots, &attach, &r.Boundary, &r.Task, &r.State, &r.OrcaTask,
+		&r.Attempts, &firstTried)
+	r.Attach = decodeAttach(attach)
 	r.Received = time.Unix(received, 0)
 	if firstTried != 0 {
 		r.FirstTried = time.Unix(firstTried, 0)
@@ -120,12 +170,37 @@ func (s *Store) Report(ctx context.Context, number int64) (Report, bool, error) 
 	return r, err == nil, err
 }
 
-// DueReports returns the pending reports whose next try is at or before t,
-// oldest first.
-func (s *Store) DueReports(ctx context.Context, t time.Time) ([]Report, error) {
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT "+reportColumns+" FROM reports WHERE orca_state = ? AND next_at <= ? ORDER BY number",
-		ReportPending, t.Unix())
+// UndecidedReports returns the pending reports stored before migration 7
+// with screenshots and never tried: they list screenshots but attach none
+// yet, and no request has used their Idempotency-Key.
+func (s *Store) UndecidedReports(ctx context.Context) ([]Report, error) {
+	return s.reports(ctx, "SELECT "+reportColumns+
+		" FROM reports WHERE orca_state = ? AND attempts = 0 AND attach = '' AND screenshots != '' ORDER BY number",
+		ReportPending)
+}
+
+// AttachToReport replaces a never-tried pending report's task body and sets
+// the screenshots it sends, and false if the report was tried or settled in
+// the meantime. screenshots becomes the extensions of shots, so the report
+// is decided whether shots is empty or not.
+func (s *Store) AttachToReport(ctx context.Context, number int64, task []byte, shots []Screenshot) (bool, error) {
+	var exts []string
+	for _, sh := range shots {
+		exts = append(exts, path.Ext(sh.Name)[1:])
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE reports SET task = ?, attach = ?, screenshots = ?
+		 WHERE number = ? AND orca_state = ? AND attempts = 0 AND attach = ''`,
+		task, encodeAttach(shots), strings.Join(exts, ","), number, ReportPending)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *Store) reports(ctx context.Context, query string, args ...any) ([]Report, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +214,14 @@ func (s *Store) DueReports(ctx context.Context, t time.Time) ([]Report, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// DueReports returns the pending reports whose next try is at or before t,
+// oldest first.
+func (s *Store) DueReports(ctx context.Context, t time.Time) ([]Report, error) {
+	return s.reports(ctx,
+		"SELECT "+reportColumns+" FROM reports WHERE orca_state = ? AND next_at <= ? ORDER BY number",
+		ReportPending, t.Unix())
 }
 
 // NextReportAt returns when the earliest pending report is next due, and
@@ -173,8 +256,8 @@ func (s *Store) ClearFirstTry(ctx context.Context, number int64) error {
 }
 
 // ReserveReportNumbers makes sure no report is numbered n or below from now
-// on: the reports folder may hold folders from a database since replaced,
-// whose numbers a fresh database would assign again.
+// on: the reports folder records the highest number a database since
+// replaced assigned, which a fresh database would assign again.
 func (s *Store) ReserveReportNumbers(ctx context.Context, n int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

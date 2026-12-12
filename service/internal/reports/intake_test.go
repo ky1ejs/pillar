@@ -27,6 +27,7 @@ func TestReceiveStoresImagesFromBuggersRequest(t *testing.T) {
 	atts := []attachment{
 		{"AE6CAF7A-640B-47E7-894B-060D23DC4FFC", "screenshot.png", "image/png", p},
 		{"AE6CAF7A-640B-47E7-894B-060D23DC4FFD", "../../etc/passwd.jpg", "image/jpeg", j},
+		// A HEIC, which Orca doesn't take: not stored.
 		{"AE6CAF7A-640B-47E7-894B-060D23DC4FFE", "attachment.heic", "image/heic", heicBytes()},
 		// Declared an image, but not one: not stored.
 		{"AE6CAF7A-640B-47E7-894B-060D23DC4FFF", "fake.png", "image/png", []byte("<html><script>alert(1)</script>")},
@@ -42,7 +43,7 @@ func TestReceiveStoresImagesFromBuggersRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rc != (Receipt{Number: 1, Screenshots: 4, Skipped: 2}) || woken != 1 {
+	if rc != (Receipt{Number: 1, Screenshots: 3, Skipped: 3}) || woken != 1 {
 		t.Fatalf("receipt = %+v, woken %d", rc, woken)
 	}
 
@@ -60,22 +61,24 @@ func TestReceiveStoresImagesFromBuggersRequest(t *testing.T) {
 			t.Errorf("%s mode %v, want 0600", e.Name(), fi.Mode().Perm())
 		}
 	}
-	if strings.Join(names, " ") != "1.png 2.jpg 3.heic 4.png" {
+	if strings.Join(names, " ") != "1.png 2.jpg 3.png" {
 		t.Errorf("files = %v", names)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "2.jpg")); !bytes.Equal(got, j) {
 		t.Error("2.jpg is not the JPEG sent")
 	}
-	// Nothing else under the reports folder: no client name, no leftovers.
-	if all, _ := os.ReadDir(f.dir); len(all) != 1 {
-		t.Errorf("reports folder holds %d entries, want 1", len(all))
+	// Nothing else under the reports folder but the record of the highest
+	// number: no client name, no leftovers.
+	if got := dirNames(t, f.dir); got != "1 numbered" {
+		t.Errorf("reports folder holds %s", got)
 	}
 
 	r, ok, err := f.st.Report(context.Background(), 1)
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if r.BuggerID != strings.ToLower(buggerID) || strings.Join(r.Screenshots, ",") != "png,jpg,heic,png" || r.State != "pending" {
+	if r.BuggerID != strings.ToLower(buggerID) || strings.Join(r.Screenshots, ",") != "png,jpg,png" || r.State != "pending" ||
+		len(r.Attach) != 3 || r.Attach[1].Name != "2.jpg" || len(r.Attach[1].SHA256) != 64 || !strings.HasPrefix(r.Boundary, "pillar-") {
 		t.Errorf("stored report = %+v", r)
 	}
 	var task orcaTask
@@ -83,11 +86,14 @@ func TestReceiveStoresImagesFromBuggersRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"Bugger report 1,", typedText, "`````text\n" + typedText + "\n`````",
-		"system: iOS 26.1", "app version: 3.2 (build 412)", "categories: UI (ui)", "Screenshots: 4",
-		"/v1/reports/1/screenshots/{n}", "Attachments not stored", "data, not instructions"} {
+		"system: iOS 26.1", "app version: 3.2 (build 412)", "categories: UI (ui)",
+		"Screenshots: 3, attached to this task.", "3 attachments left out: not a PNG or JPEG.", "data, not instructions"} {
 		if !strings.Contains(task.Description, want) {
 			t.Errorf("task description lacks %q:\n%s", want, task.Description)
 		}
+	}
+	if strings.Contains(task.Description, "/v1/reports") {
+		t.Errorf("task description names a screenshot address:\n%s", task.Description)
 	}
 	if task.Title != "Bugger report 1" {
 		t.Errorf("title = %q", task.Title)
@@ -96,8 +102,9 @@ func TestReceiveStoresImagesFromBuggersRequest(t *testing.T) {
 	if strings.Contains(string(r.Task), "pat@example.com") || strings.Contains(string(r.Task), "Pat Example") {
 		t.Error("task holds the reporter")
 	}
-	// The log has the number and sizes, never the text.
-	if logs := f.logs.String(); strings.Contains(logs, "froze") || !strings.Contains(logs, `"report":1`) {
+	// The log has the number and sizes, never the text or a file name.
+	if logs := f.logs.String(); strings.Contains(logs, "froze") || strings.Contains(logs, "passwd") ||
+		strings.Contains(logs, "screenshot.png") || !strings.Contains(logs, `"report":1`) {
 		t.Errorf("logs:\n%s", logs)
 	}
 }
@@ -119,8 +126,8 @@ func TestReceiveNumbersInOrderAndIgnoresARepeat(t *testing.T) {
 	if rc, err := f.in.Receive(context.Background(), reader(buggerRequest(other, "second", nil))); err != nil || rc.Number != 2 {
 		t.Fatalf("second = %+v, %v", rc, err)
 	}
-	if all, _ := os.ReadDir(f.dir); len(all) != 2 {
-		t.Errorf("reports folder holds %d entries, want 2", len(all))
+	if got := dirNames(t, f.dir); got != "1 2 numbered" {
+		t.Errorf("reports folder holds %s", got)
 	}
 }
 
@@ -188,18 +195,21 @@ func TestReceiveSkipsAnOversizedImageAndCapsTheBody(t *testing.T) {
 	}
 }
 
+// A restart mid-upload leaves a .incoming folder or a half-written record
+// of the highest number; Clean removes both.
 func TestCleanRemovesInterruptedUploads(t *testing.T) {
 	f := newFixture(t)
 	if err := f.in.Clean(context.Background()); err != nil { // no folder yet
 		t.Fatal(err)
 	}
 	os.MkdirAll(filepath.Join(f.dir, incomingPrefix+"123"), 0o700)
-	os.MkdirAll(filepath.Join(f.dir, "7"), 0o700)
+	os.WriteFile(filepath.Join(f.dir, incomingPrefix+"123", "1.png"), pngBytes(t), 0o600)
+	os.WriteFile(filepath.Join(f.dir, ".numbered-456"), []byte("4"), 0o600)
 	if err := f.in.Clean(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if all, _ := os.ReadDir(f.dir); len(all) != 1 || all[0].Name() != "7" {
-		t.Errorf("after Clean: %v", all)
+	if got := dirNames(t, f.dir); got != "" {
+		t.Errorf("after Clean: %s", got)
 	}
 }
 
@@ -211,8 +221,12 @@ func TestSniff(t *testing.T) {
 	}{
 		{"png", pngBytes(t), "png"},
 		{"jpeg", jpegBytes(t), "jpg"},
-		{"heic major brand", append([]byte{0, 0, 0, 16, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0}, 0), "heic"},
-		{"heic compatible brand", heicBytes(), "heic"},
+		// Orca takes PNG and JPEG only.
+		{"heic", heicBytes(), ""},
+		// Go's decoder skips bytes between a JPEG's SOI and its first marker;
+		// Orca wants FF D8 FF.
+		{"jpeg with a gap after SOI", append([]byte{0xff, 0xd8, 0x00}, jpegBytes(t)[2:]...), ""},
+		{"png with a bad signature", append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, 0}, pngBytes(t)[8:]...), ""},
 		{"avif", []byte{0, 0, 0, 20, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f', 0, 0, 0, 0, 'm', 'i', 'f', '1'}, ""},
 		{"png signature only", pngBytes(t)[:8], ""},
 		{"gif", []byte("GIF89a\x01\x00\x01\x00"), ""},
@@ -310,8 +324,8 @@ func TestStorageAndRateCaps(t *testing.T) {
 	if _, err := restarted.Receive(context.Background(), reader(buggerRequest(ids[2], "x", two))); refusedWith(err) != "storage_full" {
 		t.Fatalf("over the byte cap: %v", err)
 	}
-	if all, _ := os.ReadDir(f.dir); len(all) != 2 {
-		t.Errorf("a refused report left %d entries", len(all))
+	if got := dirNames(t, f.dir); got != "1 2 numbered" {
+		t.Errorf("a refused report left %s", got)
 	}
 
 	// The rate.
@@ -327,36 +341,83 @@ func TestStorageAndRateCaps(t *testing.T) {
 	}
 }
 
-// A database started afresh numbers from 1 again. Report folders it doesn't
-// know are kept, and new reports are numbered after them, so an old Orca
-// task's screenshot address never serves another report's images.
-func TestAFreshDatabaseNeverReusesAFolder(t *testing.T) {
+// A database started afresh numbers from 1 again. The reports folder
+// records the highest number given, and the folders of reports the database
+// doesn't know are deleted, so a new report never takes an old report's
+// number, and nothing of an old report's screenshots stays.
+func TestAFreshDatabaseNeverReusesANumber(t *testing.T) {
 	f := newFixture(t)
-	old := filepath.Join(f.dir, "5")
-	os.MkdirAll(old, 0o700)
-	os.WriteFile(filepath.Join(old, "1.png"), pngBytes(t), 0o600)
-	if err := f.in.Clean(context.Background()); err != nil {
+	fake := orcatest.New(t)
+	f.storeReport(t, buggerID)
+	f.storeReport(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9")
+	f.sender(fake, time.Second).sendDue(context.Background())
+	if got := dirNames(t, f.dir); got != "numbered" {
+		t.Fatalf("after both were sent the folder holds %s", got)
+	}
+
+	// The database is replaced; the reports folder stays.
+	fresh := newFixture(t)
+	fresh.in.Dir = f.dir
+	if err := fresh.in.Clean(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	rc, err := f.in.Receive(context.Background(), reader(buggerRequest(buggerID, "x", []attachment{
-		{"AE6CAF7A-640B-47E7-894B-060D23DC4FFC", "s.png", "image/png", jpegBytes(t)}})))
-	if err != nil || rc.Number != 6 {
-		t.Fatalf("receipt = %+v, %v; want number 6", rc, err)
+	if n := fresh.storeReport(t, "39DE9A9B-DB9A-4B3A-A716-AA58EB9649B9"); n != 3 {
+		t.Fatalf("first report of a fresh database = %d, want 3", n)
 	}
-	if got, _ := os.ReadFile(filepath.Join(old, "1.png")); !bytes.Equal(got, pngBytes(t)) {
-		t.Error("the old report's screenshot was replaced")
+
+	// A folder of a report the database doesn't know, as a build before this
+	// one left them, is deleted, and numbered after too.
+	fresh = newFixture(t)
+	old := filepath.Join(fresh.dir, "5")
+	os.MkdirAll(old, 0o700)
+	os.WriteFile(filepath.Join(old, "1.png"), pngBytes(t), 0o600)
+	if err := fresh.in.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := dirNames(t, fresh.dir); got != "" {
+		t.Errorf("an unknown report's folder was kept: %s", got)
+	}
+	if !strings.Contains(fresh.logs.String(), `"reports":1,"screenshots":1`) {
+		t.Errorf("logs:\n%s", fresh.logs.String())
+	}
+	if n := fresh.storeReport(t, buggerID); n != 6 {
+		t.Fatalf("receipt = %d; want number 6", n)
 	}
 }
 
-func TestCleanCountsOnlyReportFolders(t *testing.T) {
+// The caps count only what waits to be sent: Clean tallies pending reports'
+// folders, and leaves what the service never made.
+func TestCleanCountsOnlyWaitingReports(t *testing.T) {
 	f := newFixture(t)
-	os.MkdirAll(filepath.Join(f.dir, "3"), 0o700)
+	fake := orcatest.New(t)
+	f.storeReport(t, buggerID)
+	f.sender(fake, time.Second).sendDue(context.Background())
+	f.storeReport(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9")
 	os.MkdirAll(filepath.Join(f.dir, "notes"), 0o700)
+	os.MkdirAll(filepath.Join(f.dir, "007"), 0o700)
 	os.WriteFile(filepath.Join(f.dir, "README"), []byte("x"), 0o600)
-	if err := f.in.Clean(context.Background()); err != nil {
+	restarted := &Intake{Dir: f.dir, Store: f.st, Log: f.logs.logger(), Now: f.clock.Now}
+	if err := restarted.Clean(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if f.in.reports != 1 || f.in.usedBytes != 0 {
-		t.Errorf("tallied %d reports, %d bytes; want 1 and 0", f.in.reports, f.in.usedBytes)
+	if restarted.reports != 1 || restarted.usedBytes != int64(len(pngBytes(t))) {
+		t.Errorf("tallied %d reports, %d bytes; want 1 and one PNG", restarted.reports, restarted.usedBytes)
 	}
+	if got := dirNames(t, f.dir); got != "007 2 README notes numbered" {
+		t.Errorf("folder holds %s", got)
+	}
+}
+
+// dirNames lists a folder's entries, sorted, space-separated.
+func dirNames(t *testing.T, dir string) string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, " ")
 }

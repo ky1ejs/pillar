@@ -37,21 +37,34 @@ type SenderStore interface {
 
 // Creator creates an Orca task: orca.Client.
 type Creator interface {
-	CreateTask(ctx context.Context, idempotencyKey string, task []byte) (orca.Task, error)
+	CreateTask(ctx context.Context, idempotencyKey string, r orca.Request) (orca.Task, error)
 }
 
-// Sender sends each stored report to Orca as one task.
+// Files holds the screenshots of reports waiting to be sent: Intake.
+type Files interface {
+	// Load returns the screenshots a report sends, as stored, or an error
+	// wrapping ErrScreenshotLost if one is missing or changed.
+	Load(r store.Report) ([]orca.Attachment, error)
+	// Discard deletes a report's screenshots and returns how many there were.
+	Discard(number int64) (int, error)
+}
+
+// Sender sends each stored report to Orca as one task, with its screenshots
+// as attachments, and then deletes them.
 //
 // Each report is sent under one Idempotency-Key, built from its number and
-// Bugger id, and with the body fixed when it arrived. So a retry after a
-// timeout, a 5xx or a restart, when Orca may have made the task already, gets
-// that task back (200) instead of a second one. The sender counts each try
-// in the store before the request. A report still unsent MaxAge after its
-// first try that Orca may have recorded is given up on, so no retry outlives
-// Orca's memory of its key.
+// Bugger id, and with the body fixed when it arrived: the task JSON, the
+// screenshots checked against their stored SHA-256, and the boundary. So a
+// retry after a timeout, a 5xx or a restart, when Orca may have made the task
+// already, gets that task back (200) instead of a second one. The sender
+// counts each try in the store before the request. A report still unsent
+// MaxAge after its first try that Orca may have recorded is given up on, so
+// no retry outlives Orca's memory of its key. Once a report is settled for
+// good (sent, failed or expired) its screenshots are deleted.
 type Sender struct {
 	Store SenderStore
 	Orca  Creator
+	Files Files
 	Log   *slog.Logger
 	Now   func() time.Time
 
@@ -69,8 +82,9 @@ type Sender struct {
 }
 
 // NewSender returns a sender. Run it, and call Wake when a report arrives.
-func NewSender(st SenderStore, c Creator, log *slog.Logger, now func() time.Time) *Sender {
-	return &Sender{Store: st, Orca: c, Log: log, Now: now, wake: make(chan struct{}, 1), own: map[int64]int{}}
+func NewSender(st SenderStore, c Creator, files Files, log *slog.Logger, now func() time.Time) *Sender {
+	return &Sender{Store: st, Orca: c, Files: files, Log: log, Now: now, wake: make(chan struct{}, 1),
+		own: map[int64]int{}}
 }
 
 // Wake makes Run look for due reports now. It never blocks.
@@ -135,8 +149,29 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 	now := s.Now()
 	if !r.FirstTried.IsZero() && now.Sub(r.FirstTried) > MaxAge {
 		delete(s.own, r.Number)
-		s.settle(ctx, r.Number, store.ReportExpired, "", now)
-		s.Log.Error("report not sent to Orca in time; given up", "report", r.Number, "attempts", r.Attempts)
+		if deleted, ok := s.finish(ctx, r.Number, store.ReportExpired, "", now); ok {
+			s.Log.Error("report not sent to Orca in time; given up", "report", r.Number, "attempts", r.Attempts,
+				"screenshots_deleted", deleted)
+		}
+		return true
+	}
+	atts, err := s.Files.Load(r)
+	if errors.Is(err, ErrScreenshotLost) {
+		// The same body can't be sent again, and another under its key
+		// would be refused or make a task the report didn't describe.
+		delete(s.own, r.Number)
+		if deleted, ok := s.finish(ctx, r.Number, store.ReportFailed, "", now); ok {
+			s.Log.Error("a report's screenshots are missing or changed on disk; not sent", "report", r.Number,
+				"screenshots_deleted", deleted)
+		}
+		return true
+	}
+	if err != nil {
+		s.own[r.Number]++
+		wait := backoff(s.own[r.Number])
+		s.settle(ctx, r.Number, store.ReportPending, "", now.Add(wait))
+		s.Log.Warn("reading a report's screenshots failed; will retry it", "report", r.Number,
+			"retry_in", wait.String(), "error", err)
 		return true
 	}
 	attempt, err := s.Store.StartReportAttempt(ctx, r.Number, now)
@@ -144,7 +179,8 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 		s.Log.Warn("recording a report attempt failed", "report", r.Number, "error", err)
 		return false
 	}
-	task, err := s.Orca.CreateTask(ctx, IdempotencyKey(r.Number, r.BuggerID), r.Task)
+	task, err := s.Orca.CreateTask(ctx, IdempotencyKey(r.Number, r.BuggerID),
+		orca.Request{Task: r.Task, Attachments: atts, Boundary: r.Boundary})
 	if ctx.Err() != nil {
 		return false // shutting down; the next start tries again with the same key
 	}
@@ -155,20 +191,29 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 	switch {
 	case err == nil:
 		s.outages = 0
-		s.settle(ctx, r.Number, store.ReportSent, task.DisplayID, now)
-		s.Log.Info("report sent to Orca", "report", r.Number, "task", task.DisplayID, "attempts", attempt)
+		if deleted, ok := s.finish(ctx, r.Number, store.ReportSent, task.DisplayID, now); ok {
+			s.Log.Info("report sent to Orca", "report", r.Number, "task", task.DisplayID, "attempts", attempt,
+				"screenshots_deleted", deleted)
+		}
 		return true
 	case errors.As(err, &se) && !se.Retryable():
 		s.outages = 0
-		s.settle(ctx, r.Number, store.ReportFailed, "", now)
-		s.Log.Error("Orca refused a report; not retried", "report", r.Number, "status", se.Status, "code", se.Code)
+		if deleted, ok := s.finish(ctx, r.Number, store.ReportFailed, "", now); ok {
+			s.Log.Error("Orca refused a report; not retried", "report", r.Number, "status", se.Status, "code", se.Code,
+				"screenshots_deleted", deleted)
+		}
 		return true
 	case errors.As(err, &se) && !se.Global():
 		// A 408, 409 or 5xx for this request: this report waits alone, so
-		// one Orca can't store never holds back the others.
+		// one Orca can't store never holds back the others. A 503
+		// storage_unavailable never used the key: if this try started the
+		// report's 7 days, it didn't.
 		s.outages = 0
 		s.own[r.Number]++
 		wait := backoff(s.own[r.Number])
+		if se.KeyUnused() {
+			s.clearFirstTry(ctx, r)
+		}
 		s.settle(ctx, r.Number, store.ReportPending, "", s.Now().Add(wait))
 		s.Log.Warn("Orca failed a report; will retry it", "report", r.Number, "attempts", attempt,
 			"retry_in", wait.String(), "status", se.Status, "code", se.Code)
@@ -181,11 +226,7 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 		// A 401, 403, 404 or 429 never used the key. If this try started
 		// the report's 7 days, it didn't: a report tried only under a wrong
 		// key still goes once the key is right, however long that takes.
-		if r.FirstTried.IsZero() {
-			if err := s.Store.ClearFirstTry(ctx, r.Number); err != nil {
-				s.Log.Warn("recording a report's state failed", "report", r.Number, "error", err)
-			}
-		}
+		s.clearFirstTry(ctx, r)
 	}
 	s.pausedUntil = s.Now().Add(wait)
 	s.settle(ctx, r.Number, store.ReportPending, "", s.pausedUntil)
@@ -194,14 +235,42 @@ func (s *Sender) send(ctx context.Context, r store.Report) bool {
 	return false
 }
 
+// clearFirstTry takes back the start of a report's 7 days if the try that
+// started it never used the key: r is the report as it was before that try.
+func (s *Sender) clearFirstTry(ctx context.Context, r store.Report) {
+	if !r.FirstTried.IsZero() {
+		return
+	}
+	if err := s.Store.ClearFirstTry(ctx, r.Number); err != nil {
+		s.Log.Warn("recording a report's state failed", "report", r.Number, "error", err)
+	}
+}
+
+// finish settles a report for good and then deletes its screenshots,
+// returning how many there were, and false if the state couldn't be recorded
+// (the screenshots are then kept, and the report tried again). If the delete
+// fails, the next start's Clean deletes them.
+func (s *Sender) finish(ctx context.Context, n int64, state, task string, at time.Time) (int, bool) {
+	if !s.settle(ctx, n, state, task, at) {
+		return 0, false
+	}
+	deleted, err := s.Files.Discard(n)
+	if err != nil {
+		s.Log.Warn("deleting a report's screenshots failed; the next start deletes them", "report", n, "error", err)
+	}
+	return deleted, true
+}
+
 // backoff is the wait after the nth failure in a row: firstRetry, doubling
 // to at most maxRetry.
 func backoff(n int) time.Duration {
 	return min(firstRetry<<min(max(n-1, 0), 20), maxRetry)
 }
 
-func (s *Sender) settle(ctx context.Context, n int64, state, task string, next time.Time) {
+func (s *Sender) settle(ctx context.Context, n int64, state, task string, next time.Time) bool {
 	if err := s.Store.SettleReport(ctx, n, state, task, next); err != nil {
 		s.Log.Warn("recording a report's state failed", "report", n, "error", err)
+		return false
 	}
+	return true
 }
