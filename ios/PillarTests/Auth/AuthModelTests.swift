@@ -2004,7 +2004,11 @@ struct AuthModelTests {
         #expect(google.requestedScopes.count == 1) // the first sign-in's only
         #expect(!model.isLinking)
         #expect(model.state == .signedOut(nil))
-        #expect(google.currentAccount == nil) // the refresh restored, then the queued sign-out ran
+        // The refresh restored the session when it answered. The sign-out queued behind it runs in a task of its
+        // own, after Link's: wait for it to have run, not for Link's answer (review 6317473026).
+        await waitUntil { google.signOutCount == 2 }
+        #expect(google.signOutCount == 2) // at once, then the queued one
+        #expect(google.currentAccount == nil)
         await model.signIn() // the queue is clear: sign-in reaches Google's sheet
         #expect(model.state == .signedIn)
         #expect(google.requestedScopes.count == 2)
@@ -2027,9 +2031,13 @@ struct AuthModelTests {
         google.releaseAccessToken()
         _ = await refresh.value
         await signIn.value
+        // The second sign-out dropped the first's queued sign-out and queued its own, which runs in a task of
+        // its own once the refresh has answered: wait for it to have run.
+        await waitUntil { google.signOutCount == 3 }
 
         #expect(google.requestedScopes.isEmpty)
         #expect(model.state == .signedOut(nil))
+        #expect(google.signOutCount == 3) // one at each sign-out, then the second's queued one
         #expect(google.currentAccount == nil)
     }
 
@@ -2045,7 +2053,8 @@ struct AuthModelTests {
         await model.signOut()
         google.releaseRestore()
         await start.value
-        for _ in 0..<50 { await Task.yield() }
+        // The queued sign-out runs in a task of its own once the restore has answered: wait for it to have run.
+        await waitUntil { google.signOutCount == 2 }
 
         #expect(model.state == .signedOut(nil))
         #expect(google.keptAccount == nil)
@@ -2075,7 +2084,9 @@ struct AuthModelTests {
         #expect(try await newRefresh.value == FakeGoogleSignInClient.accessToken)
         #expect(google.requestedScopes.count == 1)
         #expect(google.accessTokenRequests == 1)
-        #expect(google.signOutCount == 2) // at once, then again once the call out had answered
+        // At once, then again once the call out had answered. No wait needed: `newRefresh` is queued behind that
+        // sign-out, so it has run by the time `newRefresh` answers above.
+        #expect(google.signOutCount == 2)
         #expect(google.overlappingCalls == 0)
     }
 
