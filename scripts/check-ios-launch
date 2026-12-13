@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Builds the app's Release configuration for the simulator, installs it and launches it, as a TestFlight build
+# starts on a phone, and fails if it doesn't stay running. scripts/test-ios runs it after the tests, so CI does.
+#
+# Usage: scripts/check-ios-launch <simulator UDID>
+#
+# Why: the tests run the app from Xcode, which lets it load frameworks from the build folder, and run the Debug
+# configuration. A TestFlight build is Release and installed, so it has only what its bundle holds. PILLAR-81: the
+# app linked GRDB's dynamic framework without embedding it, and every installed build crashed at launch with
+# "Library not loaded: @rpath/GRDB-dynamic.framework", while every test passed.
+#
+# What it checks, on one Release build, unsigned, with stand-in config shaped like the TestFlight secrets
+# (docs/testflight.md; none of them is real):
+#   1. every framework the app and its frameworks load by @rpath is in the app's Frameworks folder;
+#   2. the app stays running for PILLAR_LAUNCH_WAIT seconds (default 8) with the stand-in config, the path a
+#      TestFlight build takes, and again with the committed placeholders, the not-configured path.
+# What it can't: signing, entitlements and the Keychain on a device, a real secret's value (scripts/testflight
+# config checks its form), or a crash that comes later than the wait. On a failure it prints what the app wrote to
+# stderr, where dyld names a missing library.
+#
+# Build output goes in ios/build/LaunchCheck, which git ignores.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+IOS="$ROOT/ios"
+BUILD="$IOS/build"
+WORK="$BUILD/LaunchCheck"
+APP_ID=dev.kylejs.pillar
+WAIT=${PILLAR_LAUNCH_WAIT:-8}
+
+log() { echo "check-ios-launch: $*" >&2; }
+die() { echo "check-ios-launch: error: $*" >&2; exit 1; }
+
+[ $# = 1 ] && [ -n "$1" ] || die "usage: scripts/check-ios-launch <simulator UDID>"
+SIM=$1
+for tool in xcodebuild xcrun plutil otool; do
+  command -v "$tool" >/dev/null || die "$tool isn't on PATH."
+done
+
+# Stand-ins of the same form as the real values, which scripts/testflight config writes on the TestFlight runner.
+# Set on the command line, so they win over a local ios/Config/Pillar.local.xcconfig holding real ones.
+STAND_IN_CLIENT_ID=1234-abc.apps.googleusercontent.com
+STAND_IN_SCHEME=com.googleusercontent.apps.1234-abc
+STAND_IN_SERVER_ID=5678-def.apps.googleusercontent.com
+STAND_IN_URL=https://pillar.example.com
+
+# --- Build ----------------------------------------------------------------------------------------------------
+
+"$ROOT/scripts/generate-ios-project"
+[ -f "$IOS/Package.resolved" ] || die "ios/Package.resolved is missing. Run scripts/test-ios --update-packages and commit the file."
+mkdir -p "$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm" "$WORK"
+cp "$IOS/Package.resolved" "$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+
+log "building the Release configuration for the simulator"
+# Only the simulator's own architecture, to save build time: the archive is a device build either way.
+if ! xcodebuild build -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
+    -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath "$WORK/DerivedData" \
+    -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+    CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES \
+    PILLAR_GOOGLE_IOS_CLIENT_ID="$STAND_IN_CLIENT_ID" PILLAR_GOOGLE_URL_SCHEME="$STAND_IN_SCHEME" \
+    PILLAR_GOOGLE_SERVER_CLIENT_ID="$STAND_IN_SERVER_ID" PILLAR_SERVICE_BASE_URL="$STAND_IN_URL" \
+    >"$WORK/build.log" 2>&1; then
+  grep -E 'error:' "$WORK/build.log" | head -20 >&2 || true
+  die "the Release build failed; its log is ios/build/LaunchCheck/build.log."
+fi
+BUILT="$WORK/DerivedData/Build/Products/Release-iphonesimulator/Pillar.app"
+[ -d "$BUILT" ] || die "the build made no Pillar.app."
+
+# --- 1. Embedded frameworks -----------------------------------------------------------------------------------
+
+# The @rpath libraries one Mach-O file loads, such as GRDB-dynamic.framework/GRDB-dynamic.
+rpath_libraries() {
+  otool -L "$1" | awk '$1 ~ /^@rpath\// { sub(/^@rpath\//, "", $1); print $1 }' | sort -u
+}
+
+missing=0
+binaries=("$BUILT/Pillar")
+for framework in "$BUILT"/Frameworks/*.framework; do
+  [ -d "$framework" ] || continue
+  binaries+=("$framework/$(basename "$framework" .framework)")
+done
+for binary in "${binaries[@]}"; do
+  while read -r library; do
+    [ -n "$library" ] || continue
+    if [ ! -f "$BUILT/Frameworks/$library" ]; then
+      log "${binary#"$BUILT/"} loads @rpath/$library, which the app doesn't embed."
+      missing=1
+    fi
+  done < <(rpath_libraries "$binary")
+done
+[ "$missing" = 0 ] || die "the app would crash at launch: a framework it loads isn't in Pillar.app/Frameworks. Embed it in ios/project.yml (embed: true on the app target's dependency)."
+log "ok: every framework the app loads is embedded"
+
+# --- 2. Launch ------------------------------------------------------------------------------------------------
+
+xcrun simctl boot "$SIM" 2>/dev/null || true
+xcrun simctl bootstatus "$SIM" -b >/dev/null
+
+# launch <name> <app>: installs the app, launches it and checks it is still running after $WAIT seconds.
+launch() {
+  local name=$1 app=$2 out="$WORK/$1.log" launched pid=""
+  xcrun simctl terminate "$SIM" "$APP_ID" 2>/dev/null || true
+  xcrun simctl uninstall "$SIM" "$APP_ID" 2>/dev/null || true
+  xcrun simctl install "$SIM" "$app"
+  rm -f "$out"
+  # An app that dies in dyld either comes back with a process ID that is soon gone, or makes the launch itself
+  # fail, depending on how fast it dies. Both fail the check.
+  if launched=$(xcrun simctl launch --stdout="$out" --stderr="$out" "$SIM" "$APP_ID" 2>&1); then
+    pid=${launched##*: }
+    sleep "$WAIT"
+  fi
+  if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+    [ -z "$pid" ] && log "$launched"
+    [ ! -s "$out" ] || { log "what the app wrote to stderr:"; tail -20 "$out" >&2; }
+    die "the Release build with the $name config didn't stay running for $WAIT seconds after launch. The simulator's crash report, if any, is in ~/Library/Logs/DiagnosticReports (Pillar-*.ips)."
+  fi
+  xcrun simctl terminate "$SIM" "$APP_ID" 2>/dev/null || true
+  log "ok: the Release build stays running with the $name config"
+}
+
+launch stand-in "$BUILT"
+
+# The same build with the placeholders ios/Config/Pillar.xcconfig commits: sign-in is off and the app must say so.
+PLACEHOLDER="$WORK/placeholder/Pillar.app"
+rm -rf "$WORK/placeholder"
+mkdir -p "$WORK/placeholder"
+cp -R "$BUILT" "$PLACEHOLDER"
+plist="$PLACEHOLDER/Info.plist"
+plutil -replace PillarGoogleClientID -string "" "$plist"
+plutil -replace PillarGoogleServerClientID -string "" "$plist"
+plutil -replace PillarServiceBaseURL -string "" "$plist"
+plutil -replace PillarGoogleURLScheme -string pillar-sign-in-not-configured "$plist"
+plutil -replace CFBundleURLTypes.0.CFBundleURLSchemes.0 -string pillar-sign-in-not-configured "$plist"
+launch placeholder "$PLACEHOLDER"
+
+xcrun simctl uninstall "$SIM" "$APP_ID" 2>/dev/null || true
+log "passed"
