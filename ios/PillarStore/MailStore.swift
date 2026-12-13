@@ -135,9 +135,15 @@ public final class MailStore: Sendable {
         try db.execute(sql: "DELETE FROM \(Schema.Table.fullSyncListedThread)")
     }
 
-    /// Replaces the stored labels with `labels`, as `labels.list` returns them.
+    /// Replaces the stored labels with `labels`, as `labels.list` returns them. A user label the listing drops was
+    /// deleted in Gmail, so it also comes off the stored messages that carry it.
     public func replaceLabels(_ labels: [Label]) throws {
+        let kept = Set(labels.map(\.id))
         try writer.write { db in
+            for gone in try Label.fetchAll(db) where gone.kind == .user && !kept.contains(gone.id) {
+                try db.execute(
+                    sql: "DELETE FROM \(Schema.Table.messageLabel) WHERE labelId = ?", arguments: [gone.id])
+            }
             try Label.deleteAll(db)
             for label in labels {
                 try label.insert(db)

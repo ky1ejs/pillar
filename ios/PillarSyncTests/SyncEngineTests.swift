@@ -242,6 +242,7 @@ struct SyncEngineTests {
         #expect(try storedLabels(store)["Label_1"] == "Receipts")
         try await engine.sync()
         #expect(try storedLabels(store)["Label_1"] == nil)
+        try expectInboxWholeAndCurrent(gmail, store)
     }
 
     @Test func scheduledLabelListingsAreOneIntervalApart() async throws {
