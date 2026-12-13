@@ -23,7 +23,7 @@ Run these before opening a pull request. Each must exit 0 once the folder it wor
 
 - Service: `scripts/test-service` (go build, go vet, go test -race). On the mac studio Go is not on `PATH`, so run `nix shell nixpkgs#go -c scripts/test-service`.
 - App: `scripts/test-ios`.
-- Workflow scripts: `scripts/test-scripts` (the review gate's `node --test .github/scripts/review-gate.test.cjs`, `scripts/test-testflight`, which needs `openssl`, `ruby ios/fastlane/test/signing_test.rb`, and the Git LFS check with its tests, `scripts/test-check-lfs`).
+- Workflow scripts: `scripts/test-scripts` (the review gate's `node --test .github/scripts/review-gate.test.cjs`, `scripts/test-testflight`, which needs `openssl`, `ruby ios/fastlane/test/signing_test.rb`, and the Git LFS check's tests, `scripts/test-check-lfs`).
 - Repo checks: `bash scripts/engineering/check-actions-pinned.sh`, `bash scripts/engineering/check-apple-project.sh` and `bash scripts/engineering/check-lfs.sh`.
 
 ## Rules
@@ -35,7 +35,7 @@ Run these before opening a pull request. Each must exit 0 once the folder it wor
 - Approved dependencies: GRDB, GoogleSignIn-iOS, Bugger 2.0.0 and XcodeGen for the app; fastlane, with Ruby and Bundler, for the app's signing (decisions 0032, 0033); Go's standard library and modernc.org/sqlite for the service. Any other dependency needs Kyle's yes.
 - Do not edit workflows under `.github/workflows`. Scripts in `scripts/` and `.github/dependabot.yml` may be edited.
 - No mail content in pushes, logs, pull requests or screenshots.
-- Git LFS: video, audio and any binary file of 512 KiB or more go in LFS; `scripts/engineering/check-lfs.sh` fails CI otherwise (decision 0034). Run `git lfs install` once before committing one.
+- Git LFS: video, audio and any binary file of 512 KiB or more go in LFS; `scripts/engineering/check-lfs.sh` fails CI's `git-lfs` check otherwise (decisions 0034, 0037). Run `git lfs install` once before committing one.
 - Decisions: settled choices, with their reasons, are records in `docs/decisions/`. Read its `README.md` index and open the records your task touches. Record a new lasting choice there. A changed decision gets a new record that supersedes the old one, and the old record stays as it is; the index notes which record supersedes it.
 - Labels: pull requests are labelled by area (`ios`, `service`, `ci`) from the paths they change, by `.github/labeler.yml`; this takes effect only once the `pr-events.yml` and `pr-labels.yml` workflows are on main. A new top-level platform or service needs a label created and an entry in `.github/labeler.yml`.
 - Engineering rules: before you start a project, write or change code, add or upgrade a dependency, change CI, the build or a release, add or change a token or secret, add a platform service, or review a pull request, read the `engineering` skill's index and the areas your task touches. If that skill isn't installed, read https://raw.githubusercontent.com/ky1ejs/kstack/main/plugins/engineering/skills/engineering/SKILL.md and the area files beside it.
