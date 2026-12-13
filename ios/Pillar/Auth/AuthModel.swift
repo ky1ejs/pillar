@@ -647,7 +647,9 @@ final class AuthModel {
         if hookRun == run { hookRun = nil }
     }
 
-    private func waitForSignOutHook() async {
+    /// Returns once the sign-out hook's run that is going now, if any, has finished. For a caller that must not
+    /// go on while the app's data is still being cleared, such as a Debug scenario switch replacing this model.
+    func waitForSignOutHook() async {
         if let run = hookRun { await run.value }
     }
 

@@ -17,18 +17,19 @@ final class AppSession {
     /// The newest switch, so the next one can wait for it.
     private var lastSwitch: Task<Void, Never>?
 
-    /// Replaces the sign-in with `auth`, as a relaunch on it would. The old model is signed out first, and when
-    /// that call starts the sign-out, its hook (which clears the app's data) finishes before `auth` is put in
-    /// place, so a late clear can't wipe what the new scenario writes. Switches run one at a time, in the order
-    /// they were asked: each waits for the one before it, so the last asked ends in place and every model
-    /// replaced before it is signed out. One thing this doesn't cover: a model already signed out may still be
-    /// running a hook someone else started, which `replace` doesn't wait for. Signing out cancels the old
-    /// model's retries and timers, so nothing it scheduled outlives it.
+    /// Replaces the sign-in with `auth`, as a relaunch on it would. The old model is signed out first, and its
+    /// sign-out hook (which clears the app's data) finishes before `auth` is put in place, whether this call started
+    /// the sign-out or the user or Google already had, so a late clear can't wipe what the new scenario writes.
+    /// Switches run one at a time, in the order they were asked: each waits for the one before it, so the last asked
+    /// ends in place and every model replaced before it is signed out. Signing out cancels the old model's retries
+    /// and timers, so nothing it scheduled outlives it.
     func replace(with auth: AuthModel) async {
         let previous = lastSwitch
         let this = Task { @MainActor in
             await previous?.value
             await self.auth.signOut()
+            // A model already signed out returns from `signOut()` at once, with its hook maybe still running.
+            await self.auth.waitForSignOutHook()
             self.auth = auth
             self.generation += 1
         }

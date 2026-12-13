@@ -23,6 +23,7 @@ mkdir -p "$repo/scripts" "$repo/ios"
 cp "$ROOT/scripts/test-ios" "$repo/scripts/"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/generate-ios-project"
 printf 'settings:\n  base:\n    IPHONEOS_DEPLOYMENT_TARGET: "18.0"\n' >"$repo/ios/project.yml"
+cp "$ROOT/ios/Package.resolved" "$repo/ios/"
 chmod +x "$repo/scripts/generate-ios-project"
 
 fake="$tmp/bin"

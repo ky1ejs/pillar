@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // countingBase returns a copy of base whose every dial is counted, so a test
@@ -221,6 +222,7 @@ func outboundLeaks(name string, src []byte) ([]string, error) {
 func TestOutboundLeaksCatchesBypasses(t *testing.T) {
 	src := `package leak
 import (
+	"time"
 	h "net/http"
 	"net"
 	"net/smtp"
@@ -269,5 +271,24 @@ func TestNoOtherOutboundClients(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// NewClientTimeout changes the timeout alone: the allow list, the redirect
+// refusal and the proxy-free transport stay, and NewClient keeps 30 seconds.
+func TestNewClientTimeoutChangesOnlyTheTimeout(t *testing.T) {
+	c := NewClientTimeout(5 * time.Minute)
+	if c.Timeout != 5*time.Minute || NewClient().Timeout != Timeout || Timeout != 30*time.Second {
+		t.Fatalf("timeouts = %v and %v", c.Timeout, NewClient().Timeout)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://telemetry.example.com/", nil)
+	if _, err := c.Do(req); !errors.Is(err, ErrRefused) {
+		t.Errorf("err = %v, want ErrRefused", err)
+	}
+	if c.CheckRedirect == nil {
+		t.Error("redirects are not refused")
+	}
+	if tr, ok := c.Transport.(*transport); !ok || tr.next.(*http.Transport).Proxy != nil {
+		t.Error("the transport isn't the egress one, or uses a proxy")
 	}
 }

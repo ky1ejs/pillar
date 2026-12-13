@@ -13,6 +13,16 @@ updates:
     directory: /service
     schedule:
       interval: weekly
+    # oapi-codegen's runtime is linked into the service: a release waits a week before it is proposed.
+    cooldown:
+      default-days: 7
+  # oapi-codegen, the build-time generator for api/openapi.yaml (decision 0036), in its own tools module.
+  - package-ecosystem: gomod
+    directory: /api
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: docker
     directory: /service
     schedule:
@@ -26,7 +36,11 @@ updates:
     # A fastlane release waits a week before it is proposed: renew_signing leans on match's internals.
     cooldown:
       default-days: 7
-  # No `swift` entry: Dependabot's swift ecosystem reads only a Package.swift, or a committed .xcodeproj or
-  # .xcworkspace with its Package.resolved. The app's project is generated from ios/project.yml and never
-  # committed, so an entry would fail every week. Bump GRDB, and any later Swift package, by hand in
-  # ios/project.yml until the repo has a manifest Dependabot can read.
+  # No `swift` entry. Dependabot's swift fetcher needs a Package.swift in the directory, or an .xcodeproj or
+  # .xcworkspace directory holding a Package.resolved (dependabot-core, swift/lib/dependabot/swift/file_fetcher.rb
+  # and xcode_file_helpers.rb: a Package.resolved counts only if its path contains ".xcodeproj/" or
+  # ".xcworkspace/"). This repo has neither: the project is generated from ios/project.yml and never committed,
+  # and the pins live in ios/Package.resolved, which the fetcher doesn't look at. An entry would fail every week.
+  # Bump a Swift package by hand: change ios/project.yml, then run `scripts/test-ios --update-packages` and commit
+  # ios/project.yml and ios/Package.resolved together. To get Dependabot updates, the repo would need a
+  # Package.swift that declares the packages, which is a decision for Kyle.

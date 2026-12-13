@@ -48,6 +48,7 @@ jobs:
         with:
           context: service
           push: false
+          build-args: VERSION=sha-${{ github.sha }}
 
   publish-image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -94,6 +95,7 @@ jobs:
         with:
           context: service
           push: true
+          build-args: VERSION=sha-${{ github.sha }}
           tags: |
             ${{ env.IMAGE }}:sha-${{ github.sha }}
             ${{ env.IMAGE }}:main

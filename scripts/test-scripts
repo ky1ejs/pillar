@@ -12,3 +12,33 @@ scripts/test-test-ios
 ruby ios/fastlane/test/signing_test.rb
 scripts/test-check-lfs
 scripts/engineering/check-lfs.sh
+
+# ios/Package.resolved pins what ios/project.yml names: each package there with an exactVersion has a pin at that
+# version. This part runs only where jq is installed.
+if command -v jq >/dev/null; then
+  awk '/^packages:/ {p=1; next} /^[^ #]/ {p=0} p && /^  [A-Za-z]/ {gsub(/[: ]/, ""); name=$0} p && /url:/ {url=$2} p && /exactVersion:/ {print url, $2}' ios/project.yml \
+    | while read -r url version; do
+        repo=$(basename "$url" .git | tr 'A-Z' 'a-z')
+        got=$(jq -r --arg repo "$repo" '.pins[] | select(.identity == $repo or .identity == ($repo | sub("-ios$"; ""))) | .state.version' ios/Package.resolved)
+        [ "$got" = "$version" ] || { echo "ios/Package.resolved pins $repo at '${got:-nothing}', ios/project.yml says $version" >&2; exit 1; }
+        echo "ok: ios/Package.resolved pins $repo at $version"
+      done
+  if scripts/test-ios --bogus 2>/dev/null; then echo "test-ios accepted an unknown argument" >&2; exit 1; fi
+  echo "ok: test-ios rejects an unknown argument"
+fi
+
+# Two things in scripts/test-ios that only show on a machine where it hasn't run before, or has. Both were bugs the
+# review of the pinning change found, and a full run on one machine can't show them. These check the order of the
+# lines that fix them.
+line() { grep -n -F -- "$1" scripts/test-ios | head -1 | cut -d: -f1; }
+mk=$(line 'mkdir -p "$BUILD" #'); tee_line=$(line 'tee "$raw"')
+if [ -z "$mk" ] || [ -z "$tee_line" ] || [ "$mk" -ge "$tee_line" ]; then
+  echo "scripts/test-ios must create ios/build before tee opens its log there" >&2; exit 1
+fi
+echo "ok: test-ios creates ios/build before logging into it"
+rmstate=$(grep -n 'rm -f "$BUILD/DerivedData/SourcePackages/workspace-state.json"' scripts/test-ios | head -1 | cut -d: -f1)
+resolve=$(line '-resolvePackageDependencies')
+if [ -z "$rmstate" ] || [ -z "$resolve" ] || [ "$rmstate" -ge "$resolve" ]; then
+  echo "scripts/test-ios --update-packages must forget DerivedData's package state before it resolves" >&2; exit 1
+fi
+echo "ok: test-ios --update-packages forgets DerivedData's package state before resolving"
