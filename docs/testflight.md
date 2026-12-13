@@ -184,6 +184,8 @@ The app's App Store Connect record and its internal TestFlight group, which gets
 
 ## What only a real run shows
 
+`scripts/test-ios` installs and launches the Release build on a simulator with stand-in config (`scripts/check-ios-launch`), so a framework the app doesn't embed, or a trap at launch on the config, fails CI before an upload (PILLAR-81). It can't show what only a signed build on a phone does: signing, entitlements and the Keychain.
+
 The tests stand in for match, Xcode and the keychain, so these are unchecked until the first run:
 
 - that `ruby/setup-ruby` installs the pinned Ruby on the `xcode-27` image;

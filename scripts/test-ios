@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Generates the app's Xcode project from ios/project.yml and runs the Pillar scheme's unit and UI tests on an iOS
-# simulator. CI's test-ios job runs this; run it locally the same way.
+# simulator, then launches the Release build installed on the same simulator (scripts/check-ios-launch). CI's
+# test-ios job runs this; run it locally the same way.
 #
 # Usage: scripts/test-ios                    generate, then test
 #        scripts/test-ios --update-packages  generate, re-resolve the Swift packages and write ios/Package.resolved
@@ -213,4 +214,13 @@ if xcrun xcresulttool export attachments --path "$RESULT" --output-path "$ATTACH
         log "$test: $(cat "$ATTACHMENTS/$file")"
       done
 fi
+
+# The tests run the Debug build from Xcode, which finds frameworks in the build folder. A TestFlight build is
+# Release and installed, so launch one of those too (PILLAR-81). In the background, as the tests are, so the traps
+# above stop it at once.
+log "launching the Release build on \"$SIM_NAME\""
+"$ROOT/scripts/check-ios-launch" "$SIM_UDID" </dev/null &
+TEST_PID=$!
+wait "$TEST_PID"
+TEST_PID=""
 log "passed"
