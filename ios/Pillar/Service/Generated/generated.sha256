@@ -1,5 +1,5 @@
 # SHA-256 of what generated this folder, then of each file in it. Written by scripts/generate-api; never edit.
-7ee9cb4109855bd0d68c23de97293cfadb02d5f068973d820443b277c0270293  api/openapi.yaml
+d2f23fb5e7044af7e6d91831eb4c177b012ac5b29e440d89bf70defc08124bc7  api/openapi.yaml
 cc63885de6e50a93aa39fb0a1919838caf43b02ff753f8a9ee7257e94cdf70d0  api/swift/openapi-generator-config.yaml
 23f80f98eabd98e7ecfbd9e5a6d6a97f53a58deb1c31a9f8d9106830070c16d7  ios/Tools/OpenAPIGenerator/Package.swift
 a881dddd97dc48d7bd42b39e3e1149bc6c9d5754924c3f375dd009b0b458bfe7  ios/Tools/OpenAPIGenerator/Package.resolved
@@ -11,5 +11,5 @@ b84e3ab757db19a7c44c028a95c4d1a232c40e53a94c4aa471f1fadd89d7ef39  ios/Pillar/Ser
 53fbb513a6112b68b78a0d41069ce11a67df175d53dbf62e48ce10eb370dd78d  ios/Pillar/Service/Generated/Types+Components+Responses.swift
 8120111b7ef3f627802c210fb6d9444d7f8e601c442362d6f79a63ca75f62899  ios/Pillar/Service/Generated/Types+Components+Schemas.swift
 1b1b65f593d66d4a118c5f247ec7c4399b21236daa34833dc64de9040385e714  ios/Pillar/Service/Generated/Types+Components.swift
-ab26018bbced2f8da3f88a3c79263be0276bbb31d792329c26d7f159a8250cbe  ios/Pillar/Service/Generated/Types+Operations.swift
+6a003e79ccfc21e2c2e0bc9afc688fe6eee239085245c6d8e12eb84a8273a716  ios/Pillar/Service/Generated/Types+Operations.swift
 45b5b42b3babc7b9013fbc75c9fe6aa9bcb2222bfa66a6104acd16e35c613db1  ios/Pillar/Service/Generated/Types.swift

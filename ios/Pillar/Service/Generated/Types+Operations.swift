@@ -1438,14 +1438,14 @@ internal enum Operations {
         internal struct Input: Sendable, Hashable {
             /// - Remark: Generated from `#/paths/v1/notified/GET/query`.
             internal struct Query: Sendable, Hashable {
-                /// An RFC 3339 time. Without it, or earlier than a week ago, the list starts a week ago, since older records are pruned.
+                /// An RFC 3339 time. Without it, empty, or earlier than a week ago, the list starts a week ago, since older records are pruned. Given more than once, the first is read.
                 ///
                 /// - Remark: Generated from `#/paths/v1/notified/GET/query/since`.
                 internal var since: Foundation.Date?
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
-                ///   - since: An RFC 3339 time. Without it, or earlier than a week ago, the list starts a week ago, since older records are pruned.
+                ///   - since: An RFC 3339 time. Without it, empty, or earlier than a week ago, the list starts a week ago, since older records are pruned. Given more than once, the first is read.
                 internal init(since: Foundation.Date? = nil) {
                     self.since = since
                 }
