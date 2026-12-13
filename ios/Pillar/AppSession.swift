@@ -18,12 +18,11 @@ final class AppSession {
     private var lastSwitch: Task<Void, Never>?
 
     /// Replaces the sign-in with `auth`, as a relaunch on it would. The old model is signed out first, and its
-    /// sign-out hook (which clears the app's data) finishes before `auth` is put in place, whether this call
-    /// started the sign-out or the user or Google already had, so a late clear can't wipe what the new scenario
-    /// writes. Switches run one at a time, in the order
-    /// they were asked: each waits for the one before it, so the last asked ends in place and every model
-    /// replaced before it is signed out. Signing out cancels the old
-    /// model's retries and timers, so nothing it scheduled outlives it.
+    /// sign-out hook (which clears the app's data) finishes before `auth` is put in place, whether this call started
+    /// the sign-out or the user or Google already had, so a late clear can't wipe what the new scenario writes.
+    /// Switches run one at a time, in the order they were asked: each waits for the one before it, so the last asked
+    /// ends in place and every model replaced before it is signed out. Signing out cancels the old model's retries
+    /// and timers, so nothing it scheduled outlives it.
     func replace(with auth: AuthModel) async {
         let previous = lastSwitch
         let this = Task { @MainActor in
