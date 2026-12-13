@@ -21,7 +21,9 @@ import Testing
 /// Each sample opens its own copy of the fixture file, because a store has no close: a second store opened on a
 /// file whose first store is still being released failed with "database is locked". The copy is made from a
 /// checkpointed file and read through once, both outside the timing, so that its pages are in the cache as the
-/// fixture's were when it was written.
+/// fixture's were when it was written. The read-through (`Data(contentsOf:)`) is what keeps the samples under the
+/// limit on CI: without it every one of the 5 samples failed there (run 48947621241, PR 19), since a fresh copy's
+/// first read goes to disk, not to the cache. It makes the samples measure the store, not the runner's disk.
 ///
 /// What this test does not catch: a missing inbox index. With the index removed the fastest sample was still about
 /// 11 ms on the mac studio, since scanning 50,000 thread rows costs little next to decoding 5,000.
