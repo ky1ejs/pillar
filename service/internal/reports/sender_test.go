@@ -2,6 +2,11 @@ package reports
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +30,7 @@ func (f *fixture) storeReport(t *testing.T, id string) int64 {
 func (f *fixture) sender(fake *orcatest.Server, timeout time.Duration) *Sender {
 	hc := fake.Client()
 	hc.Timeout = timeout
-	return NewSender(f.st, orca.New(hc, fake.URL, orcatest.Key), f.logs.logger(), f.clock.Now)
+	return NewSender(f.st, orca.New(hc, fake.URL, orcatest.Key), f.in, f.logs.logger(), f.clock.Now)
 }
 
 func (f *fixture) report(t *testing.T, n int64) store.Report {
@@ -268,7 +273,7 @@ func TestTriesUnderAWrongKeyNeverStartTheExpiry(t *testing.T) {
 	n := f.storeReport(t, buggerID)
 	fake := orcatest.New(t)
 	hc := fake.Client()
-	wrong := NewSender(f.st, orca.New(hc, fake.URL, "orca_wrong"), f.logs.logger(), f.clock.Now)
+	wrong := NewSender(f.st, orca.New(hc, fake.URL, "orca_wrong"), f.in, f.logs.logger(), f.clock.Now)
 	for range 3 {
 		wrong.sendDue(context.Background())
 		f.clock.Add(4 * 24 * time.Hour)
@@ -282,8 +287,9 @@ func TestTriesUnderAWrongKeyNeverStartTheExpiry(t *testing.T) {
 	}
 }
 
-// Every outcome of a try, against what happens to the report. docs/service.md
-// ("Delivery") holds the same table.
+// Every outcome of a try, against what happens to the report and its
+// screenshot. docs/service.md ("Delivery") holds the same table. The first
+// report has one screenshot unless noShots.
 func TestEveryOutcomeOfATry(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -292,29 +298,60 @@ func TestEveryOutcomeOfATry(t *testing.T) {
 		state     string
 		clock     bool // the 7 days have started
 		pausesAll bool
+		noShots   bool
+		// setup makes the outcome happen for real, in place of step.
+		setup func(t *testing.T, f *fixture, fake *orcatest.Server)
 	}{
-		{"201", orcatest.Step{}, false, store.ReportSent, true, false},
-		{"no answer: timeout", orcatest.Step{Hang: 5 * time.Second}, true, store.ReportPending, true, true},
-		{"2xx without a task", orcatest.Step{Status: 200}, false, store.ReportPending, true, true},
-		{"401", orcatest.Step{Status: 401}, false, store.ReportPending, false, true},
-		{"403", orcatest.Step{Status: 403}, false, store.ReportPending, false, true},
-		{"404", orcatest.Step{Status: 404}, false, store.ReportPending, false, true},
-		{"429", orcatest.Step{Status: 429, RetryAfter: "30"}, false, store.ReportPending, false, true},
-		{"408", orcatest.Step{Status: 408}, false, store.ReportPending, true, false},
-		{"409", orcatest.Step{Status: 409}, false, store.ReportPending, true, false},
-		{"500", orcatest.Step{Status: 500}, false, store.ReportPending, true, false},
-		{"503", orcatest.Step{Status: 503}, false, store.ReportPending, true, false},
-		{"400", orcatest.Step{Status: 400}, false, store.ReportFailed, true, false},
-		{"410", orcatest.Step{Status: 410}, false, store.ReportFailed, true, false},
-		{"413", orcatest.Step{Status: 413}, false, store.ReportFailed, true, false},
-		{"422", orcatest.Step{Status: 422}, false, store.ReportFailed, true, false},
+		{name: "201", state: store.ReportSent, clock: true},
+		{name: "no answer: timeout, without screenshots", step: orcatest.Step{Hang: 5 * time.Second}, timeout: true,
+			state: store.ReportPending, clock: true, pausesAll: true, noShots: true},
+		{name: "no answer: timeout, with screenshots", step: orcatest.Step{Hang: 5 * time.Second}, timeout: true,
+			state: store.ReportPending, clock: true},
+		{name: "no answer: an upload too slow, with screenshots", step: orcatest.Step{ReadDelay: 5 * time.Second},
+			timeout: true, state: store.ReportPending, clock: true},
+		{name: "2xx without a task", step: orcatest.Step{Status: 200}, state: store.ReportPending, clock: true, pausesAll: true},
+		{name: "401", step: orcatest.Step{Status: 401}, state: store.ReportPending, pausesAll: true},
+		{name: "403", step: orcatest.Step{Status: 403}, state: store.ReportPending, pausesAll: true},
+		{name: "404", step: orcatest.Step{Status: 404}, state: store.ReportPending, pausesAll: true},
+		{name: "429", step: orcatest.Step{Status: 429, RetryAfter: "30"}, state: store.ReportPending, pausesAll: true},
+		{name: "408", step: orcatest.Step{Status: 408}, state: store.ReportPending, clock: true},
+		{name: "409", step: orcatest.Step{Status: 409}, state: store.ReportPending, clock: true},
+		{name: "500", step: orcatest.Step{Status: 500}, state: store.ReportPending, clock: true},
+		{name: "503", step: orcatest.Step{Status: 503}, state: store.ReportPending, clock: true},
+		{name: "503 storage_unavailable", state: store.ReportPending,
+			setup: func(t *testing.T, f *fixture, fake *orcatest.Server) { fake.NoStorage(true) }},
+		{name: "400: a bad task", step: orcatest.Step{Status: 400, Code: "invalid_request"}, state: store.ReportFailed, clock: true},
+		{name: "400: a bad attachment", state: store.ReportFailed, clock: true,
+			setup: func(t *testing.T, f *fixture, fake *orcatest.Server) {
+				// A stored screenshot whose bytes lack the PNG signature, with
+				// its SHA-256 to match, so the sender sends it and Orca
+				// refuses it as it would.
+				fake.ExpectRefusals()
+				bad := []byte("not a png at all")
+				os.WriteFile(filepath.Join(f.dir, "1", "1.png"), bad, 0o600)
+				sum := sha256.Sum256(bad)
+				f.exec(t, "UPDATE reports SET attach = ? WHERE number = 1", "1.png="+hex.EncodeToString(sum[:]))
+			}},
+		{name: "410", step: orcatest.Step{Status: 410}, state: store.ReportFailed, clock: true},
+		{name: "411", step: orcatest.Step{Status: 411}, state: store.ReportFailed, clock: true},
+		{name: "413", step: orcatest.Step{Status: 413, Code: "payload_too_large"}, state: store.ReportFailed, clock: true},
+		{name: "415", step: orcatest.Step{Status: 415}, state: store.ReportFailed, clock: true},
+		{name: "422", step: orcatest.Step{Status: 422, Code: "idempotency_key_reused"}, state: store.ReportFailed, clock: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			fake := orcatest.New(t)
 			first := f.storeReport(t, buggerID)
-			second := f.storeReport(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9")
-			fake.Script(tc.step)
+			if tc.noShots {
+				f = newFixture(t)
+				first = f.receive(t, buggerID, nil).Number
+			}
+			second := f.receive(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9", nil).Number
+			if tc.setup != nil {
+				tc.setup(t, f, fake)
+			} else {
+				fake.Script(tc.step)
+			}
 			timeout := time.Second
 			if tc.timeout {
 				timeout = 100 * time.Millisecond
@@ -339,7 +376,35 @@ func TestEveryOutcomeOfATry(t *testing.T) {
 			if tc.step.RetryAfter != "" && s.pausedUntil.Sub(f.clock.Now()) != 30*time.Second {
 				t.Errorf("pause = %v, want the Retry-After", s.pausedUntil.Sub(f.clock.Now()))
 			}
+			// A report that waits alone is due again after its own first wait.
+			if tc.state == store.ReportPending && !tc.pausesAll {
+				if next, ok, _ := f.st.NextReportAt(context.Background()); !ok || next.Sub(f.clock.Now()) != firstRetry {
+					t.Errorf("next try in %v, want %v", next.Sub(f.clock.Now()), firstRetry)
+				}
+			}
+			// The screenshot stays while the report waits, and is deleted
+			// once it ends.
+			if !tc.noShots {
+				kept := dirNames(t, filepath.Join(f.dir, "1")) != ""
+				if want := tc.state == store.ReportPending; kept != want {
+					t.Errorf("screenshot kept = %v, want %v", kept, want)
+				}
+			}
 		})
+	}
+}
+
+// exec runs a statement on the fixture's database file, for a test to put a
+// report in a state the service wouldn't.
+func (f *fixture) exec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(filepath.Dir(f.dir), "pillar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(query, args...); err != nil {
+		t.Fatal(err)
 	}
 }
 

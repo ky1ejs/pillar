@@ -72,6 +72,15 @@ func NewClient() *http.Client {
 	return newClient(AllowedHosts, http.DefaultTransport.(*http.Transport))
 }
 
+// NewClientTimeout is NewClient with timeout in place of Timeout, for a
+// caller whose requests carry large bodies: the Orca client, whose uploads
+// run to 52 MiB. Every other rule of the client is the same.
+func NewClientTimeout(timeout time.Duration) *http.Client {
+	c := NewClient()
+	c.Timeout = timeout
+	return c
+}
+
 // newClient wraps a copy of base, with any proxy switched off: the default
 // transport honours HTTPS_PROXY, and a proxy is a host nobody put on the list
 // that sees every request's destination. Tests pass their own base so a TLS
