@@ -164,6 +164,7 @@ struct SyncEngineTests {
         // Only history and fetches of what changed: the reply by itself, and the new thread whole (threads.get,
         // since the store holds whole threads). No listing, profile or labels.
         let calls = gmail.calls
+        // No labels.list either: every label id the history names is stored, and the refresh interval is far off.
         #expect(calls.allSatisfy { $0.path == "history" || $0.path.hasPrefix("messages/") || $0.path.hasPrefix("threads/") })
         #expect(calls.filter { $0.path.hasPrefix("messages/") }.map { "\($0.path) \($0.query["format"] ?? "")" }
             == ["messages/m2b full"])
@@ -184,6 +185,141 @@ struct SyncEngineTests {
         gmail.clearCalls()
         #expect(try await engine.sync() == .incremental)
         #expect(gmail.calls.map(\.path) == ["history"])
+    }
+
+    // MARK: Labels on incremental syncs
+
+    private func storedLabels(_ store: MailStore) throws -> [String: String] {
+        try store.reader.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT id, name FROM label")
+            return Dictionary(uniqueKeysWithValues: rows.map { row in (row["id"] as String, row["name"] as String) })
+        }
+    }
+
+    private func labelListings(_ gmail: FakeGmail) -> Int { gmail.calls.filter { $0.path == "labels" }.count }
+
+    @Test func aLabelCreatedAfterTheFirstSyncAndAppliedToAThreadIsKnownAfterTheNextSync() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        #expect(try storedLabels(store)["Label_2"] == nil)
+        gmail.clearCalls()
+
+        gmail.createLabel("Label_2", name: "Travel")
+        gmail.addLabels(["Label_2"], to: "m4")
+        #expect(try await engine.sync() == .incremental)
+
+        #expect(try storedLabels(store)["Label_2"] == "Travel")
+        #expect(labelListings(gmail) == 1)
+        #expect(!gmail.calls.contains { $0.path == "threads" || $0.path == "profile" })
+    }
+
+    @Test func aRenamedLabelShowsItsNewNameWithinTheRefreshInterval() async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, pageSize: 2, labelRefreshInterval: 3)
+        try await engine.sync()   // full: lists the labels
+        gmail.renameLabel("Label_1", to: "Invoices")
+
+        // The history names no new label id, so the rename shows at the third incremental sync after the listing.
+        for _ in 1...2 {
+            try await engine.sync()
+            #expect(try storedLabels(store)["Label_1"] == "Receipts")
+        }
+        gmail.clearCalls()
+        try await engine.sync()
+        #expect(try storedLabels(store)["Label_1"] == "Invoices")
+        #expect(labelListings(gmail) == 1)
+    }
+
+    @Test func aDeletedLabelIsRemovedWithinTheRefreshInterval() async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, pageSize: 2, labelRefreshInterval: 2)
+        gmail.addLabels(["Label_1"], to: "m4")
+        try await engine.sync()
+        #expect(try storedLabels(store)["Label_1"] == "Receipts")
+
+        gmail.deleteLabel("Label_1")
+        try await engine.sync()
+        #expect(try storedLabels(store)["Label_1"] == "Receipts")
+        try await engine.sync()
+        #expect(try storedLabels(store)["Label_1"] == nil)
+    }
+
+    @Test func scheduledLabelListingsAreOneIntervalApart() async throws {
+        for interval in [2, 3] {
+            let (gmail, store, _) = setUp()
+            let engine = SyncEngine(client: gmail.client(), store: store, pageSize: 2, labelRefreshInterval: interval)
+            try await engine.sync()   // full: lists the labels
+            try await engine.sync()
+            gmail.clearCalls()
+            for _ in 1...(interval * 4) { try await engine.sync() }
+            #expect(labelListings(gmail) == 4, "interval \(interval)")
+        }
+    }
+
+    @Test func aFailedLabelListingDoesNotStopAnIncrementalSyncAndIsTriedAgain() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.createLabel("Label_2", name: "Travel")
+        gmail.addLabels(["Label_2"], to: "m4")
+        gmail.clearCalls()
+        let restarted = SyncEngine(client: gmail.client(), store: store, pageSize: 2)
+        gmail.fail("labels", with: [403], reason: "insufficientPermissions")
+
+        #expect(try await restarted.sync() == .incremental)
+        #expect(try labels(store, message: "m4").contains("Label_2"))
+        #expect(try storedLabels(store)["Label_2"] == nil)
+
+        try await restarted.sync()
+        #expect(try storedLabels(store)["Label_2"] == "Travel")
+    }
+
+    @Test func aListingThatFailedOnAnUnknownIDInHistoryIsRetriedBeforeTheNextSync() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.createLabel("Label_2", name: "Travel")
+        gmail.addLabels(["Label_2"], to: "m4")
+        gmail.clearCalls()
+        gmail.fail("labels", with: [403], reason: "insufficientPermissions")
+
+        try await engine.sync()   // the same engine: the failure happens at the unknown-id call site
+        #expect(labelListings(gmail) == 1)
+        #expect(try storedLabels(store)["Label_2"] == nil)
+
+        try await engine.sync()
+        #expect(labelListings(gmail) == 2)
+        #expect(try storedLabels(store)["Label_2"] == "Travel")
+        try await engine.sync()
+        #expect(labelListings(gmail) == 2)
+    }
+
+    @Test func aSyncListsLabelsOnceWhenSeveralHistoryPagesNameAnUnknownID() async throws {
+        let (gmail, store, engine) = setUp(pageSize: 1)
+        try await engine.sync()
+        gmail.createLabel("Label_2", name: "Travel")
+        gmail.addLabels(["Label_2"], to: "m3")
+        gmail.addLabels(["Label_2"], to: "m4")
+        gmail.clearCalls()
+        gmail.fail("labels", with: [403], reason: "insufficientPermissions")
+
+        try await engine.sync()
+        #expect(gmail.calls.filter { $0.path == "history" }.count >= 2)
+        #expect(labelListings(gmail) == 1)
+        #expect(try labels(store, message: "m4").contains("Label_2"))
+    }
+
+    @Test func aNewEngineListsTheLabelsOnItsFirstIncrementalSync() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.renameLabel("Label_1", to: "Invoices")
+        gmail.clearCalls()
+
+        let restarted = SyncEngine(client: gmail.client(), store: store, pageSize: 2)
+        #expect(try await restarted.sync() == .incremental)
+        #expect(try storedLabels(store)["Label_1"] == "Invoices")
+        #expect(labelListings(gmail) == 1)
+        gmail.clearCalls()
+        try await restarted.sync()
+        #expect(labelListings(gmail) == 0)
     }
 
     @Test func mailMovedBackToTheInboxIsFetchedWhenTheStoreLacksIt() async throws {

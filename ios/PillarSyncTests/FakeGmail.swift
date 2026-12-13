@@ -57,6 +57,8 @@ final class FakeGmail: @unchecked Sendable {
         get { locked { showsCurrentLabels } }
         set { locked { showsCurrentLabels = newValue } }
     }
+    /// The user labels `labels.list` returns, by id.
+    private var userLabels: [String: String] = ["Label_1": "Receipts"]
     private var omitsThreadIDs = false
     private var showsCurrentLabels = false
 
@@ -109,6 +111,24 @@ final class FakeGmail: @unchecked Sendable {
         locked {
             mail[id]?.labels.subtract(labels)
             record(["labelsRemoved": [["message": ref(mail[id]!), "labelIds": labels]]])
+        }
+    }
+
+    /// Creates a user label. Gmail records no history for it until a message gets it.
+    func createLabel(_ id: String, name: String) {
+        locked { userLabels[id] = name }
+    }
+
+    /// Renames a user label, keeping its id. Gmail records no history for that.
+    func renameLabel(_ id: String, to name: String) {
+        locked { userLabels[id] = name }
+    }
+
+    /// Deletes a user label, which takes it off every message. Gmail records no history for that.
+    func deleteLabel(_ id: String) {
+        locked {
+            userLabels[id] = nil
+            for messageID in Array(mail.keys) { mail[messageID]?.labels.remove(id) }
         }
     }
 
@@ -212,11 +232,13 @@ final class FakeGmail: @unchecked Sendable {
         case ("profile", 1):
             return ok(["emailAddress": Self.me.address, "historyId": String(currentHistoryID)])
         case ("labels", 1):
-            return ok(["labels": [
-                ["id": "INBOX", "name": "INBOX", "type": "system"],
-                ["id": "UNREAD", "name": "UNREAD", "type": "system"],
-                ["id": "Label_1", "name": "Receipts", "type": "user"],
-            ]])
+            // As Gmail lists them, every system label the mailbox uses is in the list.
+            let system: [[String: String]] = ["INBOX", "UNREAD", "SENT", "SPAM", "TRASH", "DRAFT"].map { id in
+                ["id": id, "name": id, "type": "system"]
+            }
+            let user: [[String: String]] = userLabels.map { id, name in ["id": id, "name": name, "type": "user"] }
+                .sorted { first, second in first["id"]! < second["id"]! }
+            return ok(["labels": system + user])
         case ("threads", 1):
             let ids = Set(mail.values.filter { $0.labels.contains(Label.inboxID) }.map(\.threadID))
                 .subtracting(unlisted).sorted()
