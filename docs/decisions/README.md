@@ -44,3 +44,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0034](0034-git-lfs-for-large-binaries.md) | Video, audio and binaries of 512 KiB or more go in Git LFS, checked by `test-scripts` | 2026-12-13 |
 | [0035](0035-app-identity-and-splash.md) | The app's identity: a pillar box icon, brass controls with red kept for errors, and a splash that posts a letter | 2026-12-13 |
 | [0036](0036-openapi-contract-and-generators.md) | One OpenAPI document defines the API between the app and the service; oapi-codegen and swift-openapi-generator generate from it | 2026-12-13 |
+| [0039](0039-rules-corpus-is-the-specification.md) | The rules corpus is the specification of the sign-in code and booking rules; `docs/service.md` summarises it | 2026-12-12 |
