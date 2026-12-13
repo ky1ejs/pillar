@@ -42,6 +42,9 @@ settings:
     ENABLE_STRICT_OBJC_MSGSEND: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     GENERATE_INFOPLIST_FILE: YES
+    # The version every bundle's generated Info.plist carries as CFBundleShortVersionString. App Store Connect
+    # refuses an upload whose embedded frameworks lack it, so it is set here for all targets, not on the app alone.
+    MARKETING_VERSION: "0.1.0"
     LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks"]
   configs:
     Debug:
@@ -84,9 +87,10 @@ targets:
         # Holds only the keys the generated Info.plist can't: the URL scheme and the values from Pillar.xcconfig.
         INFOPLIST_FILE: Pillar/Info.plist
         PRODUCT_NAME: Pillar
-        MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_PREVIEWS: YES
+        # Pillar/Assets.xcassets. App Store Connect refuses an app with no icon, or no CFBundleIconName.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: Pillar
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
