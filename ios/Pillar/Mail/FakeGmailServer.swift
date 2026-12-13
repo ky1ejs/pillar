@@ -8,7 +8,8 @@ import Synchronization
 /// Modes (`--pillar-fake-gmail=<mode>`):
 /// - `fixture`: three inbox threads, one of them a conversation with a reply.
 /// - `arriving`: as `fixture`, but each sync after the first waits 3 seconds, then finds a new thread at the top.
-/// - `arriving-now`: as `arriving`, from the first sync on. For a launch on a store an earlier launch filled.
+/// - `arriving-now`: as `arriving`, from the first sync on, and waiting 8 seconds, so a slow test runner still taps
+///   before it lands. For a launch on a store an earlier launch filled.
 /// - `slow`: as `fixture`, with every answer 3 seconds late, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `offline`: every call fails as with no network.
@@ -105,7 +106,7 @@ final class FakeGmailServer: Sendable {
         case .slow: 3
         // The full sync replays history once; later history calls are later syncs.
         case .arriving where path == "history": historyCalls.withLock { $0 += 1; return $0 } > 1 ? 3 : 0
-        case .arrivingNow where path == "history": 3
+        case .arrivingNow where path == "history": 8
         default: 0
         }
     }

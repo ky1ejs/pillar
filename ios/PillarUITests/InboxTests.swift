@@ -70,10 +70,12 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(element(first, "inbox-row-t-garden").waitForExistence(timeout: 15))
         first.terminate()
 
-        // From the cached inbox. The launch's sync waits 3 seconds, then finds a new thread at the top.
+        // From the cached inbox. The launch's sync waits 8 seconds, then finds a new thread at the top.
         let app = launch(auth: "signed-in", gmail: "arriving-now", keepStore: true)
         let garden = element(app, "inbox-row-t-garden")
         XCTAssertTrue(garden.waitForExistence(timeout: 10))
+        // The row exists under the launch splash, which takes a tap meant for it until it has faded.
+        XCTAssertTrue(element(app, "splash-view").waitForNonExistence(timeout: 10), "The splash stayed")
         XCTAssertFalse(element(app, "inbox-row-t-new").exists, "The sync ended before the tap")
         garden.tap()
         XCTAssertTrue(element(app, "thread-t-garden").waitForExistence(timeout: 10), "Another thread opened")
