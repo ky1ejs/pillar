@@ -54,7 +54,11 @@ final class FakeGmailServer: Sendable {
         var plain: String?
         var html: String?
 
-        var snippet: String { String((plain ?? html ?? "").prefix(90)) }
+        /// Gmail's snippets are text, with entities escaped.
+        var snippet: String {
+            String((plain ?? html.map(MessageText.plainText(fromHTML:)) ?? "").replacingOccurrences(of: "\n", with: " ")
+                .prefix(90)).replacingOccurrences(of: "'", with: "&#39;")
+        }
     }
 
     private static let mailbox: [Mail] = [
