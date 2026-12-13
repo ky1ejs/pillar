@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -491,13 +492,15 @@ func TestExceptionDetection(t *testing.T) {
 	}
 }
 
-// TestSubjectCorpus is the specification of DR rule 3's exceptions: one row per
-// subject, each with its sender and Gmail category, run through the whole
-// rules. Its sections follow docs/service.md, "Notification rules". Add a row
-// for every subject a review or a real misjudgement turns up, then change the
-// patterns and the docs until every row passes. Every sender is a stranger on
-// example.com, so only rule 3 and what follows it can decide.
-func TestSubjectCorpus(t *testing.T) {
+// corpusRow is one row of the subject corpus.
+type corpusRow struct {
+	subject, from, label string
+	want                 Decision
+}
+
+// subjectCorpus returns the corpus rows and the known-misjudgement rows. Both
+// TestSubjectCorpus and TestDocsExamples read them.
+func subjectCorpus() (rows, known []corpusRow) {
 	const (
 		plain   = "Example <alerts@example.com>"
 		noRepl  = "Example <noreply@example.com>"
@@ -509,11 +512,7 @@ func TestSubjectCorpus(t *testing.T) {
 	quiet := Decision{Silent, ReasonNoRule}
 	quietNoReply := Decision{Silent, ReasonNoReply}
 	quietBulk := Decision{Silent, ReasonBulkCategory}
-	type row struct {
-		subject, from, label string
-		want                 Decision
-	}
-	rows := []row{
+	rows = []corpusRow{
 		// Sign-in codes, purpose phrases: a purpose word, then code, passcode,
 		// PIN, password or link. Never vetoed.
 		{"Your verification code", noRepl, "", code},
@@ -627,6 +626,11 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your order code 12345678", plain, "", quiet},
 		{"Your order code is 12345678", plain, "", quiet},
 		{"Your Example order code is 12345678", noRepl, "", quietNoReply},
+		// A veto word may be a possessive or a plural, or sit between the digits
+		// and code in the second form.
+		{"Your parcel's code is 4829", noRepl, "", quietNoReply},
+		{"Your orders: code 482913", noRepl, "", quietNoReply},
+		{"482913 is your Example order code", noRepl, "", quietNoReply},
 		{"Order confirmation code 48213", noRepl, "", quietNoReply},
 		{"Your order confirmation code ABC123", noRepl, "", quietNoReply},
 		{"Your gift card code 1234", plain, "", quiet},
@@ -692,6 +696,28 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your train to Leeds is delayed", noRepl, "", book},
 		{"Your Example Air flight EX123 has been cancelled", noRepl, "", book},
 		{"Flight change: EX123 now departs at 9:40", noRepl, "", book},
+		// A comma or full stop stuck to the noun.
+		{"Your flight, EX123, is delayed", noRepl, "", book},
+		{"Your booking, ref EX123, is confirmed", noRepl, "", book},
+		{"Your hotel, Example Inn, is confirmed", noRepl, "", book},
+		// A hyphen joins words, so it is not the edge of an offer word.
+		{"Your pre-sale booking is confirmed", noRepl, "", book},
+		{"Your non-discounted fare: booking confirmed", noRepl, "", book},
+		{"Your sale-room code is 4829", noRepl, "", code},
+		// An offer word after any other hyphen still vetoes.
+		{"Your booking is confirmed - claim your e-voucher", noRepl, "", quietNoReply},
+		{"Your booking is confirmed: e-coupon inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - flash-sale now on", noRepl, "", quietNoReply},
+		{"Your trip is confirmed - see today's hot-deals", noRepl, "", quietNoReply},
+		{"Your flight is confirmed - mega-discount on hotels", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - last-minute-deals inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - super-flash-sale now on", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - 10%-discount inside", noRepl, "", quietNoReply},
+		{"Your re-booking is confirmed", noRepl, "", book},
+		{"Pre-booking confirmed for Friday", noRepl, "", book},
+		// Spellings of the fixed phrases.
+		{"Checkin now open", noRepl, "", book},
+		{"Your eticket is ready", noRepl, "", book},
 		// "your", a booking noun, up to four words, a state word.
 		{"Your reservation at Example Bistro is confirmed", noRepl, "", book},
 		{"Your table for Friday is confirmed", noRepl, "", book},
@@ -761,6 +787,9 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your booking is confirmed: save 10% on your next stay", noRepl, "", quietNoReply},
 		{"Your reservation is confirmed - £20 off your next stay", noRepl, "", quietNoReply},
 		{"Your reservation is confirmed - £20.50 off your next stay", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - $1,000.00 off your next stay", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - add a car to save…", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - and save!", noRepl, "", quietNoReply},
 		{"Your trip is confirmed - book a hotel and save", noRepl, "", quietNoReply},
 		{"Your booking is confirmed - and save on your next stay", noRepl, "", quietNoReply},
 		{"Your flight is confirmed: add a car to save big", noRepl, "", quietNoReply},
@@ -787,7 +816,7 @@ func TestSubjectCorpus(t *testing.T) {
 	// do today. Each family has its sentence in docs/service.md, "What the
 	// patterns still get wrong". When a pattern improves, move the row up and
 	// expect the right answer.
-	known := []row{
+	known = []corpusRow{
 		// Extra alerts. A code for a thing that a purpose word names.
 		{"Your door access code: 4829", noRepl, "", code},
 		{"Your early access code", plain, promos, code},
@@ -857,12 +886,26 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Confirmed booking: Example Inn", noRepl, "", quietNoReply},
 		{"Train EX12 to Leeds delayed", noRepl, "", quietNoReply},
 		{"Your Example Rail tickets", noRepl, "", quietNoReply},
+		// "to save" at the end, or before "on", is read as an offer.
+		{"Your boarding pass is ready to save", noRepl, "", quietNoReply},
+		{"Your boarding pass is ready to save on your phone", noRepl, "", quietNoReply},
 		// A booking named by a fixed phrase in another form.
 		{"E-ticket for EX12", noRepl, "", quietNoReply},
 		{"Online check-in: EX12", noRepl, "", quietNoReply},
 		{"Your table for 4 on Saturday has been cancelled", noRepl, "", quietNoReply},
 		{"Your table at Example Kitchen tonight - reminder", noRepl, "", quietNoReply},
 	}
+	return rows, known
+}
+
+// TestSubjectCorpus is the specification of DR rule 3's exceptions: one row per
+// subject, each with its sender and Gmail category, run through the whole
+// rules. Its sections follow docs/service.md, "Notification rules". Add a row
+// for every subject a review or a real misjudgement turns up, then change the
+// patterns and the docs until every row passes. Every sender is a stranger on
+// example.com, so only rule 3 and what follows it can decide.
+func TestSubjectCorpus(t *testing.T) {
+	rows, known := subjectCorpus()
 	if len(rows) < 150 {
 		t.Fatalf("the corpus has %d rows, want at least 150", len(rows))
 	}
@@ -879,6 +922,171 @@ func TestSubjectCorpus(t *testing.T) {
 			t.Errorf("%q (%s %s): got %+v, want %+v", r.subject, r.from, r.label, got, r.want)
 		}
 	}
+}
+
+// TestDocsExamples ties the subjects quoted in docs/service.md, "Notification
+// rules", to the code. Each case is one quoted subject with the answer the
+// docs' sentence gives it. The test fails when the docs no longer quote the
+// subject, when subjectCorpus holds no row for it with that answer, when the
+// rules answer it differently, when the docs word the answer the other way
+// (alert or stay silent), and when the docs quote a subject that has no case.
+func TestDocsExamples(t *testing.T) {
+	docs, err := os.ReadFile("../../../docs/service.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	corpusRows, knownRows := subjectCorpus()
+	corpus := append(corpusRows, knownRows...)
+	cases := []struct {
+		sentence string
+		subject  string
+		want     Reason // "" for neither
+	}{
+		// Sign-in codes: purpose phrases.
+		{"purpose word", "Your verification code", ReasonSignInCode},
+		{"purpose word", "Your magic link for Example", ReasonSignInCode},
+		{"purpose word, never vetoed", "Your Example Deals verification code", ReasonSignInCode},
+		// Sign-in codes: other forms.
+		{"digits or purpose after", "Your code is 482913", ReasonSignInCode},
+		{"digits or purpose after", "482913 is your code", ReasonSignInCode},
+		{"digits or purpose after", "Use this code to verify your Example account", ReasonSignInCode},
+		{"digits or purpose after", "Use 482913 to sign in to Example", ReasonSignInCode},
+		// Sign-in codes: vetoes.
+		{"veto word", "Your order code 12345678", ""},
+		{"veto word", "Your pickup code is 4829", ""},
+		{"veto word", "Your Zip code 94107 delivery update", ""},
+		{"veto word", "Your gift card PIN is 1234", ""},
+		{"possessive or plural veto word", "Your parcel's code is 4829", ""},
+		{"possessive or plural veto word", "Your orders: code 482913", ""},
+		{"veto word between digits and code", "482913 is your Example order code", ""},
+		// Bookings.
+		{"booking", "Booking confirmed: London to Leeds", ReasonBooking},
+		{"booking", "Your reservation at Example Bistro is confirmed", ReasonBooking},
+		{"booking", "Confirmed: your table for two", ReasonBooking},
+		{"booking", "Booking number: AB1234", ReasonBooking},
+		{"booking", "Your boarding pass for EX123", ReasonBooking},
+		{"booking, comma after the noun", "Your flight, EX123, is delayed", ReasonBooking},
+		{"booking, comma after the noun", "Your hotel, Example Inn, is confirmed", ReasonBooking},
+		{"booking, spelling", "Checkin now open", ReasonBooking},
+		{"booking, spelling", "Your eticket is ready", ReasonBooking},
+		{"no booking", "Confirmed booking: Example Inn", ""},
+		{"no booking", "Your table for 4 on Saturday has been cancelled", ""},
+		{"no booking", "Your support ticket has been updated", ""},
+		{"no booking", "Your booking could be cheaper", ""},
+		// The offer veto.
+		{"offer", "Your reservation is confirmed - £20 off your next stay", ""},
+		{"offer", "Your booking is confirmed: save 10% on your next stay", ""},
+		{"offer", "Your flight tickets, now from £29", ""},
+		{"offer", "Your trip is confirmed - see today's deals", ""},
+		{"offer", "Use code 4829 for 10% off", ""},
+		{"offer, thousands separator", "Your booking is confirmed - $1,000.00 off your next stay", ""},
+		{"offer, closing ellipsis", "Your booking is confirmed - add a car to save…", ""},
+		{"hyphen joins words", "Your pre-sale booking is confirmed", ReasonBooking},
+		{"hyphen joins words", "Your sale-room code is 4829", ReasonSignInCode},
+		{"hyphen before an offer word", "Your booking is confirmed - claim your e-voucher", ""},
+		{"hyphen before an offer word", "Your flight is confirmed - mega-discount on hotels", ""},
+		{"not every save", "Your booking is confirmed - save time and check in online", ReasonBooking},
+		{"not every save", "Your reservation is confirmed. Save the date!", ReasonBooking},
+		// Known misjudgements, pinned at today's answer.
+		{"known: alert that should stay silent", "Your door access code: 4829", ReasonSignInCode},
+		{"known: alert that should stay silent", "Never share your OTP with anyone", ReasonSignInCode},
+		{"known: alert that should stay silent", "Your wristband code is 4829", ReasonSignInCode},
+		{"known: alert that should stay silent", "Get your train tickets before they sell out", ReasonBooking},
+		{"known: silent that should alert", "Your Example sign-on code", ""},
+		{"known: silent that should alert", "Your code is 55-21-90", ""},
+		{"known: silent that should alert", "Example verification: 482913", ""},
+		{"known: silent that should alert", "Your Example PIN is 4829", ""},
+		{"known: silent that should alert", "Your Example Rewards code is 482913", ""},
+		{"known: silent that should alert", "Your hotel in Sale is confirmed", ""},
+		{"known: silent that should alert", "Booking confirmed - save 10% next time", ""},
+		{"known: silent that should alert", "Your Example Rail journey is delayed", ""},
+		{"known: silent that should alert", "Your stay's been extended", ""},
+		{"known: silent that should alert", "Your table for 4 on Saturday has been cancelled", ""},
+		{"known: silent that should alert", "Confirmed booking: Example Inn", ""},
+		{"known: to save", "Your boarding pass is ready to save", ""},
+		{"known: to save", "Your boarding pass is ready to save on your phone", ""},
+	}
+	for _, c := range cases {
+		quoted := "`" + c.subject + "`"
+		at := strings.Index(string(docs), quoted)
+		if at < 0 {
+			t.Errorf("%s: docs/service.md no longer quotes %s", c.sentence, quoted)
+		} else if family, ok := strings.CutPrefix(c.sentence, "known: "); ok {
+			// A known row must sit in its own family's bullet in the docs.
+			marker := map[string]string{
+				"alert that should stay silent": "*Alerts that should stay silent:*",
+				"silent that should alert":      "*Real mail that stays silent:*",
+				"to save":                       "*Token shapes:*",
+			}[family]
+			start := strings.Index(string(docs), marker)
+			// Each bullet is one line.
+			if start < 0 || !strings.Contains(strings.SplitN(string(docs)[start:], "\n", 2)[0], quoted) {
+				t.Errorf("%s: docs/service.md does not quote %s under %s", c.sentence, quoted, marker)
+			}
+		} else {
+			wantWord := "silent"
+			if c.want != "" {
+				wantWord = "alert"
+			}
+			if said := docsVerdict(string(docs), at, at+len(quoted)); said != wantWord {
+				t.Errorf("%s: docs/service.md says %s %s, the case expects %q", c.sentence, quoted, said, wantWord)
+			}
+		}
+		inCorpus := false
+		for _, r := range corpus {
+			if r.subject == c.subject {
+				inCorpus = true
+			}
+		}
+		if !inCorpus {
+			t.Errorf("%s: subjectCorpus has no row for %q", c.sentence, c.subject)
+		}
+		if got, _ := exception(c.subject); got != c.want {
+			t.Errorf("%s: %q: got %q, want %q", c.sentence, c.subject, got, c.want)
+		}
+	}
+	// The other way: every quoted subject in the bullets has a case.
+	text := string(docs)
+	from := strings.Index(text, "**Sign-in codes.**")
+	to := strings.Index(text, "**No-reply senders:**")
+	if from < 0 || to < from {
+		t.Fatal("docs/service.md: cannot find the sign-in, booking and offer bullets")
+	}
+	have := map[string]bool{}
+	for _, c := range cases {
+		have[c.subject] = true
+	}
+	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(text[from:to], -1) {
+		q := m[1]
+		if strings.Contains(q, " ") && strings.ContainsAny(q[:1], "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789[") && !have[q] {
+			t.Errorf("docs/service.md quotes %q, which has no case in TestDocsExamples", q)
+		}
+	}
+}
+
+// docsVerdict returns "alert" or "silent": the word the docs give for the
+// quote at text[start:end]. It is the first of the two in the rest of the
+// quote's sentence (full stops inside backticks do not end it), else the
+// nearest one before the quote.
+func docsVerdict(text string, start, end int) string {
+	verdict := regexp.MustCompile(`alert|silent`)
+	stop, in := len(text), false
+	for i := end; i < len(text); i++ {
+		if text[i] == '`' {
+			in = !in
+		}
+		if !in && (text[i] == '\n' || (text[i] == '.' && (i+1 == len(text) || text[i+1] == ' '))) {
+			stop = i
+			break
+		}
+	}
+	if m := verdict.FindString(text[end:stop]); m != "" {
+		return m
+	}
+	if all := verdict.FindAllString(text[:start], -1); len(all) > 0 {
+		return all[len(all)-1]
+	}
+	return ""
 }
 
 func TestNoReply(t *testing.T) {
