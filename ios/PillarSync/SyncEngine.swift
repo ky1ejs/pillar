@@ -1,3 +1,4 @@
+import OSLog
 import PillarStore
 
 /// Brings the local store up to date with Gmail (FR-31, FR-32).
@@ -142,8 +143,8 @@ public actor SyncEngine {
             do {
                 // A rename keeps its id and shows in no history record, and a deletion may show in none, so
                 // labels are also listed on a schedule counted in syncs.
-                if knownLabelIDs == nil || syncsSinceLabels + 1 >= labelRefreshInterval { try await refreshLabels() }
                 syncsSinceLabels += 1
+                if knownLabelIDs == nil || syncsSinceLabels >= labelRefreshInterval { try await refreshLabels(bestEffort: true) }
                 try await incrementalSync(from: historyID)
                 return .incremental
             } catch GmailError.notFound {
@@ -256,9 +257,17 @@ public actor SyncEngine {
         }
     }
 
-    /// Replaces the stored labels with Gmail's current list.
-    private func refreshLabels() async throws {
-        let labels = try await client.labels().map(\.storeLabel)
+    /// Replaces the stored labels with Gmail's current list. With `bestEffort`, a failed listing (not a cancellation)
+    /// is logged and skipped, leaving the count as it is so the next sync tries again: a refresh is an extra, and
+    /// mustn't hold up the history. A full sync needs the list, so it lets the error through.
+    private func refreshLabels(bestEffort: Bool = false) async throws {
+        let labels: [Label]
+        do {
+            labels = try await client.labels().map(\.storeLabel)
+        } catch where bestEffort && !Task.isCancelled && !(error is CancellationError) {
+            Logger(subsystem: "pillar.sync", category: "labels").error("Label listing failed; keeping the stored labels")
+            return
+        }
         try Task.checkCancellation()
         try store.replaceLabels(labels)
         knownLabelIDs = Set(labels.map(\.id))
@@ -306,7 +315,9 @@ public actor SyncEngine {
             let records = page.history ?? []
             let changes = HistoryChanges(records)
             // A label created since the last listing, now on a message.
-            if let known = knownLabelIDs, !changes.namedLabelIDs.isSubset(of: known) { try await refreshLabels() }
+            if let known = knownLabelIDs, !changes.namedLabelIDs.isSubset(of: known) {
+                try await refreshLabels(bestEffort: true)
+            }
             let candidates = try await resolvingThreads(changes.candidates)
             let plan = try plan(candidates.resolved)
 

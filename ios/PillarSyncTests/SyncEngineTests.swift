@@ -244,6 +244,35 @@ struct SyncEngineTests {
         #expect(try storedLabels(store)["Label_1"] == nil)
     }
 
+    @Test func scheduledLabelListingsAreOneIntervalApart() async throws {
+        for interval in [2, 3] {
+            let (gmail, store, _) = setUp()
+            let engine = SyncEngine(client: gmail.client(), store: store, pageSize: 2, labelRefreshInterval: interval)
+            try await engine.sync()   // full: lists the labels
+            try await engine.sync()
+            gmail.clearCalls()
+            for _ in 1...(interval * 4) { try await engine.sync() }
+            #expect(labelListings(gmail) == 4, "interval \(interval)")
+        }
+    }
+
+    @Test func aFailedLabelListingDoesNotStopAnIncrementalSyncAndIsTriedAgain() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.createLabel("Label_2", name: "Travel")
+        gmail.addLabels(["Label_2"], to: "m4")
+        gmail.clearCalls()
+        let restarted = SyncEngine(client: gmail.client(), store: store, pageSize: 2)
+        gmail.fail("labels", with: [403], reason: "insufficientPermissions")
+
+        #expect(try await restarted.sync() == .incremental)
+        #expect(try labels(store, message: "m4").contains("Label_2"))
+        #expect(try storedLabels(store)["Label_2"] == nil)
+
+        try await restarted.sync()
+        #expect(try storedLabels(store)["Label_2"] == "Travel")
+    }
+
     @Test func aNewEngineListsTheLabelsOnItsFirstIncrementalSync() async throws {
         let (gmail, store, engine) = setUp()
         try await engine.sync()
