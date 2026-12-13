@@ -36,3 +36,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0026](0026-swift-packages-bumped-by-hand.md) | Swift packages are bumped by hand, not by Dependabot | 2026-12-12 |
 | [0027](0027-pr-labels-by-area.md) | Pull requests are labelled `ios`, `service` and `ci` by the paths they change | 2026-12-12 |
 | [0028](0028-review-gate.md) | The review gate replaces the `loop-review` check and the Auto-approve workflow | 2026-12-13 |
+| [0029](0029-testflight-from-github-runner.md) | TestFlight builds upload from GitHub's macOS runner, not the mac studio | 2026-12-13 |

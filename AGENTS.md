@@ -9,10 +9,11 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 - `scripts/`: scripts that CI and agents both run. `scripts/engineering/` holds the repo checks.
 - `.github/`: workflows, Dependabot config and the scripts the workflows run.
 - `docs/approvals.md`: how pull requests into `main` are approved.
+- `docs/testflight.md`: how main reaches TestFlight, and the secrets that needs.
 
 ## Setup and build
 
-- Setup: there's no setup step and no setup script. The scripts below need these tools on `PATH`: Go for the service, at the release `service/go.mod`'s `toolchain` line names; Xcode at the version in `.xcode-version`, with `xcodebuild`, `xcrun` and `jq` for the app; and `node` for the approval-script tests. On CI (`CI=true`), or with `PILLAR_FETCH_XCODEGEN=1`, `scripts/test-ios` always fetches its pinned XcodeGen into `ios/build/` and checks its SHA-256. Otherwise it uses the `xcodegen` on `PATH`, and stops if there is none.
+- Setup: there's no setup step and no setup script. The scripts below need these tools on `PATH`: Go for the service, at the release `service/go.mod`'s `toolchain` line names; Xcode at the version in `.xcode-version`, with `xcodebuild`, `xcrun` and `jq` for the app; `node` for the review gate's tests, and `openssl` and `jq` for `scripts/test-testflight`. On CI (`CI=true`), or with `PILLAR_FETCH_XCODEGEN=1`, `scripts/generate-ios-project` (which `scripts/test-ios` and `scripts/testflight` run) always fetches its pinned XcodeGen into `ios/build/` and checks its SHA-256. Otherwise it uses the `xcodegen` on `PATH`, and stops if there is none.
 - Build the service: `scripts/build` (`nix shell nixpkgs#go -c scripts/build` on the mac studio). The app has no build-only script: `scripts/test-ios` builds it as part of its test run.
 
 ## Test commands
@@ -21,7 +22,7 @@ Run these before opening a pull request. Each must exit 0 once the folder it wor
 
 - Service: `scripts/test-service` (go build, go vet, go test -race). On the mac studio Go is not on `PATH`, so run `nix shell nixpkgs#go -c scripts/test-service`.
 - App: `scripts/test-ios`.
-- Approval script: `scripts/test-scripts` (`node --test .github/scripts/auto-approve.test.cjs`).
+- Workflow scripts: `scripts/test-scripts` (the review gate's `node --test .github/scripts/review-gate.test.cjs`, and `scripts/test-testflight`, which needs `openssl` and `jq`).
 - Repo checks: `bash scripts/engineering/check-actions-pinned.sh` and `bash scripts/engineering/check-apple-project.sh`.
 
 ## Rules

@@ -18,4 +18,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Test the workflow scripts
-        run: node --test .github/scripts/review-gate.test.cjs
+        run: scripts/test-scripts

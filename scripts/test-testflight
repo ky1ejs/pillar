@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+# Tests scripts/testflight on Linux or macOS, against stand-ins for xcodebuild, xcodegen, security, plutil and
+# curl: the xcconfig it writes and refuses to write, its API tokens against openssl's own verify, what it asks of
+# xcodebuild, and which certificates cleanup revokes. It can't check that Xcode or Apple's API still answer as
+# the stand-ins do; docs/testflight.md says what only a real run shows.
+#
+# Needs bash, openssl and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
+#
+# The stand-ins are written in single quotes, to expand when they run.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SCRIPT="$ROOT/scripts/testflight"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# A copy of the repo's scripts and ios/ spec, so the test never writes into the checkout.
+repo="$tmp/repo"
+mkdir -p "$repo/scripts" "$repo/ios/Config"
+cp "$SCRIPT" "$ROOT/scripts/generate-ios-project" "$repo/scripts/"
+cp "$ROOT/ios/project.yml" "$repo/ios/"
+script="$repo/scripts/testflight"
+local_config="$repo/ios/Config/Pillar.local.xcconfig"
+
+fake="$tmp/bin"
+log="$tmp/calls"
+mkdir -p "$fake"
+: >"$log"
+export PATH="$fake:$PATH" CALLS="$log" FAKE="$tmp/fake"
+mkdir -p "$FAKE"
+unset CI GITHUB_ACTIONS PILLAR_FETCH_XCODEGEN
+export RUNNER_TEMP="$tmp/runner"
+mkdir -p "$RUNNER_TEMP"
+work="$RUNNER_TEMP/pillar-testflight"
+
+# --- config ---------------------------------------------------------------------------------------------------
+
+good_config() {
+  export PILLAR_GOOGLE_IOS_CLIENT_ID=1234-abcd.apps.googleusercontent.com
+  export PILLAR_GOOGLE_URL_SCHEME=com.googleusercontent.apps.1234-abcd
+  export PILLAR_GOOGLE_SERVER_CLIENT_ID=5678-efgh.apps.googleusercontent.com
+  export PILLAR_SERVICE_BASE_URL=https://pillar.example.ts.net
+}
+
+good_config
+"$script" config 2>/dev/null || fail "config refused good values"
+grep -qxF 'PILLAR_SERVICE_BASE_URL = https:/$()/pillar.example.ts.net' "$local_config" ||
+  fail "config wrote the URL as: $(grep SERVICE "$local_config")"
+grep -qxF 'PILLAR_GOOGLE_URL_SCHEME = com.googleusercontent.apps.1234-abcd' "$local_config" || fail "config wrote no URL scheme"
+pass "config writes the four settings, with the URL's // escaped"
+
+"$script" config 2>/dev/null && fail "config overwrote an existing local xcconfig outside CI"
+CI=true "$script" config 2>/dev/null || fail "config refused to overwrite on CI"
+pass "config overwrites an existing local xcconfig only on CI"
+
+expect_refused() {
+  local what="$1"
+  rm -f "$local_config"
+  if "$script" config 2>/dev/null; then fail "config took $what"; fi
+  [ ! -e "$local_config" ] || fail "config wrote a file for $what"
+  good_config
+}
+PILLAR_GOOGLE_URL_SCHEME=com.googleusercontent.apps.9999-zzzz expect_refused "a URL scheme for another client"
+PILLAR_SERVICE_BASE_URL=http://pillar.example.ts.net expect_refused "an http URL"
+PILLAR_SERVICE_BASE_URL='https://pillar.example.ts.net/$(HOME)' expect_refused 'a $ in a value'
+PILLAR_GOOGLE_SERVER_CLIENT_ID=5678 expect_refused "a server client ID without Google's suffix"
+PILLAR_GOOGLE_IOS_CLIENT_ID='' expect_refused "an empty client ID"
+PILLAR_SERVICE_BASE_URL=$'https://a.example\nB = c' expect_refused "a value on two lines"
+pass "config refuses mismatched, empty, multi-line and unsafe values"
+
+out="$(GITHUB_ACTIONS=true CI=true "$script" config 2>/dev/null)"
+grep -qxF '::add-mask::https:/$()/pillar.example.ts.net' <<<"$out" || fail "config didn't mask the escaped URL: $out"
+pass "config masks the escaped URL on GitHub Actions"
+
+# --- API tokens -----------------------------------------------------------------------------------------------
+
+openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out "$tmp/key.p8"
+openssl pkey -in "$tmp/key.p8" -pubout -out "$tmp/pub.pem"
+export APP_STORE_CONNECT_KEY_ID=ABCDE12345 APP_STORE_CONNECT_ISSUER_ID=57246542-96fe-1a63-e053-0824d011072a
+export APPLE_TEAM_ID=TEAM123456
+APP_STORE_CONNECT_KEY="$(cat "$tmp/key.p8")"
+export APP_STORE_CONNECT_KEY
+
+b64d() {
+  local s="$1"
+  s="$(printf '%s' "$s" | tr '_-' '/+')"
+  while [ $((${#s} % 4)) -ne 0 ]; do s="$s="; done
+  printf '%s' "$s" | openssl base64 -d -A
+}
+der_int() {
+  local h="$1"
+  while [ "${h:0:2}" = 00 ] && [ ${#h} -gt 2 ]; do h="${h:2}"; done
+  case "${h:0:1}" in [89a-f]) h="00$h" ;; esac
+  printf '02%02x%s' $((${#h} / 2)) "$h"
+}
+raw_to_der() {
+  local hex r s body
+  hex="$(od -An -v -tx1 | tr -d ' \n')"
+  [ ${#hex} -eq 128 ] || fail "signature is $((${#hex} / 2)) bytes, not 64"
+  r="$(der_int "${hex:0:64}")"
+  s="$(der_int "${hex:64:64}")"
+  body="$r$s"
+  printf '%b' "$(printf '30%02x%s' $((${#body} / 2)) "$body" | sed 's/../\\x&/g')"
+}
+
+(
+  # The script's functions, without running a command.
+  # shellcheck source=/dev/null
+  source <(sed '/^case "\${1:-}" in$/,$d' "$script")
+  # WORK and KEY_FILE come from the sourced script.
+  # shellcheck disable=SC2153
+  mkdir -p "$WORK"
+  cp "$tmp/key.p8" "$KEY_FILE"
+  # Enough signatures that some r or s has leading zero bytes.
+  for i in $(seq 1 100); do
+    t="$(token)"
+    h="${t%%.*}"; rest="${t#*.}"; p="${rest%%.*}"; sig="${rest#*.}"
+    b64d "$sig" | raw_to_der >"$tmp/sig.der"
+    printf '%s.%s' "$h" "$p" | openssl dgst -sha256 -verify "$tmp/pub.pem" -signature "$tmp/sig.der" >/dev/null ||
+      fail "token $i: openssl doesn't verify its signature"
+  done
+  [ "$(b64d "$h" | jq -r '.alg + " " + .kid + " " + .typ')" = "ES256 ABCDE12345 JWT" ] || fail "token header: $(b64d "$h")"
+  b64d "$p" | jq -e '.aud == "appstoreconnect-v1" and .iss == "57246542-96fe-1a63-e053-0824d011072a" and (.exp - .iat) == 600' >/dev/null ||
+    fail "token payload: $(b64d "$p")"
+)
+pass "100 tokens verify, with the right header and claims"
+
+# --- stand-ins ------------------------------------------------------------------------------------------------
+
+# Two development certificates: one there before the archive, one the archive makes.
+cert() { openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj "/CN=$1" -days 1 -set_serial "$2" 2>/dev/null; }
+cert "Apple Development: old" 0x00AB12 >"$FAKE/old.pem"
+cert "Apple Development: Created via API" 0x0C0FFEE1 >"$FAKE/new.pem"
+cat "$FAKE/old.pem" >"$FAKE/keychain.pem"
+
+cat >"$fake/security" <<'EOF'
+#!/usr/bin/env bash
+echo "security $*" >>"$CALLS"
+cat "$FAKE/keychain.pem"
+EOF
+
+cat >"$fake/xcodegen" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = --version ] && { echo "Version: 2.44.1"; exit 0; }
+echo "xcodegen $*" >>"$CALLS"
+EOF
+
+# Archive makes the new certificate and an app whose Info.plist the plutil stand-in reads; export writes the
+# options it was given where the test can read them.
+cat >"$fake/xcodebuild" <<'EOF'
+#!/usr/bin/env bash
+echo "xcodebuild $*" >>"$CALLS"
+if [ "$1" = archive ]; then
+  while [ $# -gt 0 ]; do [ "$1" = -archivePath ] && archive="$2"; shift; done
+  mkdir -p "$archive/Products/Applications/Pillar.app"
+  touch "$archive/Products/Applications/Pillar.app/Info.plist"
+  cat "$FAKE/new.pem" >>"$FAKE/keychain.pem"
+  [ -f "$FAKE/archive-fails" ] && exit 65
+else
+  while [ $# -gt 0 ]; do [ "$1" = -exportOptionsPlist ] && cp "$2" "$FAKE/export-options.plist"; shift; done
+fi
+exit 0
+EOF
+
+cat >"$fake/plutil" <<'EOF'
+#!/usr/bin/env bash
+[ -f "$FAKE/empty-$2" ] && exit 1
+echo "value-of-$2"
+EOF
+
+# The account holds the old certificate, the new one and a distribution certificate. The serial of the new one
+# is written with a leading zero, as openssl and Apple may differ there.
+cat >"$fake/curl" <<'EOF'
+#!/usr/bin/env bash
+method=GET out="" url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X) method="$2"; shift ;;
+    -o) out="$2"; shift ;;
+    -H) case "$2" in @*) grep -q '^Authorization: Bearer [A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*$' "${2#@}" || { echo "bad auth header" >&2; exit 2; } ;; esac; shift ;;
+    https://*) url="$1" ;;
+  esac
+  shift
+done
+echo "curl $method $url" >>"$CALLS"
+case "$method $url" in
+  "GET https://api.appstoreconnect.apple.com/v1/certificates"*)
+    cat >"$out" <<'JSON'
+{"data":[
+ {"id":"OLD1","attributes":{"serialNumber":"AB12","certificateType":"DEVELOPMENT"}},
+ {"id":"NEW1","attributes":{"serialNumber":"0c0ffee1","certificateType":"DEVELOPMENT"}},
+ {"id":"DIST1","attributes":{"serialNumber":"DD01","certificateType":"DISTRIBUTION"}}
+]}
+JSON
+    printf 200 ;;
+  "DELETE https://api.appstoreconnect.apple.com/v1/certificates/"*)
+    : >"$out"; printf 204 ;;
+  *) : >"$out"; printf 404 ;;
+esac
+EOF
+chmod +x "$fake"/*
+
+# --- upload ---------------------------------------------------------------------------------------------------
+
+rm -f "$local_config"
+"$script" upload 2>/dev/null && fail "upload ran without the local xcconfig"
+grep -q '^xcodebuild' "$log" && fail "upload ran xcodebuild without the local xcconfig"
+pass "upload stops before building when the local xcconfig is missing"
+
+good_config
+CI=true "$script" config 2>/dev/null
+"$script" upload 2>"$tmp/upload.err" || { cat "$tmp/upload.err" >&2; fail "upload failed"; }
+archive_call="$(grep '^xcodebuild archive' "$log")" || fail "upload didn't archive"
+for want in "-scheme Pillar" "-configuration Release" "-destination generic/platform=iOS" "-allowProvisioningUpdates" \
+  "-authenticationKeyPath $work/AuthKey.p8" "-authenticationKeyID ABCDE12345" \
+  "-authenticationKeyIssuerID 57246542-96fe-1a63-e053-0824d011072a" "DEVELOPMENT_TEAM=TEAM123456"; do
+  grep -qF -- "$want" <<<"$archive_call" || fail "archive call lacks $want: $archive_call"
+done
+grep -q '^xcodegen generate' "$log" || fail "upload didn't generate the project"
+grep -q '^xcodebuild -exportArchive' "$log" || fail "upload didn't export"
+for want in '<key>method</key><string>app-store-connect</string>' '<key>destination</key><string>upload</string>' \
+  '<key>signingStyle</key><string>automatic</string>' '<key>teamID</key><string>TEAM123456</string>' \
+  '<key>manageAppVersionAndBuildNumber</key><true/>'; do
+  grep -qF "$want" "$FAKE/export-options.plist" || fail "export options lack $want"
+done
+[ "$(stat -c %a "$work/AuthKey.p8" 2>/dev/null || stat -f %Lp "$work/AuthKey.p8")" = 600 ] || fail "the key file isn't 600"
+pass "upload archives and exports with the key, the team and automatic signing"
+
+# --- cleanup --------------------------------------------------------------------------------------------------
+
+: >"$log"
+"$script" cleanup 2>"$tmp/cleanup.err" || { cat "$tmp/cleanup.err" >&2; fail "cleanup failed"; }
+grep -qxF 'curl DELETE https://api.appstoreconnect.apple.com/v1/certificates/NEW1' "$log" ||
+  fail "cleanup didn't revoke the new certificate: $(cat "$log")"
+[ "$(grep -c '^curl DELETE' "$log")" = 1 ] || fail "cleanup revoked more than the new certificate: $(cat "$log")"
+[ ! -e "$work/AuthKey.p8" ] || fail "cleanup left the key file"
+pass "cleanup revokes only the certificate the archive made, and deletes the key"
+
+# A certificate the archive made that the account calls a distribution certificate is left alone.
+reset_run() {
+  rm -rf "$work" "$FAKE/archive-fails"
+  cat "$FAKE/old.pem" >"$FAKE/keychain.pem"
+  : >"$log"
+}
+reset_run
+sed -i.bak 's/"NEW1","attributes":{"serialNumber":"0c0ffee1","certificateType":"DEVELOPMENT"/"NEW1","attributes":{"serialNumber":"0c0ffee1","certificateType":"DISTRIBUTION"/' "$fake/curl"
+"$script" upload 2>/dev/null
+"$script" cleanup 2>/dev/null || fail "cleanup failed on a non-development match"
+grep -q '^curl DELETE' "$log" && fail "cleanup revoked a distribution certificate"
+mv "$fake/curl.bak" "$fake/curl"
+pass "cleanup never revokes a certificate that isn't a development one"
+
+# An archive that fails after making its certificate still gets it revoked.
+reset_run
+touch "$FAKE/archive-fails"
+"$script" upload 2>/dev/null && fail "upload passed with a failed archive"
+grep -q '^xcodebuild -exportArchive' "$log" && fail "upload exported after a failed archive"
+"$script" cleanup 2>/dev/null || fail "cleanup failed after a failed archive"
+grep -qxF 'curl DELETE https://api.appstoreconnect.apple.com/v1/certificates/NEW1' "$log" ||
+  fail "cleanup didn't revoke the certificate a failed archive made"
+pass "a failed archive's certificate is revoked too"
+
+# An app built without the settings isn't uploaded.
+reset_run
+touch "$FAKE/empty-PillarServiceBaseURL"
+"$script" upload 2>/dev/null && fail "upload passed with an empty service URL in the app"
+grep -q '^xcodebuild -exportArchive' "$log" && fail "upload uploaded an app with an empty service URL"
+rm "$FAKE/empty-PillarServiceBaseURL"
+"$script" cleanup 2>/dev/null || true
+pass "upload refuses an archive whose app lacks the settings"
+
+# Cleanup before any upload does nothing and passes.
+reset_run
+"$script" cleanup 2>/dev/null || fail "cleanup failed with nothing to clean"
+grep -q '^curl' "$log" && fail "cleanup called the API with nothing to clean"
+pass "cleanup with no upload does nothing"
+
+echo "test-testflight: passed"
