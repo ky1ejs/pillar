@@ -1,6 +1,6 @@
 # Loop settings for ky1ejs/pillar
 
-Repo-wide settings for the agent loop. Each value carries its source in square brackets. A harness setting that would only repeat the harness's default (branch prefix `loop/`, worktree prefix `loop-`, media branch `loop-media`, CI required) is left out, so a later change to the default reaches this repo; an intake copies the lines here into the run's locked `GOAL.md`, and a change here reaches a running goal only when Kyle makes the same edit to its `GOAL.md` (the run's STATUS lists where the two differ).
+Repo-wide settings for the agent loop. Each value carries its source in square brackets. A harness setting that would only repeat the agent loop's default is left out, so a later change to the default reaches this repo. An intake copies the lines here into the run's locked `GOAL.md`, so a change here reaches a running goal only when Kyle makes the same edit to its `GOAL.md`.
 
 ## Harness settings
 
