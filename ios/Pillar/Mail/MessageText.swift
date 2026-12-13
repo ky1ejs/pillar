@@ -26,7 +26,7 @@ enum MessageText {
         replace("\\s+", with: " ")
         replace("<br\\s*/?>", with: "\n")
         replace("<li\\b[^>]*>", with: "\n• ")
-        replace("</(p|div|h[1-6]|blockquote|tr|table|ul|ol|li|pre)\\s*>", with: "\n")
+        replace("</(p|div|h[1-6]|blockquote|tr|table|ul|ol|pre)\\s*>", with: "\n")
         replace("<(p|div|h[1-6]|blockquote|tr|table|ul|ol|pre)\\b[^>]*>", with: "\n")
         replace("<[^>]*>", with: "")
         text = decodeEntities(text)

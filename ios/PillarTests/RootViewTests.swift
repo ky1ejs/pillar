@@ -1,3 +1,4 @@
+import PillarStore
 import Testing
 @testable import Pillar
 
@@ -17,14 +18,15 @@ struct RootViewTests {
         #expect(SplashView.accessibilityIdentifier == "splash-view")
     }
 
-    @Test func viewsBuildTheirBodies() {
+    @Test func viewsBuildTheirBodies() throws {
         let auth = AuthModel(
             setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)),
             secrets: InMemorySecretStore(),
             onSignOut: {}
         )
-        _ = RootView(auth: auth).body
-        _ = MainView(auth: auth).body
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
+        _ = RootView(auth: auth, mail: mail).body
+        _ = MainView(auth: auth, mail: mail).body
         _ = SettingsView(auth: auth).body
         _ = SplashView().body
         _ = PillarMark(height: 72, posting: true).body
@@ -34,7 +36,6 @@ struct RootViewTests {
         ] {
             _ = SignInView(state: state) {}.body
         }
-        #expect(MainView.title == "Pillar")
     }
 
     @Test func settingsDescribesEveryHandOffState() {

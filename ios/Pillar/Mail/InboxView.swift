@@ -61,13 +61,13 @@ struct InboxView: View {
         case .failed(let message):
             ContentUnavailableView {
                 Label("Mail Couldn't Load", systemImage: "wifi.exclamationmark")
+                    .accessibilityIdentifier(ID.failed)
             } description: {
                 Text(message)
             } actions: {
                 Button("Try Again") { Task { await mail.refresh() } }
                     .accessibilityIdentifier(ID.retry)
             }
-            .accessibilityIdentifier(ID.failed)
         }
     }
 }

@@ -7,13 +7,15 @@ import Synchronization
 ///
 /// Modes (`--pillar-fake-gmail=<mode>`):
 /// - `fixture`: three inbox threads, one of them a conversation with a reply.
-/// - `arriving`: as `fixture`, but each sync after the first waits 2 seconds, then finds a new thread at the top.
+/// - `arriving`: as `fixture`, but each sync after the first waits 3 seconds, then finds a new thread at the top.
+/// - `arriving-now`: as `arriving`, from the first sync on. For a launch on a store an earlier launch filled.
 /// - `slow`: as `fixture`, with every answer 3 seconds late, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `offline`: every call fails as with no network.
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable {
         case fixture, arriving, slow, empty, offline
+        case arrivingNow = "arriving-now"
     }
 
     static let host = "gmail.fake.test"
@@ -79,13 +81,15 @@ final class FakeGmailServer: Sendable {
         to: "Sam Tester <sam@example.com>", subject: "Just arrived", labels: ["INBOX", "UNREAD"],
         plain: "This one came in while the inbox was open.")
 
-    private var hasArrived: Bool { mode == .arriving && historyCalls.withLock { $0 } > 1 }
+    private var hasArrived: Bool {
+        mode == .arrivingNow || (mode == .arriving && historyCalls.withLock { $0 } > 1)
+    }
 
     private var mail: [Mail] {
         switch mode {
         case .empty, .offline: []
         case .fixture, .slow: Self.mailbox
-        case .arriving: Self.mailbox + (hasArrived ? [Self.arrival] : [])
+        case .arriving, .arrivingNow: Self.mailbox + (hasArrived ? [Self.arrival] : [])
         }
     }
 
@@ -96,7 +100,8 @@ final class FakeGmailServer: Sendable {
         switch mode {
         case .slow: 3
         // The full sync replays history once; later history calls are later syncs.
-        case .arriving where path == "history": historyCalls.withLock { $0 += 1; return $0 } > 1 ? 2 : 0
+        case .arriving where path == "history": historyCalls.withLock { $0 += 1; return $0 } > 1 ? 3 : 0
+        case .arrivingNow where path == "history": 3
         default: 0
         }
     }

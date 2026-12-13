@@ -9,6 +9,8 @@ struct PillarApp: App {
     #if DEBUG
     @State private var uiTestScenarios: UITestScenarios?
     #endif
+    /// Set on entering the background, so only a return from there syncs, not the launch.
+    @State private var wasInBackground = false
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -67,13 +69,16 @@ struct PillarApp: App {
                 }
                 #endif
         }
-        .onChange(of: scenePhase) { old, phase in
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { wasInBackground = true }
             guard phase == .active else { return }
+            // Back from the background: sync. The inbox syncs on its own first appearance.
+            let syncs = wasInBackground
+            wasInBackground = false
             Task {
                 let auth = session.auth
                 await auth.resume()
-                // Back from the background: sync. The inbox syncs on its own first appearance.
-                if old == .background, auth.isSignedIn { await mail.refresh() }
+                if syncs, auth.isSignedIn { await mail.refresh() }
             }
         }
     }
