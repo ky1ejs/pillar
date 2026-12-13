@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
-# Regenerates the code generated from api/openapi.yaml, the API between the app and the mail service (decision
-# 0036). On the mac studio Go is not on PATH: run `nix shell nixpkgs#go -c scripts/generate-api`.
+# Regenerates the code generated from api/openapi.yaml, the API between the app and the mail service (decisions
+# 0036 and 0040). On the mac studio Go is not on PATH: run `nix shell nixpkgs#go -c scripts/generate-api`.
 #
-#   scripts/generate-api          replaces the generated files once every target has generated
-#   scripts/generate-api --check  generates into a scratch folder, and exits 1, naming each stale file, when the
-#                                 committed files differ; scripts/test-service runs it
+#   scripts/generate-api [TARGET...]          replaces the generated files once every target has generated
+#   scripts/generate-api --check [TARGET...]  generates into a scratch folder, and exits 1, naming each stale file,
+#                                             when the committed files differ
+#   scripts/generate-api --check-hashes       checks the app's generated code against the hashes committed beside
+#                                             it, without building the generator; scripts/test-ios runs it
+#
+# Targets: go (the service; needs Go) and swift (the app; needs a Mac with Xcode's Swift). With none named, every
+# target runs. scripts/test-service runs `--check go`, since its CI runner has no Xcode.
 #
 # Each target below writes its files into the folder it is given, so --check can point it at the scratch folder.
 # A target owns every file in its folder whose name matches its pattern: --check also fails on a committed one the
-# generator no longer writes. Add the app's generation as another target.
+# generator no longer writes.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 spec="$root/api/openapi.yaml"
+all_targets=(go swift)
 
-check=false
-case "${1:-}" in
-  "") ;;
-  --check) check=true ;;
-  *) echo "usage: scripts/generate-api [--check]" >&2; exit 2 ;;
-esac
+usage() {
+  echo "usage: scripts/generate-api [--check] [go|swift]... | scripts/generate-api --check-hashes" >&2
+  exit 2
+}
 
 # The service's types and routes, by oapi-codegen, pinned as a tool in api/go.mod. One oapi-codegen run per
 # settings file in api/go/: <name>.yaml writes <name>.gen.go.
@@ -33,7 +37,68 @@ generate_go() {
   done
 }
 
-targets=(go)
+# The app's client and types, by swift-openapi-generator, pinned with its dependencies by the package in
+# ios/Tools/OpenAPIGenerator and its Package.resolved. Its settings are api/swift/openapi-generator-config.yaml.
+# Besides the Swift files it writes swift_hashes: a SHA-256 of each input below and of each generated file, which
+# --check-hashes compares, so CI's test-ios job sees stale code without building the generator.
+# shellcheck disable=SC2034
+swift_dir=ios/Pillar/Service/Generated swift_pattern='*'
+swift_hashes=generated.sha256
+swift_tool=ios/Tools/OpenAPIGenerator
+swift_config=api/swift/openapi-generator-config.yaml
+swift_inputs=(api/openapi.yaml "$swift_config" "$swift_tool/Package.swift" "$swift_tool/Package.resolved")
+generate_swift() {
+  local out="$1"
+  command -v swift >/dev/null || { echo "generate-api: the swift target needs Xcode's swift on PATH" >&2; exit 1; }
+  # The generator builds into ios/build/ (git-ignored), only from the versions Package.resolved pins. Its own
+  # report of its settings goes to stdout, which is dropped; errors go to stderr.
+  swift run --quiet --package-path "$root/$swift_tool" --scratch-path "$root/ios/build/openapi-generator" \
+    --only-use-versions-from-resolved-file \
+    swift-openapi-generator generate --config "$root/$swift_config" --output-directory "$out" "$spec" >/dev/null
+  write_swift_hashes "$out" >"$out/$swift_hashes"
+}
+
+# Prints the hashes file for the Swift files in folder $1: the inputs as they are in the repo, then each file in $1
+# under its path in the repo.
+write_swift_hashes() {
+  local dir="$1" f
+  echo "# SHA-256 of what generated this folder, then of each file in it. Written by scripts/generate-api; never edit."
+  for f in "${swift_inputs[@]}"; do
+    echo "$(sha256 "$root/$f")  $f"
+  done
+  while IFS= read -r f; do
+    echo "$(sha256 "$dir/$f")  $swift_dir/$f"
+  done < <(find "$dir" -maxdepth 1 -type f ! -name "$swift_hashes" -exec basename {} \; | LC_ALL=C sort)
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+mode=generate
+case "${1:-}" in
+  --check) mode=check; shift ;;
+  --check-hashes) mode=hashes; shift; (($# == 0)) || usage ;;
+  -*) usage ;;
+esac
+
+if [ "$mode" = hashes ]; then
+  committed="$root/$swift_dir/$swift_hashes"
+  [ -f "$committed" ] || { echo "generate-api: $swift_dir/$swift_hashes is missing; run scripts/generate-api swift" >&2; exit 1; }
+  if ! diff -u --label "committed $swift_dir/$swift_hashes" --label "the repo now" \
+      "$committed" <(write_swift_hashes "$root/$swift_dir") >&2; then
+    echo "The app's generated code is stale (a line above differs): run scripts/generate-api on a Mac and commit the result." >&2
+    exit 1
+  fi
+  echo "The app's generated code matches its inputs."
+  exit 0
+fi
+
+targets=("$@")
+((${#targets[@]})) || targets=("${all_targets[@]}")
+for t in "${targets[@]}"; do
+  case " ${all_targets[*]} " in *" $t "*) ;; *) usage ;; esac
+done
 
 # Every target generates into the scratch folder first, so a document that fails to load leaves the committed
 # files as they are.
@@ -44,9 +109,10 @@ for t in "${targets[@]}"; do
   "generate_$t" "$scratch/$t"
 done
 
-if ! $check; then
+if [ "$mode" = generate ]; then
   for t in "${targets[@]}"; do
     dir_var="${t}_dir" pattern_var="${t}_pattern"
+    mkdir -p "$root/${!dir_var}"
     # Remove what the target wrote before, so a file it no longer writes doesn't linger.
     find "$root/${!dir_var}" -maxdepth 1 -type f -name "${!pattern_var}" -delete
     cp "$scratch/$t"/* "$root/${!dir_var}/"
@@ -63,7 +129,7 @@ for t in "${targets[@]}"; do
     if ! cmp -s "$scratch/$t/$name" "$root/$dir/$name"; then
       stale+=("$dir/$name")
     fi
-  done < <({ find "$scratch/$t" "$root/$dir" -maxdepth 1 -type f -name "$pattern" -exec basename {} \; ; } | sort -u)
+  done < <({ find "$scratch/$t" "$root/$dir" -maxdepth 1 -type f -name "$pattern" -exec basename {} \; 2>/dev/null; } | sort -u)
 done
 
 if ((${#stale[@]})); then

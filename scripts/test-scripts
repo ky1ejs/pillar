@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios,
-# scripts/ci-changed, the expiry logic of the signing lanes in ios/fastlane, and the Git LFS check. The LFS check also
-# runs as its own git-lfs job (decision 0037). It still runs here too, until the main ruleset requires git-lfs, so an
-# LFS failure keeps blocking merges meanwhile. CI's test-scripts job runs this script; run it locally the same way.
+# scripts/ci-changed, the stale check of the app's generated API code in scripts/generate-api, the expiry logic of the
+# signing lanes in ios/fastlane, and the Git LFS check. The LFS check also runs as its own git-lfs job (decision
+# 0037). It still runs here too, until the main ruleset requires git-lfs, so an LFS failure keeps blocking merges
+# meanwhile. CI's test-scripts job runs this script; run it locally the same way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 node --test .github/scripts/review-gate.test.cjs
 scripts/test-testflight
 scripts/test-test-ios
 scripts/test-ci-changed
+scripts/test-generate-api
 # Standard library and minitest only, so any Ruby runs it, with no bundle: the runner's own on CI.
 ruby ios/fastlane/test/signing_test.rb
 scripts/test-check-lfs

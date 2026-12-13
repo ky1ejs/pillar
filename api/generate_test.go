@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestGenerateCheck runs scripts/generate-api --check on a copy of the repo's
+// TestGenerateCheck runs scripts/generate-api --check go on a copy of the repo's
 // API files: it passes on the files as committed, and fails, naming the stale
 // file, when the document changes without a regeneration or when a generated
 // file is left that the generator no longer writes.
@@ -55,7 +55,7 @@ func TestGenerateCheck(t *testing.T) {
 	}
 	check := func(t *testing.T, dir string) (int, string) {
 		t.Helper()
-		cmd := exec.Command(filepath.Join(dir, "scripts/generate-api"), "--check")
+		cmd := exec.Command(filepath.Join(dir, "scripts/generate-api"), "--check", "go")
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
 		err := cmd.Run()

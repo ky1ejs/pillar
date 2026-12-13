@@ -1,4 +1,6 @@
 import Foundation
+import OpenAPIRuntime
+import OpenAPIURLSession
 
 /// The calls the app makes to the mail service (docs/service.md).
 protocol MailServiceClient: Sendable {
@@ -9,22 +11,15 @@ protocol MailServiceClient: Sendable {
     func authStatus() async throws(MailServiceError) -> ServiceAuthStatus
 }
 
-/// The body of `GET /v1/auth/status` (docs/service.md).
-struct ServiceAuthStatus: Equatable, Sendable, Decodable {
-    var configured: Bool
-    var signedIn: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case configured
-        case signedIn = "signed_in"
-    }
-}
+/// The body of `GET /v1/auth/status`: the `AuthStatus` schema in api/openapi.yaml, as generated.
+typealias ServiceAuthStatus = Components.Schemas.AuthStatus
 
 /// Why a call to the mail service failed.
 enum MailServiceError: Error, Equatable, Sendable {
     /// No HTTP answer: the service or the tailnet is down, or the request timed out.
     case unreachable
-    /// An HTTP answer other than 2xx. `reason` is the service's `error` field, if the body had one.
+    /// An HTTP answer other than 2xx, or a 2xx whose body isn't what the document says. `reason` is the service's
+    /// `error` field, if the body had one.
     case refused(status: Int, reason: String?)
 
     /// The service has seen this code within the last hour (`409 code_already_used`). It may have taken it, for
@@ -45,69 +40,99 @@ enum MailServiceError: Error, Equatable, Sendable {
     }
 }
 
-/// Sends one HTTP request. `URLSession` in the app; a stub in tests.
-protocol HTTPTransport: Sendable {
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
-}
-
-struct URLSessionTransport: HTTPTransport {
-    var session: URLSession = .shared
-
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        return (data, http)
-    }
-}
-
-/// The mail service over HTTP, at the base URL from the app's config.
+/// The mail service over HTTP, at the base URL from the app's config, through the client generated from
+/// api/openapi.yaml (Service/Generated/, written by scripts/generate-api).
 struct HTTPMailServiceClient: MailServiceClient {
-    var baseURL: URL
-    var transport: any HTTPTransport = URLSessionTransport()
-    var timeout: TimeInterval = 20
+    /// How long a request may wait for the service with no data arriving before it counts as unreachable.
+    static let defaultTimeout: TimeInterval = 20
+
+    private let client: Client
+
+    /// - Parameters:
+    ///   - baseURL: The service's URL. A path in it, such as `/mail` or `/mail/`, prefixes every call's path.
+    ///   - transport: Sends the requests: URLSession by default; a stub in tests.
+    init(baseURL: URL, transport: (any ClientTransport)? = nil) {
+        client = Client(
+            serverURL: Self.trimmingTrailingSlash(baseURL),
+            transport: transport ?? URLSessionTransport(configuration: .init(session: Self.makeSession()))
+        )
+    }
+
+    /// The session the default transport uses: the shared session's settings with the 20 second timeout.
+    static func makeSession(timeout: TimeInterval = defaultTimeout) -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = timeout
+        return URLSession(configuration: configuration)
+    }
+
+    /// The generated client adds each path, which starts with `/`, to the base URL's path as it is, so a base URL
+    /// ending in `/` would give `//v1/...`.
+    private static func trimmingTrailingSlash(_ url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              components.percentEncodedPath.hasSuffix("/")
+        else { return url }
+        components.percentEncodedPath = String(components.percentEncodedPath.dropLast())
+        return components.url ?? url
+    }
 
     func postAuthCode(_ code: String) async throws(MailServiceError) {
-        var request = URLRequest(url: baseURL.appending(path: "v1/auth/code"), timeoutInterval: timeout)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        // Encoding a one-field struct of a String can't fail.
-        request.httpBody = try? JSONEncoder().encode(AuthCodeBody(code: code))
-
-        _ = try await send(request)
+        let output: Operations.PostAuthCode.Output
+        do {
+            output = try await call { try await client.postAuthCode(body: .json(.init(code: code))) }
+        } catch {
+            // A 2xx means the service took the code, whatever its body says; the app reads the sign-in state with
+            // authStatus().
+            if case .refused(let status, nil) = error, (200..<300).contains(status) { return }
+            throw error
+        }
+        switch output {
+        case .ok: return
+        case .badRequest(let answer): throw refusal(400, try? answer.body.json)
+        case .forbidden(let answer): throw refusal(403, try? answer.body.json)
+        case .conflict(let answer): throw refusal(409, try? answer.body.json)
+        case .contentTooLarge(let answer): throw refusal(413, try? answer.body.json)
+        case .unsupportedMediaType(let answer): throw refusal(415, try? answer.body.json)
+        case .tooManyRequests(let answer): throw refusal(429, try? answer.body.json)
+        case .badGateway(let answer): throw refusal(502, try? answer.body.json)
+        case .serviceUnavailable(let answer): throw refusal(503, try? answer.body.json)
+        // The document lists every answer the service gives. Any other 2xx is taken, as before the generated
+        // client; anything else came from something in front of the service, with no reason of its own.
+        case .undocumented(let status, _):
+            if (200..<300).contains(status) { return }
+            throw .refused(status: status, reason: nil)
+        }
     }
 
     func authStatus() async throws(MailServiceError) -> ServiceAuthStatus {
-        var request = URLRequest(url: baseURL.appending(path: "v1/auth/status"), timeoutInterval: timeout)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let data = try await send(request)
-        do {
-            return try JSONDecoder().decode(ServiceAuthStatus.self, from: data)
-        } catch {
-            throw .refused(status: 200, reason: nil)
+        let output = try await call { try await client.getAuthStatus() }
+        switch output {
+        case .ok(let answer):
+            switch answer.body {
+            case .json(let status): return status
+            }
+        case .undocumented(let status, _):
+            throw .refused(status: status, reason: nil)
         }
     }
 
-    /// Sends the request and returns the body of a 2xx answer.
-    private func send(_ request: URLRequest) async throws(MailServiceError) -> Data {
-        let data: Data, response: HTTPURLResponse
+    /// Runs one generated call. A failure with no HTTP answer is `unreachable`; one with an answer whose body
+    /// couldn't be read (not JSON, or not the schema) is a refusal with that status and no reason.
+    private func call<Output>(_ operation: () async throws -> Output) async throws(MailServiceError) -> Output {
         do {
-            (data, response) = try await transport.send(request)
+            return try await operation()
+        } catch let error as ClientError {
+            if let response = error.response {
+                throw .refused(status: response.status.code, reason: nil)
+            }
+            throw .unreachable
         } catch {
             throw .unreachable
         }
-        guard (200..<300).contains(response.statusCode) else {
-            let reason = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
-            throw .refused(status: response.statusCode, reason: reason)
-        }
-        return data
     }
 
-    private struct AuthCodeBody: Encodable {
-        var code: String
-    }
-
-    private struct ErrorBody: Decodable {
-        var error: String
+    /// The refusal for a documented error answer, whose body is the document's `Error` schema. Each answer's
+    /// generated body has one case, JSON, so reading it can't fail.
+    private func refusal(_ status: Int, _ body: Components.Schemas._Error?) -> MailServiceError {
+        .refused(status: status, reason: body?.error)
     }
 }

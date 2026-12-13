@@ -1,0 +1,10 @@
+# swift-openapi-generator's settings for the app's client: the types and the client for every operation in
+# api/openapi.yaml. scripts/generate-api runs the generator pinned in ios/Tools/OpenAPIGenerator and writes
+# ios/Pillar/Service/Generated/ (decision 0040).
+generate:
+  - types
+  - client
+# Internal to the app's module: nothing outside the app uses the API types.
+accessModifier: internal
+# signedIn, not signed_in, as Swift spells it.
+namingStrategy: idiomatic
