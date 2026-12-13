@@ -4,10 +4,10 @@
 
 ## Build and test
 
-- `nix shell nixpkgs#go -c scripts/test-service` builds, vets and runs `go test -race ./...`. CI's `test-service` job runs the same script, with the Go release that `service/go.mod`'s `toolchain` line names.
+- `nix shell nixpkgs#go -c scripts/test-service` checks that the code generated from `api/openapi.yaml` is current and tests the document ([Endpoints](#endpoints)), then builds, vets and runs `go test -race ./...`. CI's `test-service` job runs the same script, with the Go release that `service/go.mod`'s `toolchain` line names.
 - `docker build service` builds the image: a static binary on `gcr.io/distroless/static-debian13:nonroot`, with no shell, run as the non-root user `nonroot`. Pass `--build-arg VERSION=<version>` to set the version `/healthz` reports; it is `dev` otherwise.
 - Base images are pinned by digest. Dependabot proposes bumps for them and for Go modules each week.
-- Standard library only, plus `modernc.org/sqlite` (a pure-Go SQLite driver, so the image builds with CGO disabled). Any other dependency needs Kyle's yes (FOUNDING.md, "Asks Kyle first").
+- Standard library only, plus `modernc.org/sqlite` (a pure-Go SQLite driver, so the image builds with CGO disabled). The code generator, oapi-codegen, is a build-time tool in its own module, `api/go.mod`, and isn't linked in (decision 0035). Any other dependency needs Kyle's yes (FOUNDING.md, "Asks Kyle first").
 
 ## Environment variables
 
@@ -389,6 +389,12 @@ These come from Google's guide to server-side access for mobile sign-in, not fro
 Sign-in logs its outcome and, for a refused scope, the scope's name. It never logs a code, a token, the client secret or the account's address, and its errors carry Google's status and error code only. A test runs sign-in, replay, refresh and refusals and fails if the logs hold any of these.
 
 ## Endpoints
+
+[`api/openapi.yaml`](../api/openapi.yaml) is the definition of the endpoints the app calls, every one below except Bugger's report routes: their paths, methods, JSON bodies, statuses and refusal reasons (decision 0035). This section explains what each one does. To change an endpoint, change the document first, then regenerate and update the handlers:
+
+- `nix shell nixpkgs#go -c scripts/generate-api` rewrites the generated Go in `service/internal/server/`: `models.gen.go`, every schema and parameter in the document, and `server.gen.go`, the `ServerInterface` the handlers implement and the routes that call it. oapi-codegen's settings are in `api/go/`. Commit what it writes; never edit a `.gen.go` file by hand.
+- `scripts/generate-api --check` generates into a scratch folder and fails, naming each stale file, when the committed code differs. `scripts/test-service` runs it, and runs the document's own tests in `api/`, which check it lists every endpoint here with its statuses.
+- So far `GET /healthz`, `GET /v1/auth/status` and `POST /v1/auth/code` are served through `ServerInterface`; the device, mute, notified-list and snooze handlers still register their own routes, from the generated types.
 
 ### `GET /healthz`
 
