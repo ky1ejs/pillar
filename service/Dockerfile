@@ -2,7 +2,7 @@
 # which has no shell, as the image's non-root user. Base images are pinned by
 # digest; Dependabot bumps the tag and digest together.
 
-FROM golang:1.26.10-alpine@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696 AS build
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 # Use the image's Go, never a toolchain downloaded because of go.mod.
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src
