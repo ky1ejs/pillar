@@ -23,7 +23,7 @@ Run these before opening a pull request. Each must exit 0 once the folder it wor
 
 - Service: `scripts/test-service` (go build, go vet, go test -race). On the mac studio Go is not on `PATH`, so run `nix shell nixpkgs#go -c scripts/test-service`.
 - App: `scripts/test-ios`.
-- Workflow scripts: `scripts/test-scripts` (the review gate's `node --test .github/scripts/review-gate.test.cjs`, `scripts/test-testflight`, which needs `openssl`, `ruby ios/fastlane/test/signing_test.rb`, and the Git LFS check with its tests, `scripts/test-check-lfs`, until the ruleset requires `git-lfs`).
+- Workflow scripts: `scripts/test-scripts` (the review gate's `node --test .github/scripts/review-gate.test.cjs`, `scripts/test-testflight`, which needs `openssl`, `ruby ios/fastlane/test/signing_test.rb`, the Git LFS check's tests, `scripts/test-check-lfs`, and, until the ruleset requires `git-lfs`, the LFS check itself).
 - Repo checks: `bash scripts/engineering/check-actions-pinned.sh`, `bash scripts/engineering/check-apple-project.sh` and `bash scripts/engineering/check-lfs.sh`.
 
 ## Rules

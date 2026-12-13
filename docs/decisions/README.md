@@ -43,4 +43,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0033](0033-dependency-ruby-and-bundler.md) | Dependency: Ruby and Bundler | 2026-12-13 |
 | [0034](0034-git-lfs-for-large-binaries.md) | Video, audio and binaries of 512 KiB or more go in Git LFS, checked by `test-scripts` (where the check runs superseded by 0037) | 2026-12-13 |
 | [0035](0035-app-identity-and-splash.md) | The app's identity: a pillar box icon, brass controls with red kept for errors, and a splash that posts a letter | 2026-12-13 |
-| [0037](0037-git-lfs-check-own-job.md) | The Git LFS check runs as its own `git-lfs` job, not inside `test-scripts` | 2026-12-13 |
+| [0037](0037-git-lfs-check-own-job.md) | The Git LFS check runs as its own `git-lfs` job; `test-scripts` keeps running it until `git-lfs` is required | 2026-12-13 |
