@@ -14,6 +14,7 @@ struct PillarApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        LaunchClock.appStarted()
         let arguments = ProcessInfo.processInfo.arguments
         let environment = ProcessInfo.processInfo.environment
         // Sign-out erases the store. The hook runs only after launch, by when the mail model is set.

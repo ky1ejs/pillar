@@ -116,13 +116,22 @@ final class InboxTests: XCTestCase {
         app.launchArguments = [
             "--pillar-fake-auth=offline", "--pillar-fake-service=ok", "--pillar-fake-gmail=offline", "--pillar-keep-store",
         ]
-        let clock = ContinuousClock()
-        let started = clock.now
         app.launch()
         let row = element(app, "inbox-row-t-garden")
         XCTAssertTrue(row.waitForExistence(timeout: 10), "The cached inbox didn't show")
-        let elapsed = clock.now - started
-        let report = XCTAttachment(string: "cold launch to a usable inbox from cache: \(elapsed.formatted(.units(allowed: [.milliseconds]))) (launch() to the first row found, XCUITest's own overhead included; NFR-1 proposes 1 s)")
+        // The app times its own launch, from the process's start to the first frame with threads (LaunchClock),
+        // and gives it as the list's accessibility value in Debug builds.
+        let list = element(app, "root-view")
+        let timed = NSPredicate(format: "value BEGINSWITH %@", "launch-to-inbox-ms=")
+        expectation(for: timed, evaluatedWith: list)
+        waitForExpectations(timeout: 10)
+        let times = (list.value as? String ?? "").replacingOccurrences(of: "launch-to-inbox-ms=", with: "")
+            .split(separator: ",")
+        XCTAssertEqual(times.count, 2, "Got: \(String(describing: list.value))")
+        let report = XCTAttachment(string: """
+            cold launch to a usable inbox from cache, Debug build under XCUITest: \(times.first ?? "?") ms from the \
+            process's start, \(times.last ?? "?") ms from the app's init (NFR-1 proposes under 1000 ms)
+            """)
         report.lifetime = .keepAlways
         add(report)
 

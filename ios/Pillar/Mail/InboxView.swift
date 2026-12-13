@@ -9,6 +9,7 @@ struct ThreadRoute: Hashable {
 /// The inbox list. It renders from the store's observation only (`MailModel.threads`); syncs run beside it.
 struct InboxView: View {
     let mail: MailModel
+    @State private var launchToInbox = ""
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -39,12 +40,25 @@ struct InboxView: View {
         }
         .listStyle(.plain)
         .accessibilityIdentifier(ID.list)
+        #if DEBUG
+        // For the UI test that reports the launch time.
+        .accessibilityValue(launchToInbox)
+        #endif
+        .onAppear(perform: markLaunch)
+        .onChange(of: mail.threads.isEmpty) { markLaunch() }
         .overlay { placeholder }
         .refreshable { await mail.refresh() }
         .navigationTitle("Inbox")
         .navigationDestination(for: ThreadRoute.self) { route in
             ThreadView(model: ThreadModel(threadID: route.threadID, store: mail.store))
         }
+    }
+
+    /// NFR-1: the first time threads show, time the launch.
+    private func markLaunch() {
+        guard !mail.threads.isEmpty, let times = LaunchClock.inboxShown() else { return }
+        launchToInbox = "launch-to-inbox-ms=\(LaunchClock.milliseconds(times.sinceProcessStart))"
+            + ",\(LaunchClock.milliseconds(times.sinceAppInit))"
     }
 
     /// What shows in place of rows when there are none. Never shown over cached threads.
