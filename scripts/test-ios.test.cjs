@@ -95,8 +95,16 @@ test('says which UI tests ran again even when one fails both runs, and still fai
 });
 
 test('leaves the checkout\'s own ios/build alone', () => {
-  const marker = path.join(__dirname, '..', 'ios', 'build', 'attachments');
-  const existed = fs.existsSync(marker);
-  run(0);
-  assert.strictEqual(fs.existsSync(marker), existed);
+  // A fake result bundle, which the script deletes if it runs in the checkout.
+  const bundle = path.join(__dirname, '..', 'ios', 'build', 'TestResults.xcresult');
+  const marker = path.join(bundle, 'marker');
+  const existed = fs.existsSync(bundle);
+  fs.mkdirSync(bundle, { recursive: true });
+  fs.writeFileSync(marker, 'keep');
+  try {
+    run(0);
+    assert.strictEqual(fs.readFileSync(marker, 'utf8'), 'keep');
+  } finally {
+    fs.rmSync(existed ? marker : bundle, { recursive: true, force: true });
+  }
 });
