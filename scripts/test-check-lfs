@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Tests scripts/engineering/check-lfs.sh against throwaway repos, one per case.
+# Files go into the index with --no-filters, so the tests don't depend on
+# whether git-lfs is set up on the machine.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+CHECK=$PWD/scripts/engineering/check-lfs.sh
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+FAILURES=0
+n=0
+
+new_repo() {
+  n=$((n + 1))
+  REPO=$WORK/repo$n
+  git init -q "$REPO"
+  printf '# readme\n' >"$REPO/README.md"
+  stage README.md
+}
+
+# Puts the file's bytes in the index as they are, skipping any clean filter.
+stage() {
+  local sha
+  sha=$(git -C "$REPO" hash-object -w --no-filters -- "$REPO/$1")
+  git -C "$REPO" update-index --add --cacheinfo "100644,$sha,$1"
+}
+
+binary_file() { # path, KiB
+  mkdir -p "$(dirname "$REPO/$1")"
+  head -c $(($2 * 1024)) /dev/urandom >"$REPO/$1"
+  stage "$1"
+}
+
+pointer_file() {
+  mkdir -p "$(dirname "$REPO/$1")"
+  printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 2048000\n' 0 >"$REPO/$1"
+  stage "$1"
+}
+
+track() {
+  printf '%s filter=lfs diff=lfs merge=lfs -text\n' "$1" >>"$REPO/.gitattributes"
+  stage .gitattributes
+}
+
+expect() { # name, exit code, text the output must contain
+  local out code=0
+  out=$("$CHECK" "$REPO" 2>&1) || code=$?
+  if [ "$code" != "$2" ] || ! grep -qF -- "$3" <<<"$out"; then
+    echo "not ok - $1: wanted exit $2 and '$3', got exit $code:"
+    printf '    %s\n' "${out//$'\n'/$'\n'    }"
+    FAILURES=$((FAILURES + 1))
+  else
+    echo "ok - $1"
+  fi
+}
+
+new_repo
+binary_file "ios/Icon.png" 100
+expect "a small binary outside LFS passes" 0 "ok: 2 files, 0 in LFS"
+
+new_repo
+binary_file "docs/big screenshot.png" 600
+expect "a large binary outside LFS fails" 1 "FAIL: docs/big screenshot.png: a binary file of 600 KiB"
+
+new_repo
+binary_file "docs/big.png" 600
+LFS_MAX_BINARY_KB=1024 expect "the size limit can be raised" 0 "no binary of 1024 KiB or more"
+
+new_repo
+track '*.mp4'
+binary_file "demo.mp4" 10
+expect "a tracked file stored whole fails, however small" 1 "FAIL: demo.mp4: .gitattributes sends it to LFS"
+
+new_repo
+track '*.mp4'
+pointer_file "demo.mp4"
+track '*.png'
+pointer_file "docs/big.png"
+expect "tracked files stored as pointers pass" 0 "ok: 4 files, 2 in LFS"
+
+new_repo
+pointer_file "docs/big.png"
+expect "a pointer with no filter=lfs fails" 1 "FAIL: docs/big.png: an LFS pointer with no filter=lfs"
+
+new_repo
+LFS_MAX_BINARY_KB=big expect "a bad size limit stops the check" 2 "LFS_MAX_BINARY_KB must be a whole number"
+
+REPO=$WORK/not-a-repo
+mkdir -p "$REPO"
+expect "a folder outside git stops the check" 2 "isn't in a git checkout"
+
+[ "$FAILURES" = 0 ] || { echo "$FAILURES check-lfs test(s) failed" >&2; exit 1; }

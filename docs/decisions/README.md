@@ -41,3 +41,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0031](0031-testflight-signs-with-match.md) | TestFlight builds sign with fastlane match, not cloud signing with an Admin key | 2026-12-13 |
 | [0032](0032-dependency-fastlane.md) | Dependency: fastlane | 2026-12-13 |
 | [0033](0033-dependency-ruby-and-bundler.md) | Dependency: Ruby and Bundler | 2026-12-13 |
+| [0034](0034-git-lfs-for-large-binaries.md) | Video, audio and binaries of 512 KiB or more go in Git LFS, checked by `test-scripts` | 2026-12-13 |
