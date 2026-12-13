@@ -10,6 +10,24 @@ struct RootView: View {
     @State private var splashStart = Date.now
     @State private var splashDone = false
 
+    enum Screen: Equatable {
+        case main
+        case starting
+        case signIn
+    }
+
+    /// While the launch restore is out, a store with mail shows the inbox at once: the restore can wait on a token
+    /// refresh from Google, and the inbox renders from the store alone (NFR-2). With no mail kept, the splash stays.
+    static func screen(for state: AuthState, hasCachedMail: Bool) -> Screen {
+        switch state {
+        case .signedIn, .signedInCantRefresh: .main
+        case .starting: hasCachedMail ? .main : .starting
+        case .notConfigured, .signedOut, .signingIn: .signIn
+        }
+    }
+
+    private var screen: Screen { Self.screen(for: auth.state, hasCachedMail: mail.hasCachedMail) }
+
     var body: some View {
         ZStack {
             content
@@ -20,9 +38,10 @@ struct RootView: View {
             }
         }
         .animation(pillarAnimates ? .easeOut(duration: 0.25) : nil, value: splashDone)
-        // Once the sign-in has started, the splash goes when no letter is mid-fall (`SplashGate`).
-        .task(id: auth.state == .starting) {
-            guard auth.state != .starting, !splashDone else { return }
+        // Once there is a screen to show (a cached inbox needn't wait for the restore), the splash goes when no
+        // letter is mid-fall (`SplashGate`).
+        .task(id: screen == .starting) {
+            guard screen != .starting, !splashDone else { return }
             let wait = SplashGate.wait(
                 after: Date.now.timeIntervalSince(splashStart), animates: pillarAnimates && !reduceMotion
             )
@@ -35,12 +54,13 @@ struct RootView: View {
     }
 
     @ViewBuilder private var content: some View {
-        switch auth.state {
-        case .signedIn, .signedInCantRefresh:
+        // One branch for the main view, so it stays (with any thread pushed) when the restore answers.
+        switch screen {
+        case .main:
             MainView(auth: auth, mail: mail)
         case .starting:
             Theme.background.ignoresSafeArea()
-        case .notConfigured, .signedOut, .signingIn:
+        case .signIn:
             SignInView(state: auth.state) {
                 Task { await auth.signIn() }
             }
@@ -68,8 +88,11 @@ struct MainView: View {
                     }
                 }
         }
-        // Once per sign-in: the stack stays while threads are pushed on it.
-        .task { await mail.refresh() }
+        // Once per sign-in, once the launch restore has answered: until then no token can be had. The stack
+        // stays while threads are pushed on it.
+        .task(id: auth.state == .starting) {
+            if auth.state != .starting { await mail.refresh() }
+        }
         .sheet(isPresented: $showsSettings) {
             SettingsView(auth: auth)
         }

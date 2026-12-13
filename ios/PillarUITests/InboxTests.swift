@@ -143,6 +143,24 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(body.label.contains("the tulip bulbs arrive next week"), "Got: \(body.label)")
     }
 
+    /// Criterion 1 and NFR-2 at launch: a cached inbox doesn't wait for the restore, which can wait on Google.
+    @MainActor
+    func testACachedInboxShowsWhileTheRestoreNeverAnswers() {
+        let first = launch(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-garden").waitForExistence(timeout: 15))
+        first.terminate()
+
+        let app = launch(auth: "restore-hangs", gmail: "fixture", keepStore: true)
+        let row = element(app, "inbox-row-t-garden")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "The cached inbox waited for the restore")
+        // No sync starts before the restore answers, so nothing says Gmail can't be reached.
+        XCTAssertFalse(element(app, "inbox-sync-error").waitForExistence(timeout: 3))
+        row.tap()
+        let body = element(app, "message-body-m-garden-1")
+        XCTAssertTrue(body.waitForExistence(timeout: 10), "The cached thread didn't open")
+        XCTAssertTrue(body.label.contains("the tulip bulbs arrive next week"), "Got: \(body.label)")
+    }
+
     @MainActor
     func testTheFirstSyncShowsProgressThenTheInbox() {
         let app = launch(auth: "signed-in", gmail: "slow")

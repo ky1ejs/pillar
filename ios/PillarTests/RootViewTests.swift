@@ -1,3 +1,4 @@
+import Foundation
 import PillarStore
 import Testing
 @testable import Pillar
@@ -36,6 +37,43 @@ struct RootViewTests {
         ] {
             _ = SignInView(state: state) {}.body
         }
+    }
+
+    /// Criterion 1 and NFR-2 at launch: the SDK's restore can wait on a token refresh from Google, and a cached
+    /// inbox shows meanwhile. Only an empty store shows the spinner.
+    @Test(.timeLimit(.minutes(1)))
+    func aCachedInboxShowsWhileTheLaunchRestoreWaits() async throws {
+        let google = FakeGoogleSignInClient()
+        google.restoreResult = .success(true)
+        google.holdNextRestore()
+        let secrets = InMemorySecretStore()
+        let record = KeptSession(account: FakeGoogleSignInClient.account, handOff: .linked)
+        try secrets.write(try JSONEncoder().encode(record), for: AuthModel.sessionKey)
+        let auth = AuthModel(
+            setup: .configured(google: google, service: FakeMailServiceClient()), secrets: secrets, onSignOut: {})
+        let start = Task { await auth.start() }
+        while !google.isHoldingARestore { await Task.yield() }
+        #expect(auth.state == .starting)
+
+        let empty = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
+        #expect(RootView.screen(for: auth.state, hasCachedMail: empty.hasCachedMail) == .starting)
+
+        let store = try MailStore.inMemory()
+        let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
+        try store.apply(SyncBatch(
+            messages: [Message(id: "m1", threadID: "t1", internalDate: Date(timeIntervalSince1970: 1_797_000_000),
+                               labelIDs: [Label.inboxID], snippet: "Bulbs.",
+                               headers: MessageHeaders(subject: "Garden club", from: ada))],
+            historyID: "100"))
+        let cached = MailModel(store: store, syncer: ScriptedSyncer())
+        #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
+        _ = RootView(auth: auth, mail: cached).body
+
+        google.releaseRestore()
+        await start.value
+        #expect(auth.state == .signedIn)
+        #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
+        #expect(RootView.screen(for: .signedOut(nil), hasCachedMail: true) == .signIn)
     }
 
     @Test func settingsDescribesEveryHandOffState() {
