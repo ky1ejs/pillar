@@ -8,17 +8,20 @@
 # create one. A new top-level platform or service needs its label and an entry
 # here.
 #
+# api/ is the contract between the app and the service (decision 0036), so a
+# change to it labels both.
+#
 # Use only changed-files rules. The labeler runs from workflow_run, which
 # carries no pull request event, so head-branch and base-branch rules never
 # match. A change to this file takes effect once it is on the default branch.
 
 ios:
   - changed-files:
-      - any-glob-to-any-file: 'ios/**'
+      - any-glob-to-any-file: ['ios/**', 'api/**']
 
 service:
   - changed-files:
-      - any-glob-to-any-file: 'service/**'
+      - any-glob-to-any-file: ['service/**', 'api/**']
 
 ci:
   - changed-files:

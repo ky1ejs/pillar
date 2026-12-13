@@ -44,21 +44,6 @@ const (
 // deviceIDRe matches the app's id for its install, such as a UUID.
 var deviceIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// NotifiedEntry is one alert in GET /v1/notified: ids, a level, a reason
-// code and a time. Never mail.
-type NotifiedEntry struct {
-	MessageID string    `json:"message_id"`
-	Level     string    `json:"level"`
-	Reason    string    `json:"reason"`
-	At        time.Time `json:"at"`
-}
-
-// NotifiedList is the body of GET /v1/notified.
-type NotifiedList struct {
-	Since    time.Time       `json:"since"`
-	Notified []NotifiedEntry `json:"notified"`
-}
-
 func registerPush(mux *http.ServeMux, o options, now func() time.Time) {
 	log := o.pushLog
 	if log == nil {
@@ -172,7 +157,7 @@ func registerPush(mux *http.ServeMux, o options, now func() time.Time) {
 		}
 		out := NotifiedList{Since: since, Notified: []NotifiedEntry{}}
 		for _, n := range list {
-			out.Notified = append(out.Notified, NotifiedEntry{n.MessageID, n.Level, n.Reason, n.At.UTC()})
+			out.Notified = append(out.Notified, NotifiedEntry{MessageID: n.MessageID, Level: n.Level, Reason: n.Reason, At: n.At.UTC()})
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
