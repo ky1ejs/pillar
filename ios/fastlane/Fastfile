@@ -1,0 +1,94 @@
+# The app's signing lanes (decision 0031). docs/testflight.md says when to run each, what it asks for and what it
+# writes. Run them from ios/ with the pinned bundle: `bundle exec fastlane <lane>`.
+#
+# - create_signing and renew_signing make certificates and profiles in the Apple Developer account, signed in as
+#   the owner, and push them to the match repo. They run on the owner's Mac only and refuse to run on CI.
+# - check_signing_expiry only reads the match repo.
+#
+# CI never runs a lane: scripts/testflight fetches the certificate and profile with `fastlane match --readonly`.
+require_relative "signing"
+
+skip_docs
+default_platform(:ios)
+
+APP_ID = "dev.kylejs.pillar".freeze
+CHECK_DAYS = 30
+
+# Stops a lane that writes to the Apple account or the match repo anywhere but the owner's Mac.
+def owner_only!(lane)
+  if ENV["CI"] || ENV["GITHUB_ACTIONS"]
+    UI.user_error!("#{lane} makes certificates in the Apple account, so it runs on the owner's Mac only, never on CI.")
+  end
+  if ENV["MATCH_GIT_URL"].to_s.strip.empty?
+    UI.user_error!("MATCH_GIT_URL isn't set. Export the private match repo's URL first (docs/testflight.md).")
+  end
+end
+
+def days_option(options)
+  days = Integer(options[:days] || CHECK_DAYS)
+  UI.user_error!("days must be 0 or more.") if days.negative?
+  days
+end
+
+platform :ios do
+  desc "Owner's Mac, once: create the App Store certificate and profile for #{APP_ID} and push them to the match repo"
+  lane :create_signing do
+    owner_only!("create_signing")
+    # Uses a valid certificate and profile already in the match repo, and makes only what is missing.
+    match(type: "appstore", app_identifier: APP_ID, readonly: false)
+  end
+
+  desc "Owner's Mac: replace a certificate that expires within days (default #{CHECK_DAYS}) and regenerate the profile"
+  lane :renew_signing do |options|
+    owner_only!("renew_signing")
+    days = days_option(options)
+    require "match"
+    # match's renew_expired_certs replaces only a certificate that has already expired. For as long as this lane
+    # runs, match counts one that expires within days as expired too, so it can be renewed before builds fail. The
+    # old certificate is removed from the match repo, not revoked: it stops working on its own date.
+    original = Match::Utils.method(:is_cert_valid?)
+    Match::Utils.define_singleton_method(:is_cert_valid?) do |path|
+      !PillarSigning.cert_expires_within?(path, days)
+    end
+    begin
+      # force regenerates the profile, so it names the new certificate.
+      match(type: "appstore", app_identifier: APP_ID, readonly: false, renew_expired_certs: true, force: true)
+    ensure
+      Match::Utils.define_singleton_method(:is_cert_valid?, original)
+    end
+  end
+
+  desc "Fail when a certificate or profile in the match repo expires within days (default #{CHECK_DAYS})"
+  lane :check_signing_expiry do |options|
+    days = days_option(options)
+    require "match"
+    params = FastlaneCore::Configuration.create(Match::Options.available_options, { readonly: true })
+    params.load_configuration_file("Matchfile")
+    storage = Match::Storage.from_params(params)
+    begin
+      storage.download
+      encryption = Match::Encryption.for_storage_mode(params[:storage_mode], {
+        git_url: params[:git_url],
+        s3_bucket: params[:s3_bucket],
+        s3_skip_encryption: params[:s3_skip_encryption],
+        working_directory: storage.working_directory,
+        force_legacy_encryption: params[:force_legacy_encryption]
+      })
+      encryption&.decrypt_files
+
+      items = PillarSigning.items(storage.working_directory)
+      UI.user_error!("The match repo holds no certificate or profile. Run create_signing first.") if items.empty?
+      expiring = PillarSigning.expiring(items, days)
+      items.each do |item|
+        expiring.include?(item) ? UI.error(PillarSigning.line(item)) : UI.success(PillarSigning.line(item))
+      end
+      unless expiring.empty?
+        UI.user_error!("#{expiring.count} signing item(s) expire within #{days} days. " \
+                       "Run `bundle exec fastlane renew_signing` from ios/ on the owner's Mac.")
+      end
+    ensure
+      # Deletes the decrypted copy; nothing is pushed.
+      storage.clear_changes
+    end
+  end
+end
