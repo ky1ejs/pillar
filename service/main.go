@@ -72,7 +72,8 @@ func command(ctx context.Context, args []string, getenv func(string) string, std
 // settings is everything the service checks before it opens a connection or
 // its data: the environment's values, and the APNs key they name, read and
 // parsed. run and check-config both get theirs from loadSettings, so the
-// check cannot pass a setting the service would refuse.
+// check refuses every setting start refuses before it listens. Only
+// listening itself can find that PILLAR_LISTEN_ADDR's host doesn't resolve.
 type settings struct {
 	config.Config
 	// apnsKey is the parsed APNs key, or nil when pushes are off.
@@ -93,9 +94,10 @@ func loadSettings(getenv func(string) string) (settings, error) {
 	return s, nil
 }
 
-// checkConfig is `pillar-service check-config`. It prints which of sign-in,
-// pushes and Orca intake are on, never a value: errors from loadSettings
-// name the variable or the file, not what it holds.
+// checkConfig is `pillar-service check-config`. On success it prints which
+// of sign-in, pushes and Orca intake are on, and no value. An error from
+// loadSettings names the variable; it quotes a refused value only for
+// settings that aren't secret, and never the APNs key or its path.
 func checkConfig(getenv func(string) string, stdout, stderr io.Writer) int {
 	s, err := loadSettings(getenv)
 	if err != nil {
