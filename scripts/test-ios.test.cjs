@@ -7,10 +7,30 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const script = path.join(__dirname, 'test-ios');
+const realScript = path.join(__dirname, 'test-ios');
+const realProject = path.join(__dirname, '..', 'ios', 'project.yml');
 
-function run(uiFailsTwice) {
+// What `xcresulttool get test-results tests` prints for a UI run in which testFlaky failed once and then passed.
+const RESULTS = JSON.stringify({
+  testNodes: [{ nodeType: 'Test Plan', children: [{ nodeType: 'Test Suite', name: 'S', children: [
+    { nodeType: 'Test Case', name: 'testSteady()', result: 'Passed' },
+    { nodeType: 'Test Case', name: 'testFlaky()', result: 'Passed', children: [
+      { nodeType: 'Repetition', name: 'First Run', result: 'Failed' },
+      { nodeType: 'Repetition', name: 'Retry 1', result: 'Passed' },
+    ] },
+  ] }] }],
+});
+
+function run(uiFailsTwice, withRetry = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
+  // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
+  fs.mkdirSync(path.join(dir, 'root', 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'root', 'ios'));
+  const script = path.join(dir, 'root', 'scripts', 'test-ios');
+  fs.copyFileSync(realScript, script);
+  fs.copyFileSync(realProject, path.join(dir, 'root', 'ios', 'project.yml'));
+  const results = path.join(dir, 'results.json');
+  fs.writeFileSync(results, withRetry ? RESULTS : '{}');
   const calls = path.join(dir, 'calls.log');
   const write = (name, body) => fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   write('xcodegen', 'echo 2.44.1');
@@ -22,6 +42,7 @@ case "$*" in
   "simctl list devices available -j") echo '{"devices":{}}' ;;
   "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone"}]}]}' ;;
   "simctl create"*) echo FAKE-UDID ;;
+  "xcresulttool get test-results tests"*) cat "${results}" ;;
   "simctl bootstatus"*) echo "booted" >> "${calls}" ;;
 esac
 exit 0`);
@@ -58,4 +79,24 @@ test('unit tests run once, without a retry, and UI tests get one retry', () => {
 test('a UI test that fails after its retry fails the run', () => {
   const { result } = run(1);
   assert.notStrictEqual(result.status, 0);
+});
+
+test('says which UI tests ran again, and not the ones that passed first time', () => {
+  const { result } = run(0, true);
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(result.stderr.includes('UI tests that ran again after a failure: testFlaky()'), result.stderr);
+  assert.ok(!result.stderr.includes('testSteady'), 'a test that passed first time was named');
+});
+
+test('says which UI tests ran again even when one fails both runs, and still fails', () => {
+  const { result } = run(1, true);
+  assert.notStrictEqual(result.status, 0);
+  assert.ok(result.stderr.includes('UI tests that ran again after a failure: testFlaky()'), result.stderr);
+});
+
+test('leaves the checkout\'s own ios/build alone', () => {
+  const marker = path.join(__dirname, '..', 'ios', 'build', 'attachments');
+  const existed = fs.existsSync(marker);
+  run(0);
+  assert.strictEqual(fs.existsSync(marker), existed);
 });
