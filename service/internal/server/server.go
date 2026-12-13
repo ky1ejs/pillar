@@ -1,19 +1,13 @@
-// Package server holds the service's HTTP handlers. docs/service.md lists
-// every endpoint; document new ones there.
+// Package server holds the service's HTTP handlers. api/openapi.yaml defines
+// the endpoints the app calls, and scripts/generate-api generates their types
+// (models.gen.go) and routes (server.gen.go) from it; docs/service.md explains
+// every endpoint. Change the document first, then the handlers.
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 	"time"
 )
-
-// Health is the body of GET /healthz.
-type Health struct {
-	Status        string `json:"status"`
-	Version       string `json:"version"`
-	UptimeSeconds int64  `json:"uptime_seconds"`
-}
 
 // New returns the service's routes. version is the build's version string;
 // started is when the process started; now is time.Now outside tests.
@@ -23,18 +17,33 @@ func New(version string, started time.Time, now func() time.Time, opts ...Option
 		opt(&o)
 	}
 	mux := http.NewServeMux()
-	registerAuth(mux, o)
+	HandlerFromMux(newHandlers(version, started, now, o), mux)
 	registerPush(mux, o, now)
 	registerSnooze(mux, o)
 	registerReports(mux, o)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		json.NewEncoder(w).Encode(Health{
-			Status:        "ok",
-			Version:       version,
-			UptimeSeconds: int64(now().Sub(started) / time.Second),
-		})
-	})
 	return mux
+}
+
+// handlers serves the operations of ServerInterface, the routes generated
+// from api/openapi.yaml.
+type handlers struct {
+	version string
+	started time.Time
+	now     func() time.Time
+	authHandlers
+}
+
+var _ ServerInterface = handlers{}
+
+func newHandlers(version string, started time.Time, now func() time.Time, o options) handlers {
+	return handlers{version: version, started: started, now: now, authHandlers: newAuthHandlers(o)}
+}
+
+// GetHealth serves GET /healthz.
+func (h handlers) GetHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, Health{
+		Status:        "ok",
+		Version:       h.version,
+		UptimeSeconds: int64(h.now().Sub(h.started) / time.Second),
+	})
 }

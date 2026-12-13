@@ -1,0 +1,11 @@
+# oapi-codegen's settings for the service's types: every schema and parameter in api/openapi.yaml.
+# scripts/generate-api runs it and names the output, service/internal/server/models.gen.go.
+package: server
+generate:
+  models: true
+compatibility:
+  # DeviceRegistrationEnvironmentSandbox, not a bare Sandbox, in a package that holds more than these types.
+  always-prefix-enum-values: true
+output-options:
+  # MessageID and ThreadID, as Go spells them.
+  name-normalizer: ToCamelCaseWithInitialisms

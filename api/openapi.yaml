@@ -1,0 +1,492 @@
+# The API between the Pillar app and its mail service: the one definition of these endpoints.
+# The service's Go types and routes are generated from it by scripts/generate-api (decision 0035);
+# docs/service.md, "Endpoints", explains what each one does.
+#
+# OpenAPI 3.0.3, which both oapi-codegen (the service) and swift-openapi-generator (the app) read.
+# `x-order` keeps the generated Go structs' fields, and so the JSON they write, in the order below.
+openapi: 3.0.3
+info:
+  title: Pillar mail service
+  version: "1"
+  description: >-
+    Reached only over the tailnet, which is the boundary: no endpoint has authentication of its own
+    (FOUNDING.md, D15). Every refusal is a JSON object `{"error": "<reason>"}`, and every JSON answer
+    carries `Cache-Control: no-store`. A method a path doesn't list is answered 405, an unknown path 404.
+tags:
+  - name: health
+    description: Liveness, read by the NAS deploy agent.
+  - name: auth
+    description: The service's Gmail sign-in.
+  - name: push
+    description: Device registration, muting and the weekly list of alerts.
+  - name: snooze
+    description: Snoozed threads.
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [health]
+      summary: The service is up
+      responses:
+        "200":
+          description: Always, while the process serves.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /v1/auth/status:
+    get:
+      operationId: getAuthStatus
+      tags: [auth]
+      summary: Whether sign-in is configured and a usable token is stored
+      description: Holds no token or address, and asks Google nothing.
+      responses:
+        "200":
+          description: The sign-in state. Both false when sign-in's variables are unset.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthStatus"
+  /v1/auth/code:
+    post:
+      operationId: postAuthCode
+      tags: [auth]
+      summary: Sign the service in with a Google server auth code
+      description: >-
+        Takes the one-time server auth code the app got from Google Sign-In. The body is at most 4 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthCodeRequest"
+      responses:
+        "200":
+          description: Signed in. The same body as `GET /v1/auth/status`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthStatus"
+        "400":
+          description: >-
+            `bad_request`: not one JSON object with only a `code`. `bad_code`: a code that is empty, over 1,024
+            characters, or not printable ASCII. `code_rejected`: Google refused the code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            `scope_refused`: the grant is wider than `gmail.modify` and the identity scopes, or lacks
+            `gmail.modify`. `account_refused`: another account, or an unverified one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`code_already_used`: this code was presented within the last hour."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/JSONRequired"
+        "429":
+          description: "`too_many_attempts`: 64 codes arrived within an hour."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: >-
+            `no_refresh_token`: Google returned no refresh token. `sign_in_failed`: Google couldn't be reached or
+            answered an error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "`not_configured`: sign-in's variables are unset."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/devices/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The app's own id for its install, such as a UUID.
+        schema:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,64}$"
+    put:
+      operationId: putDevice
+      tags: [push]
+      summary: Register the phone's APNs device token
+      description: >-
+        Registering the id again replaces its token and environment; a token registered under another id moves
+        to this one. The body is at most 4 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeviceRegistration"
+      responses:
+        "204":
+          description: Registered.
+        "400":
+          description: "`bad_device_id`, `bad_request`, `bad_token` or `bad_environment`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/JSONRequired"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+    delete:
+      operationId: deleteDevice
+      tags: [push]
+      summary: Remove a device, so it gets no more pushes
+      responses:
+        "204":
+          description: Removed, whether or not it was registered.
+        "400":
+          description: "`bad_device_id`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+  /v1/mute:
+    post:
+      operationId: postMute
+      tags: [push]
+      summary: Mute a sender ("less like this"), so their later mail never alerts
+      description: The body is at most 4 KiB. The address is never logged.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MuteRequest"
+      responses:
+        "204":
+          description: Muted.
+        "400":
+          description: "`bad_request` or `bad_sender`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/JSONRequired"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+  /v1/notified:
+    get:
+      operationId: getNotified
+      tags: [push]
+      summary: Every message that alerted, oldest first
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: >-
+            An RFC 3339 time. Without it, or earlier than a week ago, the list starts a week ago, since older
+            records are pruned.
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: The alerts since `since`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotifiedList"
+        "400":
+          description: "`bad_since`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+  /v1/snoozes/{threadId}:
+    parameters:
+      - name: threadId
+        in: path
+        required: true
+        description: A Gmail thread id.
+        schema:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,64}$"
+    put:
+      operationId: putSnooze
+      tags: [snooze]
+      summary: Snooze a thread until a time
+      description: >-
+        A time in the past is taken, and the thread returns at once. A repeat of the same thread and time changes
+        nothing; a new time replaces the old. The body is at most 1 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SnoozeRequest"
+      responses:
+        "204":
+          description: Snoozed. The scheduler confirms it in Gmail afterwards.
+        "400":
+          description: "`bad_thread_id`, `bad_request` or `bad_return_at`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/JSONRequired"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+    delete:
+      operationId: deleteSnooze
+      tags: [snooze]
+      summary: Cancel a thread's snooze
+      description: The scheduler puts the thread back in the inbox if it carries the `Snoozed` label.
+      responses:
+        "204":
+          description: Cancelled, whether or not the thread was snoozed.
+        "400":
+          description: "`bad_thread_id`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+  /v1/snoozes:
+    get:
+      operationId: getSnoozes
+      tags: [snooze]
+      summary: The snoozes still to return, soonest first
+      responses:
+        "200":
+          description: The snoozes. A thread whose return Gmail has accepted is no longer listed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnoozeList"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+components:
+  responses:
+    BodyTooLarge:
+      description: "`body_too_large`: the body is over the endpoint's limit."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    JSONRequired:
+      description: "`json_required`: the `Content-Type` isn't `application/json`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    StoreError:
+      description: "`store_error`: the database failed; the cause is logged."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotConfigured:
+      description: "`not_configured`: the endpoints weren't wired (tests only)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      description: The body of every refusal.
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          description: The reason, in snake case, such as `bad_request`.
+          example: bad_request
+    Health:
+      type: object
+      description: The body of `GET /healthz`.
+      required: [status, version, uptime_seconds]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          description: Always `ok`.
+          example: ok
+          x-order: 1
+        version:
+          type: string
+          description: The `VERSION` build argument the image was built with; `dev` without one.
+          example: dev
+          x-order: 2
+        uptime_seconds:
+          type: integer
+          format: int64
+          description: Whole seconds since the process started.
+          example: 42
+          x-order: 3
+    AuthStatus:
+      type: object
+      description: >-
+        The body of `GET /v1/auth/status` and of a successful `POST /v1/auth/code`. It never holds a token or an
+        address.
+      required: [configured, signed_in]
+      additionalProperties: false
+      properties:
+        configured:
+          type: boolean
+          description: Sign-in's variables are set.
+          x-order: 1
+        signed_in:
+          type: boolean
+          description: A readable token is stored that Google hasn't refused.
+          x-order: 2
+    AuthCodeRequest:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          description: The one-time server auth code from Google Sign-In. 1 to 1,024 printable ASCII characters.
+          minLength: 1
+          maxLength: 1024
+          pattern: "^[!-~]+$"
+    DeviceRegistration:
+      type: object
+      required: [token, environment]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          description: The APNs device token, as 64 to 200 hex digits, an even count. Stored lower-cased.
+          pattern: "^([0-9A-Fa-f]{2}){32,100}$"
+          x-order: 1
+        environment:
+          type: string
+          description: "`sandbox` for a development build, `production` for TestFlight and the App Store."
+          enum: [sandbox, production]
+          x-order: 2
+    MuteRequest:
+      type: object
+      required: [sender]
+      additionalProperties: false
+      properties:
+        sender:
+          type: string
+          description: A bare address or a `From` value.
+          maxLength: 512
+          example: Pat Example <pat@example.com>
+    NotifiedList:
+      type: object
+      description: The body of `GET /v1/notified`.
+      required: [since, notified]
+      additionalProperties: false
+      properties:
+        since:
+          type: string
+          format: date-time
+          description: Where the list starts, in UTC.
+          x-order: 1
+        notified:
+          type: array
+          items:
+            $ref: "#/components/schemas/NotifiedEntry"
+          x-order: 2
+    NotifiedEntry:
+      type: object
+      description: One alert, as ids, a level, a reason code and a time. Never mail.
+      required: [message_id, level, reason, at]
+      additionalProperties: false
+      properties:
+        message_id:
+          type: string
+          description: The Gmail message id.
+          x-order: 1
+        level:
+          type: string
+          description: "`normal` or `time_sensitive`. A string, not an enum, so a new level doesn't break a client."
+          example: time_sensitive
+          x-order: 2
+        reason:
+          type: string
+          description: The rule's reason code, such as `vip` or `wrote_to`. A string, so a new rule doesn't break a client.
+          example: vip
+          x-order: 3
+        at:
+          type: string
+          format: date-time
+          description: When it alerted, in UTC.
+          x-order: 4
+    SnoozeRequest:
+      type: object
+      required: [return_at]
+      additionalProperties: false
+      properties:
+        return_at:
+          type: string
+          format: date-time
+          description: >-
+            An RFC 3339 time with an offset (`Z` or `+hh:mm`). Fractions of a second are dropped.
+          example: "2026-12-09T08:30:00+01:00"
+    SnoozeList:
+      type: object
+      description: The body of `GET /v1/snoozes`.
+      required: [snoozes]
+      additionalProperties: false
+      properties:
+        snoozes:
+          type: array
+          items:
+            $ref: "#/components/schemas/SnoozeEntry"
+    SnoozeEntry:
+      type: object
+      required: [thread_id, return_at]
+      additionalProperties: false
+      properties:
+        thread_id:
+          type: string
+          description: The Gmail thread id.
+          x-order: 1
+        return_at:
+          type: string
+          format: date-time
+          description: When it returns, in UTC.
+          x-order: 2

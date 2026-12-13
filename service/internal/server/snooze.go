@@ -26,17 +26,6 @@ func WithSnoozes(s Snoozes, log *slog.Logger) Option {
 // maxSnoozeBody bounds the body of PUT /v1/snoozes/{threadId}: one time.
 const maxSnoozeBody = 1 << 10
 
-// SnoozeEntry is one snooze in GET /v1/snoozes.
-type SnoozeEntry struct {
-	ThreadID string    `json:"thread_id"`
-	ReturnAt time.Time `json:"return_at"`
-}
-
-// SnoozeList is the body of GET /v1/snoozes.
-type SnoozeList struct {
-	Snoozes []SnoozeEntry `json:"snoozes"`
-}
-
 func registerSnooze(mux *http.ServeMux, o options) {
 	log := o.snoozeLog
 	if log == nil {
@@ -114,7 +103,7 @@ func registerSnooze(mux *http.ServeMux, o options) {
 		}
 		out := SnoozeList{Snoozes: []SnoozeEntry{}}
 		for _, z := range list {
-			out.Snoozes = append(out.Snoozes, SnoozeEntry{z.ThreadID, z.ReturnAt.UTC()})
+			out.Snoozes = append(out.Snoozes, SnoozeEntry{ThreadID: z.ThreadID, ReturnAt: z.ReturnAt.UTC()})
 		}
 		writeJSON(w, http.StatusOK, out)
 	})

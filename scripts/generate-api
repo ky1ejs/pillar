@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Regenerates the code generated from api/openapi.yaml, the API between the app and the mail service (decision
+# 0035). On the mac studio Go is not on PATH: run `nix shell nixpkgs#go -c scripts/generate-api`.
+#
+#   scripts/generate-api          rewrites the generated files in place
+#   scripts/generate-api --check  generates into a scratch folder, and exits 1, naming each stale file, when the
+#                                 committed files differ; scripts/test-service runs it
+#
+# Each target below writes its files into the folder it is given, so --check can point it at the scratch folder.
+# A target owns every file in its folder whose name matches its pattern: --check also fails on a committed one the
+# generator no longer writes. Add the app's generation as another target.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+spec="$root/api/openapi.yaml"
+
+check=false
+case "${1:-}" in
+  "") ;;
+  --check) check=true ;;
+  *) echo "usage: scripts/generate-api [--check]" >&2; exit 2 ;;
+esac
+
+# The service's types and routes, by oapi-codegen, pinned as a tool in api/go.mod. One oapi-codegen run per
+# settings file in api/go/: <name>.yaml writes <name>.gen.go.
+# Read through ${!dir_var} and ${!pattern_var} below.
+# shellcheck disable=SC2034
+go_dir=service/internal/server go_pattern='*.gen.go'
+generate_go() {
+  local out="$1" config
+  for config in "$root"/api/go/*.yaml; do
+    go -C "$root/api" tool oapi-codegen -config "$config" -o "$out/$(basename "$config" .yaml).gen.go" "$spec"
+  done
+}
+
+targets=(go)
+
+if ! $check; then
+  for t in "${targets[@]}"; do
+    dir_var="${t}_dir" pattern_var="${t}_pattern"
+    # Remove what the target wrote before, so a file it no longer writes doesn't linger.
+    find "$root/${!dir_var}" -maxdepth 1 -type f -name "${!pattern_var}" -delete
+    "generate_$t" "$root/${!dir_var}"
+  done
+  exit 0
+fi
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+stale=()
+for t in "${targets[@]}"; do
+  dir_var="${t}_dir" pattern_var="${t}_pattern"
+  dir="${!dir_var}" pattern="${!pattern_var}"
+  mkdir -p "$scratch/$t"
+  "generate_$t" "$scratch/$t"
+  # Every file either side has: changed, missing from the repo, or no longer generated.
+  while IFS= read -r name; do
+    if ! cmp -s "$scratch/$t/$name" "$root/$dir/$name"; then
+      stale+=("$dir/$name")
+    fi
+  done < <({ find "$scratch/$t" "$root/$dir" -maxdepth 1 -type f -name "$pattern" -exec basename {} \; ; } | sort -u)
+done
+
+if ((${#stale[@]})); then
+  echo "Generated code is stale; run scripts/generate-api and commit the result:" >&2
+  printf '  %s\n' "${stale[@]}" >&2
+  exit 1
+fi
+echo "Generated code is current."
