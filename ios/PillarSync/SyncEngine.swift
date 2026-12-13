@@ -39,6 +39,12 @@ public actor SyncEngine {
     private let store: MailStore
     private let pageSize: Int
     private let fetchConcurrency: Int
+    /// The ids of the labels the store holds, as the last `labels.list` left them. Nil until this engine has listed
+    /// them, which makes its first incremental sync list them again.
+    private var knownLabelIDs: Set<String>?
+    /// Incremental syncs since the labels were last listed.
+    private var syncsSinceLabels = 0
+    private let labelRefreshInterval: Int
     /// Callers the running pass will answer, and callers who asked while it ran, whom one more pass answers.
     private var currentWaiters: [Waiter] = []
     private var nextWaiters: [Waiter] = []
@@ -61,7 +67,14 @@ public actor SyncEngine {
     ///   - pageSize: threads per `threads.list` page and records per `history.list` page; each page is one
     ///     store transaction.
     ///   - fetchConcurrency: how many thread or message fetches run at once.
-    public init(client: GmailClient, store: MailStore, pageSize: Int = 100, fetchConcurrency: Int = 4) {
+    ///   - labelRefreshInterval: an incremental sync lists the labels again every this many incremental syncs, and
+    ///     on the first one this engine runs, so a renamed or deleted label shows within that bound. A label id no
+    ///     stored label has, named in history, lists them at once. Each listing is one `labels.list` call.
+    public init(
+        client: GmailClient, store: MailStore, pageSize: Int = 100, fetchConcurrency: Int = 4,
+        labelRefreshInterval: Int = 10
+    ) {
+        self.labelRefreshInterval = max(1, labelRefreshInterval)
         self.client = client
         self.store = store
         self.pageSize = pageSize
@@ -127,6 +140,10 @@ public actor SyncEngine {
         }
         if let historyID = try store.historyID() {
             do {
+                // A rename keeps its id and shows in no history record, and a deletion may show in none, so
+                // labels are also listed on a schedule counted in syncs.
+                if knownLabelIDs == nil || syncsSinceLabels + 1 >= labelRefreshInterval { try await refreshLabels() }
+                syncsSinceLabels += 1
                 try await incrementalSync(from: historyID)
                 return .incremental
             } catch GmailError.notFound {
@@ -164,9 +181,7 @@ public actor SyncEngine {
         } else {
             startHistoryID = try await client.profile().historyId
         }
-        let labels = try await client.labels().map(\.storeLabel)
-        try Task.checkCancellation()
-        try store.replaceLabels(labels)
+        try await refreshLabels()
 
         var pageToken = resumed?.pageToken
         // A resumed full sync whose stored token is nil had listed its last page: only the replay is owed.
@@ -241,6 +256,15 @@ public actor SyncEngine {
         }
     }
 
+    /// Replaces the stored labels with Gmail's current list.
+    private func refreshLabels() async throws {
+        let labels = try await client.labels().map(\.storeLabel)
+        try Task.checkCancellation()
+        try store.replaceLabels(labels)
+        knownLabelIDs = Set(labels.map(\.id))
+        syncsSinceLabels = 0
+    }
+
     /// History from `historyID` applied without storing a history id, for a full sync to store once it is done.
     /// Tolerates Gmail having dropped that history already: then the id is nil.
     private func replay(from historyID: String) async throws -> (changed: Bool, historyID: String?) {
@@ -281,6 +305,8 @@ public actor SyncEngine {
                 startHistoryID: startHistoryID, pageToken: pageToken, maxResults: pageSize)
             let records = page.history ?? []
             let changes = HistoryChanges(records)
+            // A label created since the last listing, now on a message.
+            if let known = knownLabelIDs, !changes.namedLabelIDs.isSubset(of: known) { try await refreshLabels() }
             let candidates = try await resolvingThreads(changes.candidates)
             let plan = try plan(candidates.resolved)
 
@@ -503,6 +529,8 @@ struct HistoryChanges {
     /// In first-seen order, leaving out messages the page deletes.
     private(set) var candidates: [Candidate] = []
     private(set) var deleted = Set<String>()
+    /// Every label id the records name, on a message added or in a label change.
+    private(set) var namedLabelIDs = Set<String>()
     private var labels: [String: (added: Set<String>, removed: Set<String>)] = [:]
     private var labelOrder: [String] = []
 
@@ -527,9 +555,13 @@ struct HistoryChanges {
         }
 
         for record in records {
-            for entry in record.messagesAdded ?? [] { candidate(entry.message, addsInbox: false) }
+            for entry in record.messagesAdded ?? [] {
+                candidate(entry.message, addsInbox: false)
+                namedLabelIDs.formUnion(entry.message.labelIds ?? [])
+            }
             for entry in record.messagesDeleted ?? [] { deleted.insert(entry.message.id) }
             for entry in record.labelsAdded ?? [] {
+                namedLabelIDs.formUnion(entry.labelIds)
                 change(entry.message.id, add: entry.labelIds)
                 if entry.labelIds.contains(Label.inboxID) { candidate(entry.message, addsInbox: true) }
             }
