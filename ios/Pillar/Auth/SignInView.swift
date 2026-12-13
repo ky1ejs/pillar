@@ -18,15 +18,20 @@ struct SignInView: View {
     var body: some View {
         VStack(spacing: 16) {
             Spacer()
-            Image(systemName: "tray")
-                .font(.system(size: 48))
-                .foregroundStyle(.secondary)
+            // Posts letters while the sign-in is under way.
+            PillarMark(height: 88, posting: state == .signingIn)
                 .accessibilityHidden(true)
-            Text("Pillar")
-                .font(.largeTitle.bold())
+            Image("Wordmark")
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(height: 36)
+                .foregroundStyle(Theme.textPrimary)
+                .accessibilityLabel("Pillar")
+                .accessibilityAddTraits(.isHeader)
             Text("Sign in with the Google account whose mail Pillar shows.")
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.textSecondary)
             Spacer()
             notice
             Button(action: signIn) {
@@ -35,13 +40,18 @@ struct SignInView: View {
                     Text(Self.buttonTitle)
                 }
                 .frame(maxWidth: .infinity)
+                .foregroundStyle(Theme.onTint)
             }
             .buttonStyle(.borderedProminent)
+            // Brass with an Ink label in both appearances: the accent's text shades are too dark or too light to fill
+            // a button.
+            .tint(Theme.tintFill)
             .controlSize(.large)
             .disabled(!canSignIn)
             .accessibilityIdentifier(ID.button)
         }
         .padding(24)
+        .background(Theme.background)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(ID.view)
     }
@@ -59,14 +69,14 @@ struct SignInView: View {
                     .font(.headline)
                 Text("\(problem.detail) Set it in ios/Config/Pillar.local.xcconfig.")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.textSecondary)
             }
             .multilineTextAlignment(.center)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier(ID.notConfigured)
         case .signedOut(.failed(let message)):
             Label(message, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
+                .foregroundStyle(Theme.error)
                 .accessibilityIdentifier(ID.error)
         case .signedOut(.sessionEnded):
             Label("Your session ended. Sign in again.", systemImage: "exclamationmark.circle")

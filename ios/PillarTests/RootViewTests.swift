@@ -14,6 +14,7 @@ struct RootViewTests {
         #expect(SettingsView.ID.signOut == "sign-out-button")
         #expect(SettingsView.ID.handOff == "service-hand-off")
         #expect(SettingsView.ID.linkService == "link-service-button")
+        #expect(SplashView.accessibilityIdentifier == "splash-view")
     }
 
     @Test func viewsBuildTheirBodies() {
@@ -25,6 +26,8 @@ struct RootViewTests {
         _ = RootView(auth: auth).body
         _ = MainView(auth: auth).body
         _ = SettingsView(auth: auth).body
+        _ = SplashView().body
+        _ = PillarMark(height: 72, posting: true).body
         for state: AuthState in [
             .starting, .signingIn, .signedIn, .signedInCantRefresh, .signedOut(nil), .signedOut(.sessionEnded),
             .signedOut(.failed("Sign-in didn't finish.")), .notConfigured(.invalid(setting: AppConfig.Setting.urlScheme)),

@@ -21,11 +21,13 @@ struct SettingsView: View {
                         Text("Pillar can't read its saved sign-in yet. It tries again when you come back to the app.")
                             .accessibilityIdentifier(ID.session)
                     }
+                    .listRowBackground(Theme.surface)
                 } else if auth.state == .signedInCantRefresh {
                     Section("Google") {
                         Text("Google can't be reached right now. Pillar tries again when the network is back.")
                             .accessibilityIdentifier(ID.session)
                     }
+                    .listRowBackground(Theme.surface)
                 }
                 Section("Mail service") {
                     Text(Self.describe(auth.handOff))
@@ -39,6 +41,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier(ID.linkService)
                     }
                 }
+                .listRowBackground(Theme.surface)
                 Section {
                     Button("Sign out", role: .destructive) {
                         Task {
@@ -46,9 +49,13 @@ struct SettingsView: View {
                             dismiss()
                         }
                     }
+                    .tint(Theme.error)
                     .accessibilityIdentifier(ID.signOut)
                 }
+                .listRowBackground(Theme.surface)
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
             .navigationTitle("Settings")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

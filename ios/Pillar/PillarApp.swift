@@ -34,6 +34,15 @@ struct PillarApp: App {
         #endif
     }
 
+    /// Off under UI tests, which wait for animations to settle and test none of them.
+    private var animatesUI: Bool {
+        #if DEBUG
+        return uiTestScenarios == nil
+        #else
+        return true
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             let auth = session.auth
@@ -42,6 +51,7 @@ struct PillarApp: App {
                 .onOpenURL { auth.handle($0) }
                 // A new sign-in (a UI test's scenario switch) starts the views afresh, and runs its start().
                 .id(session.generation)
+                .environment(\.pillarAnimates, animatesUI)
                 #if DEBUG
                 .overlay(alignment: .topLeading) {
                     if let uiTestScenarios { UITestScenarioLabel(scenarios: uiTestScenarios) }

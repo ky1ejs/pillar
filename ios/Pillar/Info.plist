@@ -21,5 +21,12 @@
 	<string>$(PILLAR_GOOGLE_SERVER_CLIENT_ID)</string>
 	<key>PillarServiceBaseURL</key>
 	<string>$(PILLAR_SERVICE_BASE_URL)</string>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>Background</string>
+		<key>UIImageName</key>
+		<string>LaunchMark</string>
+	</dict>
 </dict>
 </plist>
