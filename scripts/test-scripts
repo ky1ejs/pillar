@@ -30,7 +30,7 @@ fi
 # review of the pinning change found, and a full run on one machine can't show them. These check the order of the
 # lines that fix them.
 line() { grep -n -F -- "$1" scripts/test-ios | head -1 | cut -d: -f1; }
-mk=$(line 'mkdir -p "$BUILD" #'); tee_line=$(line 'tee "$RAW"')
+mk=$(line 'mkdir -p "$BUILD" #'); tee_line=$(line 'tee "$raw"')
 if [ -z "$mk" ] || [ -z "$tee_line" ] || [ "$mk" -ge "$tee_line" ]; then
   echo "scripts/test-ios must create ios/build before tee opens its log there" >&2; exit 1
 fi

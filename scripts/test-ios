@@ -186,7 +186,7 @@ run_tests() {
   mkdir -p "$BUILD" # a fresh clone has no ios/build yet, and tee can't open its log without it
   if command -v xcbeautify >/dev/null; then
     xcodebuild_test 2>&1 | tee "$raw" | xcbeautify --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)" \
-      || { grep -A3 -e 'resolved file was detected' -e 'Could not resolve package dependencies' "$raw" >&2 || true; return 1; }
+      || { status=$?; grep -A3 -e 'resolved file was detected' -e 'Could not resolve package dependencies' "$raw" >&2 || true; return "$status"; }
   else
     xcodebuild_test
   fi
