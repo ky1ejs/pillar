@@ -49,6 +49,7 @@ struct SettingsView: View {
                             dismiss()
                         }
                     }
+                    .tint(Theme.error)
                     .accessibilityIdentifier(ID.signOut)
                 }
                 .listRowBackground(Theme.surface)

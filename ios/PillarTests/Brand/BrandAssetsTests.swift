@@ -9,7 +9,7 @@ struct BrandAssetsTests {
         #expect(UIColor(named: name) != nil)
     }
 
-    @Test(arguments: ["Background", "Surface", "TextPrimary", "TextSecondary", "AccentColor"])
+    @Test(arguments: ["Background", "Surface", "TextPrimary", "TextSecondary", "AccentColor", "Error"])
     func adaptiveColoursChangeInDarkMode(name: String) throws {
         let colour = try #require(UIColor(named: name))
         let light = colour.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))

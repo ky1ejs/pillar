@@ -43,7 +43,8 @@ struct SignInView: View {
                 .foregroundStyle(Theme.onTint)
             }
             .buttonStyle(.borderedProminent)
-            // Pillar Red in both appearances: the dark accent is too light under a Letter label.
+            // Brass with an Ink label in both appearances: the accent's text shades are too dark or too light to fill
+            // a button.
             .tint(Theme.tintFill)
             .controlSize(.large)
             .disabled(!canSignIn)
@@ -75,7 +76,7 @@ struct SignInView: View {
             .accessibilityIdentifier(ID.notConfigured)
         case .signedOut(.failed(let message)):
             Label(message, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(Theme.tint)
+                .foregroundStyle(Theme.error)
                 .accessibilityIdentifier(ID.error)
         case .signedOut(.sessionEnded):
             Label("Your session ended. Sign in again.", systemImage: "exclamationmark.circle")

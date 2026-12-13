@@ -28,11 +28,11 @@ Brand colours, fixed in both appearances (`Brand` in `Theme.swift`):
 
 | Name | Value | Use |
 |---|---|---|
-| Pillar Red | `#C41E2A` | The box's paint, the tint |
-| Cap Red | `#8E1520` | The cap, pressed and destructive states |
+| Pillar Red | `#C41E2A` | The box's paint, the icon; in the interface, errors only |
+| Cap Red | `#8E1520` | The cap |
 | Ink | `#16181D` | Text, the slot, the base |
 | Letter | `#F6F1E7` | The light background, text on red |
-| Brass | `#9A7630` | Flags and stars, icons only |
+| Brass | `#9A7630` | The interface's accent, in the shades below |
 
 Tokens, as colour sets with a light and a dark value (`Theme`):
 
@@ -42,11 +42,12 @@ Tokens, as colour sets with a light and a dark value (`Theme`):
 | `Surface` | `#FFFDF8` | `#1C1E24` | Rows, sheets, compose |
 | `TextPrimary` | `#16181D` | `#F6F1E7` | Senders, subjects, body |
 | `TextSecondary` | `#5B5F68` | `#A3A6AE` | Previews, timestamps |
-| `AccentColor` | `#C41E2A` | `#EC5A5F` | Links, toolbar icons, the unread dot; the app's accent |
-| `TintFill` | `#C41E2A` | `#C41E2A` | Filled buttons, with `OnTint` labels |
-| `TintPressed` | `#8E1520` | `#8E1520` | Pressed buttons, destructive confirms |
-| `OnTint` | `#F6F1E7` | `#F6F1E7` | Labels on `TintFill` |
+| `AccentColor` | `#7D5F22` | `#D4AE5E` | Links, toolbar icons, the unread dot; the app's accent |
+| `TintFill` | `#C9A04A` | `#C9A04A` | Filled buttons, with `OnTint` labels |
+| `TintPressed` | `#A8843A` | `#A8843A` | Pressed filled buttons |
+| `OnTint` | `#16181D` | `#16181D` | Labels on `TintFill` and `TintPressed` |
+| `Error` | `#C41E2A` | `#EC5A5F` | Errors and destructive actions |
 | `Separator` | `#DAD5CC` | `#2C2F37` | Hairlines between rows |
 | `Flag` | `#9A7630` | `#D4AE5E` | Flagged and starred mail; passes contrast for icons, not text |
 
-The dark accent is lighter than Pillar Red because Pillar Red on the dark surface is below 4.5:1. The contrast ratios were worked out by hand from these values. Check them with a contrast tool before relying on one that is close to its limit.
+Controls are brass and red is kept for errors, so an error never looks like an ordinary button or link. Brass takes three shades because no one shade passes contrast everywhere: `#7D5F22` for text on the light backgrounds (5.3:1 on `Background`), `#D4AE5E` for text on the dark ones (8.1:1 on `Surface`), and `#C9A04A` behind Ink labels (7.3:1). The dark error red is lighter than Pillar Red because Pillar Red on the dark surface is below 4.5:1. The contrast ratios were worked out by hand from these values. Check them with a contrast tool before relying on one that is close to its limit.
