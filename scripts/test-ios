@@ -2,6 +2,17 @@
 # Generates the app's Xcode project from ios/project.yml and runs the Pillar scheme's unit and UI tests on an iOS
 # simulator. CI's test-ios job runs this; run it locally the same way.
 #
+# Usage: scripts/test-ios                    generate, then test
+#        scripts/test-ios --update-packages  generate, re-resolve the Swift packages and write ios/Package.resolved
+#
+# Swift packages: ios/Package.resolved pins every package, the transitive ones too. The script copies it into the
+# generated project, where Xcode reads it, and builds with -onlyUsePackageVersionsFromResolvedFile and
+# -disableAutomaticPackageResolution, so a file that is out of date or missing a package fails the build with
+# the resolver's error and nothing re-resolves. After changing a package in ios/project.yml, or to take newer
+# releases of the packages it pulls in, run `scripts/test-ios --update-packages`. It ignores the committed file,
+# resolves every package again within the ranges the manifests set, and writes ios/Package.resolved. Review that
+# diff and commit it with the change that caused it. Never edit the file by hand.
+#
 # Environment:
 #   PILLAR_TEST_SIMULATOR  Name of the simulator to test on (default: "Pillar Tests"). If an available simulator
 #                          has this name, on an iOS version from the app's deployment target to the selected
@@ -24,6 +35,17 @@ IOS="$ROOT/ios"
 BUILD="$IOS/build"
 SIM_NAME=${PILLAR_TEST_SIMULATOR:-Pillar Tests}
 
+RESOLVED="$IOS/Package.resolved"
+# Where Xcode reads a generated project's pins from.
+PROJECT_RESOLVED="$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+
+UPDATE_PACKAGES=0
+case "${1:-}" in
+  "") ;;
+  --update-packages) UPDATE_PACKAGES=1 ;;
+  *) echo "usage: scripts/test-ios [--update-packages]" >&2; exit 2 ;;
+esac
+
 log() { echo "test-ios: $*" >&2; }
 die() { echo "test-ios: error: $*" >&2; exit 1; }
 
@@ -34,6 +56,29 @@ done
 # --- Project --------------------------------------------------------------------------------------------------
 
 "$ROOT/scripts/generate-ios-project"
+
+# --- Swift packages -------------------------------------------------------------------------------------------
+
+if [ "$UPDATE_PACKAGES" = 1 ]; then
+  rm -f "$PROJECT_RESOLVED"
+  # DerivedData remembers the packages it checked out earlier, and the resolver then writes those versions back
+  # instead of resolving again, which can even be a downgrade. Forget that, so every package resolves afresh.
+  rm -f "$BUILD/DerivedData/SourcePackages/workspace-state.json"
+  log "resolving the Swift packages"
+  xcodebuild -resolvePackageDependencies -project "$IOS/Pillar.xcodeproj" -scheme Pillar \
+    -derivedDataPath "$BUILD/DerivedData" >&2
+  [ -f "$PROJECT_RESOLVED" ] || die "xcodebuild wrote no Package.resolved."
+  cp "$PROJECT_RESOLVED" "$RESOLVED"
+  log "wrote ios/Package.resolved; review its diff and commit it"
+  exit 0
+fi
+
+[ -f "$RESOLVED" ] || die "ios/Package.resolved is missing. Run scripts/test-ios --update-packages and commit the file."
+mkdir -p "$(dirname "$PROJECT_RESOLVED")"
+cp "$RESOLVED" "$PROJECT_RESOLVED"
+# A DerivedData folder from an earlier run remembers the packages it resolved, and Xcode then accepts a resolved
+# file that lacks one of them. Forget that, so every run checks the file itself. The checkouts stay cached.
+rm -f "$BUILD/DerivedData/SourcePackages/workspace-state.json"
 
 # --- Simulator ------------------------------------------------------------------------------------------------
 
@@ -130,12 +175,18 @@ xcodebuild_test() {
     -destination "platform=iOS Simulator,id=$SIM_UDID" \
     -derivedDataPath "$BUILD/DerivedData" \
     -resultBundlePath "$RESULT" \
+    -onlyUsePackageVersionsFromResolvedFile \
+    -disableAutomaticPackageResolution \
     "$@"
 }
 
 run_tests() {
+  # xcbeautify drops the resolver's error, so keep xcodebuild's own output and print that error if the run fails.
+  local raw="$BUILD/xcodebuild.log"
+  mkdir -p "$BUILD" # a fresh clone has no ios/build yet, and tee can't open its log without it
   if command -v xcbeautify >/dev/null; then
-    xcodebuild_test 2>&1 | xcbeautify --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)"
+    xcodebuild_test 2>&1 | tee "$raw" | xcbeautify --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)" \
+      || { status=$?; grep -A3 -e 'resolved file was detected' -e 'Could not resolve package dependencies' "$raw" >&2 || true; return "$status"; }
   else
     xcodebuild_test
   fi

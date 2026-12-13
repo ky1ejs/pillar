@@ -24,7 +24,7 @@ pass() { echo "ok: $*"; }
 repo="$tmp/repo"
 mkdir -p "$repo/scripts" "$repo/ios/Config"
 cp "$SCRIPT" "$ROOT/scripts/generate-ios-project" "$repo/scripts/"
-cp "$ROOT/ios/project.yml" "$repo/ios/"
+cp "$ROOT/ios/project.yml" "$ROOT/ios/Package.resolved" "$repo/ios/"
 script="$repo/scripts/testflight"
 local_config="$repo/ios/Config/Pillar.local.xcconfig"
 signing_config="$repo/ios/Config/PillarSigning.local.xcconfig"
@@ -281,6 +281,11 @@ for want in "-scheme Pillar" "-configuration Release" "-destination generic/plat
   "CODE_SIGN_IDENTITY=Apple Distribution" "DEVELOPMENT_TEAM=TEAM123456" "OTHER_CODE_SIGN_FLAGS=--keychain $keychain"; do
   grep -qF -- "$want" <<<"$archive_call" || fail "archive call lacks $want: $archive_call"
 done
+for want in "-onlyUsePackageVersionsFromResolvedFile" "-disableAutomaticPackageResolution"; do
+  grep -qF -- "$want" <<<"$archive_call" || fail "archive call lacks $want: $archive_call"
+done
+cmp -s "$repo/ios/Package.resolved" "$repo/ios/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" ||
+  fail "upload didn't install ios/Package.resolved into the generated project"
 for unwanted in -allowProvisioningUpdates -authenticationKey PROVISIONING_PROFILE; do
   grep -qF -- "$unwanted" <<<"$archive_call" && fail "archive call has $unwanted: $archive_call"
 done
