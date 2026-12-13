@@ -149,6 +149,9 @@ EOF
 cat >"$fake/xcodebuild" <<'EOF'
 #!/usr/bin/env bash
 echo "xcodebuild $*" >>"$CALLS"
+for secret in APP_STORE_CONNECT_KEY MATCH_GIT_URL MATCH_GIT_TOKEN MATCH_PASSWORD; do
+  [ -n "${!secret:-}" ] && echo "  xcodebuild saw $secret" >>"$CALLS"
+done
 config="$(dirname "$0")/../repo/ios/Config/PillarSigning.local.xcconfig"
 if [ "$1" = archive ]; then
   cp "$config" "$FAKE/signing-at-archive" 2>/dev/null || : >"$FAKE/signing-at-archive"
@@ -292,6 +295,9 @@ for want in '<key>method</key><string>app-store-connect</string>' '<key>destinat
 done
 grep -qF automatic "$FAKE/export-options.plist" && fail "export options still ask for automatic signing"
 pass "upload exports with manual signing and the match profile, and uploads with the key"
+
+grep -qF '  xcodebuild saw' "$log" && fail "xcodebuild inherited a secret: $(grep -F '  xcodebuild saw' "$log")"
+pass "xcodebuild inherits neither the key nor the match settings"
 
 grep -qF "security delete-keychain $keychain" "$log" || fail "upload didn't delete the keychain"
 assert_cleaned "a passing upload"

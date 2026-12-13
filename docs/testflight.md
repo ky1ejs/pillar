@@ -4,7 +4,7 @@ The TestFlight workflow (`.github/workflows/testflight.yml`) builds main on GitH
 
 ## Uploads stay off until the setup below is done
 
-The workflow does nothing while the repository variable `TESTFLIGHT_READY` isn't `true`. Keep it off from the moment this signing change reaches main until step 7 below, so main doesn't go red on a run that lacks the match secrets or the workflow change:
+The workflow does nothing while the repository variable `TESTFLIGHT_READY` isn't `true`. It was `true` before this signing change, and the change touches `ios/`, so its own merge starts an upload. Set it to `false` **before** the change merges, and keep it off until step 7 below, so main doesn't go red on a run that lacks the match secrets or the workflow change:
 
 ```
 gh variable set TESTFLIGHT_READY --body false --repo ky1ejs/pillar
@@ -45,7 +45,7 @@ To be confirmed on the first run: the page describes users, and doesn't say whet
 
 ## Secrets
 
-All ten are secrets of the `testflight` environment, not repository secrets. The environment is limited to main, so no workflow on another branch can read them.
+All eleven are secrets of the `testflight` environment, not repository secrets. The environment is limited to main, so no workflow on another branch can read them.
 
 | Secret | What it is, and where its value comes from |
 |---|---|

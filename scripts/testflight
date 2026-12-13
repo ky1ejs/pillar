@@ -241,8 +241,12 @@ cmd_upload() {
   check_upload_settings
   trap on_upload_exit EXIT
   write_key
+  # The export reads the key file, so the key itself goes now. The match values go once match has run: with them
+  # anyone could clone and decrypt the distribution key, so no build tool or Swift package code inherits them.
+  unset APP_STORE_CONNECT_KEY
   make_keychain
   fetch_signing
+  unset MATCH_GIT_URL MATCH_GIT_TOKEN MATCH_PASSWORD
 
   (umask 077 && cat >"$SIGNING_CONFIG" <<EOF
 // Written by scripts/testflight upload for one archive, and deleted after it. Git ignores this file.

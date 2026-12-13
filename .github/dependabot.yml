@@ -23,6 +23,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A fastlane release waits a week before it is proposed: renew_signing leans on match's internals.
+    cooldown:
+      default-days: 7
   # No `swift` entry: Dependabot's swift ecosystem reads only a Package.swift, or a committed .xcodeproj or
   # .xcworkspace with its Package.resolved. The app's project is generated from ios/project.yml and never
   # committed, so an entry would fail every week. Bump GRDB, and any later Swift package, by hand in
