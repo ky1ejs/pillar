@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Prints the CI targets a change touches, one per line, in the order service, ios. Prints nothing when the change
+# touches no target, such as a docs-only change. CI's test-service and test-ios jobs (and apple-project and
+# build-image) run their tests only when this selects their target (decision 0038).
+#
+#   scripts/ci-changed BASE HEAD
+#
+# BASE and HEAD are commits (any revision git can resolve) in the git repository of the current directory. The
+# change is every file whose content differs between BASE and HEAD. On a pull request CI passes the PR's base and
+# the merge commit it tests, so the change is the PR's whole diff; on a push to main it passes the commit before
+# the push and the pushed commit.
+#
+# When the change can't be worked out, it selects every target and says why on stderr: no BASE, a BASE of all
+# zeros (a new branch), a BASE this clone doesn't have (a shallow clone, or a commit a force-push dropped), or a
+# BASE that isn't an ancestor of HEAD (a force-push). It fails open to "test everything", never to "test nothing".
+# Other git errors exit non-zero, so a CI step fails rather than skips.
+#
+# Runs under the bash 3.2 that macOS ships.
+set -euo pipefail
+
+TARGETS="service ios"
+
+# The mapping from paths to targets, in one place. A path selects the targets its first matching pattern lists;
+# a path no pattern matches selects none. Shared inputs come first, so they select both.
+targets_for() {
+  case "$1" in
+    # The API contract and what generates from it, this script, the workflow that runs the tests, the toolchain.
+    api/* | scripts/generate-api | scripts/ci-changed | .github/workflows/ci.yml | .tool-versions)
+      echo "service ios" ;;
+    # The service, its scripts, and the workflow that builds its image.
+    service/* | scripts/test-service | scripts/build | .github/workflows/image.yml)
+      echo "service" ;;
+    # The app, its scripts, its Xcode release, and the workflow and script of the apple-project check.
+    ios/* | scripts/test-ios | scripts/generate-ios-project | .xcode-version | \
+      .github/workflows/engineering-checks.yml | scripts/engineering/check-apple-project.sh)
+      echo "ios" ;;
+    *)
+      echo "" ;;
+  esac
+}
+
+everything() {
+  echo "ci-changed: $1, so every target is selected." >&2
+  for t in $TARGETS; do echo "$t"; done
+  exit 0
+}
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: scripts/ci-changed BASE HEAD" >&2
+  exit 2
+fi
+base=$1
+head=$2
+
+head_commit=$(git rev-parse --verify --quiet "$head^{commit}") || {
+  echo "ci-changed: HEAD $head is not a commit in this clone." >&2
+  exit 1
+}
+
+case "$base" in
+  "") everything "no base commit was given" ;;
+  *[!0]*) ;;
+  *) everything "the base is all zeros (a new branch)" ;;
+esac
+base_commit=$(git rev-parse --verify --quiet "$base^{commit}") ||
+  everything "the base $base is not in this clone (a shallow clone, or a force-push dropped it)"
+git merge-base --is-ancestor "$base_commit" "$head_commit" ||
+  everything "the base $base is not an ancestor of $head (a force-push)"
+
+# --no-renames lists a moved file under its old path and its new one, so moving a file out of a target selects it.
+changed=$(git -c core.quotePath=false diff --name-only --no-renames "$base_commit" "$head_commit")
+selected=""
+while IFS= read -r path; do
+  if [ -n "$path" ]; then selected="$selected $(targets_for "$path")"; fi
+done <<EOF
+$changed
+EOF
+
+for t in $TARGETS; do
+  case " $selected " in
+    *" $t "*) echo "$t" ;;
+  esac
+done
