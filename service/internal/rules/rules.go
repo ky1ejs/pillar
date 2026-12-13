@@ -403,7 +403,29 @@ var (
 		`|\b(and|to) save( (up to|on|big|more|[£$€]?\d)\b|[\p{P}\s]*$)|\bfrom [£$€] ?\d` +
 		`|` + offerEdge + `(discount|coupon|promo|voucher)|` + offerEdge + `(deals?|offers?|sales?)` + offerEnd +
 		`|\bfor less\b|\badd a (car|hotel|room|flight)\b)`)
+
+	// offerCompoundRe is an offer word after a hyphen ("e-voucher",
+	// "flash-sale", "hot-deals", "mega-discount"). Its first group is the
+	// word before the hyphen; hasOffer ignores the prefixes that only change
+	// the offer word's meaning (pre-sale, non-discounted, re-sale).
+	offerCompoundRe = regexp.MustCompile(`(?i)(?:^|[^\w-])(\w+)-(?:(?:discount|coupon|promo|voucher)|(?:deals?|offers?|sales?)(?:$|[^\w-]))`)
 )
+
+// hasOffer reports whether a subject has an offer phrase: offerRe, or an offer
+// word after a hyphen, unless the word before the hyphen is pre, non or re.
+func hasOffer(subject string) bool {
+	if offerRe.MatchString(subject) {
+		return true
+	}
+	for _, m := range offerCompoundRe.FindAllStringSubmatch(subject, -1) {
+		switch strings.ToLower(m[1]) {
+		case "pre", "non", "re":
+		default:
+			return true
+		}
+	}
+	return false
+}
 
 // notSignInWords name codes that are for something other than signing in. A
 // code form with any of them before the code, or in the three words after its
@@ -432,7 +454,7 @@ func isSignInCode(subject string) bool {
 	if purposeRe.MatchString(subject) {
 		return true
 	}
-	if offerRe.MatchString(subject) {
+	if hasOffer(subject) {
 		return false
 	}
 	for _, re := range codeForms {
@@ -469,7 +491,7 @@ func exception(subject string) (Reason, bool) {
 	switch {
 	case isSignInCode(subject):
 		return ReasonSignInCode, true
-	case bookingRe.MatchString(subject) && !offerRe.MatchString(subject):
+	case bookingRe.MatchString(subject) && !hasOffer(subject):
 		return ReasonBooking, true
 	}
 	return "", false

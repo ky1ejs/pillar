@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -491,13 +492,15 @@ func TestExceptionDetection(t *testing.T) {
 	}
 }
 
-// TestSubjectCorpus is the specification of DR rule 3's exceptions: one row per
-// subject, each with its sender and Gmail category, run through the whole
-// rules. Its sections follow docs/service.md, "Notification rules". Add a row
-// for every subject a review or a real misjudgement turns up, then change the
-// patterns and the docs until every row passes. Every sender is a stranger on
-// example.com, so only rule 3 and what follows it can decide.
-func TestSubjectCorpus(t *testing.T) {
+// corpusRow is one row of the subject corpus.
+type corpusRow struct {
+	subject, from, label string
+	want                 Decision
+}
+
+// subjectCorpus returns the corpus rows and the known-misjudgement rows. Both
+// TestSubjectCorpus and TestDocsExamples read them.
+func subjectCorpus() (rows, known []corpusRow) {
 	const (
 		plain   = "Example <alerts@example.com>"
 		noRepl  = "Example <noreply@example.com>"
@@ -509,11 +512,7 @@ func TestSubjectCorpus(t *testing.T) {
 	quiet := Decision{Silent, ReasonNoRule}
 	quietNoReply := Decision{Silent, ReasonNoReply}
 	quietBulk := Decision{Silent, ReasonBulkCategory}
-	type row struct {
-		subject, from, label string
-		want                 Decision
-	}
-	rows := []row{
+	rows = []corpusRow{
 		// Sign-in codes, purpose phrases: a purpose word, then code, passcode,
 		// PIN, password or link. Never vetoed.
 		{"Your verification code", noRepl, "", code},
@@ -705,6 +704,12 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your pre-sale booking is confirmed", noRepl, "", book},
 		{"Your non-discounted fare: booking confirmed", noRepl, "", book},
 		{"Your sale-room code is 4829", noRepl, "", code},
+		// An offer word after any other hyphen still vetoes.
+		{"Your booking is confirmed - claim your e-voucher", noRepl, "", quietNoReply},
+		{"Your booking is confirmed: e-coupon inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - flash-sale now on", noRepl, "", quietNoReply},
+		{"Your trip is confirmed - see today's hot-deals", noRepl, "", quietNoReply},
+		{"Your flight is confirmed - mega-discount on hotels", noRepl, "", quietNoReply},
 		{"Your re-booking is confirmed", noRepl, "", book},
 		{"Pre-booking confirmed for Friday", noRepl, "", book},
 		// Spellings of the fixed phrases.
@@ -808,7 +813,7 @@ func TestSubjectCorpus(t *testing.T) {
 	// do today. Each family has its sentence in docs/service.md, "What the
 	// patterns still get wrong". When a pattern improves, move the row up and
 	// expect the right answer.
-	known := []row{
+	known = []corpusRow{
 		// Extra alerts. A code for a thing that a purpose word names.
 		{"Your door access code: 4829", noRepl, "", code},
 		{"Your early access code", plain, promos, code},
@@ -887,6 +892,17 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your table for 4 on Saturday has been cancelled", noRepl, "", quietNoReply},
 		{"Your table at Example Kitchen tonight - reminder", noRepl, "", quietNoReply},
 	}
+	return rows, known
+}
+
+// TestSubjectCorpus is the specification of DR rule 3's exceptions: one row per
+// subject, each with its sender and Gmail category, run through the whole
+// rules. Its sections follow docs/service.md, "Notification rules". Add a row
+// for every subject a review or a real misjudgement turns up, then change the
+// patterns and the docs until every row passes. Every sender is a stranger on
+// example.com, so only rule 3 and what follows it can decide.
+func TestSubjectCorpus(t *testing.T) {
+	rows, known := subjectCorpus()
 	if len(rows) < 150 {
 		t.Fatalf("the corpus has %d rows, want at least 150", len(rows))
 	}
@@ -908,17 +924,16 @@ func TestSubjectCorpus(t *testing.T) {
 // TestDocsExamples ties the subjects quoted in docs/service.md, "Notification
 // rules", to the code. Each case is one quoted subject with the answer the
 // docs' sentence gives it. The test fails when the docs no longer quote the
-// subject, when the corpus above no longer holds it, or when the rules answer
-// it differently, so a sentence cannot change without the other two.
+// subject, when subjectCorpus holds no row for it with that answer, when the
+// rules answer it differently, when the docs word the answer the other way
+// (alert or stay silent), and when the docs quote a subject that has no case.
 func TestDocsExamples(t *testing.T) {
 	docs, err := os.ReadFile("../../../docs/service.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	corpus, err := os.ReadFile("rules_test.go")
-	if err != nil {
-		t.Fatal(err)
-	}
+	corpusRows, knownRows := subjectCorpus()
+	corpus := append(corpusRows, knownRows...)
 	cases := []struct {
 		sentence string
 		subject  string
@@ -965,6 +980,8 @@ func TestDocsExamples(t *testing.T) {
 		{"offer, closing ellipsis", "Your booking is confirmed - add a car to save…", ""},
 		{"hyphen joins words", "Your pre-sale booking is confirmed", ReasonBooking},
 		{"hyphen joins words", "Your sale-room code is 4829", ReasonSignInCode},
+		{"hyphen before an offer word", "Your booking is confirmed - claim your e-voucher", ""},
+		{"hyphen before an offer word", "Your flight is confirmed - mega-discount on hotels", ""},
 		{"not every save", "Your booking is confirmed - save time and check in online", ReasonBooking},
 		{"not every save", "Your reservation is confirmed. Save the date!", ReasonBooking},
 		// Known misjudgements, pinned at today's answer.
@@ -988,16 +1005,73 @@ func TestDocsExamples(t *testing.T) {
 	}
 	for _, c := range cases {
 		quoted := "`" + c.subject + "`"
-		if !strings.Contains(string(docs), quoted) {
+		at := strings.Index(string(docs), quoted)
+		if at < 0 {
 			t.Errorf("%s: docs/service.md no longer quotes %s", c.sentence, quoted)
+		} else if !strings.HasPrefix(c.sentence, "known") {
+			wantWord := "silent"
+			if c.want != "" {
+				wantWord = "alert"
+			}
+			if said := docsVerdict(string(docs), at, at+len(quoted)); said != wantWord {
+				t.Errorf("%s: docs/service.md says %s %s, the case expects %q", c.sentence, quoted, said, wantWord)
+			}
 		}
-		if !strings.Contains(string(corpus), `"`+c.subject+`"`) {
-			t.Errorf("%s: TestSubjectCorpus has no row for %q", c.sentence, c.subject)
+		inCorpus := false
+		for _, r := range corpus {
+			if r.subject == c.subject {
+				inCorpus = true
+			}
+		}
+		if !inCorpus {
+			t.Errorf("%s: subjectCorpus has no row for %q", c.sentence, c.subject)
 		}
 		if got, _ := exception(c.subject); got != c.want {
 			t.Errorf("%s: %q: got %q, want %q", c.sentence, c.subject, got, c.want)
 		}
 	}
+	// The other way: every quoted subject in the bullets has a case.
+	text := string(docs)
+	from := strings.Index(text, "**Sign-in codes.**")
+	to := strings.Index(text, "**No-reply senders:**")
+	if from < 0 || to < from {
+		t.Fatal("docs/service.md: cannot find the sign-in, booking and offer bullets")
+	}
+	have := map[string]bool{}
+	for _, c := range cases {
+		have[c.subject] = true
+	}
+	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(text[from:to], -1) {
+		q := m[1]
+		if strings.Contains(q, " ") && strings.ContainsAny(q[:1], "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789[") && !have[q] {
+			t.Errorf("docs/service.md quotes %q, which has no case in TestDocsExamples", q)
+		}
+	}
+}
+
+// docsVerdict returns "alert" or "silent": the word the docs give for the
+// quote at text[start:end]. It is the first of the two in the rest of the
+// quote's sentence (full stops inside backticks do not end it), else the
+// nearest one before the quote.
+func docsVerdict(text string, start, end int) string {
+	verdict := regexp.MustCompile(`alert|silent`)
+	stop, in := len(text), false
+	for i := end; i < len(text); i++ {
+		if text[i] == '`' {
+			in = !in
+		}
+		if !in && (text[i] == '\n' || (text[i] == '.' && (i+1 == len(text) || text[i+1] == ' '))) {
+			stop = i
+			break
+		}
+	}
+	if m := verdict.FindString(text[end:stop]); m != "" {
+		return m
+	}
+	if all := verdict.FindAllString(text[:start], -1); len(all) > 0 {
+		return all[len(all)-1]
+	}
+	return ""
 }
 
 func TestNoReply(t *testing.T) {
