@@ -22,6 +22,12 @@ def owner_only!(lane)
   if ENV["MATCH_GIT_URL"].to_s.strip.empty?
     UI.user_error!("MATCH_GIT_URL isn't set. Export the private match repo's URL first (docs/testflight.md).")
   end
+  # An Apple ID on more than one team would otherwise be asked to pick one, and a slip makes Pillar's certificate
+  # in another app's team.
+  if ENV["FASTLANE_TEAM_ID"].to_s.strip.empty?
+    UI.user_error!("FASTLANE_TEAM_ID isn't set. Set it to the team that owns #{APP_ID}, the testflight " \
+                   "environment's APPLE_TEAM_ID (docs/testflight.md).")
+  end
 end
 
 def days_option(options)

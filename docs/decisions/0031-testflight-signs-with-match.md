@@ -13,10 +13,10 @@
 - **The owner writes.** Three lanes in `ios/fastlane/Fastfile`, run from his Mac signed in with his Apple ID: `create_signing` the first time, `renew_signing` when the certificate is about to expire, and `check_signing_expiry`, which fails 30 days ahead. The two that write refuse to run on CI.
 - **The API key** only uploads, so it takes the least role Apple's [Roles and access](https://developer.apple.com/support/roles/) page gives "Upload builds" (docs/testflight.md says which, and what is still to confirm), not Admin.
 - **The project keeps automatic signing** (FOUNDING.md NFR-14), so Xcode and the mac studio's `app-store` tool work as before. Only the CI archive switches to manual signing, on its command line and in a git-ignored xcconfig it writes for that archive.
-- **Uploads are off** (`TESTFLIGHT_READY` not `true`) from this change's merge until the owner finishes the setup in docs/testflight.md, which includes the workflow change the loop may not make.
+- **Uploads are off** (`TESTFLIGHT_READY` not `true`) from this change's merge until the owner finishes the setup in docs/testflight.md. The workflow change ships with this decision, made by an agent at Kyle's request.
 
 **Reason.** Kyle: "I don't mind running match and logging in to do the certs etc, as long its handled for me". A key that can only upload, and a token that can only read one repo, reach far less than an Admin key if they leak. Cut already signs this way, so the pattern and its renewal routine are known.
 
-**What it costs.** A renewal by hand once a year: the distribution certificate lasts a year, and when it lapses every upload fails until the owner runs `renew_signing`. The read token expires too, on the date he gives it. New dependencies: Ruby, Bundler and fastlane (0032, 0033), and a `ruby/setup-ruby` step in the workflow. A second private repo to keep. The workflow change needs the owner, since the loop may not edit a workflow that reads a secret.
+**What it costs.** A renewal by hand once a year: the distribution certificate lasts a year, and when it lapses every upload fails until the owner runs `renew_signing`. The read token expires too, on the date he gives it. New dependencies: Ruby, Bundler and fastlane (0032, 0033), and a `ruby/setup-ruby` step in the workflow. A second private repo to keep.
 
 **Reopen if.** (proposed) Apple lets a key with less than Admin cloud-sign, so the match repo and its renewal could go; the yearly renewal is missed often enough to break uploads; or fastlane match stops being maintained.

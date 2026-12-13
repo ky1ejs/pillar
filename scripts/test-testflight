@@ -374,6 +374,8 @@ awk '
   END { if (lane != "" && writes && !owner) bad = bad " " lane; if (bad != "") { print bad; exit 1 } }
 ' "$ROOT/ios/fastlane/Fastfile" >"$tmp/lanes.out" || fail "Fastfile lanes that write without owner_only!:$(cat "$tmp/lanes.out")"
 grep -qF 'if ENV["CI"] || ENV["GITHUB_ACTIONS"]' "$ROOT/ios/fastlane/Fastfile" || fail "owner_only! no longer refuses CI"
+grep -qF 'if ENV["FASTLANE_TEAM_ID"].to_s.strip.empty?' "$ROOT/ios/fastlane/Fastfile" ||
+  fail "owner_only! no longer requires FASTLANE_TEAM_ID"
 pass "CI's path runs match read-only only, and the lanes that write refuse to run on CI"
 
 echo "test-testflight: passed"

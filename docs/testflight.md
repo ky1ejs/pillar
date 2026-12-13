@@ -63,14 +63,25 @@ All eleven are secrets of the `testflight` environment, not repository secrets. 
 
 ## The owner's lanes
 
-Three lanes in `ios/fastlane/Fastfile`, run from `ios/` on the owner's Mac with the pinned Ruby and gems (`mise install` and `bundle install` once, in the repo; see `AGENTS.md`). Each needs the match repo's URL in the environment first:
+Three lanes in `ios/fastlane/Fastfile`, run from `ios/` on the owner's Mac with the pinned Ruby and gems (`mise install` and `bundle install` once, in the repo; see `AGENTS.md`). Each needs the match repo's URL in the environment, and the two that write also need the team. Set them in a subshell, so they never reach a shell that later signs another app:
 
 ```
-cd ios
-export MATCH_GIT_URL=<the match repo's URL>
+(
+  cd ios
+  export MATCH_GIT_URL=<the match repo's URL> FASTLANE_TEAM_ID=<the APPLE_TEAM_ID secret's value>
+  bundle exec fastlane <lane>
+)
 ```
 
-`create_signing` and `renew_signing` make certificates and profiles in the Apple account, so they refuse to run on CI (`CI` or `GITHUB_ACTIONS` set). They sign in with your Apple ID, not an API key.
+`create_signing` and `renew_signing` make certificates and profiles in the Apple account, so they refuse to run on CI (`CI` or `GITHUB_ACTIONS` set), and refuse to run without `FASTLANE_TEAM_ID`. They sign in with your Apple ID, not an API key.
+
+### Keeping it apart from other apps' signing
+
+- **Its own match repo and passphrase.** Never point `MATCH_GIT_URL` at another app's match repo, and never reuse its passphrase. match keeps a passphrase in the login keychain under the repo's URL, so two repos' passphrases don't overwrite each other.
+- **Its own team, named.** `FASTLANE_TEAM_ID` makes match work in Pillar's team even when the Apple ID belongs to others.
+- **Nothing exported for good.** `MATCH_GIT_URL`, `MATCH_PASSWORD` and `FASTLANE_TEAM_ID` go in a subshell, as above, never in a shell profile. fastlane prefers these variables to a Matchfile's own values, so one left exported would send another app's match, even one whose Matchfile names its repo, to this repo, with this passphrase and team.
+- **Its own Ruby and gems.** `.tool-versions` and `vendor/bundle` belong to this checkout; nothing is installed for every project.
+- **Its own certificate.** `create_signing` makes one Apple Distribution certificate in Pillar's team. Apple allows only a few per team, so if that team also signs other apps through match, use their match repo's certificate instead of making a second one. Xcode's automatic signing and cloud-managed certificates are separate and untouched.
 
 ### `create_signing`: once, to set signing up
 
@@ -78,7 +89,7 @@ export MATCH_GIT_URL=<the match repo's URL>
 bundle exec fastlane create_signing
 ```
 
-- **Asks for:** your Apple ID (or set `FASTLANE_USER`), its password and the two-factor code; the team, if the Apple ID is on more than one (or set `FASTLANE_TEAM_ID`); a new passphrase for the match repo the first time (or set `MATCH_PASSWORD`), which match offers to keep in the login keychain; and git's credentials for the match repo, if git doesn't have them.
+- **Asks for:** your Apple ID (or set `FASTLANE_USER`), its password and the two-factor code; the team comes from `FASTLANE_TEAM_ID`; a new passphrase for the match repo the first time (or set `MATCH_PASSWORD`), which match offers to keep in the login keychain; and git's credentials for the match repo, if git doesn't have them.
 - **Writes:** in the Apple account, an Apple Distribution certificate and an App Store profile for `dev.kylejs.pillar`, named `match AppStore dev.kylejs.pillar`, each only if the match repo doesn't already hold a valid one; in the match repo, the certificate, its private key and the profile, encrypted with the passphrase, as a commit pushed to its default branch; on the Mac, the certificate and key in the login keychain and the profile installed for Xcode.
 
 ### `renew_signing`: once a year, when the expiry check fails
@@ -115,7 +126,7 @@ Once, in this order. The `testflight` environment already exists, limited to mai
    bundle install
    ```
 
-2. Create the private match repo, empty, under an account or organization of yours. Its name and URL go only in `MATCH_GIT_URL`, never in this repo. Then run `create_signing` as above, with `MATCH_GIT_URL` exported.
+2. Create the private match repo, empty, under an account or organization of yours. Its name and URL go only in `MATCH_GIT_URL`, never in this repo. Then run `create_signing` as above.
 
 3. Make the read token for CI: a fine-grained personal access token whose repository access is only the match repo, with Contents set to Read-only (GitHub adds Metadata read-only itself) and nothing else. Give it an expiry you will see coming, and note the date: CI stops fetching signing when it lapses.
 
@@ -143,45 +154,7 @@ Once, in this order. The `testflight` environment already exists, limited to mai
 
    `APP_STORE_CONNECT_ISSUER_ID`, `APPLE_TEAM_ID` and the four `PILLAR_*` secrets stay as they are.
 
-5. Apply this change to `.github/workflows/testflight.yml` and merge it. It adds a step that installs the pinned Ruby and gems, gives the upload step the three match secrets, and removes the step that revoked each run's development certificate, which no run makes any more. Save it as `testflight.patch` at the repo's root and run `git apply testflight.patch`. `ruby/setup-ruby` is pinned to the commit its v1.347.0 tag points to.
-
-   ```diff
-   --- a/.github/workflows/testflight.yml
-   +++ b/.github/workflows/testflight.yml
-   @@ -1,6 +1,6 @@
-    name: TestFlight
-    
-   -# Builds the app from main, signs it and uploads it to TestFlight, on GitHub's macOS runner (decision 0029).
-   +# Builds the app from main, signs it and uploads it to TestFlight, on GitHub's macOS runner (decisions 0029, 0031).
-    # It runs on a push to main that changes the app, once a month so TestFlight always holds a build younger than
-    # its 90-day limit, and by hand from the Actions tab. Never on a pull request: a pull request's code must not
-    # reach the signing key. docs/testflight.md lists the secrets and the one-time setup.
-   @@ -47,6 +47,10 @@
-            run: |
-              sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
-              xcodebuild -version
-   +      # The Ruby in .tool-versions, and the gems in Gemfile.lock (fastlane, for match), installed and cached.
-   +      - uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38 # v1.347.0
-   +        with:
-   +          bundler-cache: true
-          - name: Write the app's settings
-            env:
-              PILLAR_GOOGLE_IOS_CLIENT_ID: ${{ secrets.PILLAR_GOOGLE_IOS_CLIENT_ID }}
-   @@ -60,10 +64,7 @@
-              APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-              APP_STORE_CONNECT_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
-              APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-   +          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
-   +          MATCH_GIT_TOKEN: ${{ secrets.MATCH_GIT_TOKEN }}
-   +          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
-            run: scripts/testflight upload
-   -      - name: Revoke this run's development certificate
-   -        if: always()
-   -        env:
-   -          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
-   -          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-   -        run: scripts/testflight cleanup
-   ```
+5. Nothing to do: the workflow already installs the pinned Ruby and gems with `ruby/setup-ruby` and gives the upload step the three match secrets.
 
 6. Clear out what the old signing left. No secret becomes unused: every one the workflow read before, it still reads, and step 4 replaced the key's two. Revoke the old key in App Store Connect if it was made only for this workflow, and revoke any development certificate named "Created via API" that an earlier run left in Certificates, Identifiers & Profiles.
 
