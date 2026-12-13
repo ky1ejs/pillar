@@ -13,7 +13,7 @@ scripts/test-check-lfs
 scripts/engineering/check-lfs.sh
 
 # ios/Package.resolved pins what ios/project.yml names: each package there with an exactVersion has a pin at that
-# version. (CI's job runs the node test above; this part needs jq, so run it locally.)
+# version. This part runs only where jq is installed.
 if command -v jq >/dev/null; then
   awk '/^packages:/ {p=1; next} /^[^ #]/ {p=0} p && /^  [A-Za-z]/ {gsub(/[: ]/, ""); name=$0} p && /url:/ {url=$2} p && /exactVersion:/ {print url, $2}' ios/project.yml \
     | while read -r url version; do
