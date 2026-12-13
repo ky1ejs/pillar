@@ -1,0 +1,69 @@
+name: TestFlight
+
+# Builds the app from main, signs it and uploads it to TestFlight, on GitHub's macOS runner (decision 0029).
+# It runs on a push to main that changes the app, once a month so TestFlight always holds a build younger than
+# its 90-day limit, and by hand from the Actions tab. Never on a pull request: a pull request's code must not
+# reach the signing key. docs/testflight.md lists the secrets and the one-time setup.
+#
+# The secrets live in the testflight environment, which only main can use, so no workflow on another branch can
+# read them. The job runs only once the repository variable TESTFLIGHT_READY is true, which the setup sets after
+# limiting that environment: a job that names a missing environment creates it open to every branch.
+
+on:
+  push:
+    branches: [ main ]
+    # The app and the Xcode it builds with. A change to the scripts or this workflow alone waits for the next
+    # app change, the monthly run or a run by hand.
+    paths:
+      - 'ios/**'
+      - '.xcode-version'
+  schedule:
+    # 09:23 UTC on the 1st of each month.
+    - cron: '23 9 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One upload at a time, and never cancelled halfway: a newer push waits for the running upload.
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    if: vars.TESTFLIGHT_READY == 'true'
+    # The Xcode 27 image, as CI's test-ios job uses. .xcode-version picks the Xcode release on it.
+    runs-on: xcode-27
+    environment: testflight
+    # Swift packages resolve from ios/project.yml's exact pins; their own dependencies float within their
+    # manifests' ranges until a Package.resolved is committed (PILLAR-31).
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
+          xcodebuild -version
+      - name: Write the app's settings
+        env:
+          PILLAR_GOOGLE_IOS_CLIENT_ID: ${{ secrets.PILLAR_GOOGLE_IOS_CLIENT_ID }}
+          PILLAR_GOOGLE_URL_SCHEME: ${{ secrets.PILLAR_GOOGLE_URL_SCHEME }}
+          PILLAR_GOOGLE_SERVER_CLIENT_ID: ${{ secrets.PILLAR_GOOGLE_SERVER_CLIENT_ID }}
+          PILLAR_SERVICE_BASE_URL: ${{ secrets.PILLAR_SERVICE_BASE_URL }}
+        run: scripts/testflight config
+      - name: Build, sign and upload
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/testflight upload
+      - name: Revoke this run's development certificate
+        if: always()
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: scripts/testflight cleanup

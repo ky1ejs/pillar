@@ -1,0 +1,326 @@
+#!/usr/bin/env bash
+# Builds the app from this checkout, signs it and uploads it to TestFlight, with an App Store Connect API key.
+# The TestFlight workflow (.github/workflows/testflight.yml) runs it on GitHub's macOS runner; docs/testflight.md
+# says what it needs and why.
+#
+# Usage:
+#   scripts/testflight config    Writes ios/Config/Pillar.local.xcconfig from the PILLAR_* variables below.
+#   scripts/testflight upload    Generates the project, archives the Release build, signs it and uploads it.
+#   scripts/testflight cleanup   Revokes the development certificate the upload's archive made, and deletes the
+#                                key file. The workflow runs it after upload whether or not upload passed.
+#
+# Environment for config (each is one setting of ios/Config/Pillar.xcconfig, which says what it is):
+#   PILLAR_GOOGLE_IOS_CLIENT_ID, PILLAR_GOOGLE_URL_SCHEME, PILLAR_GOOGLE_SERVER_CLIENT_ID, PILLAR_SERVICE_BASE_URL
+#   PILLAR_SERVICE_BASE_URL is the plain URL, https:// and all: this script writes it the way an xcconfig needs.
+#
+# Environment for upload and cleanup:
+#   APP_STORE_CONNECT_KEY_ID     The API key's ID.
+#   APP_STORE_CONNECT_ISSUER_ID  The issuer ID shown above the key list in App Store Connect.
+#   APP_STORE_CONNECT_KEY        The contents of the key's .p8 file. The key needs the Admin role: Apple lets no
+#                                lesser key make certificates or cloud-sign.
+#   APPLE_TEAM_ID                The team the app is signed for.
+#
+# Signing is Xcode's automatic signing with the key (-allowProvisioningUpdates), as the mac studio's app-store
+# tool does it: Xcode registers the bundle ID and its capabilities and makes the profiles, and the distribution
+# certificate is cloud-managed, so its private key stays with Apple. Xcode picks the next free build number
+# itself (manageAppVersionAndBuildNumber), so nothing in the repo is bumped.
+#
+# The archive is signed for development first, and a fresh runner has no development certificate, so each
+# archive makes one through the key. An account holds only so many, so cleanup revokes the ones this run made:
+# the "Apple Development" certificates in the keychain whose serial wasn't there before the archive. It revokes
+# nothing else, and only on GitHub Actions: on a Mac someone uses, another certificate could appear in the
+# keychain during the archive, and Xcode makes none when one is already there.
+#
+# Files go in $RUNNER_TEMP/pillar-testflight on CI, or ios/build/testflight locally (git ignores ios/build).
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+IOS="$ROOT/ios"
+BUILD="$IOS/build"
+WORK="${RUNNER_TEMP:-$BUILD}/pillar-testflight"
+LOCAL_CONFIG="$IOS/Config/Pillar.local.xcconfig"
+KEY_FILE="$WORK/AuthKey.p8"
+CERTS_BEFORE="$WORK/dev-certs-before"
+API=https://api.appstoreconnect.apple.com
+
+log() { echo "testflight: $*" >&2; }
+die() { echo "testflight: error: $*" >&2; exit 1; }
+
+need_tools() {
+  local tool
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null || die "$tool isn't on PATH."
+  done
+}
+
+# require <name>...: each variable is set, non-empty and one line.
+require() {
+  local name value
+  for name in "$@"; do
+    value="${!name:-}"
+    [ -n "$value" ] || die "$name isn't set. docs/testflight.md lists the secrets the workflow needs."
+    case "$value" in
+      *$'\n'*) die "$name has more than one line." ;;
+    esac
+  done
+}
+
+# mask <value>: on GitHub Actions, hides a value derived from a secret, since only the secret itself is masked.
+mask() {
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    echo "::add-mask::$1"
+  fi
+}
+
+# --- config ---------------------------------------------------------------------------------------------------
+
+cmd_config() {
+  require PILLAR_GOOGLE_IOS_CLIENT_ID PILLAR_GOOGLE_URL_SCHEME PILLAR_GOOGLE_SERVER_CLIENT_ID PILLAR_SERVICE_BASE_URL
+  local ios_id="$PILLAR_GOOGLE_IOS_CLIENT_ID" scheme="$PILLAR_GOOGLE_URL_SCHEME"
+  local server_id="$PILLAR_GOOGLE_SERVER_CLIENT_ID" url="$PILLAR_SERVICE_BASE_URL" suffix=.apps.googleusercontent.com
+
+  # The same checks the app makes at launch, so a wrong secret fails here and not on the phone.
+  case "$ios_id" in *"$suffix") ;; *) die "PILLAR_GOOGLE_IOS_CLIENT_ID doesn't end in $suffix." ;; esac
+  case "$server_id" in *"$suffix") ;; *) die "PILLAR_GOOGLE_SERVER_CLIENT_ID doesn't end in $suffix." ;; esac
+  [ "$scheme" = "com.googleusercontent.apps.${ios_id%"$suffix"}" ] ||
+    die "PILLAR_GOOGLE_URL_SCHEME isn't PILLAR_GOOGLE_IOS_CLIENT_ID reversed (com.googleusercontent.apps.<ID's first part>)."
+  case "$url" in
+    https://?*) ;;
+    *) die "PILLAR_SERVICE_BASE_URL doesn't start with https://." ;;
+  esac
+  # An xcconfig reads $ as the start of a setting and // as a comment, so a value holding either would change.
+  local name
+  for name in PILLAR_GOOGLE_IOS_CLIENT_ID PILLAR_GOOGLE_URL_SCHEME PILLAR_GOOGLE_SERVER_CLIENT_ID PILLAR_SERVICE_BASE_URL; do
+    case "${!name}" in
+      *'$'* | *[[:space:]]*) die "$name holds a \$ or a space, which an xcconfig can't carry." ;;
+    esac
+  done
+  case "${url#https://}" in
+    *//*) die "PILLAR_SERVICE_BASE_URL holds // after https://." ;;
+  esac
+  local escaped="https:/\$()/${url#https://}"
+  mask "$escaped"
+
+  if [ -e "$LOCAL_CONFIG" ] && [ "${CI:-}" != true ]; then
+    die "$LOCAL_CONFIG already exists. Move it aside first: config writes a new one."
+  fi
+  umask 077
+  cat >"$LOCAL_CONFIG" <<EOF
+// Written by scripts/testflight config. Git ignores this file.
+PILLAR_GOOGLE_IOS_CLIENT_ID = $ios_id
+PILLAR_GOOGLE_URL_SCHEME = $scheme
+PILLAR_GOOGLE_SERVER_CLIENT_ID = $server_id
+PILLAR_SERVICE_BASE_URL = $escaped
+EOF
+  log "wrote ios/Config/Pillar.local.xcconfig"
+}
+
+# --- App Store Connect API ------------------------------------------------------------------------------------
+
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+# An ES256 signature of stdin with the key at $1, as a JWT wants it: r and s, 32 bytes each, not the DER sequence
+# openssl writes. asn1parse prints each integer in hex without its leading zero bytes, so each is padded back.
+es256() {
+  local ints r s hex
+  ints="$(openssl dgst -sha256 -sign "$1" -binary | openssl asn1parse -inform DER | awk -F: '/INTEGER/ { print $NF }')"
+  r="$(printf '%s\n' "$ints" | sed -n 1p | tr -d '[:space:]')"
+  s="$(printf '%s\n' "$ints" | sed -n 2p | tr -d '[:space:]')"
+  [ -n "$r" ] && [ -n "$s" ] && [ ${#r} -le 64 ] && [ ${#s} -le 64 ] || die "couldn't sign with the API key."
+  r="$(printf '%64s' "$r" | tr ' ' 0)"
+  s="$(printf '%64s' "$s" | tr ' ' 0)"
+  hex="$r$s"
+  printf '%b' "$(printf '%s' "$hex" | sed 's/../\\x&/g')" | b64url
+}
+
+# A token for App Store Connect's API, good for 10 minutes.
+token() {
+  local now header payload sig
+  now="$(date +%s)"
+  header="$(printf '{"alg":"ES256","kid":"%s","typ":"JWT"}' "$APP_STORE_CONNECT_KEY_ID" | b64url)"
+  payload="$(printf '{"iss":"%s","iat":%d,"exp":%d,"aud":"appstoreconnect-v1"}' \
+    "$APP_STORE_CONNECT_ISSUER_ID" "$now" $((now + 600)) | b64url)"
+  # Its own assignment, so a failed signature stops here rather than sending an unsigned token.
+  sig="$(printf '%s.%s' "$header" "$payload" | es256 "$KEY_FILE")" || return 1
+  [ -n "$sig" ] || return 1
+  printf '%s.%s.%s' "$header" "$payload" "$sig"
+}
+
+# api <METHOD> <path>: the response body on stdout. The token goes to curl in a file, not on its command line.
+api() {
+  local method="$1" path="$2" code out="$WORK/response" auth="$WORK/auth" jwt
+  # Its own assignment: inside printf's arguments a failed token would go unnoticed.
+  jwt="$(token)" || { log "couldn't make an API token from the key."; return 1; }
+  (umask 077 && printf 'Authorization: Bearer %s\n' "$jwt" >"$auth") || return 1
+  code="$(curl -q --proto '=https' --tlsv1.2 -sS -g --max-time 60 -o "$out" -w '%{http_code}' \
+    -X "$method" -H @"$auth" -H 'Accept: application/json' "$API$path")" || {
+    rm -f "$auth"
+    log "couldn't reach App Store Connect."
+    return 1
+  }
+  rm -f "$auth"
+  case "$code" in
+    2??) cat "$out"; return 0 ;;
+  esac
+  log "App Store Connect said $code to $method ${path%%\?*}:"
+  jq -r '.errors[]? | "  " + (.title // "") + ": " + (.detail // "")' "$out" >&2 2>/dev/null || true
+  return 1
+}
+
+write_key() {
+  require APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APPLE_TEAM_ID
+  [ -n "${APP_STORE_CONNECT_KEY:-}" ] || die "APP_STORE_CONNECT_KEY isn't set. docs/testflight.md lists the secrets the workflow needs."
+  mkdir -p "$WORK"
+  (umask 077 && printf '%s\n' "$APP_STORE_CONNECT_KEY" >"$KEY_FILE")
+  openssl pkey -in "$KEY_FILE" -noout 2>/dev/null ||
+    die "APP_STORE_CONNECT_KEY isn't a private key. It is the whole .p8 file, BEGIN and END lines included."
+}
+
+# --- development certificates ---------------------------------------------------------------------------------
+
+# A serial as App Store Connect and openssl can both be compared: upper case, no leading zeros.
+norm_serial() { tr '[:lower:]' '[:upper:]' | sed -e 's/^SERIAL=//' -e 's/^0*//'; }
+
+# The serial of every "Apple Development" certificate in the keychain, one a line, sorted. Fails when the
+# keychain can't be read: an empty answer then would make every certificate look new to cleanup.
+dev_cert_serials() {
+  local pems="$WORK/dev-certs.pem" dir="$WORK/dev-certs" f status=0
+  security find-certificate -a -c "Apple Development" -p >"$pems" 2>/dev/null || status=$?
+  # 44 is security's "not found": no development certificate yet.
+  case "$status" in
+    0) ;;
+    44) : >"$pems" ;;
+    *) log "couldn't read the keychain (security exited $status)."; return 1 ;;
+  esac
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  awk -v dir="$dir" '/-----BEGIN CERTIFICATE-----/ { n++ } n { print > (dir "/" n ".pem") }' "$pems"
+  for f in "$dir"/*.pem; do
+    [ -e "$f" ] || continue
+    openssl x509 -in "$f" -noout -serial | norm_serial
+  done | sort -u
+}
+
+# --- upload ---------------------------------------------------------------------------------------------------
+
+# xcodebuild's output, through xcbeautify when it's there, which keeps the log to warnings, errors and steps.
+xcode() {
+  if command -v xcbeautify >/dev/null; then
+    xcodebuild "$@" 2>&1 | xcbeautify --quiet --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)"
+  else
+    xcodebuild "$@"
+  fi
+}
+
+cmd_upload() {
+  need_tools xcodebuild security openssl plutil jq curl
+  [ -f "$LOCAL_CONFIG" ] ||
+    die "ios/Config/Pillar.local.xcconfig doesn't exist, so the build would ship with sign-in off. Run scripts/testflight config first."
+  write_key
+  local signing=(-allowProvisioningUpdates -authenticationKeyPath "$KEY_FILE"
+    -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID")
+
+  # Before the archive, so cleanup can tell which certificates the archive made. Written only when the keychain
+  # was read, so cleanup never compares against an empty list it couldn't vouch for.
+  local before
+  before="$(dev_cert_serials)" || die "couldn't list the keychain's development certificates, so nothing was built."
+  printf '%s\n' "$before" >"$CERTS_BEFORE"
+
+  "$ROOT/scripts/generate-ios-project"
+
+  local archive="$WORK/Pillar.xcarchive"
+  rm -rf "$archive"
+  log "archiving the Release build"
+  xcode archive -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
+    -destination 'generic/platform=iOS' -archivePath "$archive" -derivedDataPath "$BUILD/ArchiveDerivedData" \
+    "${signing[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID"
+
+  # The build carries the values from the local xcconfig, or sign-in is off on the phone. Checked in the
+  # archive itself, so it can't pass on the xcconfig alone. The values aren't printed.
+  local plist="$archive/Products/Applications/Pillar.app/Info.plist" key value
+  [ -f "$plist" ] || die "the archive has no Pillar.app."
+  for key in PillarGoogleClientID PillarGoogleURLScheme PillarGoogleServerClientID PillarServiceBaseURL; do
+    value="$(plutil -extract "$key" raw -o - "$plist" 2>/dev/null || true)"
+    [ -n "$value" ] || die "the archived app's $key is empty, so nothing was uploaded. Check ios/Config/Pillar.local.xcconfig."
+  done
+
+  local options="$WORK/ExportOptions.plist"
+  cat >"$options" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>method</key><string>app-store-connect</string>
+  <key>destination</key><string>upload</string>
+  <key>signingStyle</key><string>automatic</string>
+  <key>teamID</key><string>$APPLE_TEAM_ID</string>
+  <key>manageAppVersionAndBuildNumber</key><true/>
+  <key>uploadSymbols</key><true/>
+</dict>
+</plist>
+EOF
+  log "signing and uploading to App Store Connect"
+  xcode -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$WORK/export" "${signing[@]}"
+  log "uploaded. TestFlight shows the build once Apple has processed it."
+}
+
+# --- cleanup --------------------------------------------------------------------------------------------------
+
+cmd_cleanup() {
+  local failed=0
+  if [ "${GITHUB_ACTIONS:-}" != true ]; then
+    log "not on GitHub Actions, so no certificate is revoked. Revoke one this run made in Certificates, Identifiers & Profiles."
+  elif [ ! -f "$CERTS_BEFORE" ]; then
+    log "upload didn't reach the archive, so there's no certificate to revoke."
+  elif [ ! -f "$KEY_FILE" ]; then
+    log "no key file, so the certificates can't be revoked."
+    failed=1
+  else
+    need_tools security openssl jq curl
+    local serial body id type count=0 after
+    if ! after="$(dev_cert_serials)"; then
+      after=""
+      failed=1
+    fi
+    while read -r serial; do
+      [ -n "$serial" ] || continue
+      grep -qxF "$serial" "$CERTS_BEFORE" && continue
+      # The account's certificates (the first 200), matched on the serial here rather than with the API's
+      # filter, so a serial written with or without leading zeros still matches.
+      if ! body="$(api GET "/v1/certificates?fields[certificates]=serialNumber,certificateType&limit=200")"; then
+        failed=1
+        continue
+      fi
+      id="$(printf '%s' "$body" | jq -r --arg s "$serial" '
+        [.data[] | select((.attributes.serialNumber // "" | ascii_upcase | sub("^0+"; "")) == $s)] | first | .id // empty')"
+      if [ -z "$id" ]; then
+        log "no certificate in the account has serial $serial; nothing to revoke for it."
+        continue
+      fi
+      type="$(printf '%s' "$body" | jq -r --arg id "$id" '.data[] | select(.id == $id) | .attributes.certificateType')"
+      case "$type" in
+        DEVELOPMENT | IOS_DEVELOPMENT) ;;
+        *)
+          log "certificate $id is $type, not a development certificate; left alone."
+          continue
+          ;;
+      esac
+      if api DELETE "/v1/certificates/$id" >/dev/null; then
+        log "revoked the development certificate this run made ($id)."
+        count=$((count + 1))
+      else
+        failed=1
+      fi
+    done <<<"$after"
+    [ "$count" -gt 0 ] || [ "$failed" = 1 ] || log "the archive made no new development certificate."
+  fi
+  rm -f "$KEY_FILE" "$WORK/auth"
+  [ "$failed" = 0 ] || die "a certificate this run made may still be in the account. Revoke it in Certificates, Identifiers & Profiles."
+}
+
+case "${1:-}" in
+  config) cmd_config ;;
+  upload) cmd_upload ;;
+  cleanup) cmd_cleanup ;;
+  *) die "usage: scripts/testflight config | upload | cleanup" ;;
+esac
