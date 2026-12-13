@@ -1,16 +1,12 @@
 # Loop settings for ky1ejs/pillar
 
-Repo-wide settings for the agent loop. Each value carries its source in square brackets.
+Repo-wide settings for the agent loop. Each value carries its source in square brackets. A harness setting that would only repeat the harness's default (branch prefix `loop/`, worktree prefix `loop-`, media branch `loop-media`, CI required) is left out, so a later change to the default reaches this repo; an intake copies the lines here into the run's locked `GOAL.md`, and a change here reaches a running goal only when Kyle makes the same edit to its `GOAL.md` (the run's STATUS lists where the two differ).
 
 ## Harness settings
 
 - main-branch: main [inferred: git]
-- branch-prefix: loop/ [default]
-- worktree-prefix: loop- [default]
-- media-branch: loop-media [default; FOUNDING.md defaults]
 - merging-deploys: yes [given: FOUNDING.md decision 5]
 - may-merge-deploys: yes [given: FOUNDING.md decision 5, "merging deploys automatically"]
-- require-ci: yes [default]
 - deny: `app-store[[:space:]]+register-device` [given: FOUNDING.md decision 5, registering devices is blocked]
 - deny: `homelab[[:space:]]+deploy` [given: FOUNDING.md decision 5, the NAS is Kyle's]
 - deny: `docker[[:space:]].*(-H|--host|--context)[[:space:]=]` [given: FOUNDING.md decision 5, no docker against the NAS]
@@ -25,13 +21,13 @@ Repo-wide settings for the agent loop. Each value carries its source in square b
 - Agent guidance: AGENTS.md at the repo root, written by the first task [given: FOUNDING.md defaults]
 - Build and test, service: `nix shell nixpkgs#go -c scripts/test-service` (go build, go vet, go test -race) [given: FOUNDING.md; answered: Go through nix shell]
 - Build and test, app: `scripts/test-ios` (xcodegen, then xcodebuild test) [given: FOUNDING.md]
-- Other checks: `node --test .github/scripts/auto-approve.test.cjs`; `bash scripts/engineering/check-actions-pinned.sh`; `bash scripts/engineering/check-apple-project.sh` [inferred: workflows]
+- Other checks: `scripts/test-scripts` (runs `node --test .github/scripts/review-gate.test.cjs` and the LFS check, among others); `bash scripts/engineering/check-actions-pinned.sh`; `bash scripts/engineering/check-apple-project.sh` [inferred: workflows]
 - Merge method: merge commits (`gh pr merge <n> --merge --match-head-commit <sha>`) [given: FOUNDING.md defaults]
-- Approvals: main needs one approval; the auto-approve workflow gives it through kylejs-bot for pushes from Kyle's account, once Kyle sets kylejs-bot up (FOUNDING.md setup checklist); until then no pull request of Kyle's or the loop's can be approved or merged, and the loop raises a decision for it (docs/approvals.md, Requirements) [given: docs/approvals.md]
+- Approvals: main needs one approval after the latest push and a passing `review-gate` status. The review gate (`review-gate.yml`, `.github/scripts/review-gate.cjs`, decision 0028) passes a pull request whose every push came from an admin's account, Kyle's and so the loop's, and kylejs-bot then approves it. When the gate stays pending on the loop's pull request, follow "When it doesn't pass" in docs/approvals.md; if that doesn't clear it, raise a decision [given: docs/approvals.md]
 - Reverts when main breaks: no, ask [given]
 - Worktrees: beside the main checkout, prefix `loop-`; branch `loop/<goal>/pillar-<n>` [default; Orca guide for the branch's ending]
 - PR media: `loop-media` branch, fixture mail only [given]
-- CI: required checks test-scripts, test-service, test-ios, build-image, actions-pinned, apple-project, loop-review. `publish-image` runs cancelled after quick merges are expected, not a red main [given]
+- CI: required checks test-scripts, test-service, test-ios, build-image, actions-pinned, apple-project, review-gate (from the GitHub Actions app). Branches needn't be up to date with main. `publish-image` runs cancelled after quick merges are expected, not a red main [given; ruleset read 2026-12-13]
 - Ask first: adding a dependency beyond the approved list (GRDB, GoogleSignIn-iOS, Bugger 2.0.0, XcodeGen, modernc.org/sqlite); changing OAuth scopes; changing the egress list beyond Google, APNs and orca-api.fly.dev; any change to the deploy workflow or sandbox config; anything in the homelab repo [given: FOUNDING.md decision 5; answered]
 - Never: write `.github/workflows`; sign in to a real account; touch the NAS; put real mail, tokens or addresses in the repo, PRs or media [given]
 
