@@ -1,0 +1,8 @@
+# fastlane match: where the app's signing certificate and profile live (decision 0031, docs/testflight.md).
+#
+# The match repo is private, and its URL is never written here, because this repo is public. match reads it from
+# MATCH_GIT_URL, and the passphrase the files are encrypted with from MATCH_PASSWORD. On CI they are secrets of
+# the testflight environment; on the owner's Mac, export them before running a lane.
+storage_mode("git")
+type("appstore")
+app_identifier(["dev.kylejs.pillar"])

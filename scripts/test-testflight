@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Tests scripts/testflight on Linux or macOS, against stand-ins for xcodebuild, xcodegen, security, plutil and
-# curl: the xcconfig it writes and refuses to write, its API tokens against openssl's own verify, what it asks of
-# xcodebuild, and which certificates cleanup revokes. It can't check that Xcode or Apple's API still answer as
-# the stand-ins do; docs/testflight.md says what only a real run shows.
+# Tests scripts/testflight on Linux or macOS, against stand-ins for match (through bundle), xcodebuild, xcodegen,
+# security and plutil: the xcconfig it writes and refuses to write, the settings upload refuses to start without,
+# how it calls match and xcodebuild, and that the temporary keychain, the key file and the signing xcconfig are gone
+# when it exits, passed or failed. It also checks that nothing CI runs can make, renew or revoke a certificate or a
+# profile. It can't check that Xcode, match or Apple still answer as the stand-ins do; docs/testflight.md says what
+# only a real run shows.
 #
-# Needs bash, openssl and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
+# Needs bash and openssl. scripts/test-scripts runs it. Exits 1 on the first failed check.
 #
 # The stand-ins are written in single quotes, to expand when they run.
 # shellcheck disable=SC2016
@@ -25,6 +27,7 @@ cp "$SCRIPT" "$ROOT/scripts/generate-ios-project" "$repo/scripts/"
 cp "$ROOT/ios/project.yml" "$repo/ios/"
 script="$repo/scripts/testflight"
 local_config="$repo/ios/Config/Pillar.local.xcconfig"
+signing_config="$repo/ios/Config/PillarSigning.local.xcconfig"
 
 fake="$tmp/bin"
 log="$tmp/calls"
@@ -36,6 +39,7 @@ unset CI GITHUB_ACTIONS PILLAR_FETCH_XCODEGEN
 export RUNNER_TEMP="$tmp/runner"
 mkdir -p "$RUNNER_TEMP"
 work="$RUNNER_TEMP/pillar-testflight"
+keychain="$work/pillar-signing.keychain-db"
 
 # --- config ---------------------------------------------------------------------------------------------------
 
@@ -76,79 +80,62 @@ out="$(GITHUB_ACTIONS=true CI=true "$script" config 2>/dev/null)"
 grep -qxF '::add-mask::https:/$()/pillar.example.ts.net' <<<"$out" || fail "config didn't mask the escaped URL: $out"
 pass "config masks the escaped URL on GitHub Actions"
 
-# --- API tokens -----------------------------------------------------------------------------------------------
-
-openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out "$tmp/key.p8"
-openssl pkey -in "$tmp/key.p8" -pubout -out "$tmp/pub.pem"
-export APP_STORE_CONNECT_KEY_ID=ABCDE12345 APP_STORE_CONNECT_ISSUER_ID=57246542-96fe-1a63-e053-0824d011072a
-export APPLE_TEAM_ID=TEAM123456
-APP_STORE_CONNECT_KEY="$(cat "$tmp/key.p8")"
-export APP_STORE_CONNECT_KEY
-
-b64d() {
-  local s="$1"
-  s="$(printf '%s' "$s" | tr '_-' '/+')"
-  while [ $((${#s} % 4)) -ne 0 ]; do s="$s="; done
-  printf '%s' "$s" | openssl base64 -d -A
-}
-der_int() {
-  local h="$1"
-  while [ "${h:0:2}" = 00 ] && [ ${#h} -gt 2 ]; do h="${h:2}"; done
-  case "${h:0:1}" in [89a-f]) h="00$h" ;; esac
-  printf '02%02x%s' $((${#h} / 2)) "$h"
-}
-raw_to_der() {
-  local hex r s body
-  hex="$(od -An -v -tx1 | tr -d ' \n')"
-  [ ${#hex} -eq 128 ] || fail "signature is $((${#hex} / 2)) bytes, not 64"
-  r="$(der_int "${hex:0:64}")"
-  s="$(der_int "${hex:64:64}")"
-  body="$r$s"
-  printf '%b' "$(printf '30%02x%s' $((${#body} / 2)) "$body" | sed 's/../\\x&/g')"
-}
-
-(
-  # The script's functions, without running a command. Through a file, as bash 3.2 can't source <(...).
-  sed '/^case "\${1:-}" in$/,$d' "$script" >"$tmp/testflight-lib.sh"
-  # shellcheck source=/dev/null
-  . "$tmp/testflight-lib.sh"
-  # WORK and KEY_FILE come from the sourced script.
-  # shellcheck disable=SC2153
-  mkdir -p "$WORK"
-  cp "$tmp/key.p8" "$KEY_FILE"
-  # Sign until some r or s has a leading zero byte, which es256 must pad back (about 1 in 128 signatures), so
-  # the padding is always exercised. Every signature on the way must verify.
-  padded=0 i=0
-  while [ "$padded" = 0 ]; do
-    i=$((i + 1))
-    [ "$i" -le 5000 ] || fail "5000 signatures and none had a leading zero byte"
-    t="$(token)"
-    h="${t%%.*}"; rest="${t#*.}"; p="${rest%%.*}"; sig="${rest#*.}"
-    raw="$(b64d "$sig" | od -An -v -tx1 | tr -d ' \n')"
-    case "${raw:0:2}${raw:64:2}" in 00* | ??00) padded=1 ;; esac
-    b64d "$sig" | raw_to_der >"$tmp/sig.der"
-    printf '%s.%s' "$h" "$p" | openssl dgst -sha256 -verify "$tmp/pub.pem" -signature "$tmp/sig.der" >/dev/null ||
-      fail "token $i: openssl doesn't verify its signature"
-  done
-  [ "$(b64d "$h" | jq -r '.alg + " " + .kid + " " + .typ')" = "ES256 ABCDE12345 JWT" ] || fail "token header: $(b64d "$h")"
-  b64d "$p" | jq -e '.aud == "appstoreconnect-v1" and .iss == "57246542-96fe-1a63-e053-0824d011072a" and (.exp - .iat) == 600' >/dev/null ||
-    fail "token payload: $(b64d "$p")"
-)
-pass "tokens verify, one of them padded, with the right header and claims"
-
 # --- stand-ins ------------------------------------------------------------------------------------------------
 
-# Two development certificates: one there before the archive, one the archive makes.
-cert() { openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj "/CN=$1" -days 1 -set_serial "$2" 2>/dev/null; }
-cert "Apple Development: old" 0x00AB12 >"$FAKE/old.pem"
-cert "Apple Development: Created via API" 0x0C0FFEE1 >"$FAKE/new.pem"
-cat "$FAKE/old.pem" >"$FAKE/keychain.pem"
+openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out "$tmp/key.p8"
+good_upload() {
+  export APP_STORE_CONNECT_KEY_ID=ABCDE12345 APP_STORE_CONNECT_ISSUER_ID=57246542-96fe-1a63-e053-0824d011072a
+  export APPLE_TEAM_ID=TEAM123456
+  APP_STORE_CONNECT_KEY="$(cat "$tmp/key.p8")"
+  export APP_STORE_CONNECT_KEY
+  export MATCH_GIT_URL=https://git.example.com/example/signing.git MATCH_GIT_TOKEN=example-read-token
+  export MATCH_PASSWORD=example-passphrase
+}
+good_upload
 
+# The user's keychain search list before any run, as security prints it.
+printf '%s\n' "$tmp/login.keychain-db" "$tmp/other.keychain-db" >"$FAKE/search-list"
+cp "$FAKE/search-list" "$FAKE/search-list-original"
+
+# security: a keychain is a file, the search list a file of paths, and an identity is there once match ran.
 cat >"$fake/security" <<'EOF'
 #!/usr/bin/env bash
 echo "security $*" >>"$CALLS"
-[ -f "$FAKE/security-exit" ] && exit "$(cat "$FAKE/security-exit")"
-cat "$FAKE/keychain.pem"
+case "$1" in
+  list-keychains)
+    if [ "${4:-}" = -s ]; then shift 4; printf '%s\n' "$@" >"$FAKE/search-list"
+    else sed 's/.*/    "&"/' "$FAKE/search-list"; fi ;;
+  create-keychain) touch "$4" ;;
+  set-keychain-settings | unlock-keychain) [ -e "${!#}" ] || exit 50 ;;
+  delete-keychain)
+    [ -f "$FAKE/delete-fails" ] && exit 1
+    rm -f "$2"
+    grep -vxF "$2" "$FAKE/search-list" >"$FAKE/search-list.new" || true
+    mv "$FAKE/search-list.new" "$FAKE/search-list" ;;
+  find-identity)
+    if [ -f "$FAKE/identity" ] && [ -e "${!#}" ]; then
+      echo '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Apple Distribution: Example Person (TEAM123456)"'
+      echo '     1 valid identities found'
+    else
+      echo '     0 valid identities found'
+    fi ;;
+  *) exit 2 ;;
+esac
+EOF
+
+# bundle exec fastlane match: records how it was called and imports the identity into the keychain it was given.
+cat >"$fake/bundle" <<'EOF'
+#!/usr/bin/env bash
+{
+  echo "bundle $*"
+  echo "  cwd=$PWD readonly=${MATCH_READONLY:-} url=${MATCH_GIT_URL:-} auth=${MATCH_GIT_BASIC_AUTHORIZATION:-}"
+  echo "  password=${MATCH_PASSWORD:+set} keychain_password=${MATCH_KEYCHAIN_PASSWORD:+set}"
+} >>"$CALLS"
+[ -f "$FAKE/match-fails" ] && exit 1
+while [ $# -gt 0 ]; do [ "$1" = --keychain_name ] && keychain="$2"; shift; done
+[ -e "${keychain:-}" ] || { echo "no keychain" >&2; exit 3; }
+[ -f "$FAKE/match-imports-nothing" ] || touch "$FAKE/identity"
+exit 0
 EOF
 
 cat >"$fake/xcodegen" <<'EOF'
@@ -157,19 +144,28 @@ cat >"$fake/xcodegen" <<'EOF'
 echo "xcodegen $*" >>"$CALLS"
 EOF
 
-# Archive makes the new certificate and an app whose Info.plist the plutil stand-in reads; export writes the
-# options it was given where the test can read them.
+# Archive keeps the signing xcconfig as it was then, and makes an app whose Info.plist the plutil stand-in reads;
+# export keeps the options it was given.
 cat >"$fake/xcodebuild" <<'EOF'
 #!/usr/bin/env bash
 echo "xcodebuild $*" >>"$CALLS"
+for secret in APP_STORE_CONNECT_KEY MATCH_GIT_URL MATCH_GIT_TOKEN MATCH_PASSWORD; do
+  [ -n "${!secret:-}" ] && echo "  xcodebuild saw $secret" >>"$CALLS"
+done
+config="$(dirname "$0")/../repo/ios/Config/PillarSigning.local.xcconfig"
 if [ "$1" = archive ]; then
+  cp "$config" "$FAKE/signing-at-archive" 2>/dev/null || : >"$FAKE/signing-at-archive"
   while [ $# -gt 0 ]; do [ "$1" = -archivePath ] && archive="$2"; shift; done
   mkdir -p "$archive/Products/Applications/Pillar.app"
   touch "$archive/Products/Applications/Pillar.app/Info.plist"
-  cat "$FAKE/new.pem" >>"$FAKE/keychain.pem"
   [ -f "$FAKE/archive-fails" ] && exit 65
 else
-  while [ $# -gt 0 ]; do [ "$1" = -exportOptionsPlist ] && cp "$2" "$FAKE/export-options.plist"; shift; done
+  while [ $# -gt 0 ]; do
+    [ "$1" = -exportOptionsPlist ] && cp "$2" "$FAKE/export-options.plist"
+    [ "$1" = -authenticationKeyPath ] && { stat -c %a "$2" 2>/dev/null || stat -f %Lp "$2"; } >"$FAKE/key-mode"
+    shift
+  done
+  [ -f "$FAKE/export-fails" ] && exit 70
 fi
 exit 0
 EOF
@@ -180,150 +176,217 @@ cat >"$fake/plutil" <<'EOF'
 echo "value-of-$2"
 EOF
 
-# The account holds the old certificate, the new one and a distribution certificate. The serial of the new one
-# is written with a leading zero, as openssl and Apple may differ there.
+# Nothing upload does may reach Apple's API by itself.
 cat >"$fake/curl" <<'EOF'
 #!/usr/bin/env bash
-method=GET out="" url=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -X) method="$2"; shift ;;
-    -o) out="$2"; shift ;;
-    -H) case "$2" in @*) grep -q '^Authorization: Bearer [A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*$' "${2#@}" || { echo "bad auth header" >&2; exit 2; } ;; esac; shift ;;
-    https://*) url="$1" ;;
-  esac
-  shift
-done
-echo "curl $method $url" >>"$CALLS"
-case "$method $url" in
-  "GET https://api.appstoreconnect.apple.com/v1/certificates"*)
-    cat >"$out" <<'JSON'
-{"data":[
- {"id":"OLD1","attributes":{"serialNumber":"AB12","certificateType":"DEVELOPMENT"}},
- {"id":"NEW1","attributes":{"serialNumber":"0c0ffee1","certificateType":"DEVELOPMENT"}},
- {"id":"DIST1","attributes":{"serialNumber":"DD01","certificateType":"DISTRIBUTION"}}
-]}
-JSON
-    printf 200 ;;
-  "DELETE https://api.appstoreconnect.apple.com/v1/certificates/"*)
-    : >"$out"; printf 204 ;;
-  *) : >"$out"; printf 404 ;;
-esac
+echo "curl $*" >>"$CALLS"
+exit 99
 EOF
 chmod +x "$fake"/*
 
-# --- upload ---------------------------------------------------------------------------------------------------
+reset_run() {
+  rm -rf "$work"
+  rm -f "$FAKE"/key-mode "$FAKE"/identity "$FAKE"/*-fails "$FAKE"/match-imports-nothing "$FAKE"/signing-at-archive "$FAKE"/export-options.plist
+  cp "$FAKE/search-list-original" "$FAKE/search-list"
+  : >"$log"
+  good_upload
+}
+
+# After every upload, passed or failed: no keychain, the search list as it was, no key file, no signing xcconfig.
+assert_cleaned() {
+  local what="$1"
+  [ ! -e "$keychain" ] || fail "$what: the temporary keychain is still there"
+  cmp -s "$FAKE/search-list" "$FAKE/search-list-original" ||
+    fail "$what: the keychain search list wasn't put back: $(tr '\n' ' ' <"$FAKE/search-list")"
+  [ ! -e "$work/AuthKey.p8" ] || fail "$what: the key file is still there"
+  [ ! -e "$signing_config" ] || fail "$what: the signing xcconfig is still there"
+  [ ! -e "$work/keychains-before" ] || fail "$what: the saved search list is still there"
+  if grep -q '^curl' "$log"; then fail "$what: upload called curl"; fi
+}
+
+# --- settings upload needs --------------------------------------------------------------------------------------
 
 rm -f "$local_config"
 "$script" upload 2>/dev/null && fail "upload ran without the local xcconfig"
-grep -q '^xcodebuild' "$log" && fail "upload ran xcodebuild without the local xcconfig"
-pass "upload stops before building when the local xcconfig is missing"
+grep -q '^xcodebuild\|^bundle' "$log" && fail "upload ran match or xcodebuild without the local xcconfig"
+pass "upload stops before anything when the local xcconfig is missing"
 
 good_config
 CI=true "$script" config 2>/dev/null
+
+for name in APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APP_STORE_CONNECT_KEY APPLE_TEAM_ID \
+  MATCH_GIT_URL MATCH_GIT_TOKEN MATCH_PASSWORD; do
+  reset_run
+  unset "$name"
+  if "$script" upload 2>"$tmp/missing.err"; then fail "upload ran without $name"; fi
+  grep -qF "$name isn't set. docs/testflight.md lists the secrets the workflow needs." "$tmp/missing.err" ||
+    fail "upload without $name said: $(cat "$tmp/missing.err")"
+  grep -q '^xcodebuild\|^bundle\|^security create' "$log" && fail "upload without $name still ran: $(cat "$log")"
+  assert_cleaned "upload without $name"
+done
+pass "upload names each missing setting and starts nothing without it"
+
+expect_url_refused() {
+  reset_run
+  MATCH_GIT_URL="$1"
+  if "$script" upload 2>"$tmp/url.err"; then fail "upload took MATCH_GIT_URL=$1"; fi
+  grep -qF "$2" "$tmp/url.err" || fail "upload with MATCH_GIT_URL=$1 said: $(cat "$tmp/url.err")"
+  grep -q '^bundle' "$log" && fail "upload ran match with MATCH_GIT_URL=$1"
+  assert_cleaned "MATCH_GIT_URL=$1"
+}
+expect_url_refused git@git.example.com:example/signing.git "MATCH_GIT_URL doesn't start with https://"
+expect_url_refused http://git.example.com/example/signing.git "MATCH_GIT_URL doesn't start with https://"
+expect_url_refused https://user:secret@git.example.com/example/signing.git "MATCH_GIT_URL holds credentials"
+pass "upload refuses a match URL that isn't plain https"
+
+# --- a passing upload -------------------------------------------------------------------------------------------
+
+reset_run
 # A key file that already exists with a loose mode, whatever the platform's openssl made: write_key must replace
 # it, as a redirect onto it would keep the mode.
 mkdir -p "$work"
 : >"$work/AuthKey.p8"
 chmod 644 "$work/AuthKey.p8"
 "$script" upload 2>"$tmp/upload.err" || { cat "$tmp/upload.err" >&2; fail "upload failed"; }
-archive_call="$(grep '^xcodebuild archive' "$log")" || fail "upload didn't archive"
-for want in "-scheme Pillar" "-configuration Release" "-destination generic/platform=iOS" "-allowProvisioningUpdates" \
-  "-authenticationKeyPath $work/AuthKey.p8" "-authenticationKeyID ABCDE12345" \
-  "-authenticationKeyIssuerID 57246542-96fe-1a63-e053-0824d011072a" "DEVELOPMENT_TEAM=TEAM123456"; do
+
+# match: read-only, the keychain upload made, the token as a header, from ios/ so it reads ios/fastlane/Matchfile.
+match_call="$(grep '^bundle' "$log")" || fail "upload didn't run match"
+[ "$match_call" = "bundle exec fastlane match appstore --readonly true --app_identifier dev.kylejs.pillar --keychain_name $keychain --skip_docs true" ] ||
+  fail "match was called as: $match_call"
+want_auth="$(printf 'x-access-token:example-read-token' | openssl base64 -A)"
+grep -qxF "  cwd=$repo/ios readonly=true url=https://git.example.com/example/signing.git auth=$want_auth" "$log" ||
+  fail "match's environment: $(grep '^  cwd' "$log")"
+grep -qxF "  password=set keychain_password=set" "$log" || fail "match lacked MATCH_PASSWORD or the keychain password"
+grep -qF 'example-read-token' "$log" && fail "the token reached a command line or the URL"
+pass "upload runs match read-only into its keychain, with the token as a header"
+
+# The keychain is made, unlocked and searched before match, and match runs before the build.
+order="$(grep -n '' "$log" | grep -E 'security create-keychain|security unlock-keychain|security list-keychains -d user -s|^[0-9]+:bundle|xcodegen generate|xcodebuild archive|xcodebuild -exportArchive' | cut -d: -f2- | awk '{ print $1, $2, $3 }' | head -7)"
+want_order='security create-keychain -p
+security unlock-keychain -p
+security list-keychains -d
+bundle exec fastlane
+xcodegen generate --quiet
+xcodebuild archive -project
+xcodebuild -exportArchive -archivePath'
+[ "$order" = "$want_order" ] || fail "upload's steps ran in this order: $order"
+grep -qF "security list-keychains -d user -s $keychain $tmp/login.keychain-db $tmp/other.keychain-db" "$log" ||
+  fail "the keychain wasn't put first in the search list: $(grep 'list-keychains -d user -s' "$log" | head -1)"
+grep -qF "security set-keychain-settings -lut 3600 $keychain" "$log" || fail "the keychain's lock timeout wasn't set"
+pass "upload makes and unlocks the keychain, then runs match, then builds"
+
+# The archive: manual signing with the distribution identity, the profile for the app target only, no Apple.
+archive_call="$(grep '^xcodebuild archive' "$log")"
+for want in "-scheme Pillar" "-configuration Release" "-destination generic/platform=iOS" "CODE_SIGN_STYLE=Manual" \
+  "CODE_SIGN_IDENTITY=Apple Distribution" "DEVELOPMENT_TEAM=TEAM123456" "OTHER_CODE_SIGN_FLAGS=--keychain $keychain"; do
   grep -qF -- "$want" <<<"$archive_call" || fail "archive call lacks $want: $archive_call"
 done
-grep -q '^xcodegen generate' "$log" || fail "upload didn't generate the project"
-grep -q '^xcodebuild -exportArchive' "$log" || fail "upload didn't export"
+for unwanted in -allowProvisioningUpdates -authenticationKey PROVISIONING_PROFILE; do
+  grep -qF -- "$unwanted" <<<"$archive_call" && fail "archive call has $unwanted: $archive_call"
+done
+grep -qxF 'PROVISIONING_PROFILE_SPECIFIER = match AppStore dev.kylejs.pillar' "$FAKE/signing-at-archive" ||
+  fail "the signing xcconfig at archive time was: $(cat "$FAKE/signing-at-archive")"
+grep -qxF '#include? "PillarSigning.local.xcconfig"' "$ROOT/ios/Config/Pillar.xcconfig" ||
+  fail "ios/Config/Pillar.xcconfig doesn't include the signing xcconfig"
+pass "upload archives with manual distribution signing and the match profile, without the key"
+
+# The export: manual signing with the match profile, uploaded with the key.
+export_call="$(grep '^xcodebuild -exportArchive' "$log")"
+for want in "-authenticationKeyPath $work/AuthKey.p8" "-authenticationKeyID ABCDE12345" \
+  "-authenticationKeyIssuerID 57246542-96fe-1a63-e053-0824d011072a"; do
+  grep -qF -- "$want" <<<"$export_call" || fail "export call lacks $want: $export_call"
+done
 for want in '<key>method</key><string>app-store-connect</string>' '<key>destination</key><string>upload</string>' \
-  '<key>signingStyle</key><string>automatic</string>' '<key>teamID</key><string>TEAM123456</string>' \
-  '<key>manageAppVersionAndBuildNumber</key><true/>'; do
+  '<key>signingStyle</key><string>manual</string>' '<key>signingCertificate</key><string>Apple Distribution</string>' \
+  '<key>dev.kylejs.pillar</key><string>match AppStore dev.kylejs.pillar</string>' \
+  '<key>teamID</key><string>TEAM123456</string>' '<key>manageAppVersionAndBuildNumber</key><true/>'; do
   grep -qF "$want" "$FAKE/export-options.plist" || fail "export options lack $want"
 done
-[ "$(stat -c %a "$work/AuthKey.p8" 2>/dev/null || stat -f %Lp "$work/AuthKey.p8")" = 600 ] || fail "the key file isn't 600"
-pass "upload archives and exports with the key, the team and automatic signing"
+grep -qF automatic "$FAKE/export-options.plist" && fail "export options still ask for automatic signing"
+pass "upload exports with manual signing and the match profile, and uploads with the key"
+[ "$(cat "$FAKE/key-mode")" = 600 ] || fail "the key file was $(cat "$FAKE/key-mode") at export, not 600"
+pass "upload replaces a loose key file with one only its owner can read"
+
+grep -qF '  xcodebuild saw' "$log" && fail "xcodebuild inherited a secret: $(grep -F '  xcodebuild saw' "$log")"
+pass "xcodebuild inherits neither the key nor the match settings"
+
+grep -qF "security delete-keychain $keychain" "$log" || fail "upload didn't delete the keychain"
+assert_cleaned "a passing upload"
+pass "a passing upload deletes the keychain, the key file and the signing xcconfig, and restores the search list"
+
+# --- failing uploads ------------------------------------------------------------------------------------------
+
+expect_failed_upload() {
+  local what="$1" marker="$2"
+  reset_run
+  touch "$FAKE/$marker"
+  if "$script" upload 2>"$tmp/failed.err"; then fail "upload passed when $what"; fi
+  assert_cleaned "when $what"
+}
+
+expect_failed_upload "match failed" match-fails
+grep -qF "match couldn't fetch the signing certificate and profile" "$tmp/failed.err" || fail "match failure said: $(cat "$tmp/failed.err")"
+grep -q '^xcodebuild\|^xcodegen' "$log" && fail "upload built after match failed"
+
+expect_failed_upload "match imported no identity" match-imports-nothing
+grep -qF "the keychain holds no Apple Distribution identity" "$tmp/failed.err" || fail "no identity said: $(cat "$tmp/failed.err")"
+grep -q '^xcodebuild' "$log" && fail "upload built with no identity"
+
+expect_failed_upload "the archive failed" archive-fails
+grep -q '^xcodebuild -exportArchive' "$log" && fail "upload exported after a failed archive"
+
+expect_failed_upload "the export failed" export-fails
+
+expect_failed_upload "the app lacks a setting" empty-PillarServiceBaseURL
+grep -q '^xcodebuild -exportArchive' "$log" && fail "upload uploaded an app with an empty service URL"
+rm -f "$FAKE/empty-PillarServiceBaseURL"
+pass "a failed match, archive, export or settings check leaves no keychain, key file or signing xcconfig"
+
+# A keychain that can't be deleted fails an upload that otherwise passed, and says where it is.
+reset_run
+touch "$FAKE/delete-fails"
+if "$script" upload 2>"$tmp/delete.err"; then fail "upload passed with a keychain it couldn't delete"; fi
+grep -qF "couldn't delete the temporary keychain" "$tmp/delete.err" || fail "undeletable keychain said: $(cat "$tmp/delete.err")"
+rm -f "$FAKE/delete-fails" "$keychain"
+pass "an upload whose keychain can't be deleted fails"
 
 # --- cleanup --------------------------------------------------------------------------------------------------
 
-# Off GitHub Actions, cleanup revokes nothing, and still deletes the key.
-: >"$log"
-"$script" cleanup 2>/dev/null || fail "cleanup failed off GitHub Actions"
-grep -q '^curl' "$log" && fail "cleanup called the API off GitHub Actions"
-[ ! -e "$work/AuthKey.p8" ] || fail "cleanup left the key file off GitHub Actions"
-pass "cleanup revokes nothing off GitHub Actions"
-
-# The rest is as on the runner.
-export GITHUB_ACTIONS=true
-cat "$FAKE/old.pem" >"$FAKE/keychain.pem"
-: >"$log"
-"$script" upload 2>/dev/null >/dev/null || fail "upload failed on a second run"
-: >"$log"
-"$script" cleanup 2>"$tmp/cleanup.err" || { cat "$tmp/cleanup.err" >&2; fail "cleanup failed"; }
-grep -qxF 'curl DELETE https://api.appstoreconnect.apple.com/v1/certificates/NEW1' "$log" ||
-  fail "cleanup didn't revoke the new certificate: $(cat "$log")"
-[ "$(grep -c '^curl DELETE' "$log")" = 1 ] || fail "cleanup revoked more than the new certificate: $(cat "$log")"
-[ ! -e "$work/AuthKey.p8" ] || fail "cleanup left the key file"
-pass "cleanup revokes only the certificate the archive made, and deletes the key"
-
-# A certificate the archive made that the account calls a distribution certificate is left alone.
-reset_run() {
-  rm -rf "$work" "$FAKE/archive-fails" "$FAKE/security-exit"
-  cat "$FAKE/old.pem" >"$FAKE/keychain.pem"
-  : >"$log"
-}
+# What an upload killed halfway leaves behind.
 reset_run
-sed -i.bak 's/"NEW1","attributes":{"serialNumber":"0c0ffee1","certificateType":"DEVELOPMENT"/"NEW1","attributes":{"serialNumber":"0c0ffee1","certificateType":"DISTRIBUTION"/' "$fake/curl"
-"$script" upload 2>/dev/null
-"$script" cleanup 2>/dev/null || fail "cleanup failed on a non-development match"
-grep -q '^curl DELETE' "$log" && fail "cleanup revoked a distribution certificate"
-mv "$fake/curl.bak" "$fake/curl"
-pass "cleanup never revokes a certificate that isn't a development one"
-
-# An archive that fails after making its certificate still gets it revoked.
-reset_run
-touch "$FAKE/archive-fails"
-"$script" upload 2>/dev/null && fail "upload passed with a failed archive"
-grep -q '^xcodebuild -exportArchive' "$log" && fail "upload exported after a failed archive"
-"$script" cleanup 2>/dev/null || fail "cleanup failed after a failed archive"
-grep -qxF 'curl DELETE https://api.appstoreconnect.apple.com/v1/certificates/NEW1' "$log" ||
-  fail "cleanup didn't revoke the certificate a failed archive made"
-pass "a failed archive's certificate is revoked too"
-
-# An app built without the settings isn't uploaded.
-reset_run
-touch "$FAKE/empty-PillarServiceBaseURL"
-"$script" upload 2>/dev/null && fail "upload passed with an empty service URL in the app"
-grep -q '^xcodebuild -exportArchive' "$log" && fail "upload uploaded an app with an empty service URL"
-rm "$FAKE/empty-PillarServiceBaseURL"
-"$script" cleanup 2>/dev/null || true
-pass "upload refuses an archive whose app lacks the settings"
-
-# A keychain that can't be read stops the upload before the archive, so cleanup has no list to trust.
-reset_run
-echo 1 >"$FAKE/security-exit"
-"$script" upload 2>/dev/null && fail "upload passed with an unreadable keychain"
-grep -q '^xcodebuild' "$log" && fail "upload built with an unreadable keychain"
-"$script" cleanup 2>/dev/null || fail "cleanup failed after an unreadable keychain"
-grep -q '^curl' "$log" && fail "cleanup called the API after an unreadable keychain"
-pass "an unreadable keychain stops the upload, and cleanup revokes nothing"
-
-# A keychain with no development certificate (security's 44) counts as empty, and the archive's one is revoked.
-reset_run
-: >"$FAKE/keychain.pem"
-echo 44 >"$FAKE/security-exit"
-"$script" upload 2>/dev/null >/dev/null || fail "upload failed with no development certificate"
-rm "$FAKE/security-exit"
-"$script" cleanup 2>/dev/null || fail "cleanup failed after an upload from an empty keychain"
-grep -qxF 'curl DELETE https://api.appstoreconnect.apple.com/v1/certificates/NEW1' "$log" ||
-  fail "cleanup didn't revoke the certificate made from an empty keychain"
-grep -qxF 'curl DELETE https://api.appstoreconnect.apple.com/v1/certificates/OLD1' "$log" &&
-  fail "cleanup revoked a certificate the archive didn't make"
-pass "an empty keychain counts as no certificates"
-
-# Cleanup before any upload does nothing and passes.
+mkdir -p "$work"
+touch "$keychain" "$work/AuthKey.p8" "$signing_config"
+cp "$FAKE/search-list-original" "$work/keychains-before"
+printf '%s\n' "$keychain" "$tmp/login.keychain-db" >"$FAKE/search-list"
+"$script" cleanup 2>/dev/null || fail "cleanup failed"
+assert_cleaned "cleanup after a killed upload"
 reset_run
 "$script" cleanup 2>/dev/null || fail "cleanup failed with nothing to clean"
-grep -q '^curl' "$log" && fail "cleanup called the API with nothing to clean"
-pass "cleanup with no upload does nothing"
+grep -q '^security delete-keychain' "$log" && fail "cleanup deleted a keychain that wasn't there"
+pass "cleanup removes what a killed upload left, and does nothing when there's nothing"
+
+# --- nothing CI runs can make, renew or revoke a certificate or profile ---------------------------------------
+
+# scripts/testflight: fastlane only as match, read-only; no curl, no App Store Connect API, no automatic signing.
+fastlane_lines="$(grep -n 'fastlane' "$SCRIPT" | grep -v '^[0-9]*:[[:space:]]*#' | grep -v 'ios/fastlane\|FASTLANE_\|create_signing' || true)"
+if [ "$(grep -c . <<<"$fastlane_lines")" != 1 ] ||
+  ! grep -qF 'bundle exec fastlane match appstore --readonly true' <<<"$fastlane_lines"; then
+  fail "scripts/testflight runs fastlane other than read-only match: $fastlane_lines"
+fi
+for unwanted in curl api.appstoreconnect.apple.com /v1/certificates 'signingStyle</key><string>automatic' \
+  'MATCH_READONLY=false' '--readonly false' 'renew_expired_certs' 'nuke'; do
+  grep -qF -- "$unwanted" "$SCRIPT" && fail "scripts/testflight holds $unwanted"
+done
+# ios/fastlane/Fastfile: every lane that calls match without readonly: true starts with owner_only!, which refuses CI.
+awk '
+  /^  lane :/ { if (lane != "" && writes && !owner) bad = bad " " lane; lane = $2; writes = 0; owner = 0 }
+  /match\(/ && !/readonly: true/ { writes = 1 }
+  /owner_only!\(/ { owner = 1 }
+  END { if (lane != "" && writes && !owner) bad = bad " " lane; if (bad != "") { print bad; exit 1 } }
+' "$ROOT/ios/fastlane/Fastfile" >"$tmp/lanes.out" || fail "Fastfile lanes that write without owner_only!:$(cat "$tmp/lanes.out")"
+grep -qF 'if ENV["CI"] || ENV["GITHUB_ACTIONS"]' "$ROOT/ios/fastlane/Fastfile" || fail "owner_only! no longer refuses CI"
+grep -qF 'if ENV["FASTLANE_TEAM_ID"].to_s.strip.empty?' "$ROOT/ios/fastlane/Fastfile" ||
+  fail "owner_only! no longer requires FASTLANE_TEAM_ID"
+pass "CI's path runs match read-only only, and the lanes that write refuse to run on CI"
 
 echo "test-testflight: passed"

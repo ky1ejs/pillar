@@ -22,3 +22,7 @@ PILLAR_GOOGLE_SERVER_CLIENT_ID =
 PILLAR_SERVICE_BASE_URL =
 
 #include? "Pillar.local.xcconfig"
+
+// The app target's provisioning profile for a TestFlight archive. scripts/testflight upload writes this git-ignored
+// file for one archive and deletes it after; it doesn't exist otherwise.
+#include? "PillarSigning.local.xcconfig"
