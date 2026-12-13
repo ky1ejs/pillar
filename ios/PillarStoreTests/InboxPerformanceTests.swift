@@ -130,11 +130,13 @@ enum FastFixture {
     struct ProcessCounters {
         /// User plus system CPU time, in seconds.
         var cpu: Double
-        /// Time the process's threads were runnable, in seconds, summed over threads. On macOS this counts a thread
-        /// that is running or waiting for a CPU, and not one that sleeps, waits on a lock or waits on disk, so
-        /// `runnable - cpu` is the time spent waiting for a CPU.
+        /// Time the process's threads were runnable, in seconds, summed over threads: running or waiting for a CPU,
+        /// so `runnable - cpu` is the time spent waiting for a CPU. A sleeping thread adds nothing
+        /// (`countsWaitingForACPUButNotSleeping`). A probe on macOS 27.2 (PR 36) found that waiting on a contended
+        /// mutex, on `fsync` and on page-ins adds nothing beyond the CPU used either; the test doesn't recheck those.
         var runnable: Double
-        /// Faults that read a page from disk (`ri_pageins`).
+        /// Faults that read a page from a file on disk (`ri_pageins`; `countsPageInsOnlyForPagesReadFromDisk`).
+        /// Whether a fault served from the memory compressor or swap counts here is not checked.
         var pageins: UInt64
         var diskBytesRead: UInt64
         var diskBytesWritten: UInt64
@@ -184,11 +186,12 @@ enum FastFixture {
 
     /// What the writer thread and the process did over a stretch of the build: wall time, the writer thread's own
     /// CPU time, and the process counters. Wall minus the writer's CPU is the time the writer was not on a CPU.
-    /// The process counters split that time only in part: the process's wait for a CPU (summed over its threads)
-    /// is the writer's own when the writer is the only busy thread, which is the case when process CPU is close to
-    /// the writer's. Off-CPU time that is not a wait for a CPU is time blocked: on a page-in, a disk read or write,
-    /// a lock or a sleep. The page-in and disk counts say whether page-ins or disk I/O happened, not how long they
-    /// took, and no counter here measures lock waits or sleeps.
+    /// The process counters split that time only in part. The wait for a CPU is summed over all the process's
+    /// threads, so it is the writer's own only if no other thread was waiting too. Process CPU close to the writer's
+    /// shows that no other thread ran much, not that none waited. The writer's off-CPU time that is not a wait for
+    /// a CPU is time blocked: on a page-in, a disk read or write, a lock or a sleep. The page-in and disk counts say
+    /// whether page-ins or disk I/O happened, not how long they took, and no counter here measures lock waits or
+    /// sleeps.
     struct Sample {
         var wall = ProcessInfo.processInfo.systemUptime
         var writerCPU = FastFixture.threadCPUSeconds()
