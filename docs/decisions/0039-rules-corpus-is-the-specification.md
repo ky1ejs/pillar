@@ -1,4 +1,4 @@
-# 0037. The rules corpus is the specification of the sign-in code and booking rules; the prose in docs/service.md summarises it
+# 0039. The rules corpus is the specification of the sign-in code and booking rules; the prose in docs/service.md summarises it
 
 - **Date:** 2026-12-12
 - **Source:** PILLAR-55, Kyle's choice of Option A; PILLAR-59, from the cold review of PILLAR-29's [PR 14](https://github.com/ky1ejs/pillar/pull/14) (review 6317402954); docs/service.md, "Notification rules"
@@ -10,4 +10,4 @@
 
 **Reason.** A test can be run and fail; prose describing a dozen patterns can only be reviewed, and seven reviews each found it wrong in a new place. Making the test the authority ends that loop and costs nothing the service does, since the behaviour was always what the patterns do.
 
-**Reopen if.** PILLAR-54 makes the docs' rules checkable by a test (for example by checking the examples the prose quotes against the corpus). The docs can then be held to the exact description again, and this record can be superseded.
+**Reopen if.** [PILLAR-54](https://github.com/ky1ejs/pillar/pull/58) makes the docs' rules checkable by a test (for example by checking the examples the prose quotes against the corpus). The docs can then be held to the exact description again, and this record can be superseded.
