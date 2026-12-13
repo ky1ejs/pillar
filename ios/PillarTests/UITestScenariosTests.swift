@@ -106,6 +106,34 @@ struct UITestScenariosTests {
         #expect(session.auth === next)
     }
 
+    @Test func aSwitchWaitsForASignOutHookTheUserStartedAndStillRuns() async {
+        var cleared = false
+        let first = AppEnvironment.makeAuth(
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
+            onSignOut: {
+                // Slow, as a clear of the local store would be.
+                for _ in 0..<20 { await Task.yield() }
+                cleared = true
+            }
+        )
+        let session = AppSession(auth: first)
+        await first.start()
+
+        // The user taps Sign out: the model is signed out at once and its hook is still running.
+        let tap = Task { @MainActor in await first.signOut() }
+        for _ in 0..<3 { await Task.yield() }
+        #expect(first.state == .signedOut(nil))
+        #expect(!cleared)
+
+        let next = AppEnvironment.makeAuth(
+            arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], onSignOut: {}
+        )
+        await session.replace(with: next)
+        #expect(cleared)
+        #expect(session.auth === next)
+        await tap.value
+    }
+
     @Test func switchesStartedBackToBackRunOneAtATimeAndTheLastWins() async {
         let slow: @MainActor @Sendable () async -> Void = {
             for _ in 0..<5 { await Task.yield() }
