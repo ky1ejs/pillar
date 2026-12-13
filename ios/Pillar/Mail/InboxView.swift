@@ -25,7 +25,7 @@ struct InboxView: View {
 
     var body: some View {
         List {
-            if let error = mail.syncError, mail.content == .threads {
+            if let error = mail.syncNote {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

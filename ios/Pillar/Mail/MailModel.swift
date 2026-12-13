@@ -37,7 +37,7 @@ final class MailModel {
     /// The inbox, newest first, as the store last delivered it.
     private(set) var threads: [InboxThread] = []
     /// Why the last sync failed, until one succeeds.
-    private(set) var syncError: String?
+    private var syncFailure: (any Error)?
     /// Whether the store holds a finished sync, so an empty inbox means no mail rather than mail still to come.
     private(set) var hasSynced: Bool
     private(set) var syncsRunning = 0
@@ -58,6 +58,20 @@ final class MailModel {
 
     var isSyncing: Bool { syncsRunning > 0 }
 
+    /// Whether the store holds mail to show, or a finished sync of an empty inbox. The inbox shows from it at
+    /// launch without waiting for sign-in's restore (NFR-2).
+    var hasCachedMail: Bool { hasSynced || !threads.isEmpty }
+
+    /// What the last sync's failure means for the mail on this iPhone, until a sync succeeds.
+    var syncError: String? { syncFailure.map { Self.message(for: $0, hasMailToRead: !threads.isEmpty) } }
+
+    /// The note above the list, in every state but `.failed`, whose placeholder says it instead. So a failed sync
+    /// over an empty cached inbox isn't read as no mail.
+    var syncNote: String? {
+        if case .failed = content { return nil }
+        return syncError
+    }
+
     var content: Content {
         if !threads.isEmpty { return .threads }
         if hasSynced { return .empty }
@@ -72,12 +86,12 @@ final class MailModel {
         do {
             try await syncer.sync()
             hasSynced = true
-            syncError = nil
+            syncFailure = nil
         } catch is CancellationError {
             // Sign-out cancelled it; `eraseAll()` resets the state.
         } catch {
             log.error("sync failed: \(String(describing: error), privacy: .public)")
-            syncError = Self.message(for: error)
+            syncFailure = error
         }
     }
 
@@ -90,14 +104,16 @@ final class MailModel {
             log.error("couldn't erase the store: \(String(describing: error), privacy: .public)")
         }
         hasSynced = false
-        syncError = nil
+        syncFailure = nil
     }
 
-    /// What the inbox says when a sync fails.
-    static func message(for error: any Error) -> String {
+    /// What the inbox says when a sync fails. `hasMailToRead`: whether the inbox holds mail that can be read.
+    static func message(for error: any Error, hasMailToRead: Bool = true) -> String {
         switch error {
         case is URLError, AccessTokenError.refreshUnavailable:
-            "Gmail can't be reached. Mail on this iPhone can still be read."
+            hasMailToRead
+                ? "Gmail can't be reached. Mail on this iPhone can still be read."
+                : "Gmail can't be reached. Check your connection and try again."
         case GmailError.needsSignIn, AccessTokenError.needsSignIn:
             "Sign in again to get new mail."
         case GmailError.http(let status):

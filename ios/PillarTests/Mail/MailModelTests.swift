@@ -137,7 +137,24 @@ struct MailModelTests {
         let mail = MailModel(
             store: try MailStore.inMemory(), syncer: ScriptedSyncer { throw URLError(.notConnectedToInternet) })
         await mail.refresh()
-        #expect(mail.content == .failed(MailModel.message(for: URLError(.notConnectedToInternet))))
+        // No mail is on the phone, so the error doesn't say any can be read.
+        let message = MailModel.message(for: URLError(.notConnectedToInternet), hasMailToRead: false)
+        #expect(mail.content == .failed(message))
+        #expect(!message.contains("can still be read"))
+        #expect(mail.syncNote == nil)
+        _ = InboxView(mail: mail).body
+    }
+
+    @Test func aFailedSyncOverAnEmptyCachedInboxSaysWhy() async throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(historyID: "100"))
+        let mail = MailModel(store: store, syncer: ScriptedSyncer { throw GmailError.needsSignIn })
+        #expect(mail.content == .empty)
+        #expect(mail.syncNote == nil)
+
+        await mail.refresh()
+        #expect(mail.content == .empty)
+        #expect(mail.syncNote == MailModel.message(for: GmailError.needsSignIn))
         _ = InboxView(mail: mail).body
     }
 
