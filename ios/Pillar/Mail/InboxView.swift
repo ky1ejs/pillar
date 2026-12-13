@@ -1,0 +1,114 @@
+import PillarStore
+import SwiftUI
+
+/// Where a tapped inbox row leads: the thread with this id (FR-18).
+struct ThreadRoute: Hashable {
+    let threadID: String
+}
+
+/// The inbox list. It renders from the store's observation only (`MailModel.threads`); syncs run beside it.
+struct InboxView: View {
+    let mail: MailModel
+
+    /// Accessibility identifiers the UI tests find these by.
+    enum ID {
+        /// The list, in every state: the signed-in root the sign-in UI tests wait for.
+        static let list = "root-view"
+        static let firstSync = "inbox-first-sync"
+        static let empty = "inbox-empty"
+        static let failed = "inbox-failed"
+        static let retry = "inbox-retry"
+        static let syncError = "inbox-sync-error"
+        static func row(_ threadID: String) -> String { "inbox-row-\(threadID)" }
+    }
+
+    var body: some View {
+        List {
+            if let error = mail.syncError, mail.content == .threads {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(ID.syncError)
+            }
+            ForEach(mail.threads) { thread in
+                NavigationLink(value: ThreadRoute(threadID: thread.id)) {
+                    InboxRow(thread: thread)
+                }
+                .accessibilityIdentifier(ID.row(thread.id))
+            }
+        }
+        .listStyle(.plain)
+        .accessibilityIdentifier(ID.list)
+        .overlay { placeholder }
+        .refreshable { await mail.refresh() }
+        .navigationTitle("Inbox")
+        .navigationDestination(for: ThreadRoute.self) { route in
+            ThreadView(model: ThreadModel(threadID: route.threadID, store: mail.store))
+        }
+    }
+
+    /// What shows in place of rows when there are none. Never shown over cached threads.
+    @ViewBuilder private var placeholder: some View {
+        switch mail.content {
+        case .threads:
+            EmptyView()
+        case .firstSync:
+            ProgressView("Getting your mail…")
+                .accessibilityIdentifier(ID.firstSync)
+        case .empty:
+            ContentUnavailableView("No Mail", systemImage: "tray", description: Text("The inbox is empty."))
+                .accessibilityIdentifier(ID.empty)
+        case .failed(let message):
+            ContentUnavailableView {
+                Label("Mail Couldn't Load", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Try Again") { Task { await mail.refresh() } }
+                    .accessibilityIdentifier(ID.retry)
+            }
+            .accessibilityIdentifier(ID.failed)
+        }
+    }
+}
+
+/// One inbox row: senders, message count, date, subject and snippet, bold with a dot when unread.
+struct InboxRow: View {
+    let thread: InboxThread
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Circle()
+                .fill(thread.isUnread ? Color.accentColor : .clear)
+                .frame(width: 8, height: 8)
+                .padding(.top, 6)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(thread.senderNames.joined(separator: ", "))
+                        .fontWeight(thread.isUnread ? .semibold : .regular)
+                        .lineLimit(1)
+                    if thread.messageCount > 1 {
+                        Text("\(thread.messageCount)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(MessageText.listDate(thread.lastMessageDate))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Text(thread.subject.isEmpty ? "(no subject)" : thread.subject)
+                    .font(.subheadline)
+                    .fontWeight(thread.isUnread ? .semibold : .regular)
+                    .lineLimit(1)
+                Text(MessageText.decodeEntities(thread.snippet))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(thread.isUnread ? "Unread" : "")
+    }
+}

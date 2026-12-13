@@ -1,5 +1,8 @@
 import Foundation
+import PillarStore
+import PillarSync
 import UIKit
+import os
 
 /// Builds the app's sign-in from its config, or, in Debug builds, from fakes a launch argument selects.
 @MainActor
@@ -13,6 +16,11 @@ enum AppEnvironment {
     /// `--pillar-ui-tests` beside them lets UI tests switch between these in the running app (`UITestScenarios`).
     static let fakeAuthArgument = "--pillar-fake-auth="
     static let fakeServiceArgument = "--pillar-fake-service="
+    /// Debug builds only: `--pillar-fake-gmail=<mode>` syncs from `FakeGmailServer` (see its modes). A launch on
+    /// fake auth uses its `fixture` mode unless this names another, so no test reaches Gmail. Fake launches keep
+    /// their store in a file of their own, emptied at launch unless `--pillar-keep-store` is passed.
+    static let fakeGmailArgument = "--pillar-fake-gmail="
+    static let keepStoreArgument = "--pillar-keep-store"
 
     /// Set by XCTest in the process that hosts unit tests.
     static let testHostVariable = "XCTestConfigurationFilePath"
@@ -62,6 +70,46 @@ enum AppEnvironment {
             )
         }
     }
+
+    /// Builds the mail store and its sync, on the real Gmail or, in Debug builds, on `FakeGmailServer`.
+    static func makeMail(
+        arguments: [String], environment: [String: String], tokens: any AccessTokenProvider
+    ) -> MailModel {
+        #if DEBUG
+        let fakeMode = value(of: fakeGmailArgument, in: arguments)
+            ?? (value(of: fakeAuthArgument, in: arguments) != nil || isTestHost(environment) ? "fixture" : nil)
+        if let fakeMode {
+            let mode = FakeGmailServer.Mode(rawValue: fakeMode) ?? .fixture
+            let session = FakeGmailServer.start(isTestHost(environment) ? .offline : mode)
+            let client = GmailClient(tokens: tokens, baseURL: FakeGmailServer.baseURL, session: session)
+            let store = isTestHost(environment)
+                ? try? MailStore.inMemory()
+                : openFakeStore(keep: arguments.contains(keepStoreArgument))
+            return mail(store: store, client: client)
+        }
+        #endif
+        return mail(store: try? MailStore(url: MailStore.defaultURL()), client: GmailClient(tokens: tokens))
+    }
+
+    private static func mail(store: MailStore?, client: GmailClient) -> MailModel {
+        // A store that can't be opened leaves the app working from memory until the next launch.
+        let store = store ?? {
+            Logger(subsystem: "dev.kylejs.pillar", category: "mail").error("couldn't open the store; using memory")
+            return try! MailStore.inMemory()
+        }()
+        return MailModel(store: store, syncer: SyncEngine(client: client, store: store))
+    }
+
+    #if DEBUG
+    private static func openFakeStore(keep: Bool) -> MailStore? {
+        guard let folder = try? FileManager.default
+            .url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appending(path: "PillarFake", directoryHint: .isDirectory) else { return nil }
+        if !keep { try? FileManager.default.removeItem(at: folder) }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return try? MailStore(url: folder.appending(path: "Mail.sqlite"))
+    }
+    #endif
 
     /// The value of the last argument with this prefix.
     static func value(of prefix: String, in arguments: [String]) -> String? {

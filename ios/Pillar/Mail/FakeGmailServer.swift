@@ -1,0 +1,190 @@
+#if DEBUG
+import Foundation
+import Synchronization
+
+/// Debug builds only: a fixed Gmail mailbox served to `GmailClient` through a `URLProtocol`, for UI tests,
+/// screenshots and the fake-data mode. Nothing leaves the process. Every person in it is made up, on example.com.
+///
+/// Modes (`--pillar-fake-gmail=<mode>`):
+/// - `fixture`: three inbox threads, one of them a conversation with a reply.
+/// - `arriving`: as `fixture`, but each sync after the first waits 2 seconds, then finds a new thread at the top.
+/// - `slow`: as `fixture`, with every answer 3 seconds late, so the first sync can be seen.
+/// - `empty`: a mailbox with nothing in the inbox.
+/// - `offline`: every call fails as with no network.
+final class FakeGmailServer: Sendable {
+    enum Mode: String, Sendable {
+        case fixture, arriving, slow, empty, offline
+    }
+
+    static let host = "gmail.fake.test"
+    static let baseURL = URL(string: "https://\(host)/gmail/v1/users/me/")!
+
+    /// The server the protocol answers from. One per process.
+    fileprivate static let current = Mutex<FakeGmailServer?>(nil)
+
+    let mode: Mode
+    private let historyCalls = Mutex(0)
+    private let now = Date.now
+
+    private init(mode: Mode) {
+        self.mode = mode
+    }
+
+    /// Starts serving `mode`, and returns a session whose requests reach it.
+    static func start(_ mode: Mode) -> URLSession {
+        current.withLock { $0 = FakeGmailServer(mode: mode) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FakeGmailProtocol.self]
+        return URLSession(configuration: configuration)
+    }
+
+    // MARK: The mailbox
+
+    private struct Mail {
+        var id: String
+        var thread: String
+        var minutesAgo: Double
+        var from: String
+        var to: String
+        var cc: String?
+        var subject: String
+        var labels: [String]
+        var plain: String?
+        var html: String?
+
+        var snippet: String { String((plain ?? html ?? "").prefix(90)) }
+    }
+
+    private static let mailbox: [Mail] = [
+        Mail(id: "m-lunch-1", thread: "t-lunch", minutesAgo: 95, from: "Ada Fernsby <ada@example.com>",
+             to: "Sam Tester <sam@example.com>", cc: "Bruno Quill <bruno@example.com>", subject: "Lunch on Friday",
+             labels: ["INBOX"],
+             plain: "Are we still on for lunch on Friday? The new place on Elm Street opens at noon.\n\nAda"),
+        Mail(id: "m-lunch-2", thread: "t-lunch", minutesAgo: 12, from: "Bruno Quill <bruno@example.com>",
+             to: "Ada Fernsby <ada@example.com>, Sam Tester <sam@example.com>", subject: "Re: Lunch on Friday",
+             labels: ["INBOX", "UNREAD"],
+             html: "<div><p>Count me in.</p><p>I&#39;ll book a table for <b>three</b> at 12:15.</p></div>"),
+        Mail(id: "m-garden-1", thread: "t-garden", minutesAgo: 60 * 26, from: "Cleo Marsh <cleo@example.com>",
+             to: "Garden Club <garden@example.com>", subject: "Garden club minutes",
+             labels: ["INBOX"],
+             plain: "Minutes from Tuesday: the tulip bulbs arrive next week, and the shed key is with Dev."),
+        Mail(id: "m-receipt-1", thread: "t-receipt", minutesAgo: 60 * 24 * 9, from: "Billing <billing@example.com>",
+             to: "sam@example.com", subject: "Your receipt for December",
+             labels: ["INBOX", "UNREAD"],
+             plain: "Thanks for your order. Total: $18.00. This is a made-up receipt."),
+    ]
+
+    private static let arrival = Mail(
+        id: "m-new-1", thread: "t-new", minutesAgo: 0, from: "Dev Okafor <dev@example.com>",
+        to: "Sam Tester <sam@example.com>", subject: "Just arrived", labels: ["INBOX", "UNREAD"],
+        plain: "This one came in while the inbox was open.")
+
+    private var hasArrived: Bool { mode == .arriving && historyCalls.withLock { $0 } > 1 }
+
+    private var mail: [Mail] {
+        switch mode {
+        case .empty, .offline: []
+        case .fixture, .slow: Self.mailbox
+        case .arriving: Self.mailbox + (hasArrived ? [Self.arrival] : [])
+        }
+    }
+
+    // MARK: Answers
+
+    /// How long to wait before answering `path`.
+    fileprivate func delay(for path: String) -> TimeInterval {
+        switch mode {
+        case .slow: 3
+        // The full sync replays history once; later history calls are later syncs.
+        case .arriving where path == "history": historyCalls.withLock { $0 += 1; return $0 } > 1 ? 2 : 0
+        default: 0
+        }
+    }
+
+    /// The JSON body for a GET of `path` under the mailbox root, or nil for a 404.
+    fileprivate func answer(_ path: String) -> Any? {
+        let historyID = hasArrived ? "2001" : "2000"
+        switch path {
+        case "profile":
+            return ["emailAddress": "sam@example.com", "historyId": historyID]
+        case "labels":
+            return ["labels": ["INBOX", "UNREAD", "SENT", "TRASH", "SPAM", "DRAFT"].map {
+                ["id": $0, "name": $0, "type": "system"]
+            }]
+        case "threads":
+            var ids: [String] = []
+            for item in mail.sorted(by: { $0.minutesAgo < $1.minutesAgo }) where !ids.contains(item.thread) {
+                ids.append(item.thread)
+            }
+            return ["threads": ids.map { ["id": $0] }]
+        case "history":
+            guard hasArrived else { return ["historyId": historyID] }
+            let ref: [String: Any] = ["id": Self.arrival.id, "threadId": Self.arrival.thread, "labelIds": Self.arrival.labels]
+            return ["historyId": historyID, "history": [["id": "2001", "messagesAdded": [["message": ref]]]]]
+        default:
+            let parts = path.split(separator: "/").map(String.init)
+            guard parts.count == 2 else { return nil }
+            if parts[0] == "threads" {
+                let messages = mail.filter { $0.thread == parts[1] }
+                return messages.isEmpty ? nil : ["id": parts[1], "messages": messages.map(json)]
+            }
+            if parts[0] == "messages" {
+                return mail.first { $0.id == parts[1] }.map(json)
+            }
+            return nil
+        }
+    }
+
+    private func json(_ mail: Mail) -> [String: Any] {
+        var headers = [["name": "From", "value": mail.from], ["name": "To", "value": mail.to],
+                       ["name": "Subject", "value": mail.subject],
+                       ["name": "Message-ID", "value": "<\(mail.id)@mail.example.com>"]]
+        if let cc = mail.cc { headers.append(["name": "Cc", "value": cc]) }
+        func part(_ id: String, _ type: String, _ text: String) -> [String: Any] {
+            let data = Data(text.utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            return ["partId": id, "mimeType": type, "body": ["size": text.utf8.count, "data": data]]
+        }
+        var payload: [String: Any] = ["mimeType": "multipart/alternative", "headers": headers, "parts": [
+            mail.plain.map { part("0", "text/plain", $0) }, mail.html.map { part("1", "text/html", $0) },
+        ].compactMap { $0 }]
+        payload["partId"] = ""
+        let date = now.addingTimeInterval(-mail.minutesAgo * 60)
+        return [
+            "id": mail.id, "threadId": mail.thread, "labelIds": mail.labels, "snippet": mail.snippet,
+            "internalDate": String(Int64(date.timeIntervalSince1970 * 1000)), "payload": payload,
+        ]
+    }
+}
+
+/// Answers requests to `FakeGmailServer.host` from the current server.
+final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == FakeGmailServer.host
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let server = FakeGmailServer.current.withLock({ $0 }), let url = request.url else { return }
+        let root = FakeGmailServer.baseURL.path()
+        let path = String(url.path().dropFirst(root.count))
+        DispatchQueue.global().asyncAfter(deadline: .now() + server.delay(for: path)) { [self] in
+            guard server.mode != .offline else {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+            let body = server.answer(path)
+            let status = body == nil ? 404 : 200
+            let data = (try? JSONSerialization.data(withJSONObject: body ?? ["error": ["code": 404]])) ?? Data()
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
+#endif

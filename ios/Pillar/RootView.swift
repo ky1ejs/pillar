@@ -4,6 +4,7 @@ import SwiftUI
 /// sign-in starts.
 struct RootView: View {
     let auth: AuthModel
+    let mail: MailModel
     @Environment(\.pillarAnimates) private var pillarAnimates
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var splashStart = Date.now
@@ -36,7 +37,7 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         switch auth.state {
         case .signedIn, .signedInCantRefresh:
-            MainView(auth: auth)
+            MainView(auth: auth, mail: mail)
         case .starting:
             Theme.background.ignoresSafeArea()
         case .notConfigured, .signedOut, .signingIn:
@@ -47,39 +48,30 @@ struct RootView: View {
     }
 }
 
-/// The signed-in screen. A placeholder until the inbox exists.
+/// The signed-in screen: the inbox, with Settings in its toolbar.
 struct MainView: View {
     let auth: AuthModel
+    let mail: MailModel
     @State private var showsSettings = false
 
-    /// The accessibility identifier UI tests find the main view by.
-    static let accessibilityIdentifier = "root-view"
+    /// The accessibility identifier UI tests find the main view by: the inbox list.
+    static let accessibilityIdentifier = InboxView.ID.list
     static let settingsButton = "settings-button"
-
-    static let title = "Pillar"
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
-                PillarMark(height: 72)
-                    .accessibilityHidden(true)
-                Text(Self.title)
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(Theme.textPrimary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.background)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(Self.accessibilityIdentifier)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Settings", systemImage: "gearshape") { showsSettings = true }
-                        .accessibilityIdentifier(Self.settingsButton)
+            InboxView(mail: mail)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Settings", systemImage: "gearshape") { showsSettings = true }
+                            .accessibilityIdentifier(Self.settingsButton)
+                    }
                 }
-            }
-            .sheet(isPresented: $showsSettings) {
-                SettingsView(auth: auth)
-            }
+        }
+        // Once per sign-in: the stack stays while threads are pushed on it.
+        .task { await mail.refresh() }
+        .sheet(isPresented: $showsSettings) {
+            SettingsView(auth: auth)
         }
     }
 }
