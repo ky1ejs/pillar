@@ -123,8 +123,10 @@ type Intake struct {
 	// recordedUpTo is the highest number this run knows `numbered` holds:
 	// folders up to it may be deleted.
 	recordedUpTo int64
-	recent       []time.Time // when the reports of the last hour were stored
-	fullLogged   bool
+	// numberedMu serialises writes of `numbered`, so it only ever rises.
+	numberedMu sync.Mutex
+	recent     []time.Time // when the reports of the last hour were stored
+	fullLogged bool
 }
 
 // Receipt is what the intake did with a request.
@@ -405,8 +407,15 @@ func newBoundary() string {
 }
 
 // writeNumbered records n as the highest number given to a report, replacing
-// the file whole, and notes that folders up to n may now be deleted.
+// the file whole, and notes that folders up to n may now be deleted. Writers
+// take turns, and none writes below what the file is known to hold, so the
+// record never goes back.
 func (in *Intake) writeNumbered(n int64) error {
+	in.numberedMu.Lock()
+	defer in.numberedMu.Unlock()
+	in.mu.Lock()
+	n = max(n, in.recordedUpTo)
+	in.mu.Unlock()
 	f, err := os.CreateTemp(in.Dir, "."+numberedFile+"-")
 	if err != nil {
 		return pathless(err)
@@ -440,8 +449,9 @@ func (in *Intake) writeNumbered(n int64) error {
 // Nothing on disk stops the start: what can't be read or deleted is logged,
 // without its path, and left. A report folder is deleted only once
 // `numbered` holds its number, so while `numbered` can't be written the
-// folders themselves stay as the record. Only the database failing returns
-// an error.
+// folders themselves stay as the record, emptied: the record needs only
+// their names, and no ended report's screenshot stays. Only the database
+// failing returns an error.
 func (in *Intake) Clean(ctx context.Context) error {
 	entries, err := os.ReadDir(in.Dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -501,7 +511,7 @@ func (in *Intake) Clean(ctx context.Context) error {
 	// file holds are kept.
 	if highest > recorded { // recorded is -1 if damaged, so a damaged record is always rewritten
 		if err := in.writeNumbered(highest); err != nil {
-			in.Log.Error("the highest report number can't be recorded; ended reports' screenshots are kept until it can",
+			in.Log.Error("the highest report number can't be recorded; ended reports' folders are kept, emptied, until it can",
 				"error", err)
 		}
 	}
@@ -514,7 +524,7 @@ func (in *Intake) Clean(ctx context.Context) error {
 	in.mu.Unlock()
 	counted := map[int64]int64{}
 	var used int64
-	var removed, removedShots, kept int
+	var removed, removedShots, kept, keptShots int
 	for _, n := range folders {
 		r, ok, err := in.Store.Report(ctx, n)
 		if err != nil {
@@ -530,7 +540,14 @@ func (in *Intake) Clean(ctx context.Context) error {
 			continue
 		}
 		if n > upTo {
+			files, err := emptyFolder(filepath.Join(in.Dir, strconv.FormatInt(n, 10)))
+			if err != nil {
+				in.Log.Warn("emptying an ended report's folder failed; the next start tries again", "report", n,
+					"error", pathless(err))
+				continue
+			}
 			kept++
+			keptShots += files
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(in.Dir, strconv.FormatInt(n, 10))); err != nil {
@@ -546,7 +563,8 @@ func (in *Intake) Clean(ctx context.Context) error {
 			"screenshots", removedShots)
 	}
 	if kept > 0 {
-		in.Log.Warn("kept the screenshots of ended reports, as the record of their numbers", "reports", kept)
+		in.Log.Warn("ended reports kept their folders, emptied, as the record of their numbers", "reports", kept,
+			"screenshots", keptShots)
 	}
 	in.mu.Lock()
 	in.counted, in.usedBytes, in.reports = counted, used, len(counted)
@@ -680,9 +698,9 @@ func (in *Intake) Load(r store.Report) ([]orca.Attachment, error) {
 
 // Discard deletes report n's folder, once the report no longer waits to be
 // sent, takes the report off the storage caps, and returns how many
-// screenshots the folder held. A folder already gone holds none. The folder
-// is kept, and an error returned, while `numbered` can't be made to hold n:
-// the folder is then the record of its number.
+// screenshots the folder held. A folder already gone holds none. While
+// `numbered` can't be made to hold n, the folder is kept, emptied, as the
+// record of its number: its screenshots are deleted all the same.
 func (in *Intake) Discard(n int64) (int, error) {
 	in.mu.Lock()
 	if bytes, ok := in.counted[n]; ok {
@@ -702,8 +720,14 @@ func (in *Intake) Discard(n int64) (int, error) {
 		return 0, pathless(err)
 	}
 	if n > upTo {
-		if err := in.writeNumbered(n); err != nil {
-			return 0, fmt.Errorf("recording the report number first: %w", err)
+		if werr := in.writeNumbered(n); werr != nil {
+			files, err := emptyFolder(dir)
+			if err != nil {
+				return 0, pathless(err)
+			}
+			in.Log.Warn("the highest report number can't be recorded; the report kept its folder, emptied, as the record "+
+				"of its number", "report", n, "error", werr)
+			return files, nil
 		}
 	}
 	if err := os.RemoveAll(dir); err != nil {
@@ -712,14 +736,37 @@ func (in *Intake) Discard(n int64) (int, error) {
 	return files, nil
 }
 
-// pathless drops the path from a file error, which the sender logs: the
+// pathless drops the paths from a file error, which the sender logs: the
 // cause is kept, never a path or file name.
 func pathless(err error) error {
 	var pe *os.PathError
 	if errors.As(err, &pe) {
 		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
 	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return fmt.Errorf("%s: %w", le.Op, le.Err)
+	}
 	return err
+}
+
+// emptyFolder deletes everything in a report folder but keeps the folder,
+// and returns how many files it deleted.
+func emptyFolder(dir string) (int, error) {
+	files, _, err := folderSize(dir)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return 0, err
+		}
+	}
+	return files, nil
 }
 
 // folderSize counts the regular files in a report folder and their bytes.

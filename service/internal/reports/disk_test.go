@@ -3,6 +3,7 @@ package reports
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,7 +122,7 @@ func TestTheStartWithABadNumberRecord(t *testing.T) {
 		{"negative", func(t *testing.T, p string) { os.WriteFile(p, []byte("-4\n"), 0o600) }, "numbered", "2\n"},
 		{"unreadable", func(t *testing.T, p string) { os.WriteFile(p, []byte("2\n"), 0o600); unreadable(t, p) }, "numbered", "2\n"},
 		// A folder in its place can't be replaced: the ended reports'
-		// folders are kept as the record of their numbers.
+		// folders are kept, emptied, as the record of their numbers.
 		{"a folder", func(t *testing.T, p string) {
 			os.Remove(p)
 			os.MkdirAll(filepath.Join(p, "x"), 0o700)
@@ -135,6 +136,9 @@ func TestTheStartWithABadNumberRecord(t *testing.T) {
 			f.restart(t)
 			if got := dirNames(t, f.dir); got != tc.kept {
 				t.Errorf("folder holds %q, want %q", got, tc.kept)
+			}
+			if files := reportFiles(t, f.dir); files != 0 {
+				t.Errorf("%d screenshot files of ended reports left", files)
 			}
 			if tc.after != "" {
 				if b, _ := os.ReadFile(record); string(b) != tc.after {
@@ -153,9 +157,28 @@ func TestTheStartWithABadNumberRecord(t *testing.T) {
 	}
 }
 
-// While the record can't be written, a report that ends keeps its folder as
-// the record of its number, new reports are still taken, and the caps still
-// let it go.
+// reportFiles counts the files in the report folders (the folders named
+// for a number) under dir.
+func reportFiles(t *testing.T, dir string) int {
+	t.Helper()
+	entries, _ := os.ReadDir(dir)
+	files := 0
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == numberedFile || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		n, _, err := folderSize(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files += n
+	}
+	return files
+}
+
+// While the record can't be written, a report that ends keeps its folder,
+// emptied, as the record of its number: none of its screenshots stays. New
+// reports are still taken, and the caps still let it go.
 func TestARecordThatCantBeWrittenKeepsFoldersDuringARun(t *testing.T) {
 	f := newFixture(t)
 	os.MkdirAll(filepath.Join(f.dir, numberedFile, "x"), 0o700)
@@ -170,9 +193,52 @@ func TestARecordThatCantBeWrittenKeepsFoldersDuringARun(t *testing.T) {
 	if got := dirNames(t, f.dir); got != "1 numbered" {
 		t.Errorf("folder holds %s", got)
 	}
+	if got := dirNames(t, filepath.Join(f.dir, "1")); got != "" {
+		t.Errorf("the sent report's folder holds %s", got)
+	}
+	if !strings.Contains(f.logs.String(), "kept its folder, emptied") {
+		t.Errorf("logs:\n%s", f.logs.String())
+	}
+	noLeaks(t, f.logs.String())
+	if strings.Contains(f.logs.String(), f.dir) {
+		t.Errorf("the logs hold a path:\n%s", f.logs.String())
+	}
 	f.receive(t, "29DE9A9B-DB9A-4B3A-A716-AA58EB9649B9", nil) // the sent report no longer counts
 	if n := f.freshNumber(t); n != 3 {
 		t.Errorf("a fresh database's first number = %d, want 3", n)
+	}
+}
+
+// The review's case: with the record unwritable, reports keep coming and
+// being sent, under a byte cap of two screenshots. No sent report's
+// screenshot stays on disk, during the run or after a restart, so what is
+// on disk stays within the caps, and the numbering still holds.
+func TestARecordThatCantBeWrittenKeepsNoScreenshots(t *testing.T) {
+	f := newFixture(t)
+	os.MkdirAll(filepath.Join(f.dir, numberedFile, "x"), 0o700)
+	f.restart(t)
+	one := int64(len(shots(t, 1)[0].data))
+	fake := orcatest.New(t)
+	for i := range 10 {
+		f.in.MaxBytes = 2 * one
+		f.receive(t, fmt.Sprintf("%08X-DB9A-4B3A-A716-AA58EB9649B9", i), shots(t, 1))
+		f.sender(fake, time.Second).sendDue(context.Background())
+		if files := reportFiles(t, f.dir); files != 0 {
+			t.Fatalf("after report %d: %d screenshot files on disk", i+1, files)
+		}
+	}
+	if len(fake.Tasks()) != 10 {
+		t.Fatalf("%d tasks", len(fake.Tasks()))
+	}
+	f.restart(t)
+	if got := dirNames(t, f.dir); got != "1 10 2 3 4 5 6 7 8 9 numbered" {
+		t.Errorf("folder holds %s", got)
+	}
+	if files := reportFiles(t, f.dir); files != 0 {
+		t.Errorf("after a restart: %d screenshot files on disk", files)
+	}
+	if n := f.freshNumber(t); n != 11 {
+		t.Errorf("a fresh database's first number = %d, want 11", n)
 	}
 }
 
@@ -297,5 +363,36 @@ func TestAnUndecidedOldReportWaitsForAStart(t *testing.T) {
 	f.sender(fake, time.Second).sendDue(context.Background())
 	if tasks := fake.Tasks(); len(tasks) != 1 || len(tasks[0].Attachments) != 1 {
 		t.Errorf("tasks = %+v", tasks)
+	}
+}
+
+// The record only ever rises: a write of a lower number, as Discard makes
+// for an older report after a failed write, leaves the higher one, and
+// writers at once leave the highest.
+func TestTheNumberRecordNeverGoesBack(t *testing.T) {
+	f := newFixture(t)
+	os.MkdirAll(f.dir, 0o700)
+	f.restart(t)
+	record := filepath.Join(f.dir, numberedFile)
+	if err := f.in.writeNumbered(5); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.in.writeNumbered(3); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(record); string(b) != "5\n" {
+		t.Errorf("record = %q after writing 5 then 3, want 5", b)
+	}
+	done := make(chan error)
+	for n := range int64(50) {
+		go func() { done <- f.in.writeNumbered(50 - n) }()
+	}
+	for range 50 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, _ := os.ReadFile(record); string(b) != "50\n" {
+		t.Errorf("record = %q after writers at once, want 50", b)
 	}
 }
