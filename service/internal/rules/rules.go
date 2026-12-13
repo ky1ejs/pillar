@@ -405,10 +405,10 @@ var (
 		`|\bfor less\b|\badd a (car|hotel|room|flight)\b)`)
 
 	// offerCompoundRe is an offer word after a hyphen ("e-voucher",
-	// "flash-sale", "hot-deals", "mega-discount"). Its first group is the
-	// word before the hyphen; hasOffer ignores the prefixes that only change
+	// "flash-sale", "last-minute-deals", "10%-discount"). Its first group is
+	// the word before the hyphen, empty after a symbol; hasOffer ignores the prefixes that only change
 	// the offer word's meaning (pre-sale, non-discounted, re-sale).
-	offerCompoundRe = regexp.MustCompile(`(?i)(?:^|[^\w-])(\w+)-(?:(?:discount|coupon|promo|voucher)|(?:deals?|offers?|sales?)(?:$|[^\w-]))`)
+	offerCompoundRe = regexp.MustCompile(`(?i)(\w*)-(?:(?:discount|coupon|promo|voucher)|(?:deals?|offers?|sales?)(?:$|[^\w-]))`)
 )
 
 // hasOffer reports whether a subject has an offer phrase: offerRe, or an offer

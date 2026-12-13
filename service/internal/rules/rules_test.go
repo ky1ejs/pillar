@@ -710,6 +710,9 @@ func subjectCorpus() (rows, known []corpusRow) {
 		{"Your booking is confirmed - flash-sale now on", noRepl, "", quietNoReply},
 		{"Your trip is confirmed - see today's hot-deals", noRepl, "", quietNoReply},
 		{"Your flight is confirmed - mega-discount on hotels", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - last-minute-deals inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - super-flash-sale now on", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - 10%-discount inside", noRepl, "", quietNoReply},
 		{"Your re-booking is confirmed", noRepl, "", book},
 		{"Pre-booking confirmed for Friday", noRepl, "", book},
 		// Spellings of the fixed phrases.
@@ -1008,7 +1011,19 @@ func TestDocsExamples(t *testing.T) {
 		at := strings.Index(string(docs), quoted)
 		if at < 0 {
 			t.Errorf("%s: docs/service.md no longer quotes %s", c.sentence, quoted)
-		} else if !strings.HasPrefix(c.sentence, "known") {
+		} else if family, ok := strings.CutPrefix(c.sentence, "known: "); ok {
+			// A known row must sit in its own family's bullet in the docs.
+			marker := map[string]string{
+				"alert that should stay silent": "*Alerts that should stay silent:*",
+				"silent that should alert":      "*Real mail that stays silent:*",
+				"to save":                       "*Token shapes:*",
+			}[family]
+			start := strings.Index(string(docs), marker)
+			// Each bullet is one line.
+			if start < 0 || !strings.Contains(strings.SplitN(string(docs)[start:], "\n", 2)[0], quoted) {
+				t.Errorf("%s: docs/service.md does not quote %s under %s", c.sentence, quoted, marker)
+			}
+		} else {
 			wantWord := "silent"
 			if c.want != "" {
 				wantWord = "alert"
