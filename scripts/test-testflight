@@ -160,7 +160,11 @@ if [ "$1" = archive ]; then
   touch "$archive/Products/Applications/Pillar.app/Info.plist"
   [ -f "$FAKE/archive-fails" ] && exit 65
 else
-  while [ $# -gt 0 ]; do [ "$1" = -exportOptionsPlist ] && cp "$2" "$FAKE/export-options.plist"; shift; done
+  while [ $# -gt 0 ]; do
+    [ "$1" = -exportOptionsPlist ] && cp "$2" "$FAKE/export-options.plist"
+    [ "$1" = -authenticationKeyPath ] && { stat -c %a "$2" 2>/dev/null || stat -f %Lp "$2"; } >"$FAKE/key-mode"
+    shift
+  done
   [ -f "$FAKE/export-fails" ] && exit 70
 fi
 exit 0
@@ -182,7 +186,7 @@ chmod +x "$fake"/*
 
 reset_run() {
   rm -rf "$work"
-  rm -f "$FAKE"/identity "$FAKE"/*-fails "$FAKE"/match-imports-nothing "$FAKE"/signing-at-archive "$FAKE"/export-options.plist
+  rm -f "$FAKE"/key-mode "$FAKE"/identity "$FAKE"/*-fails "$FAKE"/match-imports-nothing "$FAKE"/signing-at-archive "$FAKE"/export-options.plist
   cp "$FAKE/search-list-original" "$FAKE/search-list"
   : >"$log"
   good_upload
@@ -238,6 +242,11 @@ pass "upload refuses a match URL that isn't plain https"
 # --- a passing upload -------------------------------------------------------------------------------------------
 
 reset_run
+# A key file that already exists with a loose mode, whatever the platform's openssl made: write_key must replace
+# it, as a redirect onto it would keep the mode.
+mkdir -p "$work"
+: >"$work/AuthKey.p8"
+chmod 644 "$work/AuthKey.p8"
 "$script" upload 2>"$tmp/upload.err" || { cat "$tmp/upload.err" >&2; fail "upload failed"; }
 
 # match: read-only, the keychain upload made, the token as a header, from ios/ so it reads ios/fastlane/Matchfile.
@@ -295,6 +304,8 @@ for want in '<key>method</key><string>app-store-connect</string>' '<key>destinat
 done
 grep -qF automatic "$FAKE/export-options.plist" && fail "export options still ask for automatic signing"
 pass "upload exports with manual signing and the match profile, and uploads with the key"
+[ "$(cat "$FAKE/key-mode")" = 600 ] || fail "the key file was $(cat "$FAKE/key-mode") at export, not 600"
+pass "upload replaces a loose key file with one only its owner can read"
 
 grep -qF '  xcodebuild saw' "$log" && fail "xcodebuild inherited a secret: $(grep -F '  xcodebuild saw' "$log")"
 pass "xcodebuild inherits neither the key nor the match settings"

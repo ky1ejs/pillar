@@ -21,10 +21,12 @@ import PillarStore
 ///   inbox thread the listing missed out of the inbox, it confirms with `threads.get`. Then it replays history from
 ///   the id taken before the listing, so changes made while it listed are applied. If there were any, it lists
 ///   again and fetches inbox threads the shifting listing skipped.
-/// - Every write for a page, the replacements, deletions and new history id included, is one `MailStore.apply(_:)`
-///   transaction. An interrupted incremental sync leaves the store as it was after some whole page, at that page's
-///   history id. A full sync stores its history id only once its replay and relists are done, so an interrupted
-///   one runs again as a full sync.
+/// - Every write for a page, the replacements, deletions and new history id or full sync progress included, is one
+///   `MailStore.apply(_:)` transaction. An interrupted incremental sync leaves the store as it was after some whole
+///   page, at that page's history id. A full sync stores its history id only once its replay and relists are done.
+///   Until then each page stores its progress instead (start history id, next page token, listed thread ids), and
+///   the next sync continues that full sync from its next page. The end-of-listing reconcile counts every page the
+///   full sync committed, in any run, and the replay from the start history id covers changes made between runs.
 public actor SyncEngine {
     public enum Outcome: Sendable, Equatable {
         case full
@@ -84,7 +86,8 @@ public actor SyncEngine {
     }
 
     /// Stops the running sync before its next store write, and fails every call waiting on it with
-    /// `CancellationError`. The store keeps the pages already applied. A `sync()` made after this starts afresh.
+    /// `CancellationError`. The store keeps the pages already applied, with the history id or full sync progress
+    /// they stored. A `sync()` made after this starts a new pass, which continues from what the store holds.
     public func cancel() {
         guard let worker else { return }
         worker.cancel()
@@ -115,6 +118,13 @@ public actor SyncEngine {
     }
 
     private func run() async throws -> Outcome {
+        // An unfinished full sync is finished before anything else. This engine starts a full sync only when the
+        // store has no history id or Gmail answered 404 to it, so a history id stored beside the progress is one
+        // Gmail has already refused.
+        if let progress = try store.fullSyncProgress() {
+            try await fullSync(resuming: progress)
+            return .full
+        }
         if let historyID = try store.historyID() {
             do {
                 try await incrementalSync(from: historyID)
@@ -124,34 +134,67 @@ public actor SyncEngine {
                 // a message or thread that is gone is skipped where it is fetched.
             }
         }
-        try await fullSync()
+        try await fullSync(resuming: nil)
         return .full
     }
 
     // MARK: Full sync
 
-    private func fullSync() async throws {
+    /// Lists the inbox page by page, fetching each listed thread whole, then replays history from the id taken
+    /// before the listing. Each page's transaction stores the progress: the start history id, the next page
+    /// token and the ids listed on that page. Given stored progress, it continues from there with the stored
+    /// start history id, unless Gmail no longer has history from that id or refuses the stored page token: then
+    /// it drops the progress and starts over.
+    private func fullSync(resuming stored: FullSyncProgress?) async throws {
         let client = client
+        var resumed: FullSyncProgress?
+        if let stored {
+            // A full sync whose start history id has expired can't replay the changes made since its pages were
+            // listed, so it would end with no history id and run again in full. Checked up front, with one record.
+            if try await historyIsAvailable(from: stored.startHistoryID) {
+                resumed = stored
+            } else {
+                try apply(SyncBatch(fullSync: .cleared))
+            }
+        }
         // Taken before the listing. History from here is replayed at the end.
-        let profile = try await client.profile()
+        let startHistoryID: String
+        if let resumed {
+            startHistoryID = resumed.startHistoryID
+        } else {
+            startHistoryID = try await client.profile().historyId
+        }
         let labels = try await client.labels().map(\.storeLabel)
         try Task.checkCancellation()
         try store.replaceLabels(labels)
 
-        var listed = Set<String>()
-        var pageToken: String?
-        repeat {
-            let page = try await client.inboxThreads(pageToken: pageToken, maxResults: pageSize)
+        var pageToken = resumed?.pageToken
+        // A resumed full sync whose stored token is nil had listed its last page: only the replay is owed.
+        var listingDone = resumed != nil && pageToken == nil
+        var usingStoredToken = pageToken != nil
+        while !listingDone {
+            let page: GmailThreadList
+            do {
+                page = try await client.inboxThreads(pageToken: pageToken, maxResults: pageSize)
+            } catch let error as GmailError where usingStoredToken && (error == .http(status: 400) || error == .notFound) {
+                // Gmail's reference doesn't say what threads.list answers to a page token it no longer accepts.
+                // A 400 or 404 to the first call made with the stored token is taken as that, and the full sync
+                // starts over. Calls with tokens from this run pass errors on as usual.
+                try apply(SyncBatch(fullSync: .cleared))
+                try await fullSync(resuming: nil)
+                return
+            }
+            usingStoredToken = false
             let threadIDs = page.threads?.map(\.id) ?? []
-            listed.formUnion(threadIDs)
             let threads = try await fetchThreads(threadIDs, format: .full)
             pageToken = page.nextPageToken
 
             var batch = try replacing(threads)
             if pageToken == nil {
-                // The listing is complete only now. A stored inbox thread it didn't return is confirmed with Gmail:
-                // listings page while mail moves, so a thread still in the inbox can be skipped.
-                let missed = try store.inboxThreadIDs().subtracting(listed)
+                // The listing is complete only now. A stored inbox thread it didn't return, on this page or on a
+                // page committed earlier by this full sync (in this run or an interrupted one), is confirmed with
+                // Gmail: listings page while mail moves, so a thread still in the inbox can be skipped.
+                let missed = try store.unlistedInboxThreadIDs().subtracting(threadIDs)
                 let confirmed = try await fetchThreads(Array(missed).sorted(), format: .metadata)
                 let stillInInbox = confirmed.filter { $0.1?.isInInbox == true }.map(\.0)
                 let refreshed = try await fetchThreads(stillInInbox, format: .full)
@@ -159,16 +202,19 @@ public actor SyncEngine {
                 // Out of the inbox now: its labels and messages as Gmail has them, with no new bodies.
                 batch.merge(try replacing(refreshed + others, bodies: { thread in stillInInbox.contains(thread.id) }))
             }
-            // No history id yet: until the replay below is done, the listing may have skipped a thread, and an
-            // interrupted full sync has to run again rather than continue from here as an incremental one.
+            // The progress, not a history id: until the replay below is done, the listing may have skipped a
+            // thread, so an interrupted full sync continues as a full sync rather than as an incremental one.
+            batch.fullSync = .listed(
+                FullSyncProgress(startHistoryID: startHistoryID, pageToken: pageToken), threadIDs: threadIDs)
             try apply(batch)
-        } while pageToken != nil
+            listingDone = pageToken == nil
+        }
 
-        // Changes made while the listing ran. If there were any, the listing may have shifted between pages and
-        // skipped a thread that was in the inbox all along, so list again (ids only) and fetch any the store lacks.
-        // Bounded, since mail can keep arriving. A thread still skipped after that arrives only when a message is
-        // added to it or a message in it is moved to the inbox.
-        var replayed = try await replay(from: profile.historyId)
+        // Changes made while the listing ran, in this run or since an interrupted one. If there were any, the
+        // listing may have shifted between pages and skipped a thread that was in the inbox all along, so list
+        // again (ids only) and fetch any the store lacks. Bounded, since mail can keep arriving. A thread still
+        // skipped after that arrives only when a message is added to it or a message in it is moved to the inbox.
+        var replayed = try await replay(from: startHistoryID)
         var relists = 0
         while replayed.changed, relists < 3, let historyID = replayed.historyID {
             relists += 1
@@ -179,10 +225,19 @@ public actor SyncEngine {
             try apply(try replacing(threads.filter { $0.1?.isInInbox == true }))
             replayed = try await replay(from: historyID)
         }
-        // Only now is the full sync done. If Gmail dropped the history before the replay ran, no id is stored and
-        // the next sync runs another full sync.
-        if let historyID = replayed.historyID {
-            try apply(SyncBatch(historyID: historyID))
+        // Only now is the full sync done: its progress goes, in the transaction that stores its history id. If
+        // Gmail dropped the history before the replay ran, no id is stored, and the next sync runs a new full sync
+        // from the start.
+        try apply(SyncBatch(historyID: replayed.historyID, fullSync: .cleared))
+    }
+
+    /// Whether `history.list` still answers from `historyID`, asked for one record.
+    private func historyIsAvailable(from historyID: String) async throws -> Bool {
+        do {
+            _ = try await client.history(startHistoryID: historyID, pageToken: nil, maxResults: 1)
+            return true
+        } catch GmailError.notFound {
+            return false
         }
     }
 
