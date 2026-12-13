@@ -1,0 +1,102 @@
+name: Review gate
+
+# Sets the review-gate status that main's ruleset requires on every PR. It passes when an admin approved the PR's
+# latest commit, or when an admin opened the PR from this repository and admins made every push to its branch.
+# In that case the approver app also approves the PR, so it can auto-merge once its checks pass. It also passes Dependabot's
+# minor and patch updates that change nothing under .github/, which the approver app approves and sets to auto-merge.
+# See docs/approvals.md, and github.md in the engineering rules (Review gate, Dependencies).
+#
+# Copied from kstack's templates/github/workflows/review-gate.yml. Pillar's copy differs in the approver app's
+# names: the app is kylejs-bot, and its ID and key are the KYLEJS_BOT_APP_ID and KYLEJS_BOT_APP_PRIVATE_KEY secrets
+# of the kylejs-bot environment, where the template has an APPROVER_APP_CLIENT_ID variable and an approver-app
+# environment. review-gate.cjs and its test are the template's, unchanged.
+#
+# workflow_run runs this file and its script as they are on the default branch, never a PR's copy, so a PR can't change the gate.
+# A fork's PR can't set the status either: its own runs get a read-only token.
+on:
+  workflow_run:
+    workflows: [ PR events ]
+    types: [ completed ]
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    # Runs for one branch queue rather than overlap, so an older verdict never lands after a newer one.
+    concurrency:
+      group: review-gate-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    outputs:
+      approve: ${{ steps.gate.outputs.approve }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set the review-gate status
+        id: gate
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { runGate } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/review-gate.cjs`);
+            const approval = await runGate({ github, context, core });
+            if (approval) core.setOutput("approve", JSON.stringify(approval));
+
+  approve:
+    needs: gate
+    # Only when the gate passed a PR without a person's approval.
+    if: needs.gate.outputs.approve
+    runs-on: ubuntu-latest
+    # Holds the approver app's ID and key, and only main can use it. The approver app is kylejs-bot.
+    environment: kylejs-bot
+    # The job's own token does the reads. The app's token only approves, and sets Dependabot's updates to auto-merge.
+    permissions:
+      contents: read
+      pull-requests: read
+    # The app's ID is a secret of the environment, which a job's own if can't read. So each step checks it
+    # here: without the secrets, every step skips and nothing is approved.
+    env:
+      KYLEJS_BOT_APP_ID: ${{ secrets.KYLEJS_BOT_APP_ID }}
+    steps:
+      - name: Generate app token
+        id: app-token
+        if: ${{ env.KYLEJS_BOT_APP_ID != '' && !fromJSON(needs.gate.outputs.approve).merge }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KYLEJS_BOT_APP_ID }}
+          private-key: ${{ secrets.KYLEJS_BOT_APP_PRIVATE_KEY }}
+          # Without owner or repositories, the token covers this repository only.
+          permission-pull-requests: write
+      # Setting a PR to auto-merge needs contents write as well, so only a Dependabot update gets it.
+      - name: Generate app token that can merge
+        id: merge-token
+        if: ${{ env.KYLEJS_BOT_APP_ID != '' && fromJSON(needs.gate.outputs.approve).merge }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KYLEJS_BOT_APP_ID }}
+          private-key: ${{ secrets.KYLEJS_BOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.app-token.outputs.token || steps.merge-token.outputs.token
+        with:
+          persist-credentials: false
+      - name: Approve as the approver app
+        if: steps.app-token.outputs.token || steps.merge-token.outputs.token
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          APPROVAL: ${{ needs.gate.outputs.approve }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token || steps.merge-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug || steps.merge-token.outputs.app-slug }}
+        with:
+          script: |
+            const { approve } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/review-gate.cjs`);
+            const { number, sha, merge } = JSON.parse(process.env.APPROVAL);
+            await approve(
+              { github, context, core },
+              { approver: getOctokit(process.env.APP_TOKEN), appLogin: `${process.env.APP_SLUG}[bot]`, number, sha, merge },
+            );

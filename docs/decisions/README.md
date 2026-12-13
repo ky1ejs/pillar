@@ -25,7 +25,7 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0015](0015-one-sign-in-in-the-app.md) | One sign-in, in the app | 2026-12-11 |
 | [0016](0016-nas-pulls-attested-images.md) | A merge reaches the NAS by the NAS pulling an attested image | 2026-12-11 |
 | [0017](0017-bugger-reports-to-orca.md) | Bugger reports go through the service to an Orca task | 2026-12-11 |
-| [0018](0018-approvals.md) | Main needs one approval; a GitHub App approves admins' pull requests | 2026-12-11 |
+| [0018](0018-approvals.md) | Main needs one approval; a GitHub App approves admins' pull requests (superseded by 0028) | 2026-12-11 |
 | [0019](0019-layout-and-scripts.md) | Layout: `service/`, `ios/`, and one script per CI job in `scripts/` | 2026-12-11 |
 | [0020](0020-merge-commits.md) | Pull requests merge with merge commits | 2026-12-11 |
 | [0021](0021-loop-defaults.md) | The loop's working defaults | 2026-12-11 |
@@ -35,3 +35,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0025](0025-dependency-modernc-sqlite.md) | Dependency: modernc.org/sqlite | 2026-12-11 |
 | [0026](0026-swift-packages-bumped-by-hand.md) | Swift packages are bumped by hand, not by Dependabot | 2026-12-12 |
 | [0027](0027-pr-labels-by-area.md) | Pull requests are labelled `ios`, `service` and `ci` by the paths they change | 2026-12-12 |
+| [0028](0028-review-gate.md) | The review gate replaces the `loop-review` check and the Auto-approve workflow | 2026-12-13 |

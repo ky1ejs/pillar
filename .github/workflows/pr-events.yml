@@ -1,7 +1,9 @@
 name: PR events
 
-# Starts the PR labels workflow when a PR into main changes or is reviewed. This run does nothing itself and gets no
-# access. See github.md in the engineering rules (Pull request labels, Review gate).
+# Starts the Review gate and PR labels workflows when a PR into main changes or is reviewed. They run as they are on
+# main, with its secrets, whoever opened the PR. This run does nothing itself and gets no access.
+# pull_request_target has no review event, and a review's own run on a fork's PR gets a read-only token, so the
+# gate needs workflow_run. See github.md in the engineering rules (Review gate, Pull request labels).
 on:
   pull_request:
     branches: [ main ]
@@ -16,4 +18,4 @@ jobs:
   record:
     runs-on: ubuntu-latest
     steps:
-      - run: echo "The PR labels workflow picks this up."
+      - run: echo "The Review gate and PR labels workflows pick this up."
