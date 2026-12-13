@@ -19,7 +19,7 @@ if [ -n "${CI:-}" ] && ! command -v jq >/dev/null; then
   echo "test-scripts: jq is not on PATH, and CI is set, so the jq checks can't be skipped. Install jq on the runner." >&2
   exit 1
 fi
-node --test .github/scripts/review-gate.test.cjs
+node --test .github/scripts/review-gate.test.cjs scripts/test-ios.test.cjs
 scripts/test-testflight
 # Needs jq, because scripts/test-ios stops without it. The "skipped:" line for it is below, with the other jq checks.
 if command -v jq >/dev/null; then
