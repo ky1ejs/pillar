@@ -14,4 +14,3 @@ This is Kyle's yes to editing `ci.yml`, `engineering-checks.yml` and `image.yml`
 **Alternative.** `on.pull_request.paths` filters, which skip the whole workflow, so a required check never reports and blocks the merge. A third-party changed-files action, which is a new dependency with the job's token.
 
 **Reopen if.** A change outside a target's paths breaks it and the mapping can't say so, or the targets' tests become fast enough that selecting them isn't worth the mapping.
-Temporary line to show CI's skip path; reverted in the next commit.
