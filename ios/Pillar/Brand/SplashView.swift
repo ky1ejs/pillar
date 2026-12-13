@@ -8,13 +8,14 @@ struct SplashView: View {
     static let gap: CGFloat = 20
     static let accessibilityIdentifier = "splash-view"
 
-    var onFirstPost: @MainActor () -> Void = {}
+    /// When the letter loop started; `RootView` times the splash's exit by the same moment.
+    var start = Date.now
 
     var body: some View {
         ZStack {
             Theme.background
             VStack(spacing: Self.gap) {
-                PillarMark(height: Self.markHeight, posting: true, onFirstPost: onFirstPost)
+                PillarMark(height: Self.markHeight, posting: true, start: start)
                 Image("Wordmark")
                     .renderingMode(.template)
                     .foregroundStyle(Theme.textPrimary)

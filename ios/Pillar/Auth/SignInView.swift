@@ -40,8 +40,11 @@ struct SignInView: View {
                     Text(Self.buttonTitle)
                 }
                 .frame(maxWidth: .infinity)
+                .foregroundStyle(Theme.onTint)
             }
             .buttonStyle(.borderedProminent)
+            // Pillar Red in both appearances: the dark accent is too light under a Letter label.
+            .tint(Theme.tintFill)
             .controlSize(.large)
             .disabled(!canSignIn)
             .accessibilityIdentifier(ID.button)

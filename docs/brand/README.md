@@ -2,6 +2,14 @@
 
 The icon, colours, mark and wordmark the app uses. decision 0035 records why. The design canvas "Pillar — app identity" holds the drafts.
 
+## Previews
+
+Rendered from the catalogue's assets, not captured on a device.
+
+![The default, dark and tinted icons](previews/icons.png)
+
+![The launch screen in light and dark mode](previews/launch.png)
+
 ## Icon
 
 `icon-light.svg`, `icon-dark.svg` and `icon-tinted.svg` are the sources of the three 1024 px icons in `ios/Pillar/Assets.xcassets/AppIcon.appiconset`. To change the icon, edit the SVGs and render each again at 1024 × 1024 with no alpha channel (the App Store refuses an icon with one), for example with `rsvg-convert -w 1024 -h 1024` and then flattening to RGB. The PNGs in the catalogue were made that way.

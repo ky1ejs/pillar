@@ -84,7 +84,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar
-        # Holds only the keys the generated Info.plist can't: the URL scheme and the values from Pillar.xcconfig.
+        # Holds only the keys the generated Info.plist can't: the URL scheme, the values from Pillar.xcconfig, and the
+        # launch screen (UILaunchScreen), whose colour and image come from the asset catalogue.
         INFOPLIST_FILE: Pillar/Info.plist
         PRODUCT_NAME: Pillar
         CURRENT_PROJECT_VERSION: "1"

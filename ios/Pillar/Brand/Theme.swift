@@ -12,13 +12,10 @@ enum Theme {
     static let tint = Color("AccentColor")
     /// Filled buttons. The same red in both appearances, with `onTint` labels.
     static let tintFill = Color("TintFill")
-    static let tintPressed = Color("TintPressed")
     static let onTint = Color("OnTint")
-    static let separator = Color("Separator")
-    /// Flagged and starred mail. Passes contrast for icons, not for text.
-    static let flag = Color("Flag")
 
-    /// The colour sets above, by name. A test checks the asset catalogue holds each one.
+    /// Every colour set in the catalogue, by name, including those no view uses yet (`TintPressed`, `Separator`,
+    /// `Flag`). A test checks the catalogue holds each one.
     static let colorSetNames = [
         "Background", "Surface", "TextPrimary", "TextSecondary", "AccentColor", "TintFill", "TintPressed", "OnTint",
         "Separator", "Flag",

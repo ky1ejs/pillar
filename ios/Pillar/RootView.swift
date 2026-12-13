@@ -5,24 +5,32 @@ import SwiftUI
 struct RootView: View {
     let auth: AuthModel
     @Environment(\.pillarAnimates) private var pillarAnimates
-    @State private var firstLetterPosted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var splashStart = Date.now
+    @State private var splashDone = false
 
     var body: some View {
         ZStack {
             content
-            if showsSplash {
-                SplashView { firstLetterPosted = true }
+            if !splashDone {
+                SplashView(start: splashStart)
                     .transition(.opacity)
                     .zIndex(1)
             }
         }
-        .animation(pillarAnimates ? .easeOut(duration: 0.25) : nil, value: showsSplash)
-    }
-
-    /// The splash stays while the sign-in starts, and until its first letter is in the box, so the animation is
-    /// never cut off mid-fall. That holds a fast start back by at most `LetterDrop.fall`.
-    private var showsSplash: Bool {
-        auth.state == .starting || !firstLetterPosted
+        .animation(pillarAnimates ? .easeOut(duration: 0.25) : nil, value: splashDone)
+        // Once the sign-in has started, the splash goes when no letter is mid-fall (`SplashGate`).
+        .task(id: auth.state == .starting) {
+            guard auth.state != .starting, !splashDone else { return }
+            let wait = SplashGate.wait(
+                after: Date.now.timeIntervalSince(splashStart), animates: pillarAnimates && !reduceMotion
+            )
+            if wait > 0 {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+            }
+            splashDone = true
+        }
     }
 
     @ViewBuilder private var content: some View {

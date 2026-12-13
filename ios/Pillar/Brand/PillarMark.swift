@@ -4,40 +4,36 @@ import SwiftUI
 /// wide). While posting, the falling letter draws in the space above it, outside that frame, so leave room there:
 /// about 0.4 × `height`.
 ///
-/// With Reduce Motion, or with Pillar's animations off (`pillarAnimates`), it stays still and `onFirstPost` runs
-/// at once.
+/// With Reduce Motion, or with Pillar's animations off (`pillarAnimates`), it stays still.
 struct PillarMark: View {
     var height: CGFloat
     var posting = false
-    /// Runs once the first letter is in the box.
-    var onFirstPost: (@MainActor () -> Void)?
+    /// When the loop started. The splash passes the time `RootView` times its exit by; otherwise the loop starts
+    /// when posting does, so it always opens with a letter appearing.
+    var start: Date?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pillarAnimates) private var pillarAnimates
-    @State private var start = Date.now
+    @State private var postingSince = Date.now
 
     private var animates: Bool { posting && pillarAnimates && !reduceMotion }
 
     var body: some View {
         let width = height * PillarMarkDrawing.aspect
+        let loopStart = start ?? postingSince
         Color.clear
             .frame(width: width, height: height)
             .overlay {
                 if animates {
                     TimelineView(.animation) { timeline in
-                        canvas(width: width, drop: LetterDrop.at(timeline.date.timeIntervalSince(start)))
+                        canvas(width: width, drop: LetterDrop.at(timeline.date.timeIntervalSince(loopStart)))
                     }
                 } else {
                     canvas(width: width, drop: .rest)
                 }
             }
-            .task(id: animates) {
-                guard let onFirstPost else { return }
-                if animates {
-                    try? await Task.sleep(for: .seconds(LetterDrop.fall))
-                    guard !Task.isCancelled else { return }
-                }
-                onFirstPost()
+            .onChange(of: animates) { _, animates in
+                if animates { postingSince = .now }
             }
     }
 
