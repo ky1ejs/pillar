@@ -1,35 +1,35 @@
 #!/usr/bin/env bash
-# Builds the app from this checkout, signs it and uploads it to TestFlight, with an App Store Connect API key.
-# The TestFlight workflow (.github/workflows/testflight.yml) runs it on GitHub's macOS runner; docs/testflight.md
-# says what it needs and why.
+# Builds the app from this checkout, signs it with the certificate and profile in the match repo, and uploads it to
+# TestFlight. The TestFlight workflow (.github/workflows/testflight.yml) runs it on GitHub's macOS runner;
+# docs/testflight.md says what it needs and why, and decision 0031 why it signs this way.
 #
 # Usage:
 #   scripts/testflight config    Writes ios/Config/Pillar.local.xcconfig from the PILLAR_* variables below.
-#   scripts/testflight upload    Generates the project, archives the Release build, signs it and uploads it.
-#   scripts/testflight cleanup   Revokes the development certificate the upload's archive made, and deletes the
-#                                key file. The workflow runs it after upload whether or not upload passed.
+#   scripts/testflight upload    Fetches the signing certificate and profile read-only into a temporary keychain,
+#                                generates the project, archives the Release build, signs it and uploads it. It
+#                                deletes the keychain, the key file and the signing xcconfig when it exits, passed
+#                                or failed.
+#   scripts/testflight cleanup   Deletes whatever an upload that was killed left behind. Safe to run at any time.
 #
 # Environment for config (each is one setting of ios/Config/Pillar.xcconfig, which says what it is):
 #   PILLAR_GOOGLE_IOS_CLIENT_ID, PILLAR_GOOGLE_URL_SCHEME, PILLAR_GOOGLE_SERVER_CLIENT_ID, PILLAR_SERVICE_BASE_URL
 #   PILLAR_SERVICE_BASE_URL is the plain URL, https:// and all: this script writes it the way an xcconfig needs.
 #
-# Environment for upload and cleanup:
+# Environment for upload:
 #   APP_STORE_CONNECT_KEY_ID     The API key's ID.
 #   APP_STORE_CONNECT_ISSUER_ID  The issuer ID shown above the key list in App Store Connect.
-#   APP_STORE_CONNECT_KEY        The contents of the key's .p8 file. The key needs the Admin role: Apple lets no
-#                                lesser key make certificates or cloud-sign.
+#   APP_STORE_CONNECT_KEY        The contents of the key's .p8 file. It only uploads the build, so it needs no more
+#                                than the least role that can upload one (docs/testflight.md), not Admin.
 #   APPLE_TEAM_ID                The team the app is signed for.
+#   MATCH_GIT_URL                The private match repo's https URL.
+#   MATCH_GIT_TOKEN              A token that can read that repo and nothing else.
+#   MATCH_PASSWORD               The passphrase match encrypted the repo's files with.
 #
-# Signing is Xcode's automatic signing with the key (-allowProvisioningUpdates), as the mac studio's app-store
-# tool does it: Xcode registers the bundle ID and its capabilities and makes the profiles, and the distribution
-# certificate is cloud-managed, so its private key stays with Apple. Xcode picks the next free build number
-# itself (manageAppVersionAndBuildNumber), so nothing in the repo is bumped.
-#
-# The archive is signed for development first, and a fresh runner has no development certificate, so each
-# archive makes one through the key. An account holds only so many, so cleanup revokes the ones this run made:
-# the "Apple Development" certificates in the keychain whose serial wasn't there before the archive. It revokes
-# nothing else, and only on GitHub Actions: on a Mac someone uses, another certificate could appear in the
-# keychain during the archive, and Xcode makes none when one is already there.
+# Signing is manual, with what match keeps: an Apple Distribution certificate and an App Store profile for
+# dev.kylejs.pillar. match runs read-only, so nothing here creates, renews or revokes a certificate or profile; the
+# owner's lanes in ios/fastlane do that, on his Mac. The archive is signed for distribution directly, so it needs
+# no development certificate. Xcode picks the next free build number on upload (manageAppVersionAndBuildNumber),
+# so nothing in the repo is bumped.
 #
 # Files go in $RUNNER_TEMP/pillar-testflight on CI, or ios/build/testflight locally (git ignores ios/build).
 set -euo pipefail
@@ -40,8 +40,17 @@ BUILD="$IOS/build"
 WORK="${RUNNER_TEMP:-$BUILD}/pillar-testflight"
 LOCAL_CONFIG="$IOS/Config/Pillar.local.xcconfig"
 KEY_FILE="$WORK/AuthKey.p8"
-CERTS_BEFORE="$WORK/dev-certs-before"
-API=https://api.appstoreconnect.apple.com
+
+APP_ID=dev.kylejs.pillar
+# The name match gives the App Store profile it makes for the app, and the certificate type it holds.
+PROFILE_NAME="match AppStore $APP_ID"
+IDENTITY="Apple Distribution"
+KEYCHAIN="$WORK/pillar-signing.keychain-db"
+KEYCHAINS_BEFORE="$WORK/keychains-before"
+# The app target's signing settings for one archive. ios/Config/Pillar.xcconfig includes it when it exists, so the
+# profile reaches the app target only: on the command line it would reach the frameworks and Swift packages too,
+# which take no profile.
+SIGNING_CONFIG="$IOS/Config/PillarSigning.local.xcconfig"
 
 log() { echo "testflight: $*" >&2; }
 die() { echo "testflight: error: $*" >&2; exit 1; }
@@ -115,90 +124,95 @@ EOF
   log "wrote ios/Config/Pillar.local.xcconfig"
 }
 
-# --- App Store Connect API ------------------------------------------------------------------------------------
 
-b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+# --- settings for upload --------------------------------------------------------------------------------------
 
-# An ES256 signature of stdin with the key at $1, as a JWT wants it: r and s, 32 bytes each, not the DER sequence
-# openssl writes. asn1parse prints each integer in hex without its leading zero bytes, so each is padded back.
-es256() {
-  local ints r s hex
-  ints="$(openssl dgst -sha256 -sign "$1" -binary | openssl asn1parse -inform DER | awk -F: '/INTEGER/ { print $NF }')"
-  r="$(printf '%s\n' "$ints" | sed -n 1p | tr -d '[:space:]')"
-  s="$(printf '%s\n' "$ints" | sed -n 2p | tr -d '[:space:]')"
-  [ -n "$r" ] && [ -n "$s" ] && [ ${#r} -le 64 ] && [ ${#s} -le 64 ] || die "couldn't sign with the API key."
-  r="$(printf '%64s' "$r" | tr ' ' 0)"
-  s="$(printf '%64s' "$s" | tr ' ' 0)"
-  hex="$r$s"
-  printf '%b' "$(printf '%s' "$hex" | sed 's/../\\x&/g')" | b64url
-}
-
-# A token for App Store Connect's API, good for 10 minutes.
-token() {
-  local now header payload sig
-  now="$(date +%s)"
-  header="$(printf '{"alg":"ES256","kid":"%s","typ":"JWT"}' "$APP_STORE_CONNECT_KEY_ID" | b64url)"
-  payload="$(printf '{"iss":"%s","iat":%d,"exp":%d,"aud":"appstoreconnect-v1"}' \
-    "$APP_STORE_CONNECT_ISSUER_ID" "$now" $((now + 600)) | b64url)"
-  # Its own assignment, so a failed signature stops here rather than sending an unsigned token.
-  sig="$(printf '%s.%s' "$header" "$payload" | es256 "$KEY_FILE")" || return 1
-  [ -n "$sig" ] || return 1
-  printf '%s.%s.%s' "$header" "$payload" "$sig"
-}
-
-# api <METHOD> <path>: the response body on stdout. The token goes to curl in a file, not on its command line.
-api() {
-  local method="$1" path="$2" code out="$WORK/response" auth="$WORK/auth" jwt
-  # Its own assignment: inside printf's arguments a failed token would go unnoticed.
-  jwt="$(token)" || { log "couldn't make an API token from the key."; return 1; }
-  (umask 077 && printf 'Authorization: Bearer %s\n' "$jwt" >"$auth") || return 1
-  code="$(curl -q --proto '=https' --tlsv1.2 -sS -g --max-time 60 -o "$out" -w '%{http_code}' \
-    -X "$method" -H @"$auth" -H 'Accept: application/json' "$API$path")" || {
-    rm -f "$auth"
-    log "couldn't reach App Store Connect."
-    return 1
-  }
-  rm -f "$auth"
-  case "$code" in
-    2??) cat "$out"; return 0 ;;
+check_upload_settings() {
+  require APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APPLE_TEAM_ID MATCH_GIT_URL MATCH_GIT_TOKEN MATCH_PASSWORD
+  [ -n "${APP_STORE_CONNECT_KEY:-}" ] || die "APP_STORE_CONNECT_KEY isn't set. docs/testflight.md lists the secrets the workflow needs."
+  # The token goes to git as a header (MATCH_GIT_BASIC_AUTHORIZATION), so the URL is https and carries no
+  # credentials of its own.
+  case "$MATCH_GIT_URL" in
+    https://*@*) die "MATCH_GIT_URL holds credentials. Set the bare https URL, and the token in MATCH_GIT_TOKEN." ;;
+    https://?*) ;;
+    *) die "MATCH_GIT_URL doesn't start with https://. The token in MATCH_GIT_TOKEN works only over https." ;;
   esac
-  log "App Store Connect said $code to $method ${path%%\?*}:"
-  jq -r '.errors[]? | "  " + (.title // "") + ": " + (.detail // "")' "$out" >&2 2>/dev/null || true
-  return 1
 }
 
 write_key() {
-  require APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APPLE_TEAM_ID
-  [ -n "${APP_STORE_CONNECT_KEY:-}" ] || die "APP_STORE_CONNECT_KEY isn't set. docs/testflight.md lists the secrets the workflow needs."
   mkdir -p "$WORK"
   (umask 077 && printf '%s\n' "$APP_STORE_CONNECT_KEY" >"$KEY_FILE")
   openssl pkey -in "$KEY_FILE" -noout 2>/dev/null ||
     die "APP_STORE_CONNECT_KEY isn't a private key. It is the whole .p8 file, BEGIN and END lines included."
 }
 
-# --- development certificates ---------------------------------------------------------------------------------
+# --- the temporary keychain -----------------------------------------------------------------------------------
 
-# A serial as App Store Connect and openssl can both be compared: upper case, no leading zeros.
-norm_serial() { tr '[:lower:]' '[:upper:]' | sed -e 's/^SERIAL=//' -e 's/^0*//'; }
+# Creates the keychain the signing identity goes into, unlocked for the run and first in the user's search list,
+# so codesign finds the identity. The list as it was is kept, so remove_signing can put it back.
+make_keychain() {
+  mkdir -p "$WORK"
+  [ ! -e "$KEYCHAIN" ] || security delete-keychain "$KEYCHAIN" 2>/dev/null || rm -f "$KEYCHAIN"
+  KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+  mask "$KEYCHAIN_PASSWORD"
+  security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' >"$KEYCHAINS_BEFORE"
+  security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+  # Locks after an hour, the job's limit, and not when the Mac sleeps.
+  security set-keychain-settings -lut 3600 "$KEYCHAIN"
+  security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+  local list=("$KEYCHAIN") line
+  while IFS= read -r line; do
+    [ -n "$line" ] && [ "$line" != "$KEYCHAIN" ] && list+=("$line")
+  done <"$KEYCHAINS_BEFORE"
+  security list-keychains -d user -s "${list[@]}"
+  log "made a temporary keychain for the signing identity"
+}
 
-# The serial of every "Apple Development" certificate in the keychain, one a line, sorted. Fails when the
-# keychain can't be read: an empty answer then would make every certificate look new to cleanup.
-dev_cert_serials() {
-  local pems="$WORK/dev-certs.pem" dir="$WORK/dev-certs" f status=0
-  security find-certificate -a -c "Apple Development" -p >"$pems" 2>/dev/null || status=$?
-  # 44 is security's "not found": no development certificate yet.
-  case "$status" in
-    0) ;;
-    44) : >"$pems" ;;
-    *) log "couldn't read the keychain (security exited $status)."; return 1 ;;
-  esac
-  rm -rf "$dir"
-  mkdir -p "$dir"
-  awk -v dir="$dir" '/-----BEGIN CERTIFICATE-----/ { n++ } n { print > (dir "/" n ".pem") }' "$pems"
-  for f in "$dir"/*.pem; do
-    [ -e "$f" ] || continue
-    openssl x509 -in "$f" -noout -serial | norm_serial
-  done | sort -u
+# Deletes the keychain, puts the search list back, and deletes the key file and the signing xcconfig. Each step is
+# skipped when there's nothing to undo. Fails when the keychain is there and can't be deleted.
+remove_signing() {
+  local failed=0 line list=()
+  if [ -e "$KEYCHAIN" ]; then
+    if security delete-keychain "$KEYCHAIN"; then
+      log "deleted the temporary keychain"
+    else
+      log "couldn't delete the temporary keychain $KEYCHAIN."
+      failed=1
+    fi
+  fi
+  if [ -f "$KEYCHAINS_BEFORE" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] && list+=("$line")
+    done <"$KEYCHAINS_BEFORE"
+    if [ ${#list[@]} -gt 0 ]; then
+      security list-keychains -d user -s "${list[@]}" || failed=1
+    fi
+    rm -f "$KEYCHAINS_BEFORE"
+  fi
+  rm -f "$KEY_FILE" "$SIGNING_CONFIG"
+  return "$failed"
+}
+
+# --- match ----------------------------------------------------------------------------------------------------
+
+# Fetches the distribution certificate and the App Store profile from the match repo into the temporary keychain.
+# Read-only twice over, on the command line and in the environment: match then never signs in to Apple and makes
+# nothing, and stops if the repo lacks either one. The token reaches git as a header, never in the URL or a log.
+fetch_signing() {
+  local auth
+  auth="$(printf 'x-access-token:%s' "$MATCH_GIT_TOKEN" | openssl base64 -A)"
+  mask "$auth"
+  log "fetching the signing certificate and profile from the match repo, read-only"
+  (
+    cd "$IOS"
+    export MATCH_GIT_URL MATCH_PASSWORD
+    export MATCH_READONLY=true MATCH_GIT_BASIC_AUTHORIZATION="$auth" MATCH_KEYCHAIN_PASSWORD="$KEYCHAIN_PASSWORD"
+    export FASTLANE_SKIP_UPDATE_CHECK=1 FASTLANE_OPT_OUT_USAGE=1 FASTLANE_HIDE_CHANGELOG=1 LANG=en_US.UTF-8
+    bundle exec fastlane match appstore --readonly true --app_identifier "$APP_ID" --keychain_name "$KEYCHAIN" \
+      --skip_docs true
+  ) || die "match couldn't fetch the signing certificate and profile, so nothing was built. Check MATCH_GIT_URL, MATCH_GIT_TOKEN and MATCH_PASSWORD, and that the owner ran create_signing (docs/testflight.md)."
+  security find-identity -v -p codesigning "$KEYCHAIN" | grep -qF "\"$IDENTITY" ||
+    die "the keychain holds no $IDENTITY identity after match, so nothing was built."
 }
 
 # --- upload ---------------------------------------------------------------------------------------------------
@@ -212,28 +226,41 @@ xcode() {
   fi
 }
 
+# Runs when upload exits, passed or failed. A keychain that can't be deleted fails an upload that had passed.
+on_upload_exit() {
+  local status=$?
+  trap - EXIT
+  remove_signing || { [ "$status" != 0 ] || status=1; }
+  exit "$status"
+}
+
 cmd_upload() {
-  need_tools xcodebuild security openssl plutil jq curl
+  need_tools xcodebuild security openssl plutil bundle
   [ -f "$LOCAL_CONFIG" ] ||
     die "ios/Config/Pillar.local.xcconfig doesn't exist, so the build would ship with sign-in off. Run scripts/testflight config first."
+  check_upload_settings
+  trap on_upload_exit EXIT
   write_key
-  local signing=(-allowProvisioningUpdates -authenticationKeyPath "$KEY_FILE"
-    -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID")
+  make_keychain
+  fetch_signing
 
-  # Before the archive, so cleanup can tell which certificates the archive made. Written only when the keychain
-  # was read, so cleanup never compares against an empty list it couldn't vouch for.
-  local before
-  before="$(dev_cert_serials)" || die "couldn't list the keychain's development certificates, so nothing was built."
-  printf '%s\n' "$before" >"$CERTS_BEFORE"
+  (umask 077 && cat >"$SIGNING_CONFIG" <<EOF
+// Written by scripts/testflight upload for one archive, and deleted after it. Git ignores this file.
+PROVISIONING_PROFILE_SPECIFIER = $PROFILE_NAME
+EOF
+  )
 
   "$ROOT/scripts/generate-ios-project"
 
+  # Manual signing with the distribution identity, for every target; the profile comes from the xcconfig above,
+  # for the app target only. No -allowProvisioningUpdates and no key: the archive never talks to Apple.
   local archive="$WORK/Pillar.xcarchive"
   rm -rf "$archive"
   log "archiving the Release build"
   xcode archive -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
     -destination 'generic/platform=iOS' -archivePath "$archive" -derivedDataPath "$BUILD/ArchiveDerivedData" \
-    "${signing[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID"
+    CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$IDENTITY" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+    "OTHER_CODE_SIGN_FLAGS=--keychain $KEYCHAIN"
 
   # The build carries the values from the local xcconfig, or sign-in is off on the phone. Checked in the
   # archive itself, so it can't pass on the xcconfig alone. The values aren't printed.
@@ -252,70 +279,31 @@ cmd_upload() {
 <dict>
   <key>method</key><string>app-store-connect</string>
   <key>destination</key><string>upload</string>
-  <key>signingStyle</key><string>automatic</string>
+  <key>signingStyle</key><string>manual</string>
+  <key>signingCertificate</key><string>$IDENTITY</string>
+  <key>provisioningProfiles</key>
+  <dict>
+    <key>$APP_ID</key><string>$PROFILE_NAME</string>
+  </dict>
   <key>teamID</key><string>$APPLE_TEAM_ID</string>
   <key>manageAppVersionAndBuildNumber</key><true/>
   <key>uploadSymbols</key><true/>
 </dict>
 </plist>
 EOF
+  # The key signs in for the upload and the build number. -allowProvisioningUpdates lets xcodebuild use it; with
+  # manual signing it can at most download a profile, never make a certificate (man xcodebuild).
   log "signing and uploading to App Store Connect"
-  xcode -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$WORK/export" "${signing[@]}"
+  xcode -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$WORK/export" \
+    -allowProvisioningUpdates -authenticationKeyPath "$KEY_FILE" \
+    -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
   log "uploaded. TestFlight shows the build once Apple has processed it."
 }
 
 # --- cleanup --------------------------------------------------------------------------------------------------
 
 cmd_cleanup() {
-  local failed=0
-  if [ "${GITHUB_ACTIONS:-}" != true ]; then
-    log "not on GitHub Actions, so no certificate is revoked. Revoke one this run made in Certificates, Identifiers & Profiles."
-  elif [ ! -f "$CERTS_BEFORE" ]; then
-    log "upload didn't reach the archive, so there's no certificate to revoke."
-  elif [ ! -f "$KEY_FILE" ]; then
-    log "no key file, so the certificates can't be revoked."
-    failed=1
-  else
-    need_tools security openssl jq curl
-    local serial body id type count=0 after
-    if ! after="$(dev_cert_serials)"; then
-      after=""
-      failed=1
-    fi
-    while read -r serial; do
-      [ -n "$serial" ] || continue
-      grep -qxF "$serial" "$CERTS_BEFORE" && continue
-      # The account's certificates (the first 200), matched on the serial here rather than with the API's
-      # filter, so a serial written with or without leading zeros still matches.
-      if ! body="$(api GET "/v1/certificates?fields[certificates]=serialNumber,certificateType&limit=200")"; then
-        failed=1
-        continue
-      fi
-      id="$(printf '%s' "$body" | jq -r --arg s "$serial" '
-        [.data[] | select((.attributes.serialNumber // "" | ascii_upcase | sub("^0+"; "")) == $s)] | first | .id // empty')"
-      if [ -z "$id" ]; then
-        log "no certificate in the account has serial $serial; nothing to revoke for it."
-        continue
-      fi
-      type="$(printf '%s' "$body" | jq -r --arg id "$id" '.data[] | select(.id == $id) | .attributes.certificateType')"
-      case "$type" in
-        DEVELOPMENT | IOS_DEVELOPMENT) ;;
-        *)
-          log "certificate $id is $type, not a development certificate; left alone."
-          continue
-          ;;
-      esac
-      if api DELETE "/v1/certificates/$id" >/dev/null; then
-        log "revoked the development certificate this run made ($id)."
-        count=$((count + 1))
-      else
-        failed=1
-      fi
-    done <<<"$after"
-    [ "$count" -gt 0 ] || [ "$failed" = 1 ] || log "the archive made no new development certificate."
-  fi
-  rm -f "$KEY_FILE" "$WORK/auth"
-  [ "$failed" = 0 ] || die "a certificate this run made may still be in the account. Revoke it in Certificates, Identifiers & Profiles."
+  remove_signing || die "the temporary keychain $KEYCHAIN is still there. Delete it with security delete-keychain."
 }
 
 case "${1:-}" in
