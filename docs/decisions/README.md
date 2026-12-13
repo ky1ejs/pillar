@@ -24,7 +24,7 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0014](0014-tailnet-only-https.md) | The phone reaches the service over tailnet-only HTTPS | 2026-12-11 |
 | [0015](0015-one-sign-in-in-the-app.md) | One sign-in, in the app | 2026-12-11 |
 | [0016](0016-nas-pulls-attested-images.md) | A merge reaches the NAS by the NAS pulling an attested image | 2026-12-11 |
-| [0017](0017-bugger-reports-to-orca.md) | Bugger reports go through the service to an Orca task | 2026-12-11 |
+| [0017](0017-bugger-reports-to-orca.md) | Bugger reports go through the service to an Orca task (screenshot rule superseded by 0041) | 2026-12-11 |
 | [0018](0018-approvals.md) | Main needs one approval; a GitHub App approves admins' pull requests (superseded by 0028) | 2026-12-11 |
 | [0019](0019-layout-and-scripts.md) | Layout: `service/`, `ios/`, and one script per CI job in `scripts/` | 2026-12-11 |
 | [0020](0020-merge-commits.md) | Pull requests merge with merge commits | 2026-12-11 |
@@ -45,3 +45,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0035](0035-app-identity-and-splash.md) | The app's identity: a pillar box icon, brass controls with red kept for errors, and a splash that posts a letter | 2026-12-13 |
 | [0036](0036-openapi-contract-and-generators.md) | One OpenAPI document defines the API between the app and the service; oapi-codegen and swift-openapi-generator generate from it | 2026-12-13 |
 | [0039](0039-rules-corpus-is-the-specification.md) | The rules corpus is the specification of the sign-in code and booking rules; `docs/service.md` summarises it | 2026-12-12 |
+| [0041](0041-bugger-screenshots-go-to-orca.md) | Bugger screenshots go to Orca as task attachments and leave the NAS | 2026-12-13 |
