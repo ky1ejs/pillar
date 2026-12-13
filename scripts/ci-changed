@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prints the CI targets a change touches, one per line, in the order service, ios. Prints nothing when the change
-# touches no target, such as a docs-only change. CI's test-service and test-ios jobs (and apple-project and
-# build-image) run their tests only when this selects their target (decision 0038).
+# touches no target, such as a docs-only change. CI's test-service and test-ios jobs (and build-image) run their
+# tests only when this selects their target (decision 0038).
 #
 #   scripts/ci-changed BASE HEAD
 #
@@ -30,9 +30,9 @@ targets_for() {
     # The service, its scripts, and the workflow that builds its image.
     service/* | scripts/test-service | scripts/build | .github/workflows/image.yml)
       echo "service" ;;
-    # The app, its scripts, its Xcode release, and the workflow and script of the apple-project check.
-    ios/* | scripts/test-ios | scripts/generate-ios-project | .xcode-version | \
-      .github/workflows/engineering-checks.yml | scripts/engineering/check-apple-project.sh)
+    # The app, its scripts and its Xcode release. apple-project doesn't use this mapping: it reads every workflow
+    # and files anywhere in the repo, so it runs on every change.
+    ios/* | scripts/test-ios | scripts/generate-ios-project | .xcode-version)
       echo "ios" ;;
     *)
       echo "" ;;

@@ -58,6 +58,30 @@ expect "an api/openapi.yaml change" "service ios" "$BASE" "$(change api/openapi.
 expect "a change to .github/workflows/ci.yml" "service ios" "$BASE" "$(change .github/workflows/ci.yml)"
 expect "a change to scripts/ci-changed" "service ios" "$BASE" "$(change scripts/ci-changed)"
 expect "a change to a gate workflow" "" "$BASE" "$(change .github/workflows/review-gate.yml)"
+# Every entry of the mapping in scripts/ci-changed, one path each (a file inside it for a folder pattern), so a
+# dropped or mistyped pattern fails here. Add a line here when you add a pattern there. The last lines are paths
+# that must select nothing, such as the apple-project check, which runs on every change rather than by target.
+while IFS='|' read -r path want; do
+  expect "a change to $path" "$want" "$BASE" "$(change "$path")"
+done <<'EOF'
+api/openapi.yaml|service ios
+scripts/generate-api|service ios
+scripts/ci-changed|service ios
+.github/workflows/ci.yml|service ios
+.tool-versions|service ios
+service/main.go|service
+scripts/test-service|service
+scripts/build|service
+.github/workflows/image.yml|service
+ios/App.swift|ios
+scripts/test-ios|ios
+scripts/generate-ios-project|ios
+.xcode-version|ios
+.github/workflows/engineering-checks.yml|
+scripts/engineering/check-apple-project.sh|
+.github/workflows/testflight.yml|
+EOF
+
 expect "a service/ and a docs change" "service" "$BASE" "$(change service/main.go README.md)"
 expect "a service/ and an ios/ change" "service ios" "$BASE" "$(change service/main.go ios/App.swift)"
 

@@ -28,20 +28,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The whole history, so scripts/ci-changed has the base to diff against.
-          fetch-depth: 0
       - name: Generated project, deployment target, Xcode selected
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ ! -d ios ]; then
             echo "::notice::No ios/ folder yet, so there is no project to check."
-            exit 0
-          fi
-          # Checks the app's project only when the change touches the app (decision 0038).
-          targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
-          if ! grep -qx ios <<<"$targets"; then
-            echo "::notice::This change touches nothing the app's project check covers (scripts/ci-changed), so it is skipped."
             exit 0
           fi
           bash scripts/engineering/check-apple-project.sh
