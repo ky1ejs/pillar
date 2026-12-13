@@ -148,7 +148,7 @@ type StoreError = Error
 
 // GetNotifiedParams defines parameters for GetNotified.
 type GetNotifiedParams struct {
-	// Since An RFC 3339 time. Without it, or earlier than a week ago, the list starts a week ago, since older records are pruned.
+	// Since An RFC 3339 time. Without it, empty, or earlier than a week ago, the list starts a week ago, since older records are pruned. Given more than once, the first is read.
 	Since *string `form:"since,omitempty" json:"since,omitempty"`
 }
 

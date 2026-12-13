@@ -208,8 +208,8 @@ paths:
           in: query
           required: false
           description: >-
-            An RFC 3339 time. Without it, or earlier than a week ago, the list starts a week ago, since older
-            records are pruned.
+            An RFC 3339 time. Without it, empty, or earlier than a week ago, the list starts a week ago, since
+            older records are pruned. Given more than once, the first is read.
           schema:
             type: string
             format: date-time
