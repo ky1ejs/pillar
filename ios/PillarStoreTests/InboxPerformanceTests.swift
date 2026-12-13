@@ -124,13 +124,31 @@ enum FastFixture {
         var diagnostics: String = ""
     }
 
-    /// The process's own CPU and I/O counters and the wall clock at one moment. Two of them show how much of the
-    /// wall time between them the process spent running (`user` + `system`) and how much waiting.
+    // `proc_pid_rusage` is in `libproc.h`, which the iOS simulator SDK doesn't ship, so declare the symbol
+    // here. `ru_oublock` can't stand in for it: it reads 0 on macOS even for writes synced to disk.
+    @_silgen_name("proc_pid_rusage")
+    private static func procPidRusage(_ pid: Int32, _ flavor: Int32, _ buffer: UnsafeMutablePointer<rusage_info_v2>) -> Int32
+
+    /// Bytes this whole process has written to disk so far, or nil if the call fails.
+    static func diskBytesWritten() -> Int? {
+        var info = rusage_info_v2()
+        guard procPidRusage(getpid(), RUSAGE_INFO_V2, &info) == 0 else { return nil }
+        return Int(info.ri_diskio_byteswritten)
+    }
+
+    /// CPU time of the calling thread only, in seconds.
+    static func threadCPUSeconds() -> Double {
+        Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9
+    }
+
+    /// The whole test process's CPU and I/O counters (every thread, not only the one writing) and the wall
+    /// clock at one moment. Two of them show how much of the wall time between them the process spent running
+    /// (`user` + `system`) and how much it didn't. Other tests running at the same time are included.
     struct Usage {
         var wall: Double
         var user: Double
         var system: Double
-        var outputBlocks: Int
+        var diskBytesWritten: Int?
         var voluntarySwitches: Int
         var involuntarySwitches: Int
 
@@ -140,19 +158,20 @@ enum FastFixture {
             func seconds(_ time: timeval) -> Double { Double(time.tv_sec) + Double(time.tv_usec) / 1e6 }
             return Usage(
                 wall: ProcessInfo.processInfo.systemUptime, user: seconds(usage.ru_utime),
-                system: seconds(usage.ru_stime), outputBlocks: Int(usage.ru_oublock),
+                system: seconds(usage.ru_stime), diskBytesWritten: FastFixture.diskBytesWritten(),
                 voluntarySwitches: Int(usage.ru_nvcsw), involuntarySwitches: Int(usage.ru_nivcsw))
         }
 
-        /// "wall 8.4 s = cpu 2.1 s (user 1.9, system 0.2) + waiting 6.3 s; 1200 blocks written, 300 voluntary and
-        /// 40 involuntary context switches".
+        /// "whole process: wall 8.4 s = cpu 2.1 s (user 1.9, system 0.2) + not running 6.3 s; 1200 KB written to
+        /// disk, 300 voluntary and 40 involuntary context switches".
         func since(_ start: Usage) -> String {
             let wall = self.wall - start.wall
             let user = self.user - start.user
             let system = self.system - start.system
+            let written = diskBytesWritten.flatMap { end in start.diskBytesWritten.map { (end - $0) / 1024 } }
             return String(
-                format: "wall %.2f s = cpu %.2f s (user %.2f, system %.2f) + not running %.2f s; %d blocks written, %d voluntary and %d involuntary context switches",
-                wall, user + system, user, system, wall - user - system, outputBlocks - start.outputBlocks,
+                format: "whole process: wall %.2f s = cpu %.2f s (user %.2f, system %.2f) + not running %.2f s; %@ KB written to disk, %d voluntary and %d involuntary context switches",
+                wall, user + system, user, system, wall - user - system, written.map(String.init) ?? "?",
                 voluntarySwitches - start.voluntarySwitches, involuntarySwitches - start.involuntarySwitches)
         }
     }
@@ -170,28 +189,37 @@ enum FastFixture {
         let pool = try DatabasePool(path: url.path(percentEncoded: false), configuration: configuration)
         let schema = clock.now - started
         var diagnostics: [String] = []
-        diagnostics.append(try pool.read { db in
+        // On the writer connection, which runs the insert: these settings belong to a connection.
+        diagnostics.append(try pool.writeWithoutTransaction { db in
             let pragmas = ["journal_mode", "synchronous", "cache_size", "page_size", "wal_autocheckpoint", "temp_store"]
-            return "settings " + pragmas.map { "\($0)=\((try? String.fetchOne(db, sql: "PRAGMA \($0)")) ?? "?")" }.joined(separator: " ")
+            return "settings (writer connection) " + pragmas.map { "\($0)=\((try? String.fetchOne(db, sql: "PRAGMA \($0)")) ?? "?")" }.joined(separator: " ")
                 + "; transaction: one write transaction, \(messages.count) messages"
         })
         started = clock.now
         let usageBefore = Usage.now()
         var steps: [String] = []
         var stepStart = usageBefore
+        var threadCPUStart = 0.0, threadCPUBeforeCommit = 0.0
         try pool.write { db in
+            threadCPUStart = threadCPUSeconds()
+            var stepThreadCPU = threadCPUStart
             try insert(messages, db) { threadsWritten in
-                // Every 10,000 threads, so a build that stalls part of the way shows where.
+                // Every 10,000 threads written, so a build that stalls part of the way shows where.
                 guard threadsWritten > 0, threadsWritten.isMultiple(of: 10_000) else { return }
                 let now = Usage.now()
-                steps.append(String(format: "%d threads: %.2f s wall, %.2f s cpu", threadsWritten, now.wall - stepStart.wall,
+                let threadCPU = threadCPUSeconds()
+                steps.append(String(format: "%d threads: %.2f s wall, writer thread cpu %.2f s, process cpu %.2f s", threadsWritten,
+                                    now.wall - stepStart.wall, threadCPU - stepThreadCPU,
                                     now.user + now.system - stepStart.user - stepStart.system))
                 stepStart = now
+                stepThreadCPU = threadCPU
             }
+            threadCPUBeforeCommit = threadCPUSeconds()
         }
         let usageAfterInserts = Usage.now()
         let inserts = clock.now - started
         diagnostics.append("insert transaction (including commit): " + usageAfterInserts.since(usageBefore))
+        diagnostics.append(String(format: "writer thread cpu until the commit started: %.2f s", threadCPUBeforeCommit - threadCPUStart))
         diagnostics.append("per 10,000 threads (before commit): " + steps.joined(separator: "; "))
         let walSize = (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false) + "-wal")[.size] as? Int) ?? -1
         diagnostics.append("wal file after the insert: \(walSize) bytes; fixture folder: \(url.deletingLastPathComponent().path(percentEncoded: false))")
@@ -241,6 +269,26 @@ enum FastFixture {
                 for label in message.labelIDs { try insertLabel.execute(arguments: [message.id, label]) }
             }
         }
+        progress(threadOrder.count)
+    }
+}
+
+/// Checks the disk-write counter the fixture diagnostics rely on against a write of known size, since a counter
+/// that reads 0 for real writes (`ru_oublock` on macOS) would make those diagnostics look like "no I/O".
+struct DiskWriteCounterTests {
+    @Test func countsSyncedWrites() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let size = 8 * 1024 * 1024
+        let before = try #require(FastFixture.diskBytesWritten())
+        FileManager.default.createFile(atPath: url.path(percentEncoded: false), contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: Data(repeating: 7, count: size))
+        try handle.synchronize()
+        try handle.close()
+        let delta = try #require(FastFixture.diskBytesWritten()) - before
+        print("disk write counter control: wrote \(size) bytes, counter moved \(delta)")
+        #expect(delta >= size * 9 / 10 && delta <= size * 2, "counter moved \(delta) for \(size) bytes written")
     }
 }
 
