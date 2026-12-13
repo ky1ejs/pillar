@@ -105,4 +105,34 @@ struct UITestScenariosTests {
         #expect(cleared)
         #expect(session.auth === next)
     }
+
+    @Test func switchesStartedBackToBackRunOneAtATimeAndTheLastWins() async {
+        let slow: @MainActor @Sendable () async -> Void = {
+            for _ in 0..<5 { await Task.yield() }
+        }
+        let first = AppEnvironment.makeAuth(
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], onSignOut: slow
+        )
+        let second = AppEnvironment.makeAuth(
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], onSignOut: slow
+        )
+        let third = AppEnvironment.makeAuth(
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], onSignOut: {}
+        )
+        let session = AppSession(auth: first)
+        await first.start()
+        await second.start()
+        await third.start()
+
+        let one = Task { @MainActor in await session.replace(with: second) }
+        let two = Task { @MainActor in await session.replace(with: third) }
+        await one.value
+        await two.value
+
+        #expect(session.auth === third)
+        #expect(session.generation == 2)
+        // Every model that was replaced ends signed out; none is left running.
+        #expect(!first.isSignedIn)
+        #expect(!second.isSignedIn)
+    }
 }
