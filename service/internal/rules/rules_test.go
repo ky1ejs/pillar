@@ -627,6 +627,11 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your order code 12345678", plain, "", quiet},
 		{"Your order code is 12345678", plain, "", quiet},
 		{"Your Example order code is 12345678", noRepl, "", quietNoReply},
+		// A veto word may be a possessive or a plural, or sit between the digits
+		// and code in the second form.
+		{"Your parcel's code is 4829", noRepl, "", quietNoReply},
+		{"Your orders: code 482913", noRepl, "", quietNoReply},
+		{"482913 is your Example order code", noRepl, "", quietNoReply},
 		{"Order confirmation code 48213", noRepl, "", quietNoReply},
 		{"Your order confirmation code ABC123", noRepl, "", quietNoReply},
 		{"Your gift card code 1234", plain, "", quiet},
@@ -692,6 +697,19 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your train to Leeds is delayed", noRepl, "", book},
 		{"Your Example Air flight EX123 has been cancelled", noRepl, "", book},
 		{"Flight change: EX123 now departs at 9:40", noRepl, "", book},
+		// A comma or full stop stuck to the noun.
+		{"Your flight, EX123, is delayed", noRepl, "", book},
+		{"Your booking, ref EX123, is confirmed", noRepl, "", book},
+		{"Your hotel, Example Inn, is confirmed", noRepl, "", book},
+		// A hyphen joins words, so it is not the edge of an offer word.
+		{"Your pre-sale booking is confirmed", noRepl, "", book},
+		{"Your non-discounted fare: booking confirmed", noRepl, "", book},
+		{"Your sale-room code is 4829", noRepl, "", code},
+		{"Your re-booking is confirmed", noRepl, "", book},
+		{"Pre-booking confirmed for Friday", noRepl, "", book},
+		// Spellings of the fixed phrases.
+		{"Checkin now open", noRepl, "", book},
+		{"Your eticket is ready", noRepl, "", book},
 		// "your", a booking noun, up to four words, a state word.
 		{"Your reservation at Example Bistro is confirmed", noRepl, "", book},
 		{"Your table for Friday is confirmed", noRepl, "", book},
@@ -761,6 +779,9 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Your booking is confirmed: save 10% on your next stay", noRepl, "", quietNoReply},
 		{"Your reservation is confirmed - £20 off your next stay", noRepl, "", quietNoReply},
 		{"Your reservation is confirmed - £20.50 off your next stay", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - $1,000.00 off your next stay", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - add a car to save…", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - and save!", noRepl, "", quietNoReply},
 		{"Your trip is confirmed - book a hotel and save", noRepl, "", quietNoReply},
 		{"Your booking is confirmed - and save on your next stay", noRepl, "", quietNoReply},
 		{"Your flight is confirmed: add a car to save big", noRepl, "", quietNoReply},
@@ -857,6 +878,9 @@ func TestSubjectCorpus(t *testing.T) {
 		{"Confirmed booking: Example Inn", noRepl, "", quietNoReply},
 		{"Train EX12 to Leeds delayed", noRepl, "", quietNoReply},
 		{"Your Example Rail tickets", noRepl, "", quietNoReply},
+		// "to save" at the end, or before "on", is read as an offer.
+		{"Your boarding pass is ready to save", noRepl, "", quietNoReply},
+		{"Your boarding pass is ready to save on your phone", noRepl, "", quietNoReply},
 		// A booking named by a fixed phrase in another form.
 		{"E-ticket for EX12", noRepl, "", quietNoReply},
 		{"Online check-in: EX12", noRepl, "", quietNoReply},
@@ -877,6 +901,101 @@ func TestSubjectCorpus(t *testing.T) {
 		}
 		if got := h.decide(h.message(r.from, r.subject, "", labels...)); got != r.want {
 			t.Errorf("%q (%s %s): got %+v, want %+v", r.subject, r.from, r.label, got, r.want)
+		}
+	}
+}
+
+// TestDocsExamples ties the subjects quoted in docs/service.md, "Notification
+// rules", to the code. Each case is one quoted subject with the answer the
+// docs' sentence gives it. The test fails when the docs no longer quote the
+// subject, when the corpus above no longer holds it, or when the rules answer
+// it differently, so a sentence cannot change without the other two.
+func TestDocsExamples(t *testing.T) {
+	docs, err := os.ReadFile("../../../docs/service.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	corpus, err := os.ReadFile("rules_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		sentence string
+		subject  string
+		want     Reason // "" for neither
+	}{
+		// Sign-in codes: purpose phrases.
+		{"purpose word", "Your verification code", ReasonSignInCode},
+		{"purpose word", "Your magic link for Example", ReasonSignInCode},
+		{"purpose word, never vetoed", "Your Example Deals verification code", ReasonSignInCode},
+		// Sign-in codes: other forms.
+		{"digits or purpose after", "Your code is 482913", ReasonSignInCode},
+		{"digits or purpose after", "482913 is your code", ReasonSignInCode},
+		{"digits or purpose after", "Use this code to verify your Example account", ReasonSignInCode},
+		{"digits or purpose after", "Use 482913 to sign in to Example", ReasonSignInCode},
+		// Sign-in codes: vetoes.
+		{"veto word", "Your order code 12345678", ""},
+		{"veto word", "Your pickup code is 4829", ""},
+		{"veto word", "Your Zip code 94107 delivery update", ""},
+		{"veto word", "Your gift card PIN is 1234", ""},
+		{"possessive or plural veto word", "Your parcel's code is 4829", ""},
+		{"possessive or plural veto word", "Your orders: code 482913", ""},
+		{"veto word between digits and code", "482913 is your Example order code", ""},
+		// Bookings.
+		{"booking", "Booking confirmed: London to Leeds", ReasonBooking},
+		{"booking", "Your reservation at Example Bistro is confirmed", ReasonBooking},
+		{"booking", "Confirmed: your table for two", ReasonBooking},
+		{"booking", "Booking number: AB1234", ReasonBooking},
+		{"booking", "Your boarding pass for EX123", ReasonBooking},
+		{"booking, comma after the noun", "Your flight, EX123, is delayed", ReasonBooking},
+		{"booking, comma after the noun", "Your hotel, Example Inn, is confirmed", ReasonBooking},
+		{"booking, spelling", "Checkin now open", ReasonBooking},
+		{"booking, spelling", "Your eticket is ready", ReasonBooking},
+		{"no booking", "Confirmed booking: Example Inn", ""},
+		{"no booking", "Your table for 4 on Saturday has been cancelled", ""},
+		{"no booking", "Your support ticket has been updated", ""},
+		{"no booking", "Your booking could be cheaper", ""},
+		// The offer veto.
+		{"offer", "Your reservation is confirmed - £20 off your next stay", ""},
+		{"offer", "Your booking is confirmed: save 10% on your next stay", ""},
+		{"offer", "Your flight tickets, now from £29", ""},
+		{"offer", "Your trip is confirmed - see today's deals", ""},
+		{"offer", "Use code 4829 for 10% off", ""},
+		{"offer, thousands separator", "Your booking is confirmed - $1,000.00 off your next stay", ""},
+		{"offer, closing ellipsis", "Your booking is confirmed - add a car to save…", ""},
+		{"hyphen joins words", "Your pre-sale booking is confirmed", ReasonBooking},
+		{"hyphen joins words", "Your sale-room code is 4829", ReasonSignInCode},
+		{"not every save", "Your booking is confirmed - save time and check in online", ReasonBooking},
+		{"not every save", "Your reservation is confirmed. Save the date!", ReasonBooking},
+		// Known misjudgements, pinned at today's answer.
+		{"known: alert that should stay silent", "Your door access code: 4829", ReasonSignInCode},
+		{"known: alert that should stay silent", "Never share your OTP with anyone", ReasonSignInCode},
+		{"known: alert that should stay silent", "Your wristband code is 4829", ReasonSignInCode},
+		{"known: alert that should stay silent", "Get your train tickets before they sell out", ReasonBooking},
+		{"known: silent that should alert", "Your Example sign-on code", ""},
+		{"known: silent that should alert", "Your code is 55-21-90", ""},
+		{"known: silent that should alert", "Example verification: 482913", ""},
+		{"known: silent that should alert", "Your Example PIN is 4829", ""},
+		{"known: silent that should alert", "Your Example Rewards code is 482913", ""},
+		{"known: silent that should alert", "Your hotel in Sale is confirmed", ""},
+		{"known: silent that should alert", "Booking confirmed - save 10% next time", ""},
+		{"known: silent that should alert", "Your Example Rail journey is delayed", ""},
+		{"known: silent that should alert", "Your stay's been extended", ""},
+		{"known: silent that should alert", "Your table for 4 on Saturday has been cancelled", ""},
+		{"known: silent that should alert", "Confirmed booking: Example Inn", ""},
+		{"known: to save", "Your boarding pass is ready to save", ""},
+		{"known: to save", "Your boarding pass is ready to save on your phone", ""},
+	}
+	for _, c := range cases {
+		quoted := "`" + c.subject + "`"
+		if !strings.Contains(string(docs), quoted) {
+			t.Errorf("%s: docs/service.md no longer quotes %s", c.sentence, quoted)
+		}
+		if !strings.Contains(string(corpus), `"`+c.subject+`"`) {
+			t.Errorf("%s: TestSubjectCorpus has no row for %q", c.sentence, c.subject)
+		}
+		if got, _ := exception(c.subject); got != c.want {
+			t.Errorf("%s: %q: got %q, want %q", c.sentence, c.subject, got, c.want)
 		}
 	}
 }

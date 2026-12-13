@@ -380,21 +380,29 @@ var (
 	bookingStates = `(confirmed|confirmation|changed|cancell?ed|canceled|delayed|rescheduled|reminder|reference|change: [^ ]+|number( is)?:? [^ ]*\d[^ ]*)`
 	bookingRe     = regexp.MustCompile(`(?i)\b(` +
 		bookingNouns + `( [^ ]*\d[^ ]*)?( (is|are|was|were|has|have|been|now)){0,2}:? ` + bookingStates + // "Booking confirmed", "Flight EX123 is delayed"
-		`|your( [^ ]+){0,2} ` + bookingNouns + `( [^ ]+){0,4} ` + bookingStates + // "Your reservation at Example Bistro is confirmed"
+		`|your( [^ ]+){0,2} ` + bookingNouns + `[,.]?( [^ ]+){0,4} ` + bookingStates + // "Your reservation at Example Bistro is confirmed", "Your flight, EX123, is delayed"
 		`|(confirmed|confirmation|reminder|changed|cancell?ed|canceled|delayed|rescheduled)(:| -| of| for)? your( [^ ]+){0,2} ` + bookingNouns + // "Confirmed: your table for two"
 		`|your upcoming ` + bookingNouns +
 		`|your (train|rail|flight|event) tickets?|your( [^ ]+){0,2} e-?tickets?|boarding pass(es)?` +
 		`|itinerary (for|is ready|update)|(trip|travel|flight) itinerary` +
 		`|check[- ]?in (now )?for your ` + bookingNouns + `|check[- ]?in (is )?(now )?open` +
 		`)\b`)
+	// offerEdge and offerEnd are the edges of an offer word: not a letter,
+	// digit or hyphen beside it, so a hyphen joins words ("pre-sale",
+	// "non-discounted", "sale-room") instead of ending one.
+	offerEdge = `(?:^|[^\w-])`
+	offerEnd  = `(?:$|[^\w-])`
+
 	// offerRe is an offer phrase anywhere in the subject. It vetoes bookings
 	// and the code forms, never a purpose phrase. discount, coupon, promo and
 	// voucher match as word starts (discounted, promotion); the rest as whole
-	// words. "and save" and "to save" count only before an amount, "up to",
+	// words; a hyphen on either side joins the word to another, so it is no
+	// offer. An amount may have thousands separators ($1,000.00 off). "and save" and "to save" count only before an amount, "up to",
 	// "on", "big" or "more", or at the end of the subject.
-	offerRe = regexp.MustCompile(`(?i)(\d+ ?% off\b|[£$€] ?\d+([.,]\d+)? off\b|\bsave (up to )?[£$€]?\d` +
-		`|\b(and|to) save( (up to|on|big|more|[£$€]?\d)\b|[[:punct:]]*$)|\bfrom [£$€] ?\d` +
-		`|\b(discount|coupon|promo|voucher)|\b(deals?|offers?|sales?)\b|\bfor less\b|\badd a (car|hotel|room|flight)\b)`)
+	offerRe = regexp.MustCompile(`(?i)(\d+ ?% off\b|[£$€] ?\d+([.,]\d+)* off\b|\bsave (up to )?[£$€]?\d` +
+		`|\b(and|to) save( (up to|on|big|more|[£$€]?\d)\b|[\p{P}\s]*$)|\bfrom [£$€] ?\d` +
+		`|` + offerEdge + `(discount|coupon|promo|voucher)|` + offerEdge + `(deals?|offers?|sales?)` + offerEnd +
+		`|\bfor less\b|\badd a (car|hotel|room|flight)\b)`)
 )
 
 // notSignInWords name codes that are for something other than signing in. A
@@ -447,7 +455,9 @@ func isSignInCode(subject string) bool {
 func namesOther(words string) bool {
 	for _, w := range strings.Fields(strings.ToLower(words)) {
 		w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-		if notSignInWords[w] {
+		// A possessive ("parcel's") or a plural ("orders") names the same thing.
+		w = strings.TrimSuffix(strings.TrimSuffix(w, "'s"), "’s")
+		if notSignInWords[w] || notSignInWords[strings.TrimSuffix(w, "s")] {
 			return true
 		}
 	}
