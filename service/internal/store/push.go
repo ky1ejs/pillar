@@ -286,17 +286,6 @@ func (s *Store) FinishFeedPass(ctx context.Context, p FeedPass) error {
 	return tx.Commit()
 }
 
-// SetFeedPassed records a poll that began at t and has finished, in one
-// call: BeginFeedPass then FinishFeedPass. In the event order it begins now,
-// after every claim made so far.
-func (s *Store) SetFeedPassed(ctx context.Context, t time.Time) error {
-	p, err := s.BeginFeedPass(ctx, t)
-	if err != nil {
-		return err
-	}
-	return s.FinishFeedPass(ctx, p)
-}
-
 // PrunePushes forgets alerts recorded before t, and the delivery claims made
 // before t that nothing will try again. A claim is kept while either might:
 //

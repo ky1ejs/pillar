@@ -77,6 +77,16 @@ func newHarness(t *testing.T, devices ...store.Device) *harness {
 	return h
 }
 
+// setFeedPassed records a poll that began at t and has finished: the feed's
+// BeginFeedPass then FinishFeedPass, in one call.
+func setFeedPassed(ctx context.Context, s *store.Store, t time.Time) error {
+	p, err := s.BeginFeedPass(ctx, t)
+	if err != nil {
+		return err
+	}
+	return s.FinishFeedPass(ctx, p)
+}
+
 func mail(id, from string, labels ...string) gmail.Message {
 	return gmail.Message{ID: id, ThreadID: id, LabelIDs: append([]string{"INBOX"}, labels...), Headers: []gmail.Header{
 		{Name: "From", Value: "Sam Sender <" + from + ">"},
@@ -188,7 +198,7 @@ func TestRetriedMessageKeepsItsClaimsPastRetention(t *testing.T) {
 	h := newHarness(t, phone, pad)
 	ctx := context.Background()
 	// The feed's last finished poll began before m1 arrived.
-	if err := h.store.SetFeedPassed(ctx, h.now.Add(-time.Minute)); err != nil {
+	if err := setFeedPassed(ctx, h.store, h.now.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	h.apns.FailDevice(pad.Token, apnstest.Reply{Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable"})
@@ -209,7 +219,7 @@ func TestRetriedMessageKeepsItsClaimsPastRetention(t *testing.T) {
 		t.Errorf("pad alerts = %v, want m2, then m1 on the retry", got)
 	}
 	// The feed finishes a poll begun now; past the retention, m1's claims go.
-	if err := h.store.SetFeedPassed(ctx, h.now.Add(time.Second)); err != nil {
+	if err := setFeedPassed(ctx, h.store, h.now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	h.now = h.now.Add(retention + time.Hour)
@@ -594,7 +604,7 @@ func TestStaleArrivalClaimDoesNotSilenceAReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The feed goes on finishing polls, with no new mail.
-	if err := h.store.SetFeedPassed(ctx, h.now.Add(time.Minute)); err != nil {
+	if err := setFeedPassed(ctx, h.store, h.now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	h.now = h.now.Add(retention + 24*time.Hour)
@@ -619,7 +629,7 @@ func TestStaleClaimOfADroppedMessageDoesNotSilenceAReturn(t *testing.T) {
 		t.Fatalf("err = %v, want a passing failure", err)
 	}
 	// The retry finds m1 out of the inbox, drops it, and the poll finishes.
-	if err := h.store.SetFeedPassed(ctx, h.now.Add(time.Minute)); err != nil {
+	if err := setFeedPassed(ctx, h.store, h.now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	h.now = h.now.Add(2 * retention)
@@ -667,7 +677,7 @@ func TestReturnRetriedPastRetentionKeepsItsClaims(t *testing.T) {
 		t.Fatalf("err = %v, want a passing failure", err)
 	}
 	h.now = h.now.Add(retention + 24*time.Hour)
-	if err := h.store.SetFeedPassed(ctx, h.now); err != nil {
+	if err := setFeedPassed(ctx, h.store, h.now); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.n.SnoozeAlert(ctx, "m1", z.ReturnAt, true); err != nil {
@@ -683,7 +693,7 @@ func TestReturnRetriedPastRetentionKeepsItsClaims(t *testing.T) {
 		t.Fatalf("AdvanceSnooze = %v, %v", moved, err)
 	}
 	h.now = h.now.Add(retention + time.Hour)
-	if err := h.store.SetFeedPassed(ctx, h.now); err != nil {
+	if err := setFeedPassed(ctx, h.store, h.now); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PrunePushes(ctx, h.now.Add(-retention)); err != nil {
@@ -777,7 +787,7 @@ func TestRetriedMessageKeepsItsClaimsAfterAClockSetBack(t *testing.T) {
 func TestPassedAlertDoesNotSilenceAReturnAfterAClockSetBack(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t, phone)
-	if err := h.store.SetFeedPassed(ctx, h.now.Add(time.Hour)); err != nil {
+	if err := setFeedPassed(ctx, h.store, h.now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
@@ -787,7 +797,7 @@ func TestPassedAlertDoesNotSilenceAReturnAfterAClockSetBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.now = h.now.Add(retention + 30*time.Minute)
-	if err := h.store.SetFeedPassed(ctx, h.now.Add(-time.Minute)); err != nil {
+	if err := setFeedPassed(ctx, h.store, h.now.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PruneEmitted(ctx, h.now.Add(-retention)); err != nil {
@@ -809,5 +819,54 @@ func TestPassedAlertDoesNotSilenceAReturnAfterAClockSetBack(t *testing.T) {
 	}
 	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive", "m1:active"}) {
 		t.Errorf("alerts = %v, want the feed's, then the return's", got)
+	}
+}
+
+// The clock runs an hour fast when the feed alerts the phone for m1, and is
+// then set back. Seven days and 30 minutes after the step, by the clock, the
+// claim reads as 6 days 23 hours 30 minutes old, so it is not yet over 7 days
+// although the feed passed it long ago; a snooze return that takes m1's
+// arrival over is silenced by it, for up to the size of the step; once the
+// step has passed, the claim is over 7 days old and goes.
+func TestClaimMadeBeforeAClockStepBackSilencesAReturnForTheStep(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, phone)
+	step := time.Hour
+	h.now = h.now.Add(step) // the fast clock
+	if err := h.n.Handle(ctx, mail("m1", vipAddr)); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(-step + retention + 30*time.Minute) // set back, then 7 days 30 minutes on
+	if err := setFeedPassed(ctx, h.store, h.now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.PutSnooze(ctx, "m1", h.now, h.now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	z, _, err := h.store.GetSnooze(ctx, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, arrival, err := h.store.ChooseReturn(ctx, z, []string{"m1"}, "m1", h.now)
+	if err != nil || !held || !arrival {
+		t.Fatalf("ChooseReturn = %v, %v, %v; want held, the arrival", held, arrival, err)
+	}
+	if err := h.n.SnoozeAlert(ctx, "m1", h.now, arrival); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.alerts()[phone.Token]; !slices.Equal(got, []string{"m1:time-sensitive"}) {
+		t.Errorf("alerts = %v, want only the feed's: the claim made before the step silences the return", got)
+	}
+	// Once the clock has passed the step, the claim reads as over 7 days old
+	// and the next prune takes it.
+	h.now = h.now.Add(step)
+	if err := setFeedPassed(ctx, h.store, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.PrunePushes(ctx, h.now.Add(-retention)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, _ := h.store.ClaimDelivery(ctx, "m1", phone.ID, "alert", h.now); !ok {
+		t.Error("the claim was still kept a whole step after it should have gone")
 	}
 }

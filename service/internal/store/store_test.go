@@ -445,3 +445,27 @@ func TestMigratedStaleMarkTheClockOvertookPrunesARetriedClaimAsMain(t *testing.T
 		t.Error("a claim made after the upgrade was pruned before a new poll finished")
 	}
 }
+
+// A state a database made by main can be in that the upgrade does not make
+// safe, and that docs/decisions/0030 lists as unsupported. Main's clock ran an
+// hour fast when a snooze moved to returned (updated_at is that fast reading);
+// the clock was then set back, and the return's alert claimed a device at a
+// reading earlier than the snooze's. The alert keeps failing in passing, so
+// the return is retried past 7 days. After the upgrade, the claim's number is
+// below the snooze's, so condition 3 does not keep it, and the first prune
+// takes it: the retry alerts that device again, as it would have on main.
+func TestMigratedReturnedSnoozeClaimedAfterAStepBackIsPrunedAsOnMain(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	day := 24 * time.Hour
+	stepped := now.Add(-8 * day)
+	s := mainDB{
+		passed:  now.Add(-time.Hour),
+		snoozes: []mainSnooze{{"t1", "m1", SnoozeReturned, stepped.Add(time.Hour)}},
+		claims:  []mainClaim{{"m1", "phone", "snooze:1", stepped.Add(10 * time.Minute)}},
+	}.open(t)
+	must(t, s.PrunePushes(ctx, now.Add(-week)))
+	if claimTaken(t, s, "m1", "phone", "snooze:1", now) {
+		t.Error("the claim was kept: the upgrade now covers this state, so update decision 0030 and the docs")
+	}
+}
