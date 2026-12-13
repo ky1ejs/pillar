@@ -48,7 +48,8 @@ public final class MailStore: Sendable {
     // MARK: Writes
 
     /// Applies a batch in one transaction: its messages, body parts, label changes and deletions, then its history
-    /// id and its change to the full sync's progress. If any part fails, the transaction rolls back and the store is as it was before the call.
+    /// id and its change to the full sync's progress. If any part fails, the transaction rolls back and the store is
+    /// as it was before the call.
     ///
     /// Body parts, label changes and deletions for messages the store doesn't have are skipped.
     public func apply(_ batch: SyncBatch) throws {
@@ -159,7 +160,7 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// The unfinished full sync's progress, or nil when no full sync is under way.
+    /// The unfinished full sync's progress, or nil when no full sync has committed a page it hasn't finished.
     public func fullSyncProgress() throws -> FullSyncProgress? {
         try reader.read { db in
             try Row.fetchOne(

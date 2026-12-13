@@ -189,7 +189,8 @@ public struct SyncBatch: Sendable {
 /// kept beside it, for the end-of-listing reconcile (`MailStore.unlistedInboxThreadIDs()`).
 public struct FullSyncProgress: Sendable, Equatable {
     /// The mailbox's history id from `users.getProfile`, taken before the listing began. History from it is
-    /// replayed once the listing is done, and it becomes the stored history id when the full sync finishes.
+    /// replayed once the listing is done, and the history id that replay reaches is stored when the full sync
+    /// finishes: this id itself when nothing changed.
     public var startHistoryID: String
     /// The `threads.list` page token to list next, or nil when the listing is done and only the replay is owed.
     public var pageToken: String?

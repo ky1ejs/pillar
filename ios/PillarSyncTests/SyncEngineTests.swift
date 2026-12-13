@@ -833,13 +833,20 @@ struct SyncEngineTests {
         try await expectSameStoreAsAnUninterruptedRun(store)
     }
 
-    /// A 400 to a page token this run was given isn't taken as a stale token: the sync fails and keeps its progress.
+    /// A 400 to a page token this run was given isn't taken as a stale token, even in a resumed run whose stored
+    /// token Gmail accepted: the sync fails and keeps the progress of its last committed page.
     @Test func aRefusedTokenFromThisRunStopsTheSyncAndKeepsTheProgress() async throws {
         let (gmail, store, engine) = setUp()
-        gmail.onCall("threads", skipping: 1) { gmail.fail("threads", with: [400]) }
+        gmail.fail("threads/t4", with: [400])
         await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
-        #expect(listTokens(gmail) == [nil, "2"])
-        #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "1007", pageToken: "2"))
+        gmail.clearCalls()
+        // The resumed run's second listing call, with the token page 2 gave, answers 400.
+        gmail.onCall("threads", skipping: 1) { gmail.fail("threads", with: [400]) }
+
+        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        #expect(listTokens(gmail) == ["2", "4"])
+        #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "1007", pageToken: "4"))
+        #expect(try store.historyID() == nil)
     }
 
     // MARK: Resuming a full sync: mail that changed between the runs
