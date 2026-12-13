@@ -89,10 +89,12 @@ targets:
         PRODUCT_NAME: Pillar
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_PREVIEWS: YES
-        # Pillar/Assets.xcassets. App Store Connect refuses an app with no icon, or no CFBundleIconName.
+        # The app icon and accent colour in Pillar/Assets.xcassets. App Store Connect refuses an app with no icon, or
+        # no CFBundleIconName. The launch screen is UILaunchScreen in Pillar/Info.plist: the Background colour and
+        # the LaunchMark image, each with a dark variant.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_CFBundleDisplayName: Pillar
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
