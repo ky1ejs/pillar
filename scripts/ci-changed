@@ -13,7 +13,8 @@
 # When the change can't be worked out, it selects every target and says why on stderr: no BASE, a BASE of all
 # zeros (a new branch), a BASE this clone doesn't have (a shallow clone, or a commit a force-push dropped), or a
 # BASE that isn't an ancestor of HEAD (a force-push). It fails open to "test everything", never to "test nothing".
-# Other git errors exit non-zero, so a CI step fails rather than skips.
+# A list of changed files it can't read selects every target too. A HEAD that isn't a commit, or the wrong number
+# of arguments, exits non-zero, so a CI step fails rather than skips.
 #
 # Runs under the bash 3.2 that macOS ships.
 set -euo pipefail
@@ -25,7 +26,8 @@ TARGETS="service ios"
 targets_for() {
   case "$1" in
     # The API contract and what generates from it, this script, the workflow that runs the tests, the toolchain.
-    api/* | scripts/generate-api | scripts/ci-changed | .github/workflows/ci.yml | .tool-versions)
+    # .gitattributes, since it can change how files in either target are checked out.
+    api/* | scripts/generate-api | scripts/ci-changed | .github/workflows/ci.yml | .tool-versions | .gitattributes)
       echo "service ios" ;;
     # The service, its scripts, and the workflow that builds its image.
     service/* | scripts/test-service | scripts/build | .github/workflows/image.yml)
@@ -68,13 +70,18 @@ git merge-base --is-ancestor "$base_commit" "$head_commit" ||
   everything "the base $base is not an ancestor of $head (a force-push)"
 
 # --no-renames lists a moved file under its old path and its new one, so moving a file out of a target selects it.
-changed=$(git -c core.quotePath=false diff --name-only --no-renames "$base_commit" "$head_commit")
-selected=""
-while IFS= read -r path; do
-  if [ -n "$path" ]; then selected="$selected $(targets_for "$path")"; fi
-done <<EOF
-$changed
-EOF
+# -z ends each name with a NUL and never quotes or escapes it, whatever it holds (a quote, a backslash, a tab, a
+# newline, non-ASCII), so each name reads back as the path it is. If git fails or the list ends mid-name, every
+# target is selected.
+selected=$(
+  git diff -z --name-only --no-renames "$base_commit" "$head_commit" | {
+    while IFS= read -r -d '' path; do
+      if [ -n "$path" ]; then printf ' %s' "$(targets_for "$path")"; fi
+    done
+    # read fails at the end of the list; a name left over had no NUL after it.
+    [ -z "$path" ]
+  }
+) || everything "the list of changed files couldn't be read"
 
 for t in $TARGETS; do
   case " $selected " in

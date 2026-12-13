@@ -48,7 +48,15 @@ jobs:
             echo "::error::service/ exists but has no go.mod. The service is a Go module rooted at service/."
             exit 1
           fi
-          targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
+          # This runs the PR's own copy of scripts/ci-changed, so a change to that script selects every target here,
+          # whatever the new copy says: a PR can't narrow its own run by editing the mapping. A git error selects
+          # every target too.
+          if git diff --quiet "$BASE" "$GITHUB_SHA" -- scripts/ci-changed; then
+            targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
+          else
+            echo "scripts/ci-changed differs from the base's copy, or the change can't be worked out, so every target is selected."
+            targets=$(printf '%s\n' service ios)
+          fi
           echo "Targets this change touches: ${targets:-none}" | tr '\n' ' '
           echo
           if grep -qx service <<<"$targets"; then
@@ -84,7 +92,15 @@ jobs:
             echo "::notice::No ios/ folder yet, so there is nothing to test."
             exit 0
           fi
-          targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
+          # This runs the PR's own copy of scripts/ci-changed, so a change to that script selects every target here,
+          # whatever the new copy says: a PR can't narrow its own run by editing the mapping. A git error selects
+          # every target too.
+          if git diff --quiet "$BASE" "$GITHUB_SHA" -- scripts/ci-changed; then
+            targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
+          else
+            echo "scripts/ci-changed differs from the base's copy, or the change can't be worked out, so every target is selected."
+            targets=$(printf '%s\n' service ios)
+          fi
           echo "Targets this change touches: ${targets:-none}" | tr '\n' ' '
           echo
           if grep -qx ios <<<"$targets"; then

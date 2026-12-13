@@ -69,6 +69,7 @@ scripts/generate-api|service ios
 scripts/ci-changed|service ios
 .github/workflows/ci.yml|service ios
 .tool-versions|service ios
+.gitattributes|service ios
 service/main.go|service
 scripts/test-service|service
 scripts/build|service
@@ -89,6 +90,23 @@ expect "a service/ and an ios/ change" "service ios" "$BASE" "$(change service/m
 git checkout -q -B change "$BASE"
 git mv service/main.go docs/main.go && git commit -q -m move
 expect "a file moved out of service/" "service" "$BASE" "$(git rev-parse HEAD)"
+
+# File names git would quote in a plain name list: each still selects its target, as does a move of one.
+tab=$(printf '\t')
+nl=$(printf '\nx'); nl=${nl%x}
+for name in "with space.go" 'say "hi".txt' 'back\slash.go' "tab${tab}name.go" "new${nl}line.go" "ünï.go" '"quoted".go'; do
+  expect "a service/ file named '$name'" "service" "$BASE" "$(change "service/testdata/$name")"
+  expect "an ios/ file named '$name'" "ios" "$BASE" "$(change "ios/Fixtures/$name")"
+done
+git checkout -q -B change "$BASE"
+mkdir -p "service/testdata" && echo one >"service/testdata/say \"hi\" ${tab}ü.txt" && git add -A && git commit -q -m odd
+odd=$(git rev-parse HEAD)
+git mv "service/testdata/say \"hi\" ${tab}ü.txt" "docs/say \"hi\" ${tab}ü.txt" && git commit -q -m move
+expect "an oddly named file moved out of service/" "service" "$odd" "$(git rev-parse HEAD)"
+git mv "docs/say \"hi\" ${tab}ü.txt" "ios/say \"hi\" ${tab}ü.txt" && git commit -q -m move
+expect "an oddly named file moved from docs into ios/" "ios" "$(git rev-parse HEAD~1)" "$(git rev-parse HEAD)"
+git mv "ios/say \"hi\" ${tab}ü.txt" "service/back\\slash ${tab}ü.txt" && git commit -q -m move
+expect "an oddly named file moved from ios/ into service/" "service ios" "$(git rev-parse HEAD~1)" "$(git rev-parse HEAD)"
 
 # A pull request: CI passes the PR's base and the merge commit it tests. Main moved on with an ios/ change after
 # the PR branched; the merge commit's diff against the new base is the PR's service/ change alone.
@@ -118,6 +136,27 @@ git checkout -q main
 docs_head=$(change README.md)
 git clone -q --depth 1 --branch change "file://$repo" "$tmp/shallow"
 (cd "$tmp/shallow" && expect "a shallow clone without the base" "service ios" "$BASE" "$docs_head")
+
+# A list of changed files it can't read: git diff fails partway, or the list ends without a NUL after the last name.
+real_git=$(command -v git)
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = diff ]; then
+    # Without the checks, each of these would select the service alone.
+    printf 'service/a.go\0'
+    [ "\${FAKE_GIT_DIFF:-}" = truncated ] && printf 'ios/half' && exit 0
+    exit 1
+  fi
+done
+exec "$real_git" "\$@"
+EOF
+chmod +x "$tmp/bin/git"
+head=$(change README.md)
+PATH="$tmp/bin:$PATH" expect "a git diff that fails" "service ios" "$BASE" "$head"
+grep -q "couldn't be read" "$tmp/err" || fail "a git diff that fails: no reason on stderr"
+FAKE_GIT_DIFF=truncated PATH="$tmp/bin:$PATH" expect "a list that ends mid-name" "service ios" "$BASE" "$head"
 
 # Errors fail rather than skip: a head that isn't a commit, and the wrong number of arguments.
 if "$CI_CHANGED" "$BASE" "no-such-revision" >/dev/null 2>&1; then fail "a bad head: exited 0"; fi
