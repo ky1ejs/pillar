@@ -237,25 +237,33 @@ run_tests() {
 
 log "testing on \"$SIM_NAME\" ($SIM_UDID)"
 # In the background, and waited on, so the INT and TERM traps above run as soon as a signal comes. A failed run's
-# status comes back through wait, and set -e stops the script with it.
+# status is kept, not left to set -e, so the attachments below print on a failed run too, and is returned after them.
 run_tests </dev/null &
 TEST_PID=$!
-wait "$TEST_PID"
+TEST_STATUS=0
+wait "$TEST_PID" || TEST_STATUS=$?
 TEST_PID=""
 
-# Tests on a simulator can't print to this log, so a test that measures something (the store's inbox read time)
-# attaches its numbers as a .txt file. Print those, so a local run and CI's log both show them.
+# Tests on a simulator can't print to this log, so a test that measures something (the cold launch to a usable inbox,
+# a UI test's) attaches its numbers as a .txt file. Print those from both result bundles, pass or fail, since a
+# failure is when the numbers matter: a UI test that is retried leaves its attachments in UI_RESULT, the bundle of
+# the run that counted, and a run that failed before a bundle was written has none, which is skipped.
 ATTACHMENTS="$BUILD/attachments"
 rm -rf "$ATTACHMENTS"
 mkdir -p "$ATTACHMENTS"
-if xcrun xcresulttool export attachments --path "$UNIT_RESULT" --output-path "$ATTACHMENTS" >/dev/null 2>&1 \
-    && [ -f "$ATTACHMENTS/manifest.json" ]; then
-  jq -r '.[] | .testIdentifier as $test | .attachments[] | select(.exportedFileName | endswith(".txt"))
-      | "\($test)\t\(.exportedFileName)"' "$ATTACHMENTS/manifest.json" \
-    | while IFS=$'\t' read -r test file; do
-        log "$test: $(cat "$ATTACHMENTS/$file")"
-      done
-fi
+for bundle in "$UNIT_RESULT" "$UI_RESULT"; do
+  out="$ATTACHMENTS/$(basename "$bundle" .xcresult)"
+  mkdir -p "$out"
+  if xcrun xcresulttool export attachments --path "$bundle" --output-path "$out" >/dev/null 2>&1 \
+      && [ -f "$out/manifest.json" ]; then
+    jq -r '.[] | .testIdentifier as $test | .attachments[] | select(.exportedFileName | endswith(".txt"))
+        | "\($test)\t\(.exportedFileName)"' "$out/manifest.json" \
+      | while IFS=$'\t' read -r test file; do
+          log "$test: $(cat "$out/$file")"
+        done
+  fi
+done
+[ "$TEST_STATUS" -eq 0 ] || exit "$TEST_STATUS"
 
 # The tests run the Debug build from Xcode, which finds frameworks in the build folder. A TestFlight build is
 # Release and installed, so launch one of those too (PILLAR-81). In the background, as the tests are, so the traps
