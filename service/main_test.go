@@ -282,6 +282,20 @@ func TestCheckConfigRefusesWhatTheServiceRefuses(t *testing.T) {
 		"bad log level": func(t *testing.T, env map[string]string) {
 			env["PILLAR_LOG_LEVEL"] = "loud"
 		},
+		"port out of range": func(t *testing.T, env map[string]string) {
+			env["PILLAR_LISTEN_ADDR"] = ":99999"
+		},
+		"port that isn't a number": func(t *testing.T, env map[string]string) {
+			env["PILLAR_LISTEN_ADDR"] = ":notaport"
+		},
+		// The key pasted where its path belongs: refused, and never printed.
+		"the key itself in place of its path": func(t *testing.T, env map[string]string) {
+			b, err := os.ReadFile(env["PILLAR_APNS_KEY_FILE"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			env["PILLAR_APNS_KEY_FILE"] = string(b)
+		},
 	}
 	for name, breakIt := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -297,8 +311,12 @@ func TestCheckConfigRefusesWhatTheServiceRefuses(t *testing.T) {
 				}
 			}
 			// The service itself refuses the same settings, with the same
-			// error, before it opens anything.
-			env["PILLAR_LISTEN_ADDR"] = "127.0.0.1:0"
+			// error, before it opens anything. Cases about the listen
+			// address keep theirs; the rest get a free port, so a wrongly
+			// accepted setting can't start a server on 127.0.0.1:1.
+			if !strings.HasPrefix(name, "port") {
+				env["PILLAR_LISTEN_ADDR"] = "127.0.0.1:0"
+			}
 			err := run(context.Background(), func(k string) string { return env[k] }, io.Discard, nil)
 			if err == nil || "pillar-service: "+err.Error()+"\n" != errOut {
 				t.Errorf("run = %v, want the error check-config printed (%q)", err, errOut)

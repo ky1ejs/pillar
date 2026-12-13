@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sync"
 	"time"
@@ -26,11 +27,16 @@ const (
 )
 
 // LoadKey reads an APNs auth key: the .p8 file Apple issues, a PEM block
-// holding a PKCS #8 P-256 private key. Its errors never quote the file.
+// holding a PKCS #8 P-256 private key. Its errors quote neither the file nor
+// the path: a key pasted where its path belongs would otherwise be printed.
 func LoadKey(path string) (*ecdsa.PrivateKey, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("apns key: %w", err)
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			return nil, fmt.Errorf("apns key: PILLAR_APNS_KEY_FILE: %s: %w", pe.Op, pe.Err)
+		}
+		return nil, errors.New("apns key: PILLAR_APNS_KEY_FILE cannot be read")
 	}
 	if len(b) > maxKeyFileLen {
 		return nil, errors.New("apns key: file too large for a .p8 key")

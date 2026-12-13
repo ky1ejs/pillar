@@ -44,6 +44,10 @@ func TestReadsEnvironment(t *testing.T) {
 func TestRejectsBadValues(t *testing.T) {
 	for _, m := range []map[string]string{
 		{"PILLAR_LISTEN_ADDR": "8080"},
+		{"PILLAR_LISTEN_ADDR": ":99999"},
+		{"PILLAR_LISTEN_ADDR": ":notaport"},
+		{"PILLAR_LISTEN_ADDR": ":+80"},
+		{"PILLAR_LISTEN_ADDR": "127.0.0.1:"},
 		{"PILLAR_LOG_LEVEL": "loud"},
 		{"PILLAR_SHUTDOWN_TIMEOUT": "soon"},
 		{"PILLAR_SHUTDOWN_TIMEOUT": "-1s"},

@@ -201,6 +201,13 @@ func TestLoadKey(t *testing.T) {
 			t.Errorf("%s: loaded", p)
 		}
 	}
+	// A key passed where its path belongs never reaches the error.
+	if _, err := apns.LoadKey(string(p8)); err == nil || strings.Contains(err.Error(), "PRIVATE KEY") || strings.Contains(err.Error(), dir) {
+		t.Errorf("key as path: err = %v", err)
+	}
+	if _, err := apns.LoadKey(filepath.Join(dir, "missing.p8")); err == nil || strings.Contains(err.Error(), dir) {
+		t.Errorf("missing file: err = %v, want no path", err)
+	}
 }
 
 func sortedKeys(m map[string]any) []string {
