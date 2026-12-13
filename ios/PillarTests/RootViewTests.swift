@@ -41,7 +41,7 @@ struct RootViewTests {
     }
 
     /// Criterion 1 and NFR-2 at launch: the SDK's restore can wait on a token refresh from Google, and a cached
-    /// inbox shows meanwhile. Only an empty store shows the spinner.
+    /// inbox shows meanwhile. Only an empty store keeps the splash up.
     @Test(.timeLimit(.minutes(1)))
     func aCachedInboxShowsWhileTheLaunchRestoreWaits() async throws {
         let google = FakeGoogleSignInClient()
