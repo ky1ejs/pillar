@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios, and the
-# expiry logic of the signing lanes in ios/fastlane. It also tests and runs the Git LFS check (decision 0034), which
-# runs here because agents don't edit workflows. CI's test-scripts job runs this script; run it locally the same way.
+# Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios, the expiry
+# logic of the signing lanes in ios/fastlane, and the Git LFS check. The LFS check also runs as its own git-lfs job
+# (decision 0037). It still runs here too, until the main ruleset requires git-lfs, so an LFS failure keeps blocking
+# merges meanwhile. CI's test-scripts job runs this script; run it locally the same way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 node --test .github/scripts/review-gate.test.cjs

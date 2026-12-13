@@ -35,3 +35,13 @@ jobs:
             exit 0
           fi
           bash scripts/engineering/check-apple-project.sh
+
+  git-lfs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The check reads blobs from the index, so the checkout needs no `lfs: true` (decision 0034).
+      - name: Video, audio and large binaries in Git LFS
+        run: bash scripts/engineering/check-lfs.sh

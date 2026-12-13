@@ -41,8 +41,9 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0031](0031-testflight-signs-with-match.md) | TestFlight builds sign with fastlane match, not cloud signing with an Admin key | 2026-12-13 |
 | [0032](0032-dependency-fastlane.md) | Dependency: fastlane | 2026-12-13 |
 | [0033](0033-dependency-ruby-and-bundler.md) | Dependency: Ruby and Bundler | 2026-12-13 |
-| [0034](0034-git-lfs-for-large-binaries.md) | Video, audio and binaries of 512 KiB or more go in Git LFS, checked by `test-scripts` | 2026-12-13 |
+| [0034](0034-git-lfs-for-large-binaries.md) | Video, audio and binaries of 512 KiB or more go in Git LFS, checked by `test-scripts` (where the check runs superseded by 0037) | 2026-12-13 |
 | [0035](0035-app-identity-and-splash.md) | The app's identity: a pillar box icon, brass controls with red kept for errors, and a splash that posts a letter | 2026-12-13 |
 | [0036](0036-openapi-contract-and-generators.md) | One OpenAPI document defines the API between the app and the service; oapi-codegen and swift-openapi-generator generate from it | 2026-12-13 |
+| [0037](0037-git-lfs-check-own-job.md) | The Git LFS check runs as its own `git-lfs` job; `test-scripts` keeps running it until `git-lfs` is required | 2026-12-13 |
 | [0039](0039-rules-corpus-is-the-specification.md) | The rules corpus is the specification of the sign-in code and booking rules; `docs/service.md` summarises it | 2026-12-12 |
 | [0041](0041-bugger-screenshots-go-to-orca.md) | Bugger screenshots go to Orca as task attachments and leave the NAS | 2026-12-13 |
