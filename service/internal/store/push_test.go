@@ -262,6 +262,18 @@ func mustClaim(t *testing.T, s *Store, messageID, deviceID, kind string, at time
 
 const week = 7 * 24 * time.Hour
 
+// SetFeedPassed records a poll that began at t and has finished, in one call:
+// BeginFeedPass then FinishFeedPass. In the event order it begins now, after
+// every claim made so far. Only tests need it; the feed begins and finishes
+// a poll in two steps.
+func (s *Store) SetFeedPassed(ctx context.Context, t time.Time) error {
+	p, err := s.BeginFeedPass(ctx, t)
+	if err != nil {
+		return err
+	}
+	return s.FinishFeedPass(ctx, p)
+}
+
 // A poll finishes while the clock runs an hour fast, and the clock is then
 // set back, so feed.passed_at stays ahead of the claims made since. A claim
 // the feed is still retrying is kept past the retention all the same; it goes
