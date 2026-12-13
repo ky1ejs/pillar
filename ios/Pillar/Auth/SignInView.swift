@@ -82,7 +82,10 @@ struct SignInView: View {
 }
 
 #Preview("Failed") {
-    SignInView(state: .signedOut(.failed("Couldn't reach Google (-1009). Check the connection and try again."))) {}
+    // The message the model builds for the `sign-in-fails` fake: no network.
+    SignInView(state: .signedOut(AuthModel.notice(
+        for: .unavailable(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+    ))) {}
 }
 
 #Preview("Not configured") {

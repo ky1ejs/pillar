@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// Builds the app's sign-in from its config, or, in Debug builds, from fakes a launch argument selects.
 @MainActor
@@ -54,6 +55,8 @@ enum AppEnvironment {
                     service: HTTPMailServiceClient(baseURL: config.serviceBaseURL)
                 ),
                 secrets: KeychainSecretStore(service: KeychainSecretStore.appService),
+                // The app's Keychain items and the SDK's are readable only after the first unlock.
+                isProtectedDataAvailable: { UIApplication.shared.isProtectedDataAvailable },
                 onSignOut: onSignOut
             )
         }

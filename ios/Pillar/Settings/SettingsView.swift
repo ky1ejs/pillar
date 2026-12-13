@@ -16,7 +16,12 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                if auth.state == .signedInCantRefresh {
+                if auth.isWaitingForKeychain {
+                    Section("Google") {
+                        Text("Pillar can't read its saved sign-in yet. It tries again when you come back to the app.")
+                            .accessibilityIdentifier(ID.session)
+                    }
+                } else if auth.state == .signedInCantRefresh {
                     Section("Google") {
                         Text("Google can't be reached right now. Pillar tries again when the network is back.")
                             .accessibilityIdentifier(ID.session)
@@ -29,6 +34,8 @@ struct SettingsView: View {
                         Button("Link the mail service") {
                             Task { await auth.linkService() }
                         }
+                        // Google's sheet takes a moment to cover this; a second tap mustn't start a second Link.
+                        .disabled(auth.isLinking)
                         .accessibilityIdentifier(ID.linkService)
                     }
                 }
