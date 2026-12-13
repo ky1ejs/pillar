@@ -62,12 +62,14 @@ struct AuthModelTests {
     func makeModel(
         service: FakeMailServiceClient = FakeMailServiceClient(),
         secrets: (any SecretStore)? = nil,
+        isProtectedDataAvailable: @escaping @MainActor () -> Bool = { true },
         onSignOut: @escaping SignOutHook = {}
     ) -> AuthModel {
         AuthModel(
             setup: .configured(google: google, service: service),
             secrets: secrets ?? self.secrets,
             clock: time.clock,
+            isProtectedDataAvailable: isProtectedDataAvailable,
             onSignOut: onSignOut
         )
     }
@@ -1202,9 +1204,9 @@ struct AuthModelTests {
         #expect(google.overlappingCalls == 0)
     }
 
-    @Test func refreshOutWhenLinkStartsAnswersBeforeLinkPicksAnotherAccount() async throws {
-        // Link waits for the refresh, so the refresh can't be overtaken by Link picking another account: it
-        // answers for the session's account, and the next refresh, after Link, gives no token.
+    @Test func refreshOutWhenLinkStartsAnswersBeforeLinksSheetShows() async throws {
+        // Link's sheet queues behind the refresh, so the refresh answers for the session's account. Once Link has
+        // picked another account, the next refresh gives no token.
         let model = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected")]))
         await model.start()
         await model.signIn()
@@ -1213,15 +1215,21 @@ struct AuthModelTests {
         await waitUntil { google.isHoldingAnAccessToken }
 
         pickOtherAccountAtLink()
+        google.holdNextSignIn() // the user takes a moment over Google's sheet
         let link = Task { await model.linkService() }
         await waitUntil { model.isLinking }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(google.requestedScopes.count == 1) // Link's sheet waits for the refresh
         google.releaseAccessToken()
 
         #expect(try await refresh.value == FakeGoogleSignInClient.accessToken)
+        await waitUntil { google.isHoldingASignIn }
+        google.releaseSignIn()
         await link.value
         expectNotLinked(model, containing: "different Google account")
         await #expect(throws: AccessTokenError.refreshUnavailable) { try await model.accessToken() }
         #expect(google.overlappingCalls == 0)
+        #expect(google.droppedCalls == 0)
     }
 
     @Test func linkAnswerAfterSignOutIsIgnored() async throws {
@@ -1743,6 +1751,7 @@ struct AuthModelTests {
     }
 
     @Test func recordReadErrorWithoutASessionIsLeftForTheNextSignIn() async throws {
+        // Protected data is available (makeModel's default), so the SDK's "no session" stands.
         var hookCalls = 0
         var sheetsBeforeHook: [Int] = []
         let store = try keptSessionOnAFlakyStore(failing: [AuthModel.sessionKey])
@@ -1891,15 +1900,17 @@ struct AuthModelTests {
 
     // MARK: - One call into Google's SDK at a time
 
-    @Test func fakeCountsACallThatWouldTakeASignInsAnswer() async throws {
-        // The fake models the SDK's one pending answer, so the tests below can show the app never overlaps.
+    @Test func fakeDropsAHeldSignInWhenARestoreTakesTheSDKsAnswer() async throws {
+        // The fake models the SDK's one pending answer, so the tests above and below can show the app never
+        // loses one. Called directly, not through the model's queue.
         google.holdNextSignIn()
-        let signIn = Task { try await google.signIn(scopes: [], hint: nil) }
+        let signIn = Task { _ = try? await google.signIn(scopes: [], hint: nil) }
         await waitUntil { google.isHoldingASignIn }
         _ = try await google.restorePreviousSignIn()
         #expect(google.overlappingCalls == 1)
-        google.releaseSignIn()
-        _ = try await signIn.value
+        #expect(google.droppedCalls == 1)
+        #expect(!google.isHoldingASignIn) // its answer never comes, as on the SDK
+        _ = signIn
     }
 
     @Test func secondLinkWhileOneIsOutDoesNothing() async throws {
@@ -2026,6 +2037,214 @@ struct AuthModelTests {
 
         expectNotLinked(model, containing: "different Google account")
         #expect(model.isSignedIn)
+    }
+
+    // MARK: - One call into Google's SDK at a time, for every pair of calls
+
+    @Test func twoResumesAfterAnOfflineLaunchShareOneRestore() async throws {
+        // Review 6316498600: the scene going active and the network returning both call resume(). After an
+        // offline launch each refresh restores through the SDK, and the second used to take the first's answer.
+        restoreKeptSession(.failure(Self.offline))
+        let model = makeModel()
+        await model.start()
+        #expect(model.state == .signedInCantRefresh)
+        google.holdNextAccessToken()
+        let foreground = Task { await model.resume() }
+        await waitUntil { google.isHoldingAnAccessToken }
+
+        let network = Task { await model.resume() }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(google.droppedCalls == 0)
+        #expect(google.overlappingCalls == 0)
+        google.releaseAccessToken()
+        await foreground.value
+        await network.value
+
+        #expect(model.state == .signedIn)
+        #expect(google.accessTokenRequests == 1) // the second shared the first's answer
+        // Nothing is left waiting: sign-out, then sign-in reaches Google's sheet.
+        await model.signOut()
+        await model.signIn()
+        #expect(model.state == .signedIn)
+        #expect(google.droppedCalls == 0)
+    }
+
+    @Test func concurrentAccessTokensShareOneRefresh() async throws {
+        restoreKeptSession()
+        let model = makeModel()
+        await model.start()
+        google.holdNextAccessToken()
+        let first = Task { try await model.accessToken() }
+        await waitUntil { google.isHoldingAnAccessToken }
+        let second = Task { try await model.accessToken() }
+        for _ in 0..<50 { await Task.yield() }
+
+        google.releaseAccessToken()
+        #expect(try await first.value == FakeGoogleSignInClient.accessToken)
+        #expect(try await second.value == FakeGoogleSignInClient.accessToken)
+        #expect(google.accessTokenRequests == 1)
+        #expect(google.overlappingCalls == 0)
+        // Once answered, a new call asks Google again.
+        _ = try await model.accessToken()
+        #expect(google.accessTokenRequests == 2)
+    }
+
+    @Test func serialClientQueuesEveryKindOfCallBehindTheOneOut() async throws {
+        // Every pair of calls that set the SDK's pending answer: a restore, and a refresh that restores, while a
+        // sign-in's sheet is up; then a sign-in while a restore is out.
+        let serial = SerialGoogleClient(google)
+        google.restoreResult = .success(true)
+        google.holdNextSignIn()
+        let signIn = Task { try await serial.signIn(scopes: [], hint: nil) }
+        await waitUntil { google.isHoldingASignIn }
+        let restore = Task { try await serial.restorePreviousSignIn() }
+        google.simulateRelaunch() // no current user: the refresh restores through the SDK
+        let refresh = Task { try await serial.freshAccessToken() }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(google.droppedCalls == 0)
+        #expect(google.overlappingCalls == 0)
+
+        google.releaseSignIn()
+        _ = try await signIn.value
+        #expect(try await restore.value)
+        #expect(try await refresh.value == FakeGoogleSignInClient.accessToken)
+
+        google.holdNextRestore()
+        let heldRestore = Task { try await serial.restorePreviousSignIn() }
+        await waitUntil { google.isHoldingARestore }
+        let secondSignIn = Task { try await serial.signIn(scopes: [], hint: nil) }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(google.requestedScopes.count == 1) // the sheet waits for the restore
+        google.releaseRestore()
+        _ = try await heldRestore.value
+        _ = try await secondSignIn.value
+        #expect(google.requestedScopes.count == 2)
+        #expect(google.droppedCalls == 0)
+        #expect(google.overlappingCalls == 0)
+    }
+
+    @Test func cancelledTokenCallerLeavesNothingWaiting() async throws {
+        restoreKeptSession(.failure(Self.offline))
+        let model = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected"), nil]))
+        await model.start()
+        google.holdNextAccessToken()
+        let refresh = Task { try await model.accessToken() }
+        await waitUntil { google.isHoldingAnAccessToken }
+        refresh.cancel()
+        google.releaseAccessToken()
+        _ = try? await refresh.value
+
+        // The queue moved on: a sign-out and a sign-in reach Google's sheet.
+        await model.signOut()
+        await model.signIn()
+        #expect(model.state == .signedIn)
+        #expect(google.requestedScopes.count == 1)
+    }
+
+    @Test func cancelledLinkCallerStillResetsIsLinking() async throws {
+        let model = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected"), nil]))
+        await model.start()
+        await model.signIn()
+        google.holdNextSignIn()
+        let link = Task { await model.linkService() }
+        await waitUntil { google.isHoldingASignIn }
+        link.cancel()
+        #expect(model.isLinking)
+
+        google.releaseSignIn()
+        await link.value
+        #expect(!model.isLinking)
+        #expect(model.handOff == .delivered)
+        #expect(try await model.accessToken() == FakeGoogleSignInClient.accessToken)
+    }
+
+    @Test func linksPostDoesNotHoldTokensBack() async throws {
+        // Review 6316498600: isLinking used to stay set through the new code's post.
+        let service = FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected"), nil])
+        let model = makeModel(service: service)
+        await model.start()
+        await model.signIn()
+        await service.holdNextPost()
+        let link = Task { await model.linkService() }
+        await waitUntil { await service.isHoldingAPost }
+
+        #expect(!model.isLinking)
+        #expect(try await model.accessToken() == FakeGoogleSignInClient.accessToken)
+        await service.release(answering: nil)
+        await link.value
+        #expect(model.handOff == .delivered)
+    }
+
+    // MARK: - A launch before the first unlock
+
+    /// Whether the device is still before its first unlock.
+    @MainActor final class Device {
+        var locked = true
+    }
+
+    /// A kept, linked session whose record can't be read, with the SDK saying it has no session, as before the
+    /// first unlock: GoogleSignIn's `hasPreviousSignIn` can't read its own entry either.
+    func lockedLaunch(device: Device, onSignOut: @escaping SignOutHook = {}) async throws -> (AuthModel, FlakySecretStore) {
+        let store = try keptSessionOnAFlakyStore(failing: [AuthModel.sessionKey, AuthModel.owedCodeKey])
+        google.restoreResult = .success(false)
+        let model = makeModel(secrets: store, isProtectedDataAvailable: { !device.locked }, onSignOut: onSignOut)
+        await model.start()
+        return (model, store)
+    }
+
+    @Test func launchBeforeTheFirstUnlockWaitsInsteadOfSigningOut() async throws {
+        let device = Device()
+        var hookCalls = 0
+        let (model, store) = try await lockedLaunch(device: device, onSignOut: { hookCalls += 1 })
+
+        #expect(model.state == .starting)
+        #expect(hookCalls == 0)
+        #expect(try kept(in: store.inner) != nil)
+        await #expect(throws: AccessTokenError.refreshUnavailable) { try await model.accessToken() }
+        await model.signIn()
+        #expect(google.requestedScopes.isEmpty)
+
+        await model.resume() // still locked
+        #expect(model.state == .starting)
+
+        // Unlocked: the SDK reads its session again, and so does the app.
+        device.locked = false
+        store.failReads(of: [])
+        google.restoreResult = .success(true)
+        await model.resume()
+
+        #expect(model.state == .signedIn)
+        #expect(model.handOff == .delivered)
+        #expect(hookCalls == 0)
+    }
+
+    @Test func launchBeforeTheFirstUnlockThenNoSessionClearsAsUsual() async throws {
+        let device = Device()
+        var hookCalls = 0
+        let (model, store) = try await lockedLaunch(device: device, onSignOut: { hookCalls += 1 })
+        #expect(model.state == .starting)
+
+        device.locked = false
+        store.failReads(of: []) // the SDK still has no session: the record is a leftover
+        await model.resume()
+
+        #expect(model.state == .signedOut(nil))
+        #expect(hookCalls == 1)
+        #expect(try kept(in: store.inner) == nil)
+    }
+
+    @Test func signOutWhileTheLaunchCantTellEndsIt() async throws {
+        var hookCalls = 0
+        let (model, store) = try await lockedLaunch(device: Device(), onSignOut: { hookCalls += 1 })
+        #expect(model.state == .starting)
+
+        store.failReads(of: [])
+        await model.signOut()
+        await model.resume() // nothing left to retry
+
+        #expect(model.state == .signedOut(nil))
+        #expect(hookCalls == 1)
+        #expect(google.signOutCount == 1)
     }
 
     @Test func urlsGoToTheSDK() {

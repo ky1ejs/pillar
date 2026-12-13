@@ -7,11 +7,12 @@ import Foundation
 /// Like the SDK, it keeps one session: a sign-in replaces it with the account picked, and `currentAccount` is
 /// set by a restore, by a sign-in, and by a token refresh after a restore that couldn't reach Google.
 ///
-/// Like the SDK, it has one slot for the answer it owes: GoogleSignIn 10.1.0's `GIDSignIn` keeps one
-/// `_currentOptions`, which every sign-in and restore sets, and a flow that finishes answers whichever call set
-/// it last. So a call into the SDK while a sign-in's sheet is up, or a sign-in or restore while a restore is out,
-/// would leave the earlier call unanswered. The fake answers both, and counts such calls in `overlappingCalls`
-/// so tests can show the app makes none.
+/// Like the SDK, it has one slot for the answer it owes. GoogleSignIn 10.1.0's `GIDSignIn` keeps one
+/// `_currentOptions`: every sign-in and every restore sets it (`signInWithOptions`), and a flow that finishes
+/// answers whichever call set it last. So a sign-in or restore started while another is out takes the slot, and
+/// the earlier call never answers. The fake does the same with held calls: a held sign-in, restore, or refresh
+/// that restores, is dropped (never answers, counted in `droppedCalls`) when another such call starts. It also
+/// counts every call started while another is out (`overlappingCalls`), so tests can show the app makes none.
 @MainActor
 final class FakeGoogleSignInClient: GoogleSignInClient {
     static let serverAuthCode = "fake-server-auth-code"
@@ -28,21 +29,25 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
     private(set) var currentAccount: GoogleAccount?
 
     private(set) var requestedScopes: [[String]] = []
-    /// Calls that, on the SDK, would have taken the answer of a sign-in or restore still out.
-    private(set) var overlappingCalls = 0
-    private var signInsOut = 0
-    private var restoresOut = 0
-
-    /// Notes a call into the SDK. `restores`: the call sets the SDK's pending answer (a sign-in, or a restore).
-    private func noteCall(restores: Bool) {
-        if signInsOut > 0 || (restores && restoresOut > 0) { overlappingCalls += 1 }
-    }
     private(set) var hints: [String?] = []
-    private var holdsNextSignIn = false
-    private var holdsNextAccessToken = false
-    private var heldSignIn: CheckedContinuation<Void, Never>?
+    /// Calls started while another call was out.
+    private(set) var overlappingCalls = 0
+    /// Held calls that lost the SDK's one pending answer to a later call, and so never answer.
+    private(set) var droppedCalls = 0
+    private var callsOut = 0
+
+    private enum Kind { case restore, signIn, accessToken }
+    /// The held call that holds the SDK's pending answer, if any.
+    private var slotHolder: Kind?
+    /// Continuations of dropped calls. Kept, never resumed: on the SDK their answer never comes.
+    private var dropped: [CheckedContinuation<Void, Never>] = []
+
     private var holdsNextRestore = false
     private var heldRestore: CheckedContinuation<Void, Never>?
+    private var holdsNextSignIn = false
+    private var heldSignIn: CheckedContinuation<Void, Never>?
+    private var holdsNextAccessToken = false
+    private var heldAccessToken: CheckedContinuation<Void, Never>?
 
     /// Makes the next restore wait until `releaseRestore()`. It answers with `restoreResult` as it is then.
     func holdNextRestore() { holdsNextRestore = true }
@@ -51,7 +56,6 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
         heldRestore?.resume()
         heldRestore = nil
     }
-    private var heldAccessToken: CheckedContinuation<Void, Never>?
 
     /// Makes the next sign-in wait, with Google's sheet up, until `releaseSignIn()`. It answers with
     /// `signInResult` as it is then.
@@ -76,13 +80,40 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
 
     init() {}
 
+    /// Notes a call starting. `takesTheSlot`: it sets the SDK's pending answer (a sign-in or a restore), so a
+    /// held call holding it is dropped.
+    private func begin(takesTheSlot: Bool) {
+        if callsOut > 0 { overlappingCalls += 1 }
+        callsOut += 1
+        guard takesTheSlot, let holder = slotHolder else { return }
+        slotHolder = nil
+        droppedCalls += 1
+        switch holder {
+        case .restore: heldRestore.map { dropped.append($0) }; heldRestore = nil
+        case .signIn: heldSignIn.map { dropped.append($0) }; heldSignIn = nil
+        case .accessToken: heldAccessToken.map { dropped.append($0) }; heldAccessToken = nil
+        }
+    }
+
+    /// Waits until released, holding the SDK's pending answer if `kind` takes it. A dropped call never returns.
+    private func hold(_ kind: Kind, takesTheSlot: Bool) async {
+        if takesTheSlot { slotHolder = kind }
+        await withCheckedContinuation { continuation in
+            switch kind {
+            case .restore: heldRestore = continuation
+            case .signIn: heldSignIn = continuation
+            case .accessToken: heldAccessToken = continuation
+            }
+        }
+        if slotHolder == kind { slotHolder = nil }
+    }
+
     func restorePreviousSignIn() async throws(GoogleSignInClientError) -> Bool {
-        noteCall(restores: true)
-        restoresOut += 1
-        defer { restoresOut -= 1 }
+        begin(takesTheSlot: true)
+        defer { callsOut -= 1 }
         if holdsNextRestore {
             holdsNextRestore = false
-            await withCheckedContinuation { heldRestore = $0 }
+            await hold(.restore, takesTheSlot: true)
         }
         let restored = try restoreResult.get()
         if restored { currentAccount = keptAccount }
@@ -90,14 +121,13 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
     }
 
     func signIn(scopes: [String], hint: String?) async throws(GoogleSignInClientError) -> GoogleSignInResult {
-        noteCall(restores: true)
-        signInsOut += 1
-        defer { signInsOut -= 1 }
+        begin(takesTheSlot: true)
+        defer { callsOut -= 1 }
         requestedScopes.append(scopes)
         hints.append(hint)
         if holdsNextSignIn {
             holdsNextSignIn = false
-            await withCheckedContinuation { heldSignIn = $0 }
+            await hold(.signIn, takesTheSlot: true)
         }
         let result = try signInResult.get()
         keptAccount = result.account
@@ -109,12 +139,11 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
         accessTokenRequests += 1
         // With no current user the SDK client restores the session first (`GoogleSDKClient.freshAccessToken`).
         let restores = currentAccount == nil
-        noteCall(restores: restores)
-        if restores { restoresOut += 1 }
-        defer { if restores { restoresOut -= 1 } }
+        begin(takesTheSlot: restores)
+        defer { callsOut -= 1 }
         if holdsNextAccessToken {
             holdsNextAccessToken = false
-            await withCheckedContinuation { heldAccessToken = $0 }
+            await hold(.accessToken, takesTheSlot: restores)
         }
         let token = try accessTokenResult.get()
         if currentAccount == nil { currentAccount = keptAccount }

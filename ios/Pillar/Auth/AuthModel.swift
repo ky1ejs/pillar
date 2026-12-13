@@ -5,7 +5,8 @@ import os
 
 /// Where sign-in stands.
 enum AuthState: Equatable, Sendable {
-    /// Restoring the last session at launch.
+    /// Restoring the last session at launch, or waiting to: a launch before the first unlock, when neither the SDK
+    /// nor the app can read what it kept, waits here for `resume()`.
     case starting
     /// The build has no usable Google client IDs or service URL, so sign-in can't start.
     case notConfigured(ConfigProblem)
@@ -157,7 +158,8 @@ struct KeptSession: Codable, Equatable, Sendable {
 /// | (launch)   | R or the code can't be read (a Keychain error, such as before the first unlock) | nothing loaded; the session stays (`signedInCantRefresh`); read again on `resume()` |
 /// | any        | sign-out, or Google says the grant is gone                   | none; code deleted and work cancelled at once; R deleted once the sign-out hook returns |
 /// | none       | app relaunched with R left                                   | none; any code is deleted, the sign-out hook runs, then R is deleted |
-/// | none       | app relaunched, R can't be read                              | none; any code is deleted, R is left for the next sign-in to check |
+/// | none       | app relaunched, R can't be read, protected data available    | none; any code is deleted, R is left for the next sign-in to check |
+/// | none       | app relaunched, R can't be read, protected data unavailable (before the first unlock) | stays `.starting`, nothing deleted; `resume()` runs the launch restore again |
 /// | none       | sign-in finds R left (or can't read it)                      | the sign-out hook runs and R is deleted before Google's sheet shows |
 ///
 /// Each new code starts a new generation, and so does every end of an owed code that isn't its own answer (the
@@ -175,21 +177,22 @@ struct KeptSession: Codable, Equatable, Sendable {
 ///
 /// | Wait                                   | Overtaken by                                   | Its answer                                  |
 /// |----------------------------------------|------------------------------------------------|---------------------------------------------|
-/// | the launch restore (`start()`)         | sign-out                                       | dropped (epoch)                             |
-/// | the launch restore                     | sign-in, `resume()`, Link, a second `start()`  | can't happen: refused while `.starting` or before `start()` |
+/// | the launch restore (`start()`, or `resume()` after a launch that couldn't tell) | sign-out             | dropped (epoch)                             |
+/// | the launch restore                     | sign-in, Link, a second `start()`              | can't happen: refused while `.starting` or before `start()` |
+/// | the launch restore                     | `resume()`                                     | applies; `resume()` does nothing while `.starting`, except run the restore again once after a launch that couldn't tell |
 /// | the launch restore                     | `accessToken()`                                | applies; the token call gets `refreshUnavailable` without asking Google |
 /// | the launch's sign-out hook (R left)    | sign-out                                       | R is left to sign-out's own hook; the state stays signed out |
 /// | the sign-out hook (any)                | sign-in                                        | sign-in waits for it, then checks R again   |
 /// | the sign-out hook (any)                | a relaunch (the app was stopped)               | R is still there, so the launch runs the hook again |
 /// | sign-in's Google sheet or wait for a hook | sign-out                                    | dropped (epoch)                             |
 /// | sign-in                                | a second sign-in, Link                         | can't happen: refused while `.signingIn` or while a Link is out |
-/// | Link's Google sheet                    | sign-out, or sign-out then a new sign-in       | dropped (epoch); a new sign-in is refused until Link answers |
-/// | Link's Google sheet                    | a second Link, `resume()`, `accessToken()`     | applies; none of them calls Google while Link is out |
+/// | Link's Google sheet (or its place in the queue) | sign-out, or sign-out then a new sign-in | dropped (epoch); a new sign-in is refused until Google answers Link |
+/// | Link's Google sheet                    | a second Link, `resume()`, `accessToken()`     | applies; none of them calls Google until Google answers Link |
 /// | Link's Google sheet                    | the old code's deadline or retry               | applies (each new code is a new generation) |
-/// | Link's wait for refreshes still out    | sign-out, a revoked grant                      | Link stops before Google's sheet            |
+/// | Link's post of the new code            | `accessToken()`, `resume()`                    | applies; tokens flow during the post (`isLinking` is already reset) |
 /// | a token refresh (`accessToken()`)      | sign-out, a revoked grant elsewhere            | dropped (epoch); the caller gets `needsSignIn` |
-/// | a token refresh                        | sign-in                                        | can't be overtaken: sign-in waits for it before Google's sheet |
-/// | a token refresh                        | Link picking another account                   | can't happen while the refresh is out: Link waits for it |
+/// | a token refresh                        | a second refresh (two `resume()`s, sync)       | both share one call into Google (`SerialGoogleClient`) |
+/// | a token refresh                        | sign-in, Link                                  | can't be overtaken: their call into Google queues behind it |
 /// | a post or status check                 | the deadline, a Link, sign-out                 | dropped (generation)                        |
 ///
 /// Google's SDK keeps one session, and an interactive sign-in replaces it with the account picked. So when
@@ -197,9 +200,9 @@ struct KeptSession: Codable, Equatable, Sendable {
 /// `accessToken()` gives no token while the SDK holds another account than the record's. The session's account
 /// is known while signed in, except while the record couldn't be read (`isWaitingForKeychain`): a sign-in
 /// without one isn't kept, and a launch without it ends the session. The SDK also keeps one pending answer
-/// (GoogleSignIn 10.1.0 keeps one `_currentOptions`), so a call into it while another sign-in or restore is out
-/// would take that call's answer; Link and sign-in wait for refreshes still out, and while a Link is out no
-/// refresh asks Google.
+/// (GoogleSignIn 10.1.0 keeps one `_currentOptions`), so a sign-in or restore started while another is out
+/// would take that call's answer. So the model wraps its Google client in `SerialGoogleClient`: every restore,
+/// refresh, sign-in and Link queues behind the call before it, and concurrent refreshes share one call.
 @MainActor
 @Observable
 final class AuthModel {
@@ -260,8 +263,10 @@ final class AuthModel {
 
     private var record: HandOffRecord = .none
     private var inFlight = false
-    /// Whether a Link is out: Google's sheet is up, or about to be. A second Link does nothing, Settings disables
-    /// its button, and no refresh asks Google meanwhile.
+    /// Whether Link's call to Google is out: queued behind another call, or its sheet up. Set from Link's start
+    /// until Google answers, before the new code's post. Meanwhile a second Link and a sign-in do nothing,
+    /// Settings disables Link's button, and `accessToken()` answers `refreshUnavailable` at once rather than
+    /// wait behind the sheet.
     private(set) var isLinking = false
     /// Whether this session's Keychain entries (its record, its owed code) couldn't be read. Nothing is loaded
     /// and the session stays, in `signedInCantRefresh`; `resume()` reads again.
@@ -287,13 +292,29 @@ final class AuthModel {
     @ObservationIgnored private var retryWork: ScheduledWork?
     /// The sign-out hook's latest run, while it runs. Sign-in waits for it, and the next run starts after it.
     @ObservationIgnored private var hookRun: Task<Void, Never>?
-    /// Token refreshes out, each of which may be restoring the session through the SDK.
-    @ObservationIgnored private var refreshesOut = 0
-    @ObservationIgnored private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The launch found no SDK session, but couldn't read the record while protected data was unavailable, so
+    /// it can't tell whether a session is kept. Stays `.starting`; `resume()` runs the launch restore again.
+    @ObservationIgnored private var launchUndecided = false
+    @ObservationIgnored private let isProtectedDataAvailable: @MainActor () -> Bool
     @ObservationIgnored private let log = Logger(subsystem: "dev.kylejs.pillar", category: "auth")
 
-    init(setup: AuthSetup, secrets: any SecretStore, clock: AuthClock = .system, onSignOut: @escaping SignOutHook) {
-        self.setup = setup
+    /// - Parameters:
+    ///   - setup: the Google client in it is wrapped in a `SerialGoogleClient`, so calls into it never overlap.
+    ///   - isProtectedDataAvailable: whether the Keychain's after-first-unlock items can be read now; the app
+    ///     passes `UIApplication.isProtectedDataAvailable`.
+    init(
+        setup: AuthSetup,
+        secrets: any SecretStore,
+        clock: AuthClock = .system,
+        isProtectedDataAvailable: @escaping @MainActor () -> Bool = { true },
+        onSignOut: @escaping SignOutHook
+    ) {
+        if case .configured(let google, let service) = setup, !(google is SerialGoogleClient) {
+            self.setup = .configured(google: SerialGoogleClient(google), service: service)
+        } else {
+            self.setup = setup
+        }
+        self.isProtectedDataAvailable = isProtectedDataAvailable
         self.secrets = secrets
         self.clock = clock
         self.onSignOut = onSignOut
@@ -307,7 +328,9 @@ final class AuthModel {
     #if DEBUG
     /// Whether sign-in runs on the fake Google client. For tests.
     var usesFakeGoogle: Bool {
-        if case .configured(let google, _) = setup { return google is FakeGoogleSignInClient }
+        if case .configured(let google, _) = setup {
+            return (google as? SerialGoogleClient)?.client is FakeGoogleSignInClient
+        }
         return false
     }
 
@@ -324,10 +347,17 @@ final class AuthModel {
     func start() async {
         guard !started else { return }
         started = true
-        guard case .configured(let google, _) = setup else {
-            if case .notConfigured(let problem) = setup { state = .notConfigured(problem) }
+        if case .notConfigured(let problem) = setup {
+            state = .notConfigured(problem)
             return
         }
+        await restoreAtLaunch()
+    }
+
+    /// The launch restore: asks the SDK for its session, then loads what the app kept, or drops it. Runs from
+    /// `start()`, and again from `resume()` while the launch couldn't tell (`launchUndecided`).
+    private func restoreAtLaunch() async {
+        guard case .configured(let google, _) = setup else { return }
         let epoch = sessionEpoch
         let restored: Result<Bool, GoogleSignInClientError>
         do throws(GoogleSignInClientError) {
@@ -363,11 +393,17 @@ final class AuthModel {
     /// its deadline passed while the app was suspended). The app calls it on foreground and when the network
     /// returns.
     func resume() async {
-        guard started, isSignedIn else { return }
+        guard started else { return }
+        if launchUndecided, state == .starting {
+            launchUndecided = false
+            await restoreAtLaunch()
+            return
+        }
+        guard isSignedIn else { return }
         if isWaitingForKeychain {
             guard await loadKeptSession() else { return }
         }
-        // While a Link is out, a refresh could restore the session through the SDK and take Link's answer.
+        // While Link's sheet is up, a refresh would only wait behind it.
         if state == .signedInCantRefresh, !isLinking {
             _ = try? await accessToken()
         }
@@ -378,7 +414,7 @@ final class AuthModel {
     /// Runs Google's sign-in, then hands the server auth code to the service. Sign-in completes even when the
     /// service can't be reached (FR-38): the code is kept in the Keychain and posted again until its deadline.
     func signIn() async {
-        // While a Link is out (its sheet up, then a sign-out), a second sheet would take Link's answer.
+        // While Link's call is out (its sheet up, then a sign-out), this sheet would only queue behind it.
         guard case .configured(let google, _) = setup, !isLinking else { return }
         switch state {
         case .signedOut: break
@@ -387,10 +423,9 @@ final class AuthModel {
         }
         state = .signingIn
         let epoch = sessionEpoch
-        // A new session must not open on an older one's data: wait for a sign-out hook still running, and for a
-        // refresh of the old session still asking the SDK, then clear what an older session left.
+        // A new session must not open on an older one's data: wait for a sign-out hook still running, then
+        // clear what an older session left.
         await waitForSignOutHook()
-        await waitForRefreshes()
         guard epoch == sessionEpoch, state == .signingIn else { return }
         switch read(KeptSession.self, at: Self.sessionKey) {
         case .absent:
@@ -435,14 +470,20 @@ final class AuthModel {
         guard case .configured(let google, _) = setup, isSignedIn, !isLinking else { return }
         guard case .notLinked = handOff, let expected = account else { return }
         isLinking = true
-        defer { isLinking = false }
         let epoch = sessionEpoch
-        // A refresh still out may be restoring the session through the SDK; Google's sheet would take its answer.
-        await waitForRefreshes()
-        guard epoch == sessionEpoch, isSignedIn, case .notLinked = handOff else { return }
+        // Queued behind any call still out (`SerialGoogleClient`). Nothing between here and the reset below can
+        // throw, and the call runs in a task of its own, so `isLinking` is reset however Link's caller ends.
+        let answer: Result<GoogleSignInResult, GoogleSignInClientError>
+        do throws(GoogleSignInClientError) {
+            answer = .success(try await google.signIn(scopes: AuthScopes.requested, hint: expected.email))
+        } catch {
+            answer = .failure(error)
+        }
+        // Google has answered: the new code's post below doesn't hold tokens back.
+        isLinking = false
         let result: GoogleSignInResult
         do throws(GoogleSignInClientError) {
-            result = try await google.signIn(scopes: AuthScopes.requested, hint: expected.email)
+            result = try answer.get()
         } catch .cancelled {
             return
         } catch {
@@ -537,16 +578,24 @@ final class AuthModel {
     /// still there means that session's data may not have been cleared (the app was stopped during the sign-out
     /// hook, say), so the hook runs before the record is deleted. Stays `.starting` until then.
     private func dropWhatIsLeftAtLaunch() async {
-        forgetOwedCode()
         switch read(KeptSession.self, at: Self.sessionKey) {
         case .absent:
-            break
+            forgetOwedCode()
         case .value, .garbled:
+            forgetOwedCode()
             log.notice("a session record is left without a session; clearing the app's data")
             await clearAccountData()
+        case .unreadable where !isProtectedDataAvailable():
+            // Before the first unlock the SDK can't read its own Keychain entry either (GoogleSignIn 10.1.0's
+            // `hasPreviousSignIn` answers NO), so its "no session" says nothing. Stay `.starting`, keep everything,
+            // and run the restore again on `resume()`.
+            log.notice("protected data is unavailable; the launch restore waits for resume()")
+            launchUndecided = true
+            return
         case .unreadable:
-            // Whether a record is left can't be told now; the next sign-in reads it again before it begins.
-            break
+            // Protected data is available, so the SDK's "no session" stands. Whether a record is left can't be
+            // told now; the next sign-in reads it again before it begins.
+            forgetOwedCode()
         }
         // A sign-out during the hook already left the app signed out.
         if state == .starting { state = .signedOut(nil) }
@@ -572,6 +621,7 @@ final class AuthModel {
         account = nil
         inFlight = false
         isWaitingForKeychain = false
+        launchUndecided = false
         state = .signedOut(notice)
         await clearAccountData()
     }
@@ -595,21 +645,6 @@ final class AuthModel {
 
     private func waitForSignOutHook() async {
         if let run = hookRun { await run.value }
-    }
-
-    /// Waits until no token refresh is out, so a call into the SDK doesn't take a refresh's answer.
-    private func waitForRefreshes() async {
-        while refreshesOut > 0 {
-            await withCheckedContinuation { refreshWaiters.append($0) }
-        }
-    }
-
-    private func refreshEnded() {
-        refreshesOut -= 1
-        guard refreshesOut == 0 else { return }
-        let waiters = refreshWaiters
-        refreshWaiters = []
-        for waiter in waiters { waiter.resume() }
     }
 
     /// The SDK keeps one session. If it holds another account than this session's, no token goes out
@@ -913,21 +948,13 @@ extension AuthModel: AccessTokenProvider {
         case .signedIn, .signedInCantRefresh:
             break
         }
-        // While a Link is out, a refresh that restores the session through the SDK would take Link's answer.
+        // While Link's call is out, a refresh would wait behind Google's sheet: answer at once instead.
         // Without a readable record the session's account is unknown, so no token can be checked against it.
         guard !isLinking, let account else { throw AccessTokenError.refreshUnavailable }
         let epoch = sessionEpoch
-        refreshesOut += 1
-        let answer: Result<String, GoogleSignInClientError>
-        do throws(GoogleSignInClientError) {
-            answer = .success(try await google.freshAccessToken())
-        } catch {
-            answer = .failure(error)
-        }
-        refreshEnded()
         let token: String
         do throws(GoogleSignInClientError) {
-            token = try answer.get()
+            token = try await google.freshAccessToken()
         } catch .needsSignIn {
             // A refresh asked for in an ended session says nothing about the current one.
             guard epoch == sessionEpoch else { throw Self.staleAnswer(isSignedIn: isSignedIn) }
