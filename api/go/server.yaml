@@ -1,9 +1,9 @@
 # oapi-codegen's settings for the service's routes: the ServerInterface the handlers implement, registered on
-# net/http's ServeMux. Only the operations already served from it are included; widen include-tags as handlers
-# move onto it. scripts/generate-api runs it and names the output, service/internal/server/server.gen.go.
+# net/http's ServeMux, for every operation in the document. Its parameter binding imports
+# github.com/oapi-codegen/runtime. scripts/generate-api runs it and names the output,
+# service/internal/server/server.gen.go.
 package: server
 generate:
   std-http-server: true
 output-options:
   name-normalizer: ToCamelCaseWithInitialisms
-  include-tags: [health, auth]

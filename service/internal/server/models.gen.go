@@ -131,7 +131,7 @@ type SnoozeRequest struct {
 	// ReturnAt An RFC 3339 time with an offset (`Z` or `+hh:mm`). Fractions of a second are dropped.
 	//
 	// Example: 2026-12-09T08:30:00+01:00
-	ReturnAt time.Time `json:"return_at"`
+	ReturnAt string `json:"return_at"`
 }
 
 // BodyTooLarge The body of every refusal.
@@ -149,7 +149,7 @@ type StoreError = Error
 // GetNotifiedParams defines parameters for GetNotified.
 type GetNotifiedParams struct {
 	// Since An RFC 3339 time. Without it, or earlier than a week ago, the list starts a week ago, since older records are pruned.
-	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+	Since *string `form:"since,omitempty" json:"since,omitempty"`
 }
 
 // PostAuthCodeJSONRequestBody defines body for PostAuthCode for application/json ContentType.
