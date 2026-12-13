@@ -13,6 +13,9 @@ import Foundation
 /// the earlier call never answers. The fake does the same with held calls: a held sign-in, restore, or refresh
 /// that restores, is dropped (never answers, counted in `droppedCalls`) when another such call starts. It also
 /// counts every call started while another is out (`overlappingCalls`), so tests can show the app makes none.
+///
+/// Like the SDK, a restore (or a refresh that restores) reads the kept session when it starts and saves it back
+/// when it answers, so a `signOut()` while one is held doesn't stop it putting the session back.
 @MainActor
 final class FakeGoogleSignInClient: GoogleSignInClient {
     static let serverAuthCode = "fake-server-auth-code"
@@ -111,12 +114,16 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
     func restorePreviousSignIn() async throws(GoogleSignInClientError) -> Bool {
         begin(takesTheSlot: true)
         defer { callsOut -= 1 }
+        let read = keptAccount
         if holdsNextRestore {
             holdsNextRestore = false
             await hold(.restore, takesTheSlot: true)
         }
         let restored = try restoreResult.get()
-        if restored { currentAccount = keptAccount }
+        if restored {
+            keptAccount = read
+            currentAccount = read
+        }
         return restored
     }
 
@@ -141,12 +148,16 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
         let restores = currentAccount == nil
         begin(takesTheSlot: restores)
         defer { callsOut -= 1 }
+        let read = restores ? keptAccount : nil
         if holdsNextAccessToken {
             holdsNextAccessToken = false
             await hold(.accessToken, takesTheSlot: restores)
         }
         let token = try accessTokenResult.get()
-        if currentAccount == nil { currentAccount = keptAccount }
+        if restores {
+            keptAccount = read
+            currentAccount = read
+        }
         return token
     }
 

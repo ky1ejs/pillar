@@ -177,7 +177,7 @@ struct KeptSession: Codable, Equatable, Sendable {
 ///
 /// | Wait                                   | Overtaken by                                   | Its answer                                  |
 /// |----------------------------------------|------------------------------------------------|---------------------------------------------|
-/// | the launch restore (`start()`, or `resume()` after a launch that couldn't tell) | sign-out             | dropped (epoch)                             |
+/// | the launch restore (`start()`, or `resume()` after a launch that couldn't tell) | sign-out             | dropped (epoch); queued, it never reaches Google; out, the SDK saves the session back when it answers, and the sign-out queued behind it clears that |
 /// | the launch restore                     | sign-in, Link, a second `start()`              | can't happen: refused while `.starting` or before `start()` |
 /// | the launch restore                     | `resume()`                                     | applies; `resume()` does nothing while `.starting`, except run the restore again once after a launch that couldn't tell |
 /// | the launch restore                     | `accessToken()`                                | applies; the token call gets `refreshUnavailable` without asking Google |
@@ -185,12 +185,14 @@ struct KeptSession: Codable, Equatable, Sendable {
 /// | the sign-out hook (any)                | sign-in                                        | sign-in waits for it, then checks R again   |
 /// | the sign-out hook (any)                | a relaunch (the app was stopped)               | R is still there, so the launch runs the hook again |
 /// | sign-in's Google sheet or wait for a hook | sign-out                                    | dropped (epoch)                             |
+/// | sign-in's place in the queue (behind an older session's refresh) | sign-out                  | never reaches Google: no sheet shows        |
 /// | sign-in                                | a second sign-in, Link                         | can't happen: refused while `.signingIn` or while a Link is out |
-/// | Link's Google sheet (or its place in the queue) | sign-out, or sign-out then a new sign-in | dropped (epoch); a new sign-in is refused until Google answers Link |
+/// | Link's place in the queue (behind a refresh) | sign-out                                  | never reaches Google: no sheet shows; answers `cancelled` once the call ahead answers, and sign-in works after it |
+/// | Link's Google sheet                    | sign-out, or sign-out then a new sign-in       | dropped (epoch); a new sign-in is refused until Google answers Link |
 /// | Link's Google sheet                    | a second Link, `resume()`, `accessToken()`     | applies; none of them calls Google until Google answers Link |
 /// | Link's Google sheet                    | the old code's deadline or retry               | applies (each new code is a new generation) |
 /// | Link's post of the new code            | `accessToken()`, `resume()`                    | applies; tokens flow during the post (`isLinking` is already reset) |
-/// | a token refresh (`accessToken()`)      | sign-out, a revoked grant elsewhere            | dropped (epoch); the caller gets `needsSignIn` |
+/// | a token refresh (`accessToken()`)      | sign-out, a revoked grant elsewhere            | dropped (epoch); the caller gets `needsSignIn`; queued, it never reaches Google, and a refresh after the sign-out doesn't share it |
 /// | a token refresh                        | a second refresh (two `resume()`s, sync)       | both share one call into Google (`SerialGoogleClient`) |
 /// | a token refresh                        | sign-in, Link                                  | can't be overtaken: their call into Google queues behind it |
 /// | a post or status check                 | the deadline, a Link, sign-out                 | dropped (generation)                        |
@@ -202,7 +204,8 @@ struct KeptSession: Codable, Equatable, Sendable {
 /// without one isn't kept, and a launch without it ends the session. The SDK also keeps one pending answer
 /// (GoogleSignIn 10.1.0 keeps one `_currentOptions`), so a sign-in or restore started while another is out
 /// would take that call's answer. So the model wraps its Google client in `SerialGoogleClient`: every restore,
-/// refresh, sign-in and Link queues behind the call before it, and concurrent refreshes share one call.
+/// refresh, sign-in and Link queues behind the call before it, and concurrent refreshes share one call. A
+/// sign-out drops every call still queued, so none reaches Google for a session that has ended.
 @MainActor
 @Observable
 final class AuthModel {
@@ -471,8 +474,9 @@ final class AuthModel {
         guard case .notLinked = handOff, let expected = account else { return }
         isLinking = true
         let epoch = sessionEpoch
-        // Queued behind any call still out (`SerialGoogleClient`). Nothing between here and the reset below can
-        // throw, and the call runs in a task of its own, so `isLinking` is reset however Link's caller ends.
+        // Queued behind any call still out (`SerialGoogleClient`); a sign-out meanwhile drops it before it reaches
+        // Google, and it answers `cancelled`. Nothing between here and the reset below can throw, and the call runs
+        // in a task of its own, so `isLinking` is reset however Link's caller ends.
         let answer: Result<GoogleSignInResult, GoogleSignInClientError>
         do throws(GoogleSignInClientError) {
             answer = .success(try await google.signIn(scopes: AuthScopes.requested, hint: expected.email))

@@ -1983,6 +1983,102 @@ struct AuthModelTests {
         #expect(model.handOff == .delivered)
     }
 
+    @Test func linkQueuedBehindARefreshShowsNoSheetAfterSignOut() async throws {
+        // Review 6317158681: Settings stays up while Link waits in the queue, so the user can sign out. Google's
+        // sheet must not then come up for the ended session.
+        let model = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected")]))
+        await model.start()
+        await model.signIn()
+        google.simulateRelaunch()
+        google.holdNextAccessToken()
+        let refresh = Task { try? await model.accessToken() }
+        await waitUntil { google.isHoldingAnAccessToken }
+        let link = Task { await model.linkService() } // queued behind the refresh
+        await waitUntil { model.isLinking }
+
+        await model.signOut()
+        google.releaseAccessToken()
+        _ = await refresh.value
+        await link.value
+
+        #expect(google.requestedScopes.count == 1) // the first sign-in's only
+        #expect(!model.isLinking)
+        #expect(model.state == .signedOut(nil))
+        #expect(google.currentAccount == nil) // the refresh restored, then the queued sign-out ran
+        await model.signIn() // the queue is clear: sign-in reaches Google's sheet
+        #expect(model.state == .signedIn)
+        #expect(google.requestedScopes.count == 2)
+        #expect(google.overlappingCalls == 0)
+    }
+
+    @Test func signInQueuedBehindAnOldRefreshShowsNoSheetAfterSignOut() async throws {
+        restoreKeptSession()
+        let model = makeModel()
+        await model.start()
+        google.holdNextAccessToken()
+        let refresh = Task { try? await model.accessToken() }
+        await waitUntil { google.isHoldingAnAccessToken }
+        await model.signOut()
+        let signIn = Task { await model.signIn() } // queued behind the old session's refresh
+        await waitUntil { model.state == .signingIn }
+        for _ in 0..<50 { await Task.yield() }
+
+        await model.signOut()
+        google.releaseAccessToken()
+        _ = await refresh.value
+        await signIn.value
+
+        #expect(google.requestedScopes.isEmpty)
+        #expect(model.state == .signedOut(nil))
+        #expect(google.currentAccount == nil)
+    }
+
+    @Test func restoreThatAnswersAfterSignOutLeavesTheSDKSignedOut() async throws {
+        // Review 6317158681: GoogleSignIn's restore saves the session it read at its start when it answers, even
+        // after a sign-out. The sign-out is queued behind it too.
+        restoreKeptSession()
+        google.holdNextRestore()
+        let model = makeModel()
+        let start = Task { await model.start() }
+        await waitUntil { google.isHoldingARestore }
+
+        await model.signOut()
+        google.releaseRestore()
+        await start.value
+        for _ in 0..<50 { await Task.yield() }
+
+        #expect(model.state == .signedOut(nil))
+        #expect(google.keptAccount == nil)
+        #expect(google.currentAccount == nil)
+        #expect(google.signOutCount == 2)
+    }
+
+    @Test func serialClientSignOutDropsEveryCallQueuedBeforeIt() async throws {
+        let serial = SerialGoogleClient(google)
+        google.restoreResult = .success(true)
+        google.holdNextSignIn()
+        let out = Task { try await serial.signIn(scopes: [], hint: nil) }
+        await waitUntil { google.isHoldingASignIn }
+        let restore = Task { try await serial.restorePreviousSignIn() }
+        let signIn = Task { try await serial.signIn(scopes: [], hint: nil) }
+        let oldRefresh = Task { try await serial.freshAccessToken() }
+        for _ in 0..<50 { await Task.yield() }
+
+        serial.signOut()
+        let newRefresh = Task { try await serial.freshAccessToken() } // not shared with the old one
+        google.releaseSignIn()
+
+        _ = try await out.value // already out: it answers
+        await #expect(throws: GoogleSignInClientError.cancelled) { try await restore.value }
+        await #expect(throws: GoogleSignInClientError.cancelled) { try await signIn.value }
+        await #expect(throws: GoogleSignInClientError.cancelled) { try await oldRefresh.value }
+        #expect(try await newRefresh.value == FakeGoogleSignInClient.accessToken)
+        #expect(google.requestedScopes.count == 1)
+        #expect(google.accessTokenRequests == 1)
+        #expect(google.signOutCount == 2) // at once, then again once the call out had answered
+        #expect(google.overlappingCalls == 0)
+    }
+
     @Test func signInWhileALinkIsOutDoesNothing() async throws {
         let model = makeModel(service: FakeMailServiceClient(answers: [.refused(status: 400, reason: "code_rejected"), nil]))
         await model.start()
