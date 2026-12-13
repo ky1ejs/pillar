@@ -14,11 +14,13 @@ final class AppSession {
     }
 
     #if DEBUG
-    /// Replaces the sign-in with `auth`, as a relaunch on it would. The old model is signed out first, and its
-    /// sign-out hook (which clears the app's data) finishes before `auth` is put in place, so a late clear can't
-    /// wipe what the new scenario writes. Signing out cancels the old model's retries and timers, so nothing it
-    /// scheduled outlives it. A model already signed out clears nothing: a switch that needs more reset, of
-    /// anything kept outside `AuthModel`, does it here once there is such a thing.
+    /// Replaces the sign-in with `auth`, as a relaunch on it would. The old model is signed out first, and when
+    /// that call starts the sign-out, its hook (which clears the app's data) finishes before `auth` is put in
+    /// place, so a late clear can't wipe what the new scenario writes. Two things this doesn't cover: a model
+    /// already signed out may still be running a hook someone else started, which `replace` doesn't wait for; and
+    /// nothing serialises switches, so callers must wait for one to finish before asking for the next (the UI
+    /// tests do, by waiting for the label). Signing out cancels the old model's retries and timers, so nothing
+    /// it scheduled outlives it.
     func replace(with auth: AuthModel) async {
         await self.auth.signOut()
         self.auth = auth
