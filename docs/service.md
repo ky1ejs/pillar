@@ -369,10 +369,10 @@ Anything else in the reports folder, a name that isn't a report number or one of
 
 ### Reports stored before screenshots went to Orca
 
-A database from a build before migration 7 holds reports whose screenshots were kept on the NAS and served at `GET /v1/reports/{number}/screenshots/{n}`, an endpoint that is gone. Its reports folder has no `numbered`; the first start writes one from the folders and the database before it deletes anything. A report from that build is decided at the first start that can read the reports folder, and is never sent before then. At that start:
+A database from a build before migration 8 holds reports whose screenshots were kept on the NAS and served at `GET /v1/reports/{number}/screenshots/{n}`, an endpoint that is gone. Its reports folder has no `numbered`; the first start writes one from the folders and the database before it deletes anything. A report from that build is decided at the first start that can read the reports folder, and is never sent before then. At that start:
 
 - **Pending, and Orca never recorded its key** (`first_tried_at` is 0: never tried, or tried only under answers Orca gives before it reads the key, such as a wrong key's `401`): a new body is safe, so it is sent like a new report. Its PNG and JPEG screenshots that Orca takes, the first 5, are fixed with their SHA-256, and its task's screenshot lines, which named the old address, are replaced with this build's ("Screenshots: 2, attached to this task." and the left-out counts; a HEIC is "not a PNG or JPEG"). The earlier build's own count of attachments its intake didn't store, recorded nowhere else, is kept, as "N attachments left out by the earlier build: not PNG, JPEG or HEIC, or over 10 MiB." A file that is gone or can't be read is left out, counted as "missing or unreadable on the mail service", and logged without its path; it doesn't stop the start. Nothing else in its task changes.
-- **Pending, and Orca may have recorded its key** (its 7 days started: a try that had no answer, a `5xx`, a `409` and so on): Orca may hold its key with the body it was tried with, its task part alone, and any other body would be refused with `422`. So it keeps that body and is sent without attachments. Its boundary is new, given by migration 7, which Orca's fingerprint doesn't include. Its task text still names the old address. Its screenshots are deleted once it ends, like any report's.
+- **Pending, and Orca may have recorded its key** (its 7 days started: a try that had no answer, a `5xx`, a `409` and so on): Orca may hold its key with the body it was tried with, its task part alone, and any other body would be refused with `422`. So it keeps that body and is sent without attachments. Its boundary is new, given by migration 8, which Orca's fingerprint doesn't include. Its task text still names the old address. Its screenshots are deleted once it ends, like any report's.
 - **Sent, failed or expired:** its screenshots are deleted at that start.
 
 What that build stored for each report, and what becomes of it:
@@ -384,7 +384,7 @@ What that build stored for each report, and what becomes of it:
 | The screenshots' types (`screenshots`) | kept; for a decided report, replaced by the types of those it sends |
 | Where sending stands: state, Orca's task id, tries, when its 7 days started, when it is next due | kept; the sender carries on from them |
 | The screenshot files | sent with a decided report, then deleted; for any other report, deleted once it ends |
-| Its multipart boundary | none stored; migration 7 gives each report one, which Orca's fingerprint doesn't include |
+| Its multipart boundary | none stored; migration 8 gives each report one, which Orca's fingerprint doesn't include |
 
 ### Logs
 

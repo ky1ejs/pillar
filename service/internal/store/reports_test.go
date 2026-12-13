@@ -108,17 +108,17 @@ func TestReserveReportNumbers(t *testing.T) {
 	}
 }
 
-// A database a build before migration 7 made keeps its reports: each gets a
+// A database a build before migration 8 made keeps its reports: each gets a
 // boundary, attaches nothing yet, and the never-tried pending ones with
 // screenshots are listed for the reports package to decide.
-func TestMigrationFromSixKeepsReports(t *testing.T) {
+func TestMigrationFromSevenKeepsReports(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "pillar.db")
 	old, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range migrations[:6] {
+	for _, m := range migrations[:7] {
 		if _, err := old.Exec(m); err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +127,7 @@ func TestMigrationFromSixKeepsReports(t *testing.T) {
 	// tried in a way Orca may have recorded (its 7 days started), a sent one,
 	// one with none, and one tried only under a wrong key (its start taken
 	// back), which Orca never recorded.
-	if _, err := old.Exec(`PRAGMA user_version = 6;
+	if _, err := old.Exec(`PRAGMA user_version = 7;
 		INSERT INTO reports (bugger_id, received_at, screenshots, task, orca_state, next_at, attempts, first_tried_at) VALUES
 		('a', 1, 'png,heic', x'7b7d', 'pending', 1, 0, 0),
 		('b', 1, 'jpg', x'7b7d', 'pending', 1, 2, 5),

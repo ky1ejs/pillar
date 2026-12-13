@@ -32,11 +32,11 @@ type Report struct {
 	Received time.Time
 	// Screenshots holds the file extension of each screenshot the intake
 	// stored, in order. For a report stored before screenshots went to Orca
-	// (migration 7), those are files 1.<ext>, 2.<ext> and so on.
+	// (migration 8), those are files 1.<ext>, 2.<ext> and so on.
 	Screenshots []string
 	// Attach lists the screenshots sent to Orca with the task, in order,
 	// fixed when the report arrived. Empty for a report with none, and for a
-	// report stored before migration 7 until the reports package decides
+	// report stored before migration 8 until the reports package decides
 	// what it sends.
 	Attach []Screenshot
 	// Task is the JSON of Orca's task part, and Boundary the multipart
@@ -170,7 +170,7 @@ func (s *Store) Report(ctx context.Context, number int64) (Report, bool, error) 
 	return r, err == nil, err
 }
 
-// UndecidedReports returns the pending reports stored before migration 7
+// UndecidedReports returns the pending reports stored before migration 8
 // with screenshots whose Idempotency-Key Orca has never recorded: they list
 // screenshots but attach none yet, and their 7 days haven't started. The
 // sender starts the 7 days before every request and takes the start back
