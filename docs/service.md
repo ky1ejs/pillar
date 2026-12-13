@@ -24,6 +24,20 @@
 
 A value that doesn't parse stops the service at start with an error naming the variable. Sign-in's variables are under [Sign-in](#sign-in), the APNs key's under [Pushes](#pushes), and the reports folder and Orca key under [Bug reports](#bug-reports).
 
+## Checking the config
+
+`pillar-service check-config` runs the checks the service runs on its settings at start, then exits. It reads the same environment variables and loads the APNs key file they name, through the same code as the service, so it passes exactly the settings the service would start with. It opens no connection, listens on no port and opens nothing on the data volume: no database, token or reports folder.
+
+- **Exit 0:** the service would start. It prints one line saying which of sign-in, pushes and Orca intake are on, such as `config ok: sign-in on, pushes on, Orca intake off`.
+- **Exit 1:** the service would refuse to start. It prints the error the service would stop with, prefixed `pillar-service:`, on standard error.
+- **Exit 2:** an argument it doesn't know. With no argument, `pillar-service` runs the service.
+
+Neither output holds a value: errors name the variable or the file, never what it holds.
+
+The image is distroless, so run it as the image's entrypoint, with the service's environment and the key's folder mounted as the service has them, for example `docker run --rm --network none -e PILLAR_APNS_KEY_FILE ... -v <keys>:/apns:ro <image> check-config`. Images that have the command carry the label `dev.kylejs.pillar.check-config=1`. Check for it first: an older binary ignores the argument and starts the service.
+
+It checks what start checks and no more. A VIP file is read at each message, not at start, so a bad one isn't caught here, and the database, the sealed token and the reports folder are checked when the service opens them.
+
 ## Logs
 
 The service writes one JSON object per line to standard output, through `log/slog`. Logs never carry mail content: no sender, recipient, subject, snippet or body. Log message ids and counts only.

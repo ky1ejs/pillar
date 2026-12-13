@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"log/slog"
 	"time"
 
@@ -19,20 +20,16 @@ import (
 	"github.com/ky1ejs/pillar/service/internal/token"
 )
 
-// newPusher builds the APNs client from its settings, through the egress
-// client like every outbound call. With no key configured it logs once that
-// pushes are off and returns nil, so the notifier drops every push. A key
-// that won't load stops the service.
-func newPusher(a *config.APNs, topic string, log *slog.Logger) (notify.Sender, error) {
+// newPusher builds the APNs client from its settings and the key
+// loadSettings read, through the egress client like every outbound call.
+// With no key configured it logs once that pushes are off and returns nil,
+// so the notifier drops every push.
+func newPusher(a *config.APNs, key *ecdsa.PrivateKey, topic string, log *slog.Logger) notify.Sender {
 	if a == nil {
 		log.Warn("pushes are off: PILLAR_APNS_KEY_FILE, PILLAR_APNS_KEY_ID and PILLAR_APNS_TEAM_ID are unset; decisions are logged and nothing is sent")
-		return nil, nil
+		return nil
 	}
-	key, err := apns.LoadKey(a.KeyFile)
-	if err != nil {
-		return nil, err
-	}
-	return apns.New(egress.NewClient(), apns.NewSigner(key, a.KeyID, a.TeamID), topic), nil
+	return apns.New(egress.NewClient(), apns.NewSigner(key, a.KeyID, a.TeamID), topic)
 }
 
 // newPipeline wires the change feed to the notification rules and the rules

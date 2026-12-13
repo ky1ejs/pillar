@@ -19,6 +19,10 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 COPY --from=build /out/pillar-service /pillar-service
 COPY --from=build --chown=nonroot:nonroot /out/data /data
 USER nonroot:nonroot
+# Says this image has `pillar-service check-config`, so a deployer can run the
+# check only on images that have it: an older binary ignores the argument and
+# starts the service. docs/service.md, "Checking the config".
+LABEL dev.kylejs.pillar.check-config="1"
 EXPOSE 8080
 VOLUME /data
 ENTRYPOINT ["/pillar-service"]
