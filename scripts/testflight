@@ -219,10 +219,25 @@ fetch_signing() {
 
 # --- upload ---------------------------------------------------------------------------------------------------
 
-# xcodebuild's output, through xcbeautify when it's there, which keeps the log to warnings, errors and steps.
+# xcodebuild's output, through xcbeautify when it's there, which keeps the log to warnings, errors and steps. It
+# drops the package resolver's detail, so the raw output also goes to $WORK/<name>.log, and a failed run prints the
+# resolver's error back from it: the package that ios/Package.resolved lacks or has out of date. Usage:
+# xcode NAME ARGS...
 xcode() {
+  local name="$1" raw status
+  shift
+  raw="$WORK/$name.log"
   if command -v xcbeautify >/dev/null; then
-    xcodebuild "$@" 2>&1 | xcbeautify --quiet --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)"
+    mkdir -p "$WORK"
+    xcodebuild "$@" 2>&1 | tee "$raw" |
+      xcbeautify --quiet --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)" ||
+      {
+        status=$?
+        if grep -A3 -e 'resolved file was detected' -e 'Could not resolve package dependencies' "$raw" >&2; then
+          log "if the lines above name a package, ios/Package.resolved is out of date: run scripts/test-ios --update-packages and commit the file."
+        fi
+        return "$status"
+      }
   else
     xcodebuild "$@"
   fi
@@ -268,7 +283,7 @@ EOF
   local archive="$WORK/Pillar.xcarchive"
   rm -rf "$archive"
   log "archiving the Release build"
-  xcode archive -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
+  xcode archive archive -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
     -destination 'generic/platform=iOS' -archivePath "$archive" -derivedDataPath "$BUILD/ArchiveDerivedData" \
     CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$IDENTITY" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
     "OTHER_CODE_SIGN_FLAGS=--keychain $KEYCHAIN" \
@@ -306,7 +321,7 @@ EOF
   # The key signs in for the upload and the build number. -allowProvisioningUpdates lets xcodebuild use it; with
   # manual signing it can at most download a profile, never make a certificate (man xcodebuild).
   log "signing and uploading to App Store Connect"
-  xcode -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$WORK/export" \
+  xcode export -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$WORK/export" \
     -allowProvisioningUpdates -authenticationKeyPath "$KEY_FILE" \
     -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
   log "uploaded. TestFlight shows the build once Apple has processed it."
