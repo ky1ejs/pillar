@@ -124,8 +124,12 @@ func Load(getenv func(string) string) (Config, error) {
 		ReportsDir:             DefaultReportsDir,
 	}
 	if v := getenv("PILLAR_LISTEN_ADDR"); v != "" {
-		if _, _, err := net.SplitHostPort(v); err != nil {
-			return Config{}, fmt.Errorf("PILLAR_LISTEN_ADDR must be host:port, such as :8080, got %q", v)
+		// The port is checked here, not only at net.Listen, so that
+		// check-config refuses what start would. A host name is not looked
+		// up: that needs the network, and start is its only check.
+		_, port, err := net.SplitHostPort(v)
+		if err != nil || !portRe.MatchString(port) || mustAtoi(port) > 65535 {
+			return Config{}, fmt.Errorf("PILLAR_LISTEN_ADDR must be host:port with a port from 0 to 65535, such as :8080, got %q", v)
 		}
 		c.ListenAddr = v
 	}
@@ -201,7 +205,14 @@ var (
 	appleIDRe = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 	topicRe   = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
 	orcaKeyRe = regexp.MustCompile(`^orca_[A-Za-z0-9_-]{43}$`)
+	portRe    = regexp.MustCompile(`^[0-9]{1,5}$`)
 )
+
+// mustAtoi converts what portRe matched.
+func mustAtoi(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
+}
 
 // loadAPNs reads the APNs key's settings. The file, key id and team id come
 // as a set: none of them turns pushes off, some of them is a mistake.
@@ -212,6 +223,11 @@ func loadAPNs(getenv func(string) string) (*APNs, error) {
 	}
 	if a.KeyFile == "" || a.KeyID == "" || a.TeamID == "" {
 		return nil, errors.New("pushes need PILLAR_APNS_KEY_FILE, PILLAR_APNS_KEY_ID and PILLAR_APNS_TEAM_ID together")
+	}
+	// The key pasted in place of its path would otherwise reach an error
+	// message as the "path". The message names the variable, never the value.
+	if strings.ContainsAny(a.KeyFile, "\r\n") || strings.Contains(a.KeyFile, "-----") {
+		return nil, errors.New("PILLAR_APNS_KEY_FILE must be the .p8 file's path, not the key itself")
 	}
 	if !appleIDRe.MatchString(a.KeyID) || !appleIDRe.MatchString(a.TeamID) {
 		return nil, errors.New("PILLAR_APNS_KEY_ID and PILLAR_APNS_TEAM_ID must each be ten capital letters or digits")

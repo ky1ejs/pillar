@@ -3,12 +3,18 @@
 // logs structured lines, serves its endpoints and shuts down cleanly on
 // SIGTERM.
 //
+// `pillar-service check-config` runs the same checks the service runs on its
+// settings at start, then exits: 0 when the service would start, 1 when it
+// would refuse to. It opens no connection and no data (docs/service.md,
+// "Checking the config").
+//
 // Logs never carry mail content: no sender, subject, body or address. Log ids
 // and counts only.
 package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ky1ejs/pillar/service/internal/apns"
 	"github.com/ky1ejs/pillar/service/internal/config"
 	"github.com/ky1ejs/pillar/service/internal/egress"
 	"github.com/ky1ejs/pillar/service/internal/gmail"
@@ -32,10 +39,80 @@ import (
 var version = "dev"
 
 func main() {
-	if err := run(context.Background(), os.Getenv, os.Stdout, nil); err != nil {
-		fmt.Fprintln(os.Stderr, "pillar-service:", err)
-		os.Exit(1)
+	os.Exit(command(context.Background(), os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+}
+
+const usage = `usage: pillar-service [check-config]
+
+With no command it runs the service. check-config checks the settings the
+service reads at start, prints what is on, and exits 0 when the service
+would start or 1 when it would refuse to.`
+
+// command runs the command args name and returns the process's exit code:
+// 0, 1 when the service or the check failed, 2 for a command it doesn't know.
+func command(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	switch {
+	case len(args) == 0:
+		if err := run(ctx, getenv, stdout, nil); err != nil {
+			fmt.Fprintln(stderr, "pillar-service:", err)
+			return 1
+		}
+		return 0
+	case len(args) == 1 && args[0] == "check-config":
+		return checkConfig(getenv, stdout, stderr)
+	case len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help"):
+		fmt.Fprintln(stdout, usage)
+		return 0
+	default:
+		fmt.Fprintln(stderr, usage)
+		return 2
 	}
+}
+
+// settings is everything the service checks before it opens a connection or
+// its data: the environment's values, and the APNs key they name, read and
+// parsed. run and check-config both get theirs from loadSettings, so the
+// check refuses every setting start refuses before it listens. Only
+// listening itself can find that PILLAR_LISTEN_ADDR's host doesn't resolve.
+type settings struct {
+	config.Config
+	// apnsKey is the parsed APNs key, or nil when pushes are off.
+	apnsKey *ecdsa.PrivateKey
+}
+
+func loadSettings(getenv func(string) string) (settings, error) {
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return settings{}, err
+	}
+	s := settings{Config: cfg}
+	if cfg.APNs != nil {
+		if s.apnsKey, err = apns.LoadKey(cfg.APNs.KeyFile); err != nil {
+			return settings{}, err
+		}
+	}
+	return s, nil
+}
+
+// checkConfig is `pillar-service check-config`. On success it prints which
+// of sign-in, pushes and Orca intake are on, and no value. An error from
+// loadSettings names the variable; it quotes a refused value only for
+// settings that aren't secret, and never the APNs key or its path.
+func checkConfig(getenv func(string) string, stdout, stderr io.Writer) int {
+	s, err := loadSettings(getenv)
+	if err != nil {
+		fmt.Fprintln(stderr, "pillar-service:", err)
+		return 1
+	}
+	onOff := func(on bool) string {
+		if on {
+			return "on"
+		}
+		return "off"
+	}
+	fmt.Fprintf(stdout, "config ok: sign-in %s, pushes %s, Orca intake %s\n",
+		onOff(s.Auth != nil), onOff(s.apnsKey != nil), onOff(s.OrcaAPIKey != ""))
+	return 0
 }
 
 // run serves until ctx ends or the process gets SIGTERM or SIGINT, then
@@ -45,7 +122,7 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
-	cfg, err := config.Load(getenv)
+	cfg, err := loadSettings(getenv)
 	if err != nil {
 		return err
 	}
@@ -67,15 +144,12 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 		return err
 	}
 	defer st.Close()
-	pusher, err := newPusher(cfg.APNs, cfg.APNsTopic, log)
-	if err != nil {
-		return err
-	}
+	pusher := newPusher(cfg.APNs, cfg.apnsKey, cfg.APNsTopic, log)
 	// The change feed. While signed out it gets token.ErrSignedOut and waits
 	// out each interval. Each new message goes to the notification rules,
 	// then to APNs.
 	gm := gmail.New(egress.NewClient(), gmail.BaseURL, tokens)
-	fd, rl, nt := newPipeline(gm, st, pusher, tokens, cfg, log)
+	fd, rl, nt := newPipeline(gm, st, pusher, tokens, cfg.Config, log)
 	if err := nt.Recover(ctx); err != nil {
 		return err
 	}
@@ -88,7 +162,7 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, read
 	go func() { fd.Run(bgCtx); close(feedDone) }()
 	go func() { sc.Run(bgCtx); close(snoozeDone) }()
 	defer func() { stopBg(); <-feedDone; <-snoozeDone }()
-	intake, sender, err := newReports(ctx, st, cfg, log)
+	intake, sender, err := newReports(ctx, st, cfg.Config, log)
 	if err != nil {
 		return err
 	}

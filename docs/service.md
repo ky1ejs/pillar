@@ -13,7 +13,7 @@
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PILLAR_LISTEN_ADDR` | `:8080` | The `host:port` the HTTP server listens on. |
+| `PILLAR_LISTEN_ADDR` | `:8080` | The `host:port` the HTTP server listens on. The port is a number from 0 to 65535. |
 | `PILLAR_LOG_LEVEL` | `info` | The lowest level logged: `debug`, `info`, `warn` or `error`. |
 | `PILLAR_SHUTDOWN_TIMEOUT` | `10s` | How long in-flight requests get to finish after SIGTERM, as a Go duration. |
 | `PILLAR_DB_PATH` | `/data/pillar.db` | The SQLite database file. The image declares `/data` a volume; mount one there to keep the database. |
@@ -23,6 +23,20 @@
 | `PILLAR_DIGEST_LABEL` | `Digest` | The name of the Gmail label whose mail the notification rules ignore (D6). |
 
 A value that doesn't parse stops the service at start with an error naming the variable. Sign-in's variables are under [Sign-in](#sign-in), the APNs key's under [Pushes](#pushes), and the reports folder and Orca key under [Bug reports](#bug-reports).
+
+## Checking the config
+
+`pillar-service check-config` runs the checks the service runs on its settings at start, then exits. It reads the same environment variables and loads the APNs key file they name, through the same code as the service, so it passes exactly the settings the service would start with. It opens no connection, listens on no port and opens nothing on the data volume: no database, token or reports folder.
+
+- **Exit 0:** the service would start. It prints one line saying which of sign-in, pushes and Orca intake are on, such as `config ok: sign-in on, pushes on, Orca intake off`.
+- **Exit 1:** the service would refuse to start. It prints the error the service would stop with, prefixed `pillar-service:`, on standard error.
+- **Exit 2:** an argument it doesn't know. With no argument, `pillar-service` runs the service.
+
+Neither output holds a secret or the key. The OK line holds no value at all. An error names the variable; for a setting that isn't secret, such as `PILLAR_LISTEN_ADDR` or `PILLAR_LOG_LEVEL`, it also quotes the value it refused. Errors about the client secret, the token key, the Orca key and the APNs key file quote nothing: not the key, and not the file's path, since a key pasted in place of its path would otherwise be printed as the path.
+
+The image is distroless, so run it as the image's entrypoint, with the service's environment and the key's folder mounted as the service has them, for example `docker run --rm --network none -e PILLAR_APNS_KEY_FILE ... -v <keys>:/apns:ro <image> check-config`. Images that have the command carry the label `dev.kylejs.pillar.check-config=1`. Check for it first: an older binary ignores the argument and starts the service.
+
+It runs the checks start makes before it opens anything, and no more. It checks `PILLAR_LISTEN_ADDR`'s port but doesn't look up its host, which only listening does. A VIP file is read at each message, not at start, so a bad one isn't caught here, and the database, the sealed token and the reports folder are checked when the service opens them.
 
 ## Logs
 
@@ -121,7 +135,7 @@ A Gmail or store error leaves the message with the change feed, which offers it 
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PILLAR_APNS_KEY_FILE` | none | The APNs auth key: the `.p8` file Apple issues. Keep it apart from the data volume. |
+| `PILLAR_APNS_KEY_FILE` | none | The path of the APNs auth key: the `.p8` file Apple issues. Keep it apart from the data volume. A value holding the key itself is refused, without being quoted. |
 | `PILLAR_APNS_KEY_ID` | none | The key's ten-character id. |
 | `PILLAR_APNS_TEAM_ID` | none | The developer team's ten-character id. |
 | `PILLAR_APNS_TOPIC` | `dev.kylejs.pillar` | The app's bundle ID, which APNs takes as the topic. |
