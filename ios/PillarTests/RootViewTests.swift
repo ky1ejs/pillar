@@ -1,5 +1,6 @@
 import Foundation
 import PillarStore
+import PillarSync
 import Testing
 @testable import Pillar
 
@@ -68,6 +69,13 @@ struct RootViewTests {
         let cached = MailModel(store: store, syncer: ScriptedSyncer())
         #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
         _ = RootView(auth: auth, mail: cached).body
+
+        // A pull while the restore is out ends without a sync, so nothing says Gmail can't be reached.
+        let refused = ScriptedSyncer { throw AccessTokenError.refreshUnavailable }
+        let pulled = MailModel(store: store, syncer: refused)
+        await MainView(auth: auth, mail: pulled).pullToRefresh()
+        #expect(refused.calls == 0)
+        #expect(pulled.syncNote == nil)
 
         google.releaseRestore()
         await start.value

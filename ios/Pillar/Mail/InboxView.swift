@@ -9,6 +9,8 @@ struct ThreadRoute: Hashable {
 /// The inbox list. It renders from the store's observation only (`MailModel.threads`); syncs run beside it.
 struct InboxView: View {
     let mail: MailModel
+    /// What a pull to refresh runs, when not a plain sync.
+    var onRefresh: (() async -> Void)?
     @State private var launchToInbox = ""
 
     /// Accessibility identifiers the UI tests find these by.
@@ -47,7 +49,7 @@ struct InboxView: View {
         .onAppear(perform: markLaunch)
         .onChange(of: mail.threads.isEmpty) { markLaunch() }
         .overlay { placeholder }
-        .refreshable { await mail.refresh() }
+        .refreshable { await (onRefresh ?? mail.refresh)() }
         .navigationTitle("Inbox")
         .navigationDestination(for: ThreadRoute.self) { route in
             ThreadView(model: ThreadModel(threadID: route.threadID, store: mail.store))

@@ -80,7 +80,7 @@ struct MainView: View {
 
     var body: some View {
         NavigationStack {
-            InboxView(mail: mail)
+            InboxView(mail: mail, onRefresh: pullToRefresh)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Settings", systemImage: "gearshape") { showsSettings = true }
@@ -96,5 +96,11 @@ struct MainView: View {
         .sheet(isPresented: $showsSettings) {
             SettingsView(auth: auth)
         }
+    }
+
+    /// Pull to refresh. While the launch restore is out no token can be had, so the pull ends without a sync
+    /// rather than report Gmail unreachable: the first sync runs once the restore answers.
+    func pullToRefresh() async {
+        if auth.state != .starting { await mail.refresh() }
     }
 }
