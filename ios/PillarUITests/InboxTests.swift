@@ -8,6 +8,13 @@ final class InboxTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// These tests launch the app on their own fake Gmail, which a scenario switch can't change, so they don't
+    /// share `SharedApp`'s launch. Ending theirs makes the next shared test launch afresh rather than switch an
+    /// app launched without the switch.
+    override func tearDown() async throws {
+        await MainActor.run { XCUIApplication().terminate() }
+    }
+
     @MainActor
     private func launch(auth: String, gmail: String, keepStore: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
