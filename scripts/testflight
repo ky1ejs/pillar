@@ -28,7 +28,8 @@
 # The archive is signed for development first, and a fresh runner has no development certificate, so each
 # archive makes one through the key. An account holds only so many, so cleanup revokes the ones this run made:
 # the "Apple Development" certificates in the keychain whose serial wasn't there before the archive. It revokes
-# nothing else.
+# nothing else, and only on GitHub Actions: on a Mac someone uses, another certificate could appear in the
+# keychain during the archive, and Xcode makes none when one is already there.
 #
 # Files go in $RUNNER_TEMP/pillar-testflight on CI, or ios/build/testflight locally (git ignores ios/build).
 set -euo pipefail
@@ -180,10 +181,17 @@ write_key() {
 # A serial as App Store Connect and openssl can both be compared: upper case, no leading zeros.
 norm_serial() { tr '[:lower:]' '[:upper:]' | sed -e 's/^SERIAL=//' -e 's/^0*//'; }
 
-# The serial of every "Apple Development" certificate in the keychain, one a line, sorted.
+# The serial of every "Apple Development" certificate in the keychain, one a line, sorted. Fails when the
+# keychain can't be read: an empty answer then would make every certificate look new to cleanup.
 dev_cert_serials() {
-  local pems="$WORK/dev-certs.pem" dir="$WORK/dev-certs" f
-  security find-certificate -a -c "Apple Development" -p >"$pems" 2>/dev/null || true
+  local pems="$WORK/dev-certs.pem" dir="$WORK/dev-certs" f status=0
+  security find-certificate -a -c "Apple Development" -p >"$pems" 2>/dev/null || status=$?
+  # 44 is security's "not found": no development certificate yet.
+  case "$status" in
+    0) ;;
+    44) : >"$pems" ;;
+    *) log "couldn't read the keychain (security exited $status)."; return 1 ;;
+  esac
   rm -rf "$dir"
   mkdir -p "$dir"
   awk -v dir="$dir" '/-----BEGIN CERTIFICATE-----/ { n++ } n { print > (dir "/" n ".pem") }' "$pems"
@@ -212,8 +220,11 @@ cmd_upload() {
   local signing=(-allowProvisioningUpdates -authenticationKeyPath "$KEY_FILE"
     -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID")
 
-  # Before the archive, so cleanup can tell which certificates the archive made.
-  dev_cert_serials >"$CERTS_BEFORE"
+  # Before the archive, so cleanup can tell which certificates the archive made. Written only when the keychain
+  # was read, so cleanup never compares against an empty list it couldn't vouch for.
+  local before
+  before="$(dev_cert_serials)" || die "couldn't list the keychain's development certificates, so nothing was built."
+  printf '%s\n' "$before" >"$CERTS_BEFORE"
 
   "$ROOT/scripts/generate-ios-project"
 
@@ -257,14 +268,20 @@ EOF
 
 cmd_cleanup() {
   local failed=0
-  if [ ! -f "$CERTS_BEFORE" ]; then
+  if [ "${GITHUB_ACTIONS:-}" != true ]; then
+    log "not on GitHub Actions, so no certificate is revoked. Revoke one this run made in Certificates, Identifiers & Profiles."
+  elif [ ! -f "$CERTS_BEFORE" ]; then
     log "upload didn't reach the archive, so there's no certificate to revoke."
   elif [ ! -f "$KEY_FILE" ]; then
     log "no key file, so the certificates can't be revoked."
     failed=1
   else
     need_tools security openssl jq curl
-    local serial body id type count=0
+    local serial body id type count=0 after
+    if ! after="$(dev_cert_serials)"; then
+      after=""
+      failed=1
+    fi
     while read -r serial; do
       [ -n "$serial" ] || continue
       grep -qxF "$serial" "$CERTS_BEFORE" && continue
@@ -294,7 +311,7 @@ cmd_cleanup() {
       else
         failed=1
       fi
-    done < <(dev_cert_serials)
+    done <<<"$after"
     [ "$count" -gt 0 ] || [ "$failed" = 1 ] || log "the archive made no new development certificate."
   fi
   rm -f "$KEY_FILE" "$WORK/auth"

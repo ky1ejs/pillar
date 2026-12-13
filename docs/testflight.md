@@ -4,11 +4,13 @@ The TestFlight workflow (`.github/workflows/testflight.yml`) builds main on GitH
 
 ## When it runs
 
-- On a push to main that changes `ios/`, `scripts/testflight`, `scripts/generate-ios-project`, `.xcode-version` or the workflow.
+- On a push to main that changes `ios/` or `.xcode-version`. A change to the scripts or the workflow alone waits for the next app change, the monthly run or a run by hand.
 - At 09:23 UTC on the 1st of each month, so TestFlight always holds a build younger than its 90-day limit. GitHub turns this off after 60 days with no activity in the repo.
 - By hand: Actions, TestFlight, Run workflow, on main.
 
-It never runs on a pull request. One upload runs at a time, and a push that lands during an upload waits for it.
+It never runs on a pull request, and it does nothing until the repository variable `TESTFLIGHT_READY` is `true` (step 5 below). One upload runs at a time, and a push that lands during an upload waits for it.
+
+Swift packages resolve from `ios/project.yml`'s exact pins, but their own dependencies float within their manifests' ranges until a `Package.resolved` is committed (PILLAR-31), so two uploads of the same commit can differ there.
 
 ## What it does
 
@@ -16,7 +18,7 @@ It never runs on a pull request. One upload runs at a time, and a push that land
 
 1. `config` writes `ios/Config/Pillar.local.xcconfig` from four secrets. The file is git-ignored and exists only on the runner. It checks the values the way the app does at launch, so a wrong secret fails here.
 2. `upload` generates the project, archives the Release build with Xcode's automatic signing and the API key, checks that the archived app carries the four settings, then signs it for the App Store with the cloud-managed distribution certificate and uploads it. Xcode picks the next free build number, so nothing in the repo is bumped.
-3. `cleanup` runs even when the upload failed. The archive signs for development first, and a fresh runner has no development certificate, so Xcode makes one through the key on every run. An account holds only so many, so `cleanup` revokes the development certificates that weren't in the runner's keychain before the archive. It revokes nothing else.
+3. `cleanup` runs even when the upload failed. The archive signs for development first, and a fresh runner has no development certificate, so Xcode makes one through the key on every run. An account holds only so many, so `cleanup` revokes the development certificates that weren't in the runner's keychain before the archive. It revokes nothing else, and nothing at all off GitHub Actions. If the keychain can't be read before the archive, nothing is built.
 
 ## Secrets
 
@@ -63,7 +65,17 @@ Once, in this order.
 
    Repeat for `APP_STORE_CONNECT_ISSUER_ID`, `APPLE_TEAM_ID`, `PILLAR_GOOGLE_IOS_CLIENT_ID`, `PILLAR_GOOGLE_URL_SCHEME`, `PILLAR_GOOGLE_SERVER_CLIENT_ID` and `PILLAR_SERVICE_BASE_URL`.
 
-5. Run the workflow by hand once and check that the build reaches TestFlight.
+5. Turn the workflow on. Until this variable is `true`, every run skips its job, so no run can create the environment open to every branch.
+
+   ```
+   gh variable set TESTFLIGHT_READY --body true --repo ky1ejs/pillar
+   ```
+
+6. Run the workflow by hand once and check that the build reaches TestFlight.
+
+   ```
+   gh workflow run testflight.yml --ref main --repo ky1ejs/pillar
+   ```
 
 ## What only a real run shows
 
@@ -77,4 +89,4 @@ If a run fails after the archive, the cleanup step's log says whether the certif
 
 ## Running it locally
 
-On a Mac with the same variables set, `scripts/testflight config`, then `upload`, then `cleanup`. Its files go in `ios/build/testflight`. `config` won't replace an existing `Pillar.local.xcconfig` outside CI. Locally the keychain may already hold a development certificate, and Xcode then makes none.
+On a Mac with the same variables set, `scripts/testflight config`, then `upload`, then `cleanup`. Its files go in `ios/build/testflight`. `config` won't replace an existing `Pillar.local.xcconfig` outside CI. Off GitHub Actions `cleanup` only deletes the key file: Xcode makes no development certificate when the keychain already holds one, and on a Mac in use another certificate could appear during the archive.

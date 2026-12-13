@@ -6,17 +6,17 @@ name: TestFlight
 # reach the signing key. docs/testflight.md lists the secrets and the one-time setup.
 #
 # The secrets live in the testflight environment, which only main can use, so no workflow on another branch can
-# read them.
+# read them. The job runs only once the repository variable TESTFLIGHT_READY is true, which the setup sets after
+# limiting that environment: a job that names a missing environment creates it open to every branch.
 
 on:
   push:
     branches: [ main ]
+    # The app and the Xcode it builds with. A change to the scripts or this workflow alone waits for the next
+    # app change, the monthly run or a run by hand.
     paths:
       - 'ios/**'
-      - 'scripts/testflight'
-      - 'scripts/generate-ios-project'
       - '.xcode-version'
-      - '.github/workflows/testflight.yml'
   schedule:
     # 09:23 UTC on the 1st of each month.
     - cron: '23 9 1 * *'
@@ -32,9 +32,12 @@ concurrency:
 
 jobs:
   upload:
+    if: vars.TESTFLIGHT_READY == 'true'
     # The Xcode 27 image, as CI's test-ios job uses. .xcode-version picks the Xcode release on it.
     runs-on: xcode-27
     environment: testflight
+    # Swift packages resolve from ios/project.yml's exact pins; their own dependencies float within their
+    # manifests' ranges until a Package.resolved is committed (PILLAR-31).
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

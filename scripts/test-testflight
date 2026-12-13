@@ -108,17 +108,24 @@ raw_to_der() {
 }
 
 (
-  # The script's functions, without running a command.
+  # The script's functions, without running a command. Through a file, as bash 3.2 can't source <(...).
+  sed '/^case "\${1:-}" in$/,$d' "$script" >"$tmp/testflight-lib.sh"
   # shellcheck source=/dev/null
-  source <(sed '/^case "\${1:-}" in$/,$d' "$script")
+  . "$tmp/testflight-lib.sh"
   # WORK and KEY_FILE come from the sourced script.
   # shellcheck disable=SC2153
   mkdir -p "$WORK"
   cp "$tmp/key.p8" "$KEY_FILE"
-  # Enough signatures that some r or s has leading zero bytes.
-  for i in $(seq 1 100); do
+  # Sign until some r or s has a leading zero byte, which es256 must pad back (about 1 in 128 signatures), so
+  # the padding is always exercised. Every signature on the way must verify.
+  padded=0 i=0
+  while [ "$padded" = 0 ]; do
+    i=$((i + 1))
+    [ "$i" -le 5000 ] || fail "5000 signatures and none had a leading zero byte"
     t="$(token)"
     h="${t%%.*}"; rest="${t#*.}"; p="${rest%%.*}"; sig="${rest#*.}"
+    raw="$(b64d "$sig" | od -An -v -tx1 | tr -d ' \n')"
+    case "${raw:0:2}${raw:64:2}" in 00* | ??00) padded=1 ;; esac
     b64d "$sig" | raw_to_der >"$tmp/sig.der"
     printf '%s.%s' "$h" "$p" | openssl dgst -sha256 -verify "$tmp/pub.pem" -signature "$tmp/sig.der" >/dev/null ||
       fail "token $i: openssl doesn't verify its signature"
@@ -127,7 +134,7 @@ raw_to_der() {
   b64d "$p" | jq -e '.aud == "appstoreconnect-v1" and .iss == "57246542-96fe-1a63-e053-0824d011072a" and (.exp - .iat) == 600' >/dev/null ||
     fail "token payload: $(b64d "$p")"
 )
-pass "100 tokens verify, with the right header and claims"
+pass "tokens verify, one of them padded, with the right header and claims"
 
 # --- stand-ins ------------------------------------------------------------------------------------------------
 
@@ -140,6 +147,7 @@ cat "$FAKE/old.pem" >"$FAKE/keychain.pem"
 cat >"$fake/security" <<'EOF'
 #!/usr/bin/env bash
 echo "security $*" >>"$CALLS"
+[ -f "$FAKE/security-exit" ] && exit "$(cat "$FAKE/security-exit")"
 cat "$FAKE/keychain.pem"
 EOF
 
@@ -232,6 +240,18 @@ pass "upload archives and exports with the key, the team and automatic signing"
 
 # --- cleanup --------------------------------------------------------------------------------------------------
 
+# Off GitHub Actions, cleanup revokes nothing, and still deletes the key.
+: >"$log"
+"$script" cleanup 2>/dev/null || fail "cleanup failed off GitHub Actions"
+grep -q '^curl' "$log" && fail "cleanup called the API off GitHub Actions"
+[ ! -e "$work/AuthKey.p8" ] || fail "cleanup left the key file off GitHub Actions"
+pass "cleanup revokes nothing off GitHub Actions"
+
+# The rest is as on the runner.
+export GITHUB_ACTIONS=true
+cat "$FAKE/old.pem" >"$FAKE/keychain.pem"
+: >"$log"
+"$script" upload 2>/dev/null >/dev/null || fail "upload failed on a second run"
 : >"$log"
 "$script" cleanup 2>"$tmp/cleanup.err" || { cat "$tmp/cleanup.err" >&2; fail "cleanup failed"; }
 grep -qxF 'curl DELETE https://api.appstoreconnect.apple.com/v1/certificates/NEW1' "$log" ||
@@ -242,7 +262,7 @@ pass "cleanup revokes only the certificate the archive made, and deletes the key
 
 # A certificate the archive made that the account calls a distribution certificate is left alone.
 reset_run() {
-  rm -rf "$work" "$FAKE/archive-fails"
+  rm -rf "$work" "$FAKE/archive-fails" "$FAKE/security-exit"
   cat "$FAKE/old.pem" >"$FAKE/keychain.pem"
   : >"$log"
 }
@@ -272,6 +292,28 @@ grep -q '^xcodebuild -exportArchive' "$log" && fail "upload uploaded an app with
 rm "$FAKE/empty-PillarServiceBaseURL"
 "$script" cleanup 2>/dev/null || true
 pass "upload refuses an archive whose app lacks the settings"
+
+# A keychain that can't be read stops the upload before the archive, so cleanup has no list to trust.
+reset_run
+echo 1 >"$FAKE/security-exit"
+"$script" upload 2>/dev/null && fail "upload passed with an unreadable keychain"
+grep -q '^xcodebuild' "$log" && fail "upload built with an unreadable keychain"
+"$script" cleanup 2>/dev/null || fail "cleanup failed after an unreadable keychain"
+grep -q '^curl' "$log" && fail "cleanup called the API after an unreadable keychain"
+pass "an unreadable keychain stops the upload, and cleanup revokes nothing"
+
+# A keychain with no development certificate (security's 44) counts as empty, and the archive's one is revoked.
+reset_run
+: >"$FAKE/keychain.pem"
+echo 44 >"$FAKE/security-exit"
+"$script" upload 2>/dev/null >/dev/null || fail "upload failed with no development certificate"
+rm "$FAKE/security-exit"
+"$script" cleanup 2>/dev/null || fail "cleanup failed after an upload from an empty keychain"
+grep -qxF 'curl DELETE https://api.appstoreconnect.apple.com/v1/certificates/NEW1' "$log" ||
+  fail "cleanup didn't revoke the certificate made from an empty keychain"
+grep -qxF 'curl DELETE https://api.appstoreconnect.apple.com/v1/certificates/OLD1' "$log" &&
+  fail "cleanup revoked a certificate the archive didn't make"
+pass "an empty keychain counts as no certificates"
 
 # Cleanup before any upload does nothing and passes.
 reset_run
