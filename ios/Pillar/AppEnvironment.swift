@@ -10,6 +10,7 @@ enum AppEnvironment {
     /// linked), `link-other-account` (as `signed-in-expired`, and Link picks another Google account), `offline` (a
     /// session is kept but Google can't be reached), `sign-in-fails`, `not-configured`. `--pillar-fake-service=unreachable` makes
     /// the fake service unreachable; `--pillar-fake-service=refuses` makes it refuse the first code.
+    /// `--pillar-ui-tests` beside them lets UI tests switch between these in the running app (`UITestScenarios`).
     static let fakeAuthArgument = "--pillar-fake-auth="
     static let fakeServiceArgument = "--pillar-fake-service="
 
@@ -62,7 +63,8 @@ enum AppEnvironment {
         }
     }
 
-    private static func value(of prefix: String, in arguments: [String]) -> String? {
+    /// The value of the last argument with this prefix.
+    static func value(of prefix: String, in arguments: [String]) -> String? {
         arguments.last { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
     }
 
