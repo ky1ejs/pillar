@@ -17,6 +17,12 @@ updates:
     directory: /service
     schedule:
       interval: weekly
+  # fastlane and the gems it brings, from Gemfile.lock (decision 0032). Ruby itself, in .tool-versions, is bumped by
+  # hand (decision 0033).
+  - package-ecosystem: bundler
+    directory: /
+    schedule:
+      interval: weekly
   # No `swift` entry: Dependabot's swift ecosystem reads only a Package.swift, or a committed .xcodeproj or
   # .xcworkspace with its Package.resolved. The app's project is generated from ios/project.yml and never
   # committed, so an entry would fail every week. Bump GRDB, and any later Swift package, by hand in

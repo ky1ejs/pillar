@@ -5,7 +5,7 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 ## Layout
 
 - `service/`: the mail service, in Go. Its `go.mod` and `Dockerfile` live there.
-- `ios/`: the iOS app, generated with XcodeGen from its spec.
+- `ios/`: the iOS app, generated with XcodeGen from its spec. `ios/fastlane/` holds the signing lanes (decision 0031).
 - `scripts/`: scripts that CI and agents both run. `scripts/engineering/` holds the repo checks.
 - `.github/`: workflows, Dependabot config and the scripts the workflows run.
 - `docs/approvals.md`: how pull requests into `main` are approved.
@@ -13,7 +13,8 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 
 ## Setup and build
 
-- Setup: there's no setup step and no setup script. The scripts below need these tools on `PATH`: Go for the service, at the release `service/go.mod`'s `toolchain` line names; Xcode at the version in `.xcode-version`, with `xcodebuild`, `xcrun` and `jq` for the app; `node` for the review gate's tests, and `openssl` and `jq` for `scripts/test-testflight`. On CI (`CI=true`), or with `PILLAR_FETCH_XCODEGEN=1`, `scripts/generate-ios-project` (which `scripts/test-ios` and `scripts/testflight` run) always fetches its pinned XcodeGen into `ios/build/` and checks its SHA-256. Otherwise it uses the `xcodegen` on `PATH`, and stops if there is none.
+- Setup: there's no setup script. The scripts below need these tools on `PATH`: Go for the service, at the release `service/go.mod`'s `toolchain` line names; Xcode at the version in `.xcode-version`, with `xcodebuild`, `xcrun` and `jq` for the app; `node` for the review gate's tests, `openssl` for `scripts/test-testflight`, and any `ruby` for the signing lanes' tests. On CI (`CI=true`), or with `PILLAR_FETCH_XCODEGEN=1`, `scripts/generate-ios-project` (which `scripts/test-ios` and `scripts/testflight` run) always fetches its pinned XcodeGen into `ios/build/` and checks its SHA-256. Otherwise it uses the `xcodegen` on `PATH`, and stops if there is none.
+- Ruby and fastlane, only for `scripts/testflight upload` and the signing lanes: Ruby is pinned in `.tool-versions` and the gems in `Gemfile.lock`. Install them inside the checkout with `mise install`, then `bundle config set --local path vendor/bundle` and `bundle install`, and run fastlane with `bundle exec` from `ios/`. Never install a gem globally. `docs/testflight.md` has the lanes.
 - Build the service: `scripts/build` (`nix shell nixpkgs#go -c scripts/build` on the mac studio). The app has no build-only script: `scripts/test-ios` builds it as part of its test run.
 
 ## Test commands
@@ -22,7 +23,7 @@ Run these before opening a pull request. Each must exit 0 once the folder it wor
 
 - Service: `scripts/test-service` (go build, go vet, go test -race). On the mac studio Go is not on `PATH`, so run `nix shell nixpkgs#go -c scripts/test-service`.
 - App: `scripts/test-ios`.
-- Workflow scripts: `scripts/test-scripts` (the review gate's `node --test .github/scripts/review-gate.test.cjs`, and `scripts/test-testflight`, which needs `openssl` and `jq`).
+- Workflow scripts: `scripts/test-scripts` (the review gate's `node --test .github/scripts/review-gate.test.cjs`, `scripts/test-testflight`, which needs `openssl`, and `ruby ios/fastlane/test/signing_test.rb`).
 - Repo checks: `bash scripts/engineering/check-actions-pinned.sh` and `bash scripts/engineering/check-apple-project.sh`.
 
 ## Rules
@@ -31,7 +32,7 @@ Run these before opening a pull request. Each must exit 0 once the folder it wor
 - Tests use fakes and never touch a real mailbox.
 - Every outbound call of the service goes through the egress allow list. Changing the list beyond the hosts in `FOUNDING.md` needs Kyle's yes.
 - OAuth scopes are no wider than `gmail.modify`.
-- Approved dependencies: GRDB, GoogleSignIn-iOS, Bugger 2.0.0 and XcodeGen for the app; Go's standard library and modernc.org/sqlite for the service. Any other dependency needs Kyle's yes.
+- Approved dependencies: GRDB, GoogleSignIn-iOS, Bugger 2.0.0 and XcodeGen for the app; fastlane, with Ruby and Bundler, for the app's signing (decisions 0032, 0033); Go's standard library and modernc.org/sqlite for the service. Any other dependency needs Kyle's yes.
 - Do not edit workflows under `.github/workflows`. Scripts in `scripts/` and `.github/dependabot.yml` may be edited.
 - No mail content in pushes, logs, pull requests or screenshots.
 - Decisions: settled choices, with their reasons, are records in `docs/decisions/`. Read its `README.md` index and open the records your task touches. Record a new lasting choice there. A changed decision gets a new record that supersedes the old one, and the old record stays as it is; the index notes which record supersedes it.
