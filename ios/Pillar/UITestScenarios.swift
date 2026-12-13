@@ -14,7 +14,8 @@ import UIKit
 /// starts its views afresh. The element `labelID` then reads `"<auth mode>.<service mode> <generation>"`, where the
 /// generation counts the switches since launch, so a test can wait for its own switch.
 ///
-/// With the flag, animations are off too: the tests wait for each one to finish, and none is under test.
+/// With the flag, the app turns animations off too (`PillarApp`): the tests wait for each one to finish, and none
+/// is under test.
 @MainActor
 @Observable
 final class UITestScenarios {
@@ -42,7 +43,6 @@ final class UITestScenarios {
         guard arguments.contains(argument),
               let auth = AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: arguments)
         else { return nil }
-        UIView.setAnimationsEnabled(false)
         let service = AppEnvironment.value(of: AppEnvironment.fakeServiceArgument, in: arguments) ?? "ok"
         let scenarios = UITestScenarios(label: "\(auth).\(service) 0", onSwitch: onSwitch)
         scenarios.observe()
@@ -74,8 +74,14 @@ final class UITestScenarios {
         label = "\(scenario) \(generation)"
     }
 
-    /// Darwin notifications carry no payload, so the app listens for one name per scenario. It lives as long as
-    /// the app, so it never stops listening.
+    /// The app's listener lives as long as the app; one a unit test builds stops listening when it is freed.
+    deinit {
+        CFNotificationCenterRemoveEveryObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque()
+        )
+    }
+
+    /// Darwin notifications carry no payload, so the app listens for one name per scenario.
     private func observe() {
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let observer = Unmanaged.passUnretained(self).toOpaque()

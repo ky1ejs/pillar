@@ -24,9 +24,11 @@ struct PillarApp: App {
         // When the network returns, retry a refresh or a hand-off that waited on it.
         _network = State(initialValue: NetworkMonitor { await session.auth.resume() })
         #if DEBUG
-        _uiTestScenarios = State(initialValue: UITestScenarios.listen(arguments: ProcessInfo.processInfo.arguments) {
+        let scenarios = UITestScenarios.listen(arguments: ProcessInfo.processInfo.arguments) {
             session.replace(with: makeAuth($0))
-        })
+        }
+        if scenarios != nil { UIView.setAnimationsEnabled(false) }
+        _uiTestScenarios = State(initialValue: scenarios)
         #endif
     }
 

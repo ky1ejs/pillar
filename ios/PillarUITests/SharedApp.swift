@@ -44,7 +44,8 @@ enum SharedApp {
         switches += 1
         let label = app.descendants(matching: .any)[labelID]
         guard label.holds(NSPredicate(format: "label == %@", "\(scenario) \(switches)")) else {
-            // The switch didn't take: fall back to a launch, which gives the same start.
+            // A switch that doesn't take is a failure, not a slower pass. Relaunch so the test's own checks still run.
+            XCTFail("scenario \(scenario) didn't take; the label reads \(label.exists ? label.label : "nothing")")
             return launch(auth: auth, service: service)
         }
         return app
