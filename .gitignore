@@ -12,3 +12,15 @@ DerivedData/
 
 # The app's real Google client IDs and service URL, per machine (ios/Config/Pillar.xcconfig says how).
 /ios/Config/Pillar.local.xcconfig
+
+# Ruby gems for ios/fastlane, installed per checkout by `bundle install` (bundle config set --local path vendor/bundle).
+/vendor/bundle/
+/.bundle/
+
+# What fastlane writes when a lane runs.
+/ios/fastlane/report.xml
+/ios/fastlane/Preview.html
+/ios/fastlane/test_output/
+
+# The app target's signing settings, written by scripts/testflight upload for one archive and deleted after it.
+/ios/Config/PillarSigning.local.xcconfig
