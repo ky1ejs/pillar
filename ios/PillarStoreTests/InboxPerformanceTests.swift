@@ -120,20 +120,61 @@ enum FastFixture {
         var schema: Duration
         var inserts: Duration
         var checkpoint: Duration
-        /// What the build did while it ran, for finding why one is slow: see `Usage`.
+        /// What the build did while it ran, for finding why one is slow: see `Sample`.
         var diagnostics: String = ""
     }
 
-    // `proc_pid_rusage` is in `libproc.h`, which the iOS simulator SDK doesn't ship, so declare the symbol
-    // here. `ru_oublock` can't stand in for it: it reads 0 on macOS even for writes synced to disk.
-    @_silgen_name("proc_pid_rusage")
-    private static func procPidRusage(_ pid: Int32, _ flavor: Int32, _ buffer: UnsafeMutablePointer<rusage_info_v2>) -> Int32
+    /// The process counters `getrusage` lacks or gets wrong on macOS, from `proc_pid_rusage(RUSAGE_INFO_V4)`. Each
+    /// counts every thread of the test process, so other tests running at the same time are included.
+    /// `DiagnosticCounterTests` checks each one against a control, on the simulator, in every `test-ios` run.
+    struct ProcessCounters {
+        /// User plus system CPU time, in seconds.
+        var cpu: Double
+        /// Time the process's threads were runnable, in seconds, summed over threads. On macOS this counts a thread
+        /// that is running or waiting for a CPU, and not one that sleeps, waits on a lock or waits on disk, so
+        /// `runnable - cpu` is the time spent waiting for a CPU.
+        var runnable: Double
+        /// Faults that read a page from disk (`ri_pageins`).
+        var pageins: UInt64
+        var diskBytesRead: UInt64
+        var diskBytesWritten: UInt64
 
-    /// Bytes this whole process has written to disk so far, or nil if the call fails.
-    static func diskBytesWritten() -> Int? {
-        var info = rusage_info_v2()
-        guard procPidRusage(getpid(), RUSAGE_INFO_V2, &info) == 0 else { return nil }
-        return Int(info.ri_diskio_byteswritten)
+        var waitingForCPU: Double { runnable - cpu }
+
+        /// `proc_pid_rusage` is in `libproc.h`, which the iOS simulator SDK doesn't ship, though `libSystem` exports
+        /// the function. It is looked up at run time and called through the C calling convention, so the
+        /// diagnostics say "unavailable" if it is ever missing.
+        private typealias ProcPidRusage = @convention(c) (Int32, Int32, UnsafeMutableRawPointer?) -> Int32
+        private static let procPidRusage: ProcPidRusage? = {
+            // RTLD_DEFAULT: search every image loaded in the process.
+            guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "proc_pid_rusage") else { return nil }
+            return unsafeBitCast(symbol, to: ProcPidRusage.self)
+        }()
+        /// The `ri_*_time` fields are in mach absolute time units.
+        private static let secondsPerTick: Double = {
+            var timebase = mach_timebase_info_data_t()
+            mach_timebase_info(&timebase)
+            return Double(timebase.numer) / Double(timebase.denom) / 1e9
+        }()
+
+        /// The counters now, or nil if `proc_pid_rusage` is missing or fails.
+        static func now() -> ProcessCounters? {
+            guard let procPidRusage else { return nil }
+            var info = rusage_info_v4()
+            guard withUnsafeMutablePointer(to: &info, { procPidRusage(getpid(), RUSAGE_INFO_V4, $0) }) == 0 else { return nil }
+            return ProcessCounters(
+                cpu: Double(info.ri_user_time + info.ri_system_time) * secondsPerTick,
+                runnable: Double(info.ri_runnable_time) * secondsPerTick, pageins: info.ri_pageins,
+                diskBytesRead: info.ri_diskio_bytesread, diskBytesWritten: info.ri_diskio_byteswritten)
+        }
+
+        /// "whole process: cpu 3.61 s, waiting for a cpu 0.40 s, 0 page-ins, 0 KB read from and 36528 KB written to
+        /// disk".
+        func since(_ start: ProcessCounters) -> String {
+            String(format: "whole process: cpu %.2f s, waiting for a cpu %.2f s, %llu page-ins, %llu KB read from and %llu KB written to disk",
+                   cpu - start.cpu, waitingForCPU - start.waitingForCPU, pageins - start.pageins,
+                   (diskBytesRead - start.diskBytesRead) / 1024, (diskBytesWritten - start.diskBytesWritten) / 1024)
+        }
     }
 
     /// CPU time of the calling thread only, in seconds.
@@ -141,38 +182,24 @@ enum FastFixture {
         Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9
     }
 
-    /// The whole test process's CPU and I/O counters (every thread, not only the one writing) and the wall
-    /// clock at one moment. Two of them show how much of the wall time between them the process spent running
-    /// (`user` + `system`) and how much it didn't. Other tests running at the same time are included.
-    struct Usage {
-        var wall: Double
-        var user: Double
-        var system: Double
-        var diskBytesWritten: Int?
-        var voluntarySwitches: Int
-        var involuntarySwitches: Int
+    /// What the writer thread and the process did over a stretch of the build: wall time, the writer thread's own
+    /// CPU time, and the process counters. Wall minus the writer's CPU is the time the writer was not on a CPU.
+    /// The process counters split that time only in part: the process's wait for a CPU (summed over its threads)
+    /// is the writer's own when the writer is the only busy thread, which is the case when process CPU is close to
+    /// the writer's. Off-CPU time that is not a wait for a CPU is time blocked: on a page-in, a disk read or write,
+    /// a lock or a sleep. The page-in and disk counts say whether page-ins or disk I/O happened, not how long they
+    /// took, and no counter here measures lock waits or sleeps.
+    struct Sample {
+        var wall = ProcessInfo.processInfo.systemUptime
+        var writerCPU = FastFixture.threadCPUSeconds()
+        var process = ProcessCounters.now()
 
-        static func now() -> Usage {
-            var usage = rusage()
-            getrusage(RUSAGE_SELF, &usage)
-            func seconds(_ time: timeval) -> Double { Double(time.tv_sec) + Double(time.tv_usec) / 1e6 }
-            return Usage(
-                wall: ProcessInfo.processInfo.systemUptime, user: seconds(usage.ru_utime),
-                system: seconds(usage.ru_stime), diskBytesWritten: FastFixture.diskBytesWritten(),
-                voluntarySwitches: Int(usage.ru_nvcsw), involuntarySwitches: Int(usage.ru_nivcsw))
-        }
-
-        /// "whole process: wall 8.4 s = cpu 2.1 s (user 1.9, system 0.2) + not running 6.3 s; 1200 KB written to
-        /// disk, 300 voluntary and 40 involuntary context switches".
-        func since(_ start: Usage) -> String {
-            let wall = self.wall - start.wall
-            let user = self.user - start.user
-            let system = self.system - start.system
-            let written = diskBytesWritten.flatMap { end in start.diskBytesWritten.map { (end - $0) / 1024 } }
-            return String(
-                format: "whole process: wall %.2f s = cpu %.2f s (user %.2f, system %.2f) + not running %.2f s; %@ KB written to disk, %d voluntary and %d involuntary context switches",
-                wall, user + system, user, system, wall - user - system, written.map(String.init) ?? "?",
-                voluntarySwitches - start.voluntarySwitches, involuntarySwitches - start.involuntarySwitches)
+        /// "wall 4.04 s, writer thread cpu 3.53 s, not on a cpu 0.51 s; whole process: ..."
+        func since(_ start: Sample) -> String {
+            let wall = self.wall - start.wall, cpu = writerCPU - start.writerCPU
+            let process = self.process.flatMap { end in start.process.map { end.since($0) } }
+            return String(format: "wall %.2f s, writer thread cpu %.2f s, not on a cpu %.2f s; ", wall, cpu, wall - cpu)
+                + (process ?? "process counters unavailable")
         }
     }
 
@@ -190,37 +217,36 @@ enum FastFixture {
         let schema = clock.now - started
         var diagnostics: [String] = []
         // On the writer connection, which runs the insert: these settings belong to a connection.
-        diagnostics.append(try pool.writeWithoutTransaction { db in
+        diagnostics.append(pool.writeWithoutTransaction { db in
             let pragmas = ["journal_mode", "synchronous", "cache_size", "page_size", "wal_autocheckpoint", "temp_store"]
             return "settings (writer connection) " + pragmas.map { "\($0)=\((try? String.fetchOne(db, sql: "PRAGMA \($0)")) ?? "?")" }.joined(separator: " ")
                 + "; transaction: one write transaction, \(messages.count) messages"
         })
         started = clock.now
-        let usageBefore = Usage.now()
         var steps: [String] = []
-        var stepStart = usageBefore
-        var threadCPUStart = 0.0, threadCPUBeforeCommit = 0.0
-        try pool.write { db in
-            threadCPUStart = threadCPUSeconds()
-            var stepThreadCPU = threadCPUStart
-            try insert(messages, db) { threadsWritten in
-                // Every 10,000 threads written, so a build that stalls part of the way shows where.
-                guard threadsWritten > 0, threadsWritten.isMultiple(of: 10_000) else { return }
-                let now = Usage.now()
-                let threadCPU = threadCPUSeconds()
-                steps.append(String(format: "%d threads: %.2f s wall, writer thread cpu %.2f s, process cpu %.2f s", threadsWritten,
-                                    now.wall - stepStart.wall, threadCPU - stepThreadCPU,
-                                    now.user + now.system - stepStart.user - stepStart.system))
-                stepStart = now
-                stepThreadCPU = threadCPU
+        var total = ""
+        // The transaction is opened and committed on the writer thread here, as `pool.write` would, so that the
+        // samples, all taken on that thread, can include the commit.
+        try pool.writeWithoutTransaction { db in
+            let first = Sample()
+            var stepStart = first
+            try db.inTransaction {
+                try insert(messages, db) { threadsWritten in
+                    // Every 10,000 threads written, so a build that stalls part of the way shows where.
+                    guard threadsWritten > 0, threadsWritten.isMultiple(of: 10_000) else { return }
+                    let now = Sample()
+                    steps.append("\(threadsWritten) threads: " + now.since(stepStart))
+                    stepStart = now
+                }
+                return .commit
             }
-            threadCPUBeforeCommit = threadCPUSeconds()
+            let end = Sample()
+            steps.append("commit: " + end.since(stepStart))
+            total = end.since(first)
         }
-        let usageAfterInserts = Usage.now()
         let inserts = clock.now - started
-        diagnostics.append("insert transaction (including commit): " + usageAfterInserts.since(usageBefore))
-        diagnostics.append(String(format: "writer thread cpu until the commit started: %.2f s", threadCPUBeforeCommit - threadCPUStart))
-        diagnostics.append("per 10,000 threads (before commit): " + steps.joined(separator: "; "))
+        diagnostics.append("insert transaction, including the commit: " + total)
+        diagnostics.append("per 10,000 threads, then the commit: " + steps.joined(separator: "; "))
         let walSize = (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false) + "-wal")[.size] as? Int) ?? -1
         diagnostics.append("wal file after the insert: \(walSize) bytes; fixture folder: \(url.deletingLastPathComponent().path(percentEncoded: false))")
         started = clock.now
@@ -273,22 +299,111 @@ enum FastFixture {
     }
 }
 
-/// Checks the disk-write counter the fixture diagnostics rely on against a write of known size, since a counter
-/// that reads 0 for real writes (`ru_oublock` on macOS) would make those diagnostics look like "no I/O".
-struct DiskWriteCounterTests {
-    @Test func countsSyncedWrites() throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let size = 8 * 1024 * 1024
-        let before = try #require(FastFixture.diskBytesWritten())
-        FileManager.default.createFile(atPath: url.path(percentEncoded: false), contents: nil)
-        let handle = try FileHandle(forWritingTo: url)
-        try handle.write(contentsOf: Data(repeating: 7, count: size))
-        try handle.synchronize()
-        try handle.close()
-        let delta = try #require(FastFixture.diskBytesWritten()) - before
-        print("disk write counter control: wrote \(size) bytes, counter moved \(delta)")
-        #expect(delta >= size * 9 / 10 && delta <= size * 2, "counter moved \(delta) for \(size) bytes written")
+extension InboxPerformanceTests {
+    /// Checks each counter the fixture diagnostics rely on against a control on this machine, since a counter that
+    /// reads 0 or counts something else on macOS (as `ru_oublock` reads 0 for real writes, and as a context switch
+    /// counts as involuntary for a sleep, a lock wait or a page-in alike) would make those diagnostics point at the
+    /// wrong cause. Each test attaches what it measured, which `scripts/test-ios` prints. Nested in
+    /// `InboxPerformanceTests`, which is serialized, so the controls and the fixture build don't run at the same
+    /// time and count each other's work.
+    @Suite struct DiagnosticCounterTests {
+        /// Bytes written to disk: a synced 8 MiB write moves the counter by about 8 MiB.
+        @Test func countsSyncedWrites() throws {
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let size = 8 * 1024 * 1024
+            let before = try #require(FastFixture.ProcessCounters.now())
+            FileManager.default.createFile(atPath: url.path(percentEncoded: false), contents: nil)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.write(contentsOf: Data(repeating: 7, count: size))
+            try handle.synchronize()
+            try handle.close()
+            let delta = Int(try #require(FastFixture.ProcessCounters.now()).diskBytesWritten - before.diskBytesWritten)
+            record("disk write counter control: wrote and synced \(size) bytes, counter moved \(delta)")
+            #expect(delta >= size * 9 / 10 && delta <= size * 2, "counter moved \(delta) for \(size) bytes written")
+        }
+
+        /// Page-ins: touching pages of a mapped file that are not in the cache counts one page-in a page, and
+        /// touching them again, now cached, counts none. The file is written with `F_NOCACHE`, which keeps its pages
+        /// out of the cache.
+        @Test func countsPageInsOnlyForPagesReadFromDisk() throws {
+            let path = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).path(percentEncoded: false)
+            defer { unlink(path) }
+            let pageSize = Int(getpagesize()), size = 16 * 1024 * 1024, pages = size / pageSize
+            var fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0o644)
+            try #require(fd >= 0)
+            _ = fcntl(fd, F_NOCACHE, 1)
+            let written = Data(repeating: 7, count: size).withUnsafeBytes { write(fd, $0.baseAddress, size) }
+            _ = fcntl(fd, F_FULLFSYNC)
+            close(fd)
+            try #require(written == size)
+            fd = open(path, O_RDONLY)
+            try #require(fd >= 0)
+            defer { close(fd) }
+            let map = try #require(mmap(nil, size, PROT_READ, MAP_SHARED, fd, 0).flatMap { $0 == MAP_FAILED ? nil : $0 })
+            defer { munmap(map, size) }
+            func touchEveryPage() -> UInt8 {
+                var sum: UInt8 = 0
+                for offset in stride(from: 0, to: size, by: pageSize) { sum &+= map.load(fromByteOffset: offset, as: UInt8.self) }
+                return sum
+            }
+            let before = try #require(FastFixture.ProcessCounters.now())
+            _ = touchEveryPage()
+            let afterFirst = try #require(FastFixture.ProcessCounters.now())
+            _ = touchEveryPage()
+            let afterSecond = try #require(FastFixture.ProcessCounters.now())
+            let first = Int(afterFirst.pageins - before.pageins), second = Int(afterSecond.pageins - afterFirst.pageins)
+            let read = Int(afterFirst.diskBytesRead - before.diskBytesRead)
+            record("page-in counter control: \(pages) pages of \(pageSize) bytes not in the cache gave \(first) page-ins and \(read / 1024) KB read from disk; touched again, cached, \(second) page-ins")
+            #expect(first >= pages / 2 && first <= pages * 2, "\(first) page-ins for \(pages) uncached pages")
+            #expect(second <= pages / 10, "\(second) page-ins for \(pages) cached pages")
+        }
+
+        /// Waiting for a CPU (`runnable - cpu`): threads that spin, twice as many as there are CPUs, are runnable the
+        /// whole time, so the process's wait for a CPU grows by about what their wall time exceeds their own CPU
+        /// time. A thread that sleeps adds almost nothing, though it is off the CPU the whole time.
+        @Test func countsWaitingForACPUButNotSleeping() throws {
+            let spinners = 2 * ProcessInfo.processInfo.activeProcessorCount
+            let spin = 0.3
+            final class Results: @unchecked Sendable {
+                let lock = NSLock()
+                var offCPU = 0.0
+            }
+            let results = Results()
+            let before = try #require(FastFixture.ProcessCounters.now())
+            let group = DispatchGroup()
+            for _ in 0..<spinners {
+                group.enter()
+                Thread {
+                    let start = ProcessInfo.processInfo.systemUptime, cpuStart = FastFixture.threadCPUSeconds()
+                    var end = start
+                    while end - start < spin { end = ProcessInfo.processInfo.systemUptime }
+                    let offCPU = (end - start) - (FastFixture.threadCPUSeconds() - cpuStart)
+                    results.lock.withLock { results.offCPU += offCPU }
+                    group.leave()
+                }.start()
+            }
+            group.wait()
+            let afterSpin = try #require(FastFixture.ProcessCounters.now())
+            let sleepStart = ProcessInfo.processInfo.systemUptime, sleepCPUStart = FastFixture.threadCPUSeconds()
+            for _ in 0..<20 { Thread.sleep(forTimeInterval: 0.01) }
+            let slept = ProcessInfo.processInfo.systemUptime - sleepStart, sleptCPU = FastFixture.threadCPUSeconds() - sleepCPUStart
+            let afterSleep = try #require(FastFixture.ProcessCounters.now())
+            let expected = results.lock.withLock { results.offCPU }
+            let waitedSpinning = afterSpin.waitingForCPU - before.waitingForCPU
+            let waitedSleeping = afterSleep.waitingForCPU - afterSpin.waitingForCPU
+            record(String(format: "waiting-for-a-cpu control: %d threads spinning %.1f s were off a cpu for %.2f s in all, and the process waited for a cpu %.2f s; one thread sleeping %.2f s (thread cpu %.3f s), and the process waited for a cpu %.3f s",
+                          spinners, spin, expected, waitedSpinning, slept, sleptCPU, waitedSleeping))
+            try #require(expected > 0.05, "the spinning threads were hardly off a cpu, so this control shows nothing")
+            #expect(waitedSpinning >= expected / 2 && waitedSpinning <= expected * 2 + 0.1)
+            #expect(waitedSleeping < slept / 2)
+            #expect(sleptCPU < slept / 10)
+        }
+
+        private func record(_ line: String) {
+            print(line)
+            Attachment.record(line, named: "diagnostic-counter-control.txt")
+        }
     }
 }
 
