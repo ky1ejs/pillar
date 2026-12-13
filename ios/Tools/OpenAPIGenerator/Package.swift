@@ -4,8 +4,8 @@
 // `swift run --only-use-versions-from-resolved-file`, so Package.resolved beside this file pins the generator's own
 // dependencies too. The app never links this package.
 //
-// Bumped by hand, like the app's packages (decision 0026): change the version, run `swift package update` in this
-// folder, then scripts/generate-api, and commit Package.resolved and the regenerated code together.
+// Dependabot proposes the bumps (decision 0040). After any bump, by Dependabot or by hand, run scripts/generate-api
+// on a Mac and commit Package.resolved, the regenerated code and generated.sha256 on the same pull request.
 import PackageDescription
 
 let package = Package(

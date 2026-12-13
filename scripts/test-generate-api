@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests scripts/generate-api's --check-hashes, the stale check scripts/test-ios runs on the app's generated API code
 # (decision 0040): on a copy of the repo's files it passes as committed, and fails when the document, the
-# generator's settings or pin, or a generated file changes, or a generated file is added or removed. Needs only
-# bash and coreutils, so it runs on Linux too. scripts/test-scripts runs it. Exits 1 on the first failed check.
+# generator's settings, pin or command line, or a generated file changes, or a generated file is added or removed.
+# Needs only bash and coreutils, so it runs on Linux too. scripts/test-scripts runs it. Exits 1 on the first failed
+# check.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -51,6 +52,11 @@ fresh
 sed -i.bak 's/"version" : "[0-9.]*"/"version" : "0.0.1"/' "$tmp/repo/ios/Tools/OpenAPIGenerator/Package.resolved"
 rm "$tmp/repo/ios/Tools/OpenAPIGenerator/Package.resolved.bak"
 expect_stale "a change to the generator's pinned versions"
+
+fresh
+sed -i.bak 's/--output-directory/--access-modifier internal --output-directory/' "$tmp/repo/scripts/generate-api"
+rm "$tmp/repo/scripts/generate-api.bak"
+expect_stale "a change to the generator's command line"
 
 fresh
 echo "// a change" >>"$tmp/repo/$generated/Client.swift"

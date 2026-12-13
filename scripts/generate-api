@@ -40,13 +40,15 @@ generate_go() {
 # The app's client and types, by swift-openapi-generator, pinned with its dependencies by the package in
 # ios/Tools/OpenAPIGenerator and its Package.resolved. Its settings are api/swift/openapi-generator-config.yaml.
 # Besides the Swift files it writes swift_hashes: a SHA-256 of each input below and of each generated file, which
-# --check-hashes compares, so CI's test-ios job sees stale code without building the generator.
+# --check-hashes compares, so CI's test-ios job sees stale code without building the generator. This script is an
+# input too, since it holds the generator's command line: any edit to it needs the Swift code regenerated.
 # shellcheck disable=SC2034
 swift_dir=ios/Pillar/Service/Generated swift_pattern='*'
 swift_hashes=generated.sha256
 swift_tool=ios/Tools/OpenAPIGenerator
 swift_config=api/swift/openapi-generator-config.yaml
-swift_inputs=(api/openapi.yaml "$swift_config" "$swift_tool/Package.swift" "$swift_tool/Package.resolved")
+swift_inputs=(api/openapi.yaml "$swift_config" "$swift_tool/Package.swift" "$swift_tool/Package.resolved"
+  scripts/generate-api)
 generate_swift() {
   local out="$1"
   command -v swift >/dev/null || { echo "generate-api: the swift target needs Xcode's swift on PATH" >&2; exit 1; }
