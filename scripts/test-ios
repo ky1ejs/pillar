@@ -61,6 +61,9 @@ done
 
 if [ "$UPDATE_PACKAGES" = 1 ]; then
   rm -f "$PROJECT_RESOLVED"
+  # DerivedData remembers the packages it checked out earlier, and the resolver then writes those versions back
+  # instead of resolving again, which can even be a downgrade. Forget that, so every package resolves afresh.
+  rm -f "$BUILD/DerivedData/SourcePackages/workspace-state.json"
   log "resolving the Swift packages"
   xcodebuild -resolvePackageDependencies -project "$IOS/Pillar.xcodeproj" -scheme Pillar \
     -derivedDataPath "$BUILD/DerivedData" >&2
@@ -180,6 +183,7 @@ xcodebuild_test() {
 run_tests() {
   # xcbeautify drops the resolver's error, so keep xcodebuild's own output and print that error if the run fails.
   local raw="$BUILD/xcodebuild.log"
+  mkdir -p "$BUILD" # a fresh clone has no ios/build yet, and tee can't open its log without it
   if command -v xcbeautify >/dev/null; then
     xcodebuild_test 2>&1 | tee "$raw" | xcbeautify --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)" \
       || { grep -A3 -e 'resolved file was detected' -e 'Could not resolve package dependencies' "$raw" >&2 || true; return 1; }
