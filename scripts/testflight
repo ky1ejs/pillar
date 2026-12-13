@@ -258,6 +258,11 @@ EOF
 
   "$ROOT/scripts/generate-ios-project"
 
+  # The archive builds from ios/Package.resolved, as scripts/test-ios does, and fails rather than resolving again.
+  [ -f "$IOS/Package.resolved" ] || die "ios/Package.resolved is missing. Run scripts/test-ios --update-packages and commit the file."
+  mkdir -p "$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
+  cp "$IOS/Package.resolved" "$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+
   # Manual signing with the distribution identity, for every target; the profile comes from the xcconfig above,
   # for the app target only. No -allowProvisioningUpdates and no key: the archive never talks to Apple.
   local archive="$WORK/Pillar.xcarchive"
@@ -266,7 +271,8 @@ EOF
   xcode archive -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
     -destination 'generic/platform=iOS' -archivePath "$archive" -derivedDataPath "$BUILD/ArchiveDerivedData" \
     CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$IDENTITY" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-    "OTHER_CODE_SIGN_FLAGS=--keychain $KEYCHAIN"
+    "OTHER_CODE_SIGN_FLAGS=--keychain $KEYCHAIN" \
+    -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution
 
   # The build carries the values from the local xcconfig, or sign-in is off on the phone. Checked in the
   # archive itself, so it can't pass on the xcconfig alone. The values aren't printed.
