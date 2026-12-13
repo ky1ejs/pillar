@@ -4,7 +4,7 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 
 ## Layout
 
-- `api/`: `openapi.yaml`, the one definition of the API between the app and the service (decision 0035), with the settings and pinned version of the generator that makes the service's code from it (`api/go/`, `api/go.mod`) and the document's tests.
+- `api/`: `openapi.yaml`, the one definition of the API between the app and the service (decision 0036), with the settings and pinned version of the generator that makes the service's code from it (`api/go/`, `api/go.mod`) and the document's tests.
 - `service/`: the mail service, in Go. Its `go.mod` and `Dockerfile` live there.
 - `ios/`: the iOS app, generated with XcodeGen from its spec. `ios/fastlane/` holds the signing lanes (decision 0031).
 - `scripts/`: scripts that CI and agents both run. `scripts/engineering/` holds the repo checks.
@@ -34,7 +34,7 @@ Run these before opening a pull request. Each must exit 0 once the folder it wor
 - Tests use fakes and never touch a real mailbox.
 - Every outbound call of the service goes through the egress allow list. Changing the list beyond the hosts in `FOUNDING.md` needs Kyle's yes.
 - OAuth scopes are no wider than `gmail.modify`.
-- Approved dependencies: GRDB, GoogleSignIn-iOS, Bugger 2.0.0 and XcodeGen for the app; fastlane, with Ruby and Bundler, for the app's signing (decisions 0032, 0033); Go's standard library and modernc.org/sqlite for the service; oapi-codegen, a build-time tool pinned in `api/go.mod`, and its runtime module `github.com/oapi-codegen/runtime` only once the generated code needs it, for the API (decision 0035). Apple's swift-openapi-generator, swift-openapi-runtime and swift-openapi-urlsession are approved for the app's client from the same document. Any other dependency needs Kyle's yes.
+- Approved dependencies: GRDB, GoogleSignIn-iOS, Bugger 2.0.0 and XcodeGen for the app; fastlane, with Ruby and Bundler, for the app's signing (decisions 0032, 0033); Go's standard library and modernc.org/sqlite for the service; oapi-codegen, a build-time tool pinned in `api/go.mod`, and its runtime module `github.com/oapi-codegen/runtime` only once the generated code needs it, for the API (decision 0036). Apple's swift-openapi-generator, swift-openapi-runtime and swift-openapi-urlsession are approved for the app's client from the same document. Any other dependency needs Kyle's yes.
 - Do not edit workflows under `.github/workflows`. Scripts in `scripts/` and `.github/dependabot.yml` may be edited.
 - No mail content in pushes, logs, pull requests or screenshots.
 - Git LFS: video, audio and any binary file of 512 KiB or more go in LFS; `scripts/engineering/check-lfs.sh` fails CI otherwise (decision 0034). Run `git lfs install` once before committing one.

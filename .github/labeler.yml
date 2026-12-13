@@ -8,7 +8,7 @@
 # create one. A new top-level platform or service needs its label and an entry
 # here.
 #
-# api/ is the contract between the app and the service (decision 0035), so a
+# api/ is the contract between the app and the service (decision 0036), so a
 # change to it labels both.
 #
 # Use only changed-files rules. The labeler runs from workflow_run, which

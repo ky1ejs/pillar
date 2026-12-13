@@ -1,5 +1,5 @@
 # The API between the Pillar app and its mail service: the one definition of these endpoints.
-# The service's Go types and routes are generated from it by scripts/generate-api (decision 0035);
+# The service's Go types and routes are generated from it by scripts/generate-api (decision 0036);
 # docs/service.md, "Endpoints", explains what each one does.
 #
 # OpenAPI 3.0.3, which both oapi-codegen (the service) and swift-openapi-generator (the app) read.

@@ -1,4 +1,4 @@
-# 0035. The app and the service share one OpenAPI document; oapi-codegen and swift-openapi-generator generate from it
+# 0036. The app and the service share one OpenAPI document; oapi-codegen and swift-openapi-generator generate from it
 
 - **Date:** 2026-12-13
 - **Source:** Kyle's answers at intake of the `openapi` goal, 2026-12-13 (Orca PILLAR-74, "Goal" and "Constraints"): "We should be using GraphQL or some declarative API for Pillar but I don't think we are between the Pillar backend and Pillar. Lets fix that." He chose OpenAPI over GraphQL and Connect, and approved the generators below.

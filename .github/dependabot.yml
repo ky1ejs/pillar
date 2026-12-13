@@ -13,7 +13,7 @@ updates:
     directory: /service
     schedule:
       interval: weekly
-  # oapi-codegen, the build-time generator for api/openapi.yaml (decision 0035), in its own tools module.
+  # oapi-codegen, the build-time generator for api/openapi.yaml (decision 0036), in its own tools module.
   - package-ecosystem: gomod
     directory: /api
     schedule:
