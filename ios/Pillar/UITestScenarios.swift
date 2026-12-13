@@ -32,13 +32,13 @@ final class UITestScenarios {
     /// What `labelID` reads: the scenario and the switches since launch.
     private(set) var label: String
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private let onSwitch: @MainActor (_ arguments: [String]) -> Void
+    @ObservationIgnored private let onSwitch: @MainActor (_ arguments: [String]) async -> Void
 
     /// Starts listening when `arguments` ask for it; nil otherwise. `onSwitch` gets the launch arguments the
     /// scenario stands for.
     static func listen(
         arguments: [String],
-        onSwitch: @escaping @MainActor (_ arguments: [String]) -> Void
+        onSwitch: @escaping @MainActor (_ arguments: [String]) async -> Void
     ) -> UITestScenarios? {
         guard arguments.contains(argument),
               let auth = AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: arguments)
@@ -49,7 +49,7 @@ final class UITestScenarios {
         return scenarios
     }
 
-    private init(label: String, onSwitch: @escaping @MainActor (_ arguments: [String]) -> Void) {
+    private init(label: String, onSwitch: @escaping @MainActor (_ arguments: [String]) async -> Void) {
         self.label = label
         self.onSwitch = onSwitch
     }
@@ -65,11 +65,13 @@ final class UITestScenarios {
         authModes.flatMap { auth in serviceModes.map { "\(auth).\($0)" } }
     }
 
-    func receive(_ name: String) {
+    /// Switches to the scenario `name` stands for, and changes `label` only once `onSwitch` is done: the old
+    /// sign-in has finished its sign-out and the new one is in place.
+    func receive(_ name: String) async {
         guard name.hasPrefix(Self.scenarioPrefix) else { return }
         let scenario = String(name.dropFirst(Self.scenarioPrefix.count))
         guard let arguments = Self.arguments(for: scenario) else { return }
-        onSwitch(arguments)
+        await onSwitch(arguments)
         generation += 1
         label = "\(scenario) \(generation)"
     }
@@ -93,7 +95,7 @@ final class UITestScenarios {
                     guard let observer, let name else { return }
                     let scenarios = Unmanaged<UITestScenarios>.fromOpaque(observer).takeUnretainedValue()
                     let received = name.rawValue as String
-                    Task { @MainActor in scenarios.receive(received) }
+                    Task { @MainActor in await scenarios.receive(received) }
                 },
                 (Self.scenarioPrefix + scenario) as CFString,
                 nil,
