@@ -72,8 +72,13 @@ targets:
       - target: PillarStore
       # For its AccessTokenProvider protocol, which the app's sign-in (AuthModel) supplies to the Gmail client.
       - target: PillarSync
+      # Embedded here, once, for the app and both frameworks. XcodeGen links a package product without embedding it
+      # unless told to, and the app then crashes at launch with "Library not loaded: @rpath/GRDB-dynamic.framework"
+      # (PILLAR-81). Tests run from Xcode found it in the build folder, so only an installed build showed it;
+      # scripts/check-ios-launch now launches an installed Release build.
       - package: GRDB
         product: GRDB-dynamic
+        embed: true
       - package: GoogleSignIn
         product: GoogleSignIn
     # The Google client IDs, the URL scheme and the service's base URL. Placeholders are committed; a git-ignored
