@@ -38,14 +38,21 @@ struct ThreadMessagesTests {
         try store.apply(SyncBatch(
             messages: [Fixtures.message("m1", thread: "t1", minutes: 0)], bodyParts: ["m1": [part]], historyID: "7"))
         try store.replaceLabels([Label(id: "INBOX", name: "INBOX", kind: .system)])
+        // A sign-out partway through the first full sync.
+        try store.apply(SyncBatch(
+            fullSync: .listed(FullSyncProgress(startHistoryID: "7", pageToken: "page-2"), threadIDs: ["t1"])))
 
         try store.eraseAll()
         try store.eraseAll()
 
         #expect(try store.historyID() == nil)
+        #expect(try store.fullSyncProgress() == nil)
         #expect(try store.inboxThreadIDs().isEmpty)
         #expect(try store.bodyParts(messageID: "m1").isEmpty)
-        for table in ["thread", "message", "messageLabel", "messagePart", "label", "syncState"] {
+        for table in [
+            "thread", "message", "messageLabel", "messagePart", "label", "syncState", "fullSyncProgress",
+            "fullSyncListedThread",
+        ] {
             let count = try store.reader.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table)") }
             #expect(count == 0, "\(table) isn't empty")
         }

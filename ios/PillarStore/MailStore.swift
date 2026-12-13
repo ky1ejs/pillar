@@ -151,14 +151,15 @@ public final class MailStore: Sendable {
         try writer.write { db in try replaceBodyParts(parts, messageID: messageID, db) }
     }
 
-    /// Deletes every thread, message, label and the history id, as on sign-out. The next sync is a full one.
-    /// Safe to run more than once.
+    /// Deletes every thread, message, label, the history id and any unfinished full sync's progress, as on
+    /// sign-out. The next sync is a full one from the start. Safe to run more than once.
     public func eraseAll() throws {
         try writer.write { db in
             // Messages cascade to their labels and body parts.
             for table in [Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
+            try clearFullSyncProgress(db)
         }
     }
 
