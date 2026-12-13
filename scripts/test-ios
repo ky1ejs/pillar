@@ -27,7 +27,7 @@ SIM_NAME=${PILLAR_TEST_SIMULATOR:-Pillar Tests}
 log() { echo "test-ios: $*" >&2; }
 die() { echo "test-ios: error: $*" >&2; exit 1; }
 
-for tool in xcodebuild xcrun jq; do
+for tool in xcodebuild xcrun jq pgrep; do
   command -v "$tool" >/dev/null || die "$tool isn't on PATH."
 done
 
@@ -47,9 +47,32 @@ cleanup() {
     xcrun simctl delete "$CREATED_SIM" >/dev/null 2>&1 || true
   fi
 }
+# The test run, started in the background below so a signal reaches these traps at once: bash runs a trap only
+# after its foreground command ends, and xcodebuild never sees the signal. When CI cancels the job, the runner
+# then kills bash, and xcodebuild goes on building as an orphan, holding the runner and the CI concurrency group
+# for minutes. So the traps stop the test run's whole process tree before exiting.
+TEST_PID=""
+
+# Stops a process and everything under it, children first, so none is left behind to be reparented.
+stop_tree() {
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do
+    stop_tree "$child"
+  done
+  kill -TERM "$1" 2>/dev/null || true
+}
+
+stop_tests() {
+  if [ -n "$TEST_PID" ]; then
+    log "stopping the test run"
+    stop_tree "$TEST_PID"
+    wait "$TEST_PID" 2>/dev/null || true
+  fi
+}
+
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'stop_tests; exit 130' INT
+trap 'stop_tests; exit 143' TERM
 
 SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version)
 # The app's deployment target, from the project-level setting in project.yml.
@@ -110,12 +133,21 @@ xcodebuild_test() {
     "$@"
 }
 
+run_tests() {
+  if command -v xcbeautify >/dev/null; then
+    xcodebuild_test 2>&1 | xcbeautify --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)"
+  else
+    xcodebuild_test
+  fi
+}
+
 log "testing on \"$SIM_NAME\" ($SIM_UDID)"
-if command -v xcbeautify >/dev/null; then
-  xcodebuild_test 2>&1 | xcbeautify --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)"
-else
-  xcodebuild_test
-fi
+# In the background, and waited on, so the INT and TERM traps above run as soon as a signal comes. A failed run's
+# status comes back through wait, and set -e stops the script with it.
+run_tests </dev/null &
+TEST_PID=$!
+wait "$TEST_PID"
+TEST_PID=""
 
 # Tests on a simulator can't print to this log, so a test that measures something (the store's inbox read time)
 # attaches its numbers as a .txt file. Print those, so a local run and CI's log both show them.
