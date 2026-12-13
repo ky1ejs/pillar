@@ -379,7 +379,7 @@ Answers 200 with:
 {"status": "ok", "version": "dev", "uptime_seconds": 42}
 ```
 
-- `version`: the `VERSION` build argument the image was built with. CI passes none yet, so images it publishes report `dev`.
+- `version`: the `VERSION` build argument the image was built with. The image workflow passes `sha-<commit>` (the full commit SHA), for the image published from `main` and for the one a pull request builds, so a published image reports the commit it was built from. A plain `docker build` reports `dev`.
 - `uptime_seconds`: whole seconds since the process started.
 
 Any other method gets 405. It needs no authentication and reveals nothing about mail.
