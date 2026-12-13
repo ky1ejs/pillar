@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 
 const realScript = path.join(__dirname, 'test-ios');
 const realProject = path.join(__dirname, '..', 'ios', 'project.yml');
+const realResolved = path.join(__dirname, '..', 'ios', 'Package.resolved');
 
 // What `xcresulttool get test-results tests` prints for a UI run in which testFlaky failed once and then passed.
 const RESULTS = JSON.stringify({
@@ -29,6 +30,9 @@ function run(uiFailsTwice, withRetry = false) {
   const script = path.join(dir, 'root', 'scripts', 'test-ios');
   fs.copyFileSync(realScript, script);
   fs.copyFileSync(realProject, path.join(dir, 'root', 'ios', 'project.yml'));
+  fs.copyFileSync(realResolved, path.join(dir, 'root', 'ios', 'Package.resolved'));
+  // A stand-in project generator: the test is of how the script drives xcodebuild, not of XcodeGen.
+  fs.writeFileSync(path.join(dir, 'root', 'scripts', 'generate-ios-project'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
   const results = path.join(dir, 'results.json');
   fs.writeFileSync(results, withRetry ? RESULTS : '{}');
   const calls = path.join(dir, 'calls.log');
