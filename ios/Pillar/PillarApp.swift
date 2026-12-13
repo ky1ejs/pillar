@@ -16,6 +16,8 @@ struct PillarApp: App {
                 info: Bundle.main.infoDictionary ?? [:],
                 environment: ProcessInfo.processInfo.environment,
                 // Nothing is kept for the account yet. The local store clears itself here once it exists.
+                // The UI tests' scenario switch (`AppSession.replace`) waits for this to finish, so keep it
+                // finishing: a clear that never returns would stop every switch.
                 onSignOut: {}
             )
         }
@@ -25,7 +27,7 @@ struct PillarApp: App {
         _network = State(initialValue: NetworkMonitor { await session.auth.resume() })
         #if DEBUG
         let scenarios = UITestScenarios.listen(arguments: ProcessInfo.processInfo.arguments) {
-            session.replace(with: makeAuth($0))
+            await session.replace(with: makeAuth($0))
         }
         if scenarios != nil { UIView.setAnimationsEnabled(false) }
         _uiTestScenarios = State(initialValue: scenarios)

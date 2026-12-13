@@ -28,21 +28,42 @@ struct UITestScenariosTests {
         #expect(UITestScenarios.listen(arguments: ["--pillar-ui-tests"], onSwitch: { _ in }) == nil)
     }
 
-    @Test func aSwitchBuildsTheScenarioAndCountsIt() throws {
+    @Test func aSwitchBuildsTheScenarioAndCountsIt() async throws {
         var switched: [[String]] = []
         let scenarios = try #require(UITestScenarios.listen(
             arguments: ["--pillar-ui-tests", "--pillar-fake-auth=signed-out"]
         ) { switched.append($0) })
         #expect(scenarios.label == "signed-out.ok 0")
 
-        scenarios.receive(UITestScenarios.scenarioPrefix + "offline.unreachable")
+        await scenarios.receive(UITestScenarios.scenarioPrefix + "offline.unreachable")
         #expect(switched == [["--pillar-ui-tests", "--pillar-fake-auth=offline", "--pillar-fake-service=unreachable"]])
         #expect(scenarios.label == "offline.unreachable 1")
 
         // An unknown name changes nothing.
-        scenarios.receive(UITestScenarios.scenarioPrefix + "nonsense")
+        await scenarios.receive(UITestScenarios.scenarioPrefix + "nonsense")
         #expect(switched.count == 1)
         #expect(scenarios.label == "offline.unreachable 1")
+    }
+
+    @Test func theLabelChangesOnlyAfterTheSwitchIsDone() async throws {
+        var done = false
+        var labelWhenDone: String?
+        let scenarios = try #require(UITestScenarios.listen(
+            arguments: ["--pillar-ui-tests", "--pillar-fake-auth=signed-out"]
+        ) { _ in
+            for _ in 0..<5 { await Task.yield() }
+            done = true
+        })
+        let receiving = Task { @MainActor in
+            await scenarios.receive(UITestScenarios.scenarioPrefix + "offline.ok")
+        }
+        for _ in 0..<3 { await Task.yield() }
+        #expect(!done)
+        #expect(scenarios.label == "signed-out.ok 0")
+        await receiving.value
+        labelWhenDone = scenarios.label
+        #expect(done)
+        #expect(labelWhenDone == "offline.ok 1")
     }
 
     @Test func aSwitchReplacesTheSignInAndStartsTheViewsAfresh() async {
@@ -56,8 +77,32 @@ struct UITestScenariosTests {
         let next = AppEnvironment.makeAuth(
             arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], onSignOut: {}
         )
-        session.replace(with: next)
+        await session.replace(with: next)
         #expect(session.auth === next)
         #expect(session.generation == 1)
+        // The replaced model ends signed out, so nothing it scheduled outlives it.
+        #expect(!first.isSignedIn)
+        #expect(first.state == .signedOut(nil))
+    }
+
+    @Test func aSwitchFinishesTheOldSignOutBeforeTheNewSignInStarts() async {
+        var cleared = false
+        let first = AppEnvironment.makeAuth(
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
+            onSignOut: {
+                // Slow, as a clear of the local store would be.
+                for _ in 0..<5 { await Task.yield() }
+                cleared = true
+            }
+        )
+        let session = AppSession(auth: first)
+        await first.start()
+
+        let next = AppEnvironment.makeAuth(
+            arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], onSignOut: {}
+        )
+        await session.replace(with: next)
+        #expect(cleared)
+        #expect(session.auth === next)
     }
 }
