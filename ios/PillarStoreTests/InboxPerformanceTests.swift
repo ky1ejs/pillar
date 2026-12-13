@@ -74,6 +74,8 @@ struct InboxPerformanceTests {
         let timing = "PillarStore inbox read, \(Self.threadCount) of \(Self.storedThreadCount) threads: fixture build \(ms(buildTime)) (messages \(ms(generateTime)), schema \(ms(phases.schema)), inserts \(ms(phases.inserts)), checkpoint \(ms(phases.checkpoint))); \(Self.samples) cold reads (fresh store, first observation value) \(reads.map(ms).joined(separator: " ")); fastest \(ms(fastest)), limit \(ms(Self.limit)); of each, opening the store took \(opens.map(ms).joined(separator: " "))"
         print(timing)
         Attachment.record(timing, named: "inbox-read-timing.txt")
+        print(phases.diagnostics)
+        Attachment.record(phases.diagnostics, named: "fixture-build-diagnostics.txt")
 
         let store = try MailStore(url: fixtureURL)
         let stored = try await store.reader.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM thread") }
@@ -116,6 +118,41 @@ enum FastFixture {
         var schema: Duration
         var inserts: Duration
         var checkpoint: Duration
+        /// What the build did while it ran, for finding why one is slow: see `Usage`.
+        var diagnostics: String = ""
+    }
+
+    /// The process's own CPU and I/O counters and the wall clock at one moment. Two of them show how much of the
+    /// wall time between them the process spent running (`user` + `system`) and how much waiting.
+    struct Usage {
+        var wall: Double
+        var user: Double
+        var system: Double
+        var outputBlocks: Int
+        var voluntarySwitches: Int
+        var involuntarySwitches: Int
+
+        static func now() -> Usage {
+            var usage = rusage()
+            getrusage(RUSAGE_SELF, &usage)
+            func seconds(_ time: timeval) -> Double { Double(time.tv_sec) + Double(time.tv_usec) / 1e6 }
+            return Usage(
+                wall: ProcessInfo.processInfo.systemUptime, user: seconds(usage.ru_utime),
+                system: seconds(usage.ru_stime), outputBlocks: Int(usage.ru_oublock),
+                voluntarySwitches: Int(usage.ru_nvcsw), involuntarySwitches: Int(usage.ru_nivcsw))
+        }
+
+        /// "wall 8.4 s = cpu 2.1 s (user 1.9, system 0.2) + waiting 6.3 s; 1200 blocks written, 300 voluntary and
+        /// 40 involuntary context switches".
+        func since(_ start: Usage) -> String {
+            let wall = self.wall - start.wall
+            let user = self.user - start.user
+            let system = self.system - start.system
+            return String(
+                format: "wall %.2f s = cpu %.2f s (user %.2f, system %.2f) + not running %.2f s; %d blocks written, %d voluntary and %d involuntary context switches",
+                wall, user + system, user, system, wall - user - system, outputBlocks - start.outputBlocks,
+                voluntarySwitches - start.voluntarySwitches, involuntarySwitches - start.involuntarySwitches)
+        }
     }
 
     /// Creates the database file at `url` (the store's schema) and fills it, then checkpoints it so the file
@@ -130,16 +167,39 @@ enum FastFixture {
         configuration.busyMode = .timeout(30)
         let pool = try DatabasePool(path: url.path(percentEncoded: false), configuration: configuration)
         let schema = clock.now - started
+        var diagnostics: [String] = []
+        diagnostics.append(try pool.read { db in
+            let pragmas = ["journal_mode", "synchronous", "cache_size", "page_size", "wal_autocheckpoint", "temp_store"]
+            return "settings " + pragmas.map { "\($0)=\((try? String.fetchOne(db, sql: "PRAGMA \($0)")) ?? "?")" }.joined(separator: " ")
+                + "; transaction: one write transaction, \(messages.count) messages"
+        })
         started = clock.now
-        try pool.write { db in try insert(messages, db) }
+        let usageBefore = Usage.now()
+        var steps: [String] = []
+        var stepStart = usageBefore
+        try pool.write { db in
+            try insert(messages, db) { threadsWritten in
+                // Every 10,000 threads, so a build that stalls part of the way shows where.
+                guard threadsWritten > 0, threadsWritten.isMultiple(of: 10_000) else { return }
+                let now = Usage.now()
+                steps.append(String(format: "%d threads: %.2f s wall, %.2f s cpu", threadsWritten, now.wall - stepStart.wall,
+                                    now.user + now.system - stepStart.user - stepStart.system))
+                stepStart = now
+            }
+        }
+        let usageAfterInserts = Usage.now()
         let inserts = clock.now - started
+        diagnostics.append("insert transaction (including commit): " + usageAfterInserts.since(usageBefore))
+        diagnostics.append("per 10,000 threads (before commit): " + steps.joined(separator: "; "))
+        let walSize = (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false) + "-wal")[.size] as? Int) ?? -1
+        diagnostics.append("wal file after the insert: \(walSize) bytes; fixture folder: \(url.deletingLastPathComponent().path(percentEncoded: false))")
         started = clock.now
         try pool.writeWithoutTransaction { db in try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)") }
         try pool.close()
-        return Phases(schema: schema, inserts: inserts, checkpoint: clock.now - started)
+        return Phases(schema: schema, inserts: inserts, checkpoint: clock.now - started, diagnostics: diagnostics.joined(separator: "\n"))
     }
 
-    static func insert(_ messages: [Message], _ db: Database) throws {
+    static func insert(_ messages: [Message], _ db: Database, progress: (Int) -> Void = { _ in }) throws {
         let insertThread = try db.makeStatement(sql: """
             INSERT INTO thread (id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread, isInInbox)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -154,7 +214,8 @@ enum FastFixture {
         }
 
         let hidden: Set<String> = [Label.trashID, Label.spamID, Label.draftID]
-        for threadID in threadOrder {
+        for (written, threadID) in threadOrder.enumerated() {
+            progress(written)
             let all = byThread[threadID]!
             let shown = all.filter { $0.labelIDs.isDisjoint(with: hidden) }
                 .sorted { ($0.internalDate, $0.id) < ($1.internalDate, $1.id) }
