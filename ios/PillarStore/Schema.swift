@@ -10,12 +10,17 @@ enum Schema {
         static let messagePart = "messagePart"
         static let label = "label"
         static let syncState = "syncState"
+        static let fullSyncProgress = "fullSyncProgress"
+        static let fullSyncListedThread = "fullSyncListedThread"
     }
+
+    /// The name of the first migration, for tests that build a database as it was before later ones.
+    static let v1 = "v1: threads, messages, labels, sync state"
 
     static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
 
-        migrator.registerMigration("v1: threads, messages, labels, sync state") { db in
+        migrator.registerMigration(v1) { db in
             // One row per Gmail thread. The columns after id summarise the thread's messages; the store
             // recomputes them in the transaction that changes the messages (ThreadSummary), so the inbox list
             // is a read of this table alone.
@@ -85,6 +90,22 @@ enum Schema {
             try db.create(table: Table.syncState) { t in
                 t.primaryKey("id", .integer).check { $0 == 1 }
                 t.column("historyId", .text).notNull().check { length($0) > 0 }
+            }
+        }
+
+        migrator.registerMigration("v2: full sync progress") { db in
+            // A single row (id 1) while a full sync is unfinished: the history id it took before listing, and the
+            // `threads.list` page token to list next. A null token means the listing is done and the history
+            // replay is still owed. No row means no full sync is under way.
+            try db.create(table: Table.fullSyncProgress) { t in
+                t.primaryKey("id", .integer).check { $0 == 1 }
+                t.column("startHistoryId", .text).notNull().check { length($0) > 0 }
+                t.column("pageToken", .text).check { $0 == nil || length($0) > 0 }
+            }
+            // The ids of the threads the unfinished full sync has listed, on every page it has committed. Keyed by
+            // thread id, so the end-of-listing reconcile looks each stored inbox thread up by key.
+            try db.create(table: Table.fullSyncListedThread, options: .withoutRowID) { t in
+                t.primaryKey("threadId", .text).check { length($0) > 0 }
             }
         }
 
