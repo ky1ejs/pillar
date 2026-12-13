@@ -6,8 +6,11 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/oapi-codegen/runtime"
 )
 
 // ServerInterface represents all server handlers.
@@ -21,6 +24,27 @@ type ServerInterface interface {
 	// GetAuthStatus Whether sign-in is configured and a usable token is stored
 	// (GET /v1/auth/status)
 	GetAuthStatus(w http.ResponseWriter, r *http.Request)
+	// DeleteDevice Remove a device, so it gets no more pushes
+	// (DELETE /v1/devices/{id})
+	DeleteDevice(w http.ResponseWriter, r *http.Request, id string)
+	// PutDevice Register the phone's APNs device token
+	// (PUT /v1/devices/{id})
+	PutDevice(w http.ResponseWriter, r *http.Request, id string)
+	// PostMute Mute a sender ("less like this"), so their later mail never alerts
+	// (POST /v1/mute)
+	PostMute(w http.ResponseWriter, r *http.Request)
+	// GetNotified Every message that alerted, oldest first
+	// (GET /v1/notified)
+	GetNotified(w http.ResponseWriter, r *http.Request, params GetNotifiedParams)
+	// GetSnoozes The snoozes still to return, soonest first
+	// (GET /v1/snoozes)
+	GetSnoozes(w http.ResponseWriter, r *http.Request)
+	// DeleteSnooze Cancel a thread's snooze
+	// (DELETE /v1/snoozes/{threadId})
+	DeleteSnooze(w http.ResponseWriter, r *http.Request, threadID string)
+	// PutSnooze Snooze a thread until a time
+	// (PUT /v1/snoozes/{threadId})
+	PutSnooze(w http.ResponseWriter, r *http.Request, threadID string)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -65,6 +89,171 @@ func (siw *ServerInterfaceWrapper) GetAuthStatus(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetAuthStatus(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteDevice operation middleware
+func (siw *ServerInterfaceWrapper) DeleteDevice(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteDevice(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutDevice operation middleware
+func (siw *ServerInterfaceWrapper) PutDevice(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutDevice(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostMute operation middleware
+func (siw *ServerInterfaceWrapper) PostMute(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostMute(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetNotified operation middleware
+func (siw *ServerInterfaceWrapper) GetNotified(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetNotifiedParams
+
+	// ------------- Optional query parameter "since" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "since", r.URL.Query(), &params.Since, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "since"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "since", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetNotified(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSnoozes operation middleware
+func (siw *ServerInterfaceWrapper) GetSnoozes(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSnoozes(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteSnooze operation middleware
+func (siw *ServerInterfaceWrapper) DeleteSnooze(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "threadId" -------------
+	var threadID string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "threadId", r.PathValue("threadId"), &threadID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "threadId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteSnooze(w, r, threadID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutSnooze operation middleware
+func (siw *ServerInterfaceWrapper) PutSnooze(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "threadId" -------------
+	var threadID string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "threadId", r.PathValue("threadId"), &threadID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "threadId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutSnooze(w, r, threadID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -197,6 +386,13 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/healthz", wrapper.GetHealth)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/auth/status", wrapper.GetAuthStatus)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/auth/code", wrapper.PostAuthCode)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/devices/{id}", wrapper.DeleteDevice)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/v1/devices/{id}", wrapper.PutDevice)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/mute", wrapper.PostMute)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/notified", wrapper.GetNotified)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/snoozes/{threadId}", wrapper.DeleteSnooze)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/v1/snoozes/{threadId}", wrapper.PutSnooze)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/snoozes", wrapper.GetSnoozes)
 
 	return m
 }

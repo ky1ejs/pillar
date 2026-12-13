@@ -7,7 +7,7 @@
 - `nix shell nixpkgs#go -c scripts/test-service` checks that the code generated from `api/openapi.yaml` is current and tests the document ([Endpoints](#endpoints)), then builds, vets and runs `go test -race ./...`. CI's `test-service` job runs the same script, with the Go release that `service/go.mod`'s `toolchain` line names.
 - `docker build service` builds the image: a static binary on `gcr.io/distroless/static-debian13:nonroot`, with no shell, run as the non-root user `nonroot`. Pass `--build-arg VERSION=<version>` to set the version `/healthz` reports; it is `dev` otherwise.
 - Base images are pinned by digest. Dependabot proposes bumps for them and for Go modules each week.
-- Standard library only, plus `modernc.org/sqlite` (a pure-Go SQLite driver, so the image builds with CGO disabled). The code generator, oapi-codegen, is a build-time tool in its own module, `api/go.mod`, and isn't linked in (decision 0036). Any other dependency needs Kyle's yes (FOUNDING.md, "Asks Kyle first").
+- Standard library only, plus `modernc.org/sqlite` (a pure-Go SQLite driver, so the image builds with CGO disabled) and `github.com/oapi-codegen/runtime`, which the generated routes use to bind path and query parameters. The code generator, oapi-codegen, is a build-time tool in its own module, `api/go.mod`, and isn't linked in (decision 0036). Any other dependency needs Kyle's yes (FOUNDING.md, "Asks Kyle first").
 
 ## Environment variables
 
@@ -464,7 +464,8 @@ Sign-in logs its outcome and, for a refused scope, the scope's name. It never lo
 
 - `nix shell nixpkgs#go -c scripts/generate-api` rewrites the generated Go in `service/internal/server/`: `models.gen.go`, every schema and parameter in the document, and `server.gen.go`, the `ServerInterface` the handlers implement and the routes that call it. oapi-codegen's settings are in `api/go/`. Commit what it writes; never edit a `.gen.go` file by hand.
 - `scripts/generate-api --check` generates into a scratch folder and fails, naming each stale file, when the committed code differs. `scripts/test-service` runs it, and runs the document's own tests in `api/`, which check it lists every endpoint here with its statuses.
-- So far `GET /healthz`, `GET /v1/auth/status` and `POST /v1/auth/code` are served through `ServerInterface`; the device, mute, notified-list and snooze handlers still register their own routes, from the generated types.
+- Every endpoint below except Bugger's report routes is served through `ServerInterface`; no handler registers its own route for them. A test sends a request to each path and method in the document and fails on the mux's own 404 or 405.
+- `since` and `return_at` carry `x-go-type: string` in the document, so the generated Go hands them to the handlers as text and the handlers parse them, refusing a bad one as `bad_since` or `bad_return_at`. Other generators ignore the extension and see an RFC 3339 `date-time`.
 
 ### `GET /healthz`
 
@@ -546,7 +547,7 @@ The weekly list (FR-9): every message that alerted, oldest first, as ids, levels
 {"since": "2026-12-01T12:00:00Z", "notified": [{"message_id": "18c0ffee", "level": "time_sensitive", "reason": "vip", "at": "2026-12-05T09:30:00Z"}]}
 ```
 
-`?since=` takes an RFC 3339 time. Without it, or earlier than a week ago, the list starts a week ago, since older records are pruned.
+`?since=` takes an RFC 3339 time. Without it, empty, or earlier than a week ago, the list starts a week ago, since older records are pruned. Given more than once, the first is read.
 
 ### `PUT /v1/snoozes/{threadId}`
 

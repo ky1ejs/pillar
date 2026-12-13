@@ -208,11 +208,14 @@ paths:
           in: query
           required: false
           description: >-
-            An RFC 3339 time. Without it, or earlier than a week ago, the list starts a week ago, since older
-            records are pruned.
+            An RFC 3339 time. Without it, empty, or earlier than a week ago, the list starts a week ago, since
+            older records are pruned. Given more than once, the first is read.
           schema:
             type: string
             format: date-time
+            # A string to the service's Go code, which parses it itself: oapi-codegen's parser would also take a
+            # bare date, which the service refuses as `bad_since`. Other generators ignore the extension.
+            x-go-type: string
       responses:
         "200":
           description: The alerts since `since`.
@@ -468,6 +471,9 @@ components:
           description: >-
             An RFC 3339 time with an offset (`Z` or `+hh:mm`). Fractions of a second are dropped.
           example: "2026-12-09T08:30:00+01:00"
+          # A string to the service's Go code, which parses it itself, so a time it can't read is refused as
+          # `bad_return_at` rather than `bad_request`. Other generators ignore the extension.
+          x-go-type: string
     SnoozeList:
       type: object
       description: The body of `GET /v1/snoozes`.
