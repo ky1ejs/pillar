@@ -221,6 +221,11 @@ pass "upload stops before building when the local xcconfig is missing"
 
 good_config
 CI=true "$script" config 2>/dev/null
+# A key file that already exists with a loose mode, whatever the platform's openssl made: write_key must replace
+# it, as a redirect onto it would keep the mode.
+mkdir -p "$work"
+: >"$work/AuthKey.p8"
+chmod 644 "$work/AuthKey.p8"
 "$script" upload 2>"$tmp/upload.err" || { cat "$tmp/upload.err" >&2; fail "upload failed"; }
 archive_call="$(grep '^xcodebuild archive' "$log")" || fail "upload didn't archive"
 for want in "-scheme Pillar" "-configuration Release" "-destination generic/platform=iOS" "-allowProvisioningUpdates" \

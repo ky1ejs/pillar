@@ -171,6 +171,8 @@ write_key() {
   require APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APPLE_TEAM_ID
   [ -n "${APP_STORE_CONNECT_KEY:-}" ] || die "APP_STORE_CONNECT_KEY isn't set. docs/testflight.md lists the secrets the workflow needs."
   mkdir -p "$WORK"
+  # Not over a file that is already there: a redirect keeps that file's mode, and the key must be 600.
+  rm -f "$KEY_FILE"
   (umask 077 && printf '%s\n' "$APP_STORE_CONNECT_KEY" >"$KEY_FILE")
   openssl pkey -in "$KEY_FILE" -noout 2>/dev/null ||
     die "APP_STORE_CONNECT_KEY isn't a private key. It is the whole .p8 file, BEGIN and END lines included."
