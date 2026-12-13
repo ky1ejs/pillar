@@ -491,6 +491,396 @@ func TestExceptionDetection(t *testing.T) {
 	}
 }
 
+// TestSubjectCorpus is the specification of DR rule 3's exceptions: one row per
+// subject, each with its sender and Gmail category, run through the whole
+// rules. Its sections follow docs/service.md, "Notification rules". Add a row
+// for every subject a review or a real misjudgement turns up, then change the
+// patterns and the docs until every row passes. Every sender is a stranger on
+// example.com, so only rule 3 and what follows it can decide.
+func TestSubjectCorpus(t *testing.T) {
+	const (
+		plain   = "Example <alerts@example.com>"
+		noRepl  = "Example <noreply@example.com>"
+		promos  = "CATEGORY_PROMOTIONS"
+		updates = "CATEGORY_UPDATES"
+	)
+	code := Decision{Normal, ReasonSignInCode}
+	book := Decision{Normal, ReasonBooking}
+	quiet := Decision{Silent, ReasonNoRule}
+	quietNoReply := Decision{Silent, ReasonNoReply}
+	quietBulk := Decision{Silent, ReasonBulkCategory}
+	type row struct {
+		subject, from, label string
+		want                 Decision
+	}
+	rows := []row{
+		// Sign-in codes, purpose phrases: a purpose word, then code, passcode,
+		// PIN, password or link. Never vetoed.
+		{"Your verification code", noRepl, "", code},
+		{"Your verification code", noRepl, updates, code},
+		{"Your verification code", plain, promos, code},
+		{"Your security code", noRepl, "", code},
+		{"Your Example sign-in code", plain, "", code},
+		{"[Example] Your sign in code", noRepl, "", code},
+		{"Your login code for Example", noRepl, "", code},
+		{"Log-in code: 381920", noRepl, "", code},
+		{"Your access code", noRepl, "", code},
+		{"Your one-time passcode", noRepl, "", code},
+		{"Here's your one-time code", noRepl, "", code},
+		{"Your one-time password", noRepl, "", code},
+		{"Example Bank: one time passcode", noRepl, "", code},
+		{"Your single-use code", noRepl, "", code},
+		{"Your Example authorization code", noRepl, "", code},
+		{"Your Example authorisation code", noRepl, "", code},
+		{"Your temporary password", noRepl, "", code},
+		{"Your 2FA code", noRepl, "", code},
+		{"Your MFA code for Example Cloud", noRepl, "", code},
+		{"Your two-factor code", noRepl, "", code},
+		{"Your Example 2-step verification code", noRepl, "", code},
+		{"Example account recovery code", noRepl, "", code},
+		{"Your Example security PIN", noRepl, "", code},
+		{"OTP 482913", noRepl, "", code},
+		{"482913 is your Example login code", noRepl, updates, code},
+		{"G-482913 is your Example verification code", noRepl, "", code},
+		{"Use 482913 to sign in to Example", noRepl, "", code},
+		// Links: a sign-in or magic link opens the same door as a code.
+		{"Your Example sign-in link", noRepl, "", code},
+		{"Your magic link for Example", noRepl, updates, code},
+		{"Log in link for Example", noRepl, "", code},
+		{"Your password reset link", noRepl, "", code},
+		{"Link your account to Example", plain, "", quiet},
+		{"Share this link with friends", plain, promos, quietBulk},
+		// Brand names that hold an offer or veto word: a purpose phrase still
+		// counts.
+		{"Your Example Deals verification code", noRepl, "", code},
+		{"Your Example Offers login code", noRepl, "", code},
+		{"SaveMore Example security code", noRepl, "", code},
+		{"Save Example sign-in code: 482913", noRepl, "", code},
+		{"Your Example Rewards verification code", noRepl, "", code},
+		{"Your Example Delivery verification code", noRepl, "", code},
+
+		// Sign-in codes, bare forms: digits with code or passcode, at the start
+		// or after "your", or digits then "is your".
+		{"482913 is your code", noRepl, "", code},
+		{"123-456 is your Example verification code", noRepl, "", code},
+		{"123 456 is your code", noRepl, "", code},
+		{"482-913 is your Example code", noRepl, "", code},
+		{"Your code is 482913", noRepl, "", code},
+		{"Your code is 123-456", noRepl, "", code},
+		{"Your code: 482 913", noRepl, "", code},
+		{"Your Example code: 482913", noRepl, "", code},
+		{"Example code: 482913", noRepl, "", code},
+		{"Code: 48291357", noRepl, "", code},
+		{"Your passcode is 4829", noRepl, "", code},
+		{"Your Example account code is 482913", noRepl, "", code},
+		{"Your Example membership code is 4829", noRepl, "", code},
+		{"Your Example confirmation code: 482913", noRepl, "", code},
+		// Sign-in codes, purpose after the code: code or passcode, optionally
+		// "below", to or for, then a sign-in word.
+		{"Your code to sign in to Example: 482913", noRepl, "", code},
+		{"Use this code to verify your Example account", noRepl, "", code},
+		{"Your Example code for signing in", noRepl, "", code},
+		{"Here's your code to log in", noRepl, "", code},
+		{"Your passcode for logging in to Example", noRepl, "", code},
+		{"Your code to authenticate with Example", noRepl, "", code},
+		{"Your code to sign-in to Example", noRepl, updates, code},
+		{"Your code for logging into Example", noRepl, "", code},
+		{"Your Example code for verification", noRepl, "", code},
+		{"Use the code below to sign in", noRepl, "", code},
+		{"Your code for authentication: 482913", noRepl, "", code},
+		{"Use this code to confirm your email", noRepl, "", code},
+		{"Enter 482913 to sign into Example", noRepl, "", code},
+		{"Enter 482913 to confirm your Example account", noRepl, "", code},
+		// It has the bare code's vetoes: veto words before code or after the
+		// sign-in word, and offer words.
+		{"Your order code for verification", noRepl, "", quietNoReply},
+		{"Your order code to verify delivery", noRepl, "", quietNoReply},
+		{"Use this code to verify your order", noRepl, "", quietNoReply},
+		{"Your tracking code for verifying your parcel", noRepl, "", quietNoReply},
+		{"Your pickup code to verify collection", noRepl, "", quietNoReply},
+		{"Your gift card code to log in to the store", plain, "", quiet},
+		{"Use this code to verify your booking", noRepl, "", quietNoReply},
+		{"Use this code to sign in and save 20%", plain, promos, quietBulk},
+		{"Your Example code below", noRepl, "", quietNoReply},
+		{"Enter 4829 to confirm your delivery", noRepl, "", quietNoReply},
+		{"Use this code to confirm your order", noRepl, "", quietNoReply},
+		// A word is a run of characters between spaces, so punctuation inside
+		// a brand doesn't break the window.
+		{"Your Example.com code is 482913", noRepl, "", code},
+		{"482913 is your Example.com code", noRepl, "", code},
+		{"Your A&B code is 482913", noRepl, "", code},
+		{"Your Example login: code 482913", noRepl, "", code},
+		{"Example-2 code: 482913", noRepl, "", code},
+		{"Your O'Example code is 482913", noRepl, "", code},
+		{"Your Example (UK) code is 482913", noRepl, "", code},
+		{"Your code:482913", noRepl, "", code},
+		// The veto looks at every word before code, with punctuation stripped.
+		{"Your parcel is ready: your code is 4829", noRepl, "", quietNoReply},
+		{"Order 1234 ready for pickup: your code is 4829", noRepl, "", quietNoReply},
+		{"Gift card: your code is 1234", plain, "", quiet},
+		{"Parcel: 4829 is your code", noRepl, "", quietNoReply},
+		// After the sign-in word, punctuation stuck to it is not a word.
+		{"Here's your code for signing in, from the Delivery team", noRepl, "", quietNoReply},
+		{"Use this code to verify. Example Order team", noRepl, "", quietNoReply},
+		{"Your code to sign in (Example Pickup)", noRepl, "", quietNoReply},
+		// Bare codes the veto words drop: shopping and money.
+		{"Your order code 12345678", plain, "", quiet},
+		{"Your order code is 12345678", plain, "", quiet},
+		{"Your Example order code is 12345678", noRepl, "", quietNoReply},
+		{"Order confirmation code 48213", noRepl, "", quietNoReply},
+		{"Your order confirmation code ABC123", noRepl, "", quietNoReply},
+		{"Your gift card code 1234", plain, "", quiet},
+		{"Your gift card code is 12345678", plain, "", quiet},
+		{"Your promo code is 123456", plain, promos, quietBulk},
+		{"Your discount code is 2024", plain, promos, quietBulk},
+		{"Your referral code is 482913", plain, "", quiet},
+		// Post and handover.
+		{"Your tracking code 12345678", noRepl, "", quietNoReply},
+		{"Your Delivery code: 482913", noRepl, "", quietNoReply},
+		{"Your pickup code is 4829", noRepl, "", quietNoReply},
+		{"Your locker code: 4829", noRepl, "", quietNoReply},
+		{"Your collection code is 482913", noRepl, "", quietNoReply},
+		{"Your package code is 4829", noRepl, "", quietNoReply},
+		{"Your return code: 482913 for order 1234", noRepl, "", quietNoReply},
+		{"Your Zip code 94107 delivery update", plain, "", quiet},
+		{"Your post code is 94107", plain, "", quiet},
+		// Places and things.
+		{"Your door code is 4829", noRepl, "", quietNoReply},
+		{"Your Example Wi-Fi code is 48291357", noRepl, "", quietNoReply},
+		// The offer veto drops a bare code too.
+		{"Use code 4829 for 10% off", plain, promos, quietBulk},
+		{"Use code SAVE20 at checkout", plain, promos, quietBulk},
+		{"Codes for 20% off", plain, promos, quietBulk},
+		// A PIN or password counts only after a purpose word.
+		{"Your gift card PIN is 1234", plain, "", quiet},
+		{"Your parcel PIN is 4829", noRepl, "", quietNoReply},
+		{"Locker PIN: 482913", noRepl, "", quietNoReply},
+		// No code phrase at all.
+		{"Change your passcode settings", plain, "", quiet},
+		{"Topic: login trouble", plain, "", quiet},
+		{"New sign-in to your Example account", noRepl, "", quietNoReply},
+		{"Your Example Rewards balance is 4829 points", plain, promos, quietBulk},
+		{"Your 2025 year in review", plain, promos, quietBulk},
+
+		// Bookings: a booking noun with a state word next to it.
+		{"Booking confirmed: London to Leeds", noRepl, "", book},
+		{"Your flight is confirmed", noRepl, "", book},
+		{"Your hotel booking confirmation", plain, promos, book},
+		{"Reservation confirmation #A1B2C3", noRepl, "", book},
+		{"Appointment confirmation: Dr Example", noRepl, "", book},
+		{"Appointment reminder: Dr Example, Friday 9:00", noRepl, "", book},
+		{"Your flight confirmation code ABC123", noRepl, "", book},
+		{"Booking number: AB1234", noRepl, "", book},
+		{"Booking number: 4XK9PQ", noRepl, "", book},
+		{"Reservation number #ABC12D", noRepl, "", book},
+		{"Your reservation number is 4XK9PQ", noRepl, "", book},
+		{"Your flight's been cancelled", noRepl, "", book},
+		{"Your trip’s been confirmed", noRepl, "", book},
+		{"Your hotel's reservation number: 7QXK", noRepl, "", book},
+		{"Flight EX123 is delayed", noRepl, "", book},
+		{"Flight EX-123 is delayed", noRepl, "", book},
+		{"Booking number: 4XK-9PQ", noRepl, "", book},
+		{"Your Example.com booking has changed", noRepl, "", book},
+		{"Your reservations are confirmed", noRepl, "", book},
+		{"Your flights have changed", noRepl, "", book},
+		{"Cancelled: your flight to Paris", noRepl, "", book},
+		{"Delayed: your train to Leeds", noRepl, "", book},
+		{"Rescheduled: your appointment with Dr Example", noRepl, "", book},
+		{"Rescheduled - your appointment with Dr Example", noRepl, "", book},
+		{"Reminder - your table tonight", noRepl, "", book},
+		{"Confirmation: Your Example tickets", noRepl, "", book},
+		{"Your train to Leeds is delayed", noRepl, "", book},
+		{"Your Example Air flight EX123 has been cancelled", noRepl, "", book},
+		{"Flight change: EX123 now departs at 9:40", noRepl, "", book},
+		// "your", a booking noun, up to four words, a state word.
+		{"Your reservation at Example Bistro is confirmed", noRepl, "", book},
+		{"Your table for Friday is confirmed", noRepl, "", book},
+		{"Your car rental is confirmed", noRepl, "", book},
+		{"Your appointment is confirmed", noRepl, "", book},
+		{"Your appointment has changed", noRepl, "", book},
+		{"Your itinerary has changed", noRepl, "", book},
+		{"Your booking has changed", noRepl, "", book},
+		{"Your reservation has been rescheduled", noRepl, "", book},
+		{"Your tickets for Example Fest are confirmed", noRepl, "", book},
+		{"Your ticket is confirmed", noRepl, "", book},
+		{"Your hotel reservation is confirmed - free cancellation until Friday", noRepl, "", book},
+		// A state word, then "your" and a booking noun; "your upcoming".
+		{"Confirmation of your stay at Hotel Example", plain, promos, book},
+		{"Confirmed: your table for two", plain, "", book},
+		{"Reminder: your appointment on Friday", noRepl, "", book},
+		{"Your upcoming trip to Lisbon", noRepl, "", book},
+		// Fixed phrases: tickets, boarding passes, itineraries, check-in.
+		{"Your train tickets", noRepl, "", book},
+		{"Your event tickets", noRepl, "", book},
+		{"Your e-tickets", noRepl, "", book},
+		{"Your Example Rail e-ticket", noRepl, "", book},
+		{"Your boarding pass for EX123", noRepl, updates, book},
+		{"Your itinerary for Friday", plain, "", book},
+		{"Check in now for your flight to Paris", noRepl, "", book},
+		{"Your stay at Example Inn: check-in is open", noRepl, "", book},
+		{"Online check-in now open for EX123", noRepl, "", book},
+		{"Skip the queue with online check-in", plain, promos, quietBulk},
+		{"E-tickets available for Example Fest", plain, promos, quietBulk},
+		{"Check-in now open: Example Air EX12", noRepl, "", book},
+		{"Check in is open for EX12", noRepl, "", book},
+		// "save" in a confirmation that is not an offer.
+		{"Your booking is confirmed - save time and check in online", noRepl, "", book},
+		{"Your reservation is confirmed. Save the date!", noRepl, "", book},
+		{"Your booking is confirmed - check in online and save time", noRepl, "", book},
+		{"Booking confirmed: how to save time at the airport", noRepl, "", book},
+		{"Your reservation is confirmed - add it to your calendar to save the date", noRepl, "", book},
+		{"Your tickets are confirmed - tap to save them to your wallet", noRepl, "", book},
+		{"Save time: your booking is confirmed", noRepl, "", book},
+		{"Your trip is confirmed and saved", noRepl, "", book},
+		// A booking noun with no state word next to it, or none at all.
+		{"Your booking could be cheaper", plain, promos, quietBulk},
+		{"Book now and save", plain, promos, quietBulk},
+		{"Complete your booking and save 20%", plain, promos, quietBulk},
+		{"Get your tickets before they sell out", plain, promos, quietBulk},
+		{"Your ticket to summer savings", plain, promos, quietBulk},
+		{"Your ticket #48213 has been updated", noRepl, updates, quietBulk},
+		{"Your support ticket has been updated", noRepl, "", quietNoReply},
+		{"Train strike dates confirmed", plain, updates, quietBulk},
+		{"Stay tuned for the confirmed lineup", plain, promos, quietBulk},
+		{"Flight times confirmed for winter schedule", plain, updates, quietBulk},
+		{"Hotel opening confirmed for spring", plain, promos, quietBulk},
+		{"Reservation number lookup made easy", plain, promos, quietBulk},
+		{"Free booking changes on every fare", plain, promos, quietBulk},
+		{"Flight changes made easy", plain, promos, quietBulk},
+		{"Booking changes: free on every fare", plain, promos, quietBulk},
+		{"Order 4829 is confirmed", noRepl, "", quietNoReply},
+		{"Your Example subscription is confirmed", noRepl, "", quietNoReply},
+		{"Your Example order has shipped", noRepl, "", quietNoReply},
+		{"Save the date for our launch", plain, "", quiet},
+		{"Save time with Example", plain, "", quiet},
+		{"Confirm your subscription", noRepl, "", quietNoReply},
+		{"Your weekly summary", plain, "", quiet},
+		// The offer veto.
+		{"Your trip is confirmed - add a car for less", noRepl, "", quietNoReply},
+		{"Your flight is confirmed - add a room", noRepl, "", quietNoReply},
+		{"Your booking is confirmed: save 10% on your next stay", noRepl, "", quietNoReply},
+		{"Your reservation is confirmed - £20 off your next stay", noRepl, "", quietNoReply},
+		{"Your reservation is confirmed - £20.50 off your next stay", noRepl, "", quietNoReply},
+		{"Your trip is confirmed - book a hotel and save", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - and save on your next stay", noRepl, "", quietNoReply},
+		{"Your flight is confirmed: add a car to save big", noRepl, "", quietNoReply},
+		{"Your stay is confirmed - stay longer to save more", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - want to save?", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - discounted rate applied", noRepl, "", quietNoReply},
+		{"Your reservation is confirmed - see our promotions", noRepl, "", quietNoReply},
+		{"Your trip is confirmed. Members save 15% on car hire", noRepl, "", quietNoReply},
+		{"Your trip is confirmed - see today's deals", noRepl, "", quietNoReply},
+		{"Hotel deals confirmed for summer", plain, promos, quietBulk},
+		{"Flash sale: hotel bookings confirmed in seconds", plain, promos, quietBulk},
+		{"Ticket sales confirmed for Example Fest", plain, promos, quietBulk},
+		{"Book your train tickets early and save", plain, promos, quietBulk},
+		{"Your flight tickets, now from £29", plain, promos, quietBulk},
+		{"Your event tickets are on sale now", plain, promos, quietBulk},
+		{"Your table awaits: 2 for 1 offers", plain, promos, quietBulk},
+		{"Plan your itinerary: 30% off flights", plain, promos, quietBulk},
+		{"Upcoming trips: 30% off weekend getaways", plain, promos, quietBulk},
+		{"Hotel booking confirmed? Save 20% on tours", plain, promos, quietBulk},
+		{"Get 20% off your next booking", plain, promos, quietBulk},
+		{"Hotels near you from £40", plain, promos, quietBulk},
+	}
+	// Known misjudgements: subjects the patterns get wrong, pinned at what they
+	// do today. Each family has its sentence in docs/service.md, "What the
+	// patterns still get wrong". When a pattern improves, move the row up and
+	// expect the right answer.
+	known := []row{
+		// Extra alerts. A code for a thing that a purpose word names.
+		{"Your door access code: 4829", noRepl, "", code},
+		{"Your early access code", plain, promos, code},
+		// A bare code for a thing the veto words don't name.
+		{"Your wristband code is 4829", noRepl, "", code},
+		{"Your code is 4829 for your parcel", noRepl, "", code},
+		{"Your code is 482913 - tracking ref inside", noRepl, "", code},
+		{"Use 482913 to sign in to your Example locker", noRepl, "", code},
+		{"Your giftcard code is 4829", noRepl, "", code},
+		// A notice about codes that names a purpose phrase or OTP.
+		{"Never share your OTP with anyone", plain, "", code},
+		{"Changes to how we send verification codes", plain, updates, code},
+		{"Use this code to verify your wristband", noRepl, "", code},
+		// A promotion or news item with a booking noun next to a state word.
+		{"Your booking is confirmed - ask about our spa", plain, promos, book},
+		{"Flight change: fees waived this summer", plain, promos, book},
+		{"Support ticket confirmed: we're on it", noRepl, "", book},
+		{"Your hotel's number: 0123 456", plain, "", book},
+		// A ticket sale that names the kind of ticket.
+		{"Get your train tickets before they sell out", plain, promos, book},
+		{"New: boarding passes in the app", plain, promos, book},
+		{"Travel itinerary tips for summer", plain, promos, book},
+		{"Tips for your upcoming trip", plain, promos, book},
+		{"Check-in is now open for summer camp", plain, promos, book},
+		{"Itinerary for a perfect weekend", plain, promos, book},
+
+		// Missed alerts. A code with neither a purpose word nor its digits,
+		// including a purpose word the list lacks.
+		{"Your Example code", noRepl, "", quietNoReply},
+		{"Your Example sign-on code", noRepl, "", quietNoReply},
+		{"Your code is 55-21-90", noRepl, "", quietNoReply},
+		{"Your code - 482913", noRepl, "", quietNoReply},
+		// A code not called a code, passcode, PIN, password or link.
+		{"Example verification: 482913", noRepl, "", quietNoReply},
+		{"Confirm your sign-in request: 482913", noRepl, "", quietNoReply},
+		// A code whose purpose follows it with a word that is not a sign-in word.
+		{"Your code to access Example", noRepl, "", quietNoReply},
+		{"Your Example code to reset your password", noRepl, "", quietNoReply},
+		// A PIN or password with no purpose word.
+		{"Your Example PIN is 4829", noRepl, "", quietNoReply},
+		{"Your Example password is 48291357", noRepl, "", quietNoReply},
+		// A bare code from a brand named after a veto or offer word, or with
+		// more than two words before "code".
+		{"Your Example Rewards code is 482913", noRepl, "", quietNoReply},
+		{"Your Example Deals code is 482913", noRepl, "", quietNoReply},
+		{"Example Rewards: your code is 482913", noRepl, "", quietNoReply},
+		{"Example Post: your code is 482913", noRepl, "", quietNoReply},
+		{"Your Example UK Ltd code is 482913", noRepl, "", quietNoReply},
+		{"Your new Example account code is 482913", noRepl, "", quietNoReply},
+		// A sign-in prompt with no code.
+		{"Sign in to Example", noRepl, "", quietNoReply},
+		// A booking from a brand, place or event named after an offer word, or
+		// quoting an offer.
+		{"Your Example Deals booking is confirmed", noRepl, "", quietNoReply},
+		{"Your hotel in Sale is confirmed", noRepl, "", quietNoReply},
+		{"Booking confirmed: Example Sales Conference", noRepl, "", quietNoReply},
+		{"Booking confirmed - save 10% next time", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - sale ends Friday", noRepl, "", quietNoReply},
+		// A booking with no booking noun next to a state word.
+		{"You're going to Leeds!", noRepl, "", quietNoReply},
+		{"Your tickets for Example Fest", noRepl, "", quietNoReply},
+		{"Your Example Airlines confirmation code is ABC123", noRepl, "", quietNoReply},
+		{"Your Example Rail journey is delayed", noRepl, "", quietNoReply},
+		// A state word not on the list, or noun and state word too far apart.
+		{"Your stay's been extended", noRepl, "", quietNoReply},
+		{"Your flight to Paris: gate change", noRepl, "", quietNoReply},
+		{"Confirmed booking: Example Inn", noRepl, "", quietNoReply},
+		{"Train EX12 to Leeds delayed", noRepl, "", quietNoReply},
+		{"Your Example Rail tickets", noRepl, "", quietNoReply},
+		// A booking named by a fixed phrase in another form.
+		{"E-ticket for EX12", noRepl, "", quietNoReply},
+		{"Online check-in: EX12", noRepl, "", quietNoReply},
+		{"Your table for 4 on Saturday has been cancelled", noRepl, "", quietNoReply},
+		{"Your table at Example Kitchen tonight - reminder", noRepl, "", quietNoReply},
+	}
+	if len(rows) < 150 {
+		t.Fatalf("the corpus has %d rows, want at least 150", len(rows))
+	}
+	if len(known) < 20 {
+		t.Fatalf("the corpus has %d known misjudgements, want at least 20", len(known))
+	}
+	for _, r := range append(rows, known...) {
+		h := newHarness(t) // message ids grow with each message, so one harness a row
+		var labels []string
+		if r.label != "" {
+			labels = []string{r.label}
+		}
+		if got := h.decide(h.message(r.from, r.subject, "", labels...)); got != r.want {
+			t.Errorf("%q (%s %s): got %+v, want %+v", r.subject, r.from, r.label, got, r.want)
+		}
+	}
+}
+
 func TestNoReply(t *testing.T) {
 	for addr, want := range map[string]bool{
 		"noreply@example.com":         true,
