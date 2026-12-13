@@ -36,6 +36,8 @@ function run(uiFailsTwice, withRetry = false) {
   const results = path.join(dir, 'results.json');
   fs.writeFileSync(results, withRetry ? RESULTS : '{}');
   const calls = path.join(dir, 'calls.log');
+  // A stand-in Release launch check, as in scripts/test-test-ios: that script covers when test-ios runs it.
+  fs.writeFileSync(path.join(dir, 'root', 'scripts', 'check-ios-launch'), `#!/bin/bash\necho "check-ios-launch $*" >> "${calls}"\n`, { mode: 0o755 });
   const write = (name, body) => fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   write('xcodegen', 'echo 2.44.1');
   write('xcodebuild', `echo "xcodebuild $*" >> "${calls}"
