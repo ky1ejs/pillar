@@ -45,6 +45,11 @@ public actor SyncEngine {
     private var knownLabelIDs: Set<String>?
     /// Incremental syncs since the labels were last listed.
     private var syncsSinceLabels = 0
+    /// Set when a best-effort listing fails, or an unknown label id is skipped because this sync already listed. The
+    /// next incremental sync lists first, and only a successful listing clears it.
+    private var labelsOwed = false
+    /// Whether this sync has tried a listing. A sync lists for unknown label ids at most once, successful or not.
+    private var triedLabelsThisSync = false
     private let labelRefreshInterval: Int
     /// Callers the running pass will answer, and callers who asked while it ran, whom one more pass answers.
     private var currentWaiters: [Waiter] = []
@@ -144,7 +149,8 @@ public actor SyncEngine {
                 // A rename keeps its id and shows in no history record, and a deletion may show in none, so
                 // labels are also listed on a schedule counted in syncs.
                 syncsSinceLabels += 1
-                if knownLabelIDs == nil || syncsSinceLabels >= labelRefreshInterval { try await refreshLabels(bestEffort: true) }
+                triedLabelsThisSync = false
+                if knownLabelIDs == nil || labelsOwed || syncsSinceLabels >= labelRefreshInterval { try await refreshLabels(bestEffort: true) }
                 try await incrementalSync(from: historyID)
                 return .incremental
             } catch GmailError.notFound {
@@ -258,20 +264,23 @@ public actor SyncEngine {
     }
 
     /// Replaces the stored labels with Gmail's current list. With `bestEffort`, a failed listing (not a cancellation)
-    /// is logged and skipped, leaving the count as it is so the next sync tries again: a refresh is an extra, and
+    /// is logged and skipped and the labels stay owed, so the next incremental sync lists first: a refresh is an extra, and
     /// mustn't hold up the history. A full sync needs the list, so it lets the error through.
     private func refreshLabels(bestEffort: Bool = false) async throws {
+        triedLabelsThisSync = true
         let labels: [Label]
         do {
             labels = try await client.labels().map(\.storeLabel)
         } catch where bestEffort && !Task.isCancelled && !(error is CancellationError) {
             Logger(subsystem: "pillar.sync", category: "labels").error("Label listing failed; keeping the stored labels")
+            labelsOwed = true
             return
         }
         try Task.checkCancellation()
         try store.replaceLabels(labels)
         knownLabelIDs = Set(labels.map(\.id))
         syncsSinceLabels = 0
+        labelsOwed = false
     }
 
     /// History from `historyID` applied without storing a history id, for a full sync to store once it is done.
@@ -316,7 +325,9 @@ public actor SyncEngine {
             let changes = HistoryChanges(records)
             // A label created since the last listing, now on a message.
             if let known = knownLabelIDs, !changes.namedLabelIDs.isSubset(of: known) {
-                try await refreshLabels(bestEffort: true)
+                // At most once a sync, whether or not the listing worked: if it failed or didn't have the id, the
+                // labels stay owed and the next incremental sync lists first.
+                if triedLabelsThisSync { labelsOwed = true } else { try await refreshLabels(bestEffort: true) }
             }
             let candidates = try await resolvingThreads(changes.candidates)
             let plan = try plan(candidates.resolved)

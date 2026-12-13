@@ -273,6 +273,40 @@ struct SyncEngineTests {
         #expect(try storedLabels(store)["Label_2"] == "Travel")
     }
 
+    @Test func aListingThatFailedOnAnUnknownIDInHistoryIsRetriedBeforeTheNextSync() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.createLabel("Label_2", name: "Travel")
+        gmail.addLabels(["Label_2"], to: "m4")
+        gmail.clearCalls()
+        gmail.fail("labels", with: [403], reason: "insufficientPermissions")
+
+        try await engine.sync()   // the same engine: the failure happens at the unknown-id call site
+        #expect(labelListings(gmail) == 1)
+        #expect(try storedLabels(store)["Label_2"] == nil)
+
+        try await engine.sync()
+        #expect(labelListings(gmail) == 2)
+        #expect(try storedLabels(store)["Label_2"] == "Travel")
+        try await engine.sync()
+        #expect(labelListings(gmail) == 2)
+    }
+
+    @Test func aSyncListsLabelsOnceWhenSeveralHistoryPagesNameAnUnknownID() async throws {
+        let (gmail, store, engine) = setUp(pageSize: 1)
+        try await engine.sync()
+        gmail.createLabel("Label_2", name: "Travel")
+        gmail.addLabels(["Label_2"], to: "m3")
+        gmail.addLabels(["Label_2"], to: "m4")
+        gmail.clearCalls()
+        gmail.fail("labels", with: [403], reason: "insufficientPermissions")
+
+        try await engine.sync()
+        #expect(gmail.calls.filter { $0.path == "history" }.count >= 2)
+        #expect(labelListings(gmail) == 1)
+        #expect(try labels(store, message: "m4").contains("Label_2"))
+    }
+
     @Test func aNewEngineListsTheLabelsOnItsFirstIncrementalSync() async throws {
         let (gmail, store, engine) = setUp()
         try await engine.sync()
