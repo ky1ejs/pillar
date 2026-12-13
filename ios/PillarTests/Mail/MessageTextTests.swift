@@ -18,6 +18,14 @@ struct MessageTextTests {
         #expect(MessageText.body(parts) == "Count me in.\n\nI'll book a table for three.")
     }
 
+    @Test func attachedTextFilesAreNotTheBody() {
+        let notes = MessagePart(partID: "2", mimeType: "text/plain", filename: "notes.txt", text: "Attached notes.", size: 15)
+        #expect(MessageText.body([part("text/html", "<p>HTML words.</p>"), notes]) == "HTML words.")
+        #expect(MessageText.body([part("text/plain", "Plain words."), notes]) == "Plain words.")
+        let fetched = MessagePart(partID: "3", mimeType: "text/plain", text: "Fetched.", attachmentID: "a3", size: 8)
+        #expect(MessageText.body([fetched]) == nil)
+    }
+
     @Test func noTextPartMeansNoBody() {
         #expect(MessageText.body([]) == nil)
         #expect(MessageText.body([MessagePart(partID: "1", mimeType: "image/png", attachmentID: "a1", size: 9)]) == nil)

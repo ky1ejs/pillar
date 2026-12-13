@@ -4,11 +4,13 @@ import PillarStore
 /// Turns stored messages into the text the views show.
 enum MessageText {
     /// A message's body as plain text: its `text/plain` parts, or else its `text/html` parts converted to text.
-    /// Nil when no text part has been stored, such as before the body is fetched.
+    /// Nil when no text part has been stored, such as before the body is fetched. A part with a filename or an
+    /// attachment id is an attachment, never the body, even when Gmail inlines its text.
     static func body(_ parts: [MessagePart]) -> String? {
-        let plain = parts.filter { $0.mimeType == "text/plain" }.compactMap(\.text)
+        let inline = parts.filter { $0.filename == nil && $0.attachmentID == nil }
+        let plain = inline.filter { $0.mimeType == "text/plain" }.compactMap(\.text)
         if !plain.isEmpty { return plain.joined(separator: "\n\n") }
-        let html = parts.filter { $0.mimeType == "text/html" }.compactMap(\.text)
+        let html = inline.filter { $0.mimeType == "text/html" }.compactMap(\.text)
         return html.isEmpty ? nil : html.map(plainText(fromHTML:)).joined(separator: "\n\n")
     }
 
