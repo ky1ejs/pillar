@@ -40,6 +40,7 @@ jobs:
         id: service
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TEMP_TIP: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ ! -d service ]; then
             echo "::notice::No service/ folder yet, so there is nothing to test."
@@ -48,7 +49,7 @@ jobs:
             echo "::error::service/ exists but has no go.mod. The service is a Go module rooted at service/."
             exit 1
           fi
-          targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
+          targets=$(scripts/ci-changed "$TEMP_TIP~1" "$TEMP_TIP")  # TEMPORARY: skip-path demo, reverted next
           echo "Targets this change touches: ${targets:-none}" | tr '\n' ' '
           echo
           if grep -qx service <<<"$targets"; then
@@ -79,12 +80,13 @@ jobs:
         id: app
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TEMP_TIP: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ ! -d ios ]; then
             echo "::notice::No ios/ folder yet, so there is nothing to test."
             exit 0
           fi
-          targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
+          targets=$(scripts/ci-changed "$TEMP_TIP~1" "$TEMP_TIP")  # TEMPORARY: skip-path demo, reverted next
           echo "Targets this change touches: ${targets:-none}" | tr '\n' ' '
           echo
           if grep -qx ios <<<"$targets"; then
