@@ -1,7 +1,7 @@
 # 0036. The app and the service share one OpenAPI document; oapi-codegen and swift-openapi-generator generate from it
 
 - **Date:** 2026-12-13
-- **Source:** Kyle's answers at intake of the `openapi` goal, 2026-12-13 (Orca PILLAR-74, "Goal" and "Constraints"): "We should be using GraphQL or some declarative API for Pillar but I don't think we are between the Pillar backend and Pillar. Lets fix that." He chose OpenAPI over GraphQL and Connect, and approved the generators below.
+- **Source:** Kyle's answers at intake of the `openapi` goal, 2026-12-13 (Orca PILLAR-74, "Goal" and "Constraints"): "We should be using GraphQL or some declarative API for Pillar but I don't think we are between the Pillar backend and Pillar. Lets fix that." He chose OpenAPI over GraphQL and Connect, and approved the generators below. PILLAR-74's Constraints record that answer: "generator dependencies approved: oapi-codegen for the service (a build-time tool; what it generates may import its small runtime module), and Apple's swift-openapi-generator with swift-openapi-runtime and swift-openapi-urlsession for the app."
 
 **Context.** The app and the mail service talked hand-written REST and JSON: the service's routes and types and the app's client were each written by hand, so nothing stopped the two sides drifting apart.
 

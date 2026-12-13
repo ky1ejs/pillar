@@ -2,7 +2,7 @@
 # Regenerates the code generated from api/openapi.yaml, the API between the app and the mail service (decision
 # 0036). On the mac studio Go is not on PATH: run `nix shell nixpkgs#go -c scripts/generate-api`.
 #
-#   scripts/generate-api          rewrites the generated files in place
+#   scripts/generate-api          replaces the generated files once every target has generated
 #   scripts/generate-api --check  generates into a scratch folder, and exits 1, naming each stale file, when the
 #                                 committed files differ; scripts/test-service runs it
 #
@@ -35,24 +35,29 @@ generate_go() {
 
 targets=(go)
 
+# Every target generates into the scratch folder first, so a document that fails to load leaves the committed
+# files as they are.
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+for t in "${targets[@]}"; do
+  mkdir -p "$scratch/$t"
+  "generate_$t" "$scratch/$t"
+done
+
 if ! $check; then
   for t in "${targets[@]}"; do
     dir_var="${t}_dir" pattern_var="${t}_pattern"
     # Remove what the target wrote before, so a file it no longer writes doesn't linger.
     find "$root/${!dir_var}" -maxdepth 1 -type f -name "${!pattern_var}" -delete
-    "generate_$t" "$root/${!dir_var}"
+    cp "$scratch/$t"/* "$root/${!dir_var}/"
   done
   exit 0
 fi
 
-scratch="$(mktemp -d)"
-trap 'rm -rf "$scratch"' EXIT
 stale=()
 for t in "${targets[@]}"; do
   dir_var="${t}_dir" pattern_var="${t}_pattern"
   dir="${!dir_var}" pattern="${!pattern_var}"
-  mkdir -p "$scratch/$t"
-  "generate_$t" "$scratch/$t"
   # Every file either side has: changed, missing from the repo, or no longer generated.
   while IFS= read -r name; do
     if ! cmp -s "$scratch/$t/$name" "$root/$dir/$name"; then

@@ -80,7 +80,7 @@ type Health struct {
 
 // MuteRequest defines model for MuteRequest.
 type MuteRequest struct {
-	// Sender A bare address or a `From` value.
+	// Sender A bare address or a `From` value, of at most 512 bytes in UTF-8; a longer one is refused with 400 `bad_sender`. `maxLength` counts characters, so it is a looser bound than the service's.
 	//
 	// Example: Pat Example <pat@example.com>
 	Sender string `json:"sender"`

@@ -411,7 +411,9 @@ components:
       properties:
         sender:
           type: string
-          description: A bare address or a `From` value.
+          description: >-
+            A bare address or a `From` value, of at most 512 bytes in UTF-8; a longer one is refused with 400
+            `bad_sender`. `maxLength` counts characters, so it is a looser bound than the service's.
           maxLength: 512
           example: Pat Example <pat@example.com>
     NotifiedList:
