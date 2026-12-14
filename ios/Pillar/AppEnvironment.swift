@@ -92,6 +92,20 @@ enum AppEnvironment {
         return mail(store: try? MailStore(url: MailStore.defaultURL()), client: GmailClient(tokens: tokens))
     }
 
+    /// The mail service the app registers its push token with: the real one for a configured build, a fake on fakes,
+    /// and none where sign-in isn't configured, since a push has nothing to sync there.
+    static func makePushService(
+        arguments: [String], info: [String: Any], environment: [String: String]
+    ) -> (any MailServiceClient)? {
+        #if DEBUG
+        if value(of: fakeAuthArgument, in: arguments) != nil || isTestHost(environment) {
+            return FakeMailServiceClient()
+        }
+        #endif
+        guard case .success(let config) = AppConfig.load(from: info) else { return nil }
+        return HTTPMailServiceClient(baseURL: config.serviceBaseURL)
+    }
+
     private static func mail(store: MailStore?, client: GmailClient) -> MailModel {
         // A store that can't be opened leaves the app working from memory until the next launch.
         let store = store ?? {

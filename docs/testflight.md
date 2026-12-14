@@ -182,6 +182,15 @@ gh api -X POST repos/ky1ejs/pillar/environments/testflight/deployment-branch-pol
 
 The app's App Store Connect record and its internal TestFlight group, which gets every build, came from `app-store new-app dev.kylejs.pillar` on the mac studio.
 
+## Push Notifications on the app ID
+
+The app has the Push Notifications capability (`aps-environment` in `ios/Pillar/Pillar.entitlements`) and the `remote-notification` background mode, so the service can send it silent pushes (FR-33). The App Store profile that signs the archive must carry the capability, or the archive step fails. A profile made before the capability was on the app ID doesn't. Once, before a build with this entitlement uploads:
+
+1. In Certificates, Identifiers & Profiles, open the `dev.kylejs.pillar` App ID and tick Push Notifications.
+2. Run `bundle exec fastlane renew_signing`, as in [the lane's section](#renew_signing-once-a-year-when-the-expiry-check-fails). It makes a new `match AppStore dev.kylejs.pillar` profile on every run, which now carries the capability, and pushes it to the match repo. `create_signing` keeps a profile the repo already holds, so it doesn't do this.
+
+Until both are done, the upload fails at the archive. The service's APNs key (see `docs/service.md`) is a separate setting and needs nothing from this.
+
 ## What only a real run shows
 
 `scripts/test-ios` installs and launches the Release build on a simulator with stand-in config (`scripts/check-ios-launch`), so a framework the app doesn't embed, or a trap at launch on the config, fails CI before an upload (PILLAR-81). It can't show what only a signed build on a phone does: signing, entitlements and the Keychain.

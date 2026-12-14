@@ -114,6 +114,9 @@ targets:
         # Holds only the keys the generated Info.plist can't: the URL scheme, the values from Pillar.xcconfig, and the
         # launch screen (UILaunchScreen), whose colour and image come from the asset catalogue.
         INFOPLIST_FILE: Pillar/Info.plist
+        # The Push Notifications capability (aps-environment). The Info.plist holds the remote-notification
+        # background mode. The distribution profile must carry the capability (docs/testflight.md).
+        CODE_SIGN_ENTITLEMENTS: Pillar/Pillar.entitlements
         PRODUCT_NAME: Pillar
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_PREVIEWS: YES

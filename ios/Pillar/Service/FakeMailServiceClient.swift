@@ -1,6 +1,12 @@
 #if DEBUG
 import Foundation
 
+struct RegisteredDevice: Equatable, Sendable {
+    var id: String
+    var token: String
+    var environment: String
+}
+
 /// A mail service that answers from a script, for unit tests and for UI tests (selected by a launch argument,
 /// see `AppEnvironment`). Debug builds only.
 actor FakeMailServiceClient: MailServiceClient {
@@ -9,6 +15,11 @@ actor FakeMailServiceClient: MailServiceClient {
     private let status: Result<ServiceAuthStatus, MailServiceError>
     private(set) var postedCodes: [String] = []
     private(set) var statusRequests = 0
+    /// Device registrations and removals asked of the fake, in order (`registerDevice`, `unregisterDevice`).
+    private(set) var registered: [RegisteredDevice] = []
+    private(set) var unregistered: [String] = []
+    /// Answers for the next device calls, one each, before they succeed. Nil entries succeed.
+    private var deviceAnswers: [MailServiceError?] = []
     private var holdsNextPost = false
     private var held: CheckedContinuation<MailServiceError?, Never>?
     private var holdsNextStatus = false
@@ -48,6 +59,21 @@ actor FakeMailServiceClient: MailServiceClient {
     func releaseStatus() {
         heldStatus?.resume()
         heldStatus = nil
+    }
+
+    /// Makes the next device calls answer these, in order, before they succeed again.
+    func failNextDeviceCalls(_ answers: [MailServiceError?]) {
+        deviceAnswers = answers
+    }
+
+    func registerDevice(id: String, token: String, environment: String) async throws(MailServiceError) {
+        registered.append(RegisteredDevice(id: id, token: token, environment: environment))
+        if !deviceAnswers.isEmpty, let answer = deviceAnswers.removeFirst() { throw answer }
+    }
+
+    func unregisterDevice(id: String) async throws(MailServiceError) {
+        unregistered.append(id)
+        if !deviceAnswers.isEmpty, let answer = deviceAnswers.removeFirst() { throw answer }
     }
 
     func postAuthCode(_ code: String) async throws(MailServiceError) {

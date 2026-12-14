@@ -32,7 +32,8 @@ final class MailModel {
     }
 
     let store: MailStore
-    private let syncer: any MailSyncing
+    /// The sync a silent push runs too (`SilentPushHandler`).
+    let syncer: any MailSyncing
 
     /// The inbox, newest first, as the store last delivered it.
     private(set) var threads: [InboxThread] = []
