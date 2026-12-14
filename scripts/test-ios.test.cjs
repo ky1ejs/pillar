@@ -1,6 +1,6 @@
-// Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the simulator is booted and
-// awaited before any test, unit tests run once, only the UI test target is retried, and the launch check's Release
-// build starts in the background after the Debug build.
+// Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the tests are built before the
+// simulator boots, the boot is awaited before any test, unit tests run once, only the UI test target is retried, and
+// the launch check's Release build starts in the background before the Debug build.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -90,13 +90,17 @@ exit 0`);
   return { result, log };
 }
 
-test('waits for the simulator to boot before building and testing', () => {
+test('builds before booting the simulator, and waits for the boot before any test', () => {
   const { result, log } = run(0);
   assert.strictEqual(result.status, 0, result.stderr);
   const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
   const build = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
+  const firstTest = log.findIndex((l) => l.startsWith('xcodebuild test-without-building'));
   assert.ok(boot >= 0, 'bootstatus was not called');
-  assert.ok(boot < build, 'bootstatus must come before the first xcodebuild');
+  assert.ok(build >= 0 && firstTest >= 0, log.join('\n'));
+  // A booted simulator slows CI's build about threefold (PILLAR-111), and no test may start on one still booting.
+  assert.ok(build < boot, 'the build must come before the simulator boots');
+  assert.ok(boot < firstTest, 'bootstatus must come before the first test');
 });
 
 test('unit tests run once, without a retry, and UI tests get one retry', () => {
@@ -111,7 +115,7 @@ test('unit tests run once, without a retry, and UI tests get one retry', () => {
   assert.ok(ui[0].includes('-test-iterations 2'), 'exactly one retry');
 });
 
-test('builds the Release launch check in the background once the Debug build is done, and launches it after the tests', () => {
+test('builds the Release launch check in the background from before the Debug build, and launches it after the tests', () => {
   const { result, log } = run(0);
   assert.strictEqual(result.status, 0, result.stderr);
   const debug = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
@@ -123,7 +127,8 @@ test('builds the Release launch check in the background once the Debug build is 
   const launch = log.indexOf('check-ios-launch FAKE-UDID');
   assert.ok(inputs >= 0 && generate >= 0 && debug >= 0 && build >= 0 && ui >= 0 && launch >= 0, log.join('\n'));
   assert.ok(inputs < generate, 'the inputs must be hashed before the project is generated from them');
-  assert.ok(debug < build, 'the Release build must start after the Debug build, not beside it');
+  // Beside the Debug build, before the simulator boots, it has cores to spare (PILLAR-111).
+  assert.ok(build < debug, 'the Release build must start before the Debug build, so it runs beside it');
   assert.ok(ui < launch && build < launch, 'the launch must come after the UI tests and the background build');
   assert.strictEqual(log.filter((l) => l.startsWith('check-ios-launch')).length, 3, 'one hash, one background build and one launch');
   assert.strictEqual(log.filter((l) => l.startsWith('generate-ios-project')).length, 1, 'the project is generated once');
