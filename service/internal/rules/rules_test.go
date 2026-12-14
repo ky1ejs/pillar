@@ -1275,16 +1275,18 @@ func TestBulkCorpus(t *testing.T) {
 	}
 }
 
-// ruleOrder is the order of the rules, as Decide applies them and as
-// docs/service.md's table lists them.
-var ruleOrder = []Reason{
-	ReasonMuted, ReasonDigest, ReasonOwnMail, ReasonVIP, ReasonThreadReply, ReasonWroteTo,
-	ReasonSignInCode, ReasonBooking,
-	ReasonBulkCategory, ReasonListHeader, ReasonBulkPrecedence, ReasonAutoSubmitted, ReasonNoReply,
-	ReasonNoRule,
+// ruleOrder is the reason codes in the order Decide applies its rules, read
+// from ruleTable, the table Decide walks: there is no second list to keep in
+// step.
+func ruleOrder() []Reason {
+	var order []Reason
+	for _, rl := range ruleTable {
+		order = append(order, rl.reasons...)
+	}
+	return order
 }
 
-// The bulk signals decide in ruleOrder's order: with every signal on a
+// The bulk signals decide in ruleTable's order: with every signal on a
 // message, the first names the reason; take it away and the next does.
 func TestBulkSignalOrder(t *testing.T) {
 	m := gmail.Message{LabelIDs: []string{"CATEGORY_UPDATES"}, Headers: []gmail.Header{
@@ -1303,7 +1305,7 @@ func TestBulkSignalOrder(t *testing.T) {
 		},
 		func() { m.Headers = []gmail.Header{hdr("From", unknown)} },
 	}
-	for i, want := range ruleOrder[8:13] {
+	for i, want := range ruleOrder()[8:13] {
 		got, ok := bulkSignal(m, senderAddress(m.Header("From")))
 		if !ok || got != want {
 			t.Errorf("step %d: bulkSignal = %q %v, want %q", i, got, ok, want)
@@ -1316,7 +1318,8 @@ func TestBulkSignalOrder(t *testing.T) {
 }
 
 // TestDocsRuleOrder checks that docs/service.md's table lists every reason
-// code once, numbered in ruleOrder's order.
+// code once, numbered in ruleTable's order, which is
+// the order Decide applies.
 func TestDocsRuleOrder(t *testing.T) {
 	docs, err := os.ReadFile("../../../docs/service.md")
 	if err != nil {
@@ -1329,6 +1332,7 @@ func TestDocsRuleOrder(t *testing.T) {
 		t.Fatal("docs/service.md: cannot find the rules table")
 	}
 	row := regexp.MustCompile("(?m)^\\| (\\d+) \\|[^|]*\\|[^|]*\\| `([a-z_]+)` \\|")
+	want := ruleOrder()
 	var got []Reason
 	for i, m := range row.FindAllStringSubmatch(text[from:to], -1) {
 		if m[1] != fmt.Sprint(i+1) {
@@ -1336,8 +1340,8 @@ func TestDocsRuleOrder(t *testing.T) {
 		}
 		got = append(got, Reason(m[2]))
 	}
-	if !slices.Equal(got, ruleOrder) {
-		t.Errorf("docs table reasons = %v, want %v", got, ruleOrder)
+	if !slices.Equal(got, want) {
+		t.Errorf("docs table reasons = %v, want %v", got, want)
 	}
 }
 

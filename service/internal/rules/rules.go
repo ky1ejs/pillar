@@ -136,81 +136,109 @@ func (r *Rules) Handle(ctx context.Context, m gmail.Message) error {
 	return nil
 }
 
-// Decide applies the rules to one message, in order; the first that matches
-// decides. The numbers are the rows of docs/service.md's table, "Notification
-// rules", which TestDocsRuleOrder keeps in step with ruleOrder.
-func (r *Rules) Decide(ctx context.Context, m gmail.Message) (Decision, error) {
-	sender := senderAddress(m.Header("From"))
-	bulk, isBulk := bulkSignal(m, sender)
+// rule is one row of docs/service.md's "Notification rules" table. reasons
+// are the reason codes the row can decide with, in the order the table lists
+// them (the bulk row decides with any of rules 9 to 13's); apply reports
+// whether the row matches, and the decision if it does.
+type rule struct {
+	reasons []Reason
+	apply   func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Decision, bool, error)
+}
 
+// ruleTable is the one place the order of the rules is written down. Decide
+// walks it top to bottom and the first row that matches decides; the numbers
+// in the comments are the rows of docs/service.md's table, whose order and
+// reason codes TestDocsRuleOrder checks against this table.
+var ruleTable = []rule{
 	// 1. Mute comes first: nothing overrides it (FR-8).
-	if sender != "" {
+	{[]Reason{ReasonMuted}, func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Decision, bool, error) {
+		if sender == "" {
+			return Decision{}, false, nil
+		}
 		muted, err := r.Store.Muted(ctx, sender)
 		if err != nil {
-			return Decision{}, feed.Transient(err)
+			return Decision{}, false, feed.Transient(err)
 		}
-		if muted {
-			return Decision{Silent, ReasonMuted}, nil
-		}
-	}
+		return Decision{Silent, ReasonMuted}, muted, nil
+	}},
 	// 2. D6: mail the digest labeller has already labelled stays silent. It
 	// is an extra signal only: the labeller runs on a timer, so new mail
 	// rarely has the label yet, and rules 6 and 9 to 13 catch digest mail
 	// without it. No rule waits for it.
-	digest, err := r.digestLabel(ctx)
-	if err != nil {
-		return Decision{}, err
-	}
-	if digest != "" && m.HasLabel(digest) {
-		return Decision{Silent, ReasonDigest}, nil
-	}
+	{[]Reason{ReasonDigest}, func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Decision, bool, error) {
+		digest, err := r.digestLabel(ctx)
+		if err != nil {
+			return Decision{}, false, err
+		}
+		return Decision{Silent, ReasonDigest}, digest != "" && m.HasLabel(digest), nil
+	}},
 	// 3. Mail the account sent itself, such as a note to self, never alerts.
-	if m.HasLabel("SENT") {
-		return Decision{Silent, ReasonOwnMail}, nil
-	}
-
+	{[]Reason{ReasonOwnMail}, func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Decision, bool, error) {
+		return Decision{Silent, ReasonOwnMail}, m.HasLabel("SENT"), nil
+	}},
 	// 4. DR rule 1 (FR-2): a VIP, whatever bulk signal the message carries:
 	// the owner named the sender.
-	if sender != "" && r.VIP.Has(sender) {
-		return Decision{TimeSensitive, ReasonVIP}, nil
-	}
+	{[]Reason{ReasonVIP}, func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Decision, bool, error) {
+		return Decision{TimeSensitive, ReasonVIP}, sender != "" && r.VIP.Has(sender), nil
+	}},
 	// 5. DR rule 1 (FR-2): a new message in a thread the account wrote in,
 	// whatever bulk signal it carries, Auto-Submitted too.
-	wroteInThread, err := r.wroteInThread(ctx, m)
-	if err != nil {
-		return Decision{}, err
-	}
-	if wroteInThread {
-		return Decision{TimeSensitive, ReasonThreadReply}, nil
-	}
-
+	{[]Reason{ReasonThreadReply}, func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Decision, bool, error) {
+		wroteInThread, err := r.wroteInThread(ctx, m)
+		if err != nil {
+			return Decision{}, false, err
+		}
+		return Decision{TimeSensitive, ReasonThreadReply}, wroteInThread, nil
+	}},
 	// 6. DR rule 2 (FR-3): a sender the account has written to, unless the
 	// message itself carries a bulk signal (rules 10 to 13), such as that
 	// sender's newsletter; a bulk category alone doesn't count. Gmail's
 	// IMPORTANT label counts for nothing here or anywhere (D7).
-	if _, ownSignal := messageSignal(m, sender); sender != "" && !ownSignal {
+	{[]Reason{ReasonWroteTo}, func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Decision, bool, error) {
+		if _, ownSignal := messageSignal(m, sender); sender == "" || ownSignal {
+			return Decision{}, false, nil
+		}
 		wrote, err := r.wroteTo(ctx, sender)
+		if err != nil {
+			return Decision{}, false, err
+		}
+		return Decision{Normal, ReasonWroteTo}, wrote, nil
+	}},
+	// 7 and 8. DR rule 3's exceptions (FR-4): sign-in codes and bookings
+	// notify, bulk mail too.
+	{[]Reason{ReasonSignInCode, ReasonBooking}, func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Decision, bool, error) {
+		reason, ok := exception(m.Header("Subject"))
+		return Decision{Normal, reason}, ok, nil
+	}},
+	// 9 to 13. DR rule 3 (FR-4): bulk mail stays silent, with its first
+	// signal as the reason.
+	{[]Reason{ReasonBulkCategory, ReasonListHeader, ReasonBulkPrecedence, ReasonAutoSubmitted, ReasonNoReply},
+		func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Decision, bool, error) {
+			bulk, isBulk := bulkSignal(m, sender)
+			return Decision{Silent, bulk}, isBulk, nil
+		}},
+	// 14. FR-1: anything no rule passed stays silent.
+	{[]Reason{ReasonNoRule}, func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Decision, bool, error) {
+		return Decision{Silent, ReasonNoRule}, true, nil
+	}},
+}
+
+// Decide applies the rules to one message, in ruleTable's order; the first
+// that matches decides. The numbers in ruleTable's comments are the rows of
+// docs/service.md's table, "Notification rules", which TestDocsRuleOrder
+// checks against ruleTable's order.
+func (r *Rules) Decide(ctx context.Context, m gmail.Message) (Decision, error) {
+	sender := senderAddress(m.Header("From"))
+	for _, rl := range ruleTable {
+		d, ok, err := rl.apply(ctx, r, m, sender)
 		if err != nil {
 			return Decision{}, err
 		}
-		if wrote {
-			return Decision{Normal, ReasonWroteTo}, nil
+		if ok {
+			return d, nil
 		}
 	}
-
-	// 7 and 8. DR rule 3's exceptions (FR-4): sign-in codes and bookings
-	// notify, bulk mail too.
-	if reason, ok := exception(m.Header("Subject")); ok {
-		return Decision{Normal, reason}, nil
-	}
-	// 9 to 13. DR rule 3 (FR-4): bulk mail stays silent, with its first
-	// signal as the reason.
-	if isBulk {
-		return Decision{Silent, bulk}, nil
-	}
-
-	// 14. FR-1: anything no rule passed stays silent.
-	return Decision{Silent, ReasonNoRule}, nil
+	return Decision{}, fmt.Errorf("rules: no rule decided")
 }
 
 // bulkSignal reports whether a message is bulk mail, by the message alone,

@@ -115,7 +115,7 @@ The rules run in this order, and the first that matches decides:
 | 13 | A no-reply sender | silent | `no_reply` | DR rule 3, FR-4. |
 | 14 | Anything else | silent | `no_rule` | FR-1: only mail a rule passes notifies. |
 
-Gmail's `IMPORTANT` label counts for nothing (D7). Rules 1 to 3 come first so that a muted, labelled digest or own message is silent whoever sent it. Rules 9 to 13 are the bulk signals: a message that carries any of them is bulk mail, and the first it carries names the reason. The service reads them from the message itself, in the metadata the change feed already fetched, so whether a message is bulk never depends on the homelab digest labeller having run (decision 0045). `TestBulkCorpus` in `service/internal/rules/rules_test.go` is their specification, with rows both ways for each signal, and `TestDocsRuleOrder` checks this table against the code's order.
+Gmail's `IMPORTANT` label counts for nothing (D7). Rules 1 to 3 come first so that a muted, labelled digest or own message is silent whoever sent it. Rules 9 to 13 are the bulk signals: a message that carries any of them is bulk mail, and the first it carries names the reason. The service reads them from the message itself, in the metadata the change feed already fetched, so whether a message is bulk never depends on the homelab digest labeller having run (decision 0045). `TestBulkCorpus` in `service/internal/rules/rules_test.go` is their specification, with rows both ways for each signal, and `TestDocsRuleOrder` checks this table's order and reason codes against `ruleTable`, the table of rules that `Decide` walks, so reordering the code without the docs fails a test.
 
 How each rule before them combines with the bulk signals:
 
