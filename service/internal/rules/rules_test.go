@@ -707,6 +707,14 @@ func subjectCorpus() (rows, known []corpusRow) {
 		// A hyphen after an offer word ends it: the veto holds.
 		{"Your booking is confirmed - sale-priced upgrades inside", noRepl, "", quietNoReply},
 		{"Your trip is confirmed - deals-of-the-week inside", noRepl, "", quietNoReply},
+		// Offer words joined by hyphens: an allowed prefix (pre, non, re) does
+		// not hide the next offer word, and joins an offer word to its own tail.
+		{"Your booking is confirmed - pre-sale-offers inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - re-sale-deals inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - non-offer-sale inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - deals-pre-sale inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - non-deals-of-the-week inside", noRepl, "", book},
+		{"Your booking is confirmed - re-offer-of-the-week inside", noRepl, "", book},
 		// An offer word after any other hyphen still vetoes.
 		{"Your booking is confirmed - claim your e-voucher", noRepl, "", quietNoReply},
 		{"Your booking is confirmed: e-coupon inside", noRepl, "", quietNoReply},

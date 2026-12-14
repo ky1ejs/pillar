@@ -393,7 +393,7 @@ var (
 	// hyphen ends it, so "sale-priced" and "deals-of-the-week" are offers
 	// and "sale-room" is a known misjudgement.
 	offerEdge = `(?:^|[^\w-])`
-	offerEnd  = `(?:$|\W)`
+	offerEnd  = `\b`
 
 	// offerRe is an offer phrase anywhere in the subject. It vetoes bookings
 	// and the code forms, never a purpose phrase. discount, coupon, promo and
