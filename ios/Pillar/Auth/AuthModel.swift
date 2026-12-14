@@ -337,6 +337,18 @@ final class AuthModel {
         state == .signedIn || state == .signedInCantRefresh
     }
 
+    /// Whether Google says the account didn't grant every scope the app asks for (`AuthScopes.requested`). Google's
+    /// consent page can leave a scope unticked and sign-in still succeeds; then every Gmail call would be refused,
+    /// so no token goes out (`AccessTokenError.missingGmailAccess`) until `requestGmailAccess()` gets it.
+    /// False while Google hasn't said.
+    var lacksGmailAccess: Bool {
+        grantedScopes.map { !AuthScopes.coversRequested($0) } ?? false
+    }
+
+    /// Whether one of Google's sheets (Link, or the add-scopes sheet) is out, so a call into Google would only
+    /// queue behind it.
+    private var googleSheetIsOut: Bool { isLinking || isRequestingAccess }
+
     #if DEBUG
     /// Whether sign-in runs on the fake Google client. For tests.
     var usesFakeGoogle: Bool {
@@ -350,18 +362,6 @@ final class AuthModel {
     var keepsSecretsInTheAppKeychain: Bool {
         (secrets as? KeychainSecretStore)?.service == KeychainSecretStore.appService
     }
-
-    /// Whether Google says the account didn't grant every scope the app asks for (`AuthScopes.requested`). Google's
-    /// consent page can leave a scope unticked and sign-in still succeeds; then every Gmail call would be refused,
-    /// so no token goes out (`AccessTokenError.missingGmailAccess`) until `requestGmailAccess()` gets it.
-    /// False while Google hasn't said.
-    var lacksGmailAccess: Bool {
-        grantedScopes.map { !AuthScopes.coversRequested($0) } ?? false
-    }
-
-    /// Whether one of Google's sheets (Link, or the add-scopes sheet) is out, so a call into Google would only
-    /// queue behind it.
-    private var googleSheetIsOut: Bool { isLinking || isRequestingAccess }
 
     /// Whether a retry of the owed code is scheduled. For tests.
     var hasScheduledRetry: Bool { retryWork != nil }
