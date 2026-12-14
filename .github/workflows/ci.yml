@@ -121,8 +121,11 @@ jobs:
       # out: scripts/test-ios deletes the package state before the tests, so Xcode checks every package out again and
       # compiles it whatever is cached, and restoring those products saved no build time on PR #84's runs. The
       # key changes with the Xcode release, the packages' pins and the project spec, so a new cache is saved only
-      # then. Xcode's own build checks decide what to rebuild, so a stale cache costs time, never correctness. A
-      # pull request reads main's cache; main never reads a pull request's.
+      # then. Xcode's own build checks decide what to rebuild, so a stale cache costs time, never correctness: its
+      # build database, cached in Build/Intermediates.noindex, deletes a framework from the restored Pillar.app that
+      # ios/project.yml no longer embeds, so check-ios-launch still fails on it (0048 has the run). Keep the
+      # intermediates whenever Build/Products is cached. A pull request reads main's cache; main never reads a pull
+      # request's.
       - name: Restore the build cache
         id: build-cache
         if: steps.app.outputs.selected

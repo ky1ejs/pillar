@@ -19,6 +19,16 @@
 
 Xcode's own build checks still decide what rebuilds. A cache that doesn't match the checkout costs time, never a wrong build. The app's own targets always recompile, since a fresh checkout gives their sources new modification times.
 
+**The restored app bundle can't hide a missing embed.** The cache holds the launch check's built `Pillar.app`, `Frameworks/` folder included, and a changed `ios/project.yml` restores main's older one. Review 6328391742 on PR #84 asked whether a framework the new spec no longer embeds would stay in that bundle, so that `scripts/check-ios-launch` passes the PILLAR-81 break. It doesn't stay: Xcode's build database, in `Build/Intermediates.noindex/XCBuildData`, records every file a build wrote, and the next build deletes the ones no task writes any more. On 2026-12-14 (Xcode 27.1, iOS 27.1 simulator) `scripts/check-ios-launch` built the committed spec, the launch check's DerivedData went through `tar` and back as `actions/cache` stores it, every tracked file under `ios/` and `scripts/` was touched as a fresh checkout leaves it, and `embed: true` was removed from GRDB-dynamic. The next run printed:
+
+```
+note: Removed stale file '.../DerivedData/Build/Products/Release-iphonesimulator/Pillar.app/Frameworks/GRDB-dynamic.framework'
+check-ios-launch: Pillar loads @rpath/GRDB-dynamic.framework/GRDB-dynamic, which the app doesn't embed.
+check-ios-launch: error: the app would crash at launch: a framework it loads isn't in Pillar.app/Frameworks. [...]
+```
+
+and exited 1, with only `PillarStore.framework` and `PillarSync.framework` left in `Pillar.app/Frameworks`. A rebuild in place, with no `tar` round trip, did the same. So the built products stay in the cache, which saves rebuilding the bundle. This holds only while the build database is cached with the products: a change that caches `Build/Products` without `Build/Intermediates.noindex` must take the products out too.
+
 **Why the tests' build products are not cached.** `scripts/test-ios` deletes `SourcePackages/workspace-state.json` before the tests, so that a `Package.resolved` missing a package fails the build. Without that file, Xcode checks every package out again from the cached clones. Nothing is fetched, but the checked-out files get new modification times, so every package compiles again.
 
 PR #84 first cached the whole of `ios/build/DerivedData`. Its second and third runs restored that cache. Their logs had no `Fetching https://` line, but they had 14 `Checking out` lines and 168 `[GRDB] Compiling` lines, as many as the uncached first run.
