@@ -213,6 +213,78 @@ struct SyncBatchTests {
         var labels = MailStore.labels.values(in: store.reader).makeAsyncIterator()
         #expect(try await labels.next() == [Label(id: "Label_2", name: "Family", kind: .user)])
     }
+
+    private func messageLabels(_ store: MailStore) throws -> [String: Set<String>] {
+        try store.reader.read { db in
+            var labels: [String: Set<String>] = [:]
+            for row in try Row.fetchAll(db, sql: "SELECT messageId, labelId FROM messageLabel") {
+                labels[row["messageId"], default: []].insert(row["labelId"])
+            }
+            return labels
+        }
+    }
+
+    /// A listing takes every user label id it lacks off the messages, and keeps every system label, listed or not.
+    @Test func aListingTakesUnlistedUserLabelsOffMessagesAndKeepsSystemLabels() throws {
+        let store = try MailStore.inMemory()
+        let system = ["INBOX", "UNREAD", "SENT", "STARRED", "IMPORTANT", "CATEGORY_UPDATES", "CATEGORY_FORUMS"]
+        try store.replaceLabels(system.map { Label(id: $0, name: $0, kind: .system) } + [
+            Label(id: "Label_1", name: "Receipts", kind: .user),
+            Label(id: "Label_2", name: "Family", kind: .user),
+            Label(id: "Label_3", name: "Travel", kind: .user),
+        ])
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("m1", thread: "t1", minutes: 0, labels: [
+                "INBOX", "UNREAD", "CATEGORY_UPDATES", "Label_1", "Label_2", "Label_3",
+            ]),
+            Fixtures.message("m2", thread: "t2", minutes: 1, labels: ["SENT", "STARRED", "CATEGORY_FORUMS", "Label_2"]),
+            // Ids the store never had: a user label, a fixed system label and a category Gmail added later.
+            Fixtures.message("m3", thread: "t3", minutes: 2, labels: ["INBOX", "IMPORTANT", "CATEGORY_NEW", "Label_9"]),
+        ]))
+
+        // Label_2 is deleted, and Label_3 renamed. The listing also leaves out STARRED, IMPORTANT and both
+        // categories, as a listing that lacked them would.
+        try store.replaceLabels([
+            Label(id: "INBOX", name: "INBOX", kind: .system),
+            Label(id: "UNREAD", name: "UNREAD", kind: .system),
+            Label(id: "SENT", name: "SENT", kind: .system),
+            Label(id: "Label_1", name: "Receipts", kind: .user),
+            Label(id: "Label_3", name: "Trips", kind: .user),
+        ])
+
+        #expect(try messageLabels(store) == [
+            "m1": ["INBOX", "UNREAD", "CATEGORY_UPDATES", "Label_1", "Label_3"],
+            "m2": ["SENT", "STARRED", "CATEGORY_FORUMS"],
+            "m3": ["INBOX", "IMPORTANT", "CATEGORY_NEW"],
+        ])
+    }
+
+    /// A system label the previous listing named stays on its messages when the next listing lacks it, even with an
+    /// id Gmail's fixed set doesn't have.
+    @Test func aListingKeepsASystemLabelThePreviousListingNamed() throws {
+        let store = try MailStore.inMemory()
+        try store.replaceLabels([Label(id: "YELLOW_STAR", name: "YELLOW_STAR", kind: .system)])
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("m1", thread: "t1", minutes: 0, labels: ["INBOX", "YELLOW_STAR"]),
+        ]))
+
+        try store.replaceLabels([Label(id: "INBOX", name: "INBOX", kind: .system)])
+
+        #expect(try messageLabels(store) == ["m1": ["INBOX", "YELLOW_STAR"]])
+    }
+
+    /// A user label id left on messages by a listing before this reconcile, with no stored label, goes at the next.
+    @Test func aListingTakesOffAUserLabelAnEarlierListingLeftBehind() throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("m1", thread: "t1", minutes: 0, labels: ["INBOX", "Label_1"]),
+        ]))
+        #expect(try messageLabels(store) == ["m1": ["INBOX", "Label_1"]])
+
+        try store.replaceLabels([Label(id: "INBOX", name: "INBOX", kind: .system)])
+
+        #expect(try messageLabels(store) == ["m1": ["INBOX"]])
+    }
 }
 
 @Suite(.timeLimit(.minutes(1)))

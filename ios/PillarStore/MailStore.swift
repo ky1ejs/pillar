@@ -135,9 +135,25 @@ public final class MailStore: Sendable {
         try db.execute(sql: "DELETE FROM \(Schema.Table.fullSyncListedThread)")
     }
 
-    /// Replaces the stored labels with `labels`, as `labels.list` returns them.
+    /// Replaces the stored labels with `labels`, as `labels.list` returns them, and takes off stored messages every
+    /// user label id the listing lacks: Gmail deleted that label, and its messages with it.
+    ///
+    /// The ids come from the messages' own label rows, not from the labels stored before, so an id that reached a
+    /// message without ever being listed, or that an earlier listing left behind, goes too. A system label always
+    /// stays, listed or not: one Gmail fixes (`Label.isSystemID`), or one the stored labels call a system label.
+    /// Pass only a complete, successful listing: a missing user label means a deleted one.
     public func replaceLabels(_ labels: [Label]) throws {
+        let listed = Set(labels.map(\.id))
         try writer.write { db in
+            let storedSystem = try Set(String.fetchAll(
+                db, sql: "SELECT id FROM \(Schema.Table.label) WHERE kind = ?",
+                arguments: [Label.Kind.system.rawValue]))
+            // Read through the labelId index, so a listing costs one pass over the distinct ids, not the rows.
+            let onMessages = try String.fetchAll(
+                db, sql: "SELECT DISTINCT labelId FROM \(Schema.Table.messageLabel)")
+            for id in onMessages where !listed.contains(id) && !storedSystem.contains(id) && !Label.isSystemID(id) {
+                try db.execute(sql: "DELETE FROM \(Schema.Table.messageLabel) WHERE labelId = ?", arguments: [id])
+            }
             try Label.deleteAll(db)
             for label in labels {
                 try label.insert(db)

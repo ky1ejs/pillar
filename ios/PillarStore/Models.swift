@@ -99,6 +99,19 @@ public struct Label: Sendable, Hashable, Identifiable {
     public static let spamID = "SPAM"
     public static let draftID = "DRAFT"
 
+    /// Gmail's fixed system label ids, which a mailbox can't delete. With every id that starts with
+    /// `categoryPrefix`, these are system labels whether or not a listing names them (see `isSystemID`).
+    public static let fixedSystemIDs: Set<String> = [
+        inboxID, unreadID, trashID, spamID, draftID, "SENT", "STARRED", "IMPORTANT", "CHAT",
+    ]
+    /// The prefix of Gmail's category labels, such as `CATEGORY_PERSONAL` and `CATEGORY_UPDATES`.
+    public static let categoryPrefix = "CATEGORY_"
+
+    /// Whether `id` is one of Gmail's system labels by its id alone: a fixed one or a category.
+    public static func isSystemID(_ id: String) -> Bool {
+        fixedSystemIDs.contains(id) || id.hasPrefix(categoryPrefix)
+    }
+
     public var id: String
     public var name: String
     public var kind: Kind
