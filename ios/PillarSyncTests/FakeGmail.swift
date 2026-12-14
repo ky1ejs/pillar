@@ -43,7 +43,7 @@ final class FakeGmail: @unchecked Sendable {
     /// `history.list` from an id below this answers 404.
     private var oldestHistoryID = 1000
     private var recorded: [Call] = []
-    private var failures: [String: [(status: Int, retryAfter: String?, reason: String?)]] = [:]
+    private var failures: [String: [(status: Int, retryAfter: String?, error: [String: Any])]] = [:]
     private var holds: [String: Hold] = [:]
     private var unlisted = Set<String>()
     private var hooks: [(path: String, skip: Int, action: @Sendable () -> Void)] = []
@@ -161,7 +161,34 @@ final class FakeGmail: @unchecked Sendable {
     /// The next calls to `path` answer these statuses, one call each, before it answers normally again. Each
     /// failure sends `retryAfter` as its `Retry-After` header, and `reason` as its error reason, if given.
     func fail(_ path: String, with statuses: [Int], retryAfter: String? = nil, reason: String? = nil) {
-        locked { failures[path, default: []].append(contentsOf: statuses.map { ($0, retryAfter, reason) }) }
+        locked {
+            failures[path, default: []].append(contentsOf: statuses.map { status in
+                var error: [String: Any] = ["code": status]
+                if let reason { error["errors"] = [["domain": "usageLimits", "reason": reason]] }
+                return (status, retryAfter, error)
+            })
+        }
+    }
+
+    /// The next `times` calls to `path` are refused with `status` and an error body shaped as Gmail's: `message`
+    /// as its text (in `error.message` and `errors[0].message`), `reason` as `errors[0].reason`, `errorStatus` as
+    /// `error.status`, and each of `details` as an `ErrorInfo` detail's `reason`, with metadata naming a made-up
+    /// project. Each part is left out when nil or empty.
+    func refuse(
+        _ path: String, status: Int = 403, times: Int = 1, reason: String? = nil, errorStatus: String? = nil,
+        details: [String] = [], message: String = "Made-up text that names project 000 and quotes the request."
+    ) {
+        var error: [String: Any] = ["code": status, "message": message]
+        if let reason { error["errors"] = [["message": message, "domain": "global", "reason": reason]] }
+        if let errorStatus { error["status"] = errorStatus }
+        if !details.isEmpty {
+            error["details"] = details.map { detail -> [String: Any] in
+                ["@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": detail, "domain": "googleapis.com",
+                 "metadata": ["service": "gmail.googleapis.com", "consumer": "projects/000"]]
+            }
+        }
+        let failure: (status: Int, retryAfter: String?, error: [String: Any]) = (status, nil, error)
+        locked { failures[path, default: []].append(contentsOf: Array(repeating: failure, count: times)) }
     }
 
     /// Runs `action` once, when a call to `path` arrives after `skipping` earlier ones, before that call is answered.
@@ -217,9 +244,7 @@ final class FakeGmail: @unchecked Sendable {
                 let failure = queued.removeFirst()
                 failures[path] = queued
                 let headers = failure.retryAfter.map { ["Retry-After": $0] } ?? [:]
-                var error: [String: Any] = ["code": failure.status]
-                if let reason = failure.reason { error["errors"] = [["domain": "usageLimits", "reason": reason]] }
-                return (hold, (failure.status, headers, json(["error": error])))
+                return (hold, (failure.status, headers, json(["error": failure.error])))
             }
             return (hold, serve(path, query))
         }

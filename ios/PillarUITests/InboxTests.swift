@@ -196,4 +196,35 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(app.buttons["inbox-retry"].exists)
         screenshot(app, "error")
     }
+
+    /// PILLAR-97: Gmail refusing as a project without the Gmail API does reads as the owner's setup step, with
+    /// Gmail's codes, and offers no access button.
+    @MainActor
+    func testADisabledGmailAPISaysSo() {
+        let app = launch(auth: "signed-in", gmail: "api-disabled")
+        let failed = element(app, "inbox-failed")
+        XCTAssertTrue(failed.waitForExistence(timeout: 15), "No error state")
+        // The identifier is on the title's label, which the icon and the text share.
+        XCTAssertTrue(app.staticTexts["Gmail API Not Enabled"].exists, "The title isn't \"Gmail API Not Enabled\"")
+        let explained = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "SERVICE_DISABLED"))
+        XCTAssertTrue(explained.firstMatch.exists, "The codes aren't shown")
+        XCTAssertFalse(app.buttons["inbox-grant-access"].exists)
+        screenshot(app, "gmail-api-disabled")
+    }
+
+    /// PILLAR-97: a session whose account left the Gmail scope ungranted syncs nothing, says Pillar wasn't given
+    /// access, and its button asks Google again; once granted, the inbox fills.
+    @MainActor
+    func testMissingGmailAccessAsksGoogleAgainThenSyncs() {
+        let app = launch(auth: "gmail-scope-missing", gmail: "fixture")
+        let failed = element(app, "inbox-failed")
+        XCTAssertTrue(failed.waitForExistence(timeout: 15), "No missing-access state")
+        // The identifier is on the title's label, which the icon and the text share.
+        XCTAssertTrue(app.staticTexts["Gmail Access Needed"].exists, "The title isn't \"Gmail Access Needed\"")
+        let grant = app.buttons["inbox-grant-access"]
+        XCTAssertTrue(grant.exists)
+        screenshot(app, "gmail-access-needed")
+        grant.tap()
+        XCTAssertTrue(element(app, "inbox-row-t-lunch").waitForExistence(timeout: 15), "The inbox didn't fill")
+    }
 }
