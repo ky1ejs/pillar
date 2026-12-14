@@ -34,6 +34,22 @@ struct MailScreenshotTests {
         #expect(uncovered.longestBlackRun > 0.5, "The rows aren't black again once the sheet goes")
     }
 
+    /// A real sheet with `onSheetCovering` alone: the marks come off once it is up, and are back as it starts to go.
+    @Test func theInboxRowsAreBlackAgainAsARealSheetStartsToGo() async throws {
+        let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
+        let screen = try Screen(SheetHost(mail: mail, cover: cover))
+        defer { screen.close() }
+        #expect(try await screen.capture(until: { $0 > 0.5 }).longestBlackRun > 0.5, "The inbox rows aren't black")
+
+        cover.showsSheet = true
+        #expect(try await screen.capture(until: { $0 < 0.25 }).longestBlackRun < 0.25, "The sheet is black once up")
+
+        cover.showsSheet = false
+        let going = try await screen.capture(until: { _ in true })
+        #expect(screen.window.rootViewController?.presentedViewController != nil, "The sheet had gone before the capture")
+        #expect(going.longestBlackRun > 0.5, "The rows aren't black while the sheet goes")
+    }
+
     @Test func theThreadIsBlack() async throws {
         let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store())
         #expect(thread.messages.count == 2)
@@ -51,6 +67,19 @@ struct MailScreenshotTests {
 @Observable
 private final class Cover {
     var isCovered = false
+    var showsSheet = false
+}
+
+/// Settings' wiring in `MainView`, without its `onChange` fallback, so only the sheet's own reader is tested.
+private struct SheetHost: View {
+    let mail: MailModel
+    @Bindable var cover: Cover
+
+    var body: some View {
+        NavigationStack { InboxView(mail: mail) }
+            .environment(\.mailIsCovered, cover.isCovered)
+            .sheet(isPresented: $cover.showsSheet) { Text("Sheet").onSheetCovering { cover.isCovered = $0 } }
+    }
 }
 
 private struct InboxHost: View {
