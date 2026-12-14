@@ -59,6 +59,14 @@ done
 
 # --- Project --------------------------------------------------------------------------------------------------
 
+# The launch check's Release build runs during the tests on the project generated here, and must not generate it
+# again while they read it. So hash its inputs first, before generating, and pass that on: if any input changes
+# meanwhile, that build writes no stamp, and the launch after the tests builds again (scripts/check-ios-launch).
+LAUNCH_INPUTS=""
+if [ "$UPDATE_PACKAGES" = 0 ]; then
+  LAUNCH_INPUTS=$("$ROOT/scripts/check-ios-launch" --inputs) || LAUNCH_INPUTS=""
+fi
+
 "$ROOT/scripts/generate-ios-project"
 
 # --- Swift packages -------------------------------------------------------------------------------------------
@@ -216,9 +224,11 @@ run_tests() {
 
   # The Release build the launch check needs, built while the tests run (PILLAR-103), so the launch check after them
   # finds it done. Not before the Debug build is done: the two builds would fight over CI's 3 cores. A child of this
-  # subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it too; failed tests stop it below.
+  # subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it too; failed tests stop it below. With
+  # --generated it builds the project generated above and never regenerates it, which XcodeGen does by deleting and
+  # rewriting it, under the tests' xcodebuild. A hash that couldn't be taken is passed as one that matches nothing.
   log "building the Release launch check in the background (scripts/check-ios-launch --build)"
-  "$ROOT/scripts/check-ios-launch" --build </dev/null &
+  "$ROOT/scripts/check-ios-launch" --build --generated "${LAUNCH_INPUTS:-unknown}" </dev/null &
   local release_pid=$!
 
   # Unit tests run once: a failure there is real. The UI tests drive the app through the runner's simulator and can

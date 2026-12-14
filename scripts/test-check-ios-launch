@@ -3,9 +3,9 @@
 # that it passes a Release build that embeds every framework it loads and stays running with both configs, and
 # fails one that loads a framework it doesn't embed, one that dies after launch, and one whose launch fails; that
 # --build builds and checks the frameworks without a simulator; that a launch after --build skips the build only
-# while the stamp --build wrote matches the inputs, and still checks the frameworks and launches; and that it rejects
-# wrong arguments. It can't check
-# what only the real tools do: that dyld stops an app missing a framework, or how long a simulator takes.
+# while the stamp --build wrote matches the inputs, and still checks the frameworks and launches; that --build
+# --generated never generates the project or writes its pins, and stamps the build only while the inputs still hash to
+# what the caller passed; and that it rejects wrong arguments. It can't check what only the real tools do: that dyld stops an app missing a framework, or how long a simulator takes.
 #
 # Needs bash. scripts/test-scripts runs it. Exits 1 on the first failed check.
 #
@@ -31,7 +31,15 @@ pass() { echo "ok: $*"; }
 repo="$tmp/repo"
 mkdir -p "$repo/scripts" "$repo/ios"
 cp "$ROOT/scripts/check-ios-launch" "$repo/scripts/"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/generate-ios-project"
+# The generator records each call and writes a project, as XcodeGen does.
+cat >"$repo/scripts/generate-ios-project" <<'EOF'
+#!/usr/bin/env bash
+echo generate-ios-project >>"$CALLS"
+ios="$(dirname "$0")/../ios"
+rm -rf "$ios/Pillar.xcodeproj"
+mkdir -p "$ios/Pillar.xcodeproj"
+echo "// generated" >"$ios/Pillar.xcodeproj/project.pbxproj"
+EOF
 chmod +x "$repo/scripts/generate-ios-project"
 cp "$ROOT/ios/Package.resolved" "$repo/ios/"
 mkdir -p "$repo/ios/Pillar"
@@ -103,16 +111,18 @@ esac
 EOF
 chmod +x "$fake"/*
 
-# run <build> <embed> <app> [argument]: runs the check, on SIM-UDID unless an argument is given, with the stand-ins
-# set so, and the boot failing if $BOOT is "fails"; its status is in $status, its output in $out.
+# run <build> <embed> <app> [arguments...]: runs the check, on SIM-UDID unless arguments are given, with the
+# stand-ins set so, and the boot failing if $BOOT is "fails"; its status is in $status, its output in $out.
 run() {
   rm -rf "$FAKE" "$repo/ios/build" && mkdir -p "$FAKE" && : >"$CALLS"
   echo "${BOOT:-boots}" >"$FAKE/boot"
   echo "$1" >"$FAKE/build"
   echo "$2" >"$FAKE/embed"
   echo "$3" >"$FAKE/app"
+  shift 3
+  [ $# -gt 0 ] || set -- SIM-UDID
   status=0
-  out=$("$repo/scripts/check-ios-launch" "${4:-SIM-UDID}" 2>&1) || status=$?
+  out=$("$repo/scripts/check-ios-launch" "$@" 2>&1) || status=$?
 }
 
 # again [argument]: runs the check once more, on SIM-UDID unless an argument is given, keeping ios/build and the
@@ -201,13 +211,13 @@ pass "--build fails a build that loads a framework it doesn't embed"
 
 # --- arguments ------------------------------------------------------------------------------------------------
 
-for args in "" "--bogus" "SIM-UDID extra"; do
+for args in "" "--bogus" "SIM-UDID extra" "--build extra" "--build --generated" "--build --bogus abc" "--inputs extra" "SIM-UDID --generated abc"; do
   rm -rf "$FAKE" && mkdir -p "$FAKE" && : >"$CALLS"
   # shellcheck disable=SC2086 # split on purpose: each word is an argument
   if "$repo/scripts/check-ios-launch" $args >/dev/null 2>&1; then fail "check-ios-launch accepted the arguments '$args'"; fi
   [ -s "$CALLS" ] && fail "check-ios-launch built or launched with the arguments '$args': $(cat "$CALLS")"
 done
-pass "check-ios-launch rejects no argument, an unknown option and two arguments, before building"
+pass "check-ios-launch rejects no argument, an unknown option, extra arguments and --generated without a hash or --build, before building"
 
 # --- the launch after --build ---------------------------------------------------------------------------------
 
@@ -276,3 +286,60 @@ grep -q '^xcodebuild ' "$CALLS" && fail "the launch rebuilt, so this case tests 
 grep -qF "which the app doesn't embed" <<<"$out" || fail "the check didn't name the framework the reused app doesn't embed: $out"
 grep -q '^simctl launch ' "$CALLS" && fail "the check launched a reused app that loads a framework it doesn't embed"
 pass "a launch that skips the build still fails an app that loads a framework it doesn't embed"
+
+# --- --build --generated: the caller generated the project --------------------------------------------------------
+
+PROJECT_RESOLVED="$repo/ios/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+
+# By hand, from a fresh clone: a plain --build generates the project and copies the pins into it itself.
+rm -rf "$repo/ios/Pillar.xcodeproj"
+run pass yes stays --build
+[ "$status" = 0 ] || fail "--build with no project generated yet exited $status: $out"
+grep -qxF generate-ios-project "$CALLS" || fail "--build without --generated didn't generate the project: $(cat "$CALLS")"
+cmp -s "$repo/ios/Package.resolved" "$PROJECT_RESOLVED" || fail "--build without --generated didn't copy ios/Package.resolved into the project"
+pass "--build without --generated, as from a fresh clone, generates the project and copies the pins into it"
+
+# --inputs prints the hash a --build stamps, and needs no build tool.
+hash=$(PATH=/usr/bin:/bin "$repo/scripts/check-ios-launch" --inputs)
+[ -n "$hash" ] && [ "$hash" = "$(cat "$STAMP")" ] || fail "--inputs printed '$hash', not the stamp's $(cat "$STAMP")"
+pass "--inputs prints the hash of the inputs that --build stamps"
+
+# What scripts/test-ios does: hash, generate and copy the pins, then --build --generated while its tests read the
+# project. That --build must not write the project or its pins, and a launch after it reuses the build.
+echo "the caller's copy" >"$PROJECT_RESOLVED"
+pbxproj_before=$(ls -i "$repo/ios/Pillar.xcodeproj/project.pbxproj")
+run pass yes stays --build --generated "$hash"
+[ "$status" = 0 ] || fail "--build --generated exited $status: $out"
+grep -qxF generate-ios-project "$CALLS" && fail "--build --generated generated the project again: $(cat "$CALLS")"
+[ "$(ls -i "$repo/ios/Pillar.xcodeproj/project.pbxproj")" = "$pbxproj_before" ] || fail "--build --generated rewrote project.pbxproj"
+[ "$(cat "$PROJECT_RESOLVED")" = "the caller's copy" ] || fail "--build --generated wrote the project's Package.resolved"
+grep -qF -- '-configuration Release' "$CALLS" || fail "--build --generated didn't build: $(cat "$CALLS")"
+[ "$(cat "$STAMP" 2>/dev/null)" = "$hash" ] || fail "--build --generated with the current hash wrote no stamp, or another: $out"
+again
+grep -q '^xcodebuild ' "$CALLS" && fail "the launch after --build --generated built again: $(cat "$CALLS")"
+grep -qF 'check-ios-launch: passed' <<<"$out" || fail "the launch after --build --generated didn't pass: $out"
+pass "--build --generated builds without writing the project or its pins, stamps the build, and the launch reuses it"
+cp "$repo/ios/Package.resolved" "$PROJECT_RESOLVED"
+
+# An input that changed after the caller hashed and generated: the project may be older than the sources, so the
+# build is not stamped, and the launch builds (and generates) again.
+echo "// changed" >>"$repo/ios/Pillar/App.swift"
+run pass yes stays --build --generated "$hash"
+[ "$status" = 0 ] || fail "--build --generated after a change exited $status: $out"
+grep -qxF generate-ios-project "$CALLS" && fail "--build --generated after a change generated the project: $(cat "$CALLS")"
+[ ! -e "$STAMP" ] || fail "--build --generated with a hash the inputs no longer match wrote a stamp"
+grep -qF 'writes no stamp' <<<"$out" || fail "--build --generated didn't say it writes no stamp: $out"
+again
+grep -q '^xcodebuild ' "$CALLS" || fail "the launch after an unstamped --build --generated didn't build: $(cat "$CALLS")"
+grep -qxF generate-ios-project "$CALLS" || fail "the launch that built didn't generate the project first: $(cat "$CALLS")"
+sed -i.bak '$d' "$repo/ios/Pillar/App.swift" && rm -f "$repo/ios/Pillar/App.swift.bak"
+run pass yes stays --build --generated unknown
+[ ! -e "$STAMP" ] || fail "--build --generated with a hash that matches nothing wrote a stamp"
+pass "--build --generated with a hash the inputs no longer match writes no stamp, so the launch builds again"
+
+rm -rf "$repo/ios/Pillar.xcodeproj"
+run pass yes stays --build --generated "$hash"
+[ "$status" != 0 ] || fail "--build --generated with no project passed: $out"
+grep -qF 'ios/Pillar.xcodeproj or its Package.resolved is missing' <<<"$out" || fail "--build --generated didn't say the project is missing: $out"
+grep -q '^xcodebuild \|^generate-ios-project' "$CALLS" && fail "--build --generated with no project built or generated: $(cat "$CALLS")"
+pass "--build --generated with no project generated fails, without generating one"
