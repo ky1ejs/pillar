@@ -20,43 +20,24 @@ final class ReportTests: XCTestCase {
         add(attachment)
     }
 
-    private var mark = Date()
-    private var laps: [String] = []
-    private func lap(_ name: String) {
-        let now = Date()
-        laps.append(String(format: "PILLAR96-TIMING %@ %.2f", name, now.timeIntervalSince(mark)))
-        mark = now
-    }
-
     @MainActor
     func testAReportFromSettingsReachesTheService() throws {
-        mark = Date()
-        defer {
-            let a = XCTAttachment(string: laps.joined(separator: "\n"))
-            a.name = "report-timings.txt"
-            a.lifetime = .keepAlways
-            add(a)
-        }
         let app = SharedApp.start(auth: "signed-in")
-        lap("start")
         let settings = app.buttons["settings-button"]
         XCTAssertTrue(settings.appears(within: 15))
         let stub = element(app, "stub-report-service")
         XCTAssertTrue(stub.appears(within: 10))
         XCTAssertEqual(stub.label, "reports=0")
         settings.tap()
-        lap("settings-appeared+stub")
 
         let report = app.buttons["report-bug-button"]
         XCTAssertTrue(report.appears(within: 10), "Settings has no report button")
         report.tap()
-        lap("settings-open")
 
         // Bugger's report screen: a text box for the description, and Submit, which waits for text.
         let text = app.textViews.firstMatch
         XCTAssertTrue(text.appears(within: 10), "The report screen didn't open")
         screenshot(app, "report-screen")
-        lap("report-screen-open")
 
         // The screenshot Bugger attached, full size in its annotation screen: Settings, which covered the inbox,
         // with no black bar painted over it (mail is marked black only while it is the screen in view).
@@ -64,38 +45,30 @@ final class ReportTests: XCTestCase {
         let snapshot = try app.snapshot()
         let thumbnail = try XCTUnwrap(snapshot.thumbnailFrame(width: 120, height: 180),
                                       "The report has no attached screenshot")
-        lap("find-thumbnail")
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: thumbnail.midX, dy: thumbnail.midY)).tap()
         XCTAssertTrue(app.navigationBars["Annotate"].appears(within: 10), "The attached screenshot didn't open")
-        lap("annotate-open")
         let shot = app.screenshot()
         screenshot(app, "report-attached-screenshot")
-        lap("screenshot+attach")
         let run = try XCTUnwrap(BlackBars.longestRun(in: shot.image))
-        lap("blackbars")
         XCTAssertLessThan(run, 0.3, "The attached screenshot has a black bar \(run) of the screen wide")
         app.navigationBars["Annotate"].buttons["Cancel"].tap()
         XCTAssertTrue(text.appears(within: 10))
-        lap("cancel-annotate")
 
         text.tap()
         text.typeText("Flickers on pull")
-        lap("typing")
-        // The keyboard covers Submit until it goes. Tapping the screen's own title area would also do.
+        // The keyboard covers Submit until it goes. Slow, so the report sheet doesn't take the swipe as an attempt
+        // to close (it would then ask "Discard this report?" over Submit).
         let submit = app.buttons["Submit"]
         XCTAssertTrue(submit.appears(within: 10))
-        if !submit.isHittable { app.swipeDown() }
+        if !submit.isHittable { app.swipeDown(velocity: .slow) }
         submit.tap()
-        lap("keyboard-dismiss")
 
         XCTAssertTrue(
             stub.holds(NSPredicate(format: "label == %@", "reports=1 POST /v1/reports client=bugger"), within: 15),
             "The stub service got: \(stub.label)"
         )
-        lap("submit-reaches-stub")
         XCTAssertTrue(text.disappears(within: 10), "The report screen stayed open")
-        lap("screen-closes")
     }
 }
 
@@ -106,6 +79,7 @@ enum BlackBars {
         guard let cgImage = image.cgImage else { return nil }
         let width = cgImage.width, height = cgImage.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        // Draw inside `withUnsafeMutableBytes`: the pointer is valid for the whole draw, not just the `CGContext` call.
         let drawn = pixels.withUnsafeMutableBytes { buffer in
             guard let context = CGContext(
                 data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
@@ -115,23 +89,18 @@ enum BlackBars {
             return true
         }
         guard drawn else { return nil }
-        // The test target is built unoptimised, where indexing an array is a call per pixel; a raw pointer is not.
-        let longest = pixels.withUnsafeBufferPointer { p -> Int in
-            var longest = 0
-            for y in 0..<height {
-                var run = 0
-                var i = y * width * 4
-                for _ in 0..<width {
-                    if p[i] < 8, p[i + 1] < 8, p[i + 2] < 8 {
-                        run += 1
-                        if run > longest { longest = run }
-                    } else {
-                        run = 0
-                    }
-                    i += 4
+        var longest = 0
+        for y in 0..<height {
+            var run = 0
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                if pixels[i] < 8, pixels[i + 1] < 8, pixels[i + 2] < 8 {
+                    run += 1
+                    longest = max(longest, run)
+                } else {
+                    run = 0
                 }
             }
-            return longest
         }
         return Double(longest) / Double(width)
     }
