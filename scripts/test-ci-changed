@@ -87,6 +87,7 @@ scripts/test-scripts|
 scripts/test-ci-changed|
 scripts/test-testflight|
 scripts/test-test-ios|
+scripts/test-check-ios-launch|
 scripts/test-ios.test.cjs|
 scripts/test-check-lfs|
 scripts/testflight|

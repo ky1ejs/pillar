@@ -122,6 +122,10 @@ grep -qF 'ok: the Release build stays running with the stand-in config' <<<"$out
 grep -qF 'ok: the Release build stays running with the placeholder config' <<<"$out" || fail "no placeholder launch: $out"
 grep -qF 'PillarGoogleURLScheme -string pillar-sign-in-not-configured' "$CALLS" \
   || fail "the placeholder launch didn't set the placeholder config: $(cat "$CALLS")"
+installs=$(grep '^simctl install ' "$CALLS")
+[[ $(sed -n 1p <<<"$installs") == */Release-iphonesimulator/Pillar.app ]] \
+  && [[ $(sed -n 2p <<<"$installs") == */placeholder/Pillar.app ]] \
+  || fail "the launches didn't install the Release build, then its placeholder copy: $installs"
 pass "a Release build that embeds every framework it loads and stays running passes, launched with both configs"
 
 # The simulator boots after the Release build, not alongside it, and each launch starts from a fresh install.
