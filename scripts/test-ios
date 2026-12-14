@@ -210,9 +210,11 @@ CACHE_SETTINGS=(COMPILATION_CACHE_ENABLE_CACHING=YES "COMPILATION_CACHE_CAS_PATH
 
 # Runs one xcodebuild action with the project's arguments. The pins are on every call, so none re-resolves.
 xcodebuild_action() {
-  local action=$1
+  local action=$1 timing=()
   shift
-  xcodebuild "$action" \
+  # The build's time by task type, printed after the tests from the raw log, as xcbeautify drops it.
+  [ "$action" != build-for-testing ] || timing=(-showBuildTimingSummary)
+  xcodebuild "$action" ${timing[@]+"${timing[@]}"} \
     -project "$IOS/Pillar.xcodeproj" \
     -scheme Pillar \
     -destination "platform=iOS Simulator,id=$SIM_UDID" \
@@ -308,6 +310,9 @@ BUILD_LOG="$BUILD/xcodebuild-build-for-testing.log"
 if [ -f "$BUILD_LOG" ]; then
   # Cacheable tasks are compiles and module builds; "Cache hit" and "Cache miss" end each one's output.
   log "compilation cache, build for testing: $(grep -c '^Cache hit$' "$BUILD_LOG" || true) cacheable tasks replayed from the cache, $(grep -c '^Cache miss$' "$BUILD_LOG" || true) run"
+  # The eight task types that took longest, in seconds summed over the tasks, which run in parallel.
+  log "build for testing, time by task type: $(sed -n '/^Build Timing Summary$/,$p' "$BUILD_LOG" \
+    | grep -E '^[A-Za-z].* \| [0-9.]+ seconds$' | head -8 | sed -E 's/ \| ([0-9.]+) seconds$/ \1 s/' | paste -sd ';' - || true)"
 fi
 
 # Tests on a simulator can't print to this log, so a test that measures something (the cold launch to a usable inbox,
