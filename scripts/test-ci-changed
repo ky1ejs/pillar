@@ -74,6 +74,9 @@ service/main.go|service
 scripts/test-service|service
 scripts/build|service
 .github/workflows/image.yml|service
+scripts/dead-code|service
+scripts/test-dead-code|service
+.github/workflows/dead-code.yml|service
 ios/App.swift|ios
 scripts/test-ios|ios
 scripts/generate-ios-project|ios
@@ -98,7 +101,7 @@ scripts/engineering/check-apple-project.sh|
 EOF
 
 # A script no pattern names selects every target, until someone maps it; a docs-only change still selects none.
-expect "a new, unmapped script" "service ios" "$BASE" "$(change scripts/dead-code)"
+expect "a new, unmapped script" "service ios" "$BASE" "$(change scripts/unmapped-example)"
 expect "scripts/check-ios-launch alone" "ios" "$BASE" "$(change scripts/check-ios-launch)"
 expect "a docs-only change under docs/" "" "$BASE" "$(change docs/decisions/0099-x.md)"
 

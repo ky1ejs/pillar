@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios,
-# scripts/ci-changed, the stale check of the app's generated API code in scripts/generate-api, the expiry logic of the
-# signing lanes in ios/fastlane, and the Git LFS check. The LFS check also runs as its own git-lfs job (decision
-# 0037). It still runs here too, until the main ruleset requires git-lfs, so an LFS failure keeps blocking merges
-# meanwhile. CI's test-scripts job runs this script; run it locally the same way.
+# scripts/ci-changed, scripts/dead-code (where Go is on PATH), the stale check of the app's generated API code in
+# scripts/generate-api, the expiry logic of the signing lanes in ios/fastlane, and the Git LFS check. The LFS check
+# also runs as its own git-lfs job (decision 0037). It still runs here too, until the main ruleset requires git-lfs,
+# so an LFS failure keeps blocking merges meanwhile. CI's test-scripts job runs this script; run it locally the same
+# way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 node --test .github/scripts/review-gate.test.cjs
@@ -11,6 +12,13 @@ scripts/test-testflight
 scripts/test-test-ios
 scripts/test-ci-changed
 scripts/test-generate-api
+# Builds deadcode and runs scripts/dead-code on a fixture module, so it needs Go. It runs only where Go is on PATH,
+# and says so where it doesn't. CI runs it in the dead-code-service job, which sets up Go.
+if command -v go >/dev/null; then
+  scripts/test-dead-code
+else
+  echo "skipped: scripts/test-dead-code (no Go on PATH)"
+fi
 # Standard library and minitest only, so any Ruby runs it, with no bundle: the runner's own on CI.
 ruby ios/fastlane/test/signing_test.rb
 scripts/test-check-lfs

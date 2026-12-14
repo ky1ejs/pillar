@@ -32,7 +32,7 @@ targets_for() {
     api/* | scripts/generate-api | scripts/ci-changed | .github/workflows/ci.yml | .tool-versions | .gitattributes)
       echo "service ios" ;;
     # The service, its scripts, and the workflow that builds its image.
-    service/* | scripts/test-service | scripts/build | .github/workflows/image.yml)
+    service/* | scripts/test-service | scripts/build | .github/workflows/image.yml | scripts/dead-code | scripts/test-dead-code | .github/workflows/dead-code.yml)
       echo "service" ;;
     # The app, its scripts and its Xcode release. apple-project doesn't use this mapping: it reads every workflow
     # and files anywhere in the repo, so it runs on every change.
