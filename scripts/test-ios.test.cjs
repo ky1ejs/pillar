@@ -33,7 +33,7 @@ function otherScripts(dir = realScripts, rel = '') {
   });
 }
 
-function run(uiFailsTwice, withRetry = false) {
+function run(uiFailsTwice, withRetry = false, withAttachment = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
   fs.mkdirSync(path.join(dir, 'root', 'scripts'), { recursive: true });
@@ -65,6 +65,13 @@ case "$*" in
   "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone"}]}]}' ;;
   "simctl create"*) echo FAKE-UDID ;;
   "xcresulttool get test-results tests"*) cat "${results}" ;;
+  "xcresulttool export attachments"*)
+    # Only the UI run's bundle has an attachment, as the cold launch time's is.
+    if [ "${withAttachment}" = true ] && [[ "$*" == *UITestResults.xcresult* ]]; then
+      out="\${@: -1}"
+      echo "cold launch 123 ms" > "\$out/a.txt"
+      echo '[{"testIdentifier":"InboxTests/testCold()","attachments":[{"exportedFileName":"a.txt"},{"exportedFileName":"b.png"}]}]' > "\$out/manifest.json"
+    fi ;;
   "simctl bootstatus"*) echo "booted" >> "${calls}" ;;
 esac
 exit 0`);
@@ -119,6 +126,20 @@ test('says which UI tests ran again even when one fails both runs, and still fai
   const { result } = run(1, true);
   assert.notStrictEqual(result.status, 0);
   assert.ok(result.stderr.includes('UI tests that ran again after a failure: testFlaky()'), result.stderr);
+});
+
+test('prints a UI test\'s text attachments, from the UI run\'s bundle, when the run passes', () => {
+  const { result } = run(0, true, true);
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(result.stderr.includes('test-ios: InboxTests/testCold(): cold launch 123 ms'), result.stderr);
+  assert.ok(!result.stderr.includes('b.png'), 'a screenshot was printed');
+});
+
+test('prints the text attachments when a UI test fails after its retry, and still fails with its status', () => {
+  const { result, log } = run(1, true, true);
+  assert.strictEqual(result.status, 65, result.stderr);
+  assert.ok(result.stderr.includes('test-ios: InboxTests/testCold(): cold launch 123 ms'), result.stderr);
+  assert.ok(!log.some((l) => l.startsWith('check-ios-launch')), 'a failed run still launched the Release build');
 });
 
 test('leaves the checkout\'s own ios/build alone', () => {
