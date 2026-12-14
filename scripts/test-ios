@@ -196,7 +196,17 @@ fi
 
 UNIT_RESULT="$BUILD/TestResults.xcresult"
 UI_RESULT="$BUILD/UITestResults.xcresult"
-rm -rf "$UNIT_RESULT" "$UI_RESULT"
+rm -rf "$UNIT_RESULT" "$UI_RESULT" "$BUILD"/xcodebuild-*.log
+
+# Xcode's compilation cache (decision 0050): each compile task's output is stored under a hash of its inputs, and a
+# task whose inputs match is replayed from the store instead of compiled. A fresh checkout gives every source a new
+# modification time, so Xcode reruns every compile task even in a restored DerivedData; the cache serves the ones
+# whose sources didn't change. The store is outside DerivedData so CI caches it on its own, and the launch check's
+# Release build shares it. The limit stops it growing for good: Xcode prunes it to what recent builds used. The
+# remarks print "Cache hit" or "Cache miss" after each cacheable task, which the count after the tests reads. Keep these
+# in step with scripts/check-ios-launch's.
+CACHE_SETTINGS=(COMPILATION_CACHE_ENABLE_CACHING=YES "COMPILATION_CACHE_CAS_PATH=$BUILD/CompilationCache"
+  COMPILATION_CACHE_LIMIT_SIZE=2G COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES)
 
 # Runs one xcodebuild action with the project's arguments. The pins are on every call, so none re-resolves.
 xcodebuild_action() {
@@ -209,12 +219,13 @@ xcodebuild_action() {
     -derivedDataPath "$BUILD/DerivedData" \
     -onlyUsePackageVersionsFromResolvedFile \
     -disableAutomaticPackageResolution \
+    "${CACHE_SETTINGS[@]}" \
     "$@"
 }
 
 run_xcodebuild() {
   # xcbeautify drops the resolver's error, so keep xcodebuild's own output and print that error if the run fails.
-  local raw="$BUILD/xcodebuild.log"
+  local raw="$BUILD/xcodebuild-$1.log"
   mkdir -p "$BUILD" # a fresh clone has no ios/build yet, and tee can't open its log without it
   if command -v xcbeautify >/dev/null; then
     xcodebuild_action "$@" 2>&1 | tee "$raw" | xcbeautify --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)" \
@@ -291,6 +302,13 @@ TEST_PID=$!
 TEST_STATUS=0
 wait "$TEST_PID" || TEST_STATUS=$?
 TEST_PID=""
+
+# What the compilation cache served in the build for testing, from xcodebuild's own log (kept when xcbeautify runs).
+BUILD_LOG="$BUILD/xcodebuild-build-for-testing.log"
+if [ -f "$BUILD_LOG" ]; then
+  # Cacheable tasks are compiles and module builds; "Cache hit" and "Cache miss" end each one's output.
+  log "compilation cache, build for testing: $(grep -c '^Cache hit$' "$BUILD_LOG" || true) cacheable tasks replayed from the cache, $(grep -c '^Cache miss$' "$BUILD_LOG" || true) run"
+fi
 
 # Tests on a simulator can't print to this log, so a test that measures something (the cold launch to a usable inbox,
 # a UI test's) attaches its numbers as a .txt file. Print those from both result bundles, pass or fail, since a

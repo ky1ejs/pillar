@@ -131,7 +131,9 @@ jobs:
         if: steps.app.outputs.selected
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
+          # "compilation-cache": DerivedData built with the compilation cache on (decision 0050). Xcode rebuilds a
+          # DerivedData built without it from scratch, so an older entry only restores the packages' checkouts.
+          key: test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-compilation-cache-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
           restore-keys: |
             test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-
           path: |
@@ -141,9 +143,39 @@ jobs:
             ios/build/LaunchCheck/DerivedData
             !ios/build/LaunchCheck/DerivedData/Logs
             !ios/build/LaunchCheck/DerivedData/Index.noindex
+      # Xcode's compilation cache (decision 0050): the store in ios/build/CompilationCache that scripts/test-ios and
+      # scripts/check-ios-launch build with. A fresh checkout gives every source a new modification time, so Xcode
+      # reruns every compile task even in the restored DerivedData; the store replays each one whose inputs match an
+      # earlier run's. Unlike the build cache above, it is saved as the code changes: a run restores this branch's
+      # newest store, or else main's newest, and saves at most one store per branch per UTC day. The key ends in the
+      # branch and the date, and a run that restored its exact key saves nothing. The scripts cap the store at 2 GB.
+      - name: Name the compilation cache
+        id: compilation-cache-key
+        if: steps.app.outputs.selected
+        env:
+          REF: ${{ github.ref }}
+          XCODE: ${{ hashFiles('.xcode-version') }}
+        run: echo "key=test-ios-cas-${RUNNER_OS}-xcode-${XCODE}-${REF}-$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - name: Restore the compilation cache
+        id: compilation-cache
+        if: steps.app.outputs.selected
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.compilation-cache-key.outputs.key }}
+          restore-keys: |
+            test-ios-cas-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-${{ github.ref }}-
+            test-ios-cas-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-refs/heads/main-
+          path: ios/build/CompilationCache
       - name: Build and test
         if: steps.app.outputs.selected
         run: scripts/test-ios
+      # Saved after failed tests too: what the build compiled is as good as on a passing run.
+      - name: Save the compilation cache
+        if: steps.app.outputs.selected && !cancelled() && steps.compilation-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.compilation-cache-key.outputs.key }}
+          path: ios/build/CompilationCache
       # Saved only when no cache had this exact key, so a run whose key is unchanged skips the upload.
       - name: Save the build cache
         if: steps.app.outputs.selected && steps.build-cache.outputs.cache-hit != 'true'

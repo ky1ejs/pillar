@@ -5,7 +5,8 @@
 # --build builds and checks the frameworks without a simulator; that a launch after --build skips the build only
 # while the stamp --build wrote matches the inputs, and still checks the frameworks and launches; that --build
 # --generated never generates the project or writes its pins, and stamps the build only while the inputs still hash to
-# what the caller passed; and that it rejects wrong arguments. It can't check what only the real tools do: that dyld stops an app missing a framework, or how long a simulator takes.
+# what the caller passed; that the Release build uses the compilation cache scripts/test-ios uses and counts what it
+# replayed (decision 0050); and that it rejects wrong arguments. It can't check what only the real tools do: that dyld stops an app missing a framework, or how long a simulator takes.
 #
 # Needs bash. scripts/test-scripts runs it. Exits 1 on the first failed check.
 #
@@ -62,6 +63,8 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$dd" ] || { echo "no -derivedDataPath" >&2; exit 1; }
 [ "$(cat "$FAKE/build")" = pass ] || { echo "error: the stand-in build failed"; exit 65; }
+# What COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS makes the real one print after each cacheable task.
+printf 'SwiftCompile a\nCache hit\nSwiftCompile b\nCache miss\nSwiftCompile c\nCache hit\n'
 app="$dd/Build/Products/Release-iphonesimulator/Pillar.app"
 rm -rf "$app"
 mkdir -p "$app/Frameworks"
@@ -343,3 +346,14 @@ run pass yes stays --build --generated "$hash"
 grep -qF 'ios/Pillar.xcodeproj or its Package.resolved is missing' <<<"$out" || fail "--build --generated didn't say the project is missing: $out"
 grep -q '^xcodebuild \|^generate-ios-project' "$CALLS" && fail "--build --generated with no project built or generated: $(cat "$CALLS")"
 pass "--build --generated with no project generated fails, without generating one"
+
+# The Release build uses the compilation cache in the store scripts/test-ios uses (decision 0050), and says how many
+# cacheable tasks it replayed from it.
+run pass yes stays --build
+[ "$status" = 0 ] || fail "--build exited $status: $out"
+grep '^xcodebuild ' "$CALLS" | grep -F "COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH=$repo/ios/build/CompilationCache" \
+  | grep -qF 'COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES' \
+  || fail "the Release build didn't use the compilation cache in ios/build/CompilationCache: $(cat "$CALLS")"
+grep -qF 'check-ios-launch: built; compilation cache: 2 cacheable tasks replayed from the cache, 1 run' <<<"$out" \
+  || fail "the build didn't count its cache hits and misses: $out"
+pass "the Release build uses the compilation cache scripts/test-ios uses, and counts what it replayed"
