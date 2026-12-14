@@ -78,13 +78,45 @@ public struct GmailErrorReason: Sendable, Equatable, CustomStringConvertible {
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
 
     /// Gmail's error body, with only the fields kept. `message`, `errors[].message` and `details[].metadata` are
-    /// never decoded.
+    /// never decoded. Each field is read on its own, so one that is missing or of the wrong type (a number for a
+    /// reason, an object for a list) loses only itself, never the codes beside it.
     private struct Body: Decodable {
         struct Error: Decodable {
-            struct Item: Decodable { var reason: String? }
+            struct Item: Decodable {
+                var reason: String?
+
+                init(from decoder: any Decoder) throws {
+                    let container = try? decoder.container(keyedBy: CodingKeys.self)
+                    reason = try? container?.decodeIfPresent(String.self, forKey: .reason)
+                }
+
+                private enum CodingKeys: String, CodingKey { case reason }
+            }
+
             var errors: [Item]?
             var status: String?
             var details: [Item]?
+
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                errors = Self.items(container, .errors)
+                status = try? container.decodeIfPresent(String.self, forKey: .status)
+                details = Self.items(container, .details)
+            }
+
+            /// The list's items, each read leniently; nil if the field isn't a list.
+            private static func items(_ container: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> [Item]? {
+                guard var list = try? container.nestedUnkeyedContainer(forKey: key) else { return nil }
+                var items: [Item] = []
+                while !list.isAtEnd {
+                    // Item's decoder never throws, so each element is consumed and the loop moves on.
+                    guard let item = try? list.decode(Item.self) else { break }
+                    items.append(item)
+                }
+                return items
+            }
+
+            private enum CodingKeys: String, CodingKey { case errors, status, details }
         }
 
         var error: Error

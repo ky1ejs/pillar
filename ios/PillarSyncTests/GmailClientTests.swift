@@ -133,6 +133,25 @@ struct GmailClientTests {
         #expect(reason.description == "PERMISSION_DENIED, ACCESS_TOKEN_SCOPE_INSUFFICIENT")
     }
 
+    /// A field of the wrong type loses only itself: the well-formed codes beside it are kept.
+    @Test func aWronglyTypedFieldLosesOnlyItself() {
+        let numberReason = #"""
+            {"error":{"status":"PERMISSION_DENIED","errors":[{"reason":"accessNotConfigured"}],
+            "details":[{"reason":7},{"reason":"SERVICE_DISABLED"}]}}
+            """#
+        #expect(GmailErrorReason.parse(Data(numberReason.utf8)) == GmailErrorReason(
+            reason: "accessNotConfigured", status: "PERMISSION_DENIED", details: ["SERVICE_DISABLED"]))
+
+        let oddShapes = #"""
+            {"error":{"status":5,"errors":"not a list","details":[3,{"reason":{}},{"reason":"SERVICE_DISABLED"}]}}
+            """#
+        let reason = GmailErrorReason.parse(Data(oddShapes.utf8))
+        #expect(reason == GmailErrorReason(details: ["SERVICE_DISABLED"]))
+        #expect(reason?.kind == .apiDisabled)
+
+        #expect(GmailErrorReason.parse(Data(#"{"error":"not an object"}"#.utf8)) == nil)
+    }
+
     @Test func aBodyWithNoCodeKeepsOnlyTheStatus() async throws {
         let bare = FakeGmail()
         bare.fail("profile", with: [403])
