@@ -265,9 +265,11 @@ func (f *Server) getMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "notFound")
 		return
 	}
+	// Gmail matches metadataHeaders without regard to case, so a message's
+	// "List-ID" answers a request for "List-Id".
 	headers := []gmail.Header{}
 	for _, h := range m.Headers {
-		if slices.Contains(q["metadataHeaders"], h.Name) {
+		if slices.ContainsFunc(q["metadataHeaders"], func(n string) bool { return strings.EqualFold(n, h.Name) }) {
 			headers = append(headers, h)
 		}
 	}

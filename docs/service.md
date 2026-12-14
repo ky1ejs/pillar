@@ -20,7 +20,7 @@
 | `PILLAR_POLL_INTERVAL` | `30s` | How often the change feed polls Gmail, as a Go duration of at least `1s`. |
 | `PILLAR_FEED_MAX_ATTEMPTS` | `5` | How many non-retryable failures one message gets before the change feed skips it, a whole number of at least 1. |
 | `PILLAR_VIP_FILE` | `/data/vip.md` | The VIP list for the [notification rules](#notification-rules), in Keep.md's format. A missing file is an empty list. |
-| `PILLAR_DIGEST_LABEL` | `Digest` | The name of the Gmail label whose mail the notification rules ignore (D6). |
+| `PILLAR_DIGEST_LABEL` | `Digest` | The name of the Gmail label whose mail the notification rules keep silent when it is already on a message (D6, decision 0045). |
 
 A value that doesn't parse stops the service at start with an error naming the variable. Sign-in's variables are under [Sign-in](#sign-in), the APNs key's under [Pushes](#pushes), and the reports folder and Orca key under [Bug reports](#bug-reports).
 
@@ -83,7 +83,7 @@ One SQLite file at `PILLAR_DB_PATH` (`service/internal/store`). The service appl
 
 1. With no stored history id, it stores the mailbox's current one and hands on nothing, so a first start never replays old mail.
 2. Otherwise it pages through `history.list` (message additions only) from the stored id.
-3. For each message added with the `INBOX` label, and not handed on before, it reads the message's metadata (`From`, `To`, `Cc`, `Subject`, `Date`, `List-Id` and the label ids; never a body) and, if it is still in the inbox, hands it on.
+3. For each message added with the `INBOX` label, and not handed on before, it reads the message's metadata (the label ids and only the headers the [notification rules](#notification-rules) read: `From`, `Subject`, `List-Id`, `List-Unsubscribe`, `Precedence` and `Auto-Submitted`; never a body) and, if it is still in the inbox, hands it on.
 4. Only after every message is handled does it store the new history id, and then the poll's start: the time it began, as `feed.passed_at`, and the number in the event order it took when it began, as `feed.passed_seq`. A failed handler stops the poll; the next one offers that message again.
 
 A 404 from `history.list` means the stored id is older than Gmail keeps: the feed stores the current id and hands on nothing from the gap, and stores when it began doing so as `feed.passed_at` and `feed.passed_seq`. A network error, a 429, a 5xx, a 401 that a fresh token did not cure, a rate-limit 403, or a failure to get an access token that is not a sign-out (Google's token endpoint answering 5xx or unreachable, or refusing the client) waits 5 seconds, doubling to at most 5 minutes, before the next try, and logs one warning per try. While signed out (sign-in off, or no usable token) each poll gets `token.ErrSignedOut`; the feed makes no request and waits for the next interval or, when sign-in is on, for a sign-in to store a token (`auth.Session.Wait`), whichever comes first.
@@ -101,18 +101,28 @@ The rules run in this order, and the first that matches decides:
 | # | Rule | Level | Reason code | Why |
 |---|---|---|---|---|
 | 1 | The sender is muted | silent | `muted` | FR-8: nothing overrides "less like this". |
-| 2 | The message carries the digest label (`PILLAR_DIGEST_LABEL`) | silent | `digest` | D6: the digest labeller's mail is ignored. |
+| 2 | The message already carries the digest label (`PILLAR_DIGEST_LABEL`) | silent | `digest` | D6: an extra signal when the digest labeller has run; nothing waits for it (decision 0045). |
 | 3 | The message carries `SENT` | silent | `own_mail` | Mail the account sent itself, such as a note to self. |
 | 4 | The sender is on the VIP list | time-sensitive | `vip` | DR rule 1, FR-2. |
-| 5 | Another message in its thread carries `SENT` | time-sensitive | `thread_reply` | DR rule 1, FR-2: a reply in a thread the account wrote in. |
-| 6 | The account has sent mail to the sender | normal | `wrote_to` | DR rule 2, FR-3. |
+| 5 | Another message in its thread carries `SENT`, and the message has no `Auto-Submitted` signal | time-sensitive | `thread_reply` | DR rule 1, FR-2: a reply in a thread the account wrote in. |
+| 6 | The account has sent mail to the sender, and the message is not bulk mail (no signal of rules 9 to 13) | normal | `wrote_to` | DR rule 2, FR-3. |
 | 7 | The subject names a sign-in code | normal | `sign_in_code` | DR rule 3's exception, FR-4. |
 | 8 | The subject names a booking | normal | `booking` | DR rule 3's exception, FR-4. |
 | 9 | Promotions, Social, Forums or Updates | silent | `bulk_category` | DR rule 3, FR-4. |
-| 10 | A no-reply sender | silent | `no_reply` | DR rule 3, FR-4. |
-| 11 | Anything else | silent | `no_rule` | FR-1: only mail a rule passes notifies. |
+| 10 | A `List-Id` or `List-Unsubscribe` header | silent | `list_header` | Bulk mail, decision 0045. |
+| 11 | `Precedence: bulk`, `list` or `junk` | silent | `bulk_precedence` | Bulk mail, decision 0045. |
+| 12 | `Auto-Submitted` with any value but `no` | silent | `auto_submitted` | Bulk mail, decision 0045. |
+| 13 | A no-reply sender | silent | `no_reply` | DR rule 3, FR-4. |
+| 14 | Anything else | silent | `no_rule` | FR-1: only mail a rule passes notifies. |
 
-Gmail's `IMPORTANT` label counts for nothing (D7). Rules 1 to 3 come first so that a muted, digest or own message is silent whoever sent it. Rules 4 to 6 come before the bulk rules (9 and 10), so a VIP or a known sender is heard even from a bulk category. The exceptions (7 and 8) apply to any mail that reaches them, not only bulk mail.
+Gmail's `IMPORTANT` label counts for nothing (D7). Rules 1 to 3 come first so that a muted, labelled digest or own message is silent whoever sent it. Rules 9 to 13 are the bulk signals: a message that carries any of them is bulk mail, and the first it carries names the reason. The service reads them from the message itself, in the metadata the change feed already fetched, so whether a message is bulk never depends on the homelab digest labeller having run (decision 0045). `TestBulkCorpus` in `service/internal/rules/rules_test.go` is their specification, with rows both ways for each signal, and `TestDocsRuleOrder` checks this table against the code's order.
+
+How each rule before them combines with the bulk signals:
+
+- **VIP (rule 4):** beats every bulk signal. The owner named the sender, so a VIP's newsletter is time-sensitive too.
+- **Thread reply (rule 5):** beats the list headers, `Precedence`, the bulk categories and a no-reply sender, so a mailing list reply in a thread the account wrote in is time-sensitive. A message with an `Auto-Submitted` signal, such as an out-of-office reply, is no reply from a person: it skips rule 5 and goes on to the rules after it.
+- **Has written to (rule 6):** only for mail with no bulk signal. A newsletter or digest from a sender the account once wrote to, in any category, stays silent; so does that sender's mail in Promotions, Social, Forums or Updates. Bulk mail skips the sent-mail search entirely.
+- **Sign-in codes and bookings (rules 7 and 8):** beat every bulk signal, as they always beat the bulk categories: a code from a no-reply sender with `List-Unsubscribe` and `Auto-Submitted: auto-generated` still alerts.
 
 - **Sender:** the address in `From` as Go's `net/mail` parses it, lower-cased. A `From` with no address matches no sender rule. Mute, the VIP list and the `sent_to` cache take any address, such as `pat.o'brien@example.com`; only the search below asks for a plain address (letters, digits and `._%+=-` before one `@` and a dotted domain).
 - **VIP list:** a file at `PILLAR_VIP_FILE` in the format of homelab's Keep.md (D8). Only Markdown list items count (`- `, `* ` or `+ `), each one bare address (as `net/mail` reads it, so an apostrophe is fine) or one `@domain`, which covers the domain's subdomains too; other lines are prose. Items that are neither are counted in a warning. Each message checks the file's size and modification time and reads it again when either changed, so an edit takes effect without a restart. A missing file is an empty list, logged once until it appears; a file over 64 KiB or not a plain file is an empty list too, logged once per change.
@@ -127,7 +137,8 @@ Gmail's `IMPORTANT` label counts for nothing (D7). Rules 1 to 3 come first so th
   - *Real mail that stays silent:* a code worded in a way the rules don't take (`Your Example sign-on code`, `Your code is 55-21-90`, `Example verification: 482913`); a PIN or password with no purpose word (`Your Example PIN is 4829`); a code or booking from a brand, place or event whose name the rules read as an offer or as naming something other than a sign-in (`Your Example Rewards code is 482913`, `Your hotel in Sale is confirmed`, `Your sale-room code is 4829`); a booking that quotes an offer (`Booking confirmed - save 10% next time`); and a booking whose words for the thing and for what happened are missing from the rules' lists, far apart, or in an order the rules don't take (`Your Example Rail journey is delayed`, `Your stay's been extended`, `Your table for 4 on Saturday has been cancelled`, `Confirmed booking: Example Inn`).
   - *Token shapes:* punctuation or a hyphen inside or stuck to a word, or an unusual currency format can change whether a phrase is seen; the list may not be complete. `to save` at the end of the subject, or before `on`, is read as an offer, so `Your boarding pass is ready to save` and `Your boarding pass is ready to save on your phone` stay silent; both are corpus rows.
 - **No-reply senders:** the address's local part, or one of its `-`, `_`, `.` or `+` separated parts, is `noreply`, `no-reply`, `no_reply`, `no.reply`, `donotreply` or `do-not-reply` (with any of those separators).
-- **Digest label:** matched by name, without regard to case, among the mailbox's user labels. Its id is looked up at most once an hour, so a label made or renamed takes effect within the hour. The rule sees only a label already on the message when the feed first reads it; the digest labeller runs on a timer, so it often hasn't labelled new mail yet, and this is tracked as an open question (D6).
+- **Bulk headers (rules 10 to 12):** header names match without regard to case, as Gmail matches them. `List-Id` and `List-Unsubscribe` count when present with any value that is not blank. `Precedence` counts when its value, trimmed and ignoring case, is `bulk`, `list` or `junk`; other values, such as `first-class`, don't. `Auto-Submitted` (RFC 3834) counts when its value before any `;`, trimmed and ignoring case, is anything but `no`: `auto-generated`, `auto-replied` and `auto-notified` count.
+- **Digest label:** matched by name, without regard to case, among the mailbox's user labels. Its id is looked up at most once an hour, so a label made or renamed takes effect within the hour. The rule sees only a label already on the message when the feed first reads it. The digest labeller runs on a timer, so new mail often has no label yet; the bulk signals of rules 9 to 13 decide that mail instead, so the rule is an extra signal and no rule waits for it.
 - **Muting:** `Rules.MuteSender` adds a sender to `muted_senders`. [`POST /v1/mute`](#post-v1mute) calls it.
 
 A Gmail or store error leaves the message with the change feed, which offers it again on the next poll. Only Gmail refusing with a 400 the thread or search this message asked for counts toward `PILLAR_FEED_MAX_ATTEMPTS`; a 401 or 403 is about the account's access, not the message. A store error, a failed label lookup and a Gmail error that is no answer (a network or token error) are marked `feed.Transient`; a retryable error or a sign-out stays one through the wrapping, so the feed backs off as usual.

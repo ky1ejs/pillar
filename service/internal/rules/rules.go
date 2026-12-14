@@ -3,9 +3,12 @@
 // FR-8, D6 and D7). docs/service.md, "Notification rules", lists the rules in
 // the order they run; the first that matches decides.
 //
-// It reads only what the change feed already read (labels and the From and
-// Subject headers) plus, through the Gmail client, a thread's label ids and
-// whether a search of sent mail finds anything. It never fetches a body. A
+// It reads only what the change feed already read (labels and the headers in
+// feed.Headers: From, Subject and the bulk mail headers) plus, through the
+// Gmail client, a thread's label ids and whether a search of sent mail finds
+// anything. It never fetches a body. Whether a message is bulk mail is read
+// from the message itself (bulkSignal), so no rule waits for the homelab
+// digest labeller (decision 0045). A
 // decision carries a reason code, and only the code and the message id are
 // logged.
 package rules
@@ -52,17 +55,20 @@ func (l Level) String() string {
 type Reason string
 
 const (
-	ReasonMuted        Reason = "muted"         // FR-8: the sender is muted
-	ReasonDigest       Reason = "digest"        // D6: the message carries the digest label
-	ReasonOwnMail      Reason = "own_mail"      // the account sent it
-	ReasonVIP          Reason = "vip"           // DR rule 1: the sender is on the VIP list
-	ReasonThreadReply  Reason = "thread_reply"  // DR rule 1: the account wrote in its thread
-	ReasonWroteTo      Reason = "wrote_to"      // DR rule 2: the account has sent mail to the sender
-	ReasonSignInCode   Reason = "sign_in_code"  // DR rule 3's exception: the subject names a sign-in code
-	ReasonBooking      Reason = "booking"       // DR rule 3's exception: the subject names a booking
-	ReasonBulkCategory Reason = "bulk_category" // DR rule 3: Promotions, Social, Forums or Updates
-	ReasonNoReply      Reason = "no_reply"      // DR rule 3: a no-reply sender
-	ReasonNoRule       Reason = "no_rule"       // FR-1: no rule passed it
+	ReasonMuted          Reason = "muted"           // FR-8: the sender is muted
+	ReasonDigest         Reason = "digest"          // D6: the message carries the digest label
+	ReasonOwnMail        Reason = "own_mail"        // the account sent it
+	ReasonVIP            Reason = "vip"             // DR rule 1: the sender is on the VIP list
+	ReasonThreadReply    Reason = "thread_reply"    // DR rule 1: the account wrote in its thread
+	ReasonWroteTo        Reason = "wrote_to"        // DR rule 2: the account has sent mail to the sender
+	ReasonSignInCode     Reason = "sign_in_code"    // DR rule 3's exception: the subject names a sign-in code
+	ReasonBooking        Reason = "booking"         // DR rule 3's exception: the subject names a booking
+	ReasonBulkCategory   Reason = "bulk_category"   // DR rule 3: Promotions, Social, Forums or Updates
+	ReasonListHeader     Reason = "list_header"     // bulk: a List-Id or List-Unsubscribe header
+	ReasonBulkPrecedence Reason = "bulk_precedence" // bulk: Precedence bulk, list or junk
+	ReasonAutoSubmitted  Reason = "auto_submitted"  // bulk: Auto-Submitted other than no
+	ReasonNoReply        Reason = "no_reply"        // DR rule 3: a no-reply sender
+	ReasonNoRule         Reason = "no_rule"         // FR-1: no rule passed it
 )
 
 // Decision is what the rules decided for one message.
@@ -93,8 +99,9 @@ type Rules struct {
 	Store *store.Store
 	VIP   *VIPList
 	Log   *slog.Logger
-	// DigestLabel is the name of the label whose mail is ignored (D6);
-	// DefaultDigestLabel if empty.
+	// DigestLabel is the name of the label whose mail stays silent (D6),
+	// an extra signal when the labeller has already run; DefaultDigestLabel
+	// if empty.
 	DigestLabel string
 
 	now func() time.Time
@@ -130,11 +137,13 @@ func (r *Rules) Handle(ctx context.Context, m gmail.Message) error {
 }
 
 // Decide applies the rules to one message, in order; the first that matches
-// decides.
+// decides. The numbers are the rows of docs/service.md's table, "Notification
+// rules", which TestDocsRuleOrder keeps in step with ruleOrder.
 func (r *Rules) Decide(ctx context.Context, m gmail.Message) (Decision, error) {
 	sender := senderAddress(m.Header("From"))
+	bulk, isBulk := bulkSignal(m, sender)
 
-	// Mute comes first: nothing overrides it (FR-8).
+	// 1. Mute comes first: nothing overrides it (FR-8).
 	if sender != "" {
 		muted, err := r.Store.Muted(ctx, sender)
 		if err != nil {
@@ -144,7 +153,10 @@ func (r *Rules) Decide(ctx context.Context, m gmail.Message) (Decision, error) {
 			return Decision{Silent, ReasonMuted}, nil
 		}
 	}
-	// D6: the digest labeller's mail is ignored.
+	// 2. D6: mail the digest labeller has already labelled stays silent. It
+	// is an extra signal only: the labeller runs on a timer, so new mail
+	// rarely has the label yet, and rules 6 and 9 to 13 catch digest mail
+	// without it. No rule waits for it.
 	digest, err := r.digestLabel(ctx)
 	if err != nil {
 		return Decision{}, err
@@ -152,26 +164,33 @@ func (r *Rules) Decide(ctx context.Context, m gmail.Message) (Decision, error) {
 	if digest != "" && m.HasLabel(digest) {
 		return Decision{Silent, ReasonDigest}, nil
 	}
-	// Mail the account sent itself, such as a note to self, never alerts.
+	// 3. Mail the account sent itself, such as a note to self, never alerts.
 	if m.HasLabel("SENT") {
 		return Decision{Silent, ReasonOwnMail}, nil
 	}
 
-	// DR rule 1 (FR-2): a VIP, or a new message in a thread the account wrote in.
+	// 4. DR rule 1 (FR-2): a VIP, whatever bulk signal the message carries:
+	// the owner named the sender.
 	if sender != "" && r.VIP.Has(sender) {
 		return Decision{TimeSensitive, ReasonVIP}, nil
 	}
-	wroteInThread, err := r.wroteInThread(ctx, m)
-	if err != nil {
-		return Decision{}, err
-	}
-	if wroteInThread {
-		return Decision{TimeSensitive, ReasonThreadReply}, nil
+	// 5. DR rule 1 (FR-2): a new message in a thread the account wrote in,
+	// list mail too, unless a machine sent it (Auto-Submitted), such as an
+	// out-of-office reply.
+	if !automated(m) {
+		wroteInThread, err := r.wroteInThread(ctx, m)
+		if err != nil {
+			return Decision{}, err
+		}
+		if wroteInThread {
+			return Decision{TimeSensitive, ReasonThreadReply}, nil
+		}
 	}
 
-	// DR rule 2 (FR-3): a sender the account has written to. Gmail's
+	// 6. DR rule 2 (FR-3): a sender the account has written to, unless the
+	// message is bulk mail, such as that sender's newsletter. Gmail's
 	// IMPORTANT label counts for nothing here or anywhere (D7).
-	if sender != "" {
+	if sender != "" && !isBulk {
 		wrote, err := r.wroteTo(ctx, sender)
 		if err != nil {
 			return Decision{}, err
@@ -181,20 +200,58 @@ func (r *Rules) Decide(ctx context.Context, m gmail.Message) (Decision, error) {
 		}
 	}
 
-	// DR rule 3 (FR-4): sign-in codes and bookings notify; bulk categories
-	// and no-reply senders stay silent.
+	// 7 and 8. DR rule 3's exceptions (FR-4): sign-in codes and bookings
+	// notify, bulk mail too.
 	if reason, ok := exception(m.Header("Subject")); ok {
 		return Decision{Normal, reason}, nil
 	}
-	switch {
-	case slices.ContainsFunc(bulkCategories, m.HasLabel):
-		return Decision{Silent, ReasonBulkCategory}, nil
-	case isNoReply(sender):
-		return Decision{Silent, ReasonNoReply}, nil
+	// 9 to 13. DR rule 3 (FR-4): bulk mail stays silent, with its first
+	// signal as the reason.
+	if isBulk {
+		return Decision{Silent, bulk}, nil
 	}
 
-	// FR-1: anything no rule passed stays silent.
+	// 14. FR-1: anything no rule passed stays silent.
 	return Decision{Silent, ReasonNoRule}, nil
+}
+
+// bulkSignal reports whether a message is bulk mail, by the message alone,
+// and its first signal in the order of rules 9 to 13: a bulk category, a
+// List-Id or List-Unsubscribe header, Precedence bulk, list or junk,
+// Auto-Submitted other than no, and a no-reply sender.
+func bulkSignal(m gmail.Message, sender string) (Reason, bool) {
+	switch {
+	case slices.ContainsFunc(bulkCategories, m.HasLabel):
+		return ReasonBulkCategory, true
+	case strings.TrimSpace(m.Header("List-Id")) != "" || strings.TrimSpace(m.Header("List-Unsubscribe")) != "":
+		return ReasonListHeader, true
+	case bulkPrecedence(m.Header("Precedence")):
+		return ReasonBulkPrecedence, true
+	case automated(m):
+		return ReasonAutoSubmitted, true
+	case isNoReply(sender):
+		return ReasonNoReply, true
+	}
+	return "", false
+}
+
+// bulkPrecedence reports whether a Precedence header's value is bulk, list or
+// junk, ignoring case and spaces around it.
+func bulkPrecedence(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "bulk", "list", "junk":
+		return true
+	}
+	return false
+}
+
+// automated reports whether the message's Auto-Submitted header (RFC 3834)
+// says a machine sent it: any value but no, such as auto-generated or
+// auto-replied, ignoring case and any parameters after a semicolon.
+func automated(m gmail.Message) bool {
+	v, _, _ := strings.Cut(m.Header("Auto-Submitted"), ";")
+	v = strings.ToLower(strings.TrimSpace(v))
+	return v != "" && v != "no"
 }
 
 // MuteSender mutes the sender of a From header value, or a bare address, so
