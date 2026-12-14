@@ -6,8 +6,15 @@
 #        scripts/check-ios-launch --build
 #
 # With a simulator UDID it builds, checks and launches. With --build it only builds and runs check 1 below, and needs
-# no simulator, so a caller can build while the tests run and launch afterwards: the launch's own build then finds
-# nothing changed and takes seconds. Don't run two at once: they share one DerivedData, which xcodebuild locks.
+# no simulator, so a caller can build while the tests run and launch afterwards. Don't run two at once: they share
+# one DerivedData, which xcodebuild locks.
+#
+# The launch skips its build when a --build run built the same inputs (PILLAR-108): on CI's runner, at load 300, even
+# a build that finds nothing changed took 25 to 29 s. A --build that passes check 1 writes a stamp,
+# ios/build/LaunchCheck/built-from, holding a hash of the build's inputs (see build_inputs below). Every build first
+# deletes it, so a failed or interrupted build leaves none. A launch whose hash matches the stamp, with the app still
+# there, reuses that app; with no stamp, or any input changed, it builds as before. Check 1 and both launches run
+# either way.
 #
 # Why: the tests run the app from Xcode, which lets it load frameworks from the build folder, and run the Debug
 # configuration. A TestFlight build is Release and installed, so it has only what its bundle holds. PILLAR-81: the
@@ -85,27 +92,67 @@ fi
 
 # --- Build ----------------------------------------------------------------------------------------------------
 
-"$ROOT/scripts/generate-ios-project"
 [ -f "$IOS/Package.resolved" ] || die "ios/Package.resolved is missing. Run scripts/test-ios --update-packages and commit the file."
-mkdir -p "$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm" "$WORK"
-cp "$IOS/Package.resolved" "$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
-
-log "building the Release configuration for the simulator"
-# For any simulator, so a build made with --build, before there is a simulator to name, is the one the launch
-# reuses. Only this Mac's architecture, to save build time: the archive is a device build either way. No dSYMs and
-# no index, which the check doesn't read; they change nothing in the app bundle.
-if ! xcodebuild build -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
-    -destination "generic/platform=iOS Simulator" -derivedDataPath "$WORK/DerivedData" \
-    -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
-    CODE_SIGNING_ALLOWED=NO ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=NO \
-    DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO \
-    PILLAR_GOOGLE_IOS_CLIENT_ID="$STAND_IN_CLIENT_ID" PILLAR_GOOGLE_URL_SCHEME="$STAND_IN_SCHEME" \
-    PILLAR_GOOGLE_SERVER_CLIENT_ID="$STAND_IN_SERVER_ID" PILLAR_SERVICE_BASE_URL="$STAND_IN_URL" \
-    >"$WORK/build.log" 2>&1; then
-  grep -E 'error:' "$WORK/build.log" | head -20 >&2 || true
-  die "the Release build failed; its log is ios/build/LaunchCheck/build.log."
-fi
 BUILT="$WORK/DerivedData/Build/Products/Release-iphonesimulator/Pillar.app"
+STAMP="$WORK/built-from"
+
+# What the Release build depends on, hashed into the stamp:
+# - every file under ios/ but ios/build (build output) and ios/Pillar.xcodeproj (generated from ios/project.yml),
+#   by path and content: the sources, ios/project.yml, ios/Package.resolved and the xcconfigs, the git-ignored
+#   Pillar.local.xcconfig and PillarSigning.local.xcconfig among them;
+# - this script, which holds the build's settings and stand-in config, and scripts/generate-ios-project, which names
+#   the XcodeGen release;
+# - the Xcode in use (the path, and its Info.plist, which holds its version and build) and this Mac's architecture.
+# Not covered: an xcodegen on PATH swapped for another release between the two runs (CI always fetches the pinned
+# one), a Swift package's sources changed without its revision in ios/Package.resolved changing, and anything changed
+# by hand inside ios/build/LaunchCheck.
+if command -v shasum >/dev/null; then SHA=(shasum -a 256); else SHA=(sha256sum); fi
+# Each step's failure is the function's: a hash of part of the inputs must not pass for the whole.
+build_inputs() {
+  local xcode=${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)} plist
+  (cd "$IOS" && find . \( -path ./build -o -path ./Pillar.xcodeproj \) -prune -o -type f -print0 \
+    | LC_ALL=C sort -z | xargs -0 "${SHA[@]}") || return 1
+  (cd "$ROOT" && "${SHA[@]}" scripts/check-ios-launch scripts/generate-ios-project) || return 1
+  if [ -n "$xcode" ] && [ -f "$xcode/../Info.plist" ]; then
+    plist=$("${SHA[@]}" <"$xcode/../Info.plist") || return 1
+    echo "xcode $xcode $plist"
+  else
+    echo "xcode ${xcode:-none}"
+  fi
+  echo "arch $(uname -m)"
+}
+
+build_release() {
+  "$ROOT/scripts/generate-ios-project"
+  mkdir -p "$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm" "$WORK"
+  cp "$IOS/Package.resolved" "$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+
+  log "building the Release configuration for the simulator"
+  # For any simulator, so a build made with --build, before there is a simulator to name, is the one the launch
+  # reuses. Only this Mac's architecture, to save build time: the archive is a device build either way. No dSYMs and
+  # no index, which the check doesn't read; they change nothing in the app bundle.
+  if ! xcodebuild build -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
+      -destination "generic/platform=iOS Simulator" -derivedDataPath "$WORK/DerivedData" \
+      -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+      CODE_SIGNING_ALLOWED=NO ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=NO \
+      DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO \
+      PILLAR_GOOGLE_IOS_CLIENT_ID="$STAND_IN_CLIENT_ID" PILLAR_GOOGLE_URL_SCHEME="$STAND_IN_SCHEME" \
+      PILLAR_GOOGLE_SERVER_CLIENT_ID="$STAND_IN_SERVER_ID" PILLAR_SERVICE_BASE_URL="$STAND_IN_URL" \
+      >"$WORK/build.log" 2>&1; then
+    grep -E 'error:' "$WORK/build.log" | head -20 >&2 || true
+    die "the Release build failed; its log is ios/build/LaunchCheck/build.log."
+  fi
+}
+
+# Hashed before the build, so a source changed while it runs makes the stamp stale. If hashing fails, there is no
+# hash: the launch builds and --build writes no stamp.
+INPUTS=$(build_inputs | "${SHA[@]}" | awk '{print $1}') || INPUTS=""
+if [ -n "$SIM" ] && [ -n "$INPUTS" ] && [ -d "$BUILT" ] && [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$INPUTS" ]; then
+  log "building the Release configuration for the simulator: skipped, scripts/check-ios-launch --build built it from these inputs (${INPUTS:0:12})"
+else
+  rm -f "$STAMP"
+  build_release
+fi
 [ -d "$BUILT" ] || die "the build made no Pillar.app."
 
 # --- 1. Embedded frameworks -----------------------------------------------------------------------------------
@@ -133,6 +180,7 @@ done
 [ "$missing" = 0 ] || die "the app would crash at launch: a framework it loads isn't in Pillar.app/Frameworks. Embed it in ios/project.yml (embed: true on the app target's dependency)."
 log "ok: every framework the app loads is embedded"
 if [ -z "$SIM" ]; then
+  [ -z "$INPUTS" ] || echo "$INPUTS" >"$STAMP"
   log "built; scripts/check-ios-launch <simulator UDID> launches it"
   exit 0
 fi
