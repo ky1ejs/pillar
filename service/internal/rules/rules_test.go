@@ -700,10 +700,21 @@ func subjectCorpus() (rows, known []corpusRow) {
 		{"Your flight, EX123, is delayed", noRepl, "", book},
 		{"Your booking, ref EX123, is confirmed", noRepl, "", book},
 		{"Your hotel, Example Inn, is confirmed", noRepl, "", book},
-		// A hyphen joins words, so it is not the edge of an offer word.
+		// A hyphen before an offer word joins it to the word before, so it is
+		// not the edge of an offer word.
 		{"Your pre-sale booking is confirmed", noRepl, "", book},
 		{"Your non-discounted fare: booking confirmed", noRepl, "", book},
-		{"Your sale-room code is 4829", noRepl, "", code},
+		// A hyphen after an offer word ends it: the veto holds.
+		{"Your booking is confirmed - sale-priced upgrades inside", noRepl, "", quietNoReply},
+		{"Your trip is confirmed - deals-of-the-week inside", noRepl, "", quietNoReply},
+		// Offer words joined by hyphens: an allowed prefix (pre, non, re) does
+		// not hide the next offer word, and joins an offer word to its own tail.
+		{"Your booking is confirmed - pre-sale-offers inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - re-sale-deals inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - non-offer-sale inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - deals-pre-sale inside", noRepl, "", quietNoReply},
+		{"Your booking is confirmed - non-deals-of-the-week inside", noRepl, "", book},
+		{"Your booking is confirmed - re-offer-of-the-week inside", noRepl, "", book},
 		// An offer word after any other hyphen still vetoes.
 		{"Your booking is confirmed - claim your e-voucher", noRepl, "", quietNoReply},
 		{"Your booking is confirmed: e-coupon inside", noRepl, "", quietNoReply},
@@ -817,6 +828,9 @@ func subjectCorpus() (rows, known []corpusRow) {
 	// patterns still get wrong". When a pattern improves, move the row up and
 	// expect the right answer.
 	known = []corpusRow{
+		// A real code with an offer word before a hyphen: the veto reads it as
+		// an offer, the price of silencing sale-priced and deals-of-the-week.
+		{"Your sale-room code is 4829", noRepl, "", quietNoReply},
 		// Extra alerts. A code for a thing that a purpose word names.
 		{"Your door access code: 4829", noRepl, "", code},
 		{"Your early access code", plain, promos, code},
@@ -982,7 +996,8 @@ func TestDocsExamples(t *testing.T) {
 		{"offer, thousands separator", "Your booking is confirmed - $1,000.00 off your next stay", ""},
 		{"offer, closing ellipsis", "Your booking is confirmed - add a car to save…", ""},
 		{"hyphen joins words", "Your pre-sale booking is confirmed", ReasonBooking},
-		{"hyphen joins words", "Your sale-room code is 4829", ReasonSignInCode},
+		{"hyphen after an offer word", "Your booking is confirmed - sale-priced upgrades inside", ""},
+		{"hyphen after an offer word", "Your trip is confirmed - deals-of-the-week inside", ""},
 		{"hyphen before an offer word", "Your booking is confirmed - claim your e-voucher", ""},
 		{"hyphen before an offer word", "Your flight is confirmed - mega-discount on hotels", ""},
 		{"not every save", "Your booking is confirmed - save time and check in online", ReasonBooking},
@@ -996,6 +1011,7 @@ func TestDocsExamples(t *testing.T) {
 		{"known: silent that should alert", "Your code is 55-21-90", ""},
 		{"known: silent that should alert", "Example verification: 482913", ""},
 		{"known: silent that should alert", "Your Example PIN is 4829", ""},
+		{"known: silent that should alert", "Your sale-room code is 4829", ""},
 		{"known: silent that should alert", "Your Example Rewards code is 482913", ""},
 		{"known: silent that should alert", "Your hotel in Sale is confirmed", ""},
 		{"known: silent that should alert", "Booking confirmed - save 10% next time", ""},
