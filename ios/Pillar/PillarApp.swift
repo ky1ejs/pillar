@@ -1,3 +1,4 @@
+import Bugger
 import PillarSync
 import SwiftUI
 
@@ -6,6 +7,8 @@ struct PillarApp: App {
     @State private var session: AppSession
     @State private var mail: MailModel
     @State private var network: NetworkMonitor
+    /// Nil when the build has no service to send reports to; reporting is then off.
+    private let bugger: Bugger?
     #if DEBUG
     @State private var uiTestScenarios: UITestScenarios?
     #endif
@@ -33,6 +36,7 @@ struct PillarApp: App {
         // The session hands on the current sign-in's tokens, so a UI test's scenario switch reaches the mail too.
         let mail = AppEnvironment.makeMail(arguments: arguments, environment: environment, tokens: session)
         signOut.mail = mail
+        bugger = BugReporting.make(arguments: arguments, info: Bundle.main.infoDictionary ?? [:], environment: environment)
         _session = State(initialValue: session)
         _mail = State(initialValue: mail)
         // When the network returns, retry a refresh or a hand-off that waited on it.
@@ -64,9 +68,21 @@ struct PillarApp: App {
                 // A new sign-in (a UI test's scenario switch) starts the views afresh, and runs its start().
                 .id(session.generation)
                 .environment(\.pillarAnimates, animatesUI)
+                // Outside the `id` above, so a report being written survives a UI test's scenario switch. Shake and
+                // screenshot open it behind a "Found a bug?" bar; Settings opens it from a button. No photo library
+                // and no speech engine, so Bugger needs no permission from the reporter.
+                .buggerReporting(
+                    bugger ?? .onDevice,
+                    isEnabled: bugger != nil,
+                    triggers: [.shake, .screenshot],
+                    allowsPhotoLibrary: false
+                )
                 #if DEBUG
                 .overlay(alignment: .topLeading) {
-                    if let uiTestScenarios { UITestScenarioLabel(scenarios: uiTestScenarios) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let uiTestScenarios { UITestScenarioLabel(scenarios: uiTestScenarios) }
+                        if uiTestScenarios != nil { StubReportLabel(stub: .shared) }
+                    }
                 }
                 #endif
         }

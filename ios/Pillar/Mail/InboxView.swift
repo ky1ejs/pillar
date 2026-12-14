@@ -35,7 +35,8 @@ struct InboxView: View {
             }
             ForEach(mail.threads) { thread in
                 NavigationLink(value: ThreadRoute(threadID: thread.id)) {
-                    InboxRow(thread: thread)
+                    // Black in a bug report's screenshot: senders, subject and snippet are mail.
+                    InboxRow(thread: thread).redactedMail()
                 }
                 .accessibilityIdentifier(ID.row(thread.id))
             }

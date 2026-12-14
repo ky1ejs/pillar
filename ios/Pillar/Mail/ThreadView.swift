@@ -23,10 +23,12 @@ struct ThreadView: View {
                     Text(model.subject.isEmpty ? "(no subject)" : model.subject)
                         .font(.title2.bold())
                         .padding()
+                        .redactedMail()
                         .accessibilityIdentifier(ID.subject)
                     ForEach(model.messages) { item in
                         Divider()
-                        MessageView(item: item).padding()
+                        // Black in a bug report's screenshot: sender, recipients and body are mail.
+                        MessageView(item: item).padding().redactedMail()
                     }
                 }
             }

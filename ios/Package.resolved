@@ -1,5 +1,5 @@
 {
-  "originHash" : "39079437cc9ab20851a45bf3b97b733c05d2b3d70ad78178662e8dd96adf9ddc",
+  "originHash" : "7bc6bd88d500fa1f81f238d2b54f858cf74f2a1daa6c81d539cea09c8ef20884",
   "pins" : [
     {
       "identity" : "app-check",
@@ -17,6 +17,15 @@
       "state" : {
         "revision" : "4f9e72bbebe597420d014e4a24ea154bc45adb77",
         "version" : "3.1.0"
+      }
+    },
+    {
+      "identity" : "bugger",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ky1ejs/Bugger",
+      "state" : {
+        "revision" : "5353631396f1a8b39efe00028cf11e5101b1307c",
+        "version" : "2.0.0"
       }
     },
     {
