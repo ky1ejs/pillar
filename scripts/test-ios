@@ -95,8 +95,19 @@ fi
 mkdir -p "$(dirname "$PROJECT_RESOLVED")"
 cp "$RESOLVED" "$PROJECT_RESOLVED"
 # A DerivedData folder from an earlier run remembers the packages it resolved, and Xcode then accepts a resolved
-# file that lacks one of them. Forget that, so every run checks the file itself. The checkouts stay cached.
-rm -f "$BUILD/DerivedData/SourcePackages/workspace-state.json"
+# file that lacks one of them. Keep that state only when it names the same packages, at the same revisions, as the
+# resolved file: Xcode then leaves the checkouts and their build products alone, and a cached CI run doesn't compile
+# the packages again. Otherwise forget it, so Xcode checks the file itself and fails with the resolver's error.
+STATE="$BUILD/DerivedData/SourcePackages/workspace-state.json"
+if [ -f "$STATE" ]; then
+  # Remote packages as "identity revision" lines, from the state and from the resolved file.
+  state_pins=$(jq -r '.object.dependencies[]? | select(.packageRef.kind == "remoteSourceControl")
+      | "\(.packageRef.identity | ascii_downcase) \(.state.checkoutState.revision // "none")"' "$STATE" 2>/dev/null | sort || true)
+  file_pins=$(jq -r '.pins[] | "\(.identity | ascii_downcase) \(.state.revision // "none")"' "$RESOLVED" | sort)
+  if [ -z "$state_pins" ] || [ "$state_pins" != "$file_pins" ]; then
+    rm -f "$STATE"
+  fi
+fi
 
 # --- Simulator ------------------------------------------------------------------------------------------------
 

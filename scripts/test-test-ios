@@ -216,6 +216,42 @@ for tests in unit ui; do
   pass "failed $tests tests stop the background Release build and fail the run with their status"
 done
 
+# --- the package state --------------------------------------------------------------------------------------
+
+# Xcode's remembered package state, as a cached DerivedData folder holds it, naming the packages ios/Package.resolved
+# pins. test-ios keeps it when the file agrees, so the checkouts aren't made again, and deletes it when the file lacks
+# a package, so that Xcode fails with the resolver's error instead of accepting the package from the state.
+state="$repo/ios/build/DerivedData/SourcePackages/workspace-state.json"
+write_state() {
+  mkdir -p "$(dirname "$state")"
+  jq '{version: 7, object: {artifacts: [], prebuilts: [], dependencies: [.pins[] | {basedOn: null,
+      packageRef: {identity: .identity, kind: .kind, location: .location, name: .identity},
+      state: {name: "sourceControlCheckout", checkoutState: .state}, subpath: .identity}]}}' "$ROOT/ios/Package.resolved" >"$state"
+}
+
+write_state
+start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with a matching package state exited $status: $(cat "$tmp/out")"
+[ -f "$state" ] || fail "a package state that agrees with ios/Package.resolved was deleted"
+pass "a package state that agrees with ios/Package.resolved is kept"
+
+cp "$repo/ios/Package.resolved" "$tmp/Package.resolved.orig"
+jq '.pins |= .[1:]' "$tmp/Package.resolved.orig" >"$repo/ios/Package.resolved"
+start pass
+status=0 && wait "$pid" || status=$?
+[ ! -f "$state" ] || fail "a package state naming a package that ios/Package.resolved lacks was kept"
+pass "a package state naming a package that ios/Package.resolved lacks is deleted, so the resolver fails the build"
+cp "$tmp/Package.resolved.orig" "$repo/ios/Package.resolved"
+
+write_state
+jq '.object.dependencies[0].state.checkoutState.revision = "0000000000000000000000000000000000000000"' "$state" >"$tmp/state.json"
+cp "$tmp/state.json" "$state"
+start pass
+status=0 && wait "$pid" || status=$?
+[ ! -f "$state" ] || fail "a package state at another revision than ios/Package.resolved was kept"
+pass "a package state at another revision than ios/Package.resolved is deleted"
+
 # --- a cancelled run ------------------------------------------------------------------------------------------
 
 for signal in TERM INT; do
