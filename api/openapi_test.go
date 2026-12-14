@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/oapi-codegen/oapi-codegen/v2/pkg/util"
 )
 
@@ -73,6 +74,44 @@ func TestDocumentCoversTheAPI(t *testing.T) {
 	for key := range got {
 		if _, ok := want[key]; !ok {
 			t.Errorf("%s is in the document but not in this test", key)
+		}
+	}
+}
+
+// TestRequestSchemasAreClosedAndResponseSchemasOpen keeps decision 0044: a closed
+// response schema would make the app refuse any answer that gains a field.
+func TestRequestSchemasAreClosedAndResponseSchemasOpen(t *testing.T) {
+	doc, err := util.LoadSwagger("openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var check func(s *openapi3.SchemaRef, closed bool, where string)
+	check = func(s *openapi3.SchemaRef, closed bool, where string) {
+		if s == nil {
+			return
+		}
+		isClosed := s.Value.AdditionalProperties.Has != nil && !*s.Value.AdditionalProperties.Has
+		if s.Value.Type.Is("object") && isClosed != closed {
+			t.Errorf("%s: schema %s is closed=%v, want %v", where, s.Ref, isClosed, closed)
+		}
+		check(s.Value.Items, closed, where)
+		for _, p := range s.Value.Properties {
+			check(p, closed, where)
+		}
+	}
+	for path, item := range doc.Paths.Map() {
+		for method, op := range item.Operations() {
+			where := method + " " + path
+			if op.RequestBody != nil {
+				for _, m := range op.RequestBody.Value.Content {
+					check(m.Schema, true, where+" request")
+				}
+			}
+			for status, resp := range op.Responses.Map() {
+				for _, m := range resp.Value.Content {
+					check(m.Schema, false, where+" "+status+" response")
+				}
+			}
 		}
 	}
 }
