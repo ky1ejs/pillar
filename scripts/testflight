@@ -31,6 +31,9 @@
 # no development certificate. Xcode picks the next free build number on upload (manageAppVersionAndBuildNumber),
 # so nothing in the repo is bumped.
 #
+# Before export it checks the archived app's settings and that it embeds every framework it loads
+# (scripts/check-embedded-frameworks).
+#
 # Files go in $RUNNER_TEMP/pillar-testflight on CI, or ios/build/testflight locally (git ignores ios/build).
 set -euo pipefail
 
@@ -298,6 +301,11 @@ EOF
     value="$(plutil -extract "$key" raw -o - "$plist" 2>/dev/null || true)"
     [ -n "$value" ] || die "the archived app's $key is empty, so nothing was uploaded. Check ios/Config/Pillar.local.xcconfig."
   done
+
+  # Every framework the app and its frameworks load by @rpath is embedded, or the build crashes in dyld on open
+  # (PILLAR-81). The same check scripts/check-ios-launch makes on the simulator build; it names what's missing.
+  "$ROOT/scripts/check-embedded-frameworks" "$archive/Products/Applications/Pillar.app" ||
+    die "the archived app doesn't embed every framework it loads, so nothing was uploaded."
 
   local options="$WORK/ExportOptions.plist"
   cat >"$options" <<EOF
