@@ -271,6 +271,12 @@ final class AuthModel {
     /// Settings disables Link's button, and `accessToken()` answers `refreshUnavailable` at once rather than
     /// wait behind the sheet.
     private(set) var isLinking = false
+    /// Whether the add-scopes call (`requestGmailAccess()`) is out: queued, or Google's sheet up. Meanwhile, as
+    /// for Link, a sign-in, Link and a second request do nothing, and `accessToken()` answers `refreshUnavailable`.
+    private(set) var isRequestingAccess = false
+    /// The scopes Google says this session's account granted, from the sign-in, the launch restore or the last
+    /// token refresh. Nil until Google has said, and after sign-out.
+    private(set) var grantedScopes: [String]?
     /// Whether this session's Keychain entries (its record, its owed code) couldn't be read. Nothing is loaded
     /// and the session stays, in `signedInCantRefresh`; `resume()` reads again.
     private(set) var isWaitingForKeychain = false
@@ -330,6 +336,24 @@ final class AuthModel {
     var isSignedIn: Bool {
         state == .signedIn || state == .signedInCantRefresh
     }
+
+    /// Whether Google says the account didn't grant every scope the app asks for (`AuthScopes.requested`). Google's
+    /// consent page can leave a scope unticked and sign-in still succeeds; then every Gmail call would be refused,
+    /// so no token goes out (`AccessTokenError.missingGmailAccess`) until `requestGmailAccess()` gets it.
+    /// False while Google hasn't said.
+    var lacksGmailAccess: Bool {
+        grantedScopes.map { !AuthScopes.coversRequested($0) } ?? false
+    }
+
+    /// Whether Google says the account granted every scope the app asks for. Then the add-scopes flow shows no
+    /// sheet (GoogleSignIn answers "already granted"), so it can't help when Gmail still refuses for a missing scope.
+    var googleListsGmailAccess: Bool {
+        grantedScopes.map(AuthScopes.coversRequested) ?? false
+    }
+
+    /// Whether one of Google's sheets (Link, or the add-scopes sheet) is out, so a call into Google would only
+    /// queue behind it.
+    private var googleSheetIsOut: Bool { isLinking || isRequestingAccess }
 
     #if DEBUG
     /// Whether sign-in runs on the fake Google client. For tests.
@@ -398,6 +422,7 @@ final class AuthModel {
         }
         guard restoredState == .signedOut(nil) else {
             state = restoredState
+            if restoredState == .signedIn { grantedScopes = google.grantedScopes }
             guard await loadKeptSession() else { return }
             await reconcileOwedCode()
             return
@@ -419,8 +444,8 @@ final class AuthModel {
         if isWaitingForKeychain {
             guard await loadKeptSession() else { return }
         }
-        // While Link's sheet is up, a refresh would only wait behind it.
-        if state == .signedInCantRefresh, !isLinking {
+        // While Link's or the add-scopes sheet is up, a refresh would only wait behind it.
+        if state == .signedInCantRefresh, !googleSheetIsOut {
             _ = try? await accessToken()
         }
         guard isSignedIn else { return }
@@ -431,7 +456,7 @@ final class AuthModel {
     /// service can't be reached (FR-38): the code is kept in the Keychain and posted again until its deadline.
     func signIn() async {
         // While Link's call is out (its sheet up, then a sign-out), this sheet would only queue behind it.
-        guard case .configured(let google, _) = setup, !isLinking else { return }
+        guard case .configured(let google, _) = setup, !googleSheetIsOut else { return }
         switch state {
         case .signedOut: break
         // While .starting, the restore's answer would overwrite this sign-in's state.
@@ -474,6 +499,8 @@ final class AuthModel {
         }
         sessionEpoch += 1
         account = picked
+        grantedScopes = result.grantedScopes
+        if lacksGmailAccess { log.notice("sign-in didn't grant the Gmail scope; no sync until it is granted") }
         state = .signedIn
         await handOffNewCode(result.serverAuthCode)
     }
@@ -483,7 +510,7 @@ final class AuthModel {
     /// different account is refused: its code isn't posted, and the session and the app's data stay as they are.
     /// Does nothing while a Link is out.
     func linkService() async {
-        guard case .configured(let google, _) = setup, isSignedIn, !isLinking else { return }
+        guard case .configured(let google, _) = setup, isSignedIn, !googleSheetIsOut else { return }
         guard case .notLinked = handOff, let expected = account else { return }
         isLinking = true
         let epoch = sessionEpoch
@@ -524,8 +551,59 @@ final class AuthModel {
             setNotLinked(Self.differentAccountReason(picked: result.account, expected: expected))
             return
         }
+        if let scopes = result.grantedScopes { grantedScopes = scopes }
         state = .signedIn
         await handOffNewCode(result.serverAuthCode)
+    }
+
+    /// Asks Google again for the scopes the app needs, on Google's consent sheet for the session's account
+    /// (GoogleSignIn's add-scopes flow). For when the account didn't grant the Gmail scope: the box left unticked on
+    /// the consent page, or Gmail refusing the token for a missing scope. True if Google now reports every scope
+    /// granted.
+    ///
+    /// When the sheet grants the scope and returns a new server auth code while the service doesn't hold the
+    /// sign-in, the code is handed to the service as sign-in's is (`handOffNewCode`). That is the unticked-box case:
+    /// the service refused sign-in's code for lacking `gmail.modify` (`scope_refused`, docs/service.md, "Checks
+    /// before anything is stored"), so one sheet leaves the app both syncing and linked. A code sign-in left owed
+    /// lacks the scope too, so the new one replaces it. A service that holds the sign-in already keeps it, and a code
+    /// without the scope isn't posted, since the service would only refuse it again.
+    @discardableResult
+    func requestGmailAccess() async -> Bool {
+        guard case .configured(let google, _) = setup, isSignedIn, !googleSheetIsOut, let expected = account else {
+            return false
+        }
+        isRequestingAccess = true
+        let epoch = sessionEpoch
+        // Queued behind any call still out, like Link; nothing between here and the reset below throws.
+        let answer: Result<GoogleSignInResult, GoogleSignInClientError>
+        do throws(GoogleSignInClientError) {
+            answer = .success(try await google.addScopes(AuthScopes.requested))
+        } catch {
+            answer = .failure(error)
+        }
+        isRequestingAccess = false
+        // The session ended (or another began) while the sheet was up: the answer belongs to neither.
+        guard epoch == sessionEpoch, isSignedIn else { return false }
+        switch answer {
+        case .failure(.needsSignIn):
+            await endSession(.sessionEnded)
+            return false
+        case .failure(let error):
+            log.notice("asking Google for Gmail access didn't finish: \(String(describing: error), privacy: .public)")
+            return false
+        case .success(let result):
+            guard result.account?.userID == expected.userID else {
+                log.error("the add-scopes sheet answered for another Google account; its scopes are ignored")
+                return false
+            }
+            if let scopes = result.grantedScopes { grantedScopes = scopes }
+            guard !lacksGmailAccess else { return false }
+            if record != .linked, let code = result.serverAuthCode, !code.isEmpty {
+                log.notice("the add-scopes sheet granted the Gmail scope; its code goes to the mail service")
+                await handOffNewCode(code)
+            }
+            return true
+        }
     }
 
     /// The user's sign-out.
@@ -636,6 +714,7 @@ final class AuthModel {
         forgetOwedCode()
         record = .none
         account = nil
+        grantedScopes = nil
         inFlight = false
         isWaitingForKeychain = false
         launchUndecided = false
@@ -951,9 +1030,11 @@ final class AuthModel {
 ///
 /// - `AccessTokenError.needsSignIn`: signed out (none was kept, or the session ended, such as when Google says
 ///   the grant is gone), signing in, or not configured.
+/// - `AccessTokenError.missingGmailAccess`: Google says the account didn't grant the Gmail scope
+///   (`lacksGmailAccess`); `requestGmailAccess()` asks for it again.
 /// - `AccessTokenError.refreshUnavailable`: a session may stand but no token can be had now. While the launch
 ///   restore is still out (`.starting`); while the Keychain couldn't be read (`isWaitingForKeychain`); while a
-///   Link is out; when Google can't be reached; and while the SDK holds another account than this session's
+///   Link or the add-scopes sheet is out; when Google can't be reached; and while the SDK holds another account than this session's
 ///   (after Link picked another; Link with the right one ends that).
 extension AuthModel: AccessTokenProvider {
     func accessToken() async throws -> String {
@@ -969,7 +1050,7 @@ extension AuthModel: AccessTokenProvider {
         }
         // While Link's call is out, a refresh would wait behind Google's sheet: answer at once instead.
         // Without a readable record the session's account is unknown, so no token can be checked against it.
-        guard !isLinking, let account else { throw AccessTokenError.refreshUnavailable }
+        guard !googleSheetIsOut, let account else { throw AccessTokenError.refreshUnavailable }
         let epoch = sessionEpoch
         let token: String
         do throws(GoogleSignInClientError) {
@@ -993,6 +1074,10 @@ extension AuthModel: AccessTokenProvider {
             noticeHeldAccount(google.currentAccount)
             throw AccessTokenError.refreshUnavailable
         }
+        // Google's answer to the refresh says which scopes the grant holds now. Without the Gmail scope every Gmail
+        // call would be refused, so none is made.
+        if let scopes = google.grantedScopes { grantedScopes = scopes }
+        guard !lacksGmailAccess else { throw AccessTokenError.missingGmailAccess }
         return token
     }
 

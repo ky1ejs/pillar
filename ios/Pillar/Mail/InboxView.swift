@@ -11,6 +11,9 @@ struct InboxView: View {
     let mail: MailModel
     /// What a pull to refresh runs, when not a plain sync.
     var onRefresh: (() async -> Void)?
+    /// Asks Google again for access to Gmail, then syncs. The inbox offers it when the last sync failed for want
+    /// of that access (`MailModel.offersGmailAccess`).
+    var onGrantAccess: (() async -> Void)?
     @State private var launchToInbox = ""
 
     /// Accessibility identifiers the UI tests find these by.
@@ -21,6 +24,7 @@ struct InboxView: View {
         static let empty = "inbox-empty"
         static let failed = "inbox-failed"
         static let retry = "inbox-retry"
+        static let grantAccess = "inbox-grant-access"
         static let syncError = "inbox-sync-error"
         static func row(_ threadID: String) -> String { "inbox-row-\(threadID)" }
     }
@@ -32,6 +36,8 @@ struct InboxView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier(ID.syncError)
+                // Over cached mail the note stands in for the placeholder, so it carries the placeholder's action.
+                if mail.offersGmailAccess { grantAccessButton }
             }
             ForEach(mail.threads) { thread in
                 NavigationLink(value: ThreadRoute(threadID: thread.id)) {
@@ -77,14 +83,22 @@ struct InboxView: View {
                 .accessibilityIdentifier(ID.empty)
         case .failed(let message):
             ContentUnavailableView {
-                Label("Mail Couldn't Load", systemImage: "wifi.exclamationmark")
+                Label(mail.failureTitle, systemImage: mail.needsGmailAccess ? "lock" : "wifi.exclamationmark")
                     .accessibilityIdentifier(ID.failed)
             } description: {
                 Text(message)
             } actions: {
+                if mail.offersGmailAccess { grantAccessButton.buttonStyle(.borderedProminent) }
                 Button("Try Again") { Task { await mail.refresh() } }
                     .accessibilityIdentifier(ID.retry)
             }
+        }
+    }
+
+    @ViewBuilder private var grantAccessButton: some View {
+        if let onGrantAccess {
+            Button("Give Pillar Access to Gmail") { Task { await onGrantAccess() } }
+                .accessibilityIdentifier(ID.grantAccess)
         }
     }
 }

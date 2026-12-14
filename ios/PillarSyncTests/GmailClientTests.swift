@@ -63,8 +63,105 @@ struct GmailClientTests {
 
         gmail.clearCalls()
         gmail.fail("labels", with: [403], reason: "insufficientPermissions")
-        await #expect(throws: GmailError.http(status: 403)) { try await client.labels() }
+        await #expect(throws: GmailError.http(status: 403, reason: GmailErrorReason(reason: "insufficientPermissions"))) {
+            try await client.labels()
+        }
         #expect(gmail.calls.count == 1)
+    }
+
+    /// The error a call to `profile` ends in.
+    private func refusal(_ gmail: FakeGmail) async -> GmailError? {
+        do {
+            _ = try await gmail.client().profile()
+            return nil
+        } catch {
+            return error as? GmailError
+        }
+    }
+
+    /// PILLAR-97 criterion 1: each reason Gmail gives for a 403 on the app's own token is kept as its status and
+    /// machine codes, and sorted by what it means. Gmail's message text and the details' metadata (which name the
+    /// Cloud project) are not kept anywhere in the error.
+    @Test func keepsEachRefusalsStatusAndReasonCodesOnly() async throws {
+        struct Case {
+            var reason: String
+            var detail: String?
+            var kind: GmailErrorReason.Kind
+        }
+        let cases = [
+            Case(reason: "accessNotConfigured", detail: "SERVICE_DISABLED", kind: .apiDisabled),
+            Case(reason: "insufficientPermissions", detail: "ACCESS_TOKEN_SCOPE_INSUFFICIENT", kind: .missingScope),
+            Case(reason: "domainPolicy", detail: nil, kind: .other),
+            Case(reason: "forbidden", detail: "IAM_PERMISSION_DENIED", kind: .other),
+        ]
+        for item in cases {
+            let gmail = FakeGmail()
+            gmail.refuse("profile", reason: item.reason, errorStatus: "PERMISSION_DENIED", details: item.detail.map { [$0] } ?? [])
+            let error = try #require(await refusal(gmail))
+            let expected = GmailErrorReason(
+                reason: item.reason, status: "PERMISSION_DENIED", details: item.detail.map { [$0] } ?? [])
+            #expect(error == .http(status: 403, reason: expected))
+            #expect(expected.kind == item.kind, "\(item.reason)")
+            #expect(gmail.calls.count == 1, "a \(item.reason) refusal isn't retried")
+            let described = String(describing: error) + String(reflecting: error)
+            #expect(!described.contains("Made-up") && !described.contains("projects/"), "\(described)")
+        }
+    }
+
+    @Test func aRateLimitThatOutlastsTheRetriesKeepsItsReason() async throws {
+        let gmail = FakeGmail()
+        gmail.refuse("profile", times: 5, reason: "userRateLimitExceeded", errorStatus: "PERMISSION_DENIED")
+        let error = try #require(await refusal(gmail))
+        #expect(gmail.calls.count == 5)
+        #expect(error == .http(status: 403, reason: GmailErrorReason(reason: "userRateLimitExceeded", status: "PERMISSION_DENIED")))
+        guard case .http(_, let reason?) = error else { return }
+        #expect(reason.kind == .rateLimited)
+    }
+
+    @Test func readsTheOlderAndTheNewerFormOnTheirOwn() async throws {
+        let older = FakeGmail()
+        older.refuse("profile", reason: "accessNotConfigured")
+        #expect(await refusal(older) == .http(status: 403, reason: GmailErrorReason(reason: "accessNotConfigured")))
+
+        let newer = FakeGmail()
+        newer.refuse("profile", errorStatus: "PERMISSION_DENIED", details: ["ACCESS_TOKEN_SCOPE_INSUFFICIENT"])
+        let error = await refusal(newer)
+        #expect(error == .http(status: 403, reason: GmailErrorReason(
+            status: "PERMISSION_DENIED", details: ["ACCESS_TOKEN_SCOPE_INSUFFICIENT"])))
+        guard case .http(_, let reason?)? = error else { return }
+        #expect(reason.kind == .missingScope)
+        #expect(reason.description == "PERMISSION_DENIED, ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+    }
+
+    /// A field of the wrong type loses only itself: the well-formed codes beside it are kept.
+    @Test func aWronglyTypedFieldLosesOnlyItself() {
+        let numberReason = #"""
+            {"error":{"status":"PERMISSION_DENIED","errors":[{"reason":"accessNotConfigured"}],
+            "details":[{"reason":7},{"reason":"SERVICE_DISABLED"}]}}
+            """#
+        #expect(GmailErrorReason.parse(Data(numberReason.utf8)) == GmailErrorReason(
+            reason: "accessNotConfigured", status: "PERMISSION_DENIED", details: ["SERVICE_DISABLED"]))
+
+        let oddShapes = #"""
+            {"error":{"status":5,"errors":"not a list","details":[3,{"reason":{}},{"reason":"SERVICE_DISABLED"}]}}
+            """#
+        let reason = GmailErrorReason.parse(Data(oddShapes.utf8))
+        #expect(reason == GmailErrorReason(details: ["SERVICE_DISABLED"]))
+        #expect(reason?.kind == .apiDisabled)
+
+        #expect(GmailErrorReason.parse(Data(#"{"error":"not an object"}"#.utf8)) == nil)
+    }
+
+    @Test func aBodyWithNoCodeKeepsOnlyTheStatus() async throws {
+        let bare = FakeGmail()
+        bare.fail("profile", with: [403])
+        #expect(await refusal(bare) == .http(status: 403))
+        // Free text where a code belongs is dropped, not kept.
+        let text = FakeGmail()
+        text.refuse("profile", reason: "Mail for ada@example.com is blocked", errorStatus: "PERMISSION_DENIED")
+        #expect(await refusal(text) == .http(status: 403, reason: GmailErrorReason(status: "PERMISSION_DENIED")))
+        #expect(GmailErrorReason.parse(Data("<html>403</html>".utf8)) == nil)
+        #expect(GmailErrorReason(reason: String(repeating: "a", count: 65)).codes.isEmpty)
     }
 
     @Test func surfaces401AsNeedsSignInWithoutRetrying() async throws {

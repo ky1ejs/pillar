@@ -7,10 +7,16 @@ public enum GmailError: Error, Sendable, Equatable {
     case needsSignIn
     /// Gmail answered 404: the thread or message is gone, or `history.list`'s start history id is too old.
     case notFound
-    /// Any other status that isn't a success, including a retryable status that outlasted the retries.
-    case http(status: Int)
+    /// Any other status that isn't a success, including a retryable status that outlasted the retries, with Gmail's
+    /// machine-readable reason when its body gave one (`GmailErrorReason`: codes only, never Gmail's message text).
+    case http(status: Int, reason: GmailErrorReason? = nil)
     /// The response wasn't HTTP, or its body didn't decode.
     case invalidResponse
+
+    /// The HTTP status of an `http` error, whatever its reason.
+    public var status: Int? {
+        if case .http(let status, _) = self { status } else { nil }
+    }
 }
 
 /// A Gmail API client for the calls the sync engine makes, on `URLSession`.
@@ -149,7 +155,7 @@ public struct GmailClient: Sendable {
                 attempt += 1
                 delay = min(delay * 2, retry.maxDelay)
             case let status:
-                throw GmailError.http(status: status)
+                throw GmailError.http(status: status, reason: GmailErrorReason.parse(data))
             }
         }
     }
@@ -158,8 +164,7 @@ public struct GmailClient: Sendable {
     /// `rateLimitExceeded` or `userRateLimitExceeded`. Other 403s, such as a missing scope, are not retried.
     private func isRetryable(_ status: Int, _ body: Data) -> Bool {
         if status == 429 || (500..<600).contains(status) { return true }
-        guard status == 403, let error = try? JSONDecoder().decode(GmailErrorBody.self, from: body) else { return false }
-        return (error.error.errors ?? []).contains { ["rateLimitExceeded", "userRateLimitExceeded"].contains($0.reason) }
+        return status == 403 && GmailErrorReason.parse(body)?.kind == .rateLimited
     }
 
     /// The response's `Retry-After`, when it is a number of seconds.
@@ -168,17 +173,4 @@ public struct GmailClient: Sendable {
         else { return nil }
         return .seconds(seconds)
     }
-}
-
-/// Gmail's error body: `{"error": {"code": 403, "errors": [{"reason": "rateLimitExceeded", ...}], ...}}`.
-private struct GmailErrorBody: Decodable {
-    struct Detail: Decodable {
-        var errors: [Reason]?
-    }
-
-    struct Reason: Decodable {
-        var reason: String?
-    }
-
-    var error: Detail
 }

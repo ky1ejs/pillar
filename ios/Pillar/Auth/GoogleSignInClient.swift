@@ -3,7 +3,15 @@ import Foundation
 /// The OAuth scopes the app asks for beyond what sign-in itself asks for (`openid`, `email`, `profile`).
 /// Exactly `gmail.modify` and nothing wider (NFR-11); the service refuses a grant with any other.
 enum AuthScopes {
-    static let requested = ["https://www.googleapis.com/auth/gmail.modify"]
+    static let gmailModify = "https://www.googleapis.com/auth/gmail.modify"
+    static let requested = [gmailModify]
+
+    /// Whether `granted`, as Google reports it, holds every scope the app asks for. Gmail's calls the sync makes
+    /// (`users.getProfile`, `users.labels.list`, `users.threads.list`, `users.threads.get`, `users.messages.get`,
+    /// `users.history.list`) each accept `gmail.modify`, so without it every one is refused with a 403.
+    static func coversRequested(_ granted: [String]) -> Bool {
+        requested.allSatisfy(granted.contains)
+    }
 }
 
 /// A Google account, as the SDK names it. Kept in the Keychain with the session record, so the app can tell
@@ -21,6 +29,9 @@ struct GoogleSignInResult: Equatable, Sendable {
     var serverAuthCode: String?
     /// The account the user picked. Nil if the SDK gave no user ID.
     var account: GoogleAccount?
+    /// The scopes Google says the account granted (`GIDGoogleUser.grantedScopes`). Google's consent page can leave a
+    /// requested scope unticked, and sign-in still succeeds without it. Nil if Google didn't say.
+    var grantedScopes: [String]? = nil
 }
 
 /// How a call into Google Sign-In failed, sorted by what the app does about it (`GoogleErrorClassifier`).
@@ -49,6 +60,13 @@ protocol GoogleSignInClient: AnyObject {
     func signIn(scopes: [String], hint: String?) async throws(GoogleSignInClientError) -> GoogleSignInResult
     /// The account whose session the SDK holds now. Nil before a restore, or after one that couldn't reach Google.
     var currentAccount: GoogleAccount? { get }
+    /// The scopes Google says the session's account granted, as of its last token answer. Nil with no current user,
+    /// or when Google didn't say.
+    var grantedScopes: [String]? { get }
+    /// Shows Google's consent sheet asking the current user for `scopes` again (GoogleSignIn's add-scopes flow).
+    /// Answers with the scopes granted after it; a request for scopes already granted answers at once, without a
+    /// sheet. `needsSignIn` with no current user.
+    func addScopes(_ scopes: [String]) async throws(GoogleSignInClientError) -> GoogleSignInResult
     /// A current access token, refreshed first if it is about to expire. Restores the kept session first if an
     /// earlier restore couldn't.
     func freshAccessToken() async throws(GoogleSignInClientError) -> String

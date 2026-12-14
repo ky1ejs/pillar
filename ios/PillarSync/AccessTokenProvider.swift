@@ -11,4 +11,7 @@ public enum AccessTokenError: Error, Sendable, Equatable {
     case needsSignIn
     /// The token couldn't be refreshed right now. Retry later.
     case refreshUnavailable
+    /// Google says the account didn't grant the scope the Gmail calls need, so any call could only be refused.
+    /// Retrying won't help until the user grants it.
+    case missingGmailAccess
 }

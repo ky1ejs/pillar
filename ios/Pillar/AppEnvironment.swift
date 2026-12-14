@@ -13,7 +13,8 @@ enum AppEnvironment {
     /// `signed-in-expired` (a session is restored whose owed code expired before a relaunch, so the service isn't
     /// linked), `link-other-account` (as `signed-in-expired`, and Link picks another Google account), `offline` (a
     /// session is kept but Google can't be reached), `restore-hangs` (a session is kept and its restore never answers,
-    /// as a token refresh on a network that drops it), `sign-in-fails`, `not-configured`. `--pillar-fake-service=unreachable` makes
+    /// as a token refresh on a network that drops it), `gmail-scope-missing` (a session is restored whose account
+    /// left the Gmail scope ungranted; the add-scopes sheet grants it), `sign-in-fails`, `not-configured`. `--pillar-fake-service=unreachable` makes
     /// the fake service unreachable; `--pillar-fake-service=refuses` makes it refuse the first code.
     /// `--pillar-ui-tests` beside them lets UI tests switch between these in the running app (`UITestScenarios`).
     static let fakeAuthArgument = "--pillar-fake-auth="
@@ -169,6 +170,10 @@ enum AppEnvironment {
         case "restore-hangs":
             google.restoreResult = .success(true)
             google.holdNextRestore()
+            keep(.linked)
+        case "gmail-scope-missing":
+            google.restoreResult = .success(true)
+            google.keptGrantedScopes = FakeGoogleSignInClient.identityScopes
             keep(.linked)
         case "sign-in-fails":
             google.signInResult = .failure(offline)
