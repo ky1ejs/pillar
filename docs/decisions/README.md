@@ -52,3 +52,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0042](0042-ci-changed-unmapped-scripts-select-everything.md) | A script `ci-changed` doesn't name selects every target (supersedes 0038's unmatched-path rule for `scripts/`) | 2026-12-14 |
 | [0043](0043-dead-code-check.md) | CI fails on dead code; the service is checked with Go's `deadcode`, in the `dead-code-service` job | 2026-12-14 |
 | [0045](0045-bulk-mail-from-the-message-itself.md) | The notification rules tell bulk mail from the message itself, not from the Digest label (supersedes 0009) | 2026-12-13 |
+| [0047](0047-mail-views-are-blacked-out-in-bug-report-screenshots.md) | Mail views are blacked out in bug report screenshots, except while a sheet fully covers them | 2026-12-14 |
