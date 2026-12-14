@@ -66,6 +66,24 @@ final class MailModel {
     /// What the last sync's failure means for the mail on this iPhone, until a sync succeeds.
     var syncError: String? { syncFailure.map { Self.message(for: $0, hasMailToRead: !threads.isEmpty) } }
 
+    /// Whether the last sync failed because the account didn't give Pillar access to Gmail: Google reported the Gmail
+    /// scope missing from the grant (`AccessTokenError.missingGmailAccess`), or Gmail refused a call for a missing
+    /// scope. The inbox then offers to ask Google for it again (`AuthModel.requestGmailAccess()`).
+    var needsGmailAccess: Bool { syncFailure.map(Self.needsGmailAccess) ?? false }
+
+    /// The heading of the inbox's placeholder when no sync has finished and the last one failed.
+    var failureTitle: String {
+        guard let error = syncFailure else { return "Mail Couldn't Load" }
+        if Self.needsGmailAccess(error) { return "Gmail Access Needed" }
+        if case GmailError.http(_, let reason?) = error, reason.kind == .apiDisabled { return "Gmail API Not Enabled" }
+        return "Mail Couldn't Load"
+    }
+
+    /// The last sync failure, as a bug report carries it (`BugReporting`): the error's type and, for a refusal from
+    /// Gmail, its status and machine reason codes. Never Gmail's message text and never mail. Nil once a sync
+    /// succeeds.
+    var lastFailureDiagnostic: String? { syncFailure.map(Self.diagnostic(for:)) }
+
     /// The note above the list, in every state but `.failed`, whose placeholder says it instead. So a failed sync
     /// over an empty cached inbox isn't read as no mail.
     var syncNote: String? {
@@ -109,6 +127,7 @@ final class MailModel {
     }
 
     /// What the inbox says when a sync fails. `hasMailToRead`: whether the inbox holds mail that can be read.
+    /// A refusal from Gmail names its status and reason codes (`GmailErrorReason`), never Gmail's message text.
     static func message(for error: any Error, hasMailToRead: Bool = true) -> String {
         switch error {
         case is URLError, AccessTokenError.refreshUnavailable:
@@ -117,10 +136,54 @@ final class MailModel {
                 : "Gmail can't be reached. Check your connection and try again."
         case GmailError.needsSignIn, AccessTokenError.needsSignIn:
             "Sign in again to get new mail."
-        case GmailError.http(let status):
-            "Gmail answered with an error (\(status))."
+        case AccessTokenError.missingGmailAccess:
+            "Pillar wasn't given access to Gmail: Google says the sign-in didn't grant it (its box on Google's "
+                + "consent page can be left unticked). Give Pillar access to read and organise your mail to get it."
+        case GmailError.http(let status, let reason):
+            refusalMessage(status: status, reason: reason)
         default:
             "Mail couldn't be updated."
+        }
+    }
+
+    private static func refusalMessage(status: Int, reason: GmailErrorReason?) -> String {
+        let code = "Gmail answered \(status)" + (reason.map { ", \($0)" } ?? ", with no reason given")
+        switch reason?.kind {
+        case .apiDisabled?:
+            return "The Gmail API isn't enabled in the Google Cloud project of Pillar's sign-in client, so Gmail "
+                + "refuses every request. The project's owner enables it in the Google Cloud console, then tries "
+                + "again. (\(code).)"
+        case .missingScope?:
+            return "Pillar wasn't given access to Gmail: Google says the sign-in doesn't carry it. Give Pillar "
+                + "access to read and organise your mail to get it. (\(code).)"
+        case .rateLimited?:
+            return "Gmail is limiting requests right now. Try again in a few minutes. (\(code).)"
+        case .other?, nil:
+            return "Gmail refused the request. \(code)."
+        }
+    }
+
+    private static func needsGmailAccess(_ error: any Error) -> Bool {
+        switch error {
+        case AccessTokenError.missingGmailAccess: true
+        case GmailError.http(_, let reason?): reason.kind == .missingScope
+        default: false
+        }
+    }
+
+    /// The error's type and codes only: for a bug report, which must carry no mail and no text from Gmail.
+    static func diagnostic(for error: any Error) -> String {
+        switch error {
+        case GmailError.http(let status, let reason):
+            "GmailError.http status=\(status) reason=\(reason?.description ?? "none")"
+        case let error as GmailError:
+            "GmailError.\(error)"
+        case let error as AccessTokenError:
+            "AccessTokenError.\(error)"
+        case let error as URLError:
+            "URLError code=\(error.code.rawValue)"
+        default:
+            "\(type(of: error))"
         }
     }
 }

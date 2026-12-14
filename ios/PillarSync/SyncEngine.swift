@@ -198,7 +198,7 @@ public actor SyncEngine {
             let page: GmailThreadList
             do {
                 page = try await client.inboxThreads(pageToken: pageToken, maxResults: pageSize)
-            } catch let error as GmailError where usingStoredToken && (error == .http(status: 400) || error == .notFound) {
+            } catch let error as GmailError where usingStoredToken && (error.status == 400 || error == .notFound) {
                 // Gmail's reference doesn't say what threads.list answers to a page token it no longer accepts.
                 // A 400 or 404 to the first call made with the stored token is taken as that, and the full sync
                 // starts over. Calls with tokens from this run pass errors on as usual.

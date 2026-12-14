@@ -13,10 +13,16 @@ import Synchronization
 /// - `slow`: as `fixture`, with every answer 3 seconds late, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `offline`: every call fails as with no network.
+/// - `api-disabled`: every call is refused as Gmail refuses a project without the Gmail API enabled: 403
+///   `accessNotConfigured`, `PERMISSION_DENIED`, `SERVICE_DISABLED`.
+/// - `scope-insufficient`: every call is refused as Gmail refuses a token without the Gmail scope: 403
+///   `insufficientPermissions`, `PERMISSION_DENIED`, `ACCESS_TOKEN_SCOPE_INSUFFICIENT`.
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable {
         case fixture, arriving, slow, empty, offline
         case arrivingNow = "arriving-now"
+        case apiDisabled = "api-disabled"
+        case scopeInsufficient = "scope-insufficient"
     }
 
     static let host = "gmail.fake.test"
@@ -92,13 +98,36 @@ final class FakeGmailServer: Sendable {
 
     private var mail: [Mail] {
         switch mode {
-        case .empty, .offline: []
+        case .empty, .offline, .apiDisabled, .scopeInsufficient: []
         case .fixture, .slow: Self.mailbox
         case .arriving, .arrivingNow: Self.mailbox + (hasArrived ? [Self.arrival] : [])
         }
     }
 
     // MARK: Answers
+
+    /// The 403 every call answers in a refusing mode, shaped as Gmail's (its message text made up), or nil.
+    fileprivate var refusal: [String: Any]? {
+        let (reason, detail, message): (String, String, String)
+        switch mode {
+        case .apiDisabled:
+            (reason, detail, message) =
+                ("accessNotConfigured", "SERVICE_DISABLED", "Made-up message: the API is disabled in project 0.")
+        case .scopeInsufficient:
+            (reason, detail, message) =
+                ("insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "Made-up message: insufficient scopes.")
+        default:
+            return nil
+        }
+        return ["error": [
+            "code": 403, "message": message, "status": "PERMISSION_DENIED",
+            "errors": [["message": message, "domain": "global", "reason": reason]],
+            "details": [[
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": detail, "domain": "googleapis.com",
+                "metadata": ["service": "gmail.googleapis.com", "consumer": "projects/0"],
+            ]],
+        ] as [String: Any]]
+    }
 
     /// How long to wait before answering `path`.
     fileprivate func delay(for path: String) -> TimeInterval {
@@ -184,9 +213,10 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
                 client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
                 return
             }
-            let body = server.answer(path)
-            let status = body == nil ? 404 : 200
-            let data = (try? JSONSerialization.data(withJSONObject: body ?? ["error": ["code": 404]])) ?? Data()
+            let refusal = server.refusal
+            let body = refusal == nil ? server.answer(path) : nil
+            let status = refusal != nil ? 403 : body == nil ? 404 : 200
+            let data = (try? JSONSerialization.data(withJSONObject: refusal ?? body ?? ["error": ["code": 404]])) ?? Data()
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
                                            headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

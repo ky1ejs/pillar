@@ -6,8 +6,13 @@ import Foundation
 /// Reports are anonymous: Bugger's defaults name no reporter and no device identifier, and nothing here opts in.
 /// Speech input is off (no engine is passed, so Bugger asks for no microphone or speech recognition) and so is the
 /// photo library, so a report holds only the typed text, the app's own screenshot and Bugger's device details
-/// (OS, model, app version).
+/// (OS, model, app version). Below the typed text the app adds its diagnostics (`DiagnosticsPacker`): whether
+/// Google granted the Gmail scope and the last sync failure's error type, status and Gmail's reason codes, never
+/// mail and never Gmail's message text.
 enum BugReporting {
+    /// What the app adds below the reporter's text, or nil with nothing to add.
+    typealias Diagnostics = @MainActor @Sendable () -> String?
+
     /// The path the service takes reports on.
     static let path = "/v1/reports"
     /// The header the service requires so a web page can't post a report (docs/service.md, "The request Bugger sends").
@@ -18,11 +23,11 @@ enum BugReporting {
     }
 
     /// Bugger for the service at `base`. `session` is only for tests and Debug builds that stub the service.
-    static func makeBugger(base: URL, session: URLSession = .shared) -> Bugger {
+    static func makeBugger(base: URL, session: URLSession = .shared, diagnostics: @escaping Diagnostics = { nil }) -> Bugger {
         Bugger(
             deviceInfoProvider: DefaultDeviceInfoProvider(),
             screenshotProvider: nil,
-            packer: JSONReportPacker(),
+            packer: DiagnosticsPacker(base: JSONReportPacker(), diagnostics: diagnostics),
             submitter: HTTPReportSubmitter(url: reportsURL(base: base), session: session, headers: clientHeader)
         )
     }
@@ -53,16 +58,55 @@ enum BugReporting {
 
     /// Bugger for this launch's `destination`, or nil while reporting is off.
     @MainActor
-    static func make(arguments: [String], info: [String: Any], environment: [String: String]) -> Bugger? {
+    static func make(
+        arguments: [String], info: [String: Any], environment: [String: String],
+        diagnostics: @escaping Diagnostics = { nil }
+    ) -> Bugger? {
         switch destination(arguments: arguments, info: info, environment: environment) {
         case .service(let base):
-            return makeBugger(base: base)
+            return makeBugger(base: base, diagnostics: diagnostics)
         #if DEBUG
         case .stub:
-            return makeBugger(base: StubReportService.baseURL, session: StubReportService.makeSession())
+            return makeBugger(
+                base: StubReportService.baseURL, session: StubReportService.makeSession(), diagnostics: diagnostics)
         #endif
         case nil:
             return nil
         }
+    }
+
+    /// The diagnostics a report carries: whether Google granted the Gmail scope (nil: it hasn't said), and the last
+    /// sync failure (`MailModel.lastFailureDiagnostic`). Nil with neither.
+    static func diagnostics(gmailScopeGranted: Bool?, lastSyncFailure: String?) -> String? {
+        var lines: [String] = []
+        if let gmailScopeGranted { lines.append("Gmail scope granted: \(gmailScopeGranted ? "yes" : "no")") }
+        lines.append("Last sync failure: \(lastSyncFailure ?? "none")")
+        return gmailScopeGranted == nil && lastSyncFailure == nil ? nil : lines.joined(separator: "\n")
+    }
+}
+
+/// Adds the app's diagnostics below the reporter's text as a report is packed, so the task the service files from
+/// it names them. Runs when the report is sent. Leaves the text alone when the two together would pass the
+/// service's cap on the typed text (docs/service.md, "Caps before buffering").
+struct DiagnosticsPacker: BugReportPacking {
+    /// The service's cap on the typed text.
+    static let maxText = 10_000
+    static let heading = "App diagnostics (from Pillar, no mail):"
+
+    let base: any BugReportPacking
+    let diagnostics: BugReporting.Diagnostics
+
+    func pack(_ report: BugReport) async throws -> BugReportPackage {
+        var report = report
+        if let diagnostics = await diagnostics() {
+            report.description = Self.text(report.description, adding: diagnostics)
+        }
+        return try await base.pack(report)
+    }
+
+    static func text(_ typed: String, adding diagnostics: String) -> String {
+        let text = "\(typed)\n\n\(heading)\n\(diagnostics)"
+        // Counted as the service counts: in Unicode scalars, which a character is at least one of.
+        return text.unicodeScalars.count <= maxText ? text : typed
     }
 }

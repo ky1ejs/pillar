@@ -41,12 +41,43 @@ final class GoogleSDKClient: GoogleSignInClient {
                 } else {
                     continuation.resume(returning: .success(GoogleSignInResult(
                         serverAuthCode: result?.serverAuthCode,
-                        account: result.flatMap { Self.account(of: $0.user) }
+                        account: result.flatMap { Self.account(of: $0.user) },
+                        grantedScopes: result?.user.grantedScopes
                     )))
                 }
             }
         }
         return try result.get()
+    }
+
+    var grantedScopes: [String]? {
+        signIn.currentUser?.grantedScopes
+    }
+
+    func addScopes(_ scopes: [String]) async throws(GoogleSignInClientError) -> GoogleSignInResult {
+        guard let user = signIn.currentUser else { throw .needsSignIn }
+        guard let presenter = Self.topViewController() else { throw .failed(domain: "Pillar", code: 1) }
+        let answer: Result<GoogleSignInResult?, GoogleSignInClientError> = await withCheckedContinuation {
+            continuation in
+            user.addScopes(scopes, presenting: presenter) { result, error in
+                let error = error as NSError?
+                if let error, error.domain != GoogleErrorClassifier.signInDomain
+                    || error.code != GoogleErrorClassifier.scopesAlreadyGrantedCode {
+                    continuation.resume(returning: .failure(GoogleErrorClassifier.classify(error)))
+                } else {
+                    continuation.resume(returning: .success(result.map { result in
+                        GoogleSignInResult(
+                            serverAuthCode: result.serverAuthCode,
+                            account: Self.account(of: result.user),
+                            grantedScopes: result.user.grantedScopes
+                        )
+                    }))
+                }
+            }
+        }
+        if let result = try answer.get() { return result }
+        // Every scope was granted already, which the SDK answers as an error: the session stands as it is.
+        return GoogleSignInResult(serverAuthCode: nil, account: currentAccount, grantedScopes: grantedScopes)
     }
 
     func freshAccessToken() async throws(GoogleSignInClientError) -> String {
@@ -103,6 +134,7 @@ enum GoogleErrorClassifier {
     static let noAuthInKeychainCode = GIDSignInError.hasNoAuthInKeychain.rawValue // -4
     static let refreshTokenExpiredCode = GIDSignInError.refreshTokenExpired.rawValue // -11
     static let keychainCode = GIDSignInError.keychain.rawValue // -2
+    static let scopesAlreadyGrantedCode = GIDSignInError.scopesAlreadyGranted.rawValue // -8
     /// AppAuth's domain for an OAuth error answer from Google's token endpoint (`OIDOAuthTokenErrorDomain`), and
     /// its code for `invalid_grant` (`OIDErrorCodeOAuthInvalidGrant`): the refresh token was revoked or expired.
     static let oauthTokenDomain = "org.openid.appauth.oauth_token"

@@ -80,7 +80,7 @@ struct MainView: View {
 
     var body: some View {
         NavigationStack {
-            InboxView(mail: mail, onRefresh: pullToRefresh)
+            InboxView(mail: mail, onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Settings", systemImage: "gearshape") { showsSettings = true }
@@ -105,5 +105,10 @@ struct MainView: View {
     /// rather than report Gmail unreachable: the first sync runs once the restore answers.
     func pullToRefresh() async {
         if auth.state != .starting { await mail.refresh() }
+    }
+
+    /// The inbox's "Give Pillar Access to Gmail": Google's add-scopes sheet, then a sync once access is granted.
+    func grantGmailAccess() async {
+        if await auth.requestGmailAccess() { await mail.refresh() }
     }
 }

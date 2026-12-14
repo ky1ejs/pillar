@@ -42,7 +42,16 @@ struct PillarApp: App {
         // The session hands on the current sign-in's tokens, so a UI test's scenario switch reaches the mail too.
         let mail = AppEnvironment.makeMail(arguments: arguments, environment: environment, tokens: session)
         signOut.mail = mail
-        bugger = BugReporting.make(arguments: arguments, info: Bundle.main.infoDictionary ?? [:], environment: environment)
+        // A report names the last sync failure's reason (status and Gmail's codes) and whether Google granted the
+        // Gmail scope, so a report from a failing inbox says why it fails.
+        bugger = BugReporting.make(
+            arguments: arguments, info: Bundle.main.infoDictionary ?? [:], environment: environment,
+            diagnostics: {
+                let auth = session.auth
+                return BugReporting.diagnostics(
+                    gmailScopeGranted: auth.grantedScopes.map(AuthScopes.coversRequested),
+                    lastSyncFailure: mail.lastFailureDiagnostic)
+            })
         let push = Self.makePush(session: session, mail: mail, arguments: arguments, environment: environment)
         signOut.push = push
         _push = State(initialValue: push)

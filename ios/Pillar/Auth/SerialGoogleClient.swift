@@ -3,11 +3,11 @@ import Foundation
 /// Lets one call at a time into the Google client. GoogleSignIn 10.1.0 keeps one pending answer
 /// (`GIDSignIn._currentOptions`, set by every sign-in and restore in `signInWithOptions`): a sign-in or restore
 /// started while another is out takes it, and the earlier call never answers. `AuthModel` wraps the client it is
-/// given in this, so every sign-in, Link, restore and token refresh starts only once the call before it has
-/// answered, and a token refresh asked for while another is queued or out shares that one's answer.
+/// given in this, so every sign-in, Link, add-scopes sheet, restore and token refresh starts only once the call
+/// before it has answered, and a token refresh asked for while another is queued or out shares that one's answer.
 ///
-/// `handle(_:)` and `currentAccount` pass straight through. They are synchronous, and neither sets the pending
-/// answer: `handle(_:)` is how the sheet that is out receives its answer, so it can't wait behind that sheet.
+/// `handle(_:)`, `currentAccount` and `grantedScopes` pass straight through. They are synchronous, and none sets the
+/// pending answer: `handle(_:)` is how the sheet that is out receives its answer, so it can't wait behind that sheet.
 ///
 /// `signOut()` ends what is queued. It signs the client out at once, and every call queued before it that hasn't
 /// reached the client yet answers `cancelled` without reaching it: a Link or sign-in queued then never shows
@@ -38,6 +38,8 @@ final class SerialGoogleClient: GoogleSignInClient {
 
     var currentAccount: GoogleAccount? { client.currentAccount }
 
+    var grantedScopes: [String]? { client.grantedScopes }
+
     func restorePreviousSignIn() async throws(GoogleSignInClientError) -> Bool {
         try await enqueue { [self] () async -> Result<Bool, GoogleSignInClientError> in
             do throws(GoogleSignInClientError) {
@@ -52,6 +54,16 @@ final class SerialGoogleClient: GoogleSignInClient {
         try await enqueue { [self] () async -> Result<GoogleSignInResult, GoogleSignInClientError> in
             do throws(GoogleSignInClientError) {
                 return .success(try await client.signIn(scopes: scopes, hint: hint))
+            } catch {
+                return .failure(error)
+            }
+        }.get()
+    }
+
+    func addScopes(_ scopes: [String]) async throws(GoogleSignInClientError) -> GoogleSignInResult {
+        try await enqueue { [self] () async -> Result<GoogleSignInResult, GoogleSignInClientError> in
+            do throws(GoogleSignInClientError) {
+                return .success(try await client.addScopes(scopes))
             } catch {
                 return .failure(error)
             }
