@@ -82,7 +82,9 @@ cat >"$fake/xcrun" <<'EOF'
 shift
 echo "simctl $*" >>"$CALLS"
 case "$1" in
-  boot | bootstatus | terminate | uninstall | install) exit 0 ;;
+  list) echo "    Example iPhone (SIM-UDID) (Shutdown) " ;;
+  bootstatus) [ "$(cat "$FAKE/boot")" != fails ] || { echo "Unable to boot device" >&2; exit 149; } ;;
+  terminate | uninstall | install) exit 0 ;;
   launch)
     case "$(cat "$FAKE/app")" in
       stays) sleep 60 </dev/null >/dev/null 2>&1 & ;;
@@ -97,9 +99,10 @@ EOF
 chmod +x "$fake"/*
 
 # run <build> <embed> <app> [argument]: runs the check, on SIM-UDID unless an argument is given, with the stand-ins
-# set so; its status is in $status, its output in $out.
+# set so, and the boot failing if $BOOT is "fails"; its status is in $status, its output in $out.
 run() {
   rm -rf "$FAKE" "$repo/ios/build" && mkdir -p "$FAKE" && : >"$CALLS"
+  echo "${BOOT:-boots}" >"$FAKE/boot"
   echo "$1" >"$FAKE/build"
   echo "$2" >"$FAKE/embed"
   echo "$3" >"$FAKE/app"
@@ -120,6 +123,15 @@ grep -qF 'ok: the Release build stays running with the placeholder config' <<<"$
 grep -qF 'PillarGoogleURLScheme -string pillar-sign-in-not-configured' "$CALLS" \
   || fail "the placeholder launch didn't set the placeholder config: $(cat "$CALLS")"
 pass "a Release build that embeds every framework it loads and stays running passes, launched with both configs"
+
+# The simulator boots while the Release build runs, and each launch starts from a fresh install.
+boot_line=$(grep -n '^simctl bootstatus SIM-UDID -b' "$CALLS" | head -1 | cut -d: -f1)
+build_line=$(grep -n '^xcodebuild ' "$CALLS" | head -1 | cut -d: -f1)
+[ -n "$boot_line" ] && [ "$boot_line" -lt "$build_line" ] || fail "the boot didn't start before the build: $(cat "$CALLS")"
+grep -qF 'the simulator is Shutdown' <<<"$out" || fail "the check didn't log the simulator's state: $out"
+[ "$(grep -A1 '^simctl uninstall ' "$CALLS" | grep -c '^simctl install ')" = 2 ] \
+  || fail "each install didn't follow an uninstall: $(cat "$CALLS")"
+pass "the simulator boots while the Release build runs, and each launch is a fresh install"
 
 # --- fails ----------------------------------------------------------------------------------------------------
 
@@ -146,6 +158,13 @@ run fail yes stays
 [ "$status" != 0 ] || fail "a failed build passed: $out"
 grep -qF 'the Release build failed' <<<"$out" || fail "the check didn't say the build failed: $out"
 pass "a failed Release build fails"
+
+BOOT=fails run pass yes stays
+[ "$status" != 0 ] || fail "a simulator that didn't boot passed: $out"
+grep -qF "the simulator SIM-UDID didn't boot" <<<"$out" || fail "the check didn't say the simulator didn't boot: $out"
+grep -qF 'Unable to boot device' <<<"$out" || fail "the check didn't print simctl's boot error: $out"
+grep -q '^simctl install ' "$CALLS" && fail "the check installed on a simulator that didn't boot"
+pass "a simulator that doesn't boot fails the check, with simctl's error"
 
 # --- --build --------------------------------------------------------------------------------------------------
 

@@ -23,6 +23,9 @@
 # config checks its form), or a crash that comes later than the wait. On a failure it prints what the app wrote to
 # stderr, where dyld names a missing library.
 #
+# Cost: the simulator boots, if it isn't booted, while the Release build runs. Each launch is a fresh install, and
+# each log line says how long its step took (PILLAR-99).
+#
 # Build output goes in ios/build/LaunchCheck, which git ignores.
 set -euo pipefail
 
@@ -59,6 +62,31 @@ STAND_IN_CLIENT_ID=1234-abc.apps.googleusercontent.com
 STAND_IN_SCHEME=com.googleusercontent.apps.1234-abc
 STAND_IN_SERVER_ID=5678-def.apps.googleusercontent.com
 STAND_IN_URL=https://pillar.example.com
+
+# The host's load, free memory and swap, logged at the slow steps: on CI's runner every simctl call after the Release
+# build has taken from 2 s to over 2 minutes. Nothing where the tools are missing, as on Linux.
+host_state() {
+  local free load swap
+  free=$(memory_pressure -Q 2>/dev/null | awk -F': ' '/free percentage/ {print $2}') || true
+  load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}') || true
+  swap=$(sysctl -n vm.swapusage 2>/dev/null | awk '{print $6}') || true
+  echo "load ${load:-?}, memory free ${free:-?}, swap used ${swap:-?}"
+}
+
+# --- Boot, while it builds ------------------------------------------------------------------------------------
+
+# A simulator that isn't booted takes 90 s to boot on CI's runner, and is slow for a while after. So boot it now,
+# while the Release build runs, and wait for it before the launch. bootstatus -b boots it if it isn't booted.
+BOOT_PID=""
+mkdir -p "$WORK"
+if [ -n "$SIM" ]; then
+  state=$(xcrun simctl list devices | grep -F "($SIM)" | sed -E 's/.*\(([A-Za-z ]+)\) *$/\1/') || true
+  log "the simulator is ${state:-not found}; booting it in the background if it needs it ($(host_state))"
+  xcrun simctl bootstatus "$SIM" -b >"$WORK/boot.log" 2>&1 </dev/null &
+  BOOT_PID=$!
+fi
+stop_boot() { [ -z "$BOOT_PID" ] || kill "$BOOT_PID" 2>/dev/null || true; }
+trap stop_boot EXIT
 
 # --- Build ----------------------------------------------------------------------------------------------------
 
@@ -116,16 +144,18 @@ fi
 
 # --- 2. Launch ------------------------------------------------------------------------------------------------
 
-xcrun simctl boot "$SIM" 2>/dev/null || true
-log "boot asked for"
-xcrun simctl bootstatus "$SIM" -b >/dev/null
-log "the simulator has finished booting"
+if ! wait "$BOOT_PID"; then
+  BOOT_PID=""
+  cat "$WORK/boot.log" >&2
+  die "the simulator $SIM didn't boot."
+fi
+BOOT_PID=""
+log "the simulator has finished booting ($(host_state))"
 
 # launch <name> <app>: installs the app, launches it and checks it is still running after $WAIT seconds.
 launch() {
   local name=$1 app=$2 out="$WORK/$1.log" launched pid=""
-  xcrun simctl terminate "$SIM" "$APP_ID" 2>/dev/null || true
-  log "$name: terminated any running copy"
+  # Uninstalling stops a running copy too, and clears what an earlier run left in the app's data.
   xcrun simctl uninstall "$SIM" "$APP_ID" 2>/dev/null || true
   log "$name: uninstalled any earlier copy"
   xcrun simctl install "$SIM" "$app"
@@ -143,8 +173,7 @@ launch() {
     [ ! -s "$out" ] || { log "what the app wrote to stderr:"; tail -20 "$out" >&2; }
     die "the Release build with the $name config didn't stay running for $WAIT seconds after launch. The simulator's crash report, if any, is in ~/Library/Logs/DiagnosticReports (Pillar-*.ips)."
   fi
-  xcrun simctl terminate "$SIM" "$APP_ID" 2>/dev/null || true
-  log "ok: the Release build stays running with the $name config"
+  log "ok: the Release build stays running with the $name config ($(host_state))"
 }
 
 launch stand-in "$BUILT"
@@ -162,5 +191,6 @@ plutil -replace PillarGoogleURLScheme -string pillar-sign-in-not-configured "$pl
 plutil -replace CFBundleURLTypes.0.CFBundleURLSchemes.0 -string pillar-sign-in-not-configured "$plist"
 launch placeholder "$PLACEHOLDER"
 
-xcrun simctl uninstall "$SIM" "$APP_ID" 2>/dev/null || true
+# Stopped, not uninstalled, to save a slow simctl call: the next launch check or test run installs over it.
+xcrun simctl terminate "$SIM" "$APP_ID" 2>/dev/null || true
 log "passed"
