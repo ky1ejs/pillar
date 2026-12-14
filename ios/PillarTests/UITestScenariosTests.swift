@@ -49,11 +49,13 @@ struct UITestScenariosTests {
         // The switch is held open until the test opens `release`, so no count of yields orders the two tasks.
         let started = Latch()
         let release = Latch()
+        var hookStarted = false
         var done = false
         var labelWhenDone: String?
         let scenarios = try #require(UITestScenarios.listen(
             arguments: ["--pillar-ui-tests", "--pillar-fake-auth=signed-out"]
         ) { _ in
+            hookStarted = true
             started.open()
             await release.wait()
             // Still slow after it is let go, as a sign-out's clear would be.
@@ -62,8 +64,11 @@ struct UITestScenariosTests {
         })
         let receiving = Task { @MainActor in
             await scenarios.receive(UITestScenarios.scenarioPrefix + "offline.ok")
+            // A `receive` that never calls the hook opens `started` here, so the test fails instead of hanging.
+            started.open()
         }
         await started.wait()
+        #expect(hookStarted)
         #expect(!done)
         #expect(scenarios.label == "signed-out.ok 0")
         release.open()
@@ -117,12 +122,14 @@ struct UITestScenariosTests {
         // The hook runs until the test opens `release`, so no count of yields orders it against the switch.
         let started = Latch()
         let release = Latch()
+        var hookStarted = false
         var cleared = false
         var session: AppSession?
         var replacedBeforeCleared: Bool?
         let first = AppEnvironment.makeAuth(
             arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
             onSignOut: {
+                hookStarted = true
                 started.open()
                 await release.wait()
                 replacedBeforeCleared = session?.generation != 0
@@ -133,8 +140,13 @@ struct UITestScenariosTests {
         await first.start()
 
         // The user taps Sign out: the model is signed out at once and its hook is still running.
-        let tap = Task { @MainActor in await first.signOut() }
+        let tap = Task { @MainActor in
+            await first.signOut()
+            // A sign-out that never runs the hook opens `started` here, so the test fails instead of hanging.
+            started.open()
+        }
         await started.wait()
+        #expect(hookStarted)
         #expect(first.state == .signedOut(nil))
         #expect(!cleared)
 
@@ -142,6 +154,13 @@ struct UITestScenariosTests {
             arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], onSignOut: {}
         )
         let replacing = Task { @MainActor in await session?.replace(with: next) }
+        // The hook stays held while the switch gets room to run. A switch that waits for the hook is parked
+        // behind it however long the room is, so these yields order nothing a pass depends on; they only give a
+        // switch that skips the wait the turns it needs (two main-actor jobs) to put `next` in place, which the
+        // checks below then catch while the hook is still held.
+        for _ in 0..<100 { await Task.yield() }
+        #expect(session?.generation == 0)
+        #expect(session?.auth === first)
         release.open()
         await replacing.value
         #expect(cleared)
