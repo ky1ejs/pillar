@@ -21,7 +21,7 @@ final class ReportTests: XCTestCase {
     }
 
     @MainActor
-    func testAReportFromSettingsReachesTheService() {
+    func testAReportFromSettingsReachesTheService() throws {
         let app = SharedApp.start(auth: "signed-in")
         let settings = app.buttons["settings-button"]
         XCTAssertTrue(settings.appears(within: 15))
@@ -38,6 +38,22 @@ final class ReportTests: XCTestCase {
         let text = app.textViews.firstMatch
         XCTAssertTrue(text.appears(within: 10), "The report screen didn't open")
         screenshot(app, "report-screen")
+
+        // The screenshot Bugger attached, full size in its annotation screen: Settings, which covered the inbox,
+        // with no black bar painted over it (mail is marked black only while it is the screen in view).
+        let thumbnail = app.images.allElementsBoundByIndex.first {
+            abs($0.frame.width - 120) < 2 && abs($0.frame.height - 180) < 2
+        }
+        let attached = try XCTUnwrap(thumbnail, "The report has no attached screenshot")
+        attached.tap()
+        XCTAssertTrue(app.navigationBars["Annotate"].appears(within: 10), "The attached screenshot didn't open")
+        let shot = app.screenshot()
+        screenshot(app, "report-attached-screenshot")
+        let run = try XCTUnwrap(BlackBars.longestRun(in: shot.image))
+        XCTAssertLessThan(run, 0.3, "The attached screenshot has a black bar \(run) of the screen wide")
+        app.navigationBars["Annotate"].buttons["Cancel"].tap()
+        XCTAssertTrue(text.appears(within: 10))
+
         text.tap()
         text.typeText("The inbox flickers when I pull down")
         // The keyboard covers Submit until it goes. Tapping the screen's own title area would also do.
@@ -51,5 +67,34 @@ final class ReportTests: XCTestCase {
             "The stub service got: \(stub.label)"
         )
         XCTAssertTrue(text.waitForNonExistence(timeout: 10), "The report screen stayed open")
+    }
+}
+
+/// The solid black Bugger paints over a marked view. Text is never this wide.
+enum BlackBars {
+    /// The longest run of black pixels along one row of `image`, as a share of its width.
+    static func longestRun(in image: UIImage) -> Double? {
+        guard let cgImage = image.cgImage else { return nil }
+        let width = cgImage.width, height = cgImage.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(
+            data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var longest = 0
+        for y in 0..<height {
+            var run = 0
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                if pixels[i] < 8, pixels[i + 1] < 8, pixels[i + 2] < 8 {
+                    run += 1
+                    longest = max(longest, run)
+                } else {
+                    run = 0
+                }
+            }
+        }
+        return Double(longest) / Double(width)
     }
 }

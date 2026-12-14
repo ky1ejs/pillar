@@ -1,4 +1,3 @@
-import Bugger
 import PillarStore
 import SwiftUI
 
@@ -24,12 +23,12 @@ struct ThreadView: View {
                     Text(model.subject.isEmpty ? "(no subject)" : model.subject)
                         .font(.title2.bold())
                         .padding()
-                        .buggerRedacted()
+                        .redactedMail()
                         .accessibilityIdentifier(ID.subject)
                     ForEach(model.messages) { item in
                         Divider()
                         // Black in a bug report's screenshot: sender, recipients and body are mail.
-                        MessageView(item: item).padding().buggerRedacted()
+                        MessageView(item: item).padding().redactedMail()
                     }
                 }
             }

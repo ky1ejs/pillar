@@ -73,6 +73,8 @@ struct MainView: View {
     let auth: AuthModel
     let mail: MailModel
     @State private var showsSettings = false
+    /// True only while Settings fully covers the mail, so a bug report's screenshot shows Settings unmarked.
+    @State private var settingsCoversMail = false
 
     /// The accessibility identifier UI tests find the main view by: the inbox list.
     static let accessibilityIdentifier = InboxView.ID.list
@@ -88,6 +90,7 @@ struct MainView: View {
                     }
                 }
         }
+        .environment(\.mailIsCovered, settingsCoversMail)
         // Once per sign-in, once the launch restore has answered: until then no token can be had. The stack
         // stays while threads are pushed on it.
         .task(id: auth.state == .starting) {
@@ -95,7 +98,9 @@ struct MainView: View {
         }
         .sheet(isPresented: $showsSettings) {
             SettingsView(auth: auth)
+                .onSheetCovering { settingsCoversMail = $0 }
         }
+        .onChange(of: showsSettings) { if !showsSettings { settingsCoversMail = false } }
     }
 
     /// Pull to refresh. While the launch restore is out no token can be had, so the pull ends without a sync
