@@ -11,10 +11,20 @@ struct GmailAccessTests {
     let secrets = InMemorySecretStore()
     let time = TestScheduler()
 
-    func makeModel() -> AuthModel {
+    func makeModel(service: FakeMailServiceClient = FakeMailServiceClient()) -> AuthModel {
         AuthModel(
-            setup: .configured(google: google, service: FakeMailServiceClient()),
+            setup: .configured(google: google, service: service),
             secrets: secrets, clock: time.clock, onSignOut: {})
+    }
+
+    /// The code the add-scopes sheet returns, told apart from sign-in's.
+    static let addScopesCode = "fake-add-scopes-code"
+
+    /// The add-scopes sheet with every box ticked, returning a new code.
+    func grantOnTheSheet() {
+        google.addScopesResult = .success(GoogleSignInResult(
+            serverAuthCode: Self.addScopesCode, account: FakeGoogleSignInClient.account,
+            grantedScopes: FakeGoogleSignInClient.grantedScopes))
     }
 
     /// The consent page's Gmail box left unticked: sign-in succeeds without the scope.
@@ -63,6 +73,50 @@ struct GmailAccessTests {
         #expect(google.addedScopeRequests == [AuthScopes.requested])
         #expect(!model.lacksGmailAccess)
         #expect(try await model.accessToken() == FakeGoogleSignInClient.accessToken)
+    }
+
+    /// The unticked box: the service refuses sign-in's code for lacking `gmail.modify`, so it isn't linked. The
+    /// add-scopes sheet's code goes to it the way sign-in's does, so one sheet leaves the app syncing and linked.
+    @Test func theSheetsCodeLinksAServiceThatRefusedSignInsForScope() async throws {
+        let service = FakeMailServiceClient(answers: [.refused(status: 403, reason: "scope_refused"), nil])
+        let model = makeModel(service: service)
+        await signInWithoutGmail(model)
+        guard case .notLinked = model.handOff else {
+            Issue.record("sign-in's scope-less code should leave the service not linked, not \(model.handOff)")
+            return
+        }
+
+        grantOnTheSheet()
+        #expect(await model.requestGmailAccess())
+        #expect(await service.postedCodes == [FakeGoogleSignInClient.serverAuthCode, Self.addScopesCode])
+        #expect(model.handOff == .delivered)
+        #expect(try await model.accessToken() == FakeGoogleSignInClient.accessToken)
+    }
+
+    /// A service that holds the sign-in already is left as it is: the sheet's code isn't posted.
+    @Test func theSheetsCodeIsntPostedToALinkedService() async throws {
+        let service = FakeMailServiceClient()
+        try keepSession(grantedScopes: FakeGoogleSignInClient.identityScopes)
+        let model = makeModel(service: service)
+        await model.start()
+        #expect(model.handOff == .delivered)
+
+        grantOnTheSheet()
+        #expect(await model.requestGmailAccess())
+        #expect(await service.postedCodes.isEmpty)
+        #expect(model.handOff == .delivered)
+    }
+
+    /// A sheet that still leaves Gmail out posts nothing: the service would only refuse the code again.
+    @Test func aSheetThatLeavesGmailOutPostsNoCode() async {
+        let service = FakeMailServiceClient(answers: [.refused(status: 403, reason: "scope_refused")])
+        let model = makeModel(service: service)
+        await signInWithoutGmail(model)
+        google.addScopesResult = .success(GoogleSignInResult(
+            serverAuthCode: Self.addScopesCode, account: FakeGoogleSignInClient.account,
+            grantedScopes: FakeGoogleSignInClient.identityScopes))
+        #expect(await !model.requestGmailAccess())
+        #expect(await service.postedCodes == [FakeGoogleSignInClient.serverAuthCode])
     }
 
     @Test func aRestoredSessionWithoutTheGmailScopeGivesNoToken() async throws {

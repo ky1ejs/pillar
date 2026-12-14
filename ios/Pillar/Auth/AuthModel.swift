@@ -345,6 +345,12 @@ final class AuthModel {
         grantedScopes.map { !AuthScopes.coversRequested($0) } ?? false
     }
 
+    /// Whether Google says the account granted every scope the app asks for. Then the add-scopes flow shows no
+    /// sheet (GoogleSignIn answers "already granted"), so it can't help when Gmail still refuses for a missing scope.
+    var googleListsGmailAccess: Bool {
+        grantedScopes.map(AuthScopes.coversRequested) ?? false
+    }
+
     /// Whether one of Google's sheets (Link, or the add-scopes sheet) is out, so a call into Google would only
     /// queue behind it.
     private var googleSheetIsOut: Bool { isLinking || isRequestingAccess }
@@ -553,8 +559,14 @@ final class AuthModel {
     /// Asks Google again for the scopes the app needs, on Google's consent sheet for the session's account
     /// (GoogleSignIn's add-scopes flow). For when the account didn't grant the Gmail scope: the box left unticked on
     /// the consent page, or Gmail refusing the token for a missing scope. True if Google now reports every scope
-    /// granted. The new code Google may return isn't posted: the service refuses any grant without `gmail.modify`
-    /// (docs/service.md, "Checks before anything is stored"), so the grant it holds already has it.
+    /// granted.
+    ///
+    /// When the sheet grants the scope and returns a new server auth code while the service doesn't hold the
+    /// sign-in, the code is handed to the service as sign-in's is (`handOffNewCode`). That is the unticked-box case:
+    /// the service refused sign-in's code for lacking `gmail.modify` (`scope_refused`, docs/service.md, "Checks
+    /// before anything is stored"), so one sheet leaves the app both syncing and linked. A code sign-in left owed
+    /// lacks the scope too, so the new one replaces it. A service that holds the sign-in already keeps it, and a code
+    /// without the scope isn't posted, since the service would only refuse it again.
     @discardableResult
     func requestGmailAccess() async -> Bool {
         guard case .configured(let google, _) = setup, isSignedIn, !googleSheetIsOut, let expected = account else {
@@ -585,7 +597,12 @@ final class AuthModel {
                 return false
             }
             if let scopes = result.grantedScopes { grantedScopes = scopes }
-            return !lacksGmailAccess
+            guard !lacksGmailAccess else { return false }
+            if record != .linked, let code = result.serverAuthCode, !code.isEmpty {
+                log.notice("the add-scopes sheet granted the Gmail scope; its code goes to the mail service")
+                await handOffNewCode(code)
+            }
+            return true
         }
     }
 
