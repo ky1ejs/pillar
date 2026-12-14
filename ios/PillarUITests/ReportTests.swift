@@ -20,24 +20,43 @@ final class ReportTests: XCTestCase {
         add(attachment)
     }
 
+    private var mark = Date()
+    private var laps: [String] = []
+    private func lap(_ name: String) {
+        let now = Date()
+        laps.append(String(format: "PILLAR96-TIMING %@ %.2f", name, now.timeIntervalSince(mark)))
+        mark = now
+    }
+
     @MainActor
     func testAReportFromSettingsReachesTheService() throws {
+        mark = Date()
+        defer {
+            let a = XCTAttachment(string: laps.joined(separator: "\n"))
+            a.name = "report-timings.txt"
+            a.lifetime = .keepAlways
+            add(a)
+        }
         let app = SharedApp.start(auth: "signed-in")
+        lap("start")
         let settings = app.buttons["settings-button"]
         XCTAssertTrue(settings.appears(within: 15))
         let stub = element(app, "stub-report-service")
         XCTAssertTrue(stub.appears(within: 10))
         XCTAssertEqual(stub.label, "reports=0")
         settings.tap()
+        lap("settings-appeared+stub")
 
         let report = app.buttons["report-bug-button"]
         XCTAssertTrue(report.appears(within: 10), "Settings has no report button")
         report.tap()
+        lap("settings-open")
 
         // Bugger's report screen: a text box for the description, and Submit, which waits for text.
         let text = app.textViews.firstMatch
         XCTAssertTrue(text.appears(within: 10), "The report screen didn't open")
         screenshot(app, "report-screen")
+        lap("report-screen-open")
 
         // The screenshot Bugger attached, full size in its annotation screen: Settings, which covered the inbox,
         // with no black bar painted over it (mail is marked black only while it is the screen in view).
@@ -47,26 +66,34 @@ final class ReportTests: XCTestCase {
         let attached = try XCTUnwrap(thumbnail, "The report has no attached screenshot")
         attached.tap()
         XCTAssertTrue(app.navigationBars["Annotate"].appears(within: 10), "The attached screenshot didn't open")
+        lap("annotate-open")
         let shot = app.screenshot()
         screenshot(app, "report-attached-screenshot")
+        lap("screenshot+attach")
         let run = try XCTUnwrap(BlackBars.longestRun(in: shot.image))
+        lap("blackbars")
         XCTAssertLessThan(run, 0.3, "The attached screenshot has a black bar \(run) of the screen wide")
         app.navigationBars["Annotate"].buttons["Cancel"].tap()
         XCTAssertTrue(text.appears(within: 10))
+        lap("cancel-annotate")
 
         text.tap()
         text.typeText("The inbox flickers when I pull down")
+        lap("typing")
         // The keyboard covers Submit until it goes. Tapping the screen's own title area would also do.
         let submit = app.buttons["Submit"]
         XCTAssertTrue(submit.appears(within: 10))
         if !submit.isHittable { app.swipeDown(velocity: .slow) }
         submit.tap()
+        lap("keyboard-dismiss")
 
         XCTAssertTrue(
             stub.holds(NSPredicate(format: "label == %@", "reports=1 POST /v1/reports client=bugger"), within: 15),
             "The stub service got: \(stub.label)"
         )
+        lap("submit-reaches-stub")
         XCTAssertTrue(text.waitForNonExistence(timeout: 10), "The report screen stayed open")
+        lap("screen-closes")
     }
 }
 
