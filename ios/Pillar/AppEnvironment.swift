@@ -82,9 +82,8 @@ enum AppEnvironment {
         #if DEBUG
         let fakeMode = value(of: fakeGmailArgument, in: arguments)
             ?? (value(of: fakeAuthArgument, in: arguments) != nil || isTestHost(environment) ? "fixture" : nil)
-        if let fakeMode {
-            let mode = FakeGmailServer.Mode(rawValue: fakeMode) ?? .fixture
-            let session = FakeGmailServer.start(isTestHost(environment) ? .offline : mode)
+        if fakeMode != nil {
+            let session = FakeGmailServer.start(isTestHost(environment) ? .offline : fakeGmailMode(in: arguments))
             let client = GmailClient(tokens: tokens, baseURL: FakeGmailServer.baseURL, session: session)
             let store = isTestHost(environment)
                 ? try? MailStore.inMemory()
@@ -119,6 +118,11 @@ enum AppEnvironment {
     }
 
     #if DEBUG
+    /// The fake Gmail's mode the arguments name, or `fixture`.
+    static func fakeGmailMode(in arguments: [String]) -> FakeGmailServer.Mode {
+        value(of: fakeGmailArgument, in: arguments).flatMap(FakeGmailServer.Mode.init(rawValue:)) ?? .fixture
+    }
+
     private static func openFakeStore(keep: Bool) -> MailStore? {
         guard let folder = try? FileManager.default
             .url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)

@@ -163,6 +163,26 @@ final class MailModel {
         gmailRefusesDespiteGrant = false
     }
 
+    #if DEBUG
+    /// A UI test's scenario switch (`UITestScenarios`): stops any sync and starts over as a launch would, on the
+    /// store emptied or, as with `--pillar-keep-store`, as the last scenario left it.
+    func startOver(keepingStore: Bool) async {
+        await syncer.cancel()
+        if !keepingStore {
+            do {
+                try store.eraseAll()
+            } catch {
+                log.error("couldn't erase the store: \(String(describing: error), privacy: .public)")
+            }
+            // At once, so the next scenario's views never show a row the erase took away.
+            threads = []
+        }
+        hasSynced = ((try? store.historyID()) ?? nil) != nil
+        syncFailure = nil
+        gmailRefusesDespiteGrant = false
+    }
+    #endif
+
     /// What the inbox says when a sync fails. `hasMailToRead`: whether the inbox holds mail that can be read.
     /// A refusal from Gmail names its status and reason codes (`GmailErrorReason`), never Gmail's message text.
     static func message(for error: any Error, hasMailToRead: Bool = true) -> String {
