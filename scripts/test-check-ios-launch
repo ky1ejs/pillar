@@ -124,14 +124,14 @@ grep -qF 'PillarGoogleURLScheme -string pillar-sign-in-not-configured' "$CALLS" 
   || fail "the placeholder launch didn't set the placeholder config: $(cat "$CALLS")"
 pass "a Release build that embeds every framework it loads and stays running passes, launched with both configs"
 
-# The simulator boots while the Release build runs, and each launch starts from a fresh install.
+# The simulator boots after the Release build, not alongside it, and each launch starts from a fresh install.
 boot_line=$(grep -n '^simctl bootstatus SIM-UDID -b' "$CALLS" | head -1 | cut -d: -f1)
 build_line=$(grep -n '^xcodebuild ' "$CALLS" | head -1 | cut -d: -f1)
-[ -n "$boot_line" ] && [ "$boot_line" -lt "$build_line" ] || fail "the boot didn't start before the build: $(cat "$CALLS")"
+[ -n "$boot_line" ] && [ "$boot_line" -gt "$build_line" ] || fail "the boot didn't come after the build: $(cat "$CALLS")"
 grep -qF 'the simulator is Shutdown' <<<"$out" || fail "the check didn't log the simulator's state: $out"
 [ "$(grep -A1 '^simctl uninstall ' "$CALLS" | grep -c '^simctl install ')" = 2 ] \
   || fail "each install didn't follow an uninstall: $(cat "$CALLS")"
-pass "the simulator boots while the Release build runs, and each launch is a fresh install"
+pass "the simulator boots after the Release build, and each launch is a fresh install"
 
 # --- fails ----------------------------------------------------------------------------------------------------
 

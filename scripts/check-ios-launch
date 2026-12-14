@@ -23,8 +23,8 @@
 # config checks its form), or a crash that comes later than the wait. On a failure it prints what the app wrote to
 # stderr, where dyld names a missing library.
 #
-# Cost: the simulator boots, if it isn't booted, while the Release build runs. Each launch is a fresh install, and
-# each log line says how long its step took (PILLAR-99).
+# Cost: each launch is a fresh install, and each log line says how long its step took, with the host's load at the
+# slow steps (PILLAR-99).
 #
 # Build output goes in ios/build/LaunchCheck, which git ignores.
 set -euo pipefail
@@ -64,7 +64,8 @@ STAND_IN_SERVER_ID=5678-def.apps.googleusercontent.com
 STAND_IN_URL=https://pillar.example.com
 
 # The host's load, free memory and swap, logged at the slow steps: on CI's runner every simctl call after the Release
-# build has taken from 2 s to over 2 minutes. Nothing where the tools are missing, as on Linux.
+# build has taken from 2 s to over 2 minutes, with a load average over 300. Nothing where the tools are missing, as on
+# Linux.
 host_state() {
   local free load swap
   free=$(memory_pressure -Q 2>/dev/null | awk -F': ' '/free percentage/ {print $2}') || true
@@ -73,20 +74,14 @@ host_state() {
   echo "load ${load:-?}, memory free ${free:-?}, swap used ${swap:-?}"
 }
 
-# --- Boot, while it builds ------------------------------------------------------------------------------------
-
-# A simulator that isn't booted takes 90 s to boot on CI's runner, and is slow for a while after. So boot it now,
-# while the Release build runs, and wait for it before the launch. bootstatus -b boots it if it isn't booted.
-BOOT_PID=""
-mkdir -p "$WORK"
+# The simulator's state, and what is using the host's CPU, as the check starts. xcodebuild test shuts down a
+# simulator it booted itself and leaves one booted before it booted, so after scripts/test-ios's tests this one is
+# shut down unless test-ios booted it first; a cold boot then costs about 90 s on CI's runner (PILLAR-99).
 if [ -n "$SIM" ]; then
   state=$(xcrun simctl list devices | grep -F "($SIM)" | sed -E 's/.*\(([A-Za-z ]+)\) *$/\1/') || true
-  log "the simulator is ${state:-not found}; booting it in the background if it needs it ($(host_state))"
-  xcrun simctl bootstatus "$SIM" -b >"$WORK/boot.log" 2>&1 </dev/null &
-  BOOT_PID=$!
+  top=$(ps -Ao pcpu=,comm= -r 2>/dev/null | head -3 | awk '{n=split($2, p, "/"); printf "%s%s %s%%", s, p[n], $1; s=", "}') || true
+  log "the simulator is ${state:-not found} ($(host_state); busiest: ${top:-?})"
 fi
-stop_boot() { [ -z "$BOOT_PID" ] || kill "$BOOT_PID" 2>/dev/null || true; }
-trap stop_boot EXIT
 
 # --- Build ----------------------------------------------------------------------------------------------------
 
@@ -144,12 +139,13 @@ fi
 
 # --- 2. Launch ------------------------------------------------------------------------------------------------
 
-if ! wait "$BOOT_PID"; then
-  BOOT_PID=""
+# After the build, not during it: on CI's runner a boot alongside the build made the build three times as slow
+# (642 s against 203 s), as the two fought over 3 cores and 7 GB. bootstatus -b boots it if it isn't booted.
+mkdir -p "$WORK"
+if ! xcrun simctl bootstatus "$SIM" -b >"$WORK/boot.log" 2>&1 </dev/null; then
   cat "$WORK/boot.log" >&2
   die "the simulator $SIM didn't boot."
 fi
-BOOT_PID=""
 log "the simulator has finished booting ($(host_state))"
 
 # launch <name> <app>: installs the app, launches it and checks it is still running after $WAIT seconds.
