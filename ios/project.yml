@@ -33,6 +33,10 @@ packages:
   OpenAPIURLSession:
     url: https://github.com/apple/swift-openapi-urlsession
     exactVersion: 1.4.0
+  # Bug reports from the app (decision 0023). A static library, so nothing to embed. Pinned to an exact release.
+  Bugger:
+    url: https://github.com/ky1ejs/Bugger
+    exactVersion: 2.0.0
 
 settings:
   base:
@@ -97,6 +101,8 @@ targets:
         product: OpenAPIRuntime
       - package: OpenAPIURLSession
         product: OpenAPIURLSession
+      - package: Bugger
+        product: Bugger
     # The Google client IDs, the URL scheme and the service's base URL. Placeholders are committed; a git-ignored
     # Config/Pillar.local.xcconfig overrides them (see the file).
     configFiles:

@@ -1,9 +1,12 @@
+import Bugger
 import SwiftUI
 
 /// A minimal settings screen: whether Google and the mail service have the sign-in, and sign-out.
 struct SettingsView: View {
     let auth: AuthModel
     @Environment(\.dismiss) private var dismiss
+    /// Nil while reporting is off, which hides the button.
+    @Environment(\.buggerReport) private var buggerReport
 
     enum ID {
         static let view = "settings-view"
@@ -11,6 +14,7 @@ struct SettingsView: View {
         static let handOff = "service-hand-off"
         static let linkService = "link-service-button"
         static let session = "google-session"
+        static let reportBug = "report-bug-button"
     }
 
     var body: some View {
@@ -42,6 +46,13 @@ struct SettingsView: View {
                     }
                 }
                 .listRowBackground(Theme.surface)
+                if let buggerReport {
+                    Section("Feedback") {
+                        Button("Report a bug") { buggerReport() }
+                            .accessibilityIdentifier(ID.reportBug)
+                    }
+                    .listRowBackground(Theme.surface)
+                }
                 Section {
                     Button("Sign out", role: .destructive) {
                         Task {
