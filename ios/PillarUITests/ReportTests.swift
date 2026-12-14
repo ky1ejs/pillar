@@ -60,11 +60,13 @@ final class ReportTests: XCTestCase {
 
         // The screenshot Bugger attached, full size in its annotation screen: Settings, which covered the inbox,
         // with no black bar painted over it (mail is marked black only while it is the screen in view).
-        let thumbnail = app.images.allElementsBoundByIndex.first {
-            abs($0.frame.width - 120) < 2 && abs($0.frame.height - 180) < 2
-        }
-        let attached = try XCTUnwrap(thumbnail, "The report has no attached screenshot")
-        attached.tap()
+        // One snapshot of the screen, not a query per image: each `.frame` read of an element is a round trip to the app.
+        let snapshot = try app.snapshot()
+        let thumbnail = try XCTUnwrap(snapshot.thumbnailFrame(width: 120, height: 180),
+                                      "The report has no attached screenshot")
+        lap("find-thumbnail")
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: thumbnail.midX, dy: thumbnail.midY)).tap()
         XCTAssertTrue(app.navigationBars["Annotate"].appears(within: 10), "The attached screenshot didn't open")
         lap("annotate-open")
         let shot = app.screenshot()
@@ -78,12 +80,12 @@ final class ReportTests: XCTestCase {
         lap("cancel-annotate")
 
         text.tap()
-        text.typeText("The inbox flickers when I pull down")
+        text.typeText("Flickers on pull")
         lap("typing")
         // The keyboard covers Submit until it goes. Tapping the screen's own title area would also do.
         let submit = app.buttons["Submit"]
         XCTAssertTrue(submit.appears(within: 10))
-        if !submit.isHittable { app.swipeDown(velocity: .slow) }
+        if !submit.isHittable { app.swipeDown() }
         submit.tap()
         lap("keyboard-dismiss")
 
@@ -92,7 +94,7 @@ final class ReportTests: XCTestCase {
             "The stub service got: \(stub.label)"
         )
         lap("submit-reaches-stub")
-        XCTAssertTrue(text.waitForNonExistence(timeout: 10), "The report screen stayed open")
+        XCTAssertTrue(text.disappears(within: 10), "The report screen stayed open")
         lap("screen-closes")
     }
 }
@@ -104,24 +106,44 @@ enum BlackBars {
         guard let cgImage = image.cgImage else { return nil }
         let width = cgImage.width, height = cgImage.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        guard let context = CGContext(
-            data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { return nil }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        var longest = 0
-        for y in 0..<height {
-            var run = 0
-            for x in 0..<width {
-                let i = (y * width + x) * 4
-                if pixels[i] < 8, pixels[i + 1] < 8, pixels[i + 2] < 8 {
-                    run += 1
-                    longest = max(longest, run)
-                } else {
-                    run = 0
+        let drawn = pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        // The test target is built unoptimised, where indexing an array is a call per pixel; a raw pointer is not.
+        let longest = pixels.withUnsafeBufferPointer { p -> Int in
+            var longest = 0
+            for y in 0..<height {
+                var run = 0
+                var i = y * width * 4
+                for _ in 0..<width {
+                    if p[i] < 8, p[i + 1] < 8, p[i + 2] < 8 {
+                        run += 1
+                        if run > longest { longest = run }
+                    } else {
+                        run = 0
+                    }
+                    i += 4
                 }
             }
+            return longest
         }
         return Double(longest) / Double(width)
+    }
+}
+
+extension XCUIElementSnapshot {
+    /// The frame of the first image in the tree that is `width` by `height` points, give or take two.
+    func thumbnailFrame(width: CGFloat, height: CGFloat) -> CGRect? {
+        if elementType == .image, abs(frame.width - width) < 2, abs(frame.height - height) < 2 { return frame }
+        for child in children {
+            if let found = child.thumbnailFrame(width: width, height: height) { return found }
+        }
+        return nil
     }
 }
