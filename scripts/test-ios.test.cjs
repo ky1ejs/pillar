@@ -1,5 +1,6 @@
 // Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the simulator is booted and
-// awaited before any test, unit tests run once, and only the UI test target is retried.
+// awaited before any test, unit tests run once, only the UI test target is retried, and the launch check's Release
+// build starts in the background after the Debug build.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -110,6 +111,24 @@ test('unit tests run once, without a retry, and UI tests get one retry', () => {
   assert.ok(ui[0].includes('-test-iterations 2'), 'exactly one retry');
 });
 
+test('builds the Release launch check in the background once the Debug build is done, and launches it after the tests', () => {
+  const { result, log } = run(0);
+  assert.strictEqual(result.status, 0, result.stderr);
+  const debug = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
+  // The stand-in prints no hash for --inputs, so test-ios passes one that matches nothing.
+  const inputs = log.indexOf('check-ios-launch --inputs');
+  const generate = log.findIndex((l) => l.startsWith('generate-ios-project'));
+  const build = log.indexOf('check-ios-launch --build --generated unknown');
+  const ui = log.findIndex((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-only-testing:PillarUITests'));
+  const launch = log.indexOf('check-ios-launch FAKE-UDID');
+  assert.ok(inputs >= 0 && generate >= 0 && debug >= 0 && build >= 0 && ui >= 0 && launch >= 0, log.join('\n'));
+  assert.ok(inputs < generate, 'the inputs must be hashed before the project is generated from them');
+  assert.ok(debug < build, 'the Release build must start after the Debug build, not beside it');
+  assert.ok(ui < launch && build < launch, 'the launch must come after the UI tests and the background build');
+  assert.strictEqual(log.filter((l) => l.startsWith('check-ios-launch')).length, 3, 'one hash, one background build and one launch');
+  assert.strictEqual(log.filter((l) => l.startsWith('generate-ios-project')).length, 1, 'the project is generated once');
+});
+
 test('a UI test that fails after its retry fails the run', () => {
   const { result } = run(1);
   assert.notStrictEqual(result.status, 0);
@@ -139,7 +158,7 @@ test('prints the text attachments when a UI test fails after its retry, and stil
   const { result, log } = run(1, true, true);
   assert.strictEqual(result.status, 65, result.stderr);
   assert.ok(result.stderr.includes('test-ios: InboxTests/testCold(): cold launch 123 ms'), result.stderr);
-  assert.ok(!log.some((l) => l.startsWith('check-ios-launch')), 'a failed run still launched the Release build');
+  assert.ok(!log.includes('check-ios-launch FAKE-UDID'), 'a failed run still launched the Release build');
 });
 
 test('leaves the checkout\'s own ios/build alone', () => {
