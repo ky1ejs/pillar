@@ -233,7 +233,8 @@ xcode() {
       xcbeautify --quiet --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)" ||
       {
         status=$?
-        if grep -A3 -e 'resolved file was detected' -e 'Could not resolve package dependencies' "$raw" >&2; then
+        grep -A3 -e 'resolved file was detected' -e 'Could not resolve package dependencies' "$raw" >&2 || true
+        if grep -qF 'resolved file was detected' "$raw"; then
           log "if the lines above name a package, ios/Package.resolved is out of date: run scripts/test-ios --update-packages and commit the file."
         fi
         return "$status"
