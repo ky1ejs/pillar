@@ -1898,6 +1898,25 @@ struct AuthModelTests {
         await #expect(throws: AccessTokenError.needsSignIn) { try await model.accessToken() }
     }
 
+    /// A silent push that launched the app calls `start()` while the view's own call is restoring: it must see
+    /// the restored session, not `.starting`.
+    @Test func aSecondStartWaitsForTheLaunchRestore() async {
+        restoreKeptSession()
+        google.holdNextRestore()
+        let model = makeModel()
+        let first = Task { await model.start() }
+        await waitUntil { google.isHoldingARestore }
+
+        let second = Task { () -> Bool in
+            await model.start()
+            return model.isSignedIn
+        }
+        for _ in 0..<50 { await Task.yield() }
+        google.releaseRestore()
+        await first.value
+        #expect(await second.value)
+    }
+
     // MARK: - One call into Google's SDK at a time
 
     @Test func fakeDropsAHeldSignInWhenARestoreTakesTheSDKsAnswer() async throws {

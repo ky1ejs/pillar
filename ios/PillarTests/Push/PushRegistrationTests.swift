@@ -26,6 +26,22 @@ struct PushRegistrationTests {
             startRegistering: { asks.start += 1 }, stopRegistering: { asks.stop += 1 })
     }
 
+    /// A registration with a session in place, as after sign-in: the system is asked for a token only then.
+    func makeSignedIn(environment: PushRegistration.Environment = .sandbox) async -> PushRegistration {
+        let push = make(environment: environment)
+        await push.signedIn().value
+        return push
+    }
+
+    /// Lets other tasks run until `condition` holds.
+    func waitUntil(_ condition: () async -> Bool) async {
+        for _ in 0..<1000 {
+            if await condition() { return }
+            await Task.yield()
+        }
+        Issue.record("condition never held")
+    }
+
     let token = Data([0xAB, 0x01, 0xFF])
 
     @Test func signInAsksTheSystemWithoutAnAlertPrompt() async {
@@ -37,7 +53,7 @@ struct PushRegistrationTests {
     }
 
     @Test func sendsTheTokenAsHexWithTheInstallIDAndEnvironment() async {
-        let push = make(environment: .production)
+        let push = await makeSignedIn(environment: .production)
         await push.didReceive(token: token).value
         let sent = await service.registered
         #expect(sent == [RegisteredDevice(id: push.installID, token: "ab01ff", environment: "production")])
@@ -50,7 +66,7 @@ struct PushRegistrationTests {
     }
 
     @Test func doesNotSendATokenTheServiceHolds() async {
-        let push = make()
+        let push = await makeSignedIn()
         await push.didReceive(token: token).value
         await push.didReceive(token: token).value
         await push.retry(isSignedIn: true).value
@@ -58,15 +74,15 @@ struct PushRegistrationTests {
     }
 
     @Test func sendsAChangedTokenOrEnvironment() async {
-        await make().didReceive(token: token).value
-        await make().didReceive(token: Data([1, 2])).value
-        await make(environment: .production).didReceive(token: Data([1, 2])).value
+        await makeSignedIn().didReceive(token: token).value
+        await makeSignedIn().didReceive(token: Data([1, 2])).value
+        await makeSignedIn(environment: .production).didReceive(token: Data([1, 2])).value
         #expect(await service.registered.map(\.token) == ["ab01ff", "0102", "0102"])
     }
 
     @Test func aFailedHandOffIsSentAgainOnTheNextLaunch() async {
         await service.failNextDeviceCalls([.unreachable])
-        await make().didReceive(token: token).value
+        await makeSignedIn().didReceive(token: token).value
         #expect(await service.registered.count == 1)
 
         // The next launch: a new object over the same defaults, as the restored session calls it.
@@ -80,12 +96,12 @@ struct PushRegistrationTests {
 
     @Test func aRefusedHandOffDoesNotThrowOrBlock() async {
         await service.failNextDeviceCalls([.refused(status: 500, reason: nil)])
-        await make().didReceive(token: token).value
+        await makeSignedIn().didReceive(token: token).value
         #expect(await service.registered.count == 1)
     }
 
     @Test func signOutDeletesTheDeviceAndGivesTheTokenBack() async {
-        let push = make()
+        let push = await makeSignedIn()
         await push.didReceive(token: token).value
         await push.signedOut().value
         #expect(asks.stop == 1)
@@ -108,7 +124,7 @@ struct PushRegistrationTests {
 
     @Test func signingInAgainSendsTheSameTokenAndDropsAnOwedDelete() async {
         await service.failNextDeviceCalls([nil, .unreachable])
-        let push = make()
+        let push = await makeSignedIn()
         await push.didReceive(token: token).value
         await push.signedOut().value
         await push.signedIn().value
@@ -117,6 +133,52 @@ struct PushRegistrationTests {
         #expect(Set(sent.map(\.id)).count == 1)
         await push.retry(isSignedIn: false).value
         #expect(await service.unregistered.count == 1)
+    }
+
+    /// Review 6323940992: a PUT still out at sign-out ends after it. It must not record the token as held, or the
+    /// next sign-in would skip the PUT while the DELETE behind it has taken the device off the service.
+    @Test func aRegistrationThatEndsAfterSignOutIsNotRecorded() async {
+        let push = await makeSignedIn()
+        await service.holdNextRegistration()
+        let put = push.didReceive(token: token)
+        await waitUntil { await service.isHoldingARegistration }
+        let out = push.signedOut()
+        await service.releaseRegistration()
+        await put.value
+        await out.value
+        #expect(await service.unregistered == [push.installID])
+
+        await push.signedIn().value
+        // APNs hands back the same token.
+        await push.didReceive(token: token).value
+        #expect(await service.registered.count == 2)
+    }
+
+    @Test func aRegistrationThatEndsAfterSignOutAndInAgainIsSentAgain() async {
+        let push = await makeSignedIn()
+        await service.holdNextRegistration()
+        let put = push.didReceive(token: token)
+        await waitUntil { await service.isHoldingARegistration }
+        push.signedOut()
+        let again = push.signedIn()
+        await service.releaseRegistration()
+        await put.value
+        await again.value
+        // The new sign-in sends its own PUT, which the service holds now.
+        #expect(await service.registered.count == 2)
+        await push.didReceive(token: token).value
+        #expect(await service.registered.count == 2)
+    }
+
+    @Test func aTokenThatComesAfterSignOutWaitsForTheNextSignIn() async {
+        let push = await makeSignedIn()
+        await push.signedOut().value
+        await push.didReceive(token: token).value
+        await push.retry(isSignedIn: true).value
+        #expect(await service.registered.isEmpty)
+
+        await push.signedIn().value
+        #expect(await service.registered.map(\.token) == ["ab01ff"])
     }
 
     @Test func hexIsLowerCase() {

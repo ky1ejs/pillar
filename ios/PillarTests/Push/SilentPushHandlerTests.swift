@@ -21,6 +21,8 @@ struct SilentPushHandlerTests {
         let syncer = ScriptedSyncer(result: { throw URLError(.notConnectedToInternet) })
         #expect(await handler(syncer).handle() == .failed)
         #expect(syncer.calls == 1)
+        // Only a sync past the limit is stopped: the engine is shared, and a pass someone else asked may follow.
+        #expect(syncer.cancels == 0)
     }
 
     @Test func signedOutSyncsNothing() async {

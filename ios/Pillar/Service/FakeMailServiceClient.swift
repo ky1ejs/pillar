@@ -20,6 +20,8 @@ actor FakeMailServiceClient: MailServiceClient {
     private(set) var unregistered: [String] = []
     /// Answers for the next device calls, one each, before they succeed. Nil entries succeed.
     private var deviceAnswers: [MailServiceError?] = []
+    private var holdsNextRegistration = false
+    private var heldRegistration: CheckedContinuation<Void, Never>?
     private var holdsNextPost = false
     private var held: CheckedContinuation<MailServiceError?, Never>?
     private var holdsNextStatus = false
@@ -66,8 +68,26 @@ actor FakeMailServiceClient: MailServiceClient {
         deviceAnswers = answers
     }
 
+    /// Makes the next `registerDevice` wait, in flight, until `releaseRegistration()`; it then succeeds.
+    func holdNextRegistration() {
+        holdsNextRegistration = true
+    }
+
+    /// Whether a `registerDevice` is waiting in flight.
+    var isHoldingARegistration: Bool { heldRegistration != nil }
+
+    func releaseRegistration() {
+        heldRegistration?.resume()
+        heldRegistration = nil
+    }
+
     func registerDevice(id: String, token: String, environment: String) async throws(MailServiceError) {
         registered.append(RegisteredDevice(id: id, token: token, environment: environment))
+        if holdsNextRegistration {
+            holdsNextRegistration = false
+            await withCheckedContinuation { heldRegistration = $0 }
+            return
+        }
         if !deviceAnswers.isEmpty, let answer = deviceAnswers.removeFirst() { throw answer }
     }
 
