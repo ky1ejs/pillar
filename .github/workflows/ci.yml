@@ -155,7 +155,7 @@ jobs:
         env:
           REF: ${{ github.ref }}
           XCODE: ${{ hashFiles('.xcode-version') }}
-        run: echo "key=test-ios-cas-run3-${RUNNER_OS}-xcode-${XCODE}-${REF}-$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+        run: echo "key=test-ios-cas-${RUNNER_OS}-xcode-${XCODE}-${REF}-$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - name: Restore the compilation cache
         id: compilation-cache
         if: steps.app.outputs.selected
@@ -163,8 +163,8 @@ jobs:
         with:
           key: ${{ steps.compilation-cache-key.outputs.key }}
           restore-keys: |
-            test-ios-cas-run3-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-${{ github.ref }}-
-            test-ios-cas-run3-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-refs/heads/main-
+            test-ios-cas-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-${{ github.ref }}-
+            test-ios-cas-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-refs/heads/main-
           path: ios/build/CompilationCache
       - name: Build and test
         if: steps.app.outputs.selected
