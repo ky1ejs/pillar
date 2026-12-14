@@ -106,8 +106,11 @@ test('unit tests run once, without a retry, and UI tests get one retry', () => {
   const ui = log.filter((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-only-testing:PillarUITests'));
   assert.strictEqual(unit.length, 1);
   assert.ok(!unit[0].includes('-retry-tests-on-failure'), 'unit tests must not be retried');
+  // PILLAR-110: a passing unit-test run waited 10 minutes for diagnostics that never came.
+  assert.ok(unit[0].includes('-collect-test-diagnostics never'), 'unit tests must not wait to collect diagnostics');
   assert.strictEqual(ui.length, 1);
   assert.ok(ui[0].includes('-retry-tests-on-failure'));
+  assert.ok(!ui[0].includes('-collect-test-diagnostics'), 'UI tests keep the default');
   assert.ok(ui[0].includes('-test-iterations 2'), 'exactly one retry');
 });
 

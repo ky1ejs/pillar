@@ -246,8 +246,24 @@ run_tests() {
   # fail to launch or terminate it with no assertion of their own failing, so they get one retry: a test that fails
   # twice still fails the run.
   log "unit tests (no retries)"
+  #
+  # -collect-test-diagnostics never (PILLAR-110): on the mac studio a run whose tests all passed waited 10 minutes after
+  # the last one ("Failure collecting diagnostics from simulator: Timed out after 600.0 seconds") for a sysdiagnose that
+  # never came. It starts whenever the host app's tests record an issue, even a warning: SwiftUI's "Accessing State
+  # outside of being installed on a View", from tests that read a view's body directly, counts, and the run passes
+  # with them. It also timed out on a simulator with every service on, so the slimmed simulators aren't the cause.
+  # What is lost: on a failing test, xcodebuild no longer tries to gather that sysdiagnose and simulator log archive,
+  # which on this Mac only ever timed out. The failure itself, its message, the result bundle and the .txt
+  # attachments printed below stay. UI tests keep the default, and didn't wait.
   local unit_status=0
-  run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests || unit_status=$?
+  local unit_start=$SECONDS
+  run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests \
+    -collect-test-diagnostics never || unit_status=$?
+  log "unit tests took $((SECONDS - unit_start)) s"
+  # xcbeautify holds lines back, so say here, from xcodebuild's own log, if the wait came back.
+  if [ -f "$BUILD/xcodebuild.log" ] && grep -q 'Failure collecting diagnostics' "$BUILD/xcodebuild.log"; then
+    log "warning: xcodebuild tried to collect diagnostics in the unit tests despite -collect-test-diagnostics never"
+  fi
   if [ "$unit_status" -ne 0 ]; then
     stop_tree "$release_pid"
     wait "$release_pid" 2>/dev/null || true
