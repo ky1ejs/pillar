@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Checks that every framework a built Pillar.app and the frameworks inside it load by @rpath is in the app's
+# Frameworks folder, and exits 1 naming each one that isn't.
+#
+# Usage: scripts/check-embedded-frameworks <path to Pillar.app>
+#
+# scripts/check-ios-launch runs it on the simulator Release build, and scripts/testflight upload on the archived
+# app before export. PILLAR-81: the app linked GRDB's dynamic framework without embedding it, and every installed
+# build crashed at launch with "Library not loaded: @rpath/GRDB-dynamic.framework", while every test passed.
+# It reads load commands only, so it works on an unsigned or a signed app.
+set -euo pipefail
+
+die() { echo "check-embedded-frameworks: error: $*" >&2; exit 1; }
+
+[ $# = 1 ] && [ -n "$1" ] || die "usage: scripts/check-embedded-frameworks <path to Pillar.app>"
+APP=${1%/}
+[ -d "$APP" ] || die "$APP isn't a folder."
+command -v otool >/dev/null || die "otool isn't on PATH."
+[ -f "$APP/Pillar" ] || die "$APP has no Pillar binary."
+
+# The @rpath libraries one Mach-O file loads, such as GRDB-dynamic.framework/GRDB-dynamic.
+rpath_libraries() {
+  otool -L "$1" | awk '$1 ~ /^@rpath\// { sub(/^@rpath\//, "", $1); print $1 }' | sort -u
+}
+
+missing=0
+binaries=("$APP/Pillar")
+for framework in "$APP"/Frameworks/*.framework; do
+  [ -d "$framework" ] || continue
+  binaries+=("$framework/$(basename "$framework" .framework)")
+done
+for binary in "${binaries[@]}"; do
+  while read -r library; do
+    [ -n "$library" ] || continue
+    if [ ! -f "$APP/Frameworks/$library" ]; then
+      echo "check-embedded-frameworks: ${binary#"$APP/"} loads @rpath/$library, which the app doesn't embed." >&2
+      missing=1
+    fi
+  done < <(rpath_libraries "$binary")
+done
+[ "$missing" = 0 ] ||
+  die "the app would crash at launch: a framework it loads isn't in Pillar.app/Frameworks. Embed it in ios/project.yml (embed: true on the app target's dependency)."
+echo "check-embedded-frameworks: ok: every framework the app loads is embedded" >&2

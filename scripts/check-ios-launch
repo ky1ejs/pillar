@@ -68,28 +68,7 @@ BUILT="$WORK/DerivedData/Build/Products/Release-iphonesimulator/Pillar.app"
 
 # --- 1. Embedded frameworks -----------------------------------------------------------------------------------
 
-# The @rpath libraries one Mach-O file loads, such as GRDB-dynamic.framework/GRDB-dynamic.
-rpath_libraries() {
-  otool -L "$1" | awk '$1 ~ /^@rpath\// { sub(/^@rpath\//, "", $1); print $1 }' | sort -u
-}
-
-missing=0
-binaries=("$BUILT/Pillar")
-for framework in "$BUILT"/Frameworks/*.framework; do
-  [ -d "$framework" ] || continue
-  binaries+=("$framework/$(basename "$framework" .framework)")
-done
-for binary in "${binaries[@]}"; do
-  while read -r library; do
-    [ -n "$library" ] || continue
-    if [ ! -f "$BUILT/Frameworks/$library" ]; then
-      log "${binary#"$BUILT/"} loads @rpath/$library, which the app doesn't embed."
-      missing=1
-    fi
-  done < <(rpath_libraries "$binary")
-done
-[ "$missing" = 0 ] || die "the app would crash at launch: a framework it loads isn't in Pillar.app/Frameworks. Embed it in ios/project.yml (embed: true on the app target's dependency)."
-log "ok: every framework the app loads is embedded"
+"$ROOT/scripts/check-embedded-frameworks" "$BUILT"
 
 # --- 2. Launch ------------------------------------------------------------------------------------------------
 

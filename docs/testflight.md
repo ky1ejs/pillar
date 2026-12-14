@@ -31,6 +31,7 @@ Swift packages resolve from `ios/project.yml`'s exact pins, but their own depend
    - runs `fastlane match appstore --readonly true` (also `MATCH_READONLY=true`), which clones the match repo with the read token, decrypts it with `MATCH_PASSWORD`, and puts the Apple Distribution certificate and the `match AppStore dev.kylejs.pillar` profile into that keychain. Read-only, match never signs in to Apple and makes nothing; it stops if the repo lacks either one;
    - archives the Release build with manual signing: the distribution identity for every target, and the profile for the app target only, through a git-ignored `ios/Config/PillarSigning.local.xcconfig` it writes for the archive. The archive needs no development certificate and never talks to Apple;
    - checks that the archived app carries the four settings from `config`;
+  - checks that the archived app embeds every framework it and its frameworks load by `@rpath` (`scripts/check-embedded-frameworks`, the check `scripts/check-ios-launch` makes on the simulator build), and stops before export, naming the framework that is missing (PILLAR-81);
    - exports with manual signing and uploads with the API key. Xcode picks the next free build number, so nothing in the repo is bumped;
    - when it exits, passed or failed, deletes the keychain, puts the search list back, and deletes the key file and the signing xcconfig. A keychain it can't delete fails the run.
 3. `cleanup` deletes what an upload that was killed left behind. The workflow doesn't need it, as the runner is thrown away after each job.
