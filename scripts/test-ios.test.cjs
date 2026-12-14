@@ -1,5 +1,6 @@
 // Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the simulator is booted and
-// awaited before any test, unit tests run once, and only the UI test target is retried.
+// awaited before any test, unit tests run once, only the UI test target is retried, and the launch check's Release
+// build starts in the background after the unit tests.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -110,6 +111,19 @@ test('unit tests run once, without a retry, and UI tests get one retry', () => {
   assert.ok(ui[0].includes('-test-iterations 2'), 'exactly one retry');
 });
 
+test('builds the Release launch check in the background once the unit tests are done, and launches it after the UI tests', () => {
+  const { result, log } = run(0);
+  assert.strictEqual(result.status, 0, result.stderr);
+  const unit = log.findIndex((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-skip-testing:PillarUITests'));
+  const build = log.indexOf('check-ios-launch --build');
+  const ui = log.findIndex((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-only-testing:PillarUITests'));
+  const launch = log.indexOf('check-ios-launch FAKE-UDID');
+  assert.ok(unit >= 0 && build >= 0 && ui >= 0 && launch >= 0, log.join('\n'));
+  assert.ok(unit < build, 'the Release build must start after the unit tests, not beside the Debug build');
+  assert.ok(ui < launch && build < launch, 'the launch must come after the UI tests and the background build');
+  assert.strictEqual(log.filter((l) => l.startsWith('check-ios-launch')).length, 2, 'one background build and one launch');
+});
+
 test('a UI test that fails after its retry fails the run', () => {
   const { result } = run(1);
   assert.notStrictEqual(result.status, 0);
@@ -139,7 +153,7 @@ test('prints the text attachments when a UI test fails after its retry, and stil
   const { result, log } = run(1, true, true);
   assert.strictEqual(result.status, 65, result.stderr);
   assert.ok(result.stderr.includes('test-ios: InboxTests/testCold(): cold launch 123 ms'), result.stderr);
-  assert.ok(!log.some((l) => l.startsWith('check-ios-launch')), 'a failed run still launched the Release build');
+  assert.ok(!log.includes('check-ios-launch FAKE-UDID'), 'a failed run still launched the Release build');
 });
 
 test('leaves the checkout\'s own ios/build alone', () => {
