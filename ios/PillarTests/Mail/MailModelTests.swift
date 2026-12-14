@@ -255,6 +255,21 @@ struct MailModelTests {
         #expect(mail.content == .threads)
     }
 
+    /// As a launch: a refusal Gmail kept up after Google said the scope was granted is forgotten, so the next
+    /// scenario's inbox offers the access button again.
+    @Test func startingOverForgetsARefusalGoogleSaidWasGranted() async throws {
+        let refusal = SyncFailureTests.scopeMissing
+        let syncer = ScriptedSyncer(result: { throw refusal })
+        let mail = MailModel(store: try Cached.store(), syncer: syncer)
+        await mail.refresh()
+        await mail.grantGmailAccess(googleListedTheScope: true) { true }
+        #expect(mail.gmailRefusesDespiteGrant)
+
+        await mail.startOver(keepingStore: false)
+        #expect(!mail.gmailRefusesDespiteGrant)
+        #expect(mail.syncError == nil)
+    }
+
     @Test func aThreadTheStoreLacksShowsNoMessages() throws {
         let thread = ThreadModel(threadID: "t-gone", store: try MailStore.inMemory())
         #expect(thread.messages.isEmpty)

@@ -179,6 +179,7 @@ final class MailModel {
         }
         hasSynced = ((try? store.historyID()) ?? nil) != nil
         syncFailure = nil
+        gmailRefusesDespiteGrant = false
     }
     #endif
 
