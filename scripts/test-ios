@@ -225,33 +225,23 @@ run_xcodebuild() {
   fi
 }
 
-# The host's load, free memory and swap, and its busiest processes, logged around the build. Nothing where the tools
-# are missing, as on Linux.
-host_state() {
-  local free load swap top
-  free=$(memory_pressure -Q 2>/dev/null | awk -F': ' '/free percentage/ {print $2}') || true
-  load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}') || true
-  swap=$(sysctl -n vm.swapusage 2>/dev/null | awk '{print $6}') || true
-  top=$(ps -Ao pcpu=,comm= -r 2>/dev/null | head -3 | awk '{n=split($2, p, "/"); printf "%s%s %s%%", s, p[n], $1; s=", "}') || true
-  echo "load ${load:-?}, memory free ${free:-?}, swap used ${swap:-?}; busiest: ${top:-?}"
-}
-
 run_tests() {
   # Build before the simulator boots (PILLAR-111). A booted simulator keeps CI's 3 cores busy for many minutes after
   # its boot (load 300 to 500, with memory to spare): the same build took 213 s before the boot and 733 s after it
   # on run 49307690639. build-for-testing needs no booted simulator. The build's timing summary follows it in the log.
   local start=$SECONDS
-  log "building for testing on \"$SIM_NAME\" ($SIM_UDID), before booting it ($(host_state))"
+  log "building for testing on \"$SIM_NAME\" ($SIM_UDID), before booting it"
   run_xcodebuild build-for-testing -showBuildTimingSummary || return $?
-  log "built for testing in $((SECONDS - start)) s ($(host_state))"
+  log "built for testing in $((SECONDS - start)) s"
   # xcbeautify drops the summary; print its slowest lines from xcodebuild's own log, which run_xcodebuild keeps then.
   if command -v xcbeautify >/dev/null; then
     sed -n '/Build Timing Summary/,$p' "$BUILD/xcodebuild.log" | grep -E '\| [0-9.]+ seconds' | head -6 \
       | while IFS= read -r line; do log "build timing: $line"; done || true # no summary is no failure
   fi
 
-  # The Release build the launch check needs, built while the simulator boots and the tests run (PILLAR-103), so the launch check after them
-  # finds it done. Not before the Debug build is done: the two builds would fight over CI's 3 cores. A child of this
+  # The Release build the launch check needs, built while the simulator boots and the tests run (PILLAR-103), so the
+  # launch check after them finds it done. It shares the runner with the booted simulator, which slows it (858 s on
+  # run 49323948374, against 231 s after main's build on run 49321034870) and the tests beside it. A child of this
   # subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it too; failed tests stop it below. With
   # --generated it builds the project generated above and never regenerates it, which XcodeGen does by deleting and
   # rewriting it, under the tests' xcodebuild. A hash that couldn't be taken is passed as one that matches nothing.
