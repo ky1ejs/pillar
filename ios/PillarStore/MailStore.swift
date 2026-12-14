@@ -151,6 +151,18 @@ public final class MailStore: Sendable {
         try writer.write { db in try replaceBodyParts(parts, messageID: messageID, db) }
     }
 
+    /// Deletes every thread, message, label, the history id and any unfinished full sync's progress, as on
+    /// sign-out. The next sync is a full one from the start. Safe to run more than once.
+    public func eraseAll() throws {
+        try writer.write { db in
+            // Messages cascade to their labels and body parts.
+            for table in [Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState] {
+                try db.execute(sql: "DELETE FROM \(table)")
+            }
+            try clearFullSyncProgress(db)
+        }
+    }
+
     // MARK: Reads
 
     /// The Gmail history id the next incremental sync starts from, or nil before the first full sync.
@@ -223,15 +235,7 @@ public final class MailStore: Sendable {
 
     /// A message's stored body parts in order; empty if its body hasn't been fetched.
     public func bodyParts(messageID: String) throws -> [MessagePart] {
-        try reader.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT partId, mimeType, filename, text, attachmentId, size
-                FROM \(Schema.Table.messagePart)
-                WHERE messageId = ?
-                ORDER BY position
-                """, arguments: [messageID])
-                .map(MessagePart.init(row:))
-        }
+        try reader.read { db in try Self.fetchBodyParts(messageID, db) }
     }
 
     // MARK: Observations
@@ -246,6 +250,15 @@ public final class MailStore: Sendable {
     /// has no such thread.
     public static func thread(id threadID: String) -> ValueObservation<ValueReducers.Fetch<[Message]>> {
         ValueObservation.tracking { db in try fetchThreadMessages(threadID, db) }
+    }
+
+    /// One thread's messages as `thread(id:)` gives them, each with its stored body parts, for the thread view.
+    public static func threadMessages(id threadID: String) -> ValueObservation<ValueReducers.Fetch<[ThreadMessage]>> {
+        ValueObservation.tracking { db in
+            try fetchThreadMessages(threadID, db).map {
+                ThreadMessage(message: $0, bodyParts: try fetchBodyParts($0.id, db))
+            }
+        }
     }
 
     /// The stored labels, by name.
@@ -274,6 +287,16 @@ public final class MailStore: Sendable {
             labels[row["messageId"], default: []].insert(row["labelId"])
         }
         return try records.map { try $0.message(labelIDs: labels[$0.id] ?? []) }
+    }
+
+    static func fetchBodyParts(_ messageID: String, _ db: Database) throws -> [MessagePart] {
+        try Row.fetchAll(db, sql: """
+            SELECT partId, mimeType, filename, text, attachmentId, size
+            FROM \(Schema.Table.messagePart)
+            WHERE messageId = ?
+            ORDER BY position
+            """, arguments: [messageID])
+            .map(MessagePart.init(row:))
     }
 
     private func threadID(ofMessage messageID: String, _ db: Database) throws -> String? {

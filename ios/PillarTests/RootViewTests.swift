@@ -1,3 +1,6 @@
+import Foundation
+import PillarStore
+import PillarSync
 import Testing
 @testable import Pillar
 
@@ -17,14 +20,15 @@ struct RootViewTests {
         #expect(SplashView.accessibilityIdentifier == "splash-view")
     }
 
-    @Test func viewsBuildTheirBodies() {
+    @Test func viewsBuildTheirBodies() throws {
         let auth = AuthModel(
             setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)),
             secrets: InMemorySecretStore(),
             onSignOut: {}
         )
-        _ = RootView(auth: auth).body
-        _ = MainView(auth: auth).body
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
+        _ = RootView(auth: auth, mail: mail).body
+        _ = MainView(auth: auth, mail: mail).body
         _ = SettingsView(auth: auth).body
         _ = SplashView().body
         _ = PillarMark(height: 72, posting: true).body
@@ -34,7 +38,50 @@ struct RootViewTests {
         ] {
             _ = SignInView(state: state) {}.body
         }
-        #expect(MainView.title == "Pillar")
+    }
+
+    /// Criterion 1 and NFR-2 at launch: the SDK's restore can wait on a token refresh from Google, and a cached
+    /// inbox shows meanwhile. Only an empty store keeps the splash up.
+    @Test(.timeLimit(.minutes(1)))
+    func aCachedInboxShowsWhileTheLaunchRestoreWaits() async throws {
+        let google = FakeGoogleSignInClient()
+        google.restoreResult = .success(true)
+        google.holdNextRestore()
+        let secrets = InMemorySecretStore()
+        let record = KeptSession(account: FakeGoogleSignInClient.account, handOff: .linked)
+        try secrets.write(try JSONEncoder().encode(record), for: AuthModel.sessionKey)
+        let auth = AuthModel(
+            setup: .configured(google: google, service: FakeMailServiceClient()), secrets: secrets, onSignOut: {})
+        let start = Task { await auth.start() }
+        while !google.isHoldingARestore { await Task.yield() }
+        #expect(auth.state == .starting)
+
+        let empty = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
+        #expect(RootView.screen(for: auth.state, hasCachedMail: empty.hasCachedMail) == .starting)
+
+        let store = try MailStore.inMemory()
+        let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
+        try store.apply(SyncBatch(
+            messages: [Message(id: "m1", threadID: "t1", internalDate: Date(timeIntervalSince1970: 1_797_000_000),
+                               labelIDs: [Label.inboxID], snippet: "Bulbs.",
+                               headers: MessageHeaders(subject: "Garden club", from: ada))],
+            historyID: "100"))
+        let cached = MailModel(store: store, syncer: ScriptedSyncer())
+        #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
+        _ = RootView(auth: auth, mail: cached).body
+
+        // A pull while the restore is out ends without a sync, so nothing says Gmail can't be reached.
+        let refused = ScriptedSyncer { throw AccessTokenError.refreshUnavailable }
+        let pulled = MailModel(store: store, syncer: refused)
+        await MainView(auth: auth, mail: pulled).pullToRefresh()
+        #expect(refused.calls == 0)
+        #expect(pulled.syncNote == nil)
+
+        google.releaseRestore()
+        await start.value
+        #expect(auth.state == .signedIn)
+        #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
+        #expect(RootView.screen(for: .signedOut(nil), hasCachedMail: true) == .signIn)
     }
 
     @Test func settingsDescribesEveryHandOffState() {

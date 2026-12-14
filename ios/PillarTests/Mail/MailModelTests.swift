@@ -1,0 +1,249 @@
+import Foundation
+import PillarStore
+import PillarSync
+import SwiftUI
+import Synchronization
+import Testing
+@testable import Pillar
+
+/// A syncer that records its calls and answers each one as the test says: at once, or when released.
+final class ScriptedSyncer: MailSyncing {
+    private let state = Mutex<(calls: Int, cancels: Int, held: [CheckedContinuation<Void, any Error>])>((0, 0, []))
+    private let result: @Sendable () throws -> SyncEngine.Outcome
+    private let holds: Bool
+
+    init(holds: Bool = false, result: @escaping @Sendable () throws -> SyncEngine.Outcome = { .full }) {
+        self.holds = holds
+        self.result = result
+    }
+
+    var calls: Int { state.withLock { $0.calls } }
+    var cancels: Int { state.withLock { $0.cancels } }
+
+    func sync() async throws -> SyncEngine.Outcome {
+        state.withLock { $0.calls += 1 }
+        if holds {
+            try await withCheckedThrowingContinuation { continuation in
+                state.withLock { $0.held.append(continuation) }
+            }
+        }
+        return try result()
+    }
+
+    func cancel() async {
+        let held = state.withLock { state in
+            state.cancels += 1
+            defer { state.held = [] }
+            return state.held
+        }
+        for continuation in held { continuation.resume(throwing: CancellationError()) }
+    }
+
+    /// Lets every held sync go on to its result.
+    func release() {
+        let held = state.withLock { state in
+            defer { state.held = [] }
+            return state.held
+        }
+        for continuation in held { continuation.resume() }
+    }
+
+    var heldCount: Int { state.withLock { $0.held.count } }
+}
+
+/// A token for the fake Gmail, which ignores it.
+private struct FixedToken: AccessTokenProvider {
+    func accessToken() async throws -> String { "fixture-token" }
+}
+
+private enum Cached {
+    static let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
+    static let bruno = EmailAddress(name: "Bruno Quill", address: "bruno@example.com")
+    static let me = EmailAddress(name: "Sam Tester", address: "sam@example.com")
+
+    static func message(_ id: String, thread: String, minutes: Double, from: EmailAddress, subject: String,
+                        labels: Set<String> = [Label.inboxID]) -> Message {
+        Message(id: id, threadID: thread, internalDate: Date(timeIntervalSince1970: 1_797_000_000 + minutes * 60),
+                labelIDs: labels, snippet: "Snippet of \(id)",
+                headers: MessageHeaders(subject: subject, from: from, to: [me], cc: [ada]))
+    }
+
+    /// A store holding a synced inbox: a thread with a reply, and a single-message thread, all with bodies.
+    static func store() throws -> MailStore {
+        let store = try MailStore.inMemory()
+        let plain = { (text: String) in [MessagePart(partID: "0", mimeType: "text/plain", text: text, size: text.utf8.count)] }
+        let html = [MessagePart(partID: "1", mimeType: "text/html", text: "<p>Count me <b>in</b>.</p>", size: 26)]
+        try store.apply(SyncBatch(
+            messages: [
+                message("m1", thread: "t-lunch", minutes: 0, from: ada, subject: "Lunch on Friday"),
+                message("m2", thread: "t-lunch", minutes: 30, from: bruno, subject: "Re: Lunch on Friday",
+                        labels: [Label.inboxID, Label.unreadID]),
+                message("m3", thread: "t-garden", minutes: 10, from: ada, subject: "Garden club minutes"),
+            ],
+            bodyParts: ["m1": plain("Are we still on for Friday?"), "m2": html, "m3": plain("Bulbs arrive soon.")],
+            historyID: "100"))
+        return store
+    }
+}
+
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct MailModelTests {
+    @Test func theInboxRendersFromTheStoreAtOnceWithNoSync() throws {
+        let syncer = ScriptedSyncer()
+        let mail = MailModel(store: try Cached.store(), syncer: syncer)
+
+        // Read in init, before any sync and with no await: a cached inbox is there on the first frame (NFR-2).
+        #expect(mail.threads.map(\.id) == ["t-lunch", "t-garden"])
+        #expect(mail.content == .threads)
+        let lunch = mail.threads[0]
+        #expect(lunch.senderNames == ["Ada Fernsby", "Bruno Quill"])
+        #expect(lunch.subject == "Lunch on Friday")
+        #expect(lunch.snippet == "Snippet of m2")
+        #expect(lunch.messageCount == 2)
+        #expect(lunch.isUnread)
+        #expect(!mail.threads[1].isUnread)
+        _ = InboxView(mail: mail).body
+        #expect(syncer.calls == 0)
+    }
+
+    @Test func cachedThreadsStayShownWithNoSpinnerWhileASyncRuns() async throws {
+        let syncer = ScriptedSyncer(holds: true)
+        let mail = MailModel(store: try Cached.store(), syncer: syncer)
+        let refresh = Task { await mail.refresh() }
+        while syncer.heldCount == 0 { await Task.yield() }
+
+        #expect(mail.isSyncing)
+        #expect(mail.content == .threads)
+        syncer.release()
+        await refresh.value
+        #expect(!mail.isSyncing)
+    }
+
+    @Test func anEmptyStoreShowsTheFirstSyncThenTheEmptyInbox() async throws {
+        let syncer = ScriptedSyncer(holds: true)
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: syncer)
+        #expect(mail.content == .firstSync)
+        let refresh = Task { await mail.refresh() }
+        while syncer.heldCount == 0 { await Task.yield() }
+        #expect(mail.content == .firstSync)
+
+        syncer.release()
+        await refresh.value
+        #expect(mail.content == .empty)
+    }
+
+    @Test func aFailedFirstSyncShowsTheError() async throws {
+        let mail = MailModel(
+            store: try MailStore.inMemory(), syncer: ScriptedSyncer { throw URLError(.notConnectedToInternet) })
+        await mail.refresh()
+        // No mail is on the phone, so the error doesn't say any can be read.
+        let message = MailModel.message(for: URLError(.notConnectedToInternet), hasMailToRead: false)
+        #expect(mail.content == .failed(message))
+        #expect(!message.contains("can still be read"))
+        #expect(mail.syncNote == nil)
+        _ = InboxView(mail: mail).body
+    }
+
+    @Test func aFailedSyncOverAnEmptyCachedInboxSaysWhy() async throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(historyID: "100"))
+        let mail = MailModel(store: store, syncer: ScriptedSyncer { throw GmailError.needsSignIn })
+        #expect(mail.content == .empty)
+        #expect(mail.syncNote == nil)
+
+        await mail.refresh()
+        #expect(mail.content == .empty)
+        #expect(mail.syncNote == MailModel.message(for: GmailError.needsSignIn))
+        _ = InboxView(mail: mail).body
+    }
+
+    @Test func syncedThreadsAppearThroughTheObservation() async throws {
+        let store = try MailStore.inMemory()
+        let syncer = ScriptedSyncer {
+            try store.apply(SyncBatch(
+                messages: [Cached.message("m9", thread: "t9", minutes: 0, from: Cached.ada, subject: "Hello")],
+                historyID: "5"))
+            return .full
+        }
+        let mail = MailModel(store: store, syncer: syncer)
+        await mail.refresh()
+        // Immediate scheduling delivers on the main actor; let it run.
+        while mail.threads.isEmpty { await Task.yield() }
+        #expect(mail.threads.map(\.id) == ["t9"])
+    }
+
+    /// FR-34: with the network down, a real sync engine on a Gmail client that can't connect fails, and the cached
+    /// inbox and its threads still open and read.
+    @Test func cachedThreadsOpenAndReadWithTheNetworkDown() async throws {
+        let store = try Cached.store()
+        let client = GmailClient(
+            tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
+        let mail = MailModel(store: store, syncer: SyncEngine(client: client, store: store))
+
+        await mail.refresh()
+        #expect(mail.syncError == MailModel.message(for: URLError(.notConnectedToInternet)))
+        #expect(mail.content == .threads)
+        #expect(mail.threads.map(\.id) == ["t-lunch", "t-garden"])
+        _ = InboxView(mail: mail).body
+
+        let thread = ThreadModel(threadID: "t-lunch", store: store)
+        #expect(thread.subject == "Lunch on Friday")
+        #expect(thread.messages.map(\.id) == ["m1", "m2"])
+        #expect(thread.messages.map { MessageText.body($0.bodyParts) } == ["Are we still on for Friday?", "Count me in."])
+        _ = ThreadView(model: thread).body
+        _ = MessageView(item: thread.messages[1]).body
+    }
+
+    /// FR-20: a reply is one more message in its thread's view, not a row of its own.
+    @Test func aReplyAppearsInsideItsThread() throws {
+        let store = try Cached.store()
+        let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        #expect(mail.threads.count == 2)
+        let thread = ThreadModel(threadID: "t-lunch", store: store)
+        #expect(thread.messages.map(\.message.headers.from) == [Cached.ada, Cached.bruno])
+        #expect(thread.messages[0].message.headers.to == [Cached.me])
+        #expect(thread.messages[0].message.headers.cc == [Cached.ada])
+    }
+
+    @Test func eraseAllCancelsTheSyncAndEmptiesTheInbox() async throws {
+        let syncer = ScriptedSyncer(holds: true)
+        let mail = MailModel(store: try Cached.store(), syncer: syncer)
+        let refresh = Task { await mail.refresh() }
+        while syncer.heldCount == 0 { await Task.yield() }
+
+        await mail.eraseAll()
+        await refresh.value
+        while !mail.threads.isEmpty { await Task.yield() }
+        #expect(syncer.cancels == 1)
+        #expect(!mail.hasSynced)
+        #expect(mail.syncError == nil)
+        #expect(mail.content == .firstSync)
+        #expect(try mail.store.historyID() == nil)
+    }
+
+    @Test func aThreadTheStoreLacksShowsNoMessages() throws {
+        let thread = ThreadModel(threadID: "t-gone", store: try MailStore.inMemory())
+        #expect(thread.messages.isEmpty)
+        _ = ThreadView(model: thread).body
+    }
+
+    @Test func syncErrorsReadAsWhatToDo() {
+        let offline = MailModel.message(for: URLError(.notConnectedToInternet))
+        #expect(MailModel.message(for: AccessTokenError.refreshUnavailable) == offline)
+        #expect(MailModel.message(for: GmailError.needsSignIn).contains("Sign in"))
+        #expect(MailModel.message(for: GmailError.http(status: 500)).contains("500"))
+        #expect(Set([offline, MailModel.message(for: GmailError.invalidResponse)]).count == 2)
+    }
+
+    @Test func viewsHaveStableAccessibilityIdentifiers() {
+        // The UI tests find the views by these identifiers.
+        #expect(InboxView.ID.row("t1") == "inbox-row-t1")
+        #expect(InboxView.ID.empty == "inbox-empty")
+        #expect(InboxView.ID.firstSync == "inbox-first-sync")
+        #expect(InboxView.ID.failed == "inbox-failed")
+        #expect(InboxView.ID.syncError == "inbox-sync-error")
+        #expect(ThreadView.ID.view("t1") == "thread-t1")
+        #expect(ThreadView.ID.body("m1") == "message-body-m1")
+    }
+}

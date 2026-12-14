@@ -4,10 +4,29 @@ import SwiftUI
 /// sign-in starts.
 struct RootView: View {
     let auth: AuthModel
+    let mail: MailModel
     @Environment(\.pillarAnimates) private var pillarAnimates
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var splashStart = Date.now
     @State private var splashDone = false
+
+    enum Screen: Equatable {
+        case main
+        case starting
+        case signIn
+    }
+
+    /// While the launch restore is out, a store with mail shows the inbox at once: the restore can wait on a token
+    /// refresh from Google, and the inbox renders from the store alone (NFR-2). With no mail kept, the splash stays.
+    static func screen(for state: AuthState, hasCachedMail: Bool) -> Screen {
+        switch state {
+        case .signedIn, .signedInCantRefresh: .main
+        case .starting: hasCachedMail ? .main : .starting
+        case .notConfigured, .signedOut, .signingIn: .signIn
+        }
+    }
+
+    private var screen: Screen { Self.screen(for: auth.state, hasCachedMail: mail.hasCachedMail) }
 
     var body: some View {
         ZStack {
@@ -19,9 +38,10 @@ struct RootView: View {
             }
         }
         .animation(pillarAnimates ? .easeOut(duration: 0.25) : nil, value: splashDone)
-        // Once the sign-in has started, the splash goes when no letter is mid-fall (`SplashGate`).
-        .task(id: auth.state == .starting) {
-            guard auth.state != .starting, !splashDone else { return }
+        // Once there is a screen to show (a cached inbox needn't wait for the restore), the splash goes when no
+        // letter is mid-fall (`SplashGate`).
+        .task(id: screen == .starting) {
+            guard screen != .starting, !splashDone else { return }
             let wait = SplashGate.wait(
                 after: Date.now.timeIntervalSince(splashStart), animates: pillarAnimates && !reduceMotion
             )
@@ -34,12 +54,13 @@ struct RootView: View {
     }
 
     @ViewBuilder private var content: some View {
-        switch auth.state {
-        case .signedIn, .signedInCantRefresh:
-            MainView(auth: auth)
+        // One branch for the main view, so it stays (with any thread pushed) when the restore answers.
+        switch screen {
+        case .main:
+            MainView(auth: auth, mail: mail)
         case .starting:
             Theme.background.ignoresSafeArea()
-        case .notConfigured, .signedOut, .signingIn:
+        case .signIn:
             SignInView(state: auth.state) {
                 Task { await auth.signIn() }
             }
@@ -47,39 +68,39 @@ struct RootView: View {
     }
 }
 
-/// The signed-in screen. A placeholder until the inbox exists.
+/// The signed-in screen: the inbox, with Settings in its toolbar.
 struct MainView: View {
     let auth: AuthModel
+    let mail: MailModel
     @State private var showsSettings = false
 
-    /// The accessibility identifier UI tests find the main view by.
-    static let accessibilityIdentifier = "root-view"
+    /// The accessibility identifier UI tests find the main view by: the inbox list.
+    static let accessibilityIdentifier = InboxView.ID.list
     static let settingsButton = "settings-button"
-
-    static let title = "Pillar"
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
-                PillarMark(height: 72)
-                    .accessibilityHidden(true)
-                Text(Self.title)
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(Theme.textPrimary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.background)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(Self.accessibilityIdentifier)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Settings", systemImage: "gearshape") { showsSettings = true }
-                        .accessibilityIdentifier(Self.settingsButton)
+            InboxView(mail: mail, onRefresh: pullToRefresh)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Settings", systemImage: "gearshape") { showsSettings = true }
+                            .accessibilityIdentifier(Self.settingsButton)
+                    }
                 }
-            }
-            .sheet(isPresented: $showsSettings) {
-                SettingsView(auth: auth)
-            }
         }
+        // Once per sign-in, once the launch restore has answered: until then no token can be had. The stack
+        // stays while threads are pushed on it.
+        .task(id: auth.state == .starting) {
+            if auth.state != .starting { await mail.refresh() }
+        }
+        .sheet(isPresented: $showsSettings) {
+            SettingsView(auth: auth)
+        }
+    }
+
+    /// Pull to refresh. While the launch restore is out no token can be had, so the pull ends without a sync
+    /// rather than report Gmail unreachable: the first sync runs once the restore answers.
+    func pullToRefresh() async {
+        if auth.state != .starting { await mail.refresh() }
     }
 }

@@ -227,3 +227,16 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
     /// True when any message in the thread is unread.
     public var isUnread: Bool
 }
+
+/// A message as the thread view shows it: the message and its stored body parts, empty until its body is fetched.
+public struct ThreadMessage: Sendable, Hashable, Identifiable {
+    public var message: Message
+    public var bodyParts: [MessagePart]
+
+    public var id: String { message.id }
+
+    public init(message: Message, bodyParts: [MessagePart]) {
+        self.message = message
+        self.bodyParts = bodyParts
+    }
+}
