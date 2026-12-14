@@ -21,8 +21,10 @@ set -euo pipefail
 
 TARGETS="service ios"
 
-# The mapping from paths to targets, in one place. A path selects the targets its first matching pattern lists;
-# a path no pattern matches selects none. Shared inputs come first, so they select both.
+# The mapping from paths to targets, in one place. A path selects the targets its first matching pattern lists.
+# Shared inputs come first, so they select both. A file under scripts/ that no pattern names selects both targets
+# (it may be something a target's tests run, and nobody has said which), so a new script is tested everywhere until
+# it is mapped here. Any other path no pattern matches, such as docs, selects none.
 targets_for() {
   case "$1" in
     # The API contract and what generates from it, this script, the workflow that runs the tests, the toolchain.
@@ -34,8 +36,16 @@ targets_for() {
       echo "service" ;;
     # The app, its scripts and its Xcode release. apple-project doesn't use this mapping: it reads every workflow
     # and files anywhere in the repo, so it runs on every change.
-    ios/* | scripts/test-ios | scripts/generate-ios-project | .xcode-version)
+    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/generate-ios-project | .xcode-version)
       echo "ios" ;;
+    # Scripts that neither target's tests run: scripts/test-scripts runs these (CI's test-scripts job, which
+    # starts on every change), the TestFlight upload is its own workflow, and the repo checks are their own jobs.
+    # Gemfile and Gemfile.lock pin fastlane's gems, which only the signing lanes and the TestFlight upload use.
+    scripts/test-scripts | scripts/test-ci-changed | scripts/test-testflight | scripts/test-test-ios | scripts/test-check-lfs | scripts/testflight | scripts/engineering/* | Gemfile | Gemfile.lock)
+      echo "" ;;
+    # Every other script: unknown, so both targets.
+    scripts/*)
+      echo "service ios" ;;
     *)
       echo "" ;;
   esac

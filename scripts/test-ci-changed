@@ -77,11 +77,28 @@ scripts/build|service
 ios/App.swift|ios
 scripts/test-ios|ios
 scripts/generate-ios-project|ios
+scripts/check-ios-launch|ios
 .xcode-version|ios
+scripts/test-scripts|
+scripts/test-ci-changed|
+scripts/test-testflight|
+scripts/test-test-ios|
+scripts/test-check-lfs|
+scripts/testflight|
+scripts/engineering/check-lfs.sh|
+Gemfile|
+Gemfile.lock|
+scripts/a-new-script|service ios
+scripts/new-dir/helper.sh|service ios
 .github/workflows/engineering-checks.yml|
 scripts/engineering/check-apple-project.sh|
 .github/workflows/testflight.yml|
 EOF
+
+# A script no pattern names selects every target, until someone maps it; a docs-only change still selects none.
+expect "a new, unmapped script" "service ios" "$BASE" "$(change scripts/dead-code)"
+expect "scripts/check-ios-launch alone" "ios" "$BASE" "$(change scripts/check-ios-launch)"
+expect "a docs-only change under docs/" "" "$BASE" "$(change docs/decisions/0099-x.md)"
 
 expect "a service/ and a docs change" "service" "$BASE" "$(change service/main.go README.md)"
 expect "a service/ and an ios/ change" "service ios" "$BASE" "$(change service/main.go ios/App.swift)"
