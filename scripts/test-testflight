@@ -158,6 +158,16 @@ if [ "$1" = archive ]; then
   while [ $# -gt 0 ]; do [ "$1" = -archivePath ] && archive="$2"; shift; done
   mkdir -p "$archive/Products/Applications/Pillar.app"
   touch "$archive/Products/Applications/Pillar.app/Info.plist"
+  if [ -f "$FAKE/archive-resolver-fails" ]; then
+    echo "xcodebuild: error: Could not resolve package dependencies:"
+    echo "  a resolved file was detected out of date; package appauth-ios is missing from Package.resolved"
+    exit 74
+  fi
+  if [ -f "$FAKE/archive-network-fails" ]; then
+    echo "xcodebuild: error: Could not resolve package dependencies:"
+    echo "  network is unreachable while fetching appauth-ios"
+    exit 74
+  fi
   [ -f "$FAKE/archive-fails" ] && exit 65
 else
   while [ $# -gt 0 ]; do
@@ -168,6 +178,12 @@ else
   [ -f "$FAKE/export-fails" ] && exit 70
 fi
 exit 0
+EOF
+
+# xcbeautify as the real one behaves on a resolver failure: it keeps the first line and drops the detail.
+cat >"$fake/xcbeautify" <<'EOF'
+#!/usr/bin/env bash
+grep -v -e 'resolved file was detected' || true
 EOF
 
 cat >"$fake/plutil" <<'EOF'
@@ -339,6 +355,23 @@ grep -q '^xcodebuild' "$log" && fail "upload built with no identity"
 
 expect_failed_upload "the archive failed" archive-fails
 grep -q '^xcodebuild -exportArchive' "$log" && fail "upload exported after a failed archive"
+
+# A stale ios/Package.resolved: xcbeautify drops the resolver's detail, so the failure names the package from the
+# raw log, points to the fix, and still exits non-zero.
+expect_failed_upload "the archive failed on a stale Package.resolved" archive-resolver-fails
+grep -qF 'appauth-ios' "$tmp/failed.err" || fail "stale Package.resolved failure didn't name the package: $(cat "$tmp/failed.err")"
+grep -qF 'scripts/test-ios --update-packages' "$tmp/failed.err" || fail "stale Package.resolved failure gave no fix: $(cat "$tmp/failed.err")"
+grep -qF 'appauth-ios' "$work/archive.log" || fail "the raw archive log wasn't kept"
+grep -q '^xcodebuild -exportArchive' "$log" && fail "upload exported after a stale Package.resolved"
+pass "a stale Package.resolved fails the archive naming the package and the fix"
+
+expect_failed_upload "the archive failed for another reason" archive-fails
+grep -qF 'ios/Package.resolved is out of date' "$tmp/failed.err" && fail "an unrelated archive failure blamed Package.resolved"
+
+# A resolver failure with an up to date file (the network is down): the raw error shows, the hint doesn't.
+expect_failed_upload "the archive failed on a resolver error" archive-network-fails
+grep -qF 'network is unreachable' "$tmp/failed.err" || fail "resolver failure lost the raw error: $(cat "$tmp/failed.err")"
+grep -qF 'ios/Package.resolved is out of date' "$tmp/failed.err" && fail "a network failure blamed Package.resolved"
 
 expect_failed_upload "the export failed" export-fails
 
