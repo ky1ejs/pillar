@@ -31,6 +31,7 @@
 # Tests: the tests are built first, then the simulator is booted and awaited (simctl bootstatus) before any test runs.
 # Unit tests run once; UI tests (PillarUITests) get one retry. The launch check's Release build (scripts/check-ios-launch
 # --build) runs in the background from the start of the tests' build until it is done, through the boot if need be.
+# With CI's build cache it ends before the tests' build; with no cache it can run on past the boot, untimed on CI.
 #
 # Derived data, test results and the fetched XcodeGen go in ios/build/, which git ignores.
 set -euo pipefail

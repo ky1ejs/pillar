@@ -307,14 +307,14 @@ pass "a package state at another revision than ios/Package.resolved is deleted"
 
 # --- a cancelled run ------------------------------------------------------------------------------------------
 
+# Cancelled during the builds, while the tests' build and the Release build beside it both run: everything stops,
+# and nothing boots.
 for signal in TERM INT; do
-  start hang
-  for _ in $(seq 100); do
-    [ -s "$FAKE/xcodebuild.pid" ] && [ -s "$FAKE/xcbeautify.pid" ] && break
-    sleep 0.1
-  done
-  [ -s "$FAKE/xcodebuild.pid" ] || fail "xcodebuild never started: $(cat "$tmp/out")"
+  start hang hang
+  await_pids xcodebuild.pid child.pid xcbeautify.pid release.pid release-child.pid
   xcodebuild=$(cat "$FAKE/xcodebuild.pid") child=$(cat "$FAKE/child.pid") xcbeautify=$(cat "$FAKE/xcbeautify.pid")
+  release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
+  everything=("$xcodebuild" "$child" "$xcbeautify" "$release" "$release_child")
 
   kill -"$signal" "$pid"
   for _ in $(seq 50); do
@@ -322,22 +322,23 @@ for signal in TERM INT; do
     sleep 0.1
   done
   if alive "$pid"; then
-    kill -KILL "$pid" "$xcodebuild" "$child" "$xcbeautify" 2>/dev/null || true
-    fail "test-ios was still running 5 seconds after SIG$signal"
+    kill -KILL "$pid" "${everything[@]}" 2>/dev/null || true
+    fail "test-ios was still running 5 seconds after SIG$signal during the builds"
   fi
   status=0 && wait "$pid" || status=$?
   want=$([ "$signal" = TERM ] && echo 143 || echo 130)
-  [ "$status" = "$want" ] || fail "test-ios exited $status after SIG$signal, not $want"
+  [ "$status" = "$want" ] || fail "test-ios exited $status after SIG$signal during the builds, not $want"
 
   sleep 0.2
-  for name in xcodebuild child xcbeautify; do
+  for name in xcodebuild child xcbeautify release release_child; do
     if alive "${!name}"; then
-      kill -KILL "$xcodebuild" "$child" "$xcbeautify" 2>/dev/null || true
-      fail "SIG$signal left $name running"
+      kill -KILL "${everything[@]}" 2>/dev/null || true
+      fail "SIG$signal during the builds left $name running"
     fi
   done
-  grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "SIG$signal left the simulator"
-  pass "SIG$signal stops xcodebuild, its child and xcbeautify within 5 seconds, and deletes the simulator"
+  grep -qxF 'simctl bootstatus' "$CALLS" && fail "SIG$signal during the builds still booted the simulator"
+  grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "SIG$signal during the builds left the simulator"
+  pass "SIG$signal during both builds stops xcodebuild, its child, xcbeautify and the background Release build with its child within 5 seconds, boots nothing and deletes the simulator"
 done
 
 # Cancelled during the UI tests, while the Release build runs in the background: both stop.
