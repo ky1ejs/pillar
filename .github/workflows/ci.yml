@@ -2,7 +2,8 @@ name: CI
 
 # Builds and tests the service and the iOS app on every pull request into main and every push to main.
 # Each job calls a script in scripts/, the same one agents run locally, so a job and a local run test the same
-# thing.
+# thing. The loop can't change this file without Kyle's recorded yes (decision 0038 was one), but it can
+# change those scripts.
 #
 # A job tests its target only when the change touches it (decision 0038): scripts/ci-changed maps the changed
 # paths to targets, and a change to the API contract in api/ selects both. Both jobs still start and report on
