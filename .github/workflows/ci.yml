@@ -116,16 +116,15 @@ jobs:
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
-      # The build cache (decision 0048): the Swift packages' clones and checkouts that scripts/test-ios uses, and the
-      # whole DerivedData folder scripts/check-ios-launch builds Release into. The tests' own build products are left
-      # out: scripts/test-ios deletes the package state before the tests, so Xcode checks every package out again and
-      # compiles it whatever is cached, and restoring those products saved no build time on PR #84's runs. The
-      # key changes with the Xcode release, the packages' pins and the project spec, so a new cache is saved only
-      # then. Xcode's own build checks decide what to rebuild, so a stale cache costs time, never correctness: its
-      # build database, cached in Build/Intermediates.noindex, deletes a framework from the restored Pillar.app that
-      # ios/project.yml no longer embeds, so check-ios-launch still fails on it (0048 has the run). Keep the
-      # intermediates whenever Build/Products is cached. A pull request reads main's cache; main never reads a pull
-      # request's.
+      # The build cache (decision 0048): the DerivedData folder scripts/test-ios builds and tests into, with the Swift
+      # packages' clones and checkouts, and the whole DerivedData folder scripts/check-ios-launch builds Release into.
+      # scripts/test-ios keeps the package state while ios/Package.resolved agrees with it, so a restored cache means
+      # no package is checked out or compiled again. The key changes with the Xcode release, the packages' pins and the
+      # project spec, so a new cache is saved only then. Xcode's own build checks decide what to rebuild, so a stale
+      # cache costs time, never correctness: its build database, cached in Build/Intermediates.noindex, deletes a
+      # framework from the restored Pillar.app that ios/project.yml no longer embeds, so check-ios-launch still fails
+      # on it (0048 has the run). Keep the intermediates whenever Build/Products is cached. A pull request reads main's
+      # cache; main never reads a pull request's.
       - name: Restore the build cache
         id: build-cache
         if: steps.app.outputs.selected
@@ -135,7 +134,9 @@ jobs:
           restore-keys: |
             test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-
           path: |
-            ios/build/DerivedData/SourcePackages
+            ios/build/DerivedData
+            !ios/build/DerivedData/Logs
+            !ios/build/DerivedData/Index.noindex
             ios/build/LaunchCheck/DerivedData
             !ios/build/LaunchCheck/DerivedData/Logs
             !ios/build/LaunchCheck/DerivedData/Index.noindex
@@ -149,7 +150,9 @@ jobs:
         with:
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
           path: |
-            ios/build/DerivedData/SourcePackages
+            ios/build/DerivedData
+            !ios/build/DerivedData/Logs
+            !ios/build/DerivedData/Index.noindex
             ios/build/LaunchCheck/DerivedData
             !ios/build/LaunchCheck/DerivedData/Logs
             !ios/build/LaunchCheck/DerivedData/Index.noindex
