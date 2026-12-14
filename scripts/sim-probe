@@ -39,10 +39,14 @@ sample_loop() {
     # Accumulate CPU percent-samples per name for the summary.
     awk -F'\t' 'NR == FNR {name[$1] = $2; next} {print (name[$1] != "" ? name[$1] : "?") "\t" $2}' \
       "$dir/names.txt" "$dir/top-cur.txt" >>"$dir/cpu-by-name.txt"
+    # All processes' %CPU (ps's decaying average), split into the simulator's (run from its runtime) and the host's.
+    local split
+    split=$(ps -Ao pcpu=,comm= | awk '{c = $1; $1 = ""; if ($0 ~ /RuntimeRoot|CoreSimulator\/Volumes/) {s += c; n++} else h += c}
+      END {printf "sim %.0f%% in %d processes, host %.0f%%", s, n, h}')
     local crashes procs
     crashes=$(find "$CRASH_DIR" -newer "$dir/started" -type f 2>/dev/null | wc -l | tr -d ' ')
     procs=$(wc -l <"$dir/names.txt" | tr -d ' ')
-    echo "probe: t=${t}s load=$load idle=${idle}% cpu=${total}%/$((NCPU * 100)) procs=$procs crashes=$crashes; busiest: ${busiest:-none}" | tee -a "$dir/samples.txt" >&2
+    echo "probe: t=${t}s load=$load idle=${idle}% cpu=${total}%/$((NCPU * 100)) procs=$procs crashes=$crashes; $split; busiest: ${busiest:-none}" | tee -a "$dir/samples.txt" >&2
     # Quiet: under 30% of the host's CPU used in the window.
     if [ "${total:-999}" -lt $((NCPU * 30)) ]; then quiet_run=$((quiet_run + 1)); else quiet_run=0; fi
     if [ "$quiet_run" -ge 3 ] && [ ! -f "$dir/quiet" ]; then echo "$t" >"$dir/quiet"; fi
@@ -58,6 +62,38 @@ sample_loop() {
 }
 
 case "${1:-}" in
+  host-start)
+    # Cheap host counters for the whole run, every 10 s: disk throughput and the CPU's user, system and idle shares
+    # (iostat), and page-ins, page-outs, faults and (de)compressions (vm_stat). Each line has seconds since this start.
+    dir=$2
+    mkdir -p "$dir"
+    log "host: $(sysctl -n hw.ncpu) CPUs, $(( $(sysctl -n hw.memsize) / 1073741824 )) GB, $(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+    (
+      t0=$SECONDS
+      iostat -C -w 10 2>&1 | while IFS= read -r line; do echo "iostat: t=$((SECONDS - t0))s $line" >&2; done
+    ) </dev/null &
+    echo $! >"$dir/iostat.pid"
+    (
+      t0=$SECONDS
+      vm_stat 10 2>&1 | awk -v t0="$(date +%s)" '
+        /^ *free/ {for (i = 1; i <= NF; i++) col[$i] = i; next}
+        col["pageins"] && $1 ~ /^[0-9]/ {
+          "date +%s" | getline now; close("date +%s")
+          printf "vm_stat: t=%ds faults %s pageins %s pageouts %s comprs %s dcomprs %s swapins %s swapouts %s free %s\n", now - t0,
+            $col["faults"], $col["pageins"], $col["pageout"], $col["comprs"], $col["dcomprs"], $col["swapins"], $col["swapouts"], $col["free"]
+          fflush()
+        }' >&2
+    ) </dev/null &
+    echo $! >"$dir/vmstat.pid"
+    ;;
+  host-stop)
+    dir=$2
+    for f in iostat vmstat; do
+      pid=$(cat "$dir/$f.pid" 2>/dev/null) || continue
+      pkill -P "$pid" 2>/dev/null || true
+      kill "$pid" 2>/dev/null || true
+    done
+    ;;
   start)
     udid=$2 dir=$3
     mkdir -p "$dir"
@@ -99,5 +135,5 @@ case "${1:-}" in
       | while read -r line; do echo "probe-summary: crash $line" >&2; done
     echo "probe-summary: device data $(du -sh "$HOME/Library/Developer/CoreSimulator/Devices/$(cat "$dir/udid")/data" 2>/dev/null | cut -f1)" >&2
     ;;
-  *) echo "usage: scripts/sim-probe start UDID DIR | wait-quiet DIR MAX | stop DIR" >&2; exit 2 ;;
+  *) echo "usage: scripts/sim-probe host-start DIR | host-stop DIR | start UDID DIR | wait-quiet DIR MAX | stop DIR" >&2; exit 2 ;;
 esac

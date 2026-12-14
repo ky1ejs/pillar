@@ -235,6 +235,8 @@ run_tests() {
   # too; a failed build, boot or tests stop it below. With --generated it builds the project generated above and never
   # regenerates it, which XcodeGen does by deleting and rewriting it, under the tests' xcodebuild. A hash that
   # couldn't be taken is passed as one that matches nothing.
+  # PILLAR-113 diagnosis (temporary): host counters for the whole run.
+  "$ROOT/scripts/sim-probe" host-start "$BUILD/host-probe"
   log "building the Release launch check in the background (scripts/check-ios-launch --build)"
   "$ROOT/scripts/check-ios-launch" --build --generated "${LAUNCH_INPUTS:-unknown}" </dev/null &
   local release_pid=$!
@@ -297,6 +299,7 @@ run_tests() {
 
   log "UI tests took $((SECONDS - ui_start)) s"
   "$ROOT/scripts/sim-probe" stop "$probe"
+  "$ROOT/scripts/sim-probe" host-stop "$BUILD/host-probe"
 
   # Failed tests fail the job whatever the build does, so stop the build rather than wait for it. Otherwise wait,
   # and a failed Release build, or one that loads a framework it doesn't embed, fails the run with its status.

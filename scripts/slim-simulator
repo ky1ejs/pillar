@@ -1,101 +1,134 @@
 #!/usr/bin/env bash
-# Turns off, for the rest of this boot, the simulator's background services that no test of the app needs and that
-# keep CI's 3-core runner busy after a boot (PILLAR-113). scripts/test-ios runs it right after `simctl boot`, before
-# it waits for the boot to finish, so most of them never start.
+# Stops, for the rest of this boot, the simulator's background services that no test of the app needs, so they don't
+# keep CI's 3-core runner busy after the boot (PILLAR-113). scripts/test-ios runs it right after `simctl boot`.
 #
 # Usage: scripts/slim-simulator UDID
 #
-# Each service is disabled (launchd won't start it, on demand or otherwise, until the simulator shuts down) and booted
-# out (stopped, if it is running). Nothing is written to the simulator's data: the next boot starts them all again.
-# A label the runtime doesn't have is skipped. The script never fails the run: a service it couldn't turn off costs
-# time, not correctness, and is logged.
+# Each service is booted out of the simulator's launchd: stopped if it runs, and unloaded, so nothing can start it
+# again on demand until the simulator next boots. Nothing is written to the simulator's data. A label the runtime
+# doesn't have is skipped. Two `simctl spawn` calls do it all, one per launchd domain, since a simctl call can take
+# minutes on a busy runner (run 49367817494 spent 305 s on three calls per service). The script never fails the run:
+# a service left running costs time, not correctness, and is logged.
 #
-# What run 49357681531 (iOS 27.1 simulator, xcode-27 runner) showed, and why no test needs each one:
-#   com.apple.apsd                 Apple Push. It can't reach Apple's push servers from the runner and retries without
-#                                  pause: 3.1 million log lines in 30 minutes, 30 to 40% of a core, and every client
-#                                  below logs each retry. The app's push code is tested against fakes
-#                                  (PillarTests/Push), and no test receives a real push.
-#   com.apple.identityservicesd    iMessage and FaceTime identity, an apsd client (79,000 log lines).
-#   com.apple.telephonyutilities.callservicesd, com.apple.remindd, com.apple.homed, com.apple.familycircled,
-#   com.apple.findmy.findmylocated, com.apple.financed, com.apple.ScreenTimeAgent, com.apple.SafariBookmarksSyncAgent,
-#   com.apple.ap.adprivacyd        apsd clients that logged its retries (18,000 to 57,000 lines each); the app uses
-#                                  none of calls, reminders, home, family, Find My, Wallet, Screen Time or Safari sync.
-#   com.apple.amsengagementd       App Store engagement: up to 74% of a core. The app uses no StoreKit.
-#   com.apple.intelligencetasksd   Apple Intelligence tasks: crashed 10 times, each crash a ReportCrash and
-#                                  symbolication run on the host.
-#   com.apple.intelligenceflowd, com.apple.intelligenceplatformd, com.apple.intelligencecontextd,
-#   com.apple.knowledgeconstructiond, com.apple.siriinferenced, com.apple.siriknowledged, com.apple.siriactionsd,
-#   com.apple.modelcatalogd, com.apple.ModelCatalogAgent, com.apple.assetsubscriptiond, com.apple.triald
-#                                  Apple Intelligence, Siri and their model and asset downloads. The app uses none.
-#   com.apple.spotlightknowledged, com.apple.spotlightknowledged.updater, com.apple.mediaanalysisd,
-#   com.apple.photoanalysisd       Spotlight's knowledge graph and photo and media analysis. The app indexes nothing
-#                                  in Spotlight and reads no photos.
-#   com.apple.healthappd, com.apple.healthcontentd, com.apple.fitcore, com.apple.fitnessintelligenced, com.apple.tipsd
-#                                  Health, Fitness and Tips. The app uses none.
-# Left on: SpringBoard and its wallpaper (PosterBoard), runningboardd, trustd, securityd, nsurlsessiond, logd and
-# diagnosticd, which apps and XCUITest need, and gamed and assistantd, which the mac studio's simulator slimming
-# (simslim) also keeps on because XCUITest launches wait on them.
+# What run 49357681531 (iOS 27.1, xcode-27 runner, no slimming) showed: apsd retried Apple Push without pause (3.1
+# million log lines in 30 minutes, 30 to 40% of a core) and some twenty of its clients logged each retry;
+# intelligencetasksd crashed 10 times, each a crash report and a symbolication on the host; amsengagementd took up to
+# 74% of a core; and the host's CPU stayed 100% busy for over 20 minutes, spread across some 300 simulator processes.
+#
+# The list follows the categories of the mac studio's simulator slimming (`simslim profiles`), which reports unit and
+# UI tests working with them off. The app uses none of these: it signs in with Google (GoogleSignIn, a web
+# authentication session), talks to its own service over URLSession, stores mail in SQLite (GRDB), and registers for
+# push only through PushRegistration, which its tests drive with fakes (PillarTests/Push). No test receives a real push,
+# uses iCloud, the App Store, Siri, Spotlight, Health, Home, Maps, Wallet, Mail, Calendar, Reminders, Screen Time,
+# widgets or Apple Intelligence.
+#
+# Left on, because apps or XCUITest need them: SpringBoard and its wallpaper, runningboardd, backboardd, trustd,
+# securityd, nsurlsessiond, logd, diagnosticd, testmanagerd, installd, mobileassetd (fonts and system assets), linkd,
+# contactsd, assetsd (Photos), akd (Apple Account authentication), Safari's services (web authentication sessions),
+# sharingd (share sheets), and gamed and assistantd, which simslim also keeps on because XCUITest launches wait on them.
 set -uo pipefail
 
 UDID=${1:?usage: scripts/slim-simulator UDID}
 
 SERVICES=(
-  com.apple.apsd
-  com.apple.identityservicesd
-  com.apple.telephonyutilities.callservicesd
-  com.apple.remindd
-  com.apple.homed
-  com.apple.familycircled
+  # Push, iMessage, FaceTime and calls: apsd and its clients.
+  com.apple.apsd com.apple.identityservicesd com.apple.ids_simd com.apple.facetimemessagestored
+  com.apple.imautomatichistorydeletionagent com.apple.telephonyutilities.callservicesd com.apple.communicationtrustd
+  com.apple.StatusKitAgent com.apple.rtcreportingd
+  # iCloud and Apple Account.
+  com.apple.bird com.apple.cloudd com.apple.ckdiscretionaryd com.apple.cloudphotod com.apple.cdpd com.apple.sosd
+  com.apple.SecureBackupDaemon com.apple.protectedcloudstorage.protectedcloudkeysyncing com.apple.appleaccountd
+  com.apple.appleaccounttransparencyd com.apple.icloudmailagent com.apple.icloudsubscriptionoptimizerd
+  com.apple.syncdefaultsd com.apple.followupd com.apple.ind
+  # App Store, StoreKit, media and ads.
+  com.apple.appstored com.apple.appstorecomponentsd com.apple.storekitd com.apple.amsaccountsd
+  com.apple.amsengagementd com.apple.amsondevicestoraged com.apple.itunesstored com.apple.itunescloudd
+  com.apple.jetpackassetd com.apple.medialibraryd com.apple.mediastream.mstreamd com.apple.musicd
+  com.apple.videosubscriptionsd com.apple.tvremoted com.apple.ap.adprivacyd com.apple.ap.promotedcontentd
+  com.apple.webkit.adattributiond com.apple.asktod
+  # Siri and Apple Intelligence, with their models and asset downloads.
+  com.apple.assistant_service com.apple.assistant_cdmd com.apple.siriactionsd com.apple.siriinferenced
+  com.apple.siriknowledged com.apple.sirittsd com.apple.corespeechd com.apple.voicebankingd
+  com.apple.intelligencetasksd com.apple.intelligenceflowd com.apple.intelligenceplatformd
+  com.apple.intelligencecontextd com.apple.generativeexperiencesd com.apple.knowledgeconstructiond
+  com.apple.textunderstandingd com.apple.naturallanguaged com.apple.modelcatalogd com.apple.modelmanagerd
+  com.apple.mlhostd com.apple.mlruntimed com.apple.assetsubscriptiond com.apple.triald com.apple.suggestd
+  com.apple.peopled com.apple.proactiveeventtrackerd
+  # Spotlight and search.
+  com.apple.corespotlightservice com.apple.searchd com.apple.searchtoold com.apple.spotlightknowledged
+  com.apple.spotlightknowledged.updater com.apple.parsecd com.apple.parsec-fbf
+  # Photo and media analysis (the Photos library itself, assetsd, stays on).
+  com.apple.mediaanalysisd com.apple.mediaanalysisd.service com.apple.photoanalysisd com.apple.photosface
+  # Health, Fitness and Home.
+  com.apple.healthd com.apple.healthappd com.apple.healthcontentd com.apple.healtheventsd com.apple.healthrecordsd
+  com.apple.fitcore com.apple.fitcore.session com.apple.fitnesscoachingd com.apple.fitnessintelligenced
+  com.apple.activityawardsd com.apple.activitysharingd com.apple.homed com.apple.homeeventsd
+  # Family and Screen Time.
+  com.apple.familycircled com.apple.FamilyControlsAgent com.apple.ScreenTimeAgent com.apple.ScreenTimeSettingsAgent
+  com.apple.UsageTrackingAgent
+  # Mail, Calendar and Reminders (Contacts, contactsd, stays on).
+  com.apple.email.maild com.apple.exchangesyncd com.apple.dataaccess.dataaccessd com.apple.calaccessd
+  com.apple.remindd com.apple.contacts.postersyncd
+  # Maps, News, Weather, games and the car, watch and TV links.
+  com.apple.Maps.geocorrectiond com.apple.Maps.mapssyncd com.apple.maps.destinationd com.apple.navd
+  com.apple.geoanalyticsd com.apple.newsd com.apple.weatherd com.apple.gamesaved com.apple.GameController.gamecontrollerd
+  com.apple.carkitd com.apple.companiond com.apple.wcd com.apple.rapportd com.apple.announced
   com.apple.findmy.findmylocated
-  com.apple.financed
-  com.apple.ScreenTimeAgent
-  com.apple.SafariBookmarksSyncAgent
-  com.apple.ap.adprivacyd
-  com.apple.amsengagementd
-  com.apple.intelligencetasksd
-  com.apple.intelligenceflowd
-  com.apple.intelligenceplatformd
-  com.apple.intelligencecontextd
-  com.apple.knowledgeconstructiond
-  com.apple.siriinferenced
-  com.apple.siriknowledged
-  com.apple.siriactionsd
-  com.apple.modelcatalogd
-  com.apple.ModelCatalogAgent
-  com.apple.assetsubscriptiond
-  com.apple.triald
-  com.apple.spotlightknowledged
-  com.apple.spotlightknowledged.updater
-  com.apple.mediaanalysisd
-  com.apple.photoanalysisd
-  com.apple.healthappd
-  com.apple.healthcontentd
-  com.apple.fitcore
-  com.apple.fitnessintelligenced
-  com.apple.tipsd
+  # Wallet, finance and identity documents.
+  com.apple.passd com.apple.financed com.apple.finhealthd com.apple.merchantd com.apple.coreidvd
+  com.apple.businessservicesd
+  # Safari sync and web push (Safari's own services stay on).
+  com.apple.WebBookmarks.webbookmarksd com.apple.safarifetcherd com.apple.webkit.webpushd com.apple.webprivacyd
+  com.apple.swcd
+  # Diagnostics uploads, feedback and device checks.
+  com.apple.diagnosticextensionsd com.apple.feedbackd com.apple.securityuploadd com.apple.devicecheckd
+  # Device management.
+  com.apple.RemoteManagementAgent com.apple.remotemanagementd com.apple.managedassetsd
+  com.apple.managedconfiguration.passcodenagd
+  # Widgets, Live Activities, Tips, stickers, avatars, App Clips and other background services.
+  com.apple.chronod com.apple.liveactivitiesd com.apple.tipsd com.apple.stickersd com.apple.avatarsd
+  com.apple.ClipServices.clipserviced com.apple.sociallayerd com.apple.replicatord com.apple.storagedatad
+  com.apple.deviceaccessd com.apple.accessibility.axassetsd
 )
 
 log() { echo "slim-simulator: $*" >&2; }
 
-# The system domain finds a service wherever it runs: launchctl resolves system/LABEL to the simulator user's domain
-# for the ones that run there (remindd and the like).
-start=$SECONDS
-results=$(mktemp -d)
-trap 'rm -rf "$results"' EXIT
-# One background job per service: each simctl call takes a fraction of a second, and many more on a busy runner.
+RUNTIME=$(xcrun simctl list devices -j | jq -r --arg udid "$UDID" '.devices | to_entries[] | select(any(.value[]; .udid == $udid)) | .key')
+ROOT=$(xcrun simctl list runtimes -j | jq -r --arg id "$RUNTIME" '.runtimes[] | select(.identifier == $id) | .runtimeRoot')
+if [ -z "$ROOT" ] || [ ! -d "$ROOT/System/Library/LaunchDaemons" ]; then
+  log "couldn't find the runtime of simulator $UDID; nothing turned off"
+  exit 0
+fi
+
+# Services that run as the simulator's user (mobile) are in its foreground user domain, the rest in the system domain.
+user_paths=() system_paths=() skipped=0
 for label in "${SERVICES[@]}"; do
-  (
-    xcrun simctl spawn "$UDID" launchctl disable "system/$label" >/dev/null 2>&1 || true
-    # Boot-out fails for a service that isn't running, which is fine: disabled, it won't start.
-    xcrun simctl spawn "$UDID" launchctl bootout "system/$label" >/dev/null 2>&1 || true
-    if xcrun simctl spawn "$UDID" launchctl print "system/$label" >/dev/null 2>&1; then touch "$results/$label"; fi
-  ) &
+  plist="$ROOT/System/Library/LaunchDaemons/$label.plist"
+  if [ ! -f "$plist" ]; then skipped=$((skipped + 1)); continue; fi
+  if [ "$(plutil -extract UserName raw "$plist" 2>/dev/null)" = mobile ]; then
+    user_paths+=("$plist")
+  else
+    system_paths+=("$plist")
+  fi
 done
-wait
+
+start=$SECONDS
+# launchd_sim has both domains up when `simctl boot` returns. Boot-out reports an error for a service that isn't loaded,
+# which is fine; the listing below says what is still loaded.
+bootout() {
+  local domain=$1
+  shift
+  [ "$#" -gt 0 ] || return 0
+  xcrun simctl spawn "$UDID" launchctl bootout "$domain" "$@" >/dev/null 2>&1 || true
+}
+bootout user/foreground "${user_paths[@]}"
+bootout system "${system_paths[@]}"
+
+# What is still loaded, counted from one listing.
+loaded=$(xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | awk 'NR > 1 {print $3}')
 left=()
 for label in "${SERVICES[@]}"; do
-  [ ! -e "$results/$label" ] || left+=("$label")
+  if grep -qxF "$label" <<<"$loaded"; then left+=("$label"); fi
 done
-off=$((${#SERVICES[@]} - ${#left[@]}))
-log "turned off $off of ${#SERVICES[@]} services in $((SECONDS - start)) s${left[*]:+; still loaded: ${left[*]}}"
+log "booted out $((${#SERVICES[@]} - skipped - ${#left[@]})) of ${#SERVICES[@]} services in $((SECONDS - start)) s ($skipped not in this runtime)${left[*]:+; still loaded: ${left[*]}}"
 exit 0
