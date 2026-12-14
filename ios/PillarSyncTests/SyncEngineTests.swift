@@ -140,10 +140,11 @@ struct SyncEngineTests {
 
         let paths = gmail.calls.map(\.path)
         #expect(paths.filter { $0 == "threads" }.count == 3)
-        // The listing, each thread whole, and one history call replaying changes made while it listed (none).
+        // The listing, each thread whole, one history call replaying changes made while it listed (none), and the
+        // labels, listed after the replay.
         #expect(Set(paths) == ["profile", "labels", "threads", "threads/t1", "threads/t2", "threads/t3", "threads/t4", "threads/t5", "history"])
         #expect(gmail.calls.filter { $0.path.hasPrefix("threads/") }.allSatisfy { $0.query["format"] == "full" })
-        #expect(paths.last == "history")
+        #expect(Array(paths.suffix(2)) == ["history", "labels"])
         #expect(gmail.calls.filter { $0.path == "threads" }.map { $0.query["pageToken"] } == [nil, "2", "4"])
     }
 
@@ -282,7 +283,7 @@ struct SyncEngineTests {
         gmail.clearCalls()
         gmail.fail("labels", with: [403], reason: "insufficientPermissions")
 
-        try await engine.sync()   // the same engine: the failure happens at the unknown-id call site
+        try await engine.sync()   // the same engine: the listing the unknown id owes fails
         #expect(labelListings(gmail) == 1)
         #expect(try storedLabels(store)["Label_2"] == nil)
 
@@ -306,6 +307,41 @@ struct SyncEngineTests {
         #expect(gmail.calls.filter { $0.path == "history" }.count >= 2)
         #expect(labelListings(gmail) == 1)
         #expect(try labels(store, message: "m4").contains("Label_2"))
+    }
+
+    /// Label_1 is put on m4 and then deleted between two syncs. The history keeps the labelsAdded record, and Gmail
+    /// records nothing for the deletion. A sync that lists (a restarted engine's first, or one on the schedule) must
+    /// not end with the replay having put Label_1 back on m4.
+    @Test(arguments: [true, false])
+    func aLabelPutOnAMessageAndDeletedBetweenSyncsIsGoneAfterTheNextListing(restarted: Bool) async throws {
+        let (gmail, store, _) = setUp()
+        let first = SyncEngine(client: gmail.client(), store: store, pageSize: 2, labelRefreshInterval: 1)
+        try await first.sync()
+        gmail.addLabels(["Label_1"], to: "m4")
+        gmail.deleteLabel("Label_1")
+        gmail.clearCalls()
+
+        let engine = restarted ? SyncEngine(client: gmail.client(), store: store, pageSize: 2) : first
+        #expect(try await engine.sync() == .incremental)
+        #expect(labelListings(gmail) == 1)
+        #expect(try !labels(store, message: "m4").contains("Label_1"))
+        #expect(try storedLabels(store)["Label_1"] == nil)
+        try expectInboxWholeAndCurrent(gmail, store)
+    }
+
+    /// The same during a full sync: the label is put on m4 and deleted while the inbox is listed, so only the
+    /// replay at the end names it.
+    @Test func aLabelPutOnAMessageAndDeletedWhileAFullSyncListsIsGoneWhenItEnds() async throws {
+        let (gmail, store, engine) = setUp()
+        gmail.onCall("threads/t2") {
+            gmail.addLabels(["Label_1"], to: "m4")
+            gmail.deleteLabel("Label_1")
+        }
+
+        #expect(try await engine.sync() == .full)
+        #expect(try !labels(store, message: "m4").contains("Label_1"))
+        #expect(try storedLabels(store)["Label_1"] == nil)
+        try expectInboxWholeAndCurrent(gmail, store)
     }
 
     @Test func aNewEngineListsTheLabelsOnItsFirstIncrementalSync() async throws {
@@ -641,11 +677,11 @@ struct SyncEngineTests {
     }
 
     /// The points a full sync awaits, by the call it makes there, as (path, calls to that path to let through).
-    /// On a first run whose listing shifts: profile, labels, two listing pages and their thread fetches, the replay,
-    /// the relist and its fetch of the skipped t3, and the second replay.
+    /// On a first run whose listing shifts: profile, two listing pages and their thread fetches, the replay, the
+    /// relist and its fetch of the skipped t3, the second replay, and labels.
     static let firstRunAwaits: [(String, Int)] = [
-        ("profile", 0), ("labels", 0), ("threads", 0), ("threads/t1", 0), ("threads", 1), ("threads/t4", 0),
-        ("history", 0), ("threads", 2), ("threads", 3), ("threads/t3", 0), ("history", 1),
+        ("profile", 0), ("threads", 0), ("threads/t1", 0), ("threads", 1), ("threads/t4", 0),
+        ("history", 0), ("threads", 2), ("threads", 3), ("threads/t3", 0), ("history", 1), ("labels", 0),
     ]
 
     @Test(arguments: SyncEngineTests.firstRunAwaits)
@@ -665,10 +701,12 @@ struct SyncEngineTests {
     }
 
     /// The same after a 404: the stale history call first, then the listing, the confirmation of stored inbox
-    /// threads it missed (t1 archived, t3 skipped; t3 still in the inbox, so fetched whole), the replay, and the relist.
+    /// threads it missed (t1 archived, t3 skipped; t3 still in the inbox, so fetched whole), the replay, the relist,
+    /// and labels.
     static let afterExpiryAwaits: [(String, Int)] = [
-        ("history", 0), ("profile", 0), ("labels", 0), ("threads", 0), ("threads/t1", 0), ("threads", 1),
+        ("history", 0), ("profile", 0), ("threads", 0), ("threads/t1", 0), ("threads", 1),
         ("threads/t4", 0), ("threads/t3", 0), ("threads/t3", 1), ("history", 1), ("threads", 2), ("history", 2),
+        ("labels", 0),
     ]
 
     @Test(arguments: SyncEngineTests.afterExpiryAwaits)
@@ -1021,11 +1059,11 @@ struct SyncEngineTests {
     }
 
     /// The points a resumed full sync awaits, when t1 was archived between the runs: the start history id check,
-    /// labels, the resumed page (t4, t5; the shift skips t3), the replay, the relist, its fetch of t3, and the
-    /// second replay.
+    /// the resumed page (t4, t5; the shift skips t3), the replay, the relist, its fetch of t3, the second replay,
+    /// and labels.
     static let resumedAwaits: [(String, Int)] = [
-        ("history", 0), ("labels", 0), ("threads", 0), ("threads/t4", 0), ("threads/t5", 0), ("history", 1),
-        ("threads", 1), ("threads", 2), ("threads/t3", 0), ("history", 2),
+        ("history", 0), ("threads", 0), ("threads/t4", 0), ("threads/t5", 0), ("history", 1),
+        ("threads", 1), ("threads", 2), ("threads/t3", 0), ("history", 2), ("labels", 0),
     ]
 
     @Test(arguments: SyncEngineTests.resumedAwaits)

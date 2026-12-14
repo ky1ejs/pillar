@@ -45,11 +45,9 @@ public actor SyncEngine {
     private var knownLabelIDs: Set<String>?
     /// Incremental syncs since the labels were last listed.
     private var syncsSinceLabels = 0
-    /// Set when a best-effort listing fails, or an unknown label id is skipped because this sync already listed. The
-    /// next incremental sync lists first, and only a successful listing clears it.
+    /// Set when history names a label id the last listing lacked, or a best-effort listing fails. The incremental
+    /// sync lists at its end, and only a successful listing clears it, so a failed one is tried again by the next.
     private var labelsOwed = false
-    /// Whether this sync has tried a listing. A sync lists for unknown label ids at most once, successful or not.
-    private var triedLabelsThisSync = false
     private let labelRefreshInterval: Int
     /// Callers the running pass will answer, and callers who asked while it ran, whom one more pass answers.
     private var currentWaiters: [Waiter] = []
@@ -74,8 +72,9 @@ public actor SyncEngine {
     ///     store transaction.
     ///   - fetchConcurrency: how many thread or message fetches run at once.
     ///   - labelRefreshInterval: an incremental sync lists the labels again every this many incremental syncs, and
-    ///     on the first one this engine runs, so a renamed or deleted label shows within that bound. A label id no
-    ///     stored label has, named in history, lists them at once. Each listing is one `labels.list` call.
+    ///     on the first one this engine runs, so a renamed or deleted label shows within that bound. A label id the
+    ///     last listing lacked, named in history, lists them at the end of that sync. A sync lists at most once,
+    ///     with one `labels.list` call, always after its history replay (see `refreshLabels`).
     public init(
         client: GmailClient, store: MailStore, pageSize: Int = 100, fetchConcurrency: Int = 4,
         labelRefreshInterval: Int = 10
@@ -147,11 +146,11 @@ public actor SyncEngine {
         if let historyID = try store.historyID() {
             do {
                 // A rename keeps its id and shows in no history record, and a deletion may show in none, so
-                // labels are also listed on a schedule counted in syncs.
+                // labels are also listed on a schedule counted in syncs. The listing comes after the replay, so
+                // nothing the replay applies can put back a label the listing found deleted.
                 syncsSinceLabels += 1
-                triedLabelsThisSync = false
-                if knownLabelIDs == nil || labelsOwed || syncsSinceLabels >= labelRefreshInterval { try await refreshLabels(bestEffort: true) }
                 try await incrementalSync(from: historyID)
+                if knownLabelIDs == nil || labelsOwed || syncsSinceLabels >= labelRefreshInterval { try await refreshLabels(bestEffort: true) }
                 return .incremental
             } catch GmailError.notFound {
                 // FR-32: Gmail no longer has history from this id. Only history.list throws notFound here:
@@ -188,7 +187,6 @@ public actor SyncEngine {
         } else {
             startHistoryID = try await client.profile().historyId
         }
-        try await refreshLabels()
 
         var pageToken = resumed?.pageToken
         // A resumed full sync whose stored token is nil had listed its last page: only the replay is owed.
@@ -247,6 +245,9 @@ public actor SyncEngine {
             try apply(try replacing(threads.filter { $0.1?.isInInbox == true }))
             replayed = try await replay(from: historyID)
         }
+        // The labels are listed after the last replay, as an incremental sync lists them (see `refreshLabels`). A
+        // full sync needs the list, so a failed listing fails it, and the next sync owes only the replay and this.
+        try await refreshLabels()
         // Only now is the full sync done: its progress goes, in the transaction that stores its history id. If
         // Gmail dropped the history before the replay ran, no id is stored, and the next sync runs a new full sync
         // from the start.
@@ -263,11 +264,13 @@ public actor SyncEngine {
         }
     }
 
-    /// Replaces the stored labels with Gmail's current list. With `bestEffort`, a failed listing (not a cancellation)
-    /// is logged and skipped and the labels stay owed, so the next incremental sync lists first: a refresh is an extra, and
-    /// mustn't hold up the history. A full sync needs the list, so it lets the error through.
+    /// Replaces the stored labels with Gmail's current list, which takes every user label id the list lacks off the
+    /// stored messages (`MailStore.replaceLabels`). A sync calls it only after its history replay: records older than
+    /// the listing can name a label deleted since (added to a message, then deleted), and applied after the listing
+    /// they would put it back with nothing to take it off. With `bestEffort`, a failed listing (not a cancellation)
+    /// is logged and skipped, wiping nothing, and the labels stay owed, so the next incremental sync lists: a refresh
+    /// is an extra, and mustn't hold up the history. A full sync needs the list, so it lets the error through.
     private func refreshLabels(bestEffort: Bool = false) async throws {
-        triedLabelsThisSync = true
         let labels: [Label]
         do {
             labels = try await client.labels().map(\.storeLabel)
@@ -323,12 +326,8 @@ public actor SyncEngine {
                 startHistoryID: startHistoryID, pageToken: pageToken, maxResults: pageSize)
             let records = page.history ?? []
             let changes = HistoryChanges(records)
-            // A label created since the last listing, now on a message.
-            if let known = knownLabelIDs, !changes.namedLabelIDs.isSubset(of: known) {
-                // At most once a sync, whether or not the listing worked: if it failed or didn't have the id, the
-                // labels stay owed and the next incremental sync lists first.
-                if triedLabelsThisSync { labelsOwed = true } else { try await refreshLabels(bestEffort: true) }
-            }
+            // A label created since the last listing, now on a message: listed once the replay is done.
+            if let known = knownLabelIDs, !changes.namedLabelIDs.isSubset(of: known) { labelsOwed = true }
             let candidates = try await resolvingThreads(changes.candidates)
             let plan = try plan(candidates.resolved)
 
