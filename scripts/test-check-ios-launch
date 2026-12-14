@@ -354,6 +354,6 @@ run pass yes stays --build
 grep '^xcodebuild ' "$CALLS" | grep -F "COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH=$repo/ios/build/CompilationCache" \
   | grep -qF 'COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES' \
   || fail "the Release build didn't use the compilation cache in ios/build/CompilationCache: $(cat "$CALLS")"
-grep -qF 'check-ios-launch: built; compilation cache: 2 cacheable tasks replayed from the cache, 1 run' <<<"$out" \
+grep -qF 'check-ios-launch: compilation cache, Release build: 2 cacheable tasks replayed from the cache, 1 run' <<<"$out" \
   || fail "the build didn't count its cache hits and misses: $out"
 pass "the Release build uses the compilation cache scripts/test-ios uses, and counts what it replayed"

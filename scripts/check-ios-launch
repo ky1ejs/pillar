@@ -179,7 +179,7 @@ build_release() {
     die "the Release build failed; its log is ios/build/LaunchCheck/build.log."
   fi
   # "Cache hit" and "Cache miss" end each cacheable task's output (COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS).
-  log "built; compilation cache: $(grep -c '^Cache hit$' "$WORK/build.log" || true) cacheable tasks replayed from the cache, $(grep -c '^Cache miss$' "$WORK/build.log" || true) run"
+  log "compilation cache, Release build: $(grep -c '^Cache hit$' "$WORK/build.log" || true) cacheable tasks replayed from the cache, $(grep -c '^Cache miss$' "$WORK/build.log" || true) run"
 }
 
 # Hashed before the build, so a source changed while it runs makes the stamp stale. If hashing fails, there is no
