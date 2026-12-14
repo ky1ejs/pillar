@@ -152,7 +152,8 @@ type rule struct {
 // in the comments are the rows of docs/service.md's table. TestDocsRuleOrder
 // checks the docs' order, levels and reason codes against this table, and
 // TestRuleOrder checks, through Decide, that each row wins over the next on a
-// message both match.
+// message both match; the bulk signals (rules 9 to 13) are one row, and
+// TestBulkSignalOrder checks their order.
 var ruleTable = []rule{
 	// 1. Mute comes first: nothing overrides it (FR-8).
 	{Silent, []Reason{ReasonMuted}, func(ctx context.Context, r *Rules, m gmail.Message, sender string) (Reason, bool, error) {
