@@ -175,22 +175,20 @@ func (r *Rules) Decide(ctx context.Context, m gmail.Message) (Decision, error) {
 		return Decision{TimeSensitive, ReasonVIP}, nil
 	}
 	// 5. DR rule 1 (FR-2): a new message in a thread the account wrote in,
-	// list mail too, unless a machine sent it (Auto-Submitted), such as an
-	// out-of-office reply.
-	if !automated(m) {
-		wroteInThread, err := r.wroteInThread(ctx, m)
-		if err != nil {
-			return Decision{}, err
-		}
-		if wroteInThread {
-			return Decision{TimeSensitive, ReasonThreadReply}, nil
-		}
+	// whatever bulk signal it carries, Auto-Submitted too.
+	wroteInThread, err := r.wroteInThread(ctx, m)
+	if err != nil {
+		return Decision{}, err
+	}
+	if wroteInThread {
+		return Decision{TimeSensitive, ReasonThreadReply}, nil
 	}
 
 	// 6. DR rule 2 (FR-3): a sender the account has written to, unless the
-	// message is bulk mail, such as that sender's newsletter. Gmail's
+	// message itself carries a bulk signal (rules 10 to 13), such as that
+	// sender's newsletter; a bulk category alone doesn't count. Gmail's
 	// IMPORTANT label counts for nothing here or anywhere (D7).
-	if sender != "" && !isBulk {
+	if _, ownSignal := messageSignal(m, sender); sender != "" && !ownSignal {
 		wrote, err := r.wroteTo(ctx, sender)
 		if err != nil {
 			return Decision{}, err
@@ -220,9 +218,16 @@ func (r *Rules) Decide(ctx context.Context, m gmail.Message) (Decision, error) {
 // List-Id or List-Unsubscribe header, Precedence bulk, list or junk,
 // Auto-Submitted other than no, and a no-reply sender.
 func bulkSignal(m gmail.Message, sender string) (Reason, bool) {
-	switch {
-	case slices.ContainsFunc(bulkCategories, m.HasLabel):
+	if slices.ContainsFunc(bulkCategories, m.HasLabel) {
 		return ReasonBulkCategory, true
+	}
+	return messageSignal(m, sender)
+}
+
+// messageSignal is bulkSignal without the categories: the first signal of
+// rules 10 to 13, which the message's headers or sender carry.
+func messageSignal(m gmail.Message, sender string) (Reason, bool) {
+	switch {
 	case strings.TrimSpace(m.Header("List-Id")) != "" || strings.TrimSpace(m.Header("List-Unsubscribe")) != "":
 		return ReasonListHeader, true
 	case bulkPrecedence(m.Header("Precedence")):

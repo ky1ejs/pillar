@@ -182,8 +182,8 @@ func TestRules(t *testing.T) {
 			msg{ccd, "Dinner?", "", nil}, Decision{Normal, ReasonWroteTo}},
 		{"FR-3 a sender the account blind-copied notifies", nil,
 			msg{bccd, "Dinner?", "", nil}, Decision{Normal, ReasonWroteTo}},
-		{"FR-3 a bulk category outranks rule 2 (decision 0045)", nil,
-			msg{friend, "Our shop's sale", "", []string{"CATEGORY_PROMOTIONS"}}, Decision{Silent, ReasonBulkCategory}},
+		{"FR-3 rule 2 outranks rule 3's categories", nil,
+			msg{friend, "Our shop's sale", "", []string{"CATEGORY_PROMOTIONS"}}, Decision{Normal, ReasonWroteTo}},
 
 		// D7: Gmail's IMPORTANT label is no signal.
 		{"D7 IMPORTANT from an unknown sender is silent", nil,
@@ -1160,14 +1160,10 @@ func bulkCorpus() []bulkRow {
 			[]gmail.Header{autoGen}, Decision{Silent, ReasonAutoSubmitted}},
 		{"Auto-Submitted with a parameter, in another case", shop, "Your monthly statement", "", true, nil,
 			[]gmail.Header{hdr("Auto-Submitted", "Auto-Notified; owner-email=\"hello@shop.example.com\"")}, Decision{Silent, ReasonAutoSubmitted}},
-		{"a bulk category", lee, "[club] New topic: winter walks", "", true, []string{"CATEGORY_FORUMS"},
+		{"a bulk category from a sender the account never wrote to", lee, "[club] New topic: winter walks", "", false, []string{"CATEGORY_FORUMS"},
 			nil, Decision{Silent, ReasonBulkCategory}},
 		{"a no-reply sender the account once replied to", "Example Billing <no-reply@billing.example.com>", "Your invoice", "", true, nil,
 			nil, Decision{Silent, ReasonNoReply}},
-		// Silent: an out-of-office reply in a thread the account wrote in
-		// (rule 5), from a sender the account wrote to (rule 6).
-		{"an out-of-office reply in a thread the account wrote in", "orga@example.com", "Out of office: Re: Plans", "w1", false, nil,
-			[]gmail.Header{hdr("Auto-Submitted", "auto-replied")}, Decision{Silent, ReasonAutoSubmitted}},
 		// Silent: a stranger's list mail outside the bulk categories now names
 		// its signal rather than no_rule.
 		{"a stranger's list mail outside the bulk categories", "Example News <news@news.example.com>", "Morning briefing", "", false, nil,
@@ -1184,6 +1180,12 @@ func bulkCorpus() []bulkRow {
 			[]gmail.Header{listID, hdr("Auto-Submitted", "no")}, Decision{TimeSensitive, ReasonThreadReply}},
 		{"a reply from a no-reply sender in a thread the account wrote in", "Example Support <noreply@support.example.com>", "Re: Plans", "w1", false, nil,
 			nil, Decision{TimeSensitive, ReasonThreadReply}},
+		// Alerts: a reply in a thread the account wrote in, whatever
+		// Auto-Submitted says, as before decision 0045.
+		{"a ticket system's reply in a thread the account wrote in", "Sam Agent <help@desk.example.com>", "Re: [HELP-12] Printer still offline", "w1", false, nil,
+			[]gmail.Header{autoGen}, Decision{TimeSensitive, ReasonThreadReply}},
+		{"an out-of-office reply in a thread the account wrote in", "orga@example.com", "Out of office: Re: Plans", "w1", false, nil,
+			[]gmail.Header{hdr("Auto-Submitted", "auto-replied")}, Decision{TimeSensitive, ReasonThreadReply}},
 		// Alerts: a VIP, whatever the message carries.
 		{"a VIP's newsletter", "A Vip <" + vip + ">", "My monthly letter", "", false, []string{"CATEGORY_PROMOTIONS"},
 			[]gmail.Header{listID, unsub, precBulk}, Decision{TimeSensitive, ReasonVIP}},
@@ -1194,11 +1196,13 @@ func bulkCorpus() []bulkRow {
 			[]gmail.Header{listID, unsub, precBulk, autoGen}, Decision{Normal, ReasonSignInCode}},
 		{"a booking with Precedence bulk", "reservations@hotel.example.com", "Your reservation is confirmed", "", false, nil,
 			[]gmail.Header{precBulk, unsub}, Decision{Normal, ReasonBooking}},
-		{"an automated booking change in a thread the account wrote in", "reservations@hotel.example.com", "Your reservation has been rescheduled", "w1", false, nil,
+		{"an automated booking change", "reservations@hotel.example.com", "Your reservation has been rescheduled", "", false, nil,
 			[]gmail.Header{autoGen}, Decision{Normal, ReasonBooking}},
 		// Alerts: person-to-person mail from a sender the account wrote to,
 		// with header values that are no bulk signal.
 		{"mail from a sender the account wrote to", lee, "Lunch on Friday?", "", true, nil,
+			nil, Decision{Normal, ReasonWroteTo}},
+		{"a bulk category alone, as before decision 0045", lee, "Invitation: Lunch on Friday", "", true, []string{"CATEGORY_UPDATES"},
 			nil, Decision{Normal, ReasonWroteTo}},
 		{"Auto-Submitted no", lee, "Lunch on Friday?", "", true, nil,
 			[]gmail.Header{hdr("Auto-Submitted", " No ")}, Decision{Normal, ReasonWroteTo}},

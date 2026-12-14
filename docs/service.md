@@ -104,8 +104,8 @@ The rules run in this order, and the first that matches decides:
 | 2 | The message already carries the digest label (`PILLAR_DIGEST_LABEL`) | silent | `digest` | D6: an extra signal when the digest labeller has run; nothing waits for it (decision 0045). |
 | 3 | The message carries `SENT` | silent | `own_mail` | Mail the account sent itself, such as a note to self. |
 | 4 | The sender is on the VIP list | time-sensitive | `vip` | DR rule 1, FR-2. |
-| 5 | Another message in its thread carries `SENT`, and the message has no `Auto-Submitted` signal | time-sensitive | `thread_reply` | DR rule 1, FR-2: a reply in a thread the account wrote in. |
-| 6 | The account has sent mail to the sender, and the message is not bulk mail (no signal of rules 9 to 13) | normal | `wrote_to` | DR rule 2, FR-3. |
+| 5 | Another message in its thread carries `SENT` | time-sensitive | `thread_reply` | DR rule 1, FR-2: a reply in a thread the account wrote in. |
+| 6 | The account has sent mail to the sender, and the message itself carries no bulk signal (none of rules 10 to 13) | normal | `wrote_to` | DR rule 2, FR-3. |
 | 7 | The subject names a sign-in code | normal | `sign_in_code` | DR rule 3's exception, FR-4. |
 | 8 | The subject names a booking | normal | `booking` | DR rule 3's exception, FR-4. |
 | 9 | Promotions, Social, Forums or Updates | silent | `bulk_category` | DR rule 3, FR-4. |
@@ -120,8 +120,8 @@ Gmail's `IMPORTANT` label counts for nothing (D7). Rules 1 to 3 come first so th
 How each rule before them combines with the bulk signals:
 
 - **VIP (rule 4):** beats every bulk signal. The owner named the sender, so a VIP's newsletter is time-sensitive too.
-- **Thread reply (rule 5):** beats the list headers, `Precedence`, the bulk categories and a no-reply sender, so a mailing list reply in a thread the account wrote in is time-sensitive. A message with an `Auto-Submitted` signal, such as an out-of-office reply, is no reply from a person: it skips rule 5 and goes on to the rules after it.
-- **Has written to (rule 6):** only for mail with no bulk signal. A newsletter or digest from a sender the account once wrote to, in any category, stays silent; so does that sender's mail in Promotions, Social, Forums or Updates. Bulk mail skips the sent-mail search entirely.
+- **Thread reply (rule 5):** beats every bulk signal, as before decision 0045, so a mailing list reply in a thread the account wrote in is time-sensitive, and so is a reply marked `Auto-Submitted`, such as a ticket system's reply or an out-of-office reply. Changing that is the owner's call.
+- **Has written to (rule 6):** only for mail that carries no bulk signal of its own: a list header, bulk `Precedence`, `Auto-Submitted` or a no-reply sender. A newsletter or digest from a sender the account once wrote to stays silent, and such mail skips the sent-mail search. A bulk category alone doesn't count, as before decision 0045: that sender's mail in Promotions, Social, Forums or Updates with none of those signals still notifies (FR-3). Changing that is the owner's call.
 - **Sign-in codes and bookings (rules 7 and 8):** beat every bulk signal, as they always beat the bulk categories: a code from a no-reply sender with `List-Unsubscribe` and `Auto-Submitted: auto-generated` still alerts.
 
 - **Sender:** the address in `From` as Go's `net/mail` parses it, lower-cased. A `From` with no address matches no sender rule. Mute, the VIP list and the `sent_to` cache take any address, such as `pat.o'brien@example.com`; only the search below asks for a plain address (letters, digits and `._%+=-` before one `@` and a dotted domain).
