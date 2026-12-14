@@ -387,17 +387,19 @@ var (
 		`|itinerary (for|is ready|update)|(trip|travel|flight) itinerary` +
 		`|check[- ]?in (now )?for your ` + bookingNouns + `|check[- ]?in (is )?(now )?open` +
 		`)\b`)
-	// offerEdge and offerEnd are the edges of an offer word: not a letter,
-	// digit or hyphen beside it, so a hyphen joins words ("pre-sale",
-	// "non-discounted", "sale-room") instead of ending one.
+	// offerEdge and offerEnd are the edges of an offer word. Before it, not a
+	// letter, digit or hyphen, so a hyphen joins it to the word before
+	// ("pre-sale", "non-discounted"). After it, not a letter or digit: a
+	// hyphen ends it, so "sale-priced" and "deals-of-the-week" are offers
+	// and "sale-room" is a known misjudgement.
 	offerEdge = `(?:^|[^\w-])`
-	offerEnd  = `(?:$|[^\w-])`
+	offerEnd  = `(?:$|\W)`
 
 	// offerRe is an offer phrase anywhere in the subject. It vetoes bookings
 	// and the code forms, never a purpose phrase. discount, coupon, promo and
 	// voucher match as word starts (discounted, promotion); the rest as whole
-	// words; a hyphen on either side joins the word to another, so it is no
-	// offer. An amount may have thousands separators ($1,000.00 off). "and save" and "to save" count only before an amount, "up to",
+	// words; a hyphen before the word joins it to another, so it is no offer
+	// (an offer word before a hyphen still is one). An amount may have thousands separators ($1,000.00 off). "and save" and "to save" count only before an amount, "up to",
 	// "on", "big" or "more", or at the end of the subject.
 	offerRe = regexp.MustCompile(`(?i)(\d+ ?% off\b|[£$€] ?\d+([.,]\d+)* off\b|\bsave (up to )?[£$€]?\d` +
 		`|\b(and|to) save( (up to|on|big|more|[£$€]?\d)\b|[\p{P}\s]*$)|\bfrom [£$€] ?\d` +
@@ -408,7 +410,7 @@ var (
 	// "flash-sale", "last-minute-deals", "10%-discount"). Its first group is
 	// the word before the hyphen, empty after a symbol; hasOffer ignores the prefixes that only change
 	// the offer word's meaning (pre-sale, non-discounted, re-sale).
-	offerCompoundRe = regexp.MustCompile(`(?i)(\w*)-(?:(?:discount|coupon|promo|voucher)|(?:deals?|offers?|sales?)(?:$|[^\w-]))`)
+	offerCompoundRe = regexp.MustCompile(`(?i)(\w*)-(?:(?:discount|coupon|promo|voucher)|(?:deals?|offers?|sales?)` + offerEnd + `)`)
 )
 
 // hasOffer reports whether a subject has an offer phrase: offerRe, or an offer
