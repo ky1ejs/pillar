@@ -7,9 +7,9 @@
 
 **Choice.** This record is Kyle's yes, quoted above, to these changes to the `test-ios` job in `ci.yml`, despite AGENTS.md's "Do not edit workflows under `.github/workflows`". It covers nothing else in that file and no other workflow.
 
-- **Steps.** An `actions/cache/restore` step runs before `Build and test`, and an `actions/cache/save` step after it (`actions/cache` v6.1.0, pinned by commit SHA).
+- **Steps.** An `actions/cache/restore` step runs before `Build and test`, and an `actions/cache/save` step after it (`actions/cache` v6.1.0, pinned by commit SHA). No script changes.
 - **What is cached:**
-  - `ios/build/DerivedData`, without its `Logs` and `Index.noindex`: the packages' git clones and checkouts, and the build products, of `scripts/test-ios`. PR #84 first cached only `SourcePackages` from it; PILLAR-102 added the rest back (below).
+  - `ios/build/DerivedData/SourcePackages`: the packages' git clones and checkouts that `scripts/test-ios` uses.
   - `ios/build/LaunchCheck/DerivedData`: the folder `scripts/check-ios-launch` builds Release into, without its `Logs` and `Index.noindex`.
 - **Key:** `test-ios-<OS>-xcode-<hash of .xcode-version>-<hash of ios/Package.resolved and ios/project.yml>`. The restore key is that key cut after the Xcode hash. A changed pin or project spec restores the newest cache for the same Xcode, then saves a new one. A new Xcode starts empty.
 - **Save:** the save step runs only when no cache had the exact key. A run whose key is unchanged skips it.
@@ -29,15 +29,15 @@ check-ios-launch: error: the app would crash at launch: a framework it loads isn
 
 and exited 1, with only `PillarStore.framework` and `PillarSync.framework` left in `Pillar.app/Frameworks`. A rebuild in place, with no `tar` round trip, did the same. So the built products stay in the cache, which saves rebuilding the bundle. This holds only while the build database is cached with the products: a change that caches `Build/Products` without `Build/Intermediates.noindex` must take the products out too.
 
-**Why the tests' build products were left out, until PILLAR-102.** `scripts/test-ios` deleted `SourcePackages/workspace-state.json` before the tests, so that a `Package.resolved` missing a package fails the build. Without that file, Xcode checks every package out again from the cached clones. Nothing is fetched, but the checked-out files get new modification times, so every package compiles again.
+**Why the tests' build products are not cached.** `scripts/test-ios` deletes `SourcePackages/workspace-state.json` before the tests, so that a `Package.resolved` missing a package fails the build. Without that file, Xcode checks every package out again from the cached clones. Nothing is fetched, but the checked-out files get new modification times, so every package compiles again.
 
 PR #84 first cached the whole of `ios/build/DerivedData`. Its second and third runs restored that cache. Their logs had no `Fetching https://` line, but they had 14 `Checking out` lines and 168 `[GRDB] Compiling` lines, as many as the uncached first run.
 
-The hosted runners' speed varied too much that night to compare raw times. Build-for-testing took 746 s and 772 s with that cache, and 433 s, 481 s and 857 s without it. Divided by each run's own unit and UI test time, as a measure of how fast that runner was, the build took 1.55 and 1.64 with the cache and 1.27 and 1.72 without. That was no measurable gain for 220 MB more to restore, so PR #84 left the tests' build products out until the packages stopped recompiling.
+The hosted runners' speed varied too much that night to compare raw times. Build-for-testing took 746 s and 772 s with that cache, and 433 s, 481 s and 857 s without it. Divided by each run's own unit and UI test time, as a measure of how fast that runner was, the build took 1.55 and 1.64 with the cache and 1.27 and 1.72 without. That is no measurable gain for 220 MB more to restore, so the tests' build products stay out until the packages stop recompiling.
 
 `scripts/check-ios-launch` keeps the state file. From the cache, its Release build recompiled only Pillar, PillarStore and PillarSync: 113 s and 123 s, against 148 s, 192 s and 364 s uncached.
 
-**What PILLAR-102 changed.** `scripts/test-ios` now keeps `workspace-state.json` when it agrees with `ios/Package.resolved`: every remote package in the state has the identity and revision of a pin, and every pin is in the state. When they differ, which includes a package missing from the file, it deletes the state, and Xcode then fails with the resolver's own error, as before. A stale state is never trusted; an agreeing one only saves the checkout. `scripts/test-test-ios` covers both outcomes. The cache steps then hold `ios/build/DerivedData` again. PILLAR-102's PR (#87) has the two CI runs that measure the result. Its first run (49283573098, no cache to restore) took 432 s from `building for testing` to `unit tests` and 297 s for the unit and UI tests, a ratio of 1.45, with 14 `Checking out` lines.
+Follow-up PILLAR-102 changes `scripts/test-ios` to check the resolved file without deleting the state. It also adds `ios/build/DerivedData` back to the cache and measures the result, which this task's scope (no script changes) left out.
 
 **Reason.** Every run fetched and compiled the same pinned packages, so minutes of each job went on work whose inputs hadn't changed. Caching folders the scripts already use needs no script change and no new dependency. Keying on the pins means a package change can't run against another version's build.
 
@@ -47,4 +47,4 @@ The hosted runners' speed varied too much that night to compare raw times. Build
 - A cache keyed on every commit: it saves on every run, which adds minutes of upload and fills the 10 GB in a day.
 - Caching the tests' DerivedData whole: no measurable gain, as above, while the script deletes the package state.
 
-**Reopen if.** (proposed) Restoring the cache takes longer than the build time it saves, the entries crowd other caches out of the 10 GB, a wrong build is traced to a restored cache, or the restored `ios/build/DerivedData` makes the build no faster than the packages alone did (PILLAR-102's PR has the numbers).
+**Reopen if.** (proposed) Restoring the cache takes longer than the build time it saves, the entries crowd other caches out of the 10 GB, a wrong build is traced to a restored cache, or PILLAR-102 lands.

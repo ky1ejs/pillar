@@ -55,4 +55,5 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0045](0045-bulk-mail-from-the-message-itself.md) | The notification rules tell bulk mail from the message itself, not from the Digest label (supersedes 0009) | 2026-12-13 |
 | [0046](0046-dead-code-check-ios.md) | The app is checked for dead code with Periphery, on a Release build's index store, in the `dead-code-ios` job | 2026-12-14 |
 | [0047](0047-mail-views-are-blacked-out-in-bug-report-screenshots.md) | Mail views are blacked out in bug report screenshots, except while a sheet fully covers them | 2026-12-14 |
-| [0048](0048-test-ios-build-cache.md) | CI's `test-ios` job caches the Swift packages and the launch check's Release build | 2026-12-14 |
+| [0048](0048-test-ios-build-cache.md) | CI's `test-ios` job caches the Swift packages and the launch check's Release build (what is cached superseded by 0049) | 2026-12-14 |
+| [0049](0049-test-ios-keeps-package-state-and-caches-derived-data.md) | `test-ios` keeps the package state while it agrees with `Package.resolved`, and CI caches the tests' DerivedData (supersedes 0048 for what is cached) | 2026-12-14 |
