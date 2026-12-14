@@ -14,16 +14,18 @@
 - **Key:** `test-ios-<OS>-xcode-<hash of .xcode-version>-<hash of ios/Package.resolved and ios/project.yml>`. The restore key is that key cut after the Xcode hash. A changed pin or project spec restores the newest cache for the same Xcode, then saves a new one. A new Xcode starts empty.
 - **Save:** the save step runs only when no cache had the exact key. A run whose key is unchanged skips it.
 - **Seeding:** a pull request's run can read only main's cache and its own. Main's push runs save the cache that every pull request reads. Until the first push to main after this merges, each pull request saves its own.
-- **Size:** each entry was 1.12 GB when it also held the tests' build products. Without them it is the size given in PR #84. A new entry is saved only when the key changes, so main keeps about one at a time. GitHub evicts entries unused for 7 days, and the least recently used beyond the repo's 10 GB.
-- **Timeout:** `timeout-minutes: 45` on the job. Runs took 11 to 29 minutes before the cache.
+- **Size:** 903 MB as GitHub stores it. With the tests' build products as well, it was 1.12 GB. A new entry is saved only when the key changes, so main keeps about one at a time. GitHub evicts entries unused for 7 days, and the least recently used beyond the repo's 10 GB.
+- **Timeout:** `timeout-minutes: 45` on the job. Runs took 11 to 33 minutes on 2026-12-13 and 14, with and without the cache.
 
 Xcode's own build checks still decide what rebuilds. A cache that doesn't match the checkout costs time, never a wrong build. The app's own targets always recompile, since a fresh checkout gives their sources new modification times.
 
 **Why the tests' build products are not cached.** `scripts/test-ios` deletes `SourcePackages/workspace-state.json` before the tests, so that a `Package.resolved` missing a package fails the build. Without that file, Xcode checks every package out again from the cached clones. Nothing is fetched, but the checked-out files get new modification times, so every package compiles again.
 
-PR #84 first cached the whole of `ios/build/DerivedData`. Its second and third runs restored that cache. Their logs had no `Fetching https://` line, but they had 14 `Checking out` lines and 168 `[GRDB] Compiling` lines, as many as the uncached first run. Their build-for-testing phase took 746 s and 772 s. Two uncached runs of the same `scripts/test-ios` that day (49236787844, 49235001931) took 433 s and 481 s.
+PR #84 first cached the whole of `ios/build/DerivedData`. Its second and third runs restored that cache. Their logs had no `Fetching https://` line, but they had 14 `Checking out` lines and 168 `[GRDB] Compiling` lines, as many as the uncached first run.
 
-`scripts/check-ios-launch` keeps the state file. From the cache, its Release build recompiled only Pillar, PillarStore and PillarSync: 113 s and 123 s, against 192 s uncached.
+The hosted runners' speed varied too much that night to compare raw times. Build-for-testing took 746 s and 772 s with that cache, and 433 s, 481 s and 857 s without it. Divided by each run's own unit and UI test time, as a measure of how fast that runner was, the build took 1.55 and 1.64 with the cache and 1.27 and 1.72 without. That is no measurable gain for 220 MB more to restore, so the tests' build products stay out until the packages stop recompiling.
+
+`scripts/check-ios-launch` keeps the state file. From the cache, its Release build recompiled only Pillar, PillarStore and PillarSync: 113 s and 123 s, against 148 s, 192 s and 364 s uncached.
 
 Follow-up PILLAR-102 changes `scripts/test-ios` to check the resolved file without deleting the state. It also adds `ios/build/DerivedData` back to the cache and measures the result, which this task's scope (no script changes) left out.
 
@@ -33,6 +35,6 @@ Follow-up PILLAR-102 changes `scripts/test-ios` to check the resolved file witho
 
 - Prebuilt binaries of GRDB or the Google packages: a new dependency, and binaries nobody here built from the pinned source.
 - A cache keyed on every commit: it saves on every run, which adds minutes of upload and fills the 10 GB in a day.
-- Caching the tests' DerivedData whole: measured slower, as above, while the script deletes the package state.
+- Caching the tests' DerivedData whole: no measurable gain, as above, while the script deletes the package state.
 
 **Reopen if.** (proposed) Restoring the cache takes longer than the build time it saves, the entries crowd other caches out of the 10 GB, a wrong build is traced to a restored cache, or PILLAR-102 lands.
