@@ -72,3 +72,7 @@ jobs:
       - name: Check for dead code
         if: steps.service.outputs.selected
         run: scripts/dead-code service
+      # The check's own test, here where Go is set up: test-scripts runs it too, but only where its runner has Go.
+      - name: Test the dead code check
+        if: steps.service.outputs.selected
+        run: scripts/test-dead-code

@@ -5,8 +5,8 @@
 # and generated files aren't reported, and that a module deadcode can't load fails rather than passes.
 #
 # Needs bash and Go (the release api/go.mod names, which Go fetches by itself), and the network the first time, to
-# fetch deadcode. scripts/test-scripts runs it where Go is on PATH. On the mac studio run
-# `nix shell nixpkgs#go -c scripts/test-dead-code`. Exits 1 on the first failed check.
+# fetch deadcode. CI's dead-code-service job runs it, and scripts/test-scripts where Go is on PATH. On the mac
+# studio run `nix shell nixpkgs#go -c scripts/test-dead-code`. Exits 1 on the first failed check.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

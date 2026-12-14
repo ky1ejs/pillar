@@ -12,9 +12,12 @@ scripts/test-testflight
 scripts/test-test-ios
 scripts/test-ci-changed
 scripts/test-generate-api
-# Builds deadcode and runs scripts/dead-code on a fixture module, so it needs Go. It runs only where Go is on PATH.
+# Builds deadcode and runs scripts/dead-code on a fixture module, so it needs Go. It runs only where Go is on PATH,
+# and says so where it doesn't. CI runs it in the dead-code-service job, which sets up Go.
 if command -v go >/dev/null; then
   scripts/test-dead-code
+else
+  echo "skipped: scripts/test-dead-code (no Go on PATH)"
 fi
 # Standard library and minitest only, so any Ruby runs it, with no bundle: the runner's own on CI.
 ruby ios/fastlane/test/signing_test.rb
