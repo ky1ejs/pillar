@@ -46,20 +46,32 @@ struct UITestScenariosTests {
     }
 
     @Test func theLabelChangesOnlyAfterTheSwitchIsDone() async throws {
+        // The switch is held open until the test opens `release`, so no count of yields orders the two tasks.
+        let started = Latch()
+        let release = Latch()
+        var hookStarted = false
         var done = false
         var labelWhenDone: String?
         let scenarios = try #require(UITestScenarios.listen(
             arguments: ["--pillar-ui-tests", "--pillar-fake-auth=signed-out"]
         ) { _ in
+            hookStarted = true
+            started.open()
+            await release.wait()
+            // Still slow after it is let go, as a sign-out's clear would be.
             for _ in 0..<5 { await Task.yield() }
             done = true
         })
         let receiving = Task { @MainActor in
             await scenarios.receive(UITestScenarios.scenarioPrefix + "offline.ok")
+            // A `receive` that never calls the hook opens `started` here, so the test fails instead of hanging.
+            started.open()
         }
-        for _ in 0..<3 { await Task.yield() }
+        await started.wait()
+        #expect(hookStarted)
         #expect(!done)
         #expect(scenarios.label == "signed-out.ok 0")
+        release.open()
         await receiving.value
         labelWhenDone = scenarios.label
         #expect(done)
@@ -107,30 +119,53 @@ struct UITestScenariosTests {
     }
 
     @Test func aSwitchWaitsForASignOutHookTheUserStartedAndStillRuns() async {
+        // The hook runs until the test opens `release`, so no count of yields orders it against the switch.
+        let started = Latch()
+        let release = Latch()
+        var hookStarted = false
         var cleared = false
+        var session: AppSession?
+        var replacedBeforeCleared: Bool?
         let first = AppEnvironment.makeAuth(
             arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
             onSignOut: {
-                // Slow, as a clear of the local store would be.
-                for _ in 0..<20 { await Task.yield() }
+                hookStarted = true
+                started.open()
+                await release.wait()
+                replacedBeforeCleared = session?.generation != 0
                 cleared = true
             }
         )
-        let session = AppSession(auth: first)
+        session = AppSession(auth: first)
         await first.start()
 
         // The user taps Sign out: the model is signed out at once and its hook is still running.
-        let tap = Task { @MainActor in await first.signOut() }
-        for _ in 0..<3 { await Task.yield() }
+        let tap = Task { @MainActor in
+            await first.signOut()
+            // A sign-out that never runs the hook opens `started` here, so the test fails instead of hanging.
+            started.open()
+        }
+        await started.wait()
+        #expect(hookStarted)
         #expect(first.state == .signedOut(nil))
         #expect(!cleared)
 
         let next = AppEnvironment.makeAuth(
             arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], onSignOut: {}
         )
-        await session.replace(with: next)
+        let replacing = Task { @MainActor in await session?.replace(with: next) }
+        // The hook stays held while the switch gets room to run. A switch that waits for the hook is parked
+        // behind it however long the room is, so these yields order nothing a pass depends on; they only give a
+        // switch that skips the wait the turns it needs (two main-actor jobs) to put `next` in place, which the
+        // checks below then catch while the hook is still held.
+        for _ in 0..<100 { await Task.yield() }
+        #expect(session?.generation == 0)
+        #expect(session?.auth === first)
+        release.open()
+        await replacing.value
         #expect(cleared)
-        #expect(session.auth === next)
+        #expect(replacedBeforeCleared == false)
+        #expect(session?.auth === next)
         await tap.value
     }
 
@@ -162,5 +197,24 @@ struct UITestScenariosTests {
         // Every model that was replaced ends signed out; none is left running.
         #expect(!first.isSignedIn)
         #expect(!second.isSignedIn)
+    }
+}
+
+/// A one-way signal on the main actor: `wait()` returns once `open()` has been called, before or after it.
+@MainActor
+private final class Latch {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        let resumed = waiters
+        waiters = []
+        for waiter in resumed { waiter.resume() }
     }
 }
