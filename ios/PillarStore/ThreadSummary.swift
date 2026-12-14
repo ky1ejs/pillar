@@ -4,7 +4,7 @@ import GRDB
 /// messages or their labels calls `refresh` in the same transaction.
 enum ThreadSummary {
     /// Messages with any of these labels are left out of a thread's inbox row (count, subject, snippet, date,
-    /// senders, unread, in inbox) and its message list (`MailStore.thread(id:)`):
+    /// senders, unread, in inbox) and its message list (`MailStore.threadMessages(id:)`):
     /// - `TRASH`: Gmail deletes a message by adding this label, so a deleted reply stays in its thread.
     /// - `SPAM`: spam is never shown as part of a conversation.
     /// - `DRAFT`: drafts belong to compose, a later goal. Until then they are not shown and not counted.

@@ -145,7 +145,7 @@ struct SyncBatchTests {
             MessagePart(partID: "0", mimeType: "text/plain", text: "Hello", size: 5),
             MessagePart(partID: "1", mimeType: "text/html", text: "<p>Hello</p>", size: 12),
         ]
-        try store.saveBodyParts(parts, messageID: "m1")
+        try store.apply(SyncBatch(bodyParts: ["m1": parts]))
 
         var updated = Fixtures.message("m1", thread: "t1", minutes: 0)
         updated.labelIDs = [Label.inboxID, Label.unreadID]
@@ -153,7 +153,6 @@ struct SyncBatchTests {
 
         #expect(try store.bodyParts(messageID: "m1") == parts)
         #expect(try store.bodyParts(messageID: "unknown").isEmpty)
-        #expect(throws: DatabaseError.self) { try store.saveBodyParts(parts, messageID: "unknown") }
     }
 
     @Test func appliesBodyPartsWithTheirMessageInOneBatch() throws {
@@ -191,7 +190,8 @@ struct SyncBatchTests {
 
     @Test func deletingAThreadsLastMessageRemovesTheThread() throws {
         let store = try seededStore()
-        try store.saveBodyParts([MessagePart(partID: "0", mimeType: "text/plain", text: "Hi", size: 2)], messageID: "m1")
+        try store.apply(SyncBatch(
+            bodyParts: ["m1": [MessagePart(partID: "0", mimeType: "text/plain", text: "Hi", size: 2)]]))
         try store.apply(SyncBatch(deletedMessageIDs: ["m1", "never-stored"], historyID: "101"))
 
         let counts = try store.reader.read { db in
@@ -210,8 +210,8 @@ struct SyncBatchTests {
             Label(id: "Label_1", name: "Receipts", kind: .user),
         ])
         try store.replaceLabels([Label(id: "Label_2", name: "Family", kind: .user)])
-        var labels = MailStore.labels.values(in: store.reader).makeAsyncIterator()
-        #expect(try await labels.next() == [Label(id: "Label_2", name: "Family", kind: .user)])
+        let labels = try await store.reader.read { db in try Label.order(Column("name")).fetchAll(db) }
+        #expect(labels == [Label(id: "Label_2", name: "Family", kind: .user)])
     }
 
     private func messageLabels(_ store: MailStore) throws -> [String: Set<String>] {
@@ -325,7 +325,7 @@ struct InboxObservationTests {
         ]))
 
         var inbox = MailStore.inbox.values(in: store.reader).makeAsyncIterator()
-        var thread = MailStore.thread(id: "t1").values(in: store.reader).makeAsyncIterator()
+        var thread = MailStore.threadMessages(id: "t1").values(in: store.reader).makeAsyncIterator()
         #expect(try await inbox.next()?.map(\.id) == ["t9", "t1"])
         #expect(try await thread.next()?.map(\.id) == ["m1"])
 
@@ -338,9 +338,9 @@ struct InboxObservationTests {
         #expect(threads[0].senderNames == ["Ada Fernsby", "Sam Tester"])
         let messages = try await nextValue(&thread) { $0.count == 2 }
         #expect(messages.map(\.id) == ["m1", "m2"])
-        #expect(messages[1].headers.inReplyTo == "<m1@mail.example.com>")
-        #expect(messages[1].headers.to == [Fixtures.me])
-        #expect(messages[0].labelIDs == [Label.inboxID])
+        #expect(messages[1].message.headers.inReplyTo == "<m1@mail.example.com>")
+        #expect(messages[1].message.headers.to == [Fixtures.me])
+        #expect(messages[0].message.labelIDs == [Label.inboxID])
     }
 
     @Test func removingInboxFromEveryMessageDropsTheThread() async throws {
@@ -379,7 +379,7 @@ struct InboxObservationTests {
             Fixtures.message("m2", thread: "t1", minutes: 10, from: Fixtures.bruno, subject: "Re: Plans"),
         ]))
         var inbox = MailStore.inbox.values(in: store.reader).makeAsyncIterator()
-        var thread = MailStore.thread(id: "t1").values(in: store.reader).makeAsyncIterator()
+        var thread = MailStore.threadMessages(id: "t1").values(in: store.reader).makeAsyncIterator()
         #expect(try await inbox.next()?.first?.messageCount == 2)
         #expect(try await thread.next()?.count == 2)
 

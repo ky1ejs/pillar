@@ -78,8 +78,6 @@ public struct Message: Sendable, Hashable, Identifiable {
         self.snippet = snippet
         self.headers = headers
     }
-
-    public var isUnread: Bool { labelIDs.contains(Label.unreadID) }
 }
 
 /// A Gmail label.

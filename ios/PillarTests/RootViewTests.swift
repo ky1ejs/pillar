@@ -8,7 +8,7 @@ import Testing
 struct RootViewTests {
     @Test func viewsHaveStableAccessibilityIdentifiers() {
         // The UI tests find the views by these identifiers, so changing them breaks them.
-        #expect(MainView.accessibilityIdentifier == "root-view")
+        #expect(InboxView.ID.list == "root-view")
         #expect(MainView.settingsButton == "settings-button")
         #expect(SignInView.ID.view == "sign-in-view")
         #expect(SignInView.ID.button == "sign-in-button")

@@ -76,8 +76,6 @@ struct MainView: View {
     /// True only while Settings fully covers the mail, so a bug report's screenshot shows Settings unmarked.
     @State private var settingsCoversMail = false
 
-    /// The accessibility identifier UI tests find the main view by: the inbox list.
-    static let accessibilityIdentifier = InboxView.ID.list
     static let settingsButton = "settings-button"
 
     var body: some View {

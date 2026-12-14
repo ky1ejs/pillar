@@ -16,8 +16,9 @@ scripts/test-testflight
 scripts/test-test-ios
 scripts/test-ci-changed
 scripts/test-generate-api
-# Builds deadcode and runs scripts/dead-code on a fixture module, so it needs Go. It runs only where Go is on PATH,
-# and says so where it doesn't. CI runs it in the dead-code-service job, which sets up Go.
+# Builds deadcode and runs scripts/dead-code on a fixture module, so it needs Go, and runs the app's check on
+# stand-ins for Xcode and Periphery. It runs only where Go is on PATH, and says so where it doesn't. CI runs it in
+# the dead-code-service job, which sets up Go.
 if command -v go >/dev/null; then
   scripts/test-dead-code
 else

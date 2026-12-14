@@ -27,7 +27,7 @@ struct ThreadMessagesTests {
         _ = try await nextValue(&iterator) { $0.count == 1 && $0[0].bodyParts.isEmpty }
 
         let part = MessagePart(partID: "0", mimeType: "text/plain", text: "Hello", size: 5)
-        try store.saveBodyParts([part], messageID: "m1")
+        try store.apply(SyncBatch(bodyParts: ["m1": [part]]))
         let updated = try await nextValue(&iterator) { $0.first?.bodyParts.isEmpty == false }
         #expect(updated[0].bodyParts == [part])
     }
