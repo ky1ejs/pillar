@@ -3,6 +3,11 @@
 # starts on a phone, and fails if it doesn't stay running. scripts/test-ios runs it after the tests, so CI does.
 #
 # Usage: scripts/check-ios-launch <simulator UDID>
+#        scripts/check-ios-launch --build
+#
+# With a simulator UDID it builds, checks and launches. With --build it only builds and runs check 1 below, and needs
+# no simulator, so a caller can build while the tests run and launch afterwards: the launch's own build then finds
+# nothing changed and takes seconds. Don't run two at once: they share one DerivedData, which xcodebuild locks.
 #
 # Why: the tests run the app from Xcode, which lets it load frameworks from the build folder, and run the Debug
 # configuration. A TestFlight build is Release and installed, so it has only what its bundle holds. PILLAR-81: the
@@ -37,8 +42,13 @@ log() {
 }
 die() { echo "check-ios-launch: error: $*" >&2; exit 1; }
 
-[ $# = 1 ] && [ -n "$1" ] || die "usage: scripts/check-ios-launch <simulator UDID>"
-SIM=$1
+USAGE="usage: scripts/check-ios-launch <simulator UDID> | --build"
+[ $# = 1 ] && [ -n "$1" ] || die "$USAGE"
+case $1 in
+  --build) SIM="" ;;
+  -*) die "$USAGE" ;;
+  *) SIM=$1 ;;
+esac
 for tool in xcodebuild xcrun plutil otool; do
   command -v "$tool" >/dev/null || die "$tool isn't on PATH."
 done
@@ -58,11 +68,14 @@ mkdir -p "$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm" "$WORK
 cp "$IOS/Package.resolved" "$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 
 log "building the Release configuration for the simulator"
-# Only the simulator's own architecture, to save build time: the archive is a device build either way.
+# For any simulator, so a build made with --build, before there is a simulator to name, is the one the launch
+# reuses. Only this Mac's architecture, to save build time: the archive is a device build either way. No dSYMs and
+# no index, which the check doesn't read; they change nothing in the app bundle.
 if ! xcodebuild build -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
-    -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath "$WORK/DerivedData" \
+    -destination "generic/platform=iOS Simulator" -derivedDataPath "$WORK/DerivedData" \
     -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
-    CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES \
+    CODE_SIGNING_ALLOWED=NO ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=NO \
+    DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO \
     PILLAR_GOOGLE_IOS_CLIENT_ID="$STAND_IN_CLIENT_ID" PILLAR_GOOGLE_URL_SCHEME="$STAND_IN_SCHEME" \
     PILLAR_GOOGLE_SERVER_CLIENT_ID="$STAND_IN_SERVER_ID" PILLAR_SERVICE_BASE_URL="$STAND_IN_URL" \
     >"$WORK/build.log" 2>&1; then
@@ -96,6 +109,10 @@ for binary in "${binaries[@]}"; do
 done
 [ "$missing" = 0 ] || die "the app would crash at launch: a framework it loads isn't in Pillar.app/Frameworks. Embed it in ios/project.yml (embed: true on the app target's dependency)."
 log "ok: every framework the app loads is embedded"
+if [ -z "$SIM" ]; then
+  log "built; scripts/check-ios-launch <simulator UDID> launches it"
+  exit 0
+fi
 
 # --- 2. Launch ------------------------------------------------------------------------------------------------
 

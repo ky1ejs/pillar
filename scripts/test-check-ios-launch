@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests scripts/check-ios-launch on Linux or macOS, against stand-ins for xcodebuild, xcrun simctl, otool and plutil:
 # that it passes a Release build that embeds every framework it loads and stays running with both configs, and
-# fails one that loads a framework it doesn't embed, one that dies after launch, and one whose launch fails. It
-# can't check what only the real tools do: that dyld stops an app missing a framework, or how long a simulator takes.
+# fails one that loads a framework it doesn't embed, one that dies after launch, and one whose launch fails; that
+# --build builds and checks the frameworks without a simulator; and that it rejects wrong arguments. It can't check
+# what only the real tools do: that dyld stops an app missing a framework, or how long a simulator takes.
 #
 # Needs bash. scripts/test-scripts runs it. Exits 1 on the first failed check.
 #
@@ -95,14 +96,15 @@ esac
 EOF
 chmod +x "$fake"/*
 
-# run <build> <embed> <app>: runs the check with the stand-ins set so; its status is in $status, its output in $out.
+# run <build> <embed> <app> [argument]: runs the check, on SIM-UDID unless an argument is given, with the stand-ins
+# set so; its status is in $status, its output in $out.
 run() {
   rm -rf "$FAKE" "$repo/ios/build" && mkdir -p "$FAKE" && : >"$CALLS"
   echo "$1" >"$FAKE/build"
   echo "$2" >"$FAKE/embed"
   echo "$3" >"$FAKE/app"
   status=0
-  out=$("$repo/scripts/check-ios-launch" SIM-UDID 2>&1) || status=$?
+  out=$("$repo/scripts/check-ios-launch" "${4:-SIM-UDID}" 2>&1) || status=$?
 }
 
 # --- passes ---------------------------------------------------------------------------------------------------
@@ -144,3 +146,27 @@ run fail yes stays
 [ "$status" != 0 ] || fail "a failed build passed: $out"
 grep -qF 'the Release build failed' <<<"$out" || fail "the check didn't say the build failed: $out"
 pass "a failed Release build fails"
+
+# --- --build --------------------------------------------------------------------------------------------------
+
+run pass yes stays --build
+[ "$status" = 0 ] || fail "--build on a build that embeds what it loads exited $status: $out"
+grep -qF -- '-configuration Release' "$CALLS" || fail "--build didn't build the Release configuration: $(cat "$CALLS")"
+grep -qF 'ok: every framework the app loads is embedded' <<<"$out" || fail "--build didn't check the frameworks: $out"
+grep -q '^simctl ' "$CALLS" && fail "--build used the simulator: $(cat "$CALLS")"
+pass "--build builds the Release configuration and checks its frameworks, without a simulator"
+
+run pass no stays --build
+[ "$status" != 0 ] || fail "--build on a build that loads a framework it doesn't embed passed: $out"
+grep -qF "which the app doesn't embed" <<<"$out" || fail "--build didn't name the framework the app doesn't embed: $out"
+pass "--build fails a build that loads a framework it doesn't embed"
+
+# --- arguments ------------------------------------------------------------------------------------------------
+
+for args in "" "--bogus" "SIM-UDID extra"; do
+  rm -rf "$FAKE" && mkdir -p "$FAKE" && : >"$CALLS"
+  # shellcheck disable=SC2086 # split on purpose: each word is an argument
+  if "$repo/scripts/check-ios-launch" $args >/dev/null 2>&1; then fail "check-ios-launch accepted the arguments '$args'"; fi
+  [ -s "$CALLS" ] && fail "check-ios-launch built or launched with the arguments '$args': $(cat "$CALLS")"
+done
+pass "check-ios-launch rejects no argument, an unknown option and two arguments, before building"
