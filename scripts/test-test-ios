@@ -23,7 +23,7 @@ repo="$tmp/repo"
 mkdir -p "$repo/scripts" "$repo/ios"
 cp "$ROOT/scripts/test-ios" "$repo/scripts/"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/generate-ios-project"
-# The Release launch check: its build (--build) runs in the background during the UI tests, its launch after the
+# The Release launch check: its build (--build) runs in the background during the tests, its launch after the
 # tests. A stand-in records each call. Its --build passes, fails or runs until stopped, with a child of its own as the
 # real one's xcodebuild has, as $FAKE/release says (pass when the file is missing).
 cat >"$repo/scripts/check-ios-launch" <<'EOF'
@@ -70,15 +70,17 @@ EOF
 
 # Starts a child of its own, as the real one starts its build service, records both, then runs until stopped,
 # fails or passes as $FAKE/mode says. In hang-ui mode it passes the build and unit tests and runs until stopped in the
-# UI tests, while the Release build runs in the background.
+# UI tests, while the Release build runs in the background; fail-unit and fail-ui fail only those tests, once the
+# Release build is under way.
 cat >"$fake/xcodebuild" <<'EOF'
 #!/usr/bin/env bash
 case "$(cat "$FAKE/mode")" in
   pass) exit 0 ;;
   fail) exit 65 ;;
   hang-ui) [[ "$*" == *-only-testing:PillarUITests* ]] || exit 0 ;;
-  fail-ui)
-    [[ "$*" == *-only-testing:PillarUITests* ]] || exit 0
+  fail-unit|fail-ui)
+    want=$([ "$(cat "$FAKE/mode")" = fail-unit ] && echo -skip-testing:PillarUITests || echo -only-testing:PillarUITests)
+    [[ "$*" == *"$want"* ]] || exit 0
     # Fail only once the background Release build is under way, so the check sees it stopped, not unstarted.
     for _ in $(seq 100); do [ -s "$FAKE/release-child.pid" ] && break; sleep 0.1; done
     exit 65 ;;
@@ -154,19 +156,21 @@ await_pids() {
   done
 }
 
-# UI tests that fail while the Release build is still going: the run fails with their status at once, and stops the
-# build rather than wait for it.
-start fail-ui hang
-status=0 && wait "$pid" || status=$?
-[ "$status" = 65 ] || fail "a run whose UI tests failed exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
-await_pids release.pid release-child.pid
-release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
-if alive "$release" || alive "$release_child"; then
-  kill -KILL "$release" "$release_child" 2>/dev/null || true
-  fail "a run whose UI tests failed left the background Release build running"
-fi
-grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a run whose UI tests failed still launched the Release build"
-pass "failed UI tests stop the background Release build and fail the run with their status"
+# Unit or UI tests that fail while the Release build is still going: the run fails with their status at once, and
+# stops the build rather than wait for it.
+for tests in unit ui; do
+  start "fail-$tests" hang
+  status=0 && wait "$pid" || status=$?
+  [ "$status" = 65 ] || fail "a run whose $tests tests failed exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
+  await_pids release.pid release-child.pid
+  release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
+  if alive "$release" || alive "$release_child"; then
+    kill -KILL "$release" "$release_child" 2>/dev/null || true
+    fail "a run whose $tests tests failed left the background Release build running"
+  fi
+  grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a run whose $tests tests failed still launched the Release build"
+  pass "failed $tests tests stop the background Release build and fail the run with their status"
+done
 
 # --- a cancelled run ------------------------------------------------------------------------------------------
 

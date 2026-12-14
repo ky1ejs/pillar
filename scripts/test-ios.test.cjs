@@ -1,6 +1,6 @@
 // Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the simulator is booted and
 // awaited before any test, unit tests run once, only the UI test target is retried, and the launch check's Release
-// build starts in the background after the unit tests.
+// build starts in the background after the Debug build.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -111,15 +111,15 @@ test('unit tests run once, without a retry, and UI tests get one retry', () => {
   assert.ok(ui[0].includes('-test-iterations 2'), 'exactly one retry');
 });
 
-test('builds the Release launch check in the background once the unit tests are done, and launches it after the UI tests', () => {
+test('builds the Release launch check in the background once the Debug build is done, and launches it after the tests', () => {
   const { result, log } = run(0);
   assert.strictEqual(result.status, 0, result.stderr);
-  const unit = log.findIndex((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-skip-testing:PillarUITests'));
+  const debug = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
   const build = log.indexOf('check-ios-launch --build');
   const ui = log.findIndex((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-only-testing:PillarUITests'));
   const launch = log.indexOf('check-ios-launch FAKE-UDID');
-  assert.ok(unit >= 0 && build >= 0 && ui >= 0 && launch >= 0, log.join('\n'));
-  assert.ok(unit < build, 'the Release build must start after the unit tests, not beside the Debug build');
+  assert.ok(debug >= 0 && build >= 0 && ui >= 0 && launch >= 0, log.join('\n'));
+  assert.ok(debug < build, 'the Release build must start after the Debug build, not beside it');
   assert.ok(ui < launch && build < launch, 'the launch must come after the UI tests and the background build');
   assert.strictEqual(log.filter((l) => l.startsWith('check-ios-launch')).length, 2, 'one background build and one launch');
 });
