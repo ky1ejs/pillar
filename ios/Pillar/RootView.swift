@@ -107,8 +107,11 @@ struct MainView: View {
         if auth.state != .starting { await mail.refresh() }
     }
 
-    /// The inbox's "Give Pillar Access to Gmail": Google's add-scopes sheet, then a sync once access is granted.
+    /// The inbox's "Give Pillar Access to Gmail": Google's add-scopes sheet, then a sync once access is granted
+    /// (`MailModel.grantGmailAccess`).
     func grantGmailAccess() async {
-        if await auth.requestGmailAccess() { await mail.refresh() }
+        await mail.grantGmailAccess(googleListedTheScope: auth.googleListsGmailAccess) {
+            await auth.requestGmailAccess()
+        }
     }
 }

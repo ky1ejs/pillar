@@ -75,6 +75,55 @@ struct SyncFailureTests {
         _ = InboxView(mail: mail, onGrantAccess: {}).body
     }
 
+    /// Gmail says the scope is missing while Google lists it, so Google's add-scopes flow answers "already granted"
+    /// with no sheet. The button runs one sync; when Gmail refuses it the same way, the inbox says so, points at
+    /// signing out and in, and stops offering the button that can't help.
+    @Test func aRefusalGoogleSaysIsGrantedPointsAtSigningOutAndIn() async throws {
+        let failing = Failing(error: Self.scopeMissing)
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: failing)
+        await mail.refresh()
+        #expect(mail.offersGmailAccess)
+
+        var requests = 0
+        await mail.grantGmailAccess(googleListedTheScope: true) { requests += 1; return true }
+        #expect(requests == 1)
+        #expect(failing.syncs == 2)
+        guard case .failed(let message) = mail.content else {
+            Issue.record("expected the failed state, got \(mail.content)")
+            return
+        }
+        #expect(message.contains("Google says Pillar has access to Gmail, but Gmail still refuses it"))
+        #expect(message.contains("Sign out"))
+        #expect(message.contains("403, insufficientPermissions"))
+        #expect(mail.needsGmailAccess)
+        #expect(!mail.offersGmailAccess)
+        _ = InboxView(mail: mail, onGrantAccess: {}).body
+
+        // A sync that works clears it.
+        failing.error = nil
+        await mail.refresh()
+        #expect(mail.syncError == nil)
+        #expect(!mail.gmailRefusesDespiteGrant)
+    }
+
+    /// After a sheet that granted the scope, a sync Gmail still refuses keeps the usual message and the button;
+    /// a request Google refused runs no sync.
+    @Test func aGrantFromTheSheetKeepsTheButtonAndARefusedRequestRunsNoSync() async throws {
+        let failing = Failing(error: Self.scopeMissing)
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: failing)
+        await mail.refresh()
+
+        await mail.grantGmailAccess(googleListedTheScope: false) { true }
+        #expect(failing.syncs == 2)
+        #expect(!mail.gmailRefusesDespiteGrant)
+        #expect(mail.offersGmailAccess)
+        #expect(mail.syncError?.contains("wasn't given access to Gmail") == true)
+
+        await mail.grantGmailAccess(googleListedTheScope: true) { false }
+        #expect(failing.syncs == 2)
+        #expect(mail.offersGmailAccess)
+    }
+
     /// Every other refusal names its status and reason, in words: never a bare status.
     @Test func otherRefusalsNameTheirStatusAndReason() {
         let policy = MailModel.message(for: GmailError.http(status: 403, reason: GmailErrorReason(
@@ -108,12 +157,14 @@ struct SyncFailureTests {
 /// A syncer that fails with `error` while it is set, and succeeds once it is nil.
 private final class Failing: MailSyncing, @unchecked Sendable {
     var error: (any Error)?
+    private(set) var syncs = 0
 
     init(error: any Error) {
         self.error = error
     }
 
     func sync() async throws -> SyncEngine.Outcome {
+        syncs += 1
         if let error { throw error }
         return .full
     }

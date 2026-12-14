@@ -63,13 +63,48 @@ final class MailModel {
     /// launch without waiting for sign-in's restore (NFR-2).
     var hasCachedMail: Bool { hasSynced || !threads.isEmpty }
 
+    /// Whether Gmail refused a sync for a missing scope after Google had said the scope was granted and a retry
+    /// with the token Google then gave was refused the same way. Asking Google again can't help then (it answers
+    /// "already granted" with no sheet), so the inbox says to sign out and in instead. Cleared by a sync that succeeds.
+    private(set) var gmailRefusesDespiteGrant = false
+
     /// What the last sync's failure means for the mail on this iPhone, until a sync succeeds.
-    var syncError: String? { syncFailure.map { Self.message(for: $0, hasMailToRead: !threads.isEmpty) } }
+    var syncError: String? {
+        guard let syncFailure else { return nil }
+        if gmailRefusesDespiteGrant, case GmailError.http(let status, let reason?) = syncFailure,
+           reason.kind == .missingScope {
+            return Self.refusedDespiteGrantMessage + " (Gmail answered \(status), \(reason).)"
+        }
+        return Self.message(for: syncFailure, hasMailToRead: !threads.isEmpty)
+    }
+
+    static let refusedDespiteGrantMessage = "Google says Pillar has access to Gmail, but Gmail still refuses it for "
+        + "a missing permission. Sign out in Settings and sign in again, ticking the Gmail box on Google's page."
 
     /// Whether the last sync failed because the account didn't give Pillar access to Gmail: Google reported the Gmail
     /// scope missing from the grant (`AccessTokenError.missingGmailAccess`), or Gmail refused a call for a missing
-    /// scope. The inbox then offers to ask Google for it again (`AuthModel.requestGmailAccess()`).
+    /// scope. The inbox then offers to ask Google for it again (`AuthModel.requestGmailAccess()`), unless that
+    /// has been shown not to help (`gmailRefusesDespiteGrant`).
     var needsGmailAccess: Bool { syncFailure.map(Self.needsGmailAccess) ?? false }
+
+    /// Whether the inbox offers "Give Pillar Access to Gmail".
+    var offersGmailAccess: Bool { needsGmailAccess && !gmailRefusesDespiteGrant }
+
+    /// The inbox's "Give Pillar Access to Gmail": `request` asks Google (`AuthModel.requestGmailAccess()`), and once
+    /// it says access is granted, one sync runs, asking Google for its token again (GoogleSignIn 10.1.0 has no
+    /// public forced refresh: `refreshTokensIfNeeded` refreshes only within a minute of expiry, and an add-scopes
+    /// sheet replaces the tokens). `googleListedTheScope`: whether Google
+    /// said the scope was granted before asking, so the request showed no sheet. If Gmail still refuses that sync
+    /// for a missing scope, the inbox says so and points at signing out and in (`gmailRefusesDespiteGrant`).
+    func grantGmailAccess(googleListedTheScope: Bool, request: () async -> Bool) async {
+        guard await request() else { return }
+        await refresh()
+        if googleListedTheScope, let failure = syncFailure, case GmailError.http(_, let reason?) = failure,
+           reason.kind == .missingScope {
+            log.notice("Gmail still refuses for a missing scope that Google lists as granted")
+            gmailRefusesDespiteGrant = true
+        }
+    }
 
     /// The heading of the inbox's placeholder when no sync has finished and the last one failed.
     var failureTitle: String {
@@ -106,6 +141,7 @@ final class MailModel {
             try await syncer.sync()
             hasSynced = true
             syncFailure = nil
+            gmailRefusesDespiteGrant = false
         } catch is CancellationError {
             // Sign-out cancelled it; `eraseAll()` resets the state.
         } catch {
@@ -124,6 +160,7 @@ final class MailModel {
         }
         hasSynced = false
         syncFailure = nil
+        gmailRefusesDespiteGrant = false
     }
 
     /// What the inbox says when a sync fails. `hasMailToRead`: whether the inbox holds mail that can be read.

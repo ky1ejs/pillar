@@ -12,7 +12,7 @@ struct InboxView: View {
     /// What a pull to refresh runs, when not a plain sync.
     var onRefresh: (() async -> Void)?
     /// Asks Google again for access to Gmail, then syncs. The inbox offers it when the last sync failed for want
-    /// of that access (`MailModel.needsGmailAccess`).
+    /// of that access (`MailModel.offersGmailAccess`).
     var onGrantAccess: (() async -> Void)?
     @State private var launchToInbox = ""
 
@@ -37,7 +37,7 @@ struct InboxView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier(ID.syncError)
                 // Over cached mail the note stands in for the placeholder, so it carries the placeholder's action.
-                if mail.needsGmailAccess { grantAccessButton }
+                if mail.offersGmailAccess { grantAccessButton }
             }
             ForEach(mail.threads) { thread in
                 NavigationLink(value: ThreadRoute(threadID: thread.id)) {
@@ -88,7 +88,7 @@ struct InboxView: View {
             } description: {
                 Text(message)
             } actions: {
-                if mail.needsGmailAccess { grantAccessButton.buttonStyle(.borderedProminent) }
+                if mail.offersGmailAccess { grantAccessButton.buttonStyle(.borderedProminent) }
                 Button("Try Again") { Task { await mail.refresh() } }
                     .accessibilityIdentifier(ID.retry)
             }
