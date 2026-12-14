@@ -1,6 +1,9 @@
 import XCTest
 
-final class LaunchTests: XCTestCase {
+/// XCTest runs the test classes in the order of their names, so this one's name puts it first: its launch is the one
+/// the other UI tests share (`SharedApp`), and none of them has to launch the app first. Named `LaunchTests` it ran
+/// after `InboxTests`, which then paid for a launch of its own.
+final class AppLaunchTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
     }

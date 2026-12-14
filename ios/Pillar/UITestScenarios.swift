@@ -14,6 +14,12 @@ import UIKit
 /// starts its views afresh. The element `labelID` then reads `"<auth mode>.<service mode> <generation>"`, where the
 /// generation counts the switches since launch, so a test can wait for its own switch.
 ///
+/// The mail starts over too, as at a launch: the fake Gmail serves `fixture` and the store is emptied. A name can
+/// add a fake Gmail mode (`FakeGmailServer`), `"<auth>.<service>.<gmail mode>"`, as `--pillar-fake-gmail=<mode>`
+/// would, and then `.keep-store`, as `--pillar-keep-store` would: the store stays as the last scenario left it.
+///
+/// The notification `releaseName` lets the fake Gmail's held answers go (`FakeGmailServer.releaseHeldAnswers()`).
+///
 /// With the flag, the app turns animations off too (`PillarApp`): the tests wait for each one to finish, and none
 /// is under test.
 @MainActor
@@ -22,12 +28,15 @@ final class UITestScenarios {
     static let argument = "--pillar-ui-tests"
     static let scenarioPrefix = "dev.kylejs.pillar.ui-tests.scenario."
     static let labelID = "ui-test-scenario"
+    static let releaseName = "dev.kylejs.pillar.ui-tests.release-gmail"
+    static let keepStore = "keep-store"
 
     static let authModes = [
-        "signed-out", "signed-in", "signed-in-expired", "link-other-account", "offline", "sign-in-fails",
-        "not-configured",
+        "signed-out", "signed-in", "signed-in-expired", "link-other-account", "offline", "restore-hangs",
+        "gmail-scope-missing", "sign-in-fails", "not-configured",
     ]
     static let serviceModes = ["ok", "unreachable", "refuses"]
+    static let gmailModes = FakeGmailServer.Mode.allCases.map(\.rawValue)
 
     /// What `labelID` reads: the scenario and the switches since launch.
     private(set) var label: String
@@ -44,7 +53,12 @@ final class UITestScenarios {
               let auth = AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: arguments)
         else { return nil }
         let service = AppEnvironment.value(of: AppEnvironment.fakeServiceArgument, in: arguments) ?? "ok"
-        let scenarios = UITestScenarios(label: "\(auth).\(service) 0", onSwitch: onSwitch)
+        var scenario = "\(auth).\(service)"
+        let keeps = arguments.contains(AppEnvironment.keepStoreArgument)
+        if let gmail = AppEnvironment.value(of: AppEnvironment.fakeGmailArgument, in: arguments) ?? (keeps ? "fixture" : nil) {
+            scenario += ".\(gmail)" + (keeps ? ".\(keepStore)" : "")
+        }
+        let scenarios = UITestScenarios(label: "\(scenario) 0", onSwitch: onSwitch)
         scenarios.observe()
         return scenarios
     }
@@ -57,17 +71,41 @@ final class UITestScenarios {
     /// The launch arguments a scenario name stands for, or nil for a name it doesn't know.
     static func arguments(for scenario: String) -> [String]? {
         let parts = scenario.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 2, authModes.contains(parts[0]), serviceModes.contains(parts[1]) else { return nil }
-        return [argument, AppEnvironment.fakeAuthArgument + parts[0], AppEnvironment.fakeServiceArgument + parts[1]]
+        guard (2...4).contains(parts.count), authModes.contains(parts[0]), serviceModes.contains(parts[1]) else {
+            return nil
+        }
+        var arguments = [
+            argument, AppEnvironment.fakeAuthArgument + parts[0], AppEnvironment.fakeServiceArgument + parts[1],
+        ]
+        if parts.count > 2 {
+            guard gmailModes.contains(parts[2]) else { return nil }
+            arguments.append(AppEnvironment.fakeGmailArgument + parts[2])
+        }
+        if parts.count > 3 {
+            guard parts[3] == keepStore else { return nil }
+            arguments.append(AppEnvironment.keepStoreArgument)
+        }
+        return arguments
     }
 
+    /// Every name the app listens for: each auth and service mode, alone, with a fake Gmail mode, and with that
+    /// mode on the kept store.
     static var scenarios: [String] {
-        authModes.flatMap { auth in serviceModes.map { "\(auth).\($0)" } }
+        authModes.flatMap { auth in
+            serviceModes.flatMap { service in
+                let base = "\(auth).\(service)"
+                return [base] + gmailModes.flatMap { ["\(base).\($0)", "\(base).\($0).\(keepStore)"] }
+            }
+        }
     }
 
     /// Switches to the scenario `name` stands for, and changes `label` only once `onSwitch` is done: the old
     /// sign-in has finished its sign-out and the new one is in place.
     func receive(_ name: String) async {
+        if name == Self.releaseName {
+            FakeGmailServer.releaseHeldAnswers()
+            return
+        }
         guard name.hasPrefix(Self.scenarioPrefix) else { return }
         let scenario = String(name.dropFirst(Self.scenarioPrefix.count))
         guard let arguments = Self.arguments(for: scenario) else { return }
@@ -87,7 +125,7 @@ final class UITestScenarios {
     private func observe() {
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let observer = Unmanaged.passUnretained(self).toOpaque()
-        for scenario in Self.scenarios {
+        for name in Self.scenarios.map({ Self.scenarioPrefix + $0 }) + [Self.releaseName] {
             CFNotificationCenterAddObserver(
                 center,
                 observer,
@@ -97,7 +135,7 @@ final class UITestScenarios {
                     let received = name.rawValue as String
                     Task { @MainActor in await scenarios.receive(received) }
                 },
-                (Self.scenarioPrefix + scenario) as CFString,
+                name as CFString,
                 nil,
                 .deliverImmediately
             )

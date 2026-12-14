@@ -32,10 +32,7 @@ struct PillarApp: App {
                 environment: environment,
                 // The UI tests' scenario switch (`AppSession.replace`) waits for this to finish, so keep it
                 // finishing: a clear that never returns would stop every switch.
-                onSignOut: {
-                    await signOut.mail?.eraseAll()
-                    signOut.push?.signedOut()
-                }
+                onSignOut: { await signOut.signedOut() }
             )
         }
         let session = AppSession(auth: makeAuth(arguments))
@@ -63,8 +60,17 @@ struct PillarApp: App {
             push?.retry(isSignedIn: session.auth.isSignedIn)
         })
         #if DEBUG
-        let scenarios = UITestScenarios.listen(arguments: arguments) {
-            await session.replace(with: makeAuth($0))
+        let scenarios = UITestScenarios.listen(arguments: arguments) { arguments in
+            // As a launch on the scenario's arguments: its fake Gmail, and the store emptied unless it is kept.
+            await session.replace(
+                with: makeAuth(arguments),
+                beforeSignOut: { signOut.isSwitching = true },
+                beforeSwap: {
+                    signOut.isSwitching = false
+                    FakeGmailServer.serve(AppEnvironment.fakeGmailMode(in: arguments))
+                    await mail.startOver(keepingStore: arguments.contains(AppEnvironment.keepStoreArgument))
+                }
+            )
         }
         if scenarios != nil { UIView.setAnimationsEnabled(false) }
         _uiTestScenarios = State(initialValue: scenarios)
@@ -131,6 +137,21 @@ struct PillarApp: App {
 private final class SignOutRelay {
     var mail: MailModel?
     var push: PushRegistration?
+    #if DEBUG
+    /// Set while a UI test's scenario switch signs the old sign-in out. The switch then empties or keeps the store
+    /// itself (`MailModel.startOver`), as the scenario asks.
+    var isSwitching = false
+    #endif
+
+    /// The sign-out hook: erases the account's mail and ends the push registration.
+    func signedOut() async {
+        #if DEBUG
+        if !isSwitching { await mail?.eraseAll() }
+        #else
+        await mail?.eraseAll()
+        #endif
+        push?.signedOut()
+    }
 }
 
 extension PillarApp {

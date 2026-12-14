@@ -7,20 +7,24 @@ import Synchronization
 ///
 /// Modes (`--pillar-fake-gmail=<mode>`):
 /// - `fixture`: three inbox threads, one of them a conversation with a reply.
-/// - `arriving`: as `fixture`, but each sync after the first waits 3 seconds, then finds a new thread at the top.
-/// - `arriving-now`: as `arriving`, from the first sync on, and waiting 8 seconds, so a slow test runner still taps
-///   before it lands. For a launch on a store an earlier launch filled.
-/// - `slow`: as `fixture`, with every answer 3 seconds late, so the first sync can be seen.
+/// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
+/// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
+///   it (`releaseHeldAnswers()`), so the test taps before the new thread lands however slow its runner. For a
+///   launch on a store an earlier launch filled.
+/// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `offline`: every call fails as with no network.
 /// - `api-disabled`: every call is refused as Gmail refuses a project without the Gmail API enabled: 403
 ///   `accessNotConfigured`, `PERMISSION_DENIED`, `SERVICE_DISABLED`.
 /// - `scope-insufficient`: every call is refused as Gmail refuses a token without the Gmail scope: 403
 ///   `insufficientPermissions`, `PERMISSION_DENIED`, `ACCESS_TOKEN_SCOPE_INSUFFICIENT`.
+///
+/// The held modes wait on the UI test, not on the clock: a test releases them once it has checked what the wait is
+/// for. `UITestScenarios` passes the release on, so they are for launches with `--pillar-ui-tests`.
 final class FakeGmailServer: Sendable {
-    enum Mode: String, Sendable {
-        case fixture, arriving, slow, empty, offline
-        case arrivingNow = "arriving-now"
+    enum Mode: String, Sendable, CaseIterable {
+        case fixture, arriving, held, empty, offline
+        case arrivingHeld = "arriving-held"
         case apiDisabled = "api-disabled"
         case scopeInsufficient = "scope-insufficient"
     }
@@ -34,6 +38,8 @@ final class FakeGmailServer: Sendable {
     let mode: Mode
     private let historyCalls = Mutex(0)
     private let now = Date.now
+    /// Answers waiting for `releaseHeldAnswers()`, and whether it has come, after which none waits.
+    private let held = Mutex<(released: Bool, answers: [@Sendable () -> Void])>((false, []))
 
     private init(mode: Mode) {
         self.mode = mode
@@ -41,10 +47,35 @@ final class FakeGmailServer: Sendable {
 
     /// Starts serving `mode`, and returns a session whose requests reach it.
     static func start(_ mode: Mode) -> URLSession {
-        current.withLock { $0 = FakeGmailServer(mode: mode) }
+        serve(mode)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FakeGmailProtocol.self]
         return URLSession(configuration: configuration)
+    }
+
+    /// Serves `mode` from now on, to every session `start` returned, as a launch on it would: from a fresh server,
+    /// whose syncs count from the first. A UI test's scenario switch calls it. Answers the old server still held
+    /// go out, so no request is left waiting.
+    static func serve(_ mode: Mode) {
+        let old = current.withLock { current in
+            defer { current = FakeGmailServer(mode: mode) }
+            return current
+        }
+        old?.releaseHeldAnswers()
+    }
+
+    /// Lets the current server's held answers go, and every later one at once.
+    static func releaseHeldAnswers() {
+        current.withLock { $0 }?.releaseHeldAnswers()
+    }
+
+    private func releaseHeldAnswers() {
+        let answers = held.withLock { held in
+            held.released = true
+            defer { held.answers = [] }
+            return held.answers
+        }
+        for answer in answers { DispatchQueue.global().async(execute: answer) }
     }
 
     // MARK: The mailbox
@@ -93,14 +124,14 @@ final class FakeGmailServer: Sendable {
         plain: "This one came in while the inbox was open.")
 
     private var hasArrived: Bool {
-        mode == .arrivingNow || (mode == .arriving && historyCalls.withLock { $0 } > 1)
+        mode == .arrivingHeld || (mode == .arriving && historyCalls.withLock { $0 } > 1)
     }
 
     private var mail: [Mail] {
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient: []
-        case .fixture, .slow: Self.mailbox
-        case .arriving, .arrivingNow: Self.mailbox + (hasArrived ? [Self.arrival] : [])
+        case .fixture, .held: Self.mailbox
+        case .arriving, .arrivingHeld: Self.mailbox + (hasArrived ? [Self.arrival] : [])
         }
     }
 
@@ -129,15 +160,20 @@ final class FakeGmailServer: Sendable {
         ] as [String: Any]]
     }
 
-    /// How long to wait before answering `path`.
-    fileprivate func delay(for path: String) -> TimeInterval {
-        switch mode {
-        case .slow: 3
+    /// Runs `answer` for a request of `path`: at once, or once the held answers are released.
+    fileprivate func whenAnswerable(_ path: String, run answer: @escaping @Sendable () -> Void) {
         // The full sync replays history once; later history calls are later syncs.
-        case .arriving where path == "history": historyCalls.withLock { $0 += 1; return $0 } > 1 ? 3 : 0
-        case .arrivingNow where path == "history": 8
-        default: 0
+        if mode == .arriving, path == "history" { historyCalls.withLock { $0 += 1 } }
+        let holds = switch mode {
+        case .held: true
+        case .arrivingHeld: path == "history"
+        default: false
         }
+        let atOnce = !holds || held.withLock { held in
+            if !held.released { held.answers.append(answer) }
+            return held.released
+        }
+        if atOnce { DispatchQueue.global().async(execute: answer) }
     }
 
     /// The JSON body for a GET of `path` under the mailbox root, or nil for a 404.
@@ -208,7 +244,7 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
         guard let server = FakeGmailServer.current.withLock({ $0 }), let url = request.url else { return }
         let root = FakeGmailServer.baseURL.path()
         let path = String(url.path().dropFirst(root.count))
-        DispatchQueue.global().asyncAfter(deadline: .now() + server.delay(for: path)) { [self] in
+        server.whenAnswerable(path) { [self] in
             guard server.mode != .offline else {
                 client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
                 return

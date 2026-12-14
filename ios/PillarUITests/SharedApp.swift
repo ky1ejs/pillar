@@ -11,44 +11,59 @@ enum SharedApp {
     static let uiTestsArgument = "--pillar-ui-tests"
     static let scenarioPrefix = "dev.kylejs.pillar.ui-tests.scenario."
     static let labelID = "ui-test-scenario"
+    static let releaseName = "dev.kylejs.pillar.ui-tests.release-gmail"
 
     private static var app: XCUIApplication?
     /// Switches since the launch, as the app counts them.
     private static var switches = 0
 
-    /// Launches the app afresh on these fakes; later tests share the launch.
+    /// Launches the app afresh on these fakes; later tests share the launch. `gmail` is a fake Gmail mode
+    /// (`FakeGmailServer`), nil for the app's own choice (`fixture`); `keepStore` keeps the store an earlier launch or
+    /// scenario left.
     @discardableResult
-    static func launch(auth: String, service: String = "ok") -> XCUIApplication {
+    static func launch(auth: String, service: String = "ok", gmail: String? = nil, keepStore: Bool = false)
+        -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [uiTestsArgument, "--pillar-fake-auth=\(auth)", "--pillar-fake-service=\(service)"]
+            + (gmail.map { ["--pillar-fake-gmail=\($0)"] } ?? [])
+            + (keepStore ? ["--pillar-keep-store"] : [])
         app.launch()
         self.app = app
         switches = 0
         return app
     }
 
-    /// The app on these fakes, with nothing left from an earlier test: the running app switched to them, or a
-    /// fresh launch if none is running.
-    static func start(auth: String, service: String = "ok") -> XCUIApplication {
+    /// The app on these fakes, with nothing left from an earlier test but, with `keepStore`, the store: the running
+    /// app switched to them, or a fresh launch if none is running.
+    static func start(auth: String, service: String = "ok", gmail: String? = nil, keepStore: Bool = false)
+        -> XCUIApplication {
         guard let app, app.state == .runningForeground else {
-            return launch(auth: auth, service: service)
+            return launch(auth: auth, service: service, gmail: gmail, keepStore: keepStore)
         }
-        let scenario = "\(auth).\(service)"
-        CFNotificationCenterPostNotification(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName((scenarioPrefix + scenario) as CFString),
-            nil,
-            nil,
-            true
-        )
+        var scenario = "\(auth).\(service)"
+        if gmail != nil || keepStore {
+            scenario += ".\(gmail ?? "fixture")" + (keepStore ? ".keep-store" : "")
+        }
+        post(scenarioPrefix + scenario)
         switches += 1
         let label = app.descendants(matching: .any)[labelID]
         guard label.holds(NSPredicate(format: "label == %@", "\(scenario) \(switches)")) else {
             // A switch that doesn't take is a failure, not a slower pass. Relaunch so the test's own checks still run.
             XCTFail("scenario \(scenario) didn't take; the label reads \(label.exists ? label.label : "nothing")")
-            return launch(auth: auth, service: service)
+            return launch(auth: auth, service: service, gmail: gmail, keepStore: keepStore)
         }
         return app
+    }
+
+    /// Lets the fake Gmail's held answers go (its `held` and `arriving-held` modes), and every later one at once.
+    static func releaseGmail() {
+        post(releaseName)
+    }
+
+    private static func post(_ name: String) {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(name as CFString), nil, nil, true
+        )
     }
 }
 
@@ -65,11 +80,24 @@ extension XCUIElement {
     /// second.
     @MainActor
     func holds(_ predicate: NSPredicate, within timeout: TimeInterval = 10) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while true {
-            if exists, predicate.evaluate(with: self) { return true }
-            if Date() >= deadline { return false }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        }
+        eventually(within: timeout) { exists && predicate.evaluate(with: self) }
+    }
+
+    /// Whether the element is gone within `timeout`, checked as `appears(within:)` checks.
+    @MainActor
+    func disappears(within timeout: TimeInterval = 10) -> Bool {
+        eventually(within: timeout) { !exists }
+    }
+}
+
+/// Whether `condition` is true within `timeout`, checked at once and then every tenth of a second, where XCTest's
+/// own waits check once a second.
+@MainActor
+func eventually(within timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while true {
+        if condition() { return true }
+        if Date() >= deadline { return false }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
     }
 }

@@ -23,13 +23,22 @@ final class AppSession {
     /// Switches run one at a time, in the order they were asked: each waits for the one before it, so the last asked
     /// ends in place and every model replaced before it is signed out. Signing out cancels the old model's retries
     /// and timers, so nothing it scheduled outlives it.
-    func replace(with auth: AuthModel) async {
+    ///
+    /// `beforeSignOut` runs just before the old model is signed out, and `beforeSwap` once its hook has finished and
+    /// before `auth` is put in place, both inside this switch's turn: the app starts its mail over there.
+    func replace(
+        with auth: AuthModel,
+        beforeSignOut: @escaping @MainActor () -> Void = {},
+        beforeSwap: @escaping @MainActor () async -> Void = {}
+    ) async {
         let previous = lastSwitch
         let this = Task { @MainActor in
             await previous?.value
+            beforeSignOut()
             await self.auth.signOut()
             // A model already signed out returns from `signOut()` at once, with its hook maybe still running.
             await self.auth.waitForSignOutHook()
+            await beforeSwap()
             self.auth = auth
             self.generation += 1
         }

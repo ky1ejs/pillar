@@ -222,6 +222,39 @@ struct MailModelTests {
         #expect(try mail.store.historyID() == nil)
     }
 
+    /// A UI test's scenario switch starts the mail over as a launch would: the store emptied, no sync running.
+    @Test func startingOverCancelsTheSyncAndEmptiesTheInboxAtOnce() async throws {
+        let syncer = ScriptedSyncer(holds: true)
+        let mail = MailModel(store: try Cached.store(), syncer: syncer)
+        let refresh = Task { await mail.refresh() }
+        while syncer.heldCount == 0 { await Task.yield() }
+
+        await mail.startOver(keepingStore: false)
+        // Before the store's observation passes the erase on.
+        #expect(mail.threads.isEmpty)
+        await refresh.value
+        #expect(syncer.cancels == 1)
+        #expect(!mail.hasSynced)
+        #expect(mail.syncError == nil)
+        #expect(mail.content == .firstSync)
+        #expect(try mail.store.historyID() == nil)
+    }
+
+    /// As a relaunch with `--pillar-keep-store`: the cached inbox stays, and a failure before is forgotten.
+    @Test func startingOverOnTheKeptStoreKeepsTheCachedInbox() async throws {
+        let syncer = ScriptedSyncer(result: { throw URLError(.notConnectedToInternet) })
+        let mail = MailModel(store: try Cached.store(), syncer: syncer)
+        await mail.refresh()
+        #expect(mail.syncError != nil)
+
+        await mail.startOver(keepingStore: true)
+        #expect(syncer.cancels == 1)
+        #expect(mail.threads.count == 2)
+        #expect(mail.hasSynced == ((try mail.store.historyID()) != nil))
+        #expect(mail.syncError == nil)
+        #expect(mail.content == .threads)
+    }
+
     @Test func aThreadTheStoreLacksShowsNoMessages() throws {
         let thread = ThreadModel(threadID: "t-gone", store: try MailStore.inMemory())
         #expect(thread.messages.isEmpty)

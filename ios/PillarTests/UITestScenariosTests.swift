@@ -20,7 +20,43 @@ struct UITestScenariosTests {
         #expect(UITestScenarios.arguments(for: "signed-out") == nil)
         #expect(UITestScenarios.arguments(for: "signed-out.ok.ok") == nil)
         #expect(UITestScenarios.arguments(for: "real.ok") == nil)
-        #expect(UITestScenarios.scenarios.count == UITestScenarios.authModes.count * UITestScenarios.serviceModes.count)
+        #expect(UITestScenarios.arguments(for: "restore-hangs.ok") == [
+            "--pillar-ui-tests", "--pillar-fake-auth=restore-hangs", "--pillar-fake-service=ok",
+        ])
+        #expect(UITestScenarios.scenarios.count
+            == UITestScenarios.authModes.count * UITestScenarios.serviceModes.count
+            * (1 + 2 * UITestScenarios.gmailModes.count))
+        #expect(Set(UITestScenarios.scenarios).count == UITestScenarios.scenarios.count)
+    }
+
+    @Test func aScenarioCanNameTheFakeGmailAndKeepTheStore() {
+        #expect(UITestScenarios.releaseName == "dev.kylejs.pillar.ui-tests.release-gmail")
+        #expect(UITestScenarios.gmailModes.sorted() == [
+            "api-disabled", "arriving", "arriving-held", "empty", "fixture", "held", "offline", "scope-insufficient",
+        ])
+        #expect(UITestScenarios.arguments(for: "signed-in.ok.arriving-held") == [
+            "--pillar-ui-tests", "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok",
+            "--pillar-fake-gmail=arriving-held",
+        ])
+        #expect(UITestScenarios.arguments(for: "offline.ok.offline.keep-store") == [
+            "--pillar-ui-tests", "--pillar-fake-auth=offline", "--pillar-fake-service=ok", "--pillar-fake-gmail=offline",
+            "--pillar-keep-store",
+        ])
+        #expect(UITestScenarios.arguments(for: "signed-in.ok.real") == nil)
+        #expect(UITestScenarios.arguments(for: "signed-in.ok.fixture.keep") == nil)
+        #expect(UITestScenarios.arguments(for: "signed-in.ok.fixture.keep-store.more") == nil)
+        #expect(UITestScenarios.scenarios.contains("signed-in.ok.arriving-held.keep-store"))
+    }
+
+    @Test func theLaunchLabelNamesTheLaunchsGmailAndStore() throws {
+        let plain = try #require(UITestScenarios.listen(
+            arguments: ["--pillar-ui-tests", "--pillar-fake-auth=signed-in", "--pillar-fake-gmail=held"]
+        ) { _ in })
+        #expect(plain.label == "signed-in.ok.held 0")
+        let kept = try #require(UITestScenarios.listen(
+            arguments: ["--pillar-ui-tests", "--pillar-fake-auth=offline", "--pillar-fake-service=ok", "--pillar-keep-store"]
+        ) { _ in })
+        #expect(kept.label == "offline.ok.fixture.keep-store 0")
     }
 
     @Test func listensOnlyWhenAskedAndOnTheFakes() {
