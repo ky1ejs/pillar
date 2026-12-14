@@ -7,7 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const realScript = path.join(__dirname, 'test-ios');
+const realScripts = __dirname;
+const realScript = path.join(realScripts, 'test-ios');
 const realProject = path.join(__dirname, '..', 'ios', 'project.yml');
 const realResolved = path.join(__dirname, '..', 'ios', 'Package.resolved');
 
@@ -22,6 +23,16 @@ const RESULTS = JSON.stringify({
   ] }] }],
 });
 
+// Every executable under the real scripts/, other than test-ios itself, as paths relative to scripts/.
+function otherScripts(dir = realScripts, rel = '') {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const name = path.join(rel, entry.name);
+    if (entry.isDirectory()) return otherScripts(path.join(dir, entry.name), name);
+    if (name === 'test-ios' || (fs.statSync(path.join(dir, entry.name)).mode & 0o111) === 0) return [];
+    return [name];
+  });
+}
+
 function run(uiFailsTwice, withRetry = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
@@ -31,13 +42,18 @@ function run(uiFailsTwice, withRetry = false) {
   fs.copyFileSync(realScript, script);
   fs.copyFileSync(realProject, path.join(dir, 'root', 'ios', 'project.yml'));
   fs.copyFileSync(realResolved, path.join(dir, 'root', 'ios', 'Package.resolved'));
-  // A stand-in project generator: the test is of how the script drives xcodebuild, not of XcodeGen.
-  fs.writeFileSync(path.join(dir, 'root', 'scripts', 'generate-ios-project'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
   const results = path.join(dir, 'results.json');
   fs.writeFileSync(results, withRetry ? RESULTS : '{}');
   const calls = path.join(dir, 'calls.log');
-  // A stand-in Release launch check, as in scripts/test-test-ios: that script covers when test-ios runs it.
-  fs.writeFileSync(path.join(dir, 'root', 'scripts', 'check-ios-launch'), `#!/bin/bash\necho "check-ios-launch $*" >> "${calls}"\n`, { mode: 0o755 });
+  fs.writeFileSync(calls, '');
+  // Every other script test-ios can call (the project generator, the generated API check, the Release launch
+  // check and any it gains later) is a stand-in that records its call and passes. These tests are of how test-ios
+  // drives simctl and xcodebuild; each of those scripts has its own test.
+  for (const name of otherScripts()) {
+    const standIn = path.join(dir, 'root', 'scripts', name);
+    fs.mkdirSync(path.dirname(standIn), { recursive: true });
+    fs.writeFileSync(standIn, `#!/bin/bash\necho "${name} $*" >> "${calls}"\n`, { mode: 0o755 });
+  }
   const write = (name, body) => fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   write('xcodegen', 'echo 2.44.1');
   write('xcodebuild', `echo "xcodebuild $*" >> "${calls}"
@@ -58,6 +74,11 @@ exit 0`);
   });
   const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
   fs.rmSync(dir, { recursive: true, force: true });
+  // A call to a script the root has no stand-in for: name it, rather than fail later on what the run didn't do.
+  const missing = result.stderr.match(/\/root\/scripts\/(\S+?):(?: line \d+:)? No such file or directory/);
+  if (missing) {
+    throw new Error(`test-ios called scripts/${missing[1]}, which is not in scripts/, so the test has no stand-in for it:\n${result.stderr}`);
+  }
   return { result, log };
 }
 
