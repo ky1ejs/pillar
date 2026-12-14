@@ -2,7 +2,8 @@ name: Image
 
 # Builds the service's container image from service/Dockerfile (FOUNDING.md, follow-up B).
 #
-# - On a pull request, build-image only builds it, with a read-only token, so a broken Dockerfile can't merge.
+# - On a pull request, build-image only builds it, with a read-only token, so a broken Dockerfile can't merge. It
+#   builds only when the change touches the service (scripts/ci-changed, decision 0038), and reports either way.
 # - On a push to main, publish-image pushes it to ghcr.io/ky1ejs/pillar-service with a build attestation. The
 #   deploy agent on the NAS runs only an image whose attestation says this file, on main, built it.
 #
@@ -28,13 +29,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Look for the Dockerfile
+          # The whole history, so scripts/ci-changed has the base to diff against.
+          fetch-depth: 0
+      # Builds the image only when the change touches the service (decision 0038). publish-image doesn't check.
+      - name: Look for the Dockerfile and the change
         id: image
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ -f service/Dockerfile ]; then
+          if [ ! -f service/Dockerfile ]; then
+            echo "::notice::No service/Dockerfile yet, so there is no image to build."
+            exit 0
+          fi
+          # This runs the PR's own copy of scripts/ci-changed, so a change to that script selects every target here,
+          # whatever the new copy says: a PR can't narrow its own run by editing the mapping. A git error selects
+          # every target too.
+          if git diff --quiet "$BASE" "$GITHUB_SHA" -- scripts/ci-changed; then
+            targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
+          else
+            echo "scripts/ci-changed differs from the base's copy, or the change can't be worked out, so every target is selected."
+            targets=$(printf '%s\n' service ios)
+          fi
+          if grep -qx service <<<"$targets"; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::No service/Dockerfile yet, so there is no image to build."
+            echo "::notice::This change touches nothing the service's image is built from (scripts/ci-changed), so it is not built."
           fi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.image.outputs.exists

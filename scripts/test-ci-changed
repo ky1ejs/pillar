@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Tests scripts/ci-changed on throwaway git repositories: which targets each kind of change selects, and that a
+# change it can't work out (no base, a base the clone lacks, a force-push) selects every target.
+#
+# Needs bash and git. scripts/test-scripts runs it. Exits 1 on the first failed check.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+CI_CHANGED="$ROOT/scripts/ci-changed"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# Ignore the machine's git config (signing, hooks, default branch), and commit as a made-up person.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+
+repo="$tmp/repo"
+git init -q -b main "$repo"
+cd "$repo"
+mkdir -p docs service ios api scripts .github/workflows
+for f in README.md docs/service.md service/main.go ios/App.swift api/openapi.yaml scripts/test-service \
+  scripts/test-ios scripts/ci-changed .github/workflows/ci.yml .github/workflows/review-gate.yml .xcode-version; do
+  echo one >"$f"
+done
+git add -A && git commit -q -m base
+BASE=$(git rev-parse HEAD)
+
+# Commits a change to the given files on a branch from BASE, and prints the new commit.
+change() {
+  git checkout -q -B "change" "$BASE"
+  for f in "$@"; do
+    mkdir -p "$(dirname "$f")"
+    echo two >>"$f"
+  done
+  git add -A && git commit -q -m change
+  git rev-parse HEAD
+}
+
+# expect NAME WANT BASE HEAD: ci-changed BASE HEAD prints exactly WANT (targets joined by spaces).
+expect() {
+  local name=$1 want=$2 got
+  got=$("$CI_CHANGED" "$3" "$4" 2>"$tmp/err" | tr '\n' ' ' | sed 's/ $//') ||
+    fail "$name: ci-changed exited non-zero: $(cat "$tmp/err")"
+  [ "$got" = "$want" ] || fail "$name: selected '$got', want '$want'"
+  pass "$name selects ${want:-nothing}"
+}
+
+expect "a docs-only change" "" "$BASE" "$(change README.md docs/service.md)"
+expect "a service/ change" "service" "$BASE" "$(change service/main.go)"
+expect "a new file in service/" "service" "$BASE" "$(change service/internal/new.go)"
+expect "a change to scripts/test-service" "service" "$BASE" "$(change scripts/test-service)"
+expect "an ios/ change" "ios" "$BASE" "$(change ios/App.swift)"
+expect "a change to .xcode-version" "ios" "$BASE" "$(change .xcode-version)"
+expect "an api/openapi.yaml change" "service ios" "$BASE" "$(change api/openapi.yaml)"
+expect "a change to .github/workflows/ci.yml" "service ios" "$BASE" "$(change .github/workflows/ci.yml)"
+expect "a change to scripts/ci-changed" "service ios" "$BASE" "$(change scripts/ci-changed)"
+expect "a change to a gate workflow" "" "$BASE" "$(change .github/workflows/review-gate.yml)"
+# Every entry of the mapping in scripts/ci-changed, one path each (a file inside it for a folder pattern), so a
+# dropped or mistyped pattern fails here. Add a line here when you add a pattern there. The last lines are paths
+# that must select nothing, such as the apple-project check, which runs on every change rather than by target.
+while IFS='|' read -r path want; do
+  expect "a change to $path" "$want" "$BASE" "$(change "$path")"
+done <<'EOF'
+api/openapi.yaml|service ios
+scripts/generate-api|service ios
+scripts/ci-changed|service ios
+.github/workflows/ci.yml|service ios
+.tool-versions|service ios
+.gitattributes|service ios
+service/main.go|service
+scripts/test-service|service
+scripts/build|service
+.github/workflows/image.yml|service
+ios/App.swift|ios
+scripts/test-ios|ios
+scripts/generate-ios-project|ios
+.xcode-version|ios
+.github/workflows/engineering-checks.yml|
+scripts/engineering/check-apple-project.sh|
+.github/workflows/testflight.yml|
+EOF
+
+expect "a service/ and a docs change" "service" "$BASE" "$(change service/main.go README.md)"
+expect "a service/ and an ios/ change" "service ios" "$BASE" "$(change service/main.go ios/App.swift)"
+
+# A file moved out of service/ selects the service by its old path.
+git checkout -q -B change "$BASE"
+git mv service/main.go docs/main.go && git commit -q -m move
+expect "a file moved out of service/" "service" "$BASE" "$(git rev-parse HEAD)"
+
+# File names git would quote in a plain name list: each still selects its target, as does a move of one.
+tab=$(printf '\t')
+nl=$(printf '\nx'); nl=${nl%x}
+for name in "with space.go" 'say "hi".txt' 'back\slash.go' "tab${tab}name.go" "new${nl}line.go" "ünï.go" '"quoted".go'; do
+  expect "a service/ file named '$name'" "service" "$BASE" "$(change "service/testdata/$name")"
+  expect "an ios/ file named '$name'" "ios" "$BASE" "$(change "ios/Fixtures/$name")"
+done
+git checkout -q -B change "$BASE"
+mkdir -p "service/testdata" && echo one >"service/testdata/say \"hi\" ${tab}ü.txt" && git add -A && git commit -q -m odd
+odd=$(git rev-parse HEAD)
+git mv "service/testdata/say \"hi\" ${tab}ü.txt" "docs/say \"hi\" ${tab}ü.txt" && git commit -q -m move
+expect "an oddly named file moved out of service/" "service" "$odd" "$(git rev-parse HEAD)"
+git mv "docs/say \"hi\" ${tab}ü.txt" "ios/say \"hi\" ${tab}ü.txt" && git commit -q -m move
+expect "an oddly named file moved from docs into ios/" "ios" "$(git rev-parse HEAD~1)" "$(git rev-parse HEAD)"
+git mv "ios/say \"hi\" ${tab}ü.txt" "service/back\\slash ${tab}ü.txt" && git commit -q -m move
+expect "an oddly named file moved from ios/ into service/" "service ios" "$(git rev-parse HEAD~1)" "$(git rev-parse HEAD)"
+
+# A pull request: CI passes the PR's base and the merge commit it tests. Main moved on with an ios/ change after
+# the PR branched; the merge commit's diff against the new base is the PR's service/ change alone.
+pr=$(change service/main.go)
+git checkout -q -B main "$BASE"
+echo two >>ios/App.swift && git commit -q -am "main moves on"
+main=$(git rev-parse HEAD)
+git merge -q --no-ff -m merge "$pr"
+expect "a pull request's merge commit against its base" "service" "$main" "$(git rev-parse HEAD)"
+
+# The same base and head: nothing changed.
+expect "no change" "" "$BASE" "$BASE"
+
+# Changes it can't work out select every target.
+head=$(change README.md)
+expect "an empty base" "service ios" "" "$head"
+expect "a base of all zeros (a new branch)" "service ios" "0000000000000000000000000000000000000000" "$head"
+expect "a base this clone doesn't have" "service ios" "1234567890abcdef1234567890abcdef12345678" "$head"
+grep -q "not in this clone" "$tmp/err" || fail "an unknown base: no reason on stderr"
+
+# A force-push: the base is a commit the new head doesn't descend from.
+dropped=$(change service/main.go)
+expect "a force-push (base not an ancestor of head)" "service ios" "$dropped" "$head"
+
+# A shallow clone that lacks the base.
+git checkout -q main
+docs_head=$(change README.md)
+git clone -q --depth 1 --branch change "file://$repo" "$tmp/shallow"
+(cd "$tmp/shallow" && expect "a shallow clone without the base" "service ios" "$BASE" "$docs_head")
+
+# A list of changed files it can't read: git diff fails partway, or the list ends without a NUL after the last name.
+real_git=$(command -v git)
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = diff ]; then
+    # Without the checks, each of these would select the service alone.
+    printf 'service/a.go\0'
+    [ "\${FAKE_GIT_DIFF:-}" = truncated ] && printf 'ios/half' && exit 0
+    exit 1
+  fi
+done
+exec "$real_git" "\$@"
+EOF
+chmod +x "$tmp/bin/git"
+head=$(change README.md)
+PATH="$tmp/bin:$PATH" expect "a git diff that fails" "service ios" "$BASE" "$head"
+grep -q "couldn't be read" "$tmp/err" || fail "a git diff that fails: no reason on stderr"
+FAKE_GIT_DIFF=truncated PATH="$tmp/bin:$PATH" expect "a list that ends mid-name" "service ios" "$BASE" "$head"
+
+# Errors fail rather than skip: a head that isn't a commit, and the wrong number of arguments.
+if "$CI_CHANGED" "$BASE" "no-such-revision" >/dev/null 2>&1; then fail "a bad head: exited 0"; fi
+pass "a head that isn't a commit exits non-zero"
+if "$CI_CHANGED" "$BASE" >/dev/null 2>&1; then fail "one argument: exited 0"; fi
+pass "one argument exits non-zero"
