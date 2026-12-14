@@ -28,7 +28,13 @@ WORK="$BUILD/LaunchCheck"
 APP_ID=dev.kylejs.pillar
 WAIT=${PILLAR_LAUNCH_WAIT:-8}
 
-log() { echo "check-ios-launch: $*" >&2; }
+# Each line ends with the seconds since the line before and since the script started, so a log shows what each
+# step cost: "(+12 s, 40 s in all)".
+LAST_LOG=$SECONDS
+log() {
+  echo "check-ios-launch: $* (+$((SECONDS - LAST_LOG)) s, $SECONDS s in all)" >&2
+  LAST_LOG=$SECONDS
+}
 die() { echo "check-ios-launch: error: $*" >&2; exit 1; }
 
 [ $# = 1 ] && [ -n "$1" ] || die "usage: scripts/check-ios-launch <simulator UDID>"
@@ -94,19 +100,25 @@ log "ok: every framework the app loads is embedded"
 # --- 2. Launch ------------------------------------------------------------------------------------------------
 
 xcrun simctl boot "$SIM" 2>/dev/null || true
+log "boot asked for"
 xcrun simctl bootstatus "$SIM" -b >/dev/null
+log "the simulator has finished booting"
 
 # launch <name> <app>: installs the app, launches it and checks it is still running after $WAIT seconds.
 launch() {
   local name=$1 app=$2 out="$WORK/$1.log" launched pid=""
   xcrun simctl terminate "$SIM" "$APP_ID" 2>/dev/null || true
+  log "$name: terminated any running copy"
   xcrun simctl uninstall "$SIM" "$APP_ID" 2>/dev/null || true
+  log "$name: uninstalled any earlier copy"
   xcrun simctl install "$SIM" "$app"
+  log "$name: installed"
   rm -f "$out"
   # An app that dies in dyld either comes back with a process ID that is soon gone, or makes the launch itself
   # fail, depending on how fast it dies. Both fail the check.
   if launched=$(xcrun simctl launch --stdout="$out" --stderr="$out" "$SIM" "$APP_ID" 2>&1); then
     pid=${launched##*: }
+    log "$name: launched, process $pid"
     sleep "$WAIT"
   fi
   if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
