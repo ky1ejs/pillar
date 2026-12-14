@@ -2,13 +2,13 @@
 # PILLAR-113 diagnosis only, not for merging: samples what a booted simulator and the host are doing, so CI's log can
 # say what the minutes after a boot are spent on.
 #
-# Usage: scripts/sim-probe start UDID DIR   start sampling in the background (log stream, top, launchctl, crashes)
+# Usage: scripts/sim-probe start UDID DIR   start sampling in the background (top, launchctl, crashes)
 #        scripts/sim-probe wait-quiet DIR MAX  wait until the host is quiet for 3 samples in a row, or MAX seconds
 #        scripts/sim-probe stop DIR            stop sampling and print the summary
 #
 # Every sample prints one "probe:" line: seconds since start, load, CPU idle over a 10 s window, the busiest
 # processes in that window by name (the executable's basename, so a simulator daemon shows as itself, not "iOS"),
-# the simulator's log lines per process since the last sample, and the crash reports written since the start.
+# and the crash reports written since the start. Stopping reads the simulator's log of the last 5 minutes.
 set -uo pipefail
 
 log() { echo "sim-probe: $*" >&2; }
@@ -20,7 +20,7 @@ CRASH_DIR="$HOME/Library/Logs/DiagnosticReports"
 names() { ps -Ao pid=,comm= | awk '{pid=$1; $1=""; sub(/^ /, ""); n=split($0, p, "/"); print pid "\t" p[n]}'; }
 
 sample_loop() {
-  local udid=$1 dir=$2 start=$SECONDS i=0 quiet_run=0 log_seen=0
+  local udid=$1 dir=$2 start=$SECONDS i=0 quiet_run=0
   : >"$dir/samples.txt"
   while [ ! -f "$dir/stop" ]; do
     i=$((i + 1))
@@ -39,17 +39,10 @@ sample_loop() {
     # Accumulate CPU percent-samples per name for the summary.
     awk -F'\t' 'NR == FNR {name[$1] = $2; next} {print (name[$1] != "" ? name[$1] : "?") "\t" $2}' \
       "$dir/names.txt" "$dir/top-cur.txt" >>"$dir/cpu-by-name.txt"
-    # The simulator's log lines since the last sample, by process.
-    local loglines topl
-    loglines=$(wc -l <"$dir/simlog.txt" | tr -d ' ')
-    topl=$(tail -n +"$((log_seen + 1))" "$dir/simlog.txt" | head -n "$((loglines - log_seen))" \
-      | awk '$4 ~ /\[/ {p = $4; sub(/\[.*/, "", p); c[p]++} END {for (p in c) print c[p] "\t" p}' | sort -rn | head -6 \
-      | awk -F'\t' '{printf "%s%s %s", s, $2, $1; s = ", "}')
-    log_seen=$loglines
     local crashes procs
     crashes=$(find "$CRASH_DIR" -newer "$dir/started" -type f 2>/dev/null | wc -l | tr -d ' ')
     procs=$(wc -l <"$dir/names.txt" | tr -d ' ')
-    echo "probe: t=${t}s load=$load idle=${idle}% cpu=${total}%/$((NCPU * 100)) procs=$procs crashes=$crashes; busiest: ${busiest:-none}; sim log lines: ${topl:-none}" | tee -a "$dir/samples.txt" >&2
+    echo "probe: t=${t}s load=$load idle=${idle}% cpu=${total}%/$((NCPU * 100)) procs=$procs crashes=$crashes; busiest: ${busiest:-none}" | tee -a "$dir/samples.txt" >&2
     # Quiet: under 30% of the host's CPU used in the window.
     if [ "${total:-999}" -lt $((NCPU * 30)) ]; then quiet_run=$((quiet_run + 1)); else quiet_run=0; fi
     if [ "$quiet_run" -ge 3 ] && [ ! -f "$dir/quiet" ]; then echo "$t" >"$dir/quiet"; fi
@@ -70,8 +63,7 @@ case "${1:-}" in
     mkdir -p "$dir"
     rm -f "$dir/stop" "$dir/quiet" "$dir/cpu-by-name.txt"
     touch "$dir/started"
-    xcrun simctl spawn "$udid" log stream --style compact --level default >"$dir/simlog.txt" 2>&1 </dev/null &
-    echo $! >"$dir/logstream.pid"
+    echo "$udid" >"$dir/udid"
     sample_loop "$udid" "$dir" </dev/null &
     echo $! >"$dir/loop.pid"
     log "sampling simulator $udid into $dir"
@@ -88,9 +80,9 @@ case "${1:-}" in
   stop)
     dir=$2
     touch "$dir/stop"
-    kill "$(cat "$dir/logstream.pid")" 2>/dev/null || true
-    wait 2>/dev/null
-    sleep 2
+    # The simulator's log of the last 5 minutes, read once now: streaming it all along kept diagnosticd and log busy
+    # (run 49357681531), which is load of the probe's own.
+    xcrun simctl spawn "$(cat "$dir/udid")" log show --last 5m --style compact >"$dir/simlog.txt" 2>/dev/null || true
     log "summary: CPU by process name, summed over every sample (each sample is a 10 s window, % of one core):"
     awk -F'\t' '{s[$1] += $2} END {for (n in s) printf "%.0f\t%s\n", s[n], n}' "$dir/cpu-by-name.txt" | sort -rn | head -40 \
       | while IFS=$'\t' read -r v n; do echo "probe-summary: cpu $v $n" >&2; done
@@ -105,9 +97,7 @@ case "${1:-}" in
     log "summary: crash reports written since the start, by file name prefix:"
     find "$CRASH_DIR" -newer "$dir/started" -type f 2>/dev/null | sed -E 's#.*/##; s/[-_][0-9]{4}-.*//' | sort | uniq -c | sort -rn | head -20 \
       | while read -r line; do echo "probe-summary: crash $line" >&2; done
-    find "$HOME/Library/Developer/CoreSimulator/Devices" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | while read -r d; do
-      echo "probe-summary: device data $(du -sh "$d/data" 2>/dev/null | cut -f1) $(basename "$d")" >&2
-    done
+    echo "probe-summary: device data $(du -sh "$HOME/Library/Developer/CoreSimulator/Devices/$(cat "$dir/udid")/data" 2>/dev/null | cut -f1)" >&2
     ;;
   *) echo "usage: scripts/sim-probe start UDID DIR | wait-quiet DIR MAX | stop DIR" >&2; exit 2 ;;
 esac

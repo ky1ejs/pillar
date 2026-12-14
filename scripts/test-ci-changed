@@ -82,6 +82,7 @@ ios/App.swift|ios
 scripts/test-ios|ios
 scripts/generate-ios-project|ios
 scripts/check-ios-launch|ios
+scripts/slim-simulator|ios
 .xcode-version|ios
 scripts/test-scripts|
 scripts/test-ci-changed|

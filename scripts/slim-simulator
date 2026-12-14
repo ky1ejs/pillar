@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Turns off, for the rest of this boot, the simulator's background services that no test of the app needs and that
+# keep CI's 3-core runner busy after a boot (PILLAR-113). scripts/test-ios runs it right after `simctl boot`, before
+# it waits for the boot to finish, so most of them never start.
+#
+# Usage: scripts/slim-simulator UDID
+#
+# Each service is disabled (launchd won't start it, on demand or otherwise, until the simulator shuts down) and booted
+# out (stopped, if it is running). Nothing is written to the simulator's data: the next boot starts them all again.
+# A label the runtime doesn't have is skipped. The script never fails the run: a service it couldn't turn off costs
+# time, not correctness, and is logged.
+#
+# What run 49357681531 (iOS 27.1 simulator, xcode-27 runner) showed, and why no test needs each one:
+#   com.apple.apsd                 Apple Push. It can't reach Apple's push servers from the runner and retries without
+#                                  pause: 3.1 million log lines in 30 minutes, 30 to 40% of a core, and every client
+#                                  below logs each retry. The app's push code is tested against fakes
+#                                  (PillarTests/Push), and no test receives a real push.
+#   com.apple.identityservicesd    iMessage and FaceTime identity, an apsd client (79,000 log lines).
+#   com.apple.telephonyutilities.callservicesd, com.apple.remindd, com.apple.homed, com.apple.familycircled,
+#   com.apple.findmy.findmylocated, com.apple.financed, com.apple.ScreenTimeAgent, com.apple.SafariBookmarksSyncAgent,
+#   com.apple.ap.adprivacyd        apsd clients that logged its retries (18,000 to 57,000 lines each); the app uses
+#                                  none of calls, reminders, home, family, Find My, Wallet, Screen Time or Safari sync.
+#   com.apple.amsengagementd       App Store engagement: up to 74% of a core. The app uses no StoreKit.
+#   com.apple.intelligencetasksd   Apple Intelligence tasks: crashed 10 times, each crash a ReportCrash and
+#                                  symbolication run on the host.
+#   com.apple.intelligenceflowd, com.apple.intelligenceplatformd, com.apple.intelligencecontextd,
+#   com.apple.knowledgeconstructiond, com.apple.siriinferenced, com.apple.siriknowledged, com.apple.siriactionsd,
+#   com.apple.modelcatalogd, com.apple.ModelCatalogAgent, com.apple.assetsubscriptiond, com.apple.triald
+#                                  Apple Intelligence, Siri and their model and asset downloads. The app uses none.
+#   com.apple.spotlightknowledged, com.apple.spotlightknowledged.updater, com.apple.mediaanalysisd,
+#   com.apple.photoanalysisd       Spotlight's knowledge graph and photo and media analysis. The app indexes nothing
+#                                  in Spotlight and reads no photos.
+#   com.apple.healthappd, com.apple.healthcontentd, com.apple.fitcore, com.apple.fitnessintelligenced, com.apple.tipsd
+#                                  Health, Fitness and Tips. The app uses none.
+# Left on: SpringBoard and its wallpaper (PosterBoard), runningboardd, trustd, securityd, nsurlsessiond, logd and
+# diagnosticd, which apps and XCUITest need, and gamed and assistantd, which the mac studio's simulator slimming
+# (simslim) also keeps on because XCUITest launches wait on them.
+set -uo pipefail
+
+UDID=${1:?usage: scripts/slim-simulator UDID}
+
+SERVICES=(
+  com.apple.apsd
+  com.apple.identityservicesd
+  com.apple.telephonyutilities.callservicesd
+  com.apple.remindd
+  com.apple.homed
+  com.apple.familycircled
+  com.apple.findmy.findmylocated
+  com.apple.financed
+  com.apple.ScreenTimeAgent
+  com.apple.SafariBookmarksSyncAgent
+  com.apple.ap.adprivacyd
+  com.apple.amsengagementd
+  com.apple.intelligencetasksd
+  com.apple.intelligenceflowd
+  com.apple.intelligenceplatformd
+  com.apple.intelligencecontextd
+  com.apple.knowledgeconstructiond
+  com.apple.siriinferenced
+  com.apple.siriknowledged
+  com.apple.siriactionsd
+  com.apple.modelcatalogd
+  com.apple.ModelCatalogAgent
+  com.apple.assetsubscriptiond
+  com.apple.triald
+  com.apple.spotlightknowledged
+  com.apple.spotlightknowledged.updater
+  com.apple.mediaanalysisd
+  com.apple.photoanalysisd
+  com.apple.healthappd
+  com.apple.healthcontentd
+  com.apple.fitcore
+  com.apple.fitnessintelligenced
+  com.apple.tipsd
+)
+
+log() { echo "slim-simulator: $*" >&2; }
+
+# The system domain finds a service wherever it runs: launchctl resolves system/LABEL to the simulator user's domain
+# for the ones that run there (remindd and the like).
+start=$SECONDS
+results=$(mktemp -d)
+trap 'rm -rf "$results"' EXIT
+# One background job per service: each simctl call takes a fraction of a second, and many more on a busy runner.
+for label in "${SERVICES[@]}"; do
+  (
+    xcrun simctl spawn "$UDID" launchctl disable "system/$label" >/dev/null 2>&1 || true
+    # Boot-out fails for a service that isn't running, which is fine: disabled, it won't start.
+    xcrun simctl spawn "$UDID" launchctl bootout "system/$label" >/dev/null 2>&1 || true
+    if xcrun simctl spawn "$UDID" launchctl print "system/$label" >/dev/null 2>&1; then touch "$results/$label"; fi
+  ) &
+done
+wait
+left=()
+for label in "${SERVICES[@]}"; do
+  [ ! -e "$results/$label" ] || left+=("$label")
+done
+off=$((${#SERVICES[@]} - ${#left[@]}))
+log "turned off $off of ${#SERVICES[@]} services in $((SECONDS - start)) s${left[*]:+; still loaded: ${left[*]}}"
+exit 0

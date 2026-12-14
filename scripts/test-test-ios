@@ -55,9 +55,11 @@ chmod +x "$repo/scripts/check-ios-launch"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/generate-api"
 # PILLAR-113 diagnosis (temporary): a stand-in for the simulator probe.
 printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/sim-probe"
+# A stand-in for turning off the simulator's services, which records its call so the order below can be checked.
+printf '#!/usr/bin/env bash\necho slim-simulator >>"$CALLS"\n' >"$repo/scripts/slim-simulator"
 printf 'settings:\n  base:\n    IPHONEOS_DEPLOYMENT_TARGET: "18.0"\n' >"$repo/ios/project.yml"
 cp "$ROOT/ios/Package.resolved" "$repo/ios/"
-chmod +x "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api" "$repo/scripts/sim-probe"
+chmod +x "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api" "$repo/scripts/sim-probe" "$repo/scripts/slim-simulator"
 
 fake="$tmp/bin"
 mkdir -p "$fake"
@@ -185,8 +187,8 @@ pass "a passing run hashes the inputs, generates, builds the Release build in th
 
 # The tests are built before the simulator boots, which slows CI's build about threefold (PILLAR-111), and no test
 # starts before the boot has finished.
-order=$(grep -E '^(xcodebuild (build-for-testing|test-without-building)|simctl bootstatus)$' "$CALLS" | uniq | paste -sd, -)
-[ "$order" = "xcodebuild build-for-testing,simctl bootstatus,xcodebuild test-without-building" ] \
+order=$(grep -E '^(xcodebuild (build-for-testing|test-without-building)|slim-simulator|simctl bootstatus)$' "$CALLS" | uniq | paste -sd, -)
+[ "$order" = "xcodebuild build-for-testing,slim-simulator,simctl bootstatus,xcodebuild test-without-building" ] \
   || fail "a passing run built, booted and tested in the order $order"
 pass "a passing run builds, then boots the simulator and waits for it, then tests"
 
@@ -382,7 +384,7 @@ done
 # the UI tests' end nothing generates the project. The launch after the tests is a stand-in that records its call.
 race="$tmp/race"
 mkdir -p "$race/scripts" "$race/ios"
-cp "$repo/scripts/test-ios" "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api" "$repo/scripts/sim-probe" "$race/scripts/"
+cp "$repo/scripts/test-ios" "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api" "$repo/scripts/sim-probe" "$repo/scripts/slim-simulator" "$race/scripts/"
 cp "$ROOT/scripts/check-ios-launch" "$race/scripts/check-ios-launch.real"
 cat >"$race/scripts/check-ios-launch" <<'EOF'
 #!/usr/bin/env bash
