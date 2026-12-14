@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Tests scripts/check-ios-launch on Linux or macOS, against stand-ins for xcodebuild, xcrun simctl, otool and plutil:
+# that it passes a Release build that embeds every framework it loads and stays running with both configs, and
+# fails one that loads a framework it doesn't embed, one that dies after launch, and one whose launch fails. It
+# can't check what only the real tools do: that dyld stops an app missing a framework, or how long a simulator takes.
+#
+# Needs bash. scripts/test-scripts runs it. Exits 1 on the first failed check.
+#
+# The stand-ins are written in single quotes, to expand when they run.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+tmp="$(mktemp -d)"
+# The stand-in app's processes, each a sleep of its own, recorded by process ID so only they are stopped.
+cleanup() {
+  if [ -f "$tmp/pids" ]; then
+    while read -r p; do kill "$p" 2>/dev/null || true; done <"$tmp/pids"
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# A copy of check-ios-launch, a stand-in project generator and a Package.resolved.
+repo="$tmp/repo"
+mkdir -p "$repo/scripts" "$repo/ios"
+cp "$ROOT/scripts/check-ios-launch" "$repo/scripts/"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/generate-ios-project"
+chmod +x "$repo/scripts/generate-ios-project"
+cp "$ROOT/ios/Package.resolved" "$repo/ios/"
+
+fake="$tmp/bin"
+mkdir -p "$fake"
+export PATH="$fake:$PATH" FAKE="$tmp/fake" CALLS="$tmp/calls" PIDS="$tmp/pids" PILLAR_LAUNCH_WAIT=1
+
+# Builds a Pillar.app whose "binaries" are text files that the stand-in otool prints, as otool -L would print the
+# libraries a Mach-O file loads. The app loads GRDB by @rpath; $FAKE/embed says whether its Frameworks folder holds it.
+cat >"$fake/xcodebuild" <<'EOF'
+#!/usr/bin/env bash
+echo "xcodebuild $*" >>"$CALLS"
+dd=""
+while [ $# -gt 0 ]; do
+  [ "$1" = -derivedDataPath ] && dd=$2
+  shift
+done
+[ -n "$dd" ] || { echo "no -derivedDataPath" >&2; exit 1; }
+[ "$(cat "$FAKE/build")" = pass ] || { echo "error: the stand-in build failed"; exit 65; }
+app="$dd/Build/Products/Release-iphonesimulator/Pillar.app"
+rm -rf "$app"
+mkdir -p "$app/Frameworks"
+printf '%s:\n\t@rpath/GRDB-dynamic.framework/GRDB-dynamic (compatibility version 0.0.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n' \
+  "$app/Pillar" >"$app/Pillar"
+printf '<plist/>\n' >"$app/Info.plist"
+if [ "$(cat "$FAKE/embed")" = yes ]; then
+  mkdir -p "$app/Frameworks/GRDB-dynamic.framework"
+  printf 'GRDB-dynamic:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n' \
+    >"$app/Frameworks/GRDB-dynamic.framework/GRDB-dynamic"
+fi
+EOF
+
+# The text the stand-in xcodebuild wrote in place of a Mach-O file is what otool -L prints for it.
+cat >"$fake/otool" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = -L ] || exit 1
+cat "$2"
+EOF
+
+cat >"$fake/plutil" <<'EOF'
+#!/usr/bin/env bash
+echo "plutil $*" >>"$CALLS"
+EOF
+
+# simctl launch starts a stand-in app: one that keeps running ($FAKE/app is "stays"), one that has already exited
+# when the check looks ("dies"), or no process at all ("fails").
+cat >"$fake/xcrun" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = simctl ] || exit 1
+shift
+echo "simctl $*" >>"$CALLS"
+case "$1" in
+  boot | bootstatus | terminate | uninstall | install) exit 0 ;;
+  launch)
+    case "$(cat "$FAKE/app")" in
+      stays) sleep 60 </dev/null >/dev/null 2>&1 & ;;
+      dies) true </dev/null >/dev/null 2>&1 & ;;
+      fails) echo "An error was encountered processing the command (domain=FBSOpenApplicationServiceErrorDomain)" >&2; exit 4 ;;
+    esac
+    echo "$!" >>"$PIDS"
+    echo "dev.kylejs.pillar: $!" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$fake"/*
+
+# run <build> <embed> <app>: runs the check with the stand-ins set so; its status is in $status, its output in $out.
+run() {
+  rm -rf "$FAKE" "$repo/ios/build" && mkdir -p "$FAKE" && : >"$CALLS"
+  echo "$1" >"$FAKE/build"
+  echo "$2" >"$FAKE/embed"
+  echo "$3" >"$FAKE/app"
+  status=0
+  out=$("$repo/scripts/check-ios-launch" SIM-UDID 2>&1) || status=$?
+}
+
+# --- passes ---------------------------------------------------------------------------------------------------
+
+run pass yes stays
+[ "$status" = 0 ] || fail "a build that embeds what it loads and stays running exited $status: $out"
+grep -qF 'check-ios-launch: passed' <<<"$out" || fail "a passing check didn't say so: $out"
+grep -qF -- '-configuration Release' "$CALLS" || fail "the check didn't build the Release configuration: $(cat "$CALLS")"
+[ "$(grep -c '^simctl launch ' "$CALLS")" = 2 ] || fail "a passing check didn't launch the app twice: $(cat "$CALLS")"
+[ "$(grep -c '^simctl install ' "$CALLS")" = 2 ] || fail "a passing check didn't install the app twice: $(cat "$CALLS")"
+grep -qF 'ok: the Release build stays running with the stand-in config' <<<"$out" || fail "no stand-in launch: $out"
+grep -qF 'ok: the Release build stays running with the placeholder config' <<<"$out" || fail "no placeholder launch: $out"
+grep -qF 'PillarGoogleURLScheme -string pillar-sign-in-not-configured' "$CALLS" \
+  || fail "the placeholder launch didn't set the placeholder config: $(cat "$CALLS")"
+pass "a Release build that embeds every framework it loads and stays running passes, launched with both configs"
+
+# --- fails ----------------------------------------------------------------------------------------------------
+
+run pass no stays
+[ "$status" != 0 ] || fail "a build that loads a framework it doesn't embed passed: $out"
+grep -qF 'Pillar loads @rpath/GRDB-dynamic.framework/GRDB-dynamic, which the app doesn'"'"'t embed' <<<"$out" \
+  || fail "the check didn't name the framework the app doesn't embed: $out"
+grep -q '^simctl launch ' "$CALLS" && fail "the check launched an app that loads a framework it doesn't embed"
+pass "a Release build that loads a framework it doesn't embed fails, naming it"
+
+run pass yes dies
+[ "$status" != 0 ] || fail "an app that dies after launch passed: $out"
+grep -qF "the Release build with the stand-in config didn't stay running" <<<"$out" \
+  || fail "the check didn't say the app didn't stay running: $out"
+pass "an app that dies after launch fails"
+
+run pass yes fails
+[ "$status" != 0 ] || fail "an app whose launch fails passed: $out"
+grep -qF "didn't stay running" <<<"$out" || fail "the check didn't say the app didn't stay running: $out"
+grep -qF 'FBSOpenApplicationServiceErrorDomain' <<<"$out" || fail "the check didn't print simctl's error: $out"
+pass "an app whose launch fails fails, with simctl's error"
+
+run fail yes stays
+[ "$status" != 0 ] || fail "a failed build passed: $out"
+grep -qF 'the Release build failed' <<<"$out" || fail "the check didn't say the build failed: $out"
+pass "a failed Release build fails"
