@@ -6,7 +6,7 @@
 # When CI cancels a job, a test-ios that left xcodebuild running held the runner and the CI concurrency group
 # for minutes. It can't check that the real xcodebuild stops on SIGTERM as the stand-in does.
 #
-# Needs bash, jq and pgrep. scripts/test-scripts runs it. Exits 1 on the first failed check.
+# Needs bash, jq, pgrep and ps. scripts/test-scripts runs it. Exits 1 on the first failed check.
 #
 # The stand-ins are written in single quotes, to expand when they run.
 # shellcheck disable=SC2016
@@ -140,7 +140,16 @@ start() {
   set +m
 }
 
-alive() { kill -0 "$1" 2>/dev/null; }
+# Running, not a zombie: a stopped process whose parent was stopped too is reaped by whichever process adopts it,
+# which on a CI runner can come after the check, and kill -0 succeeds on a zombie.
+alive() {
+  kill -0 "$1" 2>/dev/null || return 1
+  local stat
+  stat=$(ps -o stat= -p "$1" 2>/dev/null || true)
+  [ -n "$stat" ] && [[ $stat != Z* ]]
+}
+# The named processes' state, for a failure message.
+states() { ps -o pid=,ppid=,stat=,comm= -p "$(IFS=,; echo "$*")" 2>/dev/null | tr '\n' ';' || true; }
 
 # --- a run's status -------------------------------------------------------------------------------------------
 
@@ -199,8 +208,9 @@ for tests in unit ui; do
   await_pids release.pid release-child.pid
   release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
   if alive "$release" || alive "$release_child"; then
+    left=$(states "$release" "$release_child")
     kill -KILL "$release" "$release_child" 2>/dev/null || true
-    fail "a run whose $tests tests failed left the background Release build running"
+    fail "a run whose $tests tests failed left the background Release build running: $left"
   fi
   grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a run whose $tests tests failed still launched the Release build"
   pass "failed $tests tests stop the background Release build and fail the run with their status"
