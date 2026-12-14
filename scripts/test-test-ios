@@ -87,8 +87,8 @@ EOF
 
 # Starts a child of its own, as the real one starts its build service, records both, then runs until stopped,
 # fails or passes as $FAKE/mode says. In hang-ui mode it passes the build and unit tests and runs until stopped in the
-# UI tests, while the Release build runs in the background; fail-unit and fail-ui fail only those tests, once the
-# Release build is under way. In record mode it records when each action begins and ends, makes a Pillar.app for the
+# UI tests, while the Release build runs in the background; fail-build, fail-unit and fail-ui fail only the tests'
+# build or those tests, once the Release build is under way. In record mode it records when each action begins and ends, makes a Pillar.app for the
 # Release build (build), and keeps the unit tests running until that build has ended, so every step of the background
 # build falls while the tests run.
 cat >"$fake/xcodebuild" <<'EOF'
@@ -111,8 +111,12 @@ case "$(cat "$FAKE/mode")" in
     exit 0 ;;
   fail) exit 65 ;;
   hang-ui) [[ "$*" == *-only-testing:PillarUITests* ]] || exit 0 ;;
-  fail-unit|fail-ui)
-    want=$([ "$(cat "$FAKE/mode")" = fail-unit ] && echo -skip-testing:PillarUITests || echo -only-testing:PillarUITests)
+  fail-build|fail-unit|fail-ui)
+    case "$(cat "$FAKE/mode")" in
+      fail-build) want=build-for-testing ;;
+      fail-unit) want=-skip-testing:PillarUITests ;;
+      fail-ui) want=-only-testing:PillarUITests ;;
+    esac
     [[ "$*" == *"$want"* ]] || exit 0
     # Fail only once the background Release build is under way, so the check sees it stopped, not unstarted.
     for _ in $(seq 100); do [ -s "$FAKE/release-child.pid" ] && break; sleep 0.1; done
@@ -200,7 +204,7 @@ status=0 && wait "$pid" || status=$?
 [ "$status" = 65 ] || fail "a failing run exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
 grep -qF 'test-ios: passed' "$tmp/out" && fail "a failing run said it passed"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a failing run left its simulator"
-grep -qE '^check-ios-launch (--build|SIM-UDID)' "$CALLS" && fail "a failing run still built or launched the Release build"
+grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a failing run still launched the Release build"
 pass "a failing run exits with xcodebuild's status and deletes its simulator"
 
 # Waits up to 10 seconds for each named file in $FAKE to have a process ID in it.
@@ -230,6 +234,23 @@ fi
 grep -qxF 'xcodebuild test-without-building' "$CALLS" && fail "a run whose simulator didn't boot still ran tests"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose simulator didn't boot left its simulator"
 pass "a simulator that doesn't finish booting fails the run, runs no test and stops the background Release build"
+
+# A tests' build that fails while the Release build beside it is still going: the run fails with its status, boots
+# nothing, runs no test, and stops the Release build rather than wait for it.
+start fail-build hang
+status=0 && wait "$pid" || status=$?
+[ "$status" = 65 ] || fail "a run whose tests' build failed exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
+await_pids release.pid release-child.pid
+release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
+if alive "$release" || alive "$release_child"; then
+  left=$(states "$release" "$release_child")
+  kill -KILL "$release" "$release_child" 2>/dev/null || true
+  fail "a run whose tests' build failed left the background Release build running: $left"
+fi
+grep -qxF 'simctl bootstatus' "$CALLS" && fail "a run whose tests' build failed still booted the simulator"
+grep -qxF 'xcodebuild test-without-building' "$CALLS" && fail "a run whose tests' build failed still ran tests"
+grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose tests' build failed left its simulator"
+pass "a failed tests' build stops the background Release build, boots nothing and fails the run with its status"
 
 # Unit or UI tests that fail while the Release build is still going: the run fails with their status at once, and
 # stops the build rather than wait for it.
