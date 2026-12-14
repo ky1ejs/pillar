@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Push Notifications. "development" is what a development profile carries; signing for the App Store
+	     replaces it with "production" from the distribution profile, which must carry the capability. -->
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
+</plist>

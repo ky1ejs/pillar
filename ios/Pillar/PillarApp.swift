@@ -10,6 +10,8 @@ struct PillarApp: App {
     @State private var network: NetworkMonitor
     /// Nil when the build has no service to send reports to; reporting is then off.
     private let bugger: Bugger?
+    @State private var push: PushRegistration?
+    @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     #if DEBUG
     @State private var uiTestScenarios: UITestScenarios?
     #endif
@@ -30,7 +32,10 @@ struct PillarApp: App {
                 environment: environment,
                 // The UI tests' scenario switch (`AppSession.replace`) waits for this to finish, so keep it
                 // finishing: a clear that never returns would stop every switch.
-                onSignOut: { await signOut.mail?.eraseAll() }
+                onSignOut: {
+                    await signOut.mail?.eraseAll()
+                    signOut.push?.signedOut()
+                }
             )
         }
         let session = AppSession(auth: makeAuth(arguments))
@@ -38,10 +43,16 @@ struct PillarApp: App {
         let mail = AppEnvironment.makeMail(arguments: arguments, environment: environment, tokens: session)
         signOut.mail = mail
         bugger = BugReporting.make(arguments: arguments, info: Bundle.main.infoDictionary ?? [:], environment: environment)
+        let push = Self.makePush(session: session, mail: mail, arguments: arguments, environment: environment)
+        signOut.push = push
+        _push = State(initialValue: push)
         _session = State(initialValue: session)
         _mail = State(initialValue: mail)
         // When the network returns, retry a refresh or a hand-off that waited on it.
-        _network = State(initialValue: NetworkMonitor { await session.auth.resume() })
+        _network = State(initialValue: NetworkMonitor {
+            await session.auth.resume()
+            push?.retry(isSignedIn: session.auth.isSignedIn)
+        })
         #if DEBUG
         let scenarios = UITestScenarios.listen(arguments: arguments) {
             await session.replace(with: makeAuth($0))
@@ -66,6 +77,10 @@ struct PillarApp: App {
             RootView(auth: auth, mail: mail)
                 .task { await auth.start() }
                 .onOpenURL { auth.handle($0) }
+                // A session in place (sign-in, or a launch that restores one): register for silent pushes.
+                .onChange(of: auth.isSignedIn, initial: true) { _, signedIn in
+                    if signedIn { push?.signedIn() } else { push?.retry(isSignedIn: false) }
+                }
                 // A new sign-in (a UI test's scenario switch) starts the views afresh, and runs its start().
                 .id(session.generation)
                 .environment(\.pillarAnimates, animatesUI)
@@ -106,6 +121,32 @@ struct PillarApp: App {
 @MainActor
 private final class SignOutRelay {
     var mail: MailModel?
+    var push: PushRegistration?
+}
+
+extension PillarApp {
+    /// The token hand-off and the silent-push sync, which `PushAppDelegate` reaches through `PushCoordinator`.
+    /// Nil where there is no service to register with.
+    @MainActor
+    fileprivate static func makePush(
+        session: AppSession, mail: MailModel, arguments: [String], environment: [String: String]
+    ) -> PushRegistration? {
+        guard let service = AppEnvironment.makePushService(
+            arguments: arguments, info: Bundle.main.infoDictionary ?? [:], environment: environment
+        ) else { return nil }
+        let registration = PushRegistration(
+            service: service,
+            startRegistering: { UIApplication.shared.registerForRemoteNotifications() },
+            stopRegistering: { UIApplication.shared.unregisterForRemoteNotifications() }
+        )
+        let handler = SilentPushHandler(syncer: mail.syncer) {
+            let auth = session.auth
+            await auth.start()
+            return auth.isSignedIn
+        }
+        PushCoordinator.current = PushCoordinator(registration: registration, handler: handler)
+        return registration
+    }
 }
 
 /// The Gmail client's tokens come from whichever sign-in the session holds now, so a UI test's scenario switch

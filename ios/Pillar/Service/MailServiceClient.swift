@@ -9,6 +9,11 @@ protocol MailServiceClient: Sendable {
     func postAuthCode(_ code: String) async throws(MailServiceError)
     /// `GET /v1/auth/status`: whether the service holds a working sign-in.
     func authStatus() async throws(MailServiceError) -> ServiceAuthStatus
+    /// `PUT /v1/devices/{id}`: registers this install's APNs token (hex) for pushes. `environment` is `sandbox` or
+    /// `production`. Registering the id again replaces its token.
+    func registerDevice(id: String, token: String, environment: String) async throws(MailServiceError)
+    /// `DELETE /v1/devices/{id}`: stops pushes to this install. Answers the same whether or not it was registered.
+    func unregisterDevice(id: String) async throws(MailServiceError)
 }
 
 /// The body of `GET /v1/auth/status`: the `AuthStatus` schema in api/openapi.yaml, as generated.
@@ -111,6 +116,37 @@ struct HTTPMailServiceClient: MailServiceClient {
             case .json(let status): return status
             }
         case .undocumented(let status, _):
+            throw .refused(status: status, reason: nil)
+        }
+    }
+
+    func registerDevice(id: String, token: String, environment: String) async throws(MailServiceError) {
+        // The token and environment are the service's to check; an unknown environment comes back as a 400.
+        let body = Components.Schemas.DeviceRegistration(
+            token: token, environment: .init(rawValue: environment) ?? .sandbox)
+        let output = try await call { try await client.putDevice(path: .init(id: id), body: .json(body)) }
+        switch output {
+        case .noContent: return
+        case .badRequest(let answer): throw refusal(400, try? answer.body.json)
+        case .contentTooLarge(let answer): throw refusal(413, try? answer.body.json)
+        case .unsupportedMediaType(let answer): throw refusal(415, try? answer.body.json)
+        case .internalServerError(let answer): throw refusal(500, try? answer.body.json)
+        case .serviceUnavailable(let answer): throw refusal(503, try? answer.body.json)
+        case .undocumented(let status, _):
+            if (200..<300).contains(status) { return }
+            throw .refused(status: status, reason: nil)
+        }
+    }
+
+    func unregisterDevice(id: String) async throws(MailServiceError) {
+        let output = try await call { try await client.deleteDevice(path: .init(id: id)) }
+        switch output {
+        case .noContent: return
+        case .badRequest(let answer): throw refusal(400, try? answer.body.json)
+        case .internalServerError(let answer): throw refusal(500, try? answer.body.json)
+        case .serviceUnavailable(let answer): throw refusal(503, try? answer.body.json)
+        case .undocumented(let status, _):
+            if (200..<300).contains(status) { return }
             throw .refused(status: status, reason: nil)
         }
     }

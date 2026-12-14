@@ -282,6 +282,9 @@ final class AuthModel {
     @ObservationIgnored private let onSignOut: SignOutHook
     @ObservationIgnored private let clock: AuthClock
     @ObservationIgnored private var started = false
+    /// The first `start()` has returned; until then a second caller waits in `startWaiters`.
+    @ObservationIgnored private var startEnded = false
+    @ObservationIgnored private var startWaiters: [CheckedContinuation<Void, Never>] = []
     /// Bumped by each new code and by every end of an owed code that isn't its own answer (the deadline, a failed
     /// Link, the SDK holding another account, sign-out); work of an older generation does nothing.
     @ObservationIgnored private var generation = 0
@@ -346,10 +349,20 @@ final class AuthModel {
     var hasScheduledRetry: Bool { retryWork != nil }
     #endif
 
-    /// Restores the last session, then deals with a code still owed to the service. Runs once per launch.
+    /// Restores the last session, then deals with a code still owed to the service. Runs once per launch; a
+    /// later caller (a silent push that launched the app) waits for that run to end rather than reading `.starting`.
     func start() async {
-        guard !started else { return }
+        guard !started else {
+            if !startEnded { await withCheckedContinuation { startWaiters.append($0) } }
+            return
+        }
         started = true
+        defer {
+            startEnded = true
+            let waiters = startWaiters
+            startWaiters = []
+            waiters.forEach { $0.resume() }
+        }
         if case .notConfigured(let problem) = setup {
             state = .notConfigured(problem)
             return

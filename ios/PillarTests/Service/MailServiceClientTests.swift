@@ -61,6 +61,38 @@ struct MailServiceClientTests {
         #expect(body == ["code": "4/0abc-code"])
     }
 
+    @Test func putsTheDeviceTokenUnderTheInstallID() async throws {
+        let transport = StubTransport(status: 204, contentType: nil)
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        let token = String(repeating: "ab", count: 32)
+        try await client.registerDevice(id: "install-1", token: token, environment: "production")
+
+        let sent = try #require(transport.requests.first)
+        #expect(sent.request.method == .put)
+        #expect(sent.request.path == "/v1/devices/install-1")
+        let body = try JSONSerialization.jsonObject(with: try #require(sent.body)) as? [String: String]
+        #expect(body == ["token": token, "environment": "production"])
+    }
+
+    @Test func deletesTheDevice() async throws {
+        let transport = StubTransport(status: 204, contentType: nil)
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        try await client.unregisterDevice(id: "install-1")
+        let sent = try #require(transport.requests.first)
+        #expect(sent.request.method == .delete)
+        #expect(sent.request.path == "/v1/devices/install-1")
+    }
+
+    @Test func aRefusedDeviceCallCarriesTheReasonAndNoAnswerIsUnreachable() async {
+        let refused = HTTPMailServiceClient(
+            baseURL: base, transport: StubTransport(status: 400, body: #"{"error": "bad_token"}"#))
+        await #expect(throws: MailServiceError.refused(status: 400, reason: "bad_token")) {
+            try await refused.registerDevice(id: "i", token: "zz", environment: "sandbox")
+        }
+        let down = HTTPMailServiceClient(baseURL: base, transport: StubTransport(failure: URLError(.cannotConnectToHost)))
+        await #expect(throws: MailServiceError.unreachable) { try await down.unregisterDevice(id: "i") }
+    }
+
     @Test func aTakenCodeNeedsNoBody() async throws {
         let client = HTTPMailServiceClient(baseURL: base, transport: StubTransport(status: 200))
         try await client.postAuthCode("code")
