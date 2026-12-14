@@ -266,6 +266,15 @@ run_tests() {
     die "the simulator \"$SIM_NAME\" didn't finish booting."
   fi
 
+  # PILLAR-113 diagnosis (temporary): sample the simulator from its boot, wait until the host is quiet, then test.
+  local probe="$BUILD/sim-probe"
+  log "booted after $((SECONDS - start)) s since the build began"
+  "$ROOT/scripts/sim-probe" start "$SIM_UDID" "$probe"
+  local quiet_start=$SECONDS
+  "$ROOT/scripts/sim-probe" wait-quiet "$probe" 1500
+  log "waited $((SECONDS - quiet_start)) s for the host to go quiet after the boot"
+  local unit_start=$SECONDS
+
   # Unit tests run once: a failure there is real. The UI tests drive the app through the runner's simulator and can
   # fail to launch or terminate it with no assertion of their own failing, so they get one retry: a test that fails
   # twice still fails the run.
@@ -278,11 +287,16 @@ run_tests() {
     return "$unit_status"
   fi
 
+  log "unit tests took $((SECONDS - unit_start)) s"
+  local ui_start=$SECONDS
   log "UI tests (a failed test is retried once)"
   # A test that fails both runs makes xcodebuild exit non-zero; keep the status so the retry report below still prints.
   local ui_status=0
   run_xcodebuild test-without-building -resultBundlePath "$UI_RESULT" -only-testing:PillarUITests \
     -retry-tests-on-failure -test-iterations 2 || ui_status=$?
+
+  log "UI tests took $((SECONDS - ui_start)) s"
+  "$ROOT/scripts/sim-probe" stop "$probe"
 
   # Failed tests fail the job whatever the build does, so stop the build rather than wait for it. Otherwise wait,
   # and a failed Release build, or one that loads a framework it doesn't embed, fails the run with its status.

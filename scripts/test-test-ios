@@ -53,9 +53,11 @@ EOF
 chmod +x "$repo/scripts/check-ios-launch"
 # A stand-in for the generated API code's check; scripts/test-generate-api tests the real one.
 printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/generate-api"
+# PILLAR-113 diagnosis (temporary): a stand-in for the simulator probe.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/sim-probe"
 printf 'settings:\n  base:\n    IPHONEOS_DEPLOYMENT_TARGET: "18.0"\n' >"$repo/ios/project.yml"
 cp "$ROOT/ios/Package.resolved" "$repo/ios/"
-chmod +x "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api"
+chmod +x "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api" "$repo/scripts/sim-probe"
 
 fake="$tmp/bin"
 mkdir -p "$fake"
@@ -380,7 +382,7 @@ done
 # the UI tests' end nothing generates the project. The launch after the tests is a stand-in that records its call.
 race="$tmp/race"
 mkdir -p "$race/scripts" "$race/ios"
-cp "$repo/scripts/test-ios" "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api" "$race/scripts/"
+cp "$repo/scripts/test-ios" "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api" "$repo/scripts/sim-probe" "$race/scripts/"
 cp "$ROOT/scripts/check-ios-launch" "$race/scripts/check-ios-launch.real"
 cat >"$race/scripts/check-ios-launch" <<'EOF'
 #!/usr/bin/env bash
