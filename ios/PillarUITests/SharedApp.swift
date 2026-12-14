@@ -12,6 +12,7 @@ enum SharedApp {
     static let scenarioPrefix = "dev.kylejs.pillar.ui-tests.scenario."
     static let labelID = "ui-test-scenario"
     static let releaseName = "dev.kylejs.pillar.ui-tests.release-gmail"
+    static let quitName = "dev.kylejs.pillar.ui-tests.quit"
 
     private static var app: XCUIApplication?
     /// Switches since the launch, as the app counts them.
@@ -58,6 +59,13 @@ enum SharedApp {
     /// Lets the fake Gmail's held answers go (its `held` and `arriving-held` modes), and every later one at once.
     static func releaseGmail() {
         post(releaseName)
+    }
+
+    /// Ends the running app: it quits when asked, which is quicker than XCTest's `terminate()`. Falls back to
+    /// `terminate()` if it is still running after a few seconds.
+    static func quit(_ app: XCUIApplication) {
+        post(quitName)
+        if !eventually(within: 5, { app.state == .notRunning }) { app.terminate() }
     }
 
     private static func post(_ name: String) {

@@ -119,7 +119,7 @@ final class InboxTests: XCTestCase {
     func testACachedInboxOpensAndReadsOffline() throws {
         let first = start(auth: "signed-in", gmail: "fixture")
         XCTAssertTrue(element(first, "inbox-row-t-garden").appears(within: 15))
-        first.terminate()
+        SharedApp.quit(first)
 
         // A cold launch, the one test that needs its own: the app times it from the process's start. The tests
         // after this one share it.
