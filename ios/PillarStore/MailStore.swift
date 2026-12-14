@@ -4,8 +4,8 @@ import GRDB
 /// The app's local mail store: a SQLite database of threads, messages, labels, the Gmail history id and an
 /// unfinished full sync's progress.
 ///
-/// Views read it through GRDB value observations (`MailStore.inbox`, `MailStore.thread(id:)`, `MailStore.labels`)
-/// started on `reader`. The sync engine writes it through `apply(_:)` and the other methods here, each one a
+/// Views read it through GRDB value observations (`MailStore.inbox`, `MailStore.threadMessages(id:)`) started on
+/// `reader`. The sync engine writes it through `apply(_:)` and the other methods here, each one a
 /// single transaction. The store has no network code and no UI.
 public final class MailStore: Sendable {
     private let writer: any DatabaseWriter
@@ -161,12 +161,6 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Stores a message's fetched body parts, in order, replacing any stored before. Throws if the store doesn't
-    /// have the message.
-    public func saveBodyParts(_ parts: [MessagePart], messageID: String) throws {
-        try writer.write { db in try replaceBodyParts(parts, messageID: messageID, db) }
-    }
-
     /// Deletes every thread, message, label, the history id and any unfinished full sync's progress, as on
     /// sign-out. The next sync is a full one from the start. Safe to run more than once.
     public func eraseAll() throws {
@@ -249,11 +243,6 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// A message's stored body parts in order; empty if its body hasn't been fetched.
-    public func bodyParts(messageID: String) throws -> [MessagePart] {
-        try reader.read { db in try Self.fetchBodyParts(messageID, db) }
-    }
-
     // MARK: Observations
 
     /// The inbox: every thread with a message labelled `INBOX`, newest message first. Start it on `reader`, for
@@ -262,24 +251,14 @@ public final class MailStore: Sendable {
         ValueObservation.tracking(InboxThread.fetchInbox)
     }
 
-    /// One thread's messages, oldest first, leaving out trashed, spam and draft messages. Empty when the store
-    /// has no such thread.
-    public static func thread(id threadID: String) -> ValueObservation<ValueReducers.Fetch<[Message]>> {
-        ValueObservation.tracking { db in try fetchThreadMessages(threadID, db) }
-    }
-
-    /// One thread's messages as `thread(id:)` gives them, each with its stored body parts, for the thread view.
+    /// One thread's messages, oldest first, leaving out trashed, spam and draft messages, each with its stored
+    /// body parts, for the thread view. Empty when the store has no such thread.
     public static func threadMessages(id threadID: String) -> ValueObservation<ValueReducers.Fetch<[ThreadMessage]>> {
         ValueObservation.tracking { db in
             try fetchThreadMessages(threadID, db).map {
                 ThreadMessage(message: $0, bodyParts: try fetchBodyParts($0.id, db))
             }
         }
-    }
-
-    /// The stored labels, by name.
-    public static var labels: ValueObservation<ValueReducers.Fetch<[Label]>> {
-        ValueObservation.tracking { db in try Label.order(Column("name")).fetchAll(db) }
     }
 
     // MARK: Helpers

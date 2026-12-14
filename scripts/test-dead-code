@@ -4,6 +4,11 @@
 # fails naming an unreachable function and passes once that function is deleted, that functions only tests reach
 # and generated files aren't reported, and that a module deadcode can't load fails rather than passes.
 #
+# The app's check is tested on stand-ins for xcodebuild, Periphery and curl, so it runs anywhere and in seconds: how
+# the script picks its Periphery, what it passes to the build and the scan, and how it reads their results. That
+# Periphery itself finds an unused declaration in the app takes a real run, `scripts/dead-code ios`, which CI's
+# dead-code-ios job makes on a macOS runner.
+#
 # Needs bash and Go (the release api/go.mod names, which Go fetches by itself), and the network the first time, to
 # fetch deadcode. CI's dead-code-service job runs it, and scripts/test-scripts where Go is on PATH. On the mac
 # studio run `nix shell nixpkgs#go -c scripts/test-dead-code`. Exits 1 on the first failed check.
@@ -67,7 +72,55 @@ package main
 func unreachable() {}
 EOF
 
-run() { "$repo/scripts/dead-code" "$@" >"$tmp/out" 2>"$tmp/err"; }
+# The app: just enough of ios/ for the script to start, and stand-ins on PATH for the tools it runs. Each stand-in
+# appends its arguments to a file. xcodebuild writes the index store folder, or fails when $tmp/xcodebuild.status
+# isn't 0; periphery prints $tmp/periphery.out and exits with $tmp/periphery.status; curl writes a file that isn't
+# the pinned release.
+PINNED=$(sed -n 's/^PERIPHERY_VERSION=//p' "$ROOT/scripts/dead-code")
+[ -n "$PINNED" ] || fail "scripts/dead-code has no PERIPHERY_VERSION line"
+mkdir -p "$repo/ios" "$tmp/bin"
+echo 'name: Fixture' >"$repo/ios/project.yml"
+echo '{}' >"$repo/ios/Package.resolved"
+echo 'project: Fixture.xcodeproj' >"$repo/ios/.periphery.yml"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/generate-ios-project"
+cat >"$tmp/bin/xcodebuild" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$tmp/xcodebuild.args"
+[ "\$(cat "$tmp/xcodebuild.status")" = 0 ] || { echo "Fixture.swift:1:1: error: it doesn't build"; exit 65; }
+while [ "\$#" -gt 0 ]; do
+  if [ "\$1" = -derivedDataPath ]; then mkdir -p "\$2/Index.noindex/DataStore" "\$2/Build"; fi
+  shift
+done
+EOF
+cat >"$tmp/bin/periphery" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = version ]; then cat "$tmp/periphery.version"; exit 0; fi
+echo "\$*" >>"$tmp/periphery.args"
+cat "$tmp/periphery.out"
+exit "\$(cat "$tmp/periphery.status")"
+EOF
+cat >"$tmp/bin/curl" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$tmp/curl.args"
+while [ "\$#" -gt 0 ]; do
+  if [ "\$1" = --output ]; then echo "not the release" >"\$2"; fi
+  shift
+done
+EOF
+chmod +x "$repo/scripts/generate-ios-project" "$tmp/bin/xcodebuild" "$tmp/bin/periphery" "$tmp/bin/curl"
+echo "$PINNED" >"$tmp/periphery.version"
+echo 0 >"$tmp/xcodebuild.status"
+: >"$tmp/periphery.out"
+echo 0 >"$tmp/periphery.status"
+# Empties the records of what the stand-ins were given.
+forget_calls() { : >"$tmp/xcodebuild.args"; : >"$tmp/periphery.args"; : >"$tmp/curl.args"; }
+forget_calls
+
+# CI and PILLAR_FETCH_PERIPHERY are cleared, so a run on CI tests the same paths as a local one; a test that needs
+# one sets it.
+run() {
+  env -u CI -u PILLAR_FETCH_PERIPHERY PATH="$tmp/bin:$PATH" "$repo/scripts/dead-code" "$@" >"$tmp/out" 2>"$tmp/err"
+}
 
 status=0; run service || status=$?
 [ "$status" = 1 ] || fail "with an unreachable function: exited $status, want 1: $(cat "$tmp/err")"
@@ -88,7 +141,7 @@ run service || fail "once the function is deleted: exited non-zero: $(cat "$tmp/
 grep -q 'service: no dead code' "$tmp/out" || fail "once the function is deleted: no pass message"
 pass "once the unreachable function is deleted it passes"
 
-status=0; run ios || status=$?
+status=0; run android || status=$?
 [ "$status" = 2 ] || fail "an unknown platform: exited $status, want 2"
 status=0; run service service || status=$?
 [ "$status" = 2 ] || fail "two arguments: exited $status, want 2"
@@ -99,3 +152,79 @@ echo 'package main; func broken() {' >broken.go
 status=0; run service || status=$?
 [ "$status" = 2 ] || fail "a module that doesn't load: exited $status, want 2"
 pass "a module deadcode can't load exits 2"
+rm broken.go
+
+# --- The app ---------------------------------------------------------------------------------------------------
+
+forget_calls
+run ios || fail "the app, with nothing unused: exited non-zero: $(cat "$tmp/err")"
+grep -q 'ios: no dead code' "$tmp/out" || fail "the app, with nothing unused: no pass message"
+pass "the app with nothing unused passes"
+for want in ' -configuration Release ' "generic/platform=iOS Simulator" ' COMPILER_INDEX_STORE_ENABLE=YES' \
+  ' CODE_SIGNING_ALLOWED=NO ' ' -onlyUsePackageVersionsFromResolvedFile '; do
+  grep -q -e "$want" "$tmp/xcodebuild.args" || fail "the build wasn't given '$want': $(cat "$tmp/xcodebuild.args")"
+done
+pass "it builds Release for any simulator, unsigned, with the index store on and the pinned packages"
+for want in '^scan ' ' --config .periphery.yml ' ' --skip-build ' ' --strict ' \
+  " --index-store-path $repo/ios/build/DeadCode/DerivedData/Index.noindex/DataStore "; do
+  grep -q -e "$want" "$tmp/periphery.args" || fail "the scan wasn't given '$want': $(cat "$tmp/periphery.args")"
+done
+pass "it scans that build's index store with the config, strictly, without Periphery's own build"
+[ ! -s "$tmp/curl.args" ] || fail "it downloaded Periphery though the one on PATH is the pinned release"
+pass "the periphery on PATH is used when it is the pinned release"
+
+# An earlier build's index units are removed before the build, so they can't be scanned.
+touch "$repo/ios/build/DeadCode/DerivedData/Index.noindex/DataStore/stale-unit"
+run ios || fail "a second run: exited non-zero: $(cat "$tmp/err")"
+[ ! -e "$repo/ios/build/DeadCode/DerivedData/Index.noindex/DataStore/stale-unit" ] ||
+  fail "an earlier build's index store was left in place"
+pass "an earlier build's index store is removed first"
+
+printf '%s\n' "Pillar/Dead.swift:3:10: warning: Unused function 'neverCalled()'" 'error: Found 1 issue.' >"$tmp/periphery.out"
+echo 1 >"$tmp/periphery.status"
+status=0; run ios || status=$?
+[ "$status" = 1 ] || fail "the app, with an unused function: exited $status, want 1: $(cat "$tmp/err")"
+grep -q "^ios/Pillar/Dead.swift:3:10: warning: Unused function 'neverCalled()'\$" "$tmp/err" ||
+  fail "the app, with an unused function: it isn't named: $(cat "$tmp/err")"
+pass "an unused declaration in the app fails the check, named with its file and line"
+
+# With no argument both platforms run, and the exit is the worst of them.
+status=0; run || status=$?
+[ "$status" = 1 ] || fail "with no argument and dead code in the app only: exited $status, want 1: $(cat "$tmp/err")"
+grep -q 'service: no dead code' "$tmp/out" || fail "with no argument: the service wasn't checked"
+pass "with no argument it checks the service and the app"
+
+# Periphery exits 1 for its own errors too: without a finding, that is the checker failing, not dead code.
+echo 'error: No such scheme' >"$tmp/periphery.out"
+status=0; run ios || status=$?
+[ "$status" = 2 ] || fail "Periphery failing without a finding: exited $status, want 2"
+grep -q 'No such scheme' "$tmp/err" || fail "Periphery failing: its error isn't shown: $(cat "$tmp/err")"
+pass "Periphery failing without a finding exits 2 and shows its error"
+
+: >"$tmp/periphery.out"; echo 0 >"$tmp/periphery.status"
+echo 65 >"$tmp/xcodebuild.status"
+status=0; run ios || status=$?
+[ "$status" = 2 ] || fail "a build that fails: exited $status, want 2"
+grep -q "it doesn't build" "$tmp/err" || fail "a build that fails: its error isn't shown: $(cat "$tmp/err")"
+echo 0 >"$tmp/xcodebuild.status"
+pass "a build that fails exits 2 and shows its errors"
+
+# Another release on PATH isn't used: the pinned one is fetched, and a download that isn't it is refused. The same
+# on CI and with PILLAR_FETCH_PERIPHERY=1, whatever is on PATH.
+fetch_refused() {
+  local name=$1; shift
+  forget_calls
+  status=0; env "$@" PATH="$tmp/bin:$PATH" "$repo/scripts/dead-code" ios >"$tmp/out" 2>"$tmp/err" || status=$?
+  [ "$status" = 2 ] || fail "$name: exited $status, want 2: $(cat "$tmp/err")"
+  grep -q "releases/download/$PINNED/periphery-$PINNED-macos-arm64.zip" "$tmp/curl.args" ||
+    fail "$name: it didn't download the pinned release"
+  grep -q 'has SHA-256 .*, expected ' "$tmp/err" || fail "$name: no SHA-256 error: $(cat "$tmp/err")"
+  [ ! -s "$tmp/periphery.args" ] || fail "$name: it scanned anyway"
+  [ -z "$(ls "$repo/ios/build/tools" 2>/dev/null)" ] || fail "$name: the refused download was kept"
+  pass "$name: the pinned release is downloaded, and a download with another SHA-256 is refused"
+}
+echo 3.6.0 >"$tmp/periphery.version"
+fetch_refused "another Periphery on PATH" -u CI -u PILLAR_FETCH_PERIPHERY
+echo "$PINNED" >"$tmp/periphery.version"
+fetch_refused "on CI" -u PILLAR_FETCH_PERIPHERY CI=true
+fetch_refused "with PILLAR_FETCH_PERIPHERY=1" -u CI PILLAR_FETCH_PERIPHERY=1

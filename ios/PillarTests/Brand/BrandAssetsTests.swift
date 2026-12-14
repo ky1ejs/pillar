@@ -2,9 +2,16 @@ import Testing
 import UIKit
 @testable import Pillar
 
+/// Every colour set in the catalogue, by name, including those no view uses yet (`TintPressed`, `Separator`,
+/// `Flag`).
+private let colorSetNames = [
+    "Background", "Surface", "TextPrimary", "TextSecondary", "AccentColor", "TintFill", "TintPressed", "OnTint",
+    "Error", "Separator", "Flag",
+]
+
 @MainActor
 struct BrandAssetsTests {
-    @Test(arguments: Theme.colorSetNames)
+    @Test(arguments: colorSetNames)
     func everyThemeColourIsInTheCatalogue(name: String) {
         #expect(UIColor(named: name) != nil)
     }

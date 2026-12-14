@@ -341,10 +341,10 @@ final class AuthModel {
     var keepsSecretsInTheAppKeychain: Bool {
         (secrets as? KeychainSecretStore)?.service == KeychainSecretStore.appService
     }
-    #endif
 
     /// Whether a retry of the owed code is scheduled. For tests.
     var hasScheduledRetry: Bool { retryWork != nil }
+    #endif
 
     /// Restores the last session, then deals with a code still owed to the service. Runs once per launch.
     func start() async {

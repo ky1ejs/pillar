@@ -1,0 +1,27 @@
+# Periphery: unused Swift declarations in the app and its two frameworks. scripts/dead-code ios runs it (decision
+# 0046); don't run `periphery scan` by hand, which builds Debug and reports the #if DEBUG code as unused.
+#
+# What a finding means and what to do with it:
+# - Nothing the app ships uses the declaration: delete it.
+# - Only tests use it: move it into the tests, or, for a hook a test needs inside the app's code, wrap it in
+#   #if DEBUG. The tests build Debug; the scan reads a Release build, which doesn't compile it.
+# - Only #Preview blocks or the Debug-only fakes use it: wrap it in #if DEBUG.
+# - It is used where Periphery can't see (the runtime, a synthesised conformance, an object held only to keep it
+#   alive): put `// periphery:ignore - <the reason>` on the line above it. Nothing else is silenced.
+
+project: Pillar.xcodeproj
+# The scheme whose targets ship: the app, PillarStore and PillarSync.
+schemes:
+  - Pillar
+# scripts/dead-code builds Release first and passes the index store.
+skip_build: true
+# The test targets aren't in the Release build; this keeps a stray index unit of one out of the scan.
+exclude_tests: true
+# One finding a line, as file:line:column: warning: text. scripts/dead-code reads that shape.
+format: xcode
+# Not set: retain_public. PillarStore and PillarSync are imported only by the app and each other, all in this
+# scan, so a public declaration nothing here uses is dead like any other.
+
+# Code nobody deletes from by hand: the mail service's client, which scripts/generate-api writes (decision 0040).
+report_exclude:
+  - 'Pillar/Service/Generated/**'

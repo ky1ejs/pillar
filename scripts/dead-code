@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
-# Fails on dead code (decision 0043). CI's dead-code-service job runs it; run it locally the same way. On the mac
-# studio Go is not on PATH: run `nix shell nixpkgs#go -c scripts/dead-code service`.
+# Fails on dead code (decisions 0043 and 0046). CI's dead-code-service and dead-code-ios jobs run it; run it locally
+# the same way. On the mac studio Go is not on PATH: run `nix shell nixpkgs#go -c scripts/dead-code service`.
 #
 #   scripts/dead-code            checks every platform below
 #   scripts/dead-code service    checks the Go service
+#   scripts/dead-code ios        checks the iOS app
 #
 # Exits 1 when it finds dead code, listing each finding, and 2 when a checker can't run or the usage is wrong.
 # Delete what it finds. Silence a finding only where the code is used in a way the checker can't see, with the
 # reason beside it.
 #
-# Each platform is a function named dead_code_<platform>, listed in `platforms`. Add the app as another.
+# Environment, for the app's check:
+#   PILLAR_FETCH_PERIPHERY  Set to 1 to use the pinned Periphery release from ios/build/tools even if the periphery
+#                           on PATH is that release.
+#
+# Each platform is a function named dead_code_<platform>, listed in `platforms`.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-platforms=(service)
+platforms=(service ios)
 
 # The Go team's deadcode, pinned as a tool in api/go.mod beside oapi-codegen, so neither it nor its dependencies
 # reach service/go.mod or the service binary. `go tool -n` builds it and prints its path, so it can run in
@@ -36,6 +41,121 @@ dead_code_service() {
     return 1
   fi
   echo "service: no dead code."
+}
+
+# Periphery, for the app. The release and the SHA-256 of its macos-arm64 zip move together, from the fork's release
+# page. agoodkind/periphery is the maintained fork of peripheryapp/periphery, which is archived (decision 0046).
+PERIPHERY_VERSION=3.9.12-agoodkind.1
+PERIPHERY_SHA256=5ac86b08e6535ab8b6ef7f48b161949f9ce6cd3b3101f71fa233ec0d234e5445
+PERIPHERY_URL="https://github.com/agoodkind/periphery/releases/download/${PERIPHERY_VERSION}/periphery-${PERIPHERY_VERSION}-macos-arm64.zip"
+
+# Prints the path of the pinned Periphery, fetching it into ios/build/tools when it isn't there: the release's zip,
+# checked against the SHA-256 above. The binary loads libIndexStore.dylib from its own folder, so the whole folder
+# is kept and the binary runs from inside it. Nothing is installed outside the repo.
+# Called by dead_code_ios, which is itself called through "dead_code_$p" below.
+# shellcheck disable=SC2329
+fetch_periphery() {
+  local dir="$root/ios/build/tools/periphery-$PERIPHERY_VERSION"
+  local bin="$dir/periphery-$PERIPHERY_VERSION/periphery"
+  if [ ! -x "$bin" ]; then
+    echo "ios: fetching Periphery $PERIPHERY_VERSION" >&2
+    rm -rf "$dir"
+    mkdir -p "$dir" || return 2
+    curl --fail --silent --show-error --location --retry 3 --output "$dir/periphery.zip" "$PERIPHERY_URL" ||
+      { rm -rf "$dir"; echo "ios: couldn't download Periphery $PERIPHERY_VERSION." >&2; return 2; }
+    local actual
+    actual=$(shasum -a 256 "$dir/periphery.zip" | awk '{print $1}')
+    if [ "$actual" != "$PERIPHERY_SHA256" ]; then
+      rm -rf "$dir"
+      echo "ios: the Periphery $PERIPHERY_VERSION download has SHA-256 $actual, expected $PERIPHERY_SHA256." >&2
+      return 2
+    fi
+    unzip -q "$dir/periphery.zip" -d "$dir" && rm "$dir/periphery.zip" && [ -x "$bin" ] ||
+      { rm -rf "$dir"; echo "ios: the Periphery $PERIPHERY_VERSION archive has no periphery binary." >&2; return 2; }
+  fi
+  echo "$bin"
+}
+
+# Periphery over the app and its two frameworks (ios/.periphery.yml), the way Cut runs it: on the index store of a
+# clean Release build, never Periphery's own build. Periphery builds Debug, which compiles the #if DEBUG code (the
+# fakes, the test hooks and the #Preview helpers) whose users it can't all see, and reports it as unused. In Release
+# that code isn't compiled, so what is left unused is dead. The test targets aren't built or scanned, so code only
+# tests use counts as dead too: delete it, move it into the tests, or wrap a test hook in #if DEBUG.
+#
+# Periphery: on CI (CI=true), or with PILLAR_FETCH_PERIPHERY=1, always the pinned release, fetched as above.
+# Otherwise the periphery on PATH when it is that release, and the fetched one when it is another or there is
+# none, since other releases report different code.
+#
+# The build is for any simulator (no simulator is created or booted), unsigned, with the Swift packages pinned by
+# ios/Package.resolved as scripts/test-ios builds them. Its output goes in ios/build/DeadCode, which git ignores.
+# The Build and Index folders are removed first, so the index store holds this Release build only: units left by
+# an earlier build, or of deleted files, would be scanned too. The package checkouts are kept.
+#
+# Each step checks its own failure, as dead_code_service does. Called through "dead_code_$p" below.
+# shellcheck disable=SC2329
+dead_code_ios() {
+  local ios="$root/ios" work="$root/ios/build/DeadCode" periphery tool version found status
+  [ -f "$ios/project.yml" ] || { echo "ios: there is no ios/project.yml." >&2; return 2; }
+  for tool in xcodebuild curl shasum unzip; do
+    command -v "$tool" >/dev/null || { echo "ios: $tool isn't on PATH." >&2; return 2; }
+  done
+
+  periphery=""
+  if [ "${PILLAR_FETCH_PERIPHERY:-0}" != 1 ] && [ "${CI:-}" != true ] && command -v periphery >/dev/null; then
+    version=$(periphery version 2>/dev/null) || version=""
+    if [ "$version" = "$PERIPHERY_VERSION" ]; then
+      periphery=$(command -v periphery)
+    else
+      echo "ios: the periphery on PATH is ${version:-an unknown release}, not $PERIPHERY_VERSION, so the pinned one is used." >&2
+    fi
+  fi
+  if [ -z "$periphery" ]; then
+    periphery=$(fetch_periphery) || return 2
+  fi
+  version=$("$periphery" version) || { echo "ios: $periphery doesn't run." >&2; return 2; }
+  [ "$version" = "$PERIPHERY_VERSION" ] ||
+    { echo "ios: $periphery is Periphery $version, not $PERIPHERY_VERSION." >&2; return 2; }
+  echo "ios: Periphery $version ($periphery)" >&2
+
+  "$root/scripts/generate-ios-project" || { echo "ios: couldn't generate the project." >&2; return 2; }
+  [ -f "$ios/Package.resolved" ] || { echo "ios: ios/Package.resolved is missing." >&2; return 2; }
+  mkdir -p "$ios/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm" "$work" &&
+    cp "$ios/Package.resolved" "$ios/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" ||
+    return 2
+  rm -rf "$work/DerivedData/Build" "$work/DerivedData/Index.noindex" || return 2
+
+  echo "ios: building the Release configuration for the index store" >&2
+  if ! xcodebuild build -project "$ios/Pillar.xcodeproj" -scheme Pillar -configuration Release \
+      -destination 'generic/platform=iOS Simulator' -derivedDataPath "$work/DerivedData" \
+      -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+      CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=YES >"$work/build.log" 2>&1; then
+    grep -E 'error:' "$work/build.log" | head -20 >&2 || true
+    echo "ios: the Release build failed; its log is ios/build/DeadCode/build.log." >&2
+    return 2
+  fi
+  [ -d "$work/DerivedData/Index.noindex/DataStore" ] ||
+    { echo "ios: the build wrote no index store." >&2; return 2; }
+
+  # --strict makes a finding exit non-zero. Periphery exits 1 for a finding and for its own errors alike, so a run
+  # counts as findings only when it reports some ("warning:" lines, in the xcode format the config sets); any
+  # other failure is the checker not running.
+  status=0
+  found=$(cd "$ios" && "$periphery" scan --config .periphery.yml --skip-build \
+    --index-store-path "$work/DerivedData/Index.noindex/DataStore" --strict --relative-results \
+    --disable-update-check --quiet 2>"$work/periphery.err") || status=$?
+  if [ "$status" -eq 0 ]; then
+    echo "ios: no dead code."
+    return 0
+  fi
+  if grep -q ': warning: ' <<<"$found"; then
+    echo "Dead code in ios/: nothing the app ships uses these. Delete them, or see ios/.periphery.yml." >&2
+    grep ': warning: ' <<<"$found" | sed 's|^|ios/|' >&2
+    return 1
+  fi
+  echo "ios: Periphery failed." >&2
+  [ -z "$found" ] || echo "$found" >&2
+  cat "$work/periphery.err" >&2
+  return 2
 }
 
 if [ "$#" -gt 1 ]; then

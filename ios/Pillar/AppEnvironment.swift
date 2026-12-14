@@ -7,6 +7,7 @@ import os
 /// Builds the app's sign-in from its config, or, in Debug builds, from fakes a launch argument selects.
 @MainActor
 enum AppEnvironment {
+    #if DEBUG
     /// Debug builds only: `--pillar-fake-auth=<mode>` runs sign-in on fakes, never reaching Google or the service.
     /// Modes: `signed-out` (sign-in succeeds), `signed-in` (a session is restored, the service linked),
     /// `signed-in-expired` (a session is restored whose owed code expired before a relaunch, so the service isn't
@@ -31,6 +32,7 @@ enum AppEnvironment {
     static func isTestHost(_ environment: [String: String]) -> Bool {
         environment[testHostVariable] != nil
     }
+    #endif
 
     /// Builds the real Google client. Only the app's own launch calls it; no test does, since building
     /// `GoogleSDKClient` sets up `GIDSignIn.sharedInstance`, which reads and writes the Keychain and UserDefaults.
@@ -110,14 +112,12 @@ enum AppEnvironment {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return try? MailStore(url: folder.appending(path: "Mail.sqlite"))
     }
-    #endif
 
     /// The value of the last argument with this prefix.
     static func value(of prefix: String, in arguments: [String]) -> String? {
         arguments.last { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
     }
 
-    #if DEBUG
     private static func makeFakeAuth(mode: String, service: String?, onSignOut: @escaping SignOutHook) -> AuthModel {
         if mode == "not-configured" {
             return AuthModel(

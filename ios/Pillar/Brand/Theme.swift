@@ -7,21 +7,13 @@ enum Theme {
     static let surface = Color("Surface")
     static let textPrimary = Color("TextPrimary")
     static let textSecondary = Color("TextSecondary")
-    /// Links, toolbar icons and the unread dot, in brass. Also the app's accent colour (`AccentColor`), so controls
-    /// take it without being told.
-    static let tint = Color("AccentColor")
+    // Links, toolbar icons and the unread dot are brass through the app's accent colour (`AccentColor`), which
+    // controls take without being told, so no token names it.
     /// Filled buttons: a lighter brass in both appearances, with `onTint` (Ink) labels.
     static let tintFill = Color("TintFill")
     static let onTint = Color("OnTint")
     /// Errors and destructive actions. Pillar Red, which nothing else in the interface uses, so an error stands out.
     static let error = Color("Error")
-
-    /// Every colour set in the catalogue, by name, including those no view uses yet (`TintPressed`, `Separator`,
-    /// `Flag`). A test checks the catalogue holds each one.
-    static let colorSetNames = [
-        "Background", "Surface", "TextPrimary", "TextSecondary", "AccentColor", "TintFill", "TintPressed", "OnTint",
-        "Error", "Separator", "Flag",
-    ]
 }
 
 /// The fixed brand colours the pillar box is painted in. Unlike `Theme`, these don't change with the appearance.

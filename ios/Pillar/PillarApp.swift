@@ -6,6 +6,7 @@ import SwiftUI
 struct PillarApp: App {
     @State private var session: AppSession
     @State private var mail: MailModel
+    // periphery:ignore - nothing reads it: the app holds the monitor so it keeps watching for the network's return.
     @State private var network: NetworkMonitor
     /// Nil when the build has no service to send reports to; reporting is then off.
     private let bugger: Bugger?

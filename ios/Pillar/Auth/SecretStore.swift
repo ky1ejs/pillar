@@ -11,6 +11,8 @@ protocol SecretStore: Sendable {
 }
 
 struct KeychainError: Error, Equatable {
+    // periphery:ignore - read only where Periphery can't see: by the synthesised `==`, and when the error is
+    // logged or shown in a debugger, where the OSStatus says what the Keychain refused.
     var status: OSStatus
 }
 

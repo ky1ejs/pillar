@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import PillarStore
+@testable import PillarStore
 
 /// Made-up people and messages. Every address is on example.com.
 enum Fixtures {
@@ -50,4 +50,12 @@ func nextValue<Value: Sendable>(
         if matches(value) { return value }
     }
     throw ObservationTimeout.noMatchingValue
+}
+
+extension MailStore {
+    /// A message's stored body parts in order; empty if it has none. The app reads them with the thread
+    /// (`MailStore.threadMessages(id:)`); the tests also read one message's.
+    func bodyParts(messageID: String) throws -> [MessagePart] {
+        try reader.read { db in try Self.fetchBodyParts(messageID, db) }
+    }
 }

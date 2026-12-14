@@ -61,11 +61,13 @@ public actor SyncEngine {
     /// For tests: told each time a worker task ends, however it ends.
     private var onWorkerEnded: (@Sendable () -> Void)?
 
-    /// For tests: sets what `onCallerWaiting` and `onWorkerEnded` describe.
+    #if DEBUG
+    /// For tests, which build Debug: sets what `onCallerWaiting` and `onWorkerEnded` describe.
     func setObservers(callerWaiting: (@Sendable (Int) -> Void)? = nil, workerEnded: (@Sendable () -> Void)? = nil) {
         onCallerWaiting = callerWaiting
         onWorkerEnded = workerEnded
     }
+    #endif
 
     /// - Parameters:
     ///   - pageSize: threads per `threads.list` page and records per `history.list` page; each page is one

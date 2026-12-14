@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import PillarStore
+@testable import PillarStore
 import Testing
 @testable import PillarSync
 
@@ -135,8 +135,8 @@ struct SyncEngineTests {
             MessagePart(partID: "1", mimeType: "text/html", text: "<p>Text of m1</p>", size: 17),
         ])
         #expect(try store.bodyParts(messageID: "m1b").map(\.text) == ["Text of m1b"])
-        let labels = try await MailStore.labels.values(in: store.reader).first { _ in true } ?? []
-        #expect(labels.map(\.id).contains("Label_1"))
+        let labels = try await store.reader.read { db in try String.fetchAll(db, sql: "SELECT id FROM label") }
+        #expect(labels.contains("Label_1"))
 
         let paths = gmail.calls.map(\.path)
         #expect(paths.filter { $0 == "threads" }.count == 3)
@@ -175,10 +175,10 @@ struct SyncEngineTests {
         #expect(try inbox(store) == ["t1", "t2", "t4", "t5", "t6"])
         #expect(try storedMessageIDs(store) == ["m1", "m2", "m2b", "m3", "m4", "m5", "m6"])
         #expect(try store.bodyParts(messageID: "m6").map(\.text) == ["Text of m6"])
-        let m4 = try await MailStore.thread(id: "t4").values(in: store.reader).first { _ in true }
-        #expect(m4?.first?.labelIDs == [Label.inboxID, Label.unreadID, "Label_1"])
-        let m5 = try await MailStore.thread(id: "t5").values(in: store.reader).first { _ in true }
-        #expect(m5?.first?.isUnread == false)
+        let m4 = try await MailStore.threadMessages(id: "t4").values(in: store.reader).first { _ in true }
+        #expect(m4?.first?.message.labelIDs == [Label.inboxID, Label.unreadID, "Label_1"])
+        let m5 = try await MailStore.threadMessages(id: "t5").values(in: store.reader).first { _ in true }
+        #expect(m5?.first?.message.labelIDs.contains(Label.unreadID) == false)
         #expect(try store.historyID() == String(gmail.historyID))
         try expectInboxWholeAndCurrent(gmail, store)
 
@@ -381,7 +381,7 @@ struct SyncEngineTests {
         #expect(try await engine.sync() == .incremental)
 
         #expect(gmail.calls.map(\.path).filter { $0 != "history" } == ["threads/arch"])
-        let thread = try await MailStore.thread(id: "arch").values(in: store.reader).first { _ in true }
+        let thread = try await MailStore.threadMessages(id: "arch").values(in: store.reader).first { _ in true }
         #expect(thread?.map(\.id) == ["a1", "a2"])
         #expect(try inbox(store).contains("arch"))
         #expect(try store.bodyParts(messageID: "a1").map(\.text) == ["Text of a1"])
@@ -1216,5 +1216,13 @@ struct SyncEngineTests {
         stuck.open()
         await #expect(throws: CancellationError.self) { try await cancelled.value }
         #expect(try inbox(store).count == 5)
+    }
+}
+
+extension MailStore {
+    /// A message's stored body parts in order; empty if it has none. The app reads them with the thread
+    /// (`MailStore.threadMessages(id:)`); these tests read one message's.
+    fileprivate func bodyParts(messageID: String) throws -> [MessagePart] {
+        try reader.read { db in try Self.fetchBodyParts(messageID, db) }
     }
 }
