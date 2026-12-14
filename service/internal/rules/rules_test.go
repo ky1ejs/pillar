@@ -1275,16 +1275,151 @@ func TestBulkCorpus(t *testing.T) {
 	}
 }
 
-// ruleOrder is the order of the rules, as Decide applies them and as
-// docs/service.md's table lists them.
-var ruleOrder = []Reason{
-	ReasonMuted, ReasonDigest, ReasonOwnMail, ReasonVIP, ReasonThreadReply, ReasonWroteTo,
-	ReasonSignInCode, ReasonBooking,
-	ReasonBulkCategory, ReasonListHeader, ReasonBulkPrecedence, ReasonAutoSubmitted, ReasonNoReply,
-	ReasonNoRule,
+// rowOf returns the index in ruleTable of the row whose reasons hold reason.
+func rowOf(t *testing.T, reason Reason) int {
+	t.Helper()
+	for i, rl := range ruleTable {
+		if slices.Contains(rl.reasons, reason) {
+			return i
+		}
+	}
+	t.Fatalf("no row of ruleTable decides with %s", reason)
+	return -1
 }
 
-// The bulk signals decide in ruleOrder's order: with every signal on a
+// exception reports which of DR rule 3's exceptions (rules 7 and 8) a subject
+// names, if any, by running those two rows' checks in ruleTable's order.
+func exception(subject string) (Reason, bool) {
+	m := gmail.Message{Headers: []gmail.Header{hdr("Subject", subject)}}
+	for _, rl := range ruleTable {
+		if rl.reasons[0] != ReasonSignInCode && rl.reasons[0] != ReasonBooking {
+			continue
+		}
+		if reason, ok, _ := rl.check(context.Background(), nil, m, ""); ok {
+			return reason, true
+		}
+	}
+	return "", false
+}
+
+// orderCase is a message that two adjacent rules of docs/service.md's table
+// both match, and the decision the earlier one gives it.
+type orderCase struct {
+	earlier, later Reason
+	want           Decision
+	muted          string // a sender to mute first, or ""
+	from, subject  string
+	thread         string // "w1" is a thread the account wrote in
+	labels         []string
+}
+
+// orderCases holds one case for each pair of adjacent rules, in the docs'
+// order. Every pair can match the same message, so no pair goes untested:
+// the bulk signals (rules 9 to 13) are one row of ruleTable, whose own order
+// TestBulkSignalOrder checks, so the pairs here run from rule 8 to the bulk
+// row and from the bulk row to rule 14.
+func orderCases() []orderCase {
+	return []orderCase{
+		{ReasonMuted, ReasonDigest, Decision{Silent, ReasonMuted},
+			unknown, unknown, "Weekly roundup", "", []string{"Label_9"}},
+		{ReasonDigest, ReasonOwnMail, Decision{Silent, ReasonDigest},
+			"", me, "Weekly roundup", "", []string{"Label_9", "SENT"}},
+		{ReasonOwnMail, ReasonVIP, Decision{Silent, ReasonOwnMail},
+			"", vip, "Note", "", []string{"SENT"}},
+		{ReasonVIP, ReasonThreadReply, Decision{TimeSensitive, ReasonVIP},
+			"", vip, "Re: Plans", "w1", nil},
+		{ReasonThreadReply, ReasonWroteTo, Decision{TimeSensitive, ReasonThreadReply},
+			"", friend, "Re: Plans", "w1", nil},
+		{ReasonWroteTo, ReasonSignInCode, Decision{Normal, ReasonWroteTo},
+			"", friend, "Your verification code", "", nil},
+		{ReasonSignInCode, ReasonBooking, Decision{Normal, ReasonSignInCode},
+			"", unknown, "Your booking is confirmed - your verification code", "", nil},
+		{ReasonBooking, ReasonBulkCategory, Decision{Normal, ReasonBooking},
+			"", unknown, "Booking confirmed: London to Leeds", "", []string{"CATEGORY_PROMOTIONS"}},
+		{ReasonNoReply, ReasonNoRule, Decision{Silent, ReasonNoReply},
+			"", noreply, "Hello", "", nil},
+	}
+}
+
+// build makes the case's message in a harness of its own.
+func (c orderCase) build(t *testing.T) (*harness, gmail.Message) {
+	t.Helper()
+	h := newHarness(t)
+	if c.muted != "" {
+		if err := h.rules.MuteSender(context.Background(), c.muted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labels := slices.Clone(c.labels)
+	for i, l := range labels {
+		if l == "Label_9" {
+			labels[i] = h.digestID()
+		}
+	}
+	return h, h.message(c.from, c.subject, c.thread, labels...)
+}
+
+// TestRuleOrder checks the order Decide applies the rules in, through Decide
+// itself: for each pair of adjacent rules, a message both match gets the
+// earlier rule's decision. The decision each case wants is written in the
+// case, not read from ruleTable's labels, so moving rows, or only their
+// checks, makes a case fail.
+func TestRuleOrder(t *testing.T) {
+	cases := orderCases()
+	if len(cases) != len(ruleTable)-1 {
+		t.Fatalf("%d cases for %d rows of ruleTable, want one per adjacent pair", len(cases), len(ruleTable))
+	}
+	for i, c := range cases {
+		t.Run(string(c.earlier)+" before "+string(c.later), func(t *testing.T) {
+			if rowOf(t, c.earlier) != i || rowOf(t, c.later) != i+1 {
+				t.Errorf("case %d is for rows %d and %d of ruleTable, want %d and %d", i, rowOf(t, c.earlier), rowOf(t, c.later), i, i+1)
+			}
+			h, m := c.build(t)
+			sender := senderAddress(m.Header("From"))
+			for _, reason := range []Reason{c.earlier, c.later} {
+				if _, ok, err := ruleTable[rowOf(t, reason)].check(context.Background(), h.rules, m, sender); err != nil || !ok {
+					t.Errorf("the row for %s doesn't match the case's message (err %v)", reason, err)
+				}
+			}
+			if got := h.decide(m); got != c.want {
+				t.Errorf("Decide = %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestRuleChecksReturnTheirRowsReasons checks that each row's check decides
+// only with the reason codes its row lists, so the reasons TestDocsRuleOrder
+// reads are the ones the check gives. Every row matches at least one of
+// orderCases' messages; TestBulkSignalOrder covers each of the bulk row's
+// reasons.
+func TestRuleChecksReturnTheirRowsReasons(t *testing.T) {
+	matched := make([]bool, len(ruleTable))
+	for _, c := range orderCases() {
+		h, m := c.build(t)
+		sender := senderAddress(m.Header("From"))
+		for i, rl := range ruleTable {
+			reason, ok, err := rl.check(context.Background(), h.rules, m, sender)
+			if err != nil {
+				t.Fatalf("row %d on %q: %v", i, c.subject, err)
+			}
+			if !ok {
+				continue
+			}
+			matched[i] = true
+			if !slices.Contains(rl.reasons, reason) {
+				t.Errorf("row %d, labelled %v, decided %q with %s", i, rl.reasons, c.subject, reason)
+			}
+		}
+	}
+	for i, ok := range matched {
+		if !ok {
+			t.Errorf("no case's message matches row %d (%v)", i, ruleTable[i].reasons)
+		}
+	}
+}
+
+// The bulk signals decide in the bulk row's order: with every signal on a
 // message, the first names the reason; take it away and the next does.
 func TestBulkSignalOrder(t *testing.T) {
 	m := gmail.Message{LabelIDs: []string{"CATEGORY_UPDATES"}, Headers: []gmail.Header{
@@ -1303,20 +1438,25 @@ func TestBulkSignalOrder(t *testing.T) {
 		},
 		func() { m.Headers = []gmail.Header{hdr("From", unknown)} },
 	}
-	for i, want := range ruleOrder[8:13] {
-		got, ok := bulkSignal(m, senderAddress(m.Header("From")))
+	bulk := ruleTable[rowOf(t, ReasonBulkCategory)]
+	if len(bulk.reasons) != len(drop) {
+		t.Fatalf("the bulk row has %d reasons, the test drops %d signals", len(bulk.reasons), len(drop))
+	}
+	for i, want := range bulk.reasons {
+		got, ok, _ := bulk.check(context.Background(), nil, m, senderAddress(m.Header("From")))
 		if !ok || got != want {
-			t.Errorf("step %d: bulkSignal = %q %v, want %q", i, got, ok, want)
+			t.Errorf("step %d: the bulk row's check = %q %v, want %q", i, got, ok, want)
 		}
 		drop[i]()
 	}
-	if got, ok := bulkSignal(m, unknown); ok {
-		t.Errorf("no signal left: bulkSignal = %q, want none", got)
+	if got, ok, _ := bulk.check(context.Background(), nil, m, unknown); ok {
+		t.Errorf("no signal left: the bulk row's check = %q, want none", got)
 	}
 }
 
 // TestDocsRuleOrder checks that docs/service.md's table lists every reason
-// code once, numbered in ruleOrder's order.
+// code once, numbered in ruleTable's order, each with its row's level.
+// TestRuleOrder checks that ruleTable's order is the order Decide applies.
 func TestDocsRuleOrder(t *testing.T) {
 	docs, err := os.ReadFile("../../../docs/service.md")
 	if err != nil {
@@ -1328,16 +1468,23 @@ func TestDocsRuleOrder(t *testing.T) {
 	if from < 0 || to < from {
 		t.Fatal("docs/service.md: cannot find the rules table")
 	}
-	row := regexp.MustCompile("(?m)^\\| (\\d+) \\|[^|]*\\|[^|]*\\| `([a-z_]+)` \\|")
-	var got []Reason
+	// The docs write a level with a hyphen (time-sensitive), the code with an
+	// underscore (time_sensitive).
+	row := regexp.MustCompile("(?m)^\\| (\\d+) \\|[^|]*\\| ([a-z-]+) \\| `([a-z_]+)` \\|")
+	var want, got []string
+	for _, rl := range ruleTable {
+		for _, reason := range rl.reasons {
+			want = append(want, strings.ReplaceAll(rl.level.String(), "_", "-")+" "+string(reason))
+		}
+	}
 	for i, m := range row.FindAllStringSubmatch(text[from:to], -1) {
 		if m[1] != fmt.Sprint(i+1) {
 			t.Errorf("row %d is numbered %s", i+1, m[1])
 		}
-		got = append(got, Reason(m[2]))
+		got = append(got, m[2]+" "+m[3])
 	}
-	if !slices.Equal(got, ruleOrder) {
-		t.Errorf("docs table reasons = %v, want %v", got, ruleOrder)
+	if !slices.Equal(got, want) {
+		t.Errorf("docs table levels and reasons = %v, want %v", got, want)
 	}
 }
 
