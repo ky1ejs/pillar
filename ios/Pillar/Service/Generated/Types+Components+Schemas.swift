@@ -22,16 +22,6 @@ extension Components {
             internal enum CodingKeys: String, CodingKey {
                 case error
             }
-            internal init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.error = try container.decode(
-                    Swift.String.self,
-                    forKey: .error
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "error"
-                ])
-            }
         }
         /// The body of `GET /healthz`.
         ///
@@ -69,26 +59,6 @@ extension Components {
                 case version
                 case uptimeSeconds = "uptime_seconds"
             }
-            internal init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.status = try container.decode(
-                    Swift.String.self,
-                    forKey: .status
-                )
-                self.version = try container.decode(
-                    Swift.String.self,
-                    forKey: .version
-                )
-                self.uptimeSeconds = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .uptimeSeconds
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "status",
-                    "version",
-                    "uptime_seconds"
-                ])
-            }
         }
         /// The body of `GET /v1/auth/status` and of a successful `POST /v1/auth/code`. It never holds a token or an address.
         ///
@@ -117,21 +87,6 @@ extension Components {
             internal enum CodingKeys: String, CodingKey {
                 case configured
                 case signedIn = "signed_in"
-            }
-            internal init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.configured = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .configured
-                )
-                self.signedIn = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .signedIn
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "configured",
-                    "signed_in"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/AuthCodeRequest`.
@@ -263,21 +218,6 @@ extension Components {
                 case since
                 case notified
             }
-            internal init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.since = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .since
-                )
-                self.notified = try container.decode(
-                    [Components.Schemas.NotifiedEntry].self,
-                    forKey: .notified
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "since",
-                    "notified"
-                ])
-            }
         }
         /// One alert, as ids, a level, a reason code and a time. Never mail.
         ///
@@ -323,31 +263,6 @@ extension Components {
                 case reason
                 case at
             }
-            internal init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.messageId = try container.decode(
-                    Swift.String.self,
-                    forKey: .messageId
-                )
-                self.level = try container.decode(
-                    Swift.String.self,
-                    forKey: .level
-                )
-                self.reason = try container.decode(
-                    Swift.String.self,
-                    forKey: .reason
-                )
-                self.at = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .at
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "message_id",
-                    "level",
-                    "reason",
-                    "at"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/SnoozeRequest`.
         internal struct SnoozeRequest: Codable, Hashable, Sendable {
@@ -392,16 +307,6 @@ extension Components {
             internal enum CodingKeys: String, CodingKey {
                 case snoozes
             }
-            internal init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.snoozes = try container.decode(
-                    [Components.Schemas.SnoozeEntry].self,
-                    forKey: .snoozes
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "snoozes"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/SnoozeEntry`.
         internal struct SnoozeEntry: Codable, Hashable, Sendable {
@@ -428,21 +333,6 @@ extension Components {
             internal enum CodingKeys: String, CodingKey {
                 case threadId = "thread_id"
                 case returnAt = "return_at"
-            }
-            internal init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.threadId = try container.decode(
-                    Swift.String.self,
-                    forKey: .threadId
-                )
-                self.returnAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .returnAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "thread_id",
-                    "return_at"
-                ])
             }
         }
     }

@@ -333,11 +333,14 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
   schemas:
+    # The schemas the service only sends (Error, Health, AuthStatus, NotifiedList, NotifiedEntry, SnoozeList,
+    # SnoozeEntry) leave additionalProperties open, so an installed app keeps reading an answer that gains a field.
+    # The ones it receives (the *Request schemas and DeviceRegistration) are closed: the handlers refuse an unknown
+    # field. Decision 0044.
     Error:
       type: object
       description: The body of every refusal.
       required: [error]
-      additionalProperties: false
       properties:
         error:
           type: string
@@ -347,7 +350,6 @@ components:
       type: object
       description: The body of `GET /healthz`.
       required: [status, version, uptime_seconds]
-      additionalProperties: false
       properties:
         status:
           type: string
@@ -371,7 +373,6 @@ components:
         The body of `GET /v1/auth/status` and of a successful `POST /v1/auth/code`. It never holds a token or an
         address.
       required: [configured, signed_in]
-      additionalProperties: false
       properties:
         configured:
           type: boolean
@@ -423,7 +424,6 @@ components:
       type: object
       description: The body of `GET /v1/notified`.
       required: [since, notified]
-      additionalProperties: false
       properties:
         since:
           type: string
@@ -439,7 +439,6 @@ components:
       type: object
       description: One alert, as ids, a level, a reason code and a time. Never mail.
       required: [message_id, level, reason, at]
-      additionalProperties: false
       properties:
         message_id:
           type: string
@@ -478,7 +477,6 @@ components:
       type: object
       description: The body of `GET /v1/snoozes`.
       required: [snoozes]
-      additionalProperties: false
       properties:
         snoozes:
           type: array
@@ -487,7 +485,6 @@ components:
     SnoozeEntry:
       type: object
       required: [thread_id, return_at]
-      additionalProperties: false
       properties:
         thread_id:
           type: string

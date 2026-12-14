@@ -106,6 +106,24 @@ struct MailServiceClientTests {
         await #expect(throws: MailServiceError.refused(status: 404, reason: nil)) { try await client.authStatus() }
     }
 
+    // Decision 0044: the service may add fields to an answer later; an installed app keeps reading it.
+    @Test func aRefusalWithAnExtraFieldKeepsItsReason() async {
+        let transport = StubTransport(status: 409, body: #"{"error": "code_already_used", "extra": 1}"#)
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        await #expect(throws: MailServiceError.refused(status: 409, reason: "code_already_used")) {
+            try await client.postAuthCode("code")
+        }
+        let error = MailServiceError.refused(status: 409, reason: "code_already_used")
+        #expect(error.isReplay)
+    }
+
+    @Test func anAuthStatusWithAnExtraFieldStillDecodes() async throws {
+        let transport = StubTransport(status: 200, body: #"{"configured": true, "signed_in": false, "extra": {"a": [1]}}"#)
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        let status = try await client.authStatus()
+        #expect(status == ServiceAuthStatus(configured: true, signedIn: false))
+    }
+
     @Test func noAnswerIsUnreachable() async {
         let transport = StubTransport(failure: URLError(.cannotConnectToHost))
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)
