@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios,
 # scripts/ci-changed, scripts/dead-code (where Go is on PATH), the stale check of the app's generated API code in
-# scripts/generate-api, the expiry logic of the signing lanes in ios/fastlane, and the Git LFS check. The LFS check
+# scripts/generate-api, the expiry logic of the signing lanes in ios/fastlane, and the Git LFS check. It also checks that
+# ios/Package.resolved pins each exact package version in ios/project.yml (where jq is installed) and the order of two
+# fixes in scripts/test-ios. The LFS check
 # also runs as its own git-lfs job (decision 0037). It still runs here too, until the main ruleset requires git-lfs,
 # so an LFS failure keeps blocking merges meanwhile. CI's test-scripts job runs this script; run it locally the same
 # way.
