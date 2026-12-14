@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Builds, vets and tests the Go service, after checking that the code generated from api/openapi.yaml is current
-# and testing the document itself. CI's test-service job runs this; run it locally the same way.
+# (the service's side) and testing the document itself. CI's test-service job runs this; run it locally the same way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-scripts/generate-api --check
+# The Go target only: this runs on a Linux runner with no Xcode. scripts/test-ios checks the app's side.
+scripts/generate-api --check go
 go -C api vet ./...
 go -C api test ./...
 cd service

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Generates the app's Xcode project from ios/project.yml and runs the Pillar scheme's unit and UI tests on an iOS
-# simulator, then launches the Release build installed on the same simulator (scripts/check-ios-launch). CI's
-# test-ios job runs this; run it locally the same way.
+# Checks that the app's code generated from api/openapi.yaml is current, generates the app's Xcode project from
+# ios/project.yml and runs the Pillar scheme's unit and UI tests on an iOS simulator, then launches the Release build
+# installed on the same simulator (scripts/check-ios-launch). CI's test-ios job runs this; run it locally the same way.
 #
 # Usage: scripts/test-ios                    generate, then test
 #        scripts/test-ios --update-packages  generate, re-resolve the Swift packages and write ios/Package.resolved
@@ -73,6 +73,12 @@ if [ "$UPDATE_PACKAGES" = 1 ]; then
   log "wrote ios/Package.resolved; review its diff and commit it"
   exit 0
 fi
+
+# --- Generated API code ---------------------------------------------------------------------------------------
+
+# The mail service's client in Pillar/Service/Generated/ must match api/openapi.yaml and the pinned generator. This
+# compares the hashes scripts/generate-api committed beside it, so it builds no generator (decision 0040).
+"$ROOT/scripts/generate-api" --check-hashes >&2 || die "the app's generated API code is stale (see above)."
 
 [ -f "$RESOLVED" ] || die "ios/Package.resolved is missing. Run scripts/test-ios --update-packages and commit the file."
 mkdir -p "$(dirname "$PROJECT_RESOLVED")"

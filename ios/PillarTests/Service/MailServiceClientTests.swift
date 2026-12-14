@@ -1,27 +1,43 @@
 import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+import OpenAPIURLSession
 import Synchronization
 import Testing
 @testable import Pillar
 
-/// Answers every request with one canned response, and keeps the requests.
-final class StubTransport: HTTPTransport {
-    private let answer: Result<(Int, Data), URLError>
-    private let sent = Mutex<[URLRequest]>([])
+/// Answers every request with one canned response, and keeps the requests, in place of the generated client's
+/// URLSession transport.
+final class StubTransport: ClientTransport {
+    struct Sent {
+        var request: HTTPRequest
+        var body: Data?
+        var baseURL: URL
+    }
 
-    init(status: Int, body: String = "") {
-        answer = .success((status, Data(body.utf8)))
+    private let answer: Result<(status: Int, contentType: String?, body: Data), URLError>
+    private let sent = Mutex<[Sent]>([])
+
+    /// An answer whose body is JSON unless `contentType` says otherwise; nil sends no `Content-Type`.
+    init(status: Int, body: String = "", contentType: String? = "application/json") {
+        answer = .success((status, contentType, Data(body.utf8)))
     }
 
     init(failure: URLError) {
         answer = .failure(failure)
     }
 
-    var requests: [URLRequest] { sent.withLock { $0 } }
+    var requests: [Sent] { sent.withLock { $0 } }
 
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        sent.withLock { $0.append(request) }
-        let (status, data) = try answer.get()
-        return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!)
+    func send(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        let data: Data? = if let body { try await Data(collecting: body, upTo: 1 << 20) } else { nil }
+        sent.withLock { $0.append(Sent(request: request, body: data, baseURL: baseURL)) }
+        let (status, contentType, answerBody) = try answer.get()
+        var fields = HTTPFields()
+        if let contentType { fields[.contentType] = contentType }
+        return (HTTPResponse(status: .init(code: status), headerFields: fields), HTTPBody(answerBody))
     }
 }
 
@@ -33,42 +49,68 @@ struct MailServiceClientTests {
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)
         try await client.postAuthCode("4/0abc-code")
 
-        let request = try #require(transport.requests.first)
+        let sent = try #require(transport.requests.first)
         #expect(transport.requests.count == 1)
-        #expect(request.httpMethod == "POST")
-        #expect(request.url == URL(string: "https://pillar.example.com/v1/auth/code"))
-        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
-        let body = try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: String]
+        #expect(sent.request.method == .post)
+        #expect(sent.baseURL == base)
+        #expect(sent.request.path == "/v1/auth/code")
+        // The service reads the media type and ignores the charset.
+        #expect(sent.request.headerFields[.contentType] == "application/json; charset=utf-8")
+        #expect(sent.request.headerFields[.accept] == "application/json")
+        let body = try JSONSerialization.jsonObject(with: try #require(sent.body)) as? [String: String]
         #expect(body == ["code": "4/0abc-code"])
     }
 
-    @Test func keepsABasePath() async throws {
-        let transport = StubTransport(status: 200)
-        let client = HTTPMailServiceClient(baseURL: URL(string: "https://pillar.example.com/mail/")!, transport: transport)
+    @Test func aTakenCodeNeedsNoBody() async throws {
+        let client = HTTPMailServiceClient(baseURL: base, transport: StubTransport(status: 200))
         try await client.postAuthCode("code")
-        #expect(transport.requests.first?.url == URL(string: "https://pillar.example.com/mail/v1/auth/code"))
     }
 
-    @Test func refusalCarriesTheServicesReason() async {
-        let transport = StubTransport(status: 400, body: #"{"error": "code_rejected"}"#)
+    @Test(arguments: [
+        (400, "code_rejected"),
+        (403, "scope_refused"),
+        (409, "code_already_used"),
+        (413, "body_too_large"),
+        (415, "json_required"),
+        (429, "too_many_attempts"),
+        (502, "sign_in_failed"),
+        (503, "not_configured"),
+    ])
+    func refusalCarriesTheServicesReason(status: Int, reason: String) async {
+        let transport = StubTransport(status: status, body: #"{"error": "\#(reason)"}"#)
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)
-        await #expect(throws: MailServiceError.refused(status: 400, reason: "code_rejected")) {
+        await #expect(throws: MailServiceError.refused(status: status, reason: reason)) {
             try await client.postAuthCode("code")
         }
     }
 
-    @Test func refusalWithoutABodyHasNoReason() async {
-        let transport = StubTransport(status: 502, body: "<html>Bad Gateway</html>")
+    @Test(arguments: [
+        ("text/html", "<html>Bad Gateway</html>"), // a proxy's own page
+        (nil, ""), // nothing at all
+        ("application/json", "{}"), // JSON, but not the service's error
+    ] as [(String?, String)])
+    func aFiveHundredWithoutTheServicesBodyHasNoReason(contentType: String?, body: String) async {
+        let transport = StubTransport(status: 502, body: body, contentType: contentType)
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)
         await #expect(throws: MailServiceError.refused(status: 502, reason: nil)) {
             try await client.postAuthCode("code")
         }
     }
 
+    @Test func anUndocumentedAnswerIsARefusalWithoutAReason() async {
+        let transport = StubTransport(status: 404, body: "404 page not found", contentType: "text/plain")
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        await #expect(throws: MailServiceError.refused(status: 404, reason: nil)) {
+            try await client.postAuthCode("code")
+        }
+        await #expect(throws: MailServiceError.refused(status: 404, reason: nil)) { try await client.authStatus() }
+    }
+
     @Test func noAnswerIsUnreachable() async {
         let transport = StubTransport(failure: URLError(.cannotConnectToHost))
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)
         await #expect(throws: MailServiceError.unreachable) { try await client.postAuthCode("code") }
+        await #expect(throws: MailServiceError.unreachable) { try await client.authStatus() }
     }
 
     @Test func readsTheAuthStatus() async throws {
@@ -77,13 +119,21 @@ struct MailServiceClientTests {
         let status = try await client.authStatus()
 
         #expect(status == ServiceAuthStatus(configured: true, signedIn: false))
-        let request = try #require(transport.requests.first)
-        #expect(request.httpMethod == "GET")
-        #expect(request.url == URL(string: "https://pillar.example.com/v1/auth/status"))
+        let sent = try #require(transport.requests.first)
+        #expect(sent.request.method == .get)
+        #expect(sent.baseURL == base)
+        #expect(sent.request.path == "/v1/auth/status")
+        #expect(sent.request.headerFields[.accept] == "application/json")
     }
 
-    @Test func unreadableAuthStatusIsAnError() async {
-        let client = HTTPMailServiceClient(baseURL: base, transport: StubTransport(status: 200, body: "<html>"))
+    @Test(arguments: [
+        ("text/html", "<html>"),
+        ("application/json", "<html>"),
+        ("application/json", #"{"configured": true}"#), // a required field missing
+    ])
+    func unreadableAuthStatusIsAnError(contentType: String, body: String) async {
+        let transport = StubTransport(status: 200, body: body, contentType: contentType)
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
         await #expect(throws: MailServiceError.refused(status: 200, reason: nil)) { try await client.authStatus() }
     }
 
@@ -108,23 +158,51 @@ struct MailServiceClientTests {
         #expect(error.isRetryable == retryable)
     }
 
-    @Test func urlSessionTransportSendsTheRequest() async throws {
+    @Test func theDefaultSessionTimesOutAfterTwentySeconds() {
+        #expect(HTTPMailServiceClient.makeSession().configuration.timeoutIntervalForRequest == 20)
+    }
+
+    /// Through the URLSession transport the app uses, to a URLProtocol stub: the URL, method and headers the
+    /// service would see.
+    @Test(arguments: ["", "/mail", "/mail/"])
+    func urlSessionTransportSendsTheRequest(basePath: String) async throws {
         let host = "\(UUID().uuidString.lowercased()).example.com"
-        StubURLProtocol.answers.withLock { $0[host] = (201, Data("{}".utf8)) }
+        StubURLProtocol.answers.withLock { $0[host] = (200, Data(#"{"configured": true, "signed_in": true}"#.utf8)) }
         defer { _ = StubURLProtocol.answers.withLock { $0.removeValue(forKey: host) } }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubURLProtocol.self]
         let client = HTTPMailServiceClient(
-            baseURL: URL(string: "https://\(host)")!,
-            transport: URLSessionTransport(session: URLSession(configuration: configuration))
+            baseURL: URL(string: "https://\(host)\(basePath)")!,
+            transport: URLSessionTransport(configuration: .init(session: URLSession(configuration: configuration)))
         )
         try await client.postAuthCode("code")
+
+        let request = try #require(StubURLProtocol.received.withLock { $0[host] })
+        let path = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
+        #expect(request.url == URL(string: "https://\(host)\(path)/v1/auth/code"))
+        #expect(request.httpMethod == "POST")
+        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json; charset=utf-8")
+    }
+
+    /// Every path and method in api/openapi.yaml has an operation in the generated client, by its operationId,
+    /// including those the app doesn't call yet.
+    @Test func theGeneratedClientHasEveryOperation() {
+        let ids = [
+            Operations.GetHealth.id, Operations.GetAuthStatus.id, Operations.PostAuthCode.id,
+            Operations.PutDevice.id, Operations.DeleteDevice.id, Operations.PostMute.id, Operations.GetNotified.id,
+            Operations.PutSnooze.id, Operations.DeleteSnooze.id, Operations.GetSnoozes.id,
+        ]
+        #expect(ids == [
+            "getHealth", "getAuthStatus", "postAuthCode", "putDevice", "deleteDevice", "postMute", "getNotified",
+            "putSnooze", "deleteSnooze", "getSnoozes",
+        ])
     }
 }
 
-/// Answers requests through URLSession from `answers`, by host.
+/// Answers requests through URLSession from `answers`, by host, and keeps the last request to each host.
 final class StubURLProtocol: URLProtocol {
     static let answers = Mutex<[String: (Int, Data)]>([:])
+    static let received = Mutex<[String: URLRequest]>([:])
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -134,7 +212,10 @@ final class StubURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        Self.received.withLock { $0[url.host() ?? ""] = request }
+        let response = HTTPURLResponse(
+            url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]
+        )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)

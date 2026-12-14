@@ -36,7 +36,16 @@ updates:
     # A fastlane release waits a week before it is proposed: renew_signing leans on match's internals.
     cooldown:
       default-days: 7
-  # No `swift` entry. Dependabot's swift fetcher needs a Package.swift in the directory, or an .xcodeproj or
+  # swift-openapi-generator, the build-time generator of the app's client from api/openapi.yaml (decision 0040), in
+  # its own tool package with a committed Package.resolved. A bump fails test-ios until scripts/generate-api is run
+  # on a Mac and its output committed on that pull request.
+  - package-ecosystem: swift
+    directory: /ios/Tools/OpenAPIGenerator
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  # No `swift` entry for the app's own packages. Dependabot's swift fetcher needs a Package.swift in the directory, or an .xcodeproj or
   # .xcworkspace directory holding a Package.resolved (dependabot-core, swift/lib/dependabot/swift/file_fetcher.rb
   # and xcode_file_helpers.rb: a Package.resolved counts only if its path contains ".xcodeproj/" or
   # ".xcworkspace/"). This repo has neither: the project is generated from ios/project.yml and never committed,

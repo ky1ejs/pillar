@@ -24,6 +24,15 @@ packages:
   GoogleSignIn:
     url: https://github.com/google/GoogleSignIn-iOS
     exactVersion: 10.1.0
+  # The runtime and the URLSession transport of the mail service's client, which scripts/generate-api generates
+  # from api/openapi.yaml into Pillar/Service/Generated/ (decision 0040). Their own dependency, swift-http-types,
+  # is pinned by ios/Package.resolved.
+  OpenAPIRuntime:
+    url: https://github.com/apple/swift-openapi-runtime
+    exactVersion: 1.13.4
+  OpenAPIURLSession:
+    url: https://github.com/apple/swift-openapi-urlsession
+    exactVersion: 1.4.0
 
 settings:
   base:
@@ -68,6 +77,9 @@ targets:
     platform: iOS
     sources:
       - path: Pillar
+        # The hashes scripts/generate-api's stale check reads, beside the generated code; not a resource.
+        excludes:
+          - Service/Generated/*.sha256
     dependencies:
       - target: PillarStore
       # For its AccessTokenProvider protocol, which the app's sign-in (AuthModel) supplies to the Gmail client.
@@ -81,6 +93,10 @@ targets:
         embed: true
       - package: GoogleSignIn
         product: GoogleSignIn
+      - package: OpenAPIRuntime
+        product: OpenAPIRuntime
+      - package: OpenAPIURLSession
+        product: OpenAPIURLSession
     # The Google client IDs, the URL scheme and the service's base URL. Placeholders are committed; a git-ignored
     # Config/Pillar.local.xcconfig overrides them (see the file).
     configFiles:

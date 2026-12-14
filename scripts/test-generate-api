@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Tests scripts/generate-api's --check-hashes, the stale check scripts/test-ios runs on the app's generated API code
+# (decision 0040): on a copy of the repo's files it passes as committed, and fails when the document, the
+# generator's settings, pin or command line, or a generated file changes, or a generated file is added or removed.
+# Needs only bash and coreutils, so it runs on Linux too. scripts/test-scripts runs it. Exits 1 on the first failed
+# check.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+generated=ios/Pillar/Service/Generated
+files=(scripts/generate-api api/openapi.yaml api/swift/openapi-generator-config.yaml
+  ios/Tools/OpenAPIGenerator/Package.swift ios/Tools/OpenAPIGenerator/Package.resolved)
+
+# A fresh copy of the files the check reads.
+fresh() {
+  rm -rf "$tmp/repo"
+  mkdir -p "$tmp/repo/$generated"
+  for f in "${files[@]}"; do
+    mkdir -p "$tmp/repo/$(dirname "$f")"
+    cp "$ROOT/$f" "$tmp/repo/$f"
+  done
+  cp "$ROOT/$generated"/* "$tmp/repo/$generated/"
+}
+
+check() { "$tmp/repo/scripts/generate-api" --check-hashes >"$tmp/out" 2>&1; }
+
+expect_stale() {
+  if check; then cat "$tmp/out" >&2; fail "--check-hashes passed after $1"; fi
+  grep -q "stale" "$tmp/out" || { cat "$tmp/out" >&2; fail "--check-hashes failed after $1 without saying the code is stale"; }
+  pass "--check-hashes fails after $1"
+}
+
+fresh
+check || { cat "$tmp/out" >&2; fail "--check-hashes fails on the committed files"; }
+pass "--check-hashes passes on the committed files"
+
+fresh
+echo "# a change" >>"$tmp/repo/api/openapi.yaml"
+expect_stale "a change to api/openapi.yaml"
+
+fresh
+echo "# a change" >>"$tmp/repo/api/swift/openapi-generator-config.yaml"
+expect_stale "a change to the generator's settings"
+
+fresh
+sed -i.bak 's/"version" : "[0-9.]*"/"version" : "0.0.1"/' "$tmp/repo/ios/Tools/OpenAPIGenerator/Package.resolved"
+rm "$tmp/repo/ios/Tools/OpenAPIGenerator/Package.resolved.bak"
+expect_stale "a change to the generator's pinned versions"
+
+fresh
+sed -i.bak 's/--output-directory/--access-modifier internal --output-directory/' "$tmp/repo/scripts/generate-api"
+rm "$tmp/repo/scripts/generate-api.bak"
+expect_stale "a change to the generator's command line"
+
+fresh
+echo "// a change" >>"$tmp/repo/$generated/Client.swift"
+expect_stale "a change to a generated file"
+
+fresh
+rm "$tmp/repo/$generated/Types.swift"
+expect_stale "a generated file is removed"
+
+fresh
+echo "// extra" >"$tmp/repo/$generated/Extra.swift"
+expect_stale "a file is added to the generated folder"
+
+fresh
+rm "$tmp/repo/$generated/generated.sha256"
+if check; then fail "--check-hashes passed without its hashes file"; fi
+pass "--check-hashes fails without its hashes file"
+
+for args in "--check-hashes swift" "--bogus" "--check nope" "nope"; do
+  # shellcheck disable=SC2086 # each word is an argument
+  if "$ROOT/scripts/generate-api" $args >/dev/null 2>&1; then fail "generate-api accepted $args"; fi
+done
+pass "generate-api rejects unknown arguments"
+
+# The line as written in test-ios, unexpanded.
+# shellcheck disable=SC2016
+grep -q '^"$ROOT/scripts/generate-api" --check-hashes' "$ROOT/scripts/test-ios" \
+  || fail "scripts/test-ios no longer runs generate-api --check-hashes"
+pass "scripts/test-ios runs generate-api --check-hashes"
