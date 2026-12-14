@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios,
-# scripts/ci-changed, scripts/dead-code, the stale check of the app's generated API code in scripts/generate-api, the
-# expiry logic of the signing lanes in ios/fastlane, and the Git LFS check. It also checks the order of two fixes in
-# scripts/test-ios. Four parts run only where a tool is installed:
+# scripts/check-ios-launch, scripts/ci-changed, scripts/dead-code, the stale check of the app's generated API code in
+# scripts/generate-api, the expiry logic of the signing lanes in ios/fastlane, and the Git LFS check. It also checks
+# the order of two fixes in scripts/test-ios. Four parts run only where a tool is installed:
 # - scripts/test-dead-code needs Go, and prints "skipped" where Go is not on PATH. CI's dead-code-service job also
 #   runs it, with Go set up, whenever a change touches it.
 # - Three checks need jq: scripts/test-test-ios, that ios/Package.resolved pins each exact package version in
@@ -25,6 +25,7 @@ scripts/test-testflight
 if command -v jq >/dev/null; then
   scripts/test-test-ios
 fi
+scripts/test-check-ios-launch
 scripts/test-ci-changed
 scripts/test-generate-api
 # Builds deadcode and runs scripts/dead-code on a fixture module, so it needs Go, and runs the app's check on
