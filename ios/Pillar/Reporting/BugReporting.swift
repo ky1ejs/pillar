@@ -27,17 +27,42 @@ enum BugReporting {
         )
     }
 
-    /// Bugger for this launch, or nil when there is nowhere to send reports: a build with no service URL set
+    /// Where this launch's reports go.
+    enum Destination: Equatable {
+        /// The mail service at this base URL; reports go to `reportsURL(base:)`.
+        case service(base: URL)
+        #if DEBUG
+        /// `StubReportService`, for a launch on fakes.
+        case stub
+        #endif
+    }
+
+    /// Where this launch's reports go, or nil when there is nowhere to send them: a build with no service URL set
     /// (`AppConfig`), where reporting stays off. In Debug builds, a launch on fakes sends to `StubReportService`.
     @MainActor
-    static func make(arguments: [String], info: [String: Any], environment: [String: String]) -> Bugger? {
+    static func destination(arguments: [String], info: [String: Any], environment: [String: String]) -> Destination? {
         #if DEBUG
         if AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: arguments) != nil
             || AppEnvironment.isTestHost(environment) {
-            return makeBugger(base: StubReportService.baseURL, session: StubReportService.makeSession())
+            return .stub
         }
         #endif
         guard case .success(let config) = AppConfig.load(from: info) else { return nil }
-        return makeBugger(base: config.serviceBaseURL)
+        return .service(base: config.serviceBaseURL)
+    }
+
+    /// Bugger for this launch's `destination`, or nil while reporting is off.
+    @MainActor
+    static func make(arguments: [String], info: [String: Any], environment: [String: String]) -> Bugger? {
+        switch destination(arguments: arguments, info: info, environment: environment) {
+        case .service(let base):
+            return makeBugger(base: base)
+        #if DEBUG
+        case .stub:
+            return makeBugger(base: StubReportService.baseURL, session: StubReportService.makeSession())
+        #endif
+        case nil:
+            return nil
+        }
     }
 }

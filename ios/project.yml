@@ -126,6 +126,13 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        # Bugger links Apple's speech, microphone and photo-library code even though the app turns dictation and
+        # photo attachments off (PillarApp.swift), and it has no build option to leave that code out. App Store
+        # Connect's upload check looks for these keys from what the binary links, not what runs. Nothing asks for
+        # these permissions, so iOS never shows the text.
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Pillar would use speech recognition only to turn a bug report you dictate into text. Dictation is turned off.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Pillar would use the microphone only to let you dictate a bug report. Dictation is turned off.
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Pillar would read your photo library only to let you add a picture to a bug report. Adding pictures is turned off.
 
   # The local mail store (threads, messages, labels, history id), in its own framework so the app, the sync
   # engine and later extensions share it. No UI and no network code.
