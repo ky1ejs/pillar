@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Fails on dead code (decision 0043). CI's dead-code-service job runs it; run it locally the same way. On the mac
+# studio Go is not on PATH: run `nix shell nixpkgs#go -c scripts/dead-code service`.
+#
+#   scripts/dead-code            checks every platform below
+#   scripts/dead-code service    checks the Go service
+#
+# Exits 1 when it finds dead code, listing each finding, and 2 when a checker can't run or the usage is wrong.
+# Delete what it finds. Silence a finding only where the code is used in a way the checker can't see, with the
+# reason beside it.
+#
+# Each platform is a function named dead_code_<platform>, listed in `platforms`. Add the app as another.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+platforms=(service)
+
+# The Go team's deadcode, pinned as a tool in api/go.mod beside oapi-codegen, so neither it nor its dependencies
+# reach service/go.mod or the service binary. `go tool -n` builds it and prints its path, so it can run in
+# service/, a module that doesn't list it. It reports functions that no program or test reaches (-test makes the
+# tests roots, so helpers that only tests use aren't dead); it doesn't report unused types, fields or constants.
+# It skips files marked "Code generated ... DO NOT EDIT." by itself; the grep also drops any *.gen.go file, which
+# scripts/generate-api writes and nobody edits by hand.
+#
+# Each step checks its own failure: the loop below calls this with ||, where bash ignores set -e.
+# Called through "dead_code_$p" below.
+# shellcheck disable=SC2329
+dead_code_service() {
+  local deadcode found
+  deadcode=$(go -C "$root/api" tool -n deadcode) || { echo "service: couldn't build deadcode." >&2; return 2; }
+  found=$(cd "$root/service" && "$deadcode" -test ./...) || { echo "service: deadcode failed." >&2; return 2; }
+  found=$(grep -v '\.gen\.go:' <<<"$found" | sed '/^$/d; s|^|service/|') || true
+  if [ -n "$found" ]; then
+    echo "Dead code in service/: no program or test reaches these functions. Delete them." >&2
+    echo "$found" >&2
+    return 1
+  fi
+  echo "service: no dead code."
+}
+
+if [ "$#" -gt 1 ]; then
+  echo "usage: scripts/dead-code [${platforms[*]}]" >&2
+  exit 2
+fi
+if [ "$#" -eq 1 ]; then
+  case " ${platforms[*]} " in
+    *" $1 "*) ;;
+    *) echo "usage: scripts/dead-code [${platforms[*]}]" >&2; exit 2 ;;
+  esac
+else
+  set -- "${platforms[@]}"
+fi
+
+# Every platform runs, so one run lists all the findings; the exit is the worst status (1 found, 2 couldn't run).
+status=0
+for p in "$@"; do
+  "dead_code_$p" || { s=$?; if [ "$s" -gt "$status" ]; then status=$s; fi; }
+done
+exit "$status"

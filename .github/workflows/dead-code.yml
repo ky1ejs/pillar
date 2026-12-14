@@ -1,0 +1,74 @@
+name: Dead code
+
+# Fails on dead code, one job per platform (decision 0043): dead-code-service runs scripts/dead-code service, the
+# same command agents run locally. Kyle added this workflow's jobs as a rule on 2026-12-13 ("Dead code checking for
+# all platforms/apps/services"); the app's job is added by a later change.
+#
+# A job checks its target only when the change touches it, as CI's test jobs do (decision 0038): scripts/ci-changed
+# maps the changed paths to targets. The job still starts and reports on every run, and skips its check with a
+# notice when its target isn't selected. On a pull request the change is the PR's whole diff (its base against the
+# merge commit CI tests); on a push to main it is the pushed range. When the change can't be worked out, every
+# target is selected.
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+# Read-only: this runs a pull request's own code.
+permissions:
+  contents: read
+
+concurrency:
+  group: dead-code-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  dead-code-service:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The whole history, so scripts/ci-changed has the base to diff against.
+          fetch-depth: 0
+      - name: Look for the service and the change
+        id: service
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ ! -d service ]; then
+            echo "::notice::No service/ folder yet, so there is nothing to check."
+            exit 0
+          elif [ ! -f service/go.mod ]; then
+            echo "::error::service/ exists but has no go.mod. The service is a Go module rooted at service/."
+            exit 1
+          fi
+          # This runs the PR's own copy of scripts/ci-changed, so a change to that script selects every target here,
+          # whatever the new copy says: a PR can't narrow its own run by editing the mapping. A git error selects
+          # every target too.
+          if git diff --quiet "$BASE" "$GITHUB_SHA" -- scripts/ci-changed; then
+            targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
+          else
+            echo "scripts/ci-changed differs from the base's copy, or the change can't be worked out, so every target is selected."
+            targets=$(printf '%s\n' service ios)
+          fi
+          echo "Targets this change touches: ${targets:-none}" | tr '\n' ' '
+          echo
+          if grep -qx service <<<"$targets"; then
+            echo "selected=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::This change touches nothing the service's dead code check covers (scripts/ci-changed), so it is skipped."
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.service.outputs.selected
+        with:
+          # The go and toolchain lines in go.mod pin the version. deadcode is built from api/go.mod.
+          go-version-file: service/go.mod
+          cache-dependency-path: |
+            service/go.mod
+            api/go.mod
+      - name: Check for dead code
+        if: steps.service.outputs.selected
+        run: scripts/dead-code service

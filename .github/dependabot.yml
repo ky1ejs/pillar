@@ -16,7 +16,8 @@ updates:
     # oapi-codegen's runtime is linked into the service: a release waits a week before it is proposed.
     cooldown:
       default-days: 7
-  # oapi-codegen, the build-time generator for api/openapi.yaml (decision 0036), in its own tools module.
+  # oapi-codegen, the build-time generator for api/openapi.yaml (decision 0036), and deadcode, the service's dead
+  # code checker (decision 0043), in their own tools module.
   - package-ecosystem: gomod
     directory: /api
     schedule:

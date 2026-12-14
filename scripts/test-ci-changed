@@ -74,6 +74,9 @@ service/main.go|service
 scripts/test-service|service
 scripts/build|service
 .github/workflows/image.yml|service
+scripts/dead-code|service
+scripts/test-dead-code|service
+.github/workflows/dead-code.yml|service
 ios/App.swift|ios
 scripts/test-ios|ios
 scripts/generate-ios-project|ios
