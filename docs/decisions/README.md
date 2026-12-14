@@ -16,7 +16,7 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0006](0006-first-goal-scope.md) | The first goal: service, app core, sign-in and Bugger | 2026-12-11 |
 | [0007](0007-loop-limits.md) | What the loop must not touch, and what needs the owner's yes | 2026-12-11 |
 | [0008](0008-service-own-process-and-token.md) | The service is its own process with its own sealed token | 2026-12-11 |
-| [0009](0009-ignore-digest-label.md) | The notification rules ignore mail carrying the Digest label | 2026-12-11 |
+| [0009](0009-ignore-digest-label.md) | The notification rules ignore mail carrying the Digest label (superseded by 0045) | 2026-12-11 |
 | [0010](0010-drop-gmail-important.md) | Gmail's IMPORTANT label is not a notification signal | 2026-12-11 |
 | [0011](0011-vip-list-file.md) | The VIP list is a file in the sandbox, in Keep.md's format | 2026-12-11 |
 | [0012](0012-poll-every-30-seconds.md) | The change feed polls Gmail every 30 seconds | 2026-12-11 |
@@ -51,3 +51,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0041](0041-bugger-screenshots-go-to-orca.md) | Bugger screenshots go to Orca as task attachments and leave the NAS | 2026-12-13 |
 | [0042](0042-ci-changed-unmapped-scripts-select-everything.md) | A script `ci-changed` doesn't name selects every target (supersedes 0038's unmatched-path rule for `scripts/`) | 2026-12-14 |
 | [0043](0043-dead-code-check.md) | CI fails on dead code; the service is checked with Go's `deadcode`, in the `dead-code-service` job | 2026-12-14 |
+| [0045](0045-bulk-mail-from-the-message-itself.md) | The notification rules tell bulk mail from the message itself, not from the Digest label (supersedes 0009) | 2026-12-13 |

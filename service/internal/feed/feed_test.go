@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -99,6 +100,9 @@ func msg(id string, labels ...string) gmailtest.Message {
 			{Name: "From", Value: "Grace Sender <grace.sender@example.com>"},
 			{Name: "Subject", Value: "Quarterly plum harvest"},
 			{Name: "List-Id", Value: "<orchard.example.com>"},
+			// Headers the rules don't read, which the feed must not ask for.
+			{Name: "To", Value: "me@example.com"},
+			{Name: "Date", Value: "Tue, 1 Dec 2026 09:00:00 +0000"},
 		},
 		Snippet: "The plums are ready to pick",
 		Body:    "The plums are ready to pick this weekend.",
@@ -130,8 +134,24 @@ func TestNewInboxMessageYieldsExactlyOneEvent(t *testing.T) {
 	if e.Header("From") != "Grace Sender <grace.sender@example.com>" || e.Header("List-Id") == "" || !e.HasLabel("UNREAD") {
 		t.Errorf("event = %+v, want its headers and labels", e)
 	}
+	if e.Header("To") != "" || e.Header("Date") != "" {
+		t.Errorf("event = %+v, holds a header the rules don't read", e)
+	}
 	if got := h.storedHistoryID(); got != h.gmail.HistoryID() {
 		t.Errorf("stored history id = %q, want %q", got, h.gmail.HistoryID())
+	}
+	// The metadata read asks for exactly Headers.
+	for _, c := range h.gmail.Calls() {
+		if !strings.HasSuffix(c.Path, "/messages/m1") {
+			continue
+		}
+		q, err := url.ParseQuery(c.Query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(q["metadataHeaders"], Headers) || q.Get("format") != "metadata" {
+			t.Errorf("metadata read asked %v, want format=metadata and metadataHeaders %v", q, Headers)
+		}
 	}
 }
 

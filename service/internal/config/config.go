@@ -32,7 +32,7 @@ type Config struct {
 	// VIPFile is the VIP list, in Keep.md's format. A missing file is an
 	// empty list.
 	VIPFile string
-	// DigestLabel names the label whose mail the notification rules ignore.
+	// DigestLabel names the label whose mail the notification rules keep silent.
 	DigestLabel string
 	// Auth is Google sign-in's settings, or nil when none of its variables
 	// is set, in which case the sign-in endpoints answer 503.

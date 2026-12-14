@@ -99,13 +99,20 @@ func newHarness(t *testing.T) *harness {
 // feed hands it on: metadata with the feed's headers only.
 func (h *harness) message(from, subject, thread string, labels ...string) gmail.Message {
 	h.t.Helper()
+	return h.messageWith(from, subject, thread, nil, labels...)
+}
+
+// messageWith is message with extra headers, such as List-Id.
+func (h *harness) messageWith(from, subject, thread string, extra []gmail.Header, labels ...string) gmail.Message {
+	h.t.Helper()
 	h.n++
 	id := "m" + strings.Repeat("x", h.n)
 	if thread == "" {
 		thread = id
 	}
+	headers := append([]gmail.Header{{Name: "From", Value: from}, {Name: "To", Value: me}, {Name: "Subject", Value: subject}}, extra...)
 	h.gmail.Deliver(gmailtest.Message{ID: id, ThreadID: thread, LabelIDs: append([]string{"INBOX"}, labels...),
-		Headers: []gmail.Header{{Name: "From", Value: from}, {Name: "To", Value: me}, {Name: "Subject", Value: subject}},
+		Headers: headers,
 		Snippet: "a snippet the service must never read", Body: "a body the service must never read"})
 	m, err := h.rules.Gmail.Metadata(context.Background(), id, feed.Headers...)
 	if err != nil {
@@ -1103,6 +1110,256 @@ func docsVerdict(text string, start, end int) string {
 		return all[len(all)-1]
 	}
 	return ""
+}
+
+// bulkRow is one row of the bulk corpus: a message with the account's
+// history with its sender, its labels and headers, and the decision it gets.
+type bulkRow struct {
+	name          string
+	from, subject string
+	thread        string // "w1" is a thread the account wrote in
+	wroteTo       bool   // the account has sent mail to the sender
+	labels        []string
+	headers       []gmail.Header
+	want          Decision
+}
+
+func hdr(name, value string) gmail.Header { return gmail.Header{Name: name, Value: value} }
+
+// bulkCorpus is the specification of the bulk signals (rules 9 to 13) and of
+// how each exception combines with them (rules 4 to 8), both ways: bulk mail
+// that stays silent although a rule before would pass its sender, and mail
+// that carries a bulk signal and still alerts. "Label_9" stands for the
+// digest label's id.
+func bulkCorpus() []bulkRow {
+	var (
+		listID   = hdr("List-Id", "Example Weekly <weekly.news.example.com>")
+		unsub    = hdr("List-Unsubscribe", "<mailto:unsubscribe@news.example.com>")
+		precBulk = hdr("Precedence", "bulk")
+		autoGen  = hdr("Auto-Submitted", "auto-generated")
+		shop     = "Example Shop <hello@shop.example.com>"
+		lee      = "Lee <lee@example.com>"
+	)
+	return []bulkRow{
+		// Silent: a sender the account wrote to (rule 6) sending bulk mail.
+		{"a newsletter from a sender the account once wrote to", shop, "This week at Example Shop", "", true, nil,
+			[]gmail.Header{listID, unsub}, Decision{Silent, ReasonListHeader}},
+		{"a digest outside the bulk categories", "Example Club <digest@club.example.com>", "Your weekly digest", "", true, nil,
+			[]gmail.Header{listID}, Decision{Silent, ReasonListHeader}},
+		{"List-Unsubscribe alone", shop, "December news", "", true, nil,
+			[]gmail.Header{unsub}, Decision{Silent, ReasonListHeader}},
+		{"a header name in another case", shop, "December news", "", true, nil,
+			[]gmail.Header{hdr("LIST-ID", "<weekly.news.example.com>")}, Decision{Silent, ReasonListHeader}},
+		{"Precedence bulk", shop, "December news", "", true, nil,
+			[]gmail.Header{precBulk}, Decision{Silent, ReasonBulkPrecedence}},
+		{"Precedence list", shop, "December news", "", true, nil,
+			[]gmail.Header{hdr("Precedence", "list")}, Decision{Silent, ReasonBulkPrecedence}},
+		{"Precedence junk, in capitals with spaces", shop, "December news", "", true, nil,
+			[]gmail.Header{hdr("Precedence", " JUNK ")}, Decision{Silent, ReasonBulkPrecedence}},
+		{"Auto-Submitted auto-generated", shop, "Your monthly statement", "", true, nil,
+			[]gmail.Header{autoGen}, Decision{Silent, ReasonAutoSubmitted}},
+		{"Auto-Submitted with a parameter, in another case", shop, "Your monthly statement", "", true, nil,
+			[]gmail.Header{hdr("Auto-Submitted", "Auto-Notified; owner-email=\"hello@shop.example.com\"")}, Decision{Silent, ReasonAutoSubmitted}},
+		{"a bulk category from a sender the account never wrote to", lee, "[club] New topic: winter walks", "", false, []string{"CATEGORY_FORUMS"},
+			nil, Decision{Silent, ReasonBulkCategory}},
+		{"a no-reply sender the account once replied to", "Example Billing <no-reply@billing.example.com>", "Your invoice", "", true, nil,
+			nil, Decision{Silent, ReasonNoReply}},
+		// Silent: a stranger's list mail outside the bulk categories now names
+		// its signal rather than no_rule.
+		{"a stranger's list mail outside the bulk categories", "Example News <news@news.example.com>", "Morning briefing", "", false, nil,
+			[]gmail.Header{listID, unsub}, Decision{Silent, ReasonListHeader}},
+		// Silent: the digest label, when the labeller has already run, still
+		// comes before every sender rule.
+		{"the digest label on mail from a sender the account wrote to", shop, "December news", "", true, []string{"Label_9"},
+			nil, Decision{Silent, ReasonDigest}},
+
+		// Alerts: a reply in a thread the account wrote in, list mail too.
+		{"a mailing list reply in a thread the account wrote in", lee, "Re: Plans", "w1", false, []string{"CATEGORY_FORUMS"},
+			[]gmail.Header{listID, unsub, hdr("Precedence", "list")}, Decision{TimeSensitive, ReasonThreadReply}},
+		{"a list reply in a thread the account wrote in, Auto-Submitted no", lee, "Re: Plans", "w1", false, nil,
+			[]gmail.Header{listID, hdr("Auto-Submitted", "no")}, Decision{TimeSensitive, ReasonThreadReply}},
+		{"a reply from a no-reply sender in a thread the account wrote in", "Example Support <noreply@support.example.com>", "Re: Plans", "w1", false, nil,
+			nil, Decision{TimeSensitive, ReasonThreadReply}},
+		// Alerts: a reply in a thread the account wrote in, whatever
+		// Auto-Submitted says, as before decision 0045.
+		{"a ticket system's reply in a thread the account wrote in", "Sam Agent <help@desk.example.com>", "Re: [HELP-12] Printer still offline", "w1", false, nil,
+			[]gmail.Header{autoGen}, Decision{TimeSensitive, ReasonThreadReply}},
+		{"an out-of-office reply in a thread the account wrote in", "orga@example.com", "Out of office: Re: Plans", "w1", false, nil,
+			[]gmail.Header{hdr("Auto-Submitted", "auto-replied")}, Decision{TimeSensitive, ReasonThreadReply}},
+		// Alerts: a VIP, whatever the message carries.
+		{"a VIP's newsletter", "A Vip <" + vip + ">", "My monthly letter", "", false, []string{"CATEGORY_PROMOTIONS"},
+			[]gmail.Header{listID, unsub, precBulk}, Decision{TimeSensitive, ReasonVIP}},
+		{"a VIP's automated mail", vip, "Your shared document", "", false, nil,
+			[]gmail.Header{autoGen}, Decision{TimeSensitive, ReasonVIP}},
+		// Alerts: sign-in codes and bookings, bulk or not.
+		{"a sign-in code carrying every header signal", "Example Accounts <" + noreply + ">", "Your verification code", "", false, []string{"CATEGORY_UPDATES"},
+			[]gmail.Header{listID, unsub, precBulk, autoGen}, Decision{Normal, ReasonSignInCode}},
+		{"a booking with Precedence bulk", "reservations@hotel.example.com", "Your reservation is confirmed", "", false, nil,
+			[]gmail.Header{precBulk, unsub}, Decision{Normal, ReasonBooking}},
+		{"an automated booking change", "reservations@hotel.example.com", "Your reservation has been rescheduled", "", false, nil,
+			[]gmail.Header{autoGen}, Decision{Normal, ReasonBooking}},
+		// Alerts: person-to-person mail from a sender the account wrote to,
+		// with header values that are no bulk signal.
+		{"mail from a sender the account wrote to", lee, "Lunch on Friday?", "", true, nil,
+			nil, Decision{Normal, ReasonWroteTo}},
+		{"a bulk category alone, as before decision 0045", lee, "Invitation: Lunch on Friday", "", true, []string{"CATEGORY_UPDATES"},
+			nil, Decision{Normal, ReasonWroteTo}},
+		{"Auto-Submitted no", lee, "Lunch on Friday?", "", true, nil,
+			[]gmail.Header{hdr("Auto-Submitted", " No ")}, Decision{Normal, ReasonWroteTo}},
+		{"Precedence first-class", lee, "Lunch on Friday?", "", true, nil,
+			[]gmail.Header{hdr("Precedence", "first-class")}, Decision{Normal, ReasonWroteTo}},
+		{"empty list headers", lee, "Lunch on Friday?", "", true, nil,
+			[]gmail.Header{hdr("List-Id", " "), hdr("List-Unsubscribe", "")}, Decision{Normal, ReasonWroteTo}},
+	}
+}
+
+// signals lists every bulk signal a message carries, not only the first.
+func signals(m gmail.Message) []Reason {
+	var out []Reason
+	sender := senderAddress(m.Header("From"))
+	for _, s := range []struct {
+		r  Reason
+		ok bool
+	}{
+		{ReasonBulkCategory, slices.ContainsFunc(bulkCategories, m.HasLabel)},
+		{ReasonListHeader, strings.TrimSpace(m.Header("List-Id")) != "" || strings.TrimSpace(m.Header("List-Unsubscribe")) != ""},
+		{ReasonBulkPrecedence, bulkPrecedence(m.Header("Precedence"))},
+		{ReasonAutoSubmitted, automated(m)},
+		{ReasonNoReply, isNoReply(sender)},
+	} {
+		if s.ok {
+			out = append(out, s.r)
+		}
+	}
+	return out
+}
+
+// TestBulkCorpus runs every bulk corpus row through the whole rules, and
+// checks the corpus covers each signal both ways: a silent row the signal
+// decides, and a row that carries the signal and still alerts.
+func TestBulkCorpus(t *testing.T) {
+	silent, alerting := map[Reason]bool{}, map[Reason]bool{}
+	for _, r := range bulkCorpus() {
+		t.Run(r.name, func(t *testing.T) {
+			h := newHarness(t)
+			if r.wroteTo {
+				h.gmail.Deliver(gmailtest.Message{ID: "sentrow", ThreadID: "sentrow", LabelIDs: []string{"SENT"},
+					Headers: []gmail.Header{{Name: "From", Value: me}, {Name: "To", Value: r.from}}})
+			}
+			labels := slices.Clone(r.labels)
+			for i, l := range labels {
+				if l == "Label_9" {
+					labels[i] = h.digestID()
+				}
+			}
+			m := h.messageWith(r.from, r.subject, r.thread, r.headers, labels...)
+			if got := h.decide(m); got != r.want {
+				t.Errorf("got %+v, want %+v", got, r.want)
+			}
+			if r.want.Level == Silent {
+				silent[r.want.Reason] = true
+			} else {
+				for _, s := range signals(m) {
+					alerting[s] = true
+				}
+			}
+		})
+	}
+	for _, s := range []Reason{ReasonBulkCategory, ReasonListHeader, ReasonBulkPrecedence, ReasonAutoSubmitted, ReasonNoReply, ReasonDigest} {
+		if !silent[s] {
+			t.Errorf("no silent row is decided by %s", s)
+		}
+		if s != ReasonDigest && !alerting[s] {
+			t.Errorf("no alerting row carries %s", s)
+		}
+	}
+}
+
+// ruleOrder is the order of the rules, as Decide applies them and as
+// docs/service.md's table lists them.
+var ruleOrder = []Reason{
+	ReasonMuted, ReasonDigest, ReasonOwnMail, ReasonVIP, ReasonThreadReply, ReasonWroteTo,
+	ReasonSignInCode, ReasonBooking,
+	ReasonBulkCategory, ReasonListHeader, ReasonBulkPrecedence, ReasonAutoSubmitted, ReasonNoReply,
+	ReasonNoRule,
+}
+
+// The bulk signals decide in ruleOrder's order: with every signal on a
+// message, the first names the reason; take it away and the next does.
+func TestBulkSignalOrder(t *testing.T) {
+	m := gmail.Message{LabelIDs: []string{"CATEGORY_UPDATES"}, Headers: []gmail.Header{
+		hdr("From", noreply), hdr("List-Id", "<weekly.news.example.com>"), hdr("Precedence", "bulk"), hdr("Auto-Submitted", "auto-generated"),
+	}}
+	drop := []func(){
+		func() { m.LabelIDs = nil },
+		func() {
+			m.Headers = slices.DeleteFunc(m.Headers, func(h gmail.Header) bool { return h.Name == "List-Id" })
+		},
+		func() {
+			m.Headers = slices.DeleteFunc(m.Headers, func(h gmail.Header) bool { return h.Name == "Precedence" })
+		},
+		func() {
+			m.Headers = slices.DeleteFunc(m.Headers, func(h gmail.Header) bool { return h.Name == "Auto-Submitted" })
+		},
+		func() { m.Headers = []gmail.Header{hdr("From", unknown)} },
+	}
+	for i, want := range ruleOrder[8:13] {
+		got, ok := bulkSignal(m, senderAddress(m.Header("From")))
+		if !ok || got != want {
+			t.Errorf("step %d: bulkSignal = %q %v, want %q", i, got, ok, want)
+		}
+		drop[i]()
+	}
+	if got, ok := bulkSignal(m, unknown); ok {
+		t.Errorf("no signal left: bulkSignal = %q, want none", got)
+	}
+}
+
+// TestDocsRuleOrder checks that docs/service.md's table lists every reason
+// code once, numbered in ruleOrder's order.
+func TestDocsRuleOrder(t *testing.T) {
+	docs, err := os.ReadFile("../../../docs/service.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(docs)
+	from := strings.Index(text, "The rules run in this order")
+	to := strings.Index(text, "## Pushes")
+	if from < 0 || to < from {
+		t.Fatal("docs/service.md: cannot find the rules table")
+	}
+	row := regexp.MustCompile("(?m)^\\| (\\d+) \\|[^|]*\\|[^|]*\\| `([a-z_]+)` \\|")
+	var got []Reason
+	for i, m := range row.FindAllStringSubmatch(text[from:to], -1) {
+		if m[1] != fmt.Sprint(i+1) {
+			t.Errorf("row %d is numbered %s", i+1, m[1])
+		}
+		got = append(got, Reason(m[2]))
+	}
+	if !slices.Equal(got, ruleOrder) {
+		t.Errorf("docs table reasons = %v, want %v", got, ruleOrder)
+	}
+}
+
+// TestFeedHeadersAreTheOnesTheRulesRead checks that the change feed asks
+// Gmail for exactly the headers rules.go reads, so the metadata read holds
+// nothing the rules don't use and misses nothing they do.
+func TestFeedHeadersAreTheOnesTheRulesRead(t *testing.T) {
+	src, err := os.ReadFile("rules.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]bool{}
+	for _, m := range regexp.MustCompile(`\.Header\("([^"]+)"\)`).FindAllStringSubmatch(string(src), -1) {
+		read[m[1]] = true
+	}
+	asked := map[string]bool{}
+	for _, h := range feed.Headers {
+		asked[h] = true
+	}
+	if !maps.Equal(read, asked) {
+		t.Errorf("rules.go reads %v; the feed asks for %v", slices.Sorted(maps.Keys(read)), feed.Headers)
+	}
 }
 
 func TestNoReply(t *testing.T) {

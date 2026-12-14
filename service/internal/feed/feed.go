@@ -40,8 +40,9 @@ const (
 	emittedRetention = 7 * 24 * time.Hour
 )
 
-// Headers are the headers each event carries.
-var Headers = []string{"From", "To", "Cc", "Subject", "Date", "List-Id"}
+// Headers are the headers each event carries: exactly those the notification
+// rules read, and no more (rules' TestFeedHeadersAreTheOnesTheRulesRead).
+var Headers = []string{"From", "Subject", "List-Id", "List-Unsubscribe", "Precedence", "Auto-Submitted"}
 
 // Handler takes one new inbox message. An error stops the poll, and the
 // message is offered again on the next one. An error counts toward
