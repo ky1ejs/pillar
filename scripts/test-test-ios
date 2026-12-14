@@ -48,6 +48,7 @@ case "$*" in
       "supportedDeviceTypes": [{"productFamily": "iPhone", "identifier": "iPhone-Example"}]}]}' ;;
   "simctl create"*) echo SIM-UDID ;;
   "simctl delete"*) echo "$*" >>"$CALLS" ;;
+  "simctl bootstatus"*) ;;
   *) exit 1 ;;
 esac
 EOF
