@@ -86,6 +86,8 @@ scripts/test-test-ios|
 scripts/test-check-lfs|
 scripts/testflight|
 scripts/engineering/check-lfs.sh|
+scripts/engineering/check-actions-pinned.sh|
+scripts/engineering/a-new-check.sh|service ios
 Gemfile|
 Gemfile.lock|
 scripts/a-new-script|service ios
