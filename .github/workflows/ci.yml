@@ -78,6 +78,8 @@ jobs:
   test-ios:
     # The Xcode 27 image. .xcode-version picks the Xcode release on it.
     runs-on: xcode-27
+    # Runs took 11 to 29 minutes before the build cache (decision 0048); one hung for over an hour on 2026-12-13.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,6 +116,41 @@ jobs:
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
+      # The build cache (decision 0048): the Swift packages' checkouts and what Xcode built from them, in the
+      # DerivedData folders scripts/test-ios and scripts/check-ios-launch build into. Restoring them saves fetching
+      # the packages and compiling them; the app's own targets still compile, since a fresh checkout gives every
+      # source file a new modification time. The key changes with the Xcode release, the packages' pins and the
+      # project spec, so a new cache is saved only then. Xcode's own build checks decide what to rebuild, so a
+      # stale cache costs time, never correctness. A pull request reads main's cache; main never reads a pull
+      # request's.
+      - name: Restore the build cache
+        id: build-cache
+        if: steps.app.outputs.selected
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
+          restore-keys: |
+            test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-
+          path: |
+            ios/build/DerivedData
+            ios/build/LaunchCheck/DerivedData
+            !ios/build/DerivedData/Logs
+            !ios/build/DerivedData/Index.noindex
+            !ios/build/LaunchCheck/DerivedData/Logs
+            !ios/build/LaunchCheck/DerivedData/Index.noindex
       - name: Build and test
         if: steps.app.outputs.selected
         run: scripts/test-ios
+      # Saved only when no cache had this exact key, so a run whose key is unchanged skips the upload.
+      - name: Save the build cache
+        if: steps.app.outputs.selected && steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
+          path: |
+            ios/build/DerivedData
+            ios/build/LaunchCheck/DerivedData
+            !ios/build/DerivedData/Logs
+            !ios/build/DerivedData/Index.noindex
+            !ios/build/LaunchCheck/DerivedData/Logs
+            !ios/build/LaunchCheck/DerivedData/Index.noindex
