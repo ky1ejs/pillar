@@ -107,10 +107,14 @@ final class InboxTests: XCTestCase {
     func testPullToRefreshSyncs() {
         let app = launch(auth: "signed-in", gmail: "arriving")
         XCTAssertTrue(element(app, "inbox-row-t-garden").waitForExistence(timeout: 15))
+        // Only a sync after the launch's brings the new thread, so only the pull's can.
+        XCTAssertFalse(element(app, "inbox-row-t-new").exists, "The new thread came before the pull")
         let list = element(app, "root-view")
         let top = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
         top.press(forDuration: 0.1, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 400)))
-        XCTAssertTrue(element(app, "inbox-row-t-new").waitForExistence(timeout: 15), "Pull to refresh didn't sync")
+        // The pull's sync, the fake's 3 seconds included, takes about 6 seconds to show here and 3 to 4 times as
+        // long on a slow CI runner, so this waits as long as the slow first sync's test does.
+        XCTAssertTrue(element(app, "inbox-row-t-new").waitForExistence(timeout: 60), "Pull to refresh didn't sync")
     }
 
     /// FR-34 and NFR-1: a cached inbox opens with the network down, its threads read, and the cold launch to a
