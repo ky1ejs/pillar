@@ -62,7 +62,7 @@ mkdir -p "$fake"
 export PATH="$fake:$PATH" FAKE="$tmp/fake" CALLS="$tmp/calls"
 unset GITHUB_ACTIONS
 
-# No simulator named "Pillar Tests" yet, and a Duo-only runtime above a runtime supporting SE, so test-ios makes a simulator and must delete it.
+# No simulator named "Pillar Tests" yet, and a Duo-only runtime above a runtime supporting iPhone 18 Pro, so test-ios makes a simulator and must delete it.
 cat >"$fake/xcrun" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
@@ -73,7 +73,7 @@ case "$*" in
       "identifier": "rt.duo", "supportedDeviceTypes": [{"productFamily":"iPhone","identifier":"dt.iPhone-Duo"}]},
       {"platform": "iOS", "isAvailable": true, "version": "26.0",
       "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-0",
-      "supportedDeviceTypes": [{"productFamily": "iPhone", "identifier": "dt.iPhone-SE-3rd-generation"}, {"productFamily":"iPhone","identifier":"dt.iPhone-11"}]}]}' ;;
+      "supportedDeviceTypes": [{"productFamily": "iPhone", "identifier": "dt.iPhone-18-Pro"}, {"productFamily":"iPhone","identifier":"dt.iPhone-11"}]}]}' ;;
   "simctl create"*) echo "device $4 $5" >>"$CALLS"; echo SIM-UDID ;;
   "simctl delete"*) echo "$*" >>"$CALLS" ;;
   "simctl bootstatus"*)
@@ -174,7 +174,7 @@ status=0 && wait "$pid" || status=$?
 grep -qF 'test-ios: passed' "$tmp/out" || fail "a passing run didn't say so: $(cat "$tmp/out")"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a passing run left its simulator"
 grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" || fail "a passing run didn't launch the Release build"
-grep -qxF 'device dt.iPhone-SE-3rd-generation com.apple.CoreSimulator.SimRuntime.iOS-26-0' "$CALLS" || fail "expected the iPhone SE"
+grep -qxF 'device dt.iPhone-18-Pro com.apple.CoreSimulator.SimRuntime.iOS-26-0' "$CALLS" || fail "expected the iPhone 18 Pro"
 for phase in 'simulator boot' 'unit tests' 'UI tests'; do
   grep -Eq "test-ios: $phase took [0-9]+ s" "$tmp/out" || fail "missing timing for $phase"
 done

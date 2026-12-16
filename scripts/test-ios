@@ -19,7 +19,7 @@
 #                          has this name, on an iOS version from the app's deployment target to the selected
 #                          Xcode's simulator SDK, the script uses it and leaves it alone. If the only ones with
 #                          the name run some other iOS version, it stops. Otherwise it creates one with that name
-#                          on the newest compatible runtime supporting iPhone SE (3rd generation).
+#                          on the newest compatible runtime supporting iPhone 18 Pro.
 #                          Otherwise it uses the newest compatible runtime with an iPhone.
 #                          It deletes the simulator when the run ends.
 #                          On the mac studio, agents set it to a name ending in " @<session ID>", as that Mac's
@@ -178,14 +178,14 @@ elif [ -n "$EXISTING" ]; then
   die "the simulator named \"$SIM_NAME\" runs an iOS version outside $MIN_VERSION (the deployment target) to $SDK_VERSION (the SDK). Delete it or set PILLAR_TEST_SIMULATOR to another name."
 else
   RUNTIMES=$(xcrun simctl list runtimes available -j)
-  # Prefer the small screen on compatible runtimes. The SDK's own runtime can be Duo-only.
+  # Prefer an iPhone 18 Pro on compatible runtimes. The SDK's own runtime can be Duo-only.
   choice=$(echo "$RUNTIMES" | jq -r --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
     def ver: split(".") | map(tonumber) | .[0:2];
     [.runtimes[] | select(.platform == "iOS" and .isAvailable)
       | select((.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver)) as $rt
       | .supportedDeviceTypes[] | select(.productFamily == "iPhone")
       | {runtime: $rt.identifier, version: ($rt.version | ver), device: .identifier}]
-    | sort_by((.device | endswith(".iPhone-SE-3rd-generation")), .version)
+    | sort_by((.device | endswith(".iPhone-18-Pro")), .version)
     | last // empty | [.runtime, .device] | @tsv')
   [ -n "$choice" ] || die "no available iPhone simulator runtime from iOS $MIN_VERSION to $SDK_VERSION. Install one in Xcode's Components settings."
   read -r RUNTIME_ID DEVICE_TYPE <<<"$choice"
