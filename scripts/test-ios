@@ -20,7 +20,7 @@
 #                          Xcode's simulator SDK, the script uses it and leaves it alone. If the only ones with
 #                          the name run some other iOS version, it stops. Otherwise it creates one with that name
 #                          on the iOS runtime that matches the SDK (or the newest one between the deployment
-#                          target and the SDK), as the newest iPhone that runtime supports, and deletes it when
+#                          target and the SDK), preferring iPhone 16e when supported, and deletes it when
 #                          the run ends.
 #                          On the mac studio, agents set it to a name ending in " @<session ID>", as that Mac's
 #                          guidance requires, for example "Pillar Tests @any/X".
@@ -186,8 +186,11 @@ else
     | sort_by(.version | ver) | last // empty')
   [ -n "$RUNTIME" ] || die "no available iOS simulator runtime from iOS $MIN_VERSION (the deployment target) to $SDK_VERSION (the simulator SDK). Install one in Xcode's Components settings."
   RUNTIME_ID=$(echo "$RUNTIME" | jq -r .identifier)
-  # The runtime lists the device types it supports, oldest first; take the newest iPhone.
-  DEVICE_TYPE=$(echo "$RUNTIME" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | last | .identifier // empty')
+  # Keep the device constant across SDK updates so a newly listed model doesn't change CI's workload.
+  # If the runtime lacks the 16e, keep the previous choice of the last supported iPhone.
+  DEVICE_TYPE=$(echo "$RUNTIME" | jq -r '
+    [.supportedDeviceTypes[] | select(.productFamily == "iPhone") | .identifier]
+    | (map(select(. == "com.apple.CoreSimulator.SimDeviceType.iPhone-16e"))[0] // last // empty)')
   [ -n "$DEVICE_TYPE" ] || die "runtime $RUNTIME_ID supports no iPhone device type."
   log "creating simulator \"$SIM_NAME\" ($DEVICE_TYPE, $RUNTIME_ID)"
   SIM_UDID=$(xcrun simctl create "$SIM_NAME" "$DEVICE_TYPE" "$RUNTIME_ID")
@@ -261,18 +264,22 @@ run_tests() {
   # A freshly created simulator is booted by xcodebuild at the first test, and a slow boot on a busy runner has made
   # the UI tests fail to launch or terminate the app. Boot it before any test and wait until it has finished booting.
   log "booting \"$SIM_NAME\" ($SIM_UDID) and waiting for it to finish"
+  start=$SECONDS
   if ! xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null; then
     stop_tree "$release_pid"
     wait "$release_pid" 2>/dev/null || true
     die "the simulator \"$SIM_NAME\" didn't finish booting."
   fi
 
+  log "simulator boot took $((SECONDS - start)) s"
   # Unit tests run once: a failure there is real. The UI tests drive the app through the runner's simulator and can
   # fail to launch or terminate it with no assertion of their own failing, so they get one retry: a test that fails
   # twice still fails the run.
   log "unit tests (no retries)"
   local unit_status=0
+  start=$SECONDS
   run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests || unit_status=$?
+  log "unit tests took $((SECONDS - start)) s"
   if [ "$unit_status" -ne 0 ]; then
     stop_tree "$release_pid"
     wait "$release_pid" 2>/dev/null || true
@@ -282,9 +289,11 @@ run_tests() {
   log "UI tests (a failed test is retried once)"
   # A test that fails both runs makes xcodebuild exit non-zero; keep the status so the retry report below still prints.
   local ui_status=0
+  start=$SECONDS
   run_xcodebuild test-without-building -resultBundlePath "$UI_RESULT" -only-testing:PillarUITests \
     -retry-tests-on-failure -test-iterations 2 || ui_status=$?
 
+  log "UI tests took $((SECONDS - start)) s"
   # Failed tests fail the job whatever the build does, so stop the build rather than wait for it. Otherwise wait,
   # and a failed Release build, or one that loads a framework it doesn't embed, fails the run with its status.
   local release_status=0
