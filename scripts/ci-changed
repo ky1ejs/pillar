@@ -38,7 +38,7 @@ targets_for() {
       echo "service" ;;
     # The app, its scripts and its Xcode release. apple-project doesn't use this mapping: it reads every workflow
     # and files anywhere in the repo, so it runs on every change.
-    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/generate-ios-project | .xcode-version)
+    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/slim-simulator | scripts/generate-ios-project | .xcode-version)
       echo "ios" ;;
     # Scripts that neither target's tests run: scripts/test-scripts runs these (CI's test-scripts job, which
     # starts on every change), the TestFlight upload is its own workflow, and the repo checks are their own jobs.

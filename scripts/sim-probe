@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# PILLAR-113 diagnosis only, not for merging: samples what a booted simulator and the host are doing, so CI's log can
+# say what the minutes after a boot are spent on.
+#
+# Usage: scripts/sim-probe start UDID DIR   start sampling in the background (top, launchctl, crashes)
+#        scripts/sim-probe wait-quiet DIR MAX  wait until the host is quiet for 3 samples in a row, or MAX seconds
+#        scripts/sim-probe stop DIR            stop sampling and print the summary
+#
+# Every sample prints one "probe:" line: seconds since start, load, CPU idle over a 10 s window, the busiest
+# processes in that window by name (the executable's basename, so a simulator daemon shows as itself, not "iOS"),
+# and the crash reports written since the start. Stopping reads the simulator's log of the last 5 minutes.
+set -uo pipefail
+
+log() { echo "sim-probe: $*" >&2; }
+
+NCPU=$(sysctl -n hw.ncpu 2>/dev/null || echo 1)
+CRASH_DIR="$HOME/Library/Logs/DiagnosticReports"
+
+# The name of each pid: the basename of its executable's path, which may hold spaces.
+names() { ps -Ao pid=,comm= | awk '{pid=$1; $1=""; sub(/^ /, ""); n=split($0, p, "/"); print pid "\t" p[n]}'; }
+
+sample_loop() {
+  local udid=$1 dir=$2 start=$SECONDS i=0 quiet_run=0
+  : >"$dir/samples.txt"
+  while [ ! -f "$dir/stop" ]; do
+    i=$((i + 1))
+    local t=$((SECONDS - start))
+    names >"$dir/names.txt"
+    # Two samples 10 s apart; the second one's %CPU is that window's.
+    top -l 2 -s 10 -n 30 -o cpu -stats pid,cpu,command >"$dir/top.txt" 2>/dev/null
+    local idle busiest load total
+    idle=$(grep 'CPU usage' "$dir/top.txt" | tail -1 | sed -E 's/.* ([0-9.]+)% idle.*/\1/')
+    load=$(sysctl -n vm.loadavg | awk '{print $2}')
+    # The second sample's process table: after the last "PID" header line.
+    awk '/^PID/ {n++; next} n == 2 && NF >= 3 {print $1 "\t" $2}' "$dir/top.txt" >"$dir/top-cur.txt"
+    busiest=$(awk -F'\t' 'NR == FNR {name[$1] = $2; next} $2 + 0 >= 2 {printf "%s%s %s%%", s, (name[$1] != "" ? name[$1] : "?" $1), $2; s = ", "}' \
+      "$dir/names.txt" "$dir/top-cur.txt" | cut -c1-700)
+    total=$(awk -F'\t' '{s += $2} END {printf "%.0f", s}' "$dir/top-cur.txt")
+    # Accumulate CPU percent-samples per name for the summary.
+    awk -F'\t' 'NR == FNR {name[$1] = $2; next} {print (name[$1] != "" ? name[$1] : "?") "\t" $2}' \
+      "$dir/names.txt" "$dir/top-cur.txt" >>"$dir/cpu-by-name.txt"
+    # All processes' %CPU (ps's decaying average), split into the simulator's (run from its runtime) and the host's.
+    local split
+    split=$(ps -Ao pcpu=,comm= | awk '{c = $1; $1 = ""; if ($0 ~ /RuntimeRoot|CoreSimulator\/Volumes/) {s += c; n++} else h += c}
+      END {printf "sim %.0f%% in %d processes, host %.0f%%", s, n, h}')
+    local crashes procs
+    crashes=$(find "$CRASH_DIR" -newer "$dir/started" -type f 2>/dev/null | wc -l | tr -d ' ')
+    procs=$(wc -l <"$dir/names.txt" | tr -d ' ')
+    echo "probe: t=${t}s load=$load idle=${idle}% cpu=${total}%/$((NCPU * 100)) procs=$procs crashes=$crashes; $split; busiest: ${busiest:-none}" | tee -a "$dir/samples.txt" >&2
+    # Quiet: under 30% of the host's CPU used in the window.
+    if [ "${total:-999}" -lt $((NCPU * 30)) ]; then quiet_run=$((quiet_run + 1)); else quiet_run=0; fi
+    if [ "$quiet_run" -ge 3 ] && [ ! -f "$dir/quiet" ]; then echo "$t" >"$dir/quiet"; fi
+    # Every fourth sample, the simulator's jobs that last exited with a non-zero status, in the background since a
+    # simctl call can take minutes on a busy runner.
+    if [ $((i % 4)) -eq 1 ]; then
+      ( xcrun simctl spawn "$udid" launchctl list >"$dir/launchctl-$t.txt" 2>&1
+        awk -v t="$t" 'NR > 1 && $2 != "0" && $2 != "-" {n++; l = l s $3 "(" $2 ")"; s = " "} END {print "probe: launchctl at t=" t "s: " NR - 1 " jobs, " n + 0 " with a non-zero last exit: " substr(l, 1, 900)}' \
+          "$dir/launchctl-$t.txt" >&2 ) &
+    fi
+    sleep 15
+  done
+}
+
+case "${1:-}" in
+  host-start)
+    # Cheap host counters for the whole run, every 10 s: disk throughput and the CPU's user, system and idle shares
+    # (iostat), and page-ins, page-outs, faults and (de)compressions (vm_stat). Each line has seconds since this start.
+    dir=$2
+    mkdir -p "$dir"
+    log "host: $(sysctl -n hw.ncpu) CPUs, $(( $(sysctl -n hw.memsize) / 1073741824 )) GB, $(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+    (
+      t0=$SECONDS
+      iostat -C -w 10 2>&1 | while IFS= read -r line; do echo "iostat: t=$((SECONDS - t0))s $line" >&2; done
+    ) </dev/null &
+    echo $! >"$dir/iostat.pid"
+    (
+      t0=$SECONDS
+      vm_stat 10 2>&1 | awk -v t0="$(date +%s)" '
+        /^ *free/ {for (i = 1; i <= NF; i++) col[$i] = i; next}
+        col["pageins"] && $1 ~ /^[0-9]/ {
+          "date +%s" | getline now; close("date +%s")
+          printf "vm_stat: t=%ds faults %s pageins %s pageouts %s comprs %s dcomprs %s swapins %s swapouts %s free %s\n", now - t0,
+            $col["faults"], $col["pageins"], $col["pageout"], $col["comprs"], $col["dcomprs"], $col["swapins"], $col["swapouts"], $col["free"]
+          fflush()
+        }' >&2
+    ) </dev/null &
+    echo $! >"$dir/vmstat.pid"
+    ;;
+  host-stop)
+    dir=$2
+    for f in iostat vmstat; do
+      pid=$(cat "$dir/$f.pid" 2>/dev/null) || continue
+      pkill -P "$pid" 2>/dev/null || true
+      kill "$pid" 2>/dev/null || true
+    done
+    ;;
+  start)
+    udid=$2 dir=$3
+    mkdir -p "$dir"
+    rm -f "$dir/stop" "$dir/quiet" "$dir/cpu-by-name.txt"
+    touch "$dir/started"
+    echo "$udid" >"$dir/udid"
+    sample_loop "$udid" "$dir" </dev/null &
+    echo $! >"$dir/loop.pid"
+    log "sampling simulator $udid into $dir"
+    ;;
+  wait-quiet)
+    dir=$2 max=$3 start=$SECONDS
+    while [ ! -f "$dir/quiet" ] && [ $((SECONDS - start)) -lt "$max" ]; do sleep 5; done
+    if [ -f "$dir/quiet" ]; then
+      log "quiet (3 samples in a row under 30% of the CPU) from sample t=$(cat "$dir/quiet")s; waited $((SECONDS - start)) s"
+    else
+      log "not quiet after $max s"
+    fi
+    ;;
+  stop)
+    dir=$2
+    touch "$dir/stop"
+    # The simulator's log of the last 5 minutes, read once now: streaming it all along kept diagnosticd and log busy
+    # (run 49357681531), which is load of the probe's own.
+    xcrun simctl spawn "$(cat "$dir/udid")" log show --last 5m --style compact >"$dir/simlog.txt" 2>/dev/null || true
+    log "summary: CPU by process name, summed over every sample (each sample is a 10 s window, % of one core):"
+    awk -F'\t' '{s[$1] += $2} END {for (n in s) printf "%.0f\t%s\n", s[n], n}' "$dir/cpu-by-name.txt" | sort -rn | head -40 \
+      | while IFS=$'\t' read -r v n; do echo "probe-summary: cpu $v $n" >&2; done
+    log "summary: simulator log lines by process:"
+    awk '$4 ~ /\[/ {p = $4; sub(/\[.*/, "", p); c[p]++} END {for (p in c) print c[p] "\t" p}' "$dir/simlog.txt" | sort -rn | head -30 \
+      | while IFS=$'\t' read -r v n; do echo "probe-summary: loglines $v $n" >&2; done
+    log "summary: the commonest messages (digits and hex folded) of the 8 processes that logged most:"
+    for p in $(awk '$4 ~ /\[/ {p = $4; sub(/\[.*/, "", p); c[p]++} END {for (p in c) print c[p] "\t" p}' "$dir/simlog.txt" | sort -rn | head -8 | cut -f2); do
+      awk -v p="$p" '{q = $4; sub(/\[.*/, "", q)} q == p {$1 = $2 = $3 = $4 = ""; m = $0; gsub(/0x[0-9a-fA-F]+/, "X", m); gsub(/[0-9]+/, "N", m); print substr(m, 1, 220)}' "$dir/simlog.txt" \
+        | sort | uniq -c | sort -rn | head -6 | while read -r line; do echo "probe-summary: msg $p: $line" >&2; done
+    done
+    log "summary: crash reports written since the start, by file name prefix:"
+    find "$CRASH_DIR" -newer "$dir/started" -type f 2>/dev/null | sed -E 's#.*/##; s/[-_][0-9]{4}-.*//' | sort | uniq -c | sort -rn | head -20 \
+      | while read -r line; do echo "probe-summary: crash $line" >&2; done
+    echo "probe-summary: device data $(du -sh "$HOME/Library/Developer/CoreSimulator/Devices/$(cat "$dir/udid")/data" 2>/dev/null | cut -f1)" >&2
+    ;;
+  *) echo "usage: scripts/sim-probe host-start DIR | host-stop DIR | start UDID DIR | wait-quiet DIR MAX | stop DIR" >&2; exit 2 ;;
+esac

@@ -236,6 +236,8 @@ run_tests() {
   # too; a failed build, boot or tests stop it below. With --generated it builds the project generated above and never
   # regenerates it, which XcodeGen does by deleting and rewriting it, under the tests' xcodebuild. A hash that
   # couldn't be taken is passed as one that matches nothing.
+  # PILLAR-113 diagnosis (temporary): host counters for the whole run.
+  "$ROOT/scripts/sim-probe" host-start "$BUILD/host-probe"
   log "building the Release launch check in the background (scripts/check-ios-launch --build)"
   "$ROOT/scripts/check-ios-launch" --build --generated "${LAUNCH_INPUTS:-unknown}" </dev/null &
   local release_pid=$!
@@ -260,12 +262,21 @@ run_tests() {
 
   # A freshly created simulator is booted by xcodebuild at the first test, and a slow boot on a busy runner has made
   # the UI tests fail to launch or terminate the app. Boot it before any test and wait until it has finished booting.
-  log "booting \"$SIM_NAME\" ($SIM_UDID) and waiting for it to finish"
+  # Right after the boot starts, turn off the background services no test needs (scripts/slim-simulator, PILLAR-113),
+  # so most of them never start. A simulator that is already booted fails `simctl boot`, which is fine.
+  log "booting \"$SIM_NAME\" ($SIM_UDID), turning off the services no test needs, and waiting for the boot to finish"
+  xcrun simctl boot "$SIM_UDID" >/dev/null 2>&1 || true
+  # PILLAR-113 diagnosis (temporary): sample the host from the boot on.
+  local probe="$BUILD/sim-probe"
+  "$ROOT/scripts/sim-probe" start "$SIM_UDID" "$probe"
+  "$ROOT/scripts/slim-simulator" "$SIM_UDID"
   if ! xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null; then
     stop_tree "$release_pid"
     wait "$release_pid" 2>/dev/null || true
     die "the simulator \"$SIM_NAME\" didn't finish booting."
   fi
+  log "booted after $((SECONDS - start)) s since the build began"
+  local unit_start=$SECONDS
 
   # Unit tests run once: a failure there is real. The UI tests drive the app through the runner's simulator and can
   # fail to launch or terminate it with no assertion of their own failing, so they get one retry: a test that fails
@@ -279,11 +290,17 @@ run_tests() {
     return "$unit_status"
   fi
 
+  log "unit tests took $((SECONDS - unit_start)) s"
+  local ui_start=$SECONDS
   log "UI tests (a failed test is retried once)"
   # A test that fails both runs makes xcodebuild exit non-zero; keep the status so the retry report below still prints.
   local ui_status=0
   run_xcodebuild test-without-building -resultBundlePath "$UI_RESULT" -only-testing:PillarUITests \
     -retry-tests-on-failure -test-iterations 2 || ui_status=$?
+
+  log "UI tests took $((SECONDS - ui_start)) s"
+  "$ROOT/scripts/sim-probe" stop "$probe"
+  "$ROOT/scripts/sim-probe" host-stop "$BUILD/host-probe"
 
   # Failed tests fail the job whatever the build does, so stop the build rather than wait for it. Otherwise wait,
   # and a failed Release build, or one that loads a framework it doesn't embed, fails the run with its status.
