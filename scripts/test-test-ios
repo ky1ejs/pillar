@@ -6,6 +6,7 @@
 # scripts/check-ios-launch, that nothing regenerates the project while the tests' xcodebuild runs.
 # When CI cancels a job, a test-ios that left xcodebuild running held the runner and the CI concurrency group
 # for minutes. It can't check that the real xcodebuild stops on SIGTERM as the stand-in does.
+# Also that every xcodebuild action builds with the compilation cache, and the run counts what it replayed (0050).
 #
 # Needs bash, jq, pgrep and ps. scripts/test-scripts runs it. Exits 1 on the first failed check.
 #
@@ -403,5 +404,31 @@ during=$(sed -n "${first},${last}p" "$CALLS" | grep -cxF generate-ios-project ||
 [ -s "$race/ios/build/LaunchCheck/built-from" ] || fail "the background build wrote no stamp, so the launch would build again: $(cat "$tmp/out")"
 grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" || fail "the run didn't launch the Release build: $(cat "$CALLS")"
 pass "with the real check-ios-launch, the background Release build generates nothing while the tests run, and stamps its build"
+
+# --- the compilation cache (decision 0050) --------------------------------------------------------------------
+
+# Every xcodebuild action gets the compilation cache's settings, with the store in ios/build/CompilationCache, and the
+# run says how many cacheable tasks the build for testing replayed, from the "Cache hit" and "Cache miss" lines in
+# xcodebuild's own log. This stand-in prints three such lines in the build for testing only.
+cachebin="$tmp/cachebin"
+mkdir -p "$cachebin"
+cat >"$cachebin/xcodebuild" <<'EOF'
+#!/usr/bin/env bash
+echo "xcodebuild $*" >>"$CALLS"
+if [ "$1" = build-for-testing ]; then printf 'CompileC a.o\nCache hit\nSwiftCompile b\nCache hit\nSwiftCompile c\nCache miss\n'; fi
+EOF
+chmod +x "$cachebin/xcodebuild"
+PATH="$cachebin:$PATH" start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with the compilation cache's stand-in exited $status: $(cat "$tmp/out")"
+actions=$(grep -c '^xcodebuild ' "$CALLS" || true)
+cached=$(grep '^xcodebuild ' "$CALLS" \
+  | grep -F "COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH=$repo/ios/build/CompilationCache" \
+  | grep -cF 'COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES' || true)
+[ "$actions" -ge 3 ] && [ "$cached" = "$actions" ] \
+  || fail "$cached of $actions xcodebuild actions had the compilation cache's settings: $(cat "$CALLS")"
+grep -qF 'test-ios: compilation cache, build for testing: 2 cacheable tasks replayed from the cache, 1 run' "$tmp/out" \
+  || fail "the run didn't count the build's cache hits and misses: $(cat "$tmp/out")"
+pass "every xcodebuild action uses the compilation cache in ios/build/CompilationCache, and the run counts what the build replayed"
 
 echo "test-test-ios: passed"

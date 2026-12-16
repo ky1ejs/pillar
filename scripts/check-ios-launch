@@ -162,18 +162,24 @@ build_release() {
   log "building the Release configuration for the simulator"
   # For any simulator, so a build made with --build, before there is a simulator to name, is the one the launch
   # reuses. Only this Mac's architecture, to save build time: the archive is a device build either way. No dSYMs and
-  # no index, which the check doesn't read; they change nothing in the app bundle.
+  # no index, which the check doesn't read; they change nothing in the app bundle. Xcode's compilation cache, in the
+  # store scripts/test-ios uses, with the same settings (decision 0050): a fresh checkout reruns every compile, and the
+  # cache replays each one whose sources didn't change. It changes nothing in the app bundle either.
   if ! xcodebuild build -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
       -destination "generic/platform=iOS Simulator" -derivedDataPath "$WORK/DerivedData" \
       -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
       CODE_SIGNING_ALLOWED=NO ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=NO \
       DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO \
+      COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$BUILD/CompilationCache" \
+      COMPILATION_CACHE_LIMIT_SIZE=2G COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
       PILLAR_GOOGLE_IOS_CLIENT_ID="$STAND_IN_CLIENT_ID" PILLAR_GOOGLE_URL_SCHEME="$STAND_IN_SCHEME" \
       PILLAR_GOOGLE_SERVER_CLIENT_ID="$STAND_IN_SERVER_ID" PILLAR_SERVICE_BASE_URL="$STAND_IN_URL" \
       >"$WORK/build.log" 2>&1; then
     grep -E 'error:' "$WORK/build.log" | head -20 >&2 || true
     die "the Release build failed; its log is ios/build/LaunchCheck/build.log."
   fi
+  # "Cache hit" and "Cache miss" end each cacheable task's output (COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS).
+  log "compilation cache, Release build: $(grep -c '^Cache hit$' "$WORK/build.log" || true) cacheable tasks replayed from the cache, $(grep -c '^Cache miss$' "$WORK/build.log" || true) run"
 }
 
 # Hashed before the build, so a source changed while it runs makes the stamp stale. If hashing fails, there is no
