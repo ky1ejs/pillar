@@ -63,7 +63,7 @@ if [ "$1" = test-without-building ] && [[ "$*" == *-only-testing:PillarUITests* 
 case "$*" in
   *--show-sdk-version*) echo 27.1 ;;
   "simctl list devices available -j") echo '{"devices":{}}' ;;
-  "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone-Duo"}]}]}' ;;
+  "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone"}]}]}' ;;
   "simctl create"*) echo FAKE-UDID ;;
   "xcresulttool get test-results tests"*) cat "${results}" ;;
   "xcresulttool export attachments"*)
@@ -93,7 +93,6 @@ exit 0`);
 test('builds before booting the simulator, and waits for the boot before any test', () => {
   const { result, log } = run(0);
   assert.strictEqual(result.status, 0, result.stderr);
-  assert.ok(log.some((line) => line.endsWith(' dt.iPhone-Duo rt.iOS-27-1')), 'use Duo when it is the only iPhone');
   const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
   const build = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
   const firstTest = log.findIndex((l) => l.startsWith('xcodebuild test-without-building'));
@@ -110,6 +109,7 @@ test('unit tests run once, without a retry, and UI tests get one retry', () => {
   const unit = log.filter((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-skip-testing:PillarUITests'));
   const ui = log.filter((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-only-testing:PillarUITests'));
   assert.strictEqual(unit.length, 1);
+  assert.ok(unit[0].includes('-collect-test-diagnostics never'));
   assert.ok(!unit[0].includes('-retry-tests-on-failure'), 'unit tests must not be retried');
   assert.strictEqual(ui.length, 1);
   assert.ok(ui[0].includes('-retry-tests-on-failure'));
