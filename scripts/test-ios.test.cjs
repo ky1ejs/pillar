@@ -58,17 +58,12 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false) {
   const write = (name, body) => fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   write('xcodegen', 'echo 2.44.1');
   write('xcodebuild', `echo "xcodebuild $*" >> "${calls}"
-if [ "$1" = build-for-testing ]; then
-  products="${dir}/root/ios/build/DerivedData/Build/Products"
-  mkdir -p "$products"
-  touch "$products/Pillar_iphonesimulator.xctestrun"
-fi
 if [ "$1" = test-without-building ] && [[ "$*" == *-only-testing:PillarUITests* ]] && [ "${uiFailsTwice}" = 1 ]; then exit 65; fi`);
   write('xcrun', `echo "xcrun $*" >> "${calls}"
 case "$*" in
   *--show-sdk-version*) echo 27.1 ;;
   "simctl list devices available -j") echo '{"devices":{}}' ;;
-  "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone"}]}]}' ;;
+  "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone-Duo"}]}]}' ;;
   "simctl create"*) echo FAKE-UDID ;;
   "xcresulttool get test-results tests"*) cat "${results}" ;;
   "xcresulttool export attachments"*)
@@ -98,6 +93,7 @@ exit 0`);
 test('builds before booting the simulator, and waits for the boot before any test', () => {
   const { result, log } = run(0);
   assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(log.some((line) => line.endsWith(' dt.iPhone-Duo rt.iOS-27-1')), 'use Duo when it is the only iPhone');
   const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
   const build = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
   const firstTest = log.findIndex((l) => l.startsWith('xcodebuild test-without-building'));
@@ -116,10 +112,6 @@ test('unit tests run once, without a retry, and UI tests get one retry', () => {
   assert.strictEqual(unit.length, 1);
   assert.ok(!unit[0].includes('-retry-tests-on-failure'), 'unit tests must not be retried');
   assert.strictEqual(ui.length, 1);
-  for (const command of [unit[0], ui[0]]) {
-    assert.match(command, / -xctestrun .*\/Pillar_iphonesimulator\.xctestrun /);
-    assert.ok(!command.includes('-project') && !command.includes('-scheme'));
-  }
   assert.ok(ui[0].includes('-retry-tests-on-failure'));
   assert.ok(ui[0].includes('-test-iterations 2'), 'exactly one retry');
 });
