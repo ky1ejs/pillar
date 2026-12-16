@@ -19,9 +19,9 @@
 #                          has this name, on an iOS version from the app's deployment target to the selected
 #                          Xcode's simulator SDK, the script uses it and leaves it alone. If the only ones with
 #                          the name run some other iOS version, it stops. Otherwise it creates one with that name
-#                          on the iOS runtime that matches the SDK (or the newest one between the deployment
-#                          target and the SDK), as the newest iPhone that runtime supports, and deletes it when
-#                          the run ends.
+#                          on the newest compatible runtime supporting iPhone SE (3rd generation).
+#                          Otherwise it uses the newest compatible runtime with an iPhone.
+#                          It deletes the simulator when the run ends.
 #                          On the mac studio, agents set it to a name ending in " @<session ID>", as that Mac's
 #                          guidance requires, for example "Pillar Tests @any/X".
 #   PILLAR_FETCH_XCODEGEN  Set to 1 to use the pinned XcodeGen release even if xcodegen is on PATH.
@@ -178,17 +178,17 @@ elif [ -n "$EXISTING" ]; then
   die "the simulator named \"$SIM_NAME\" runs an iOS version outside $MIN_VERSION (the deployment target) to $SDK_VERSION (the SDK). Delete it or set PILLAR_TEST_SIMULATOR to another name."
 else
   RUNTIMES=$(xcrun simctl list runtimes available -j)
-  # The runtime for the SDK's version, or else the newest one between the deployment target and it.
-  RUNTIME=$(echo "$RUNTIMES" | jq -c --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
-    def ver: split(".") | map(tonumber) | .[0:2]; # major.minor: a 27.1.1 runtime fits the 27.1 SDK
+  # Prefer the small screen on compatible runtimes. The SDK's own runtime can be Duo-only.
+  choice=$(echo "$RUNTIMES" | jq -r --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
+    def ver: split(".") | map(tonumber) | .[0:2];
     [.runtimes[] | select(.platform == "iOS" and .isAvailable)
-      | select((.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver))]
-    | sort_by(.version | ver) | last // empty')
-  [ -n "$RUNTIME" ] || die "no available iOS simulator runtime from iOS $MIN_VERSION (the deployment target) to $SDK_VERSION (the simulator SDK). Install one in Xcode's Components settings."
-  RUNTIME_ID=$(echo "$RUNTIME" | jq -r .identifier)
-  # The runtime lists the device types it supports, oldest first; take the newest iPhone.
-  DEVICE_TYPE=$(echo "$RUNTIME" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | last | .identifier // empty')
-  [ -n "$DEVICE_TYPE" ] || die "runtime $RUNTIME_ID supports no iPhone device type."
+      | select((.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver)) as $rt
+      | .supportedDeviceTypes[] | select(.productFamily == "iPhone")
+      | {runtime: $rt.identifier, version: ($rt.version | ver), device: .identifier}]
+    | sort_by((.device | endswith(".iPhone-SE-3rd-generation")), .version)
+    | last // empty | [.runtime, .device] | @tsv')
+  [ -n "$choice" ] || die "no available iPhone simulator runtime from iOS $MIN_VERSION to $SDK_VERSION. Install one in Xcode's Components settings."
+  read -r RUNTIME_ID DEVICE_TYPE <<<"$choice"
   log "creating simulator \"$SIM_NAME\" ($DEVICE_TYPE, $RUNTIME_ID)"
   SIM_UDID=$(xcrun simctl create "$SIM_NAME" "$DEVICE_TYPE" "$RUNTIME_ID")
   CREATED_SIM=$SIM_UDID
@@ -272,22 +272,11 @@ run_tests() {
   # Unit tests run once: a failure there is real. The UI tests drive the app through the runner's simulator and can
   # fail to launch or terminate it with no assertion of their own failing, so they get one retry: a test that fails
   # twice still fails the run.
-  if [ "${GITHUB_ACTIONS:-}" = true ]; then
-    uptime
-    xcrun simctl list devices booted || true
-  fi
   log "unit tests (no retries)"
   local unit_status=0
   start=$SECONDS
-  run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests \
-    -collect-test-diagnostics never || unit_status=$?
+  run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests || unit_status=$?
   log "unit tests took $((SECONDS - start)) s"
-  if [ "${GITHUB_ACTIONS:-}" = true ]; then
-    uptime
-    # Only process names and counts, no diagnostic contents.
-    find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' -print 2>/dev/null \
-      | sed -E 's|.*/||; s/-[0-9]{4}-[0-9]{2}-[0-9]{2}.*//' | sort | uniq -c | sort -rn | head -10 || true
-  fi
   # xcbeautify buffers output. Use Xcode's timestamps to separate startup from the test run.
   if command -v xcbeautify >/dev/null; then
     grep -E "IDETestOperationsObserverDebug:" "$BUILD/xcodebuild.log" || true
