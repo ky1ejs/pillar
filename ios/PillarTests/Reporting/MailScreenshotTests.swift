@@ -50,6 +50,16 @@ struct MailScreenshotTests {
         #expect(going.longestBlackRun > 0.5, "The rows aren't black while the sheet goes")
     }
 
+    @Test func theUnmarkedThreadDoesNotPassTheRedactionChecks() async throws {
+        let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store())
+        let screen = try Screen(NavigationStack { ThreadView(model: thread) }.environment(\.mailIsCovered, true))
+        defer { screen.close() }
+
+        let shown = try await screen.capture(until: { _ in true })
+        #expect(shown.longestBlackRun < 0.25)
+        #expect(shown.blackRows < 0.3)
+    }
+
     @Test func theThreadIsBlack() async throws {
         let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store())
         #expect(thread.messages.count == 2)
@@ -185,7 +195,9 @@ private enum Fixture {
                 message("m2", thread: "t-lunch", minutes: 30, from: bruno, subject: "Re: Lunch on Friday"),
                 message("m3", thread: "t-garden", minutes: 10, from: ada, subject: "Garden club minutes"),
             ],
-            bodyParts: ["m1": plain("Are we still on for Friday?"), "m2": plain("Count me in."),
+            // Give both messages multiple lines so their combined redaction covers 30% even on tall phones.
+            bodyParts: ["m1": plain("Hi Bruno,\nAre we still on for Friday?\nAda"),
+                        "m2": plain("Hi Ada,\nCount me in.\nBruno"),
                         "m3": plain("Bulbs arrive soon.")],
             historyID: "100"))
         return store

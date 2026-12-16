@@ -63,7 +63,7 @@ if [ "$1" = test-without-building ] && [[ "$*" == *-only-testing:PillarUITests* 
 case "$*" in
   *--show-sdk-version*) echo 27.1 ;;
   "simctl list devices available -j") echo '{"devices":{}}' ;;
-  "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone"}]}]}' ;;
+  "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone-Duo"}]}]}' ;;
   "simctl create"*) echo FAKE-UDID ;;
   "xcresulttool get test-results tests"*) cat "${results}" ;;
   "xcresulttool export attachments"*)
@@ -93,6 +93,7 @@ exit 0`);
 test('builds before booting the simulator, and waits for the boot before any test', () => {
   const { result, log } = run(0);
   assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(log.some((line) => line.endsWith(' dt.iPhone-Duo rt.iOS-27-1')), 'use Duo when it is the only iPhone');
   const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
   const build = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
   const firstTest = log.findIndex((l) => l.startsWith('xcodebuild test-without-building'));
