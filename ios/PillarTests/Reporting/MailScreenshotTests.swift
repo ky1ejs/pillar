@@ -20,17 +20,17 @@ struct MailScreenshotTests {
         let screen = try Screen(InboxHost(mail: mail, cover: cover))
         defer { screen.close() }
 
-        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        let shown = try await screen.capture(until: { $0 > 0.5 })
         Attachment.record(shown.data, named: "inbox-capture.png")
         #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
 
         cover.isCovered = true
-        let covered = try await screen.capture(until: { $0.longestBlackRun < 0.25 })
+        let covered = try await screen.capture(until: { $0 < 0.25 })
         Attachment.record(covered.data, named: "inbox-covered-capture.png")
         #expect(covered.longestBlackRun < 0.25, "The rows stay black under a sheet")
 
         cover.isCovered = false
-        let uncovered = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        let uncovered = try await screen.capture(until: { $0 > 0.5 })
         #expect(uncovered.longestBlackRun > 0.5, "The rows aren't black again once the sheet goes")
     }
 
@@ -39,15 +39,25 @@ struct MailScreenshotTests {
         let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
         let screen = try Screen(SheetHost(mail: mail, cover: cover))
         defer { screen.close() }
-        #expect(try await screen.capture(until: { $0.longestBlackRun > 0.5 }).longestBlackRun > 0.5, "The inbox rows aren't black")
+        #expect(try await screen.capture(until: { $0 > 0.5 }).longestBlackRun > 0.5, "The inbox rows aren't black")
 
         cover.showsSheet = true
-        #expect(try await screen.capture(until: { $0.longestBlackRun < 0.25 }).longestBlackRun < 0.25, "The sheet is black once up")
+        #expect(try await screen.capture(until: { $0 < 0.25 }).longestBlackRun < 0.25, "The sheet is black once up")
 
         cover.showsSheet = false
         let going = try await screen.capture(until: { _ in true })
         #expect(screen.window.rootViewController?.presentedViewController != nil, "The sheet had gone before the capture")
         #expect(going.longestBlackRun > 0.5, "The rows aren't black while the sheet goes")
+    }
+
+    @Test func theUnmarkedThreadDoesNotPassTheRedactionChecks() async throws {
+        let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store())
+        let screen = try Screen(NavigationStack { ThreadView(model: thread) }.environment(\.mailIsCovered, true))
+        defer { screen.close() }
+
+        let shown = try await screen.capture(until: { _ in true })
+        #expect(shown.longestBlackRun < 0.25)
+        #expect(shown.blackRows < 0.3)
     }
 
     @Test func theThreadIsBlack() async throws {
@@ -56,11 +66,10 @@ struct MailScreenshotTests {
         let screen = try Screen(NavigationStack { ThreadView(model: thread) })
         defer { screen.close() }
 
-        // A single message can span the width before the rest of the thread has appeared.
-        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 && $0.blackRows > 0.3 })
+        let shown = try await screen.capture(until: { $0 > 0.5 })
         Attachment.record(shown.data, named: "thread-capture.png")
         #expect(shown.longestBlackRun > 0.5, "The thread isn't black")
-        #expect(shown.blackRows > 0.3, "Black rows cover \(shown.blackRows * 100)% of the thread screen, expected over 30%")
+        #expect(shown.blackRows > 0.3, "Less than a third of the thread's screen is black")
     }
 }
 
@@ -111,8 +120,8 @@ private final class Screen {
         window.rootViewController = nil
     }
 
-    /// Captures until the capture meets the test’s conditions, or about 5 seconds pass; returns the last capture.
-    func capture(until accept: (Capture) -> Bool) async throws -> Capture {
+    /// Captures until `accept` takes the longest black run, or about 5 seconds pass; returns the last capture.
+    func capture(until accept: (Double) -> Bool) async throws -> Capture {
         var last: Capture?
         for _ in 0..<50 {
             window.layoutIfNeeded()
@@ -121,7 +130,7 @@ private final class Screen {
             let attachment = BuggerScreenCapture.capture(scene: scene, includingWindow: { $0 === window })
             let capture = try Capture(data: try #require(attachment?.data))
             last = capture
-            if accept(capture) { break }
+            if accept(capture.longestBlackRun) { break }
         }
         return try #require(last)
     }
@@ -186,7 +195,9 @@ private enum Fixture {
                 message("m2", thread: "t-lunch", minutes: 30, from: bruno, subject: "Re: Lunch on Friday"),
                 message("m3", thread: "t-garden", minutes: 10, from: ada, subject: "Garden club minutes"),
             ],
-            bodyParts: ["m1": plain("Are we still on for Friday?"), "m2": plain("Count me in."),
+            // Give both messages multiple lines so their combined redaction covers 30% even on tall phones.
+            bodyParts: ["m1": plain("Hi Bruno,\nAre we still on for Friday?\nAda"),
+                        "m2": plain("Hi Ada,\nCount me in.\nBruno"),
                         "m3": plain("Bulbs arrive soon.")],
             historyID: "100"))
         return store
