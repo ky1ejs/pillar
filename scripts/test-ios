@@ -186,6 +186,7 @@ else
     | sort_by(.version | ver) | last // empty')
   [ -n "$RUNTIME" ] || die "no available iOS simulator runtime from iOS $MIN_VERSION (the deployment target) to $SDK_VERSION (the simulator SDK). Install one in Xcode's Components settings."
   RUNTIME_ID=$(echo "$RUNTIME" | jq -r .identifier)
+  log "supported iPhones: $(echo "$RUNTIME" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone") | .identifier | split(".")[-1]] | join(", ")')"
   # The runtime lists the device types it supports, oldest first; take the newest iPhone.
   DEVICE_TYPE=$(echo "$RUNTIME" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | last | .identifier // empty')
   [ -n "$DEVICE_TYPE" ] || die "runtime $RUNTIME_ID supports no iPhone device type."
@@ -200,10 +201,14 @@ UNIT_RESULT="$BUILD/TestResults.xcresult"
 UI_RESULT="$BUILD/UITestResults.xcresult"
 rm -rf "$UNIT_RESULT" "$UI_RESULT"
 
-# Runs one xcodebuild action with the project's arguments. The pins are on every call, so none re-resolves.
+# Resolve packages only at build time, using the pinned versions. Run the resulting test bundles directly.
 xcodebuild_action() {
   local action=$1
   shift
+  if [ "$action" = test-without-building ]; then
+    xcodebuild "$action" -xctestrun "$test_run" -destination "platform=iOS Simulator,id=$SIM_UDID" "$@"
+    return
+  fi
   xcodebuild "$action" \
     -project "$IOS/Pillar.xcodeproj" \
     -scheme Pillar \
@@ -243,6 +248,9 @@ run_tests() {
   # Build before the simulator boots (PILLAR-111). A booted simulator keeps CI's 3 cores busy for many minutes after
   # its boot (load 300 to 500, with memory to spare): the same build took 213 s before the boot and 733 s after it
   # on run 49307690639. build-for-testing needs no booted simulator. The build's timing summary follows it in the log.
+  # DerivedData can come from another revision or SDK. Never run a cached test manifest.
+  local products="$BUILD/DerivedData/Build/Products"
+  rm -f "$products"/Pillar*.xctestrun
   local start=$SECONDS build_status=0
   log "building for testing on \"$SIM_NAME\" ($SIM_UDID), before booting it"
   run_xcodebuild build-for-testing -showBuildTimingSummary || build_status=$?
@@ -257,6 +265,15 @@ run_tests() {
     sed -n '/Build Timing Summary/,$p' "$BUILD/xcodebuild.log" | grep -E '\| [0-9.]+ seconds' | head -6 \
       | while IFS= read -r line; do log "build timing: $line"; done || true # no summary is no failure
   fi
+
+  local manifests=("$products"/Pillar*.xctestrun)
+  if [ "${#manifests[@]}" -ne 1 ] || [ ! -f "${manifests[0]}" ]; then
+    stop_tree "$release_pid"
+    wait "$release_pid" 2>/dev/null || true
+    die "expected one Pillar .xctestrun from build-for-testing in $products"
+  fi
+  local test_run=${manifests[0]}
+  log "running tests from ${test_run##*/}"
 
   # A freshly created simulator is booted by xcodebuild at the first test, and a slow boot on a busy runner has made
   # the UI tests fail to launch or terminate the app. Boot it before any test and wait until it has finished booting.
@@ -275,13 +292,11 @@ run_tests() {
   log "unit tests (no retries)"
   local unit_status=0
   start=$SECONDS
-  # Keep the unit test bundles on the simulator we just booted.
-  run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests \
-    -parallel-testing-enabled NO || unit_status=$?
+  run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests || unit_status=$?
   log "unit tests took $((SECONDS - start)) s"
   # xcbeautify buffers output. Use Xcode's timestamps to separate startup from the test run.
   if command -v xcbeautify >/dev/null; then
-    grep -E "Test Suite 'All tests' (started|passed|failed) at|IDETestOperationsObserverDebug:|Test session results" "$BUILD/xcodebuild.log" || true
+    grep -E "IDETestOperationsObserverDebug:" "$BUILD/xcodebuild.log" || true
   fi
   if [ "$unit_status" -ne 0 ]; then
     stop_tree "$release_pid"

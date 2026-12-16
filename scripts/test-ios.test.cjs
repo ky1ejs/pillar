@@ -58,6 +58,11 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false) {
   const write = (name, body) => fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   write('xcodegen', 'echo 2.44.1');
   write('xcodebuild', `echo "xcodebuild $*" >> "${calls}"
+if [ "$1" = build-for-testing ]; then
+  products="${dir}/root/ios/build/DerivedData/Build/Products"
+  mkdir -p "$products"
+  touch "$products/Pillar_iphonesimulator.xctestrun"
+fi
 if [ "$1" = test-without-building ] && [[ "$*" == *-only-testing:PillarUITests* ]] && [ "${uiFailsTwice}" = 1 ]; then exit 65; fi`);
   write('xcrun', `echo "xcrun $*" >> "${calls}"
 case "$*" in
@@ -111,6 +116,10 @@ test('unit tests run once, without a retry, and UI tests get one retry', () => {
   assert.strictEqual(unit.length, 1);
   assert.ok(!unit[0].includes('-retry-tests-on-failure'), 'unit tests must not be retried');
   assert.strictEqual(ui.length, 1);
+  for (const command of [unit[0], ui[0]]) {
+    assert.match(command, / -xctestrun .*\/Pillar_iphonesimulator\.xctestrun /);
+    assert.ok(!command.includes('-project') && !command.includes('-scheme'));
+  }
   assert.ok(ui[0].includes('-retry-tests-on-failure'));
   assert.ok(ui[0].includes('-test-iterations 2'), 'exactly one retry');
 });
