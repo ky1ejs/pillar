@@ -7,6 +7,18 @@ final class ReportTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    // The report and annotation sheets can outlive a scenario switch. After a failure, let the retry
+    // and the next test start cleanly. Successful runs still share the same launch.
+    override func tearDown() async throws {
+        if (testRun?.totalFailureCount ?? 0) > 0 {
+            await MainActor.run {
+                let app = XCUIApplication()
+                if app.state == .runningForeground { SharedApp.quit(app) }
+            }
+        }
+        try await super.tearDown()
+    }
+
     @MainActor
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         app.descendants(matching: .any)[id]
@@ -52,8 +64,10 @@ final class ReportTests: XCTestCase {
         screenshot(app, "report-attached-screenshot")
         let run = try XCTUnwrap(BlackBars.longestRun(in: shot.image))
         XCTAssertLessThan(run, 0.3, "The attached screenshot has a black bar \(run) of the screen wide")
-        app.navigationBars["Annotate"].buttons["Cancel"].tap()
-        XCTAssertTrue(text.appears(within: 10))
+        let annotation = app.navigationBars["Annotate"]
+        annotation.buttons["Cancel"].tap()
+        XCTAssertTrue(annotation.disappears(within: 10))
+        XCTAssertTrue(eventually(within: 10) { text.exists && text.isHittable })
 
         text.tap()
         text.typeText("Flickers on pull")
