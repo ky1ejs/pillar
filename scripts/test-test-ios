@@ -69,14 +69,10 @@ case "$*" in
   "--sdk iphonesimulator --show-sdk-version") echo 27.0 ;;
   "simctl list devices available -j") echo '{"devices": {}}' ;;
   "simctl list runtimes available -j")
-    preferred=""
-    if [ "$(cat "$FAKE/mode")" = pass ]; then
-      preferred='{"productFamily":"iPhone","identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16e"},'
-    fi
     echo '{"runtimes": [{"platform": "iOS", "isAvailable": true, "version": "27.0",
       "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
-      "supportedDeviceTypes": ['"$preferred"'{"productFamily": "iPhone", "identifier": "iPhone-Example"}]}]}' ;;
-  "simctl create"*) echo "device $4" >>"$CALLS"; echo SIM-UDID ;;
+      "supportedDeviceTypes": [{"productFamily": "iPhone", "identifier": "iPhone-Example"}]}]}' ;;
+  "simctl create"*) echo SIM-UDID ;;
   "simctl delete"*) echo "$*" >>"$CALLS" ;;
   "simctl bootstatus"*)
     echo "simctl bootstatus" >>"$CALLS"
@@ -98,6 +94,13 @@ EOF
 cat >"$fake/xcodebuild" <<'EOF'
 #!/usr/bin/env bash
 echo "xcodebuild $1" >>"$CALLS"
+if [[ " $* " == *" -parallel-testing-enabled NO "* ]]; then
+  if [[ " $* " == *" -skip-testing:PillarUITests "* ]]; then
+    echo "serial unit tests" >>"$CALLS"
+  else
+    exit 64
+  fi
+fi
 case "$(cat "$FAKE/mode")" in
   pass) exit 0 ;;
   record)
@@ -176,7 +179,7 @@ status=0 && wait "$pid" || status=$?
 grep -qF 'test-ios: passed' "$tmp/out" || fail "a passing run didn't say so: $(cat "$tmp/out")"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a passing run left its simulator"
 grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" || fail "a passing run didn't launch the Release build"
-grep -qxF 'device com.apple.CoreSimulator.SimDeviceType.iPhone-16e' "$CALLS" || fail "didn't prefer the 16e"
+grep -qxF 'serial unit tests' "$CALLS" || fail "unit tests did not disable parallel testing"
 for phase in 'simulator boot' 'unit tests' 'UI tests'; do
   grep -Eq "test-ios: $phase took [0-9]+ s" "$tmp/out" || fail "missing timing for $phase"
 done
@@ -209,7 +212,6 @@ pass "a failed background Release build fails the run with its status, launches 
 
 start fail
 status=0 && wait "$pid" || status=$?
-grep -qxF "device iPhone-Example" "$CALLS" || fail "did not fall back to the available iPhone"
 [ "$status" = 65 ] || fail "a failing run exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
 grep -qF 'test-ios: passed' "$tmp/out" && fail "a failing run said it passed"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a failing run left its simulator"

@@ -20,7 +20,7 @@
 #                          Xcode's simulator SDK, the script uses it and leaves it alone. If the only ones with
 #                          the name run some other iOS version, it stops. Otherwise it creates one with that name
 #                          on the iOS runtime that matches the SDK (or the newest one between the deployment
-#                          target and the SDK), preferring iPhone 16e when supported, and deletes it when
+#                          target and the SDK), as the newest iPhone that runtime supports, and deletes it when
 #                          the run ends.
 #                          On the mac studio, agents set it to a name ending in " @<session ID>", as that Mac's
 #                          guidance requires, for example "Pillar Tests @any/X".
@@ -186,11 +186,8 @@ else
     | sort_by(.version | ver) | last // empty')
   [ -n "$RUNTIME" ] || die "no available iOS simulator runtime from iOS $MIN_VERSION (the deployment target) to $SDK_VERSION (the simulator SDK). Install one in Xcode's Components settings."
   RUNTIME_ID=$(echo "$RUNTIME" | jq -r .identifier)
-  # Keep the device constant across SDK updates so a newly listed model doesn't change CI's workload.
-  # If the runtime lacks the 16e, keep the previous choice of the last supported iPhone.
-  DEVICE_TYPE=$(echo "$RUNTIME" | jq -r '
-    [.supportedDeviceTypes[] | select(.productFamily == "iPhone") | .identifier]
-    | (map(select(. == "com.apple.CoreSimulator.SimDeviceType.iPhone-16e"))[0] // last // empty)')
+  # The runtime lists the device types it supports, oldest first; take the newest iPhone.
+  DEVICE_TYPE=$(echo "$RUNTIME" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | last | .identifier // empty')
   [ -n "$DEVICE_TYPE" ] || die "runtime $RUNTIME_ID supports no iPhone device type."
   log "creating simulator \"$SIM_NAME\" ($DEVICE_TYPE, $RUNTIME_ID)"
   SIM_UDID=$(xcrun simctl create "$SIM_NAME" "$DEVICE_TYPE" "$RUNTIME_ID")
@@ -278,8 +275,14 @@ run_tests() {
   log "unit tests (no retries)"
   local unit_status=0
   start=$SECONDS
-  run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests || unit_status=$?
+  # Keep the unit test bundles on the simulator we just booted.
+  run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests \
+    -parallel-testing-enabled NO || unit_status=$?
   log "unit tests took $((SECONDS - start)) s"
+  # xcbeautify buffers output. Use Xcode's timestamps to separate startup from the test run.
+  if command -v xcbeautify >/dev/null; then
+    grep -E "Test Suite 'All tests' (started|passed|failed) at|IDETestOperationsObserverDebug:|Test session results" "$BUILD/xcodebuild.log" || true
+  fi
   if [ "$unit_status" -ne 0 ]; then
     stop_tree "$release_pid"
     wait "$release_pid" 2>/dev/null || true
