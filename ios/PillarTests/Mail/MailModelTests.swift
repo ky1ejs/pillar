@@ -86,9 +86,27 @@ private enum Cached {
     }
 }
 
+// Serialized: the tests that start `FakeGmailServer` switch its one mode for the whole process.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct MailModelTests {
+    /// FR-24, FR-27: the fake-data mode's receipt has an attachment, stored by a sync as a part behind an attachment
+    /// id, whose bytes `messages.attachments.get` serves.
+    @Test func theFakeServerServesAFixtureAttachment() async throws {
+        let client = GmailClient(
+            tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
+        let store = try MailStore.inMemory()
+        try await SyncEngine(client: client, store: store).sync()
+
+        let part = try #require(try store.bodyPart(messageID: "m-receipt-1", partID: "1"))
+        #expect(part.attachmentID == "att-receipt-1" && part.filename == "receipt.txt" && part.text == nil)
+        let bytes = try await client.attachment(messageID: "m-receipt-1", attachmentID: "att-receipt-1")
+        #expect(String(decoding: bytes, as: UTF8.self) == "Made-up receipt\nOne lunch voucher: $18.00\n")
+        await #expect(throws: GmailError.notFound) {
+            try await client.attachment(messageID: "m-receipt-1", attachmentID: "att-other")
+        }
+    }
+
     @Test func theInboxRendersFromTheStoreAtOnceWithNoSync() throws {
         let syncer = ScriptedSyncer()
         let mail = MailModel(store: try Cached.store(), syncer: syncer)

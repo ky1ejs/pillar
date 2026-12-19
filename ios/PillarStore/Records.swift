@@ -167,5 +167,8 @@ extension MessagePart {
         text = row["text"]
         attachmentID = row["attachmentId"]
         size = row["size"]
+        contentID = row["contentId"]
+        isInline = row["isInline"]
+        inlineData = row["inlineData"]
     }
 }

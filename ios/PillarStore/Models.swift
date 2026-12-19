@@ -133,6 +133,14 @@ public struct MessagePart: Sendable, Hashable {
     public var attachmentID: String?
     /// The part's size in bytes, as Gmail reports it.
     public var size: Int
+    /// The part's `Content-ID` without its angle brackets, which an HTML part names in a `cid:` link to show the
+    /// part inline; nil when it has none.
+    public var contentID: String?
+    /// True when the part's `Content-Disposition` is `inline`.
+    public var isInline: Bool
+    /// The bytes of a part that isn't a text body, when Gmail sent them inside the message (`body.data`) rather
+    /// than behind an attachment id. Nil for a text body part and for a part fetched by its attachment id.
+    public var inlineData: Data?
 
     public init(
         partID: String,
@@ -140,7 +148,10 @@ public struct MessagePart: Sendable, Hashable {
         filename: String? = nil,
         text: String? = nil,
         attachmentID: String? = nil,
-        size: Int
+        size: Int,
+        contentID: String? = nil,
+        isInline: Bool = false,
+        inlineData: Data? = nil
     ) {
         self.partID = partID
         self.mimeType = mimeType
@@ -148,6 +159,9 @@ public struct MessagePart: Sendable, Hashable {
         self.text = text
         self.attachmentID = attachmentID
         self.size = size
+        self.contentID = contentID
+        self.isInline = isInline
+        self.inlineData = inlineData
     }
 }
 

@@ -243,6 +243,34 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// The stored body part `partID` of message `messageID`, or nil when the store has no such part: the message
+    /// is gone, its body isn't fetched, or it has no part by that id.
+    public func bodyPart(messageID: String, partID: String) throws -> MessagePart? {
+        try reader.read { db in
+            try Row.fetchOne(db, sql: """
+                SELECT \(Self.bodyPartColumns) FROM \(Schema.Table.messagePart)
+                WHERE messageId = ? AND partId = ?
+                """, arguments: [messageID, partID])
+                .map(MessagePart.init(row:))
+        }
+    }
+
+    /// The ones of `messageIDs` the store holds.
+    public func storedMessageIDs(among messageIDs: some Collection<String>) throws -> Set<String> {
+        let ids = Array(messageIDs)
+        return try reader.read { db in
+            var stored = Set<String>()
+            // In chunks, well under SQLite's limit on bound parameters.
+            for start in stride(from: 0, to: ids.count, by: 500) {
+                let chunk = Array(ids[start..<min(start + 500, ids.count)])
+                stored.formUnion(try String.fetchAll(db, sql: """
+                    SELECT id FROM \(Schema.Table.message) WHERE id IN (\(placeholders(chunk.count)))
+                    """, arguments: StatementArguments(chunk)))
+            }
+            return stored
+        }
+    }
+
     // MARK: Observations
 
     /// The inbox: every thread with a message labelled `INBOX`, newest message first. Start it on `reader`, for
@@ -284,10 +312,12 @@ public final class MailStore: Sendable {
         return try records.map { try $0.message(labelIDs: labels[$0.id] ?? []) }
     }
 
+    /// The `messagePart` columns `MessagePart.init(row:)` reads.
+    static let bodyPartColumns = "partId, mimeType, filename, text, attachmentId, size, contentId, isInline, inlineData"
+
     static func fetchBodyParts(_ messageID: String, _ db: Database) throws -> [MessagePart] {
         try Row.fetchAll(db, sql: """
-            SELECT partId, mimeType, filename, text, attachmentId, size
-            FROM \(Schema.Table.messagePart)
+            SELECT \(bodyPartColumns) FROM \(Schema.Table.messagePart)
             WHERE messageId = ?
             ORDER BY position
             """, arguments: [messageID])
@@ -307,11 +337,12 @@ public final class MailStore: Sendable {
         for (position, part) in parts.enumerated() {
             try db.execute(sql: """
                 INSERT INTO \(Schema.Table.messagePart)
-                  (messageId, partId, position, mimeType, filename, text, attachmentId, size)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                  (messageId, partId, position, mimeType, filename, text, attachmentId, size, contentId, isInline,
+                   inlineData)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [
                     messageID, part.partID, position, part.mimeType, part.filename, part.text,
-                    part.attachmentID, part.size,
+                    part.attachmentID, part.size, part.contentID, part.isInline, part.inlineData,
                 ])
         }
     }

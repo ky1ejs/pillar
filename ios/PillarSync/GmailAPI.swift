@@ -65,6 +65,13 @@ public struct GmailMessagePart: Decodable, Sendable {
     public var parts: [GmailMessagePart]?
 }
 
+/// A part's bytes, as `messages.attachments.get` returns them.
+struct GmailAttachmentBody: Decodable {
+    var size: Int?
+    /// The bytes, base64url.
+    var data: String?
+}
+
 public struct GmailHistoryList: Decodable, Sendable {
     public var history: [GmailHistoryRecord]?
     public var nextPageToken: String?

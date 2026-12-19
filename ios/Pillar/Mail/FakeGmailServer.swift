@@ -6,7 +6,8 @@ import Synchronization
 /// screenshots and the fake-data mode. Nothing leaves the process. Every person in it is made up, on example.com.
 ///
 /// Modes (`--pillar-fake-gmail=<mode>`):
-/// - `fixture`: three inbox threads, one of them a conversation with a reply.
+/// - `fixture`: three inbox threads, one of them a conversation with a reply. The receipt has a text attachment,
+///   whose bytes `messages.attachments.get` serves.
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
 /// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
 ///   it (`releaseHeldAnswers()`), so the test taps before the new thread lands however slow its runner. For a
@@ -91,12 +92,22 @@ final class FakeGmailServer: Sendable {
         var labels: [String]
         var plain: String?
         var html: String?
+        var attachments: [Attachment] = []
 
         /// Gmail's snippets are text, with entities escaped.
         var snippet: String {
             String((plain ?? html.map(MessageText.plainText(fromHTML:)) ?? "").replacingOccurrences(of: "\n", with: " ")
                 .prefix(90)).replacingOccurrences(of: "'", with: "&#39;")
         }
+    }
+
+    /// A part served behind an attachment id, with made-up bytes.
+    private struct Attachment {
+        var partID: String
+        var id: String
+        var mimeType: String
+        var filename: String
+        var bytes: Data
     }
 
     private static let mailbox: [Mail] = [
@@ -115,7 +126,10 @@ final class FakeGmailServer: Sendable {
         Mail(id: "m-receipt-1", thread: "t-receipt", minutesAgo: 60 * 24 * 9, from: "Billing <billing@example.com>",
              to: "sam@example.com", subject: "Your receipt for December",
              labels: ["INBOX", "UNREAD"],
-             plain: "Thanks for your order. Total: $18.00. This is a made-up receipt."),
+             plain: "Thanks for your order. Total: $18.00. This is a made-up receipt.",
+             attachments: [Attachment(
+                partID: "1", id: "att-receipt-1", mimeType: "text/plain", filename: "receipt.txt",
+                bytes: Data("Made-up receipt\nOne lunch voucher: $18.00\n".utf8))]),
     ]
 
     private static let arrival = Mail(
@@ -198,6 +212,11 @@ final class FakeGmailServer: Sendable {
             return ["historyId": historyID, "history": [["id": "2001", "messagesAdded": [["message": ref]]]]]
         default:
             let parts = path.split(separator: "/").map(String.init)
+            if parts.count == 4, parts[0] == "messages", parts[2] == "attachments" {
+                return mail.first { $0.id == parts[1] }?.attachments.first { $0.id == parts[3] }.map {
+                    ["size": $0.bytes.count, "data": base64URL($0.bytes)]
+                }
+            }
             guard parts.count == 2 else { return nil }
             if parts[0] == "threads" {
                 let messages = mail.filter { $0.thread == parts[1] }
@@ -216,13 +235,19 @@ final class FakeGmailServer: Sendable {
                        ["name": "Message-ID", "value": "<\(mail.id)@mail.example.com>"]]
         if let cc = mail.cc { headers.append(["name": "Cc", "value": cc]) }
         func part(_ id: String, _ type: String, _ text: String) -> [String: Any] {
-            let data = Data(text.utf8).base64EncodedString()
-                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-            return ["partId": id, "mimeType": type, "body": ["size": text.utf8.count, "data": data]]
+            ["partId": id, "mimeType": type, "body": ["size": text.utf8.count, "data": base64URL(Data(text.utf8))]]
         }
-        var payload: [String: Any] = ["mimeType": "multipart/alternative", "headers": headers, "parts": [
-            mail.plain.map { part("0", "text/plain", $0) }, mail.html.map { part("1", "text/html", $0) },
-        ].compactMap { $0 }]
+        let attachments: [[String: Any]] = mail.attachments.map {
+            ["partId": $0.partID, "mimeType": $0.mimeType, "filename": $0.filename,
+             "headers": [["name": "Content-Disposition", "value": "attachment; filename=\"\($0.filename)\""]],
+             "body": ["size": $0.bytes.count, "attachmentId": $0.id]]
+        }
+        let parts = [mail.plain.map { part("0", "text/plain", $0) }, mail.html.map { part("1", "text/html", $0) }]
+            .compactMap { $0 } + attachments
+        var payload: [String: Any] = [
+            "mimeType": attachments.isEmpty ? "multipart/alternative" : "multipart/mixed", "headers": headers,
+            "parts": parts,
+        ]
         payload["partId"] = ""
         let date = now.addingTimeInterval(-mail.minutesAgo * 60)
         return [
@@ -230,6 +255,12 @@ final class FakeGmailServer: Sendable {
             "internalDate": String(Int64(date.timeIntervalSince1970 * 1000)), "payload": payload,
         ]
     }
+}
+
+/// Base64url without padding, as Gmail sends bytes.
+private func base64URL(_ data: Data) -> String {
+    data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
 }
 
 /// Answers requests to `FakeGmailServer.host` from the current server.

@@ -16,6 +16,8 @@ enum Schema {
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
     static let v1 = "v1: threads, messages, labels, sync state"
+    static let v2 = "v2: full sync progress"
+    static let v3 = "v3: message part content id, disposition and inline bytes"
 
     static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
@@ -93,7 +95,7 @@ enum Schema {
             }
         }
 
-        migrator.registerMigration("v2: full sync progress") { db in
+        migrator.registerMigration(v2) { db in
             // A single row (id 1) while a full sync is unfinished: the history id it took before listing, and the
             // `threads.list` page token to list next. A null token means the listing is done and the history
             // replay is still owed. No row means no full sync is under way.
@@ -107,6 +109,24 @@ enum Schema {
             try db.create(table: Table.fullSyncListedThread, options: .withoutRowID) { t in
                 t.primaryKey("threadId", .text).check { length($0) > 0 }
             }
+        }
+
+        migrator.registerMigration(v3) { db in
+            // What inline images and attachments need from a part (FR-24, FR-27): its Content-ID without the angle
+            // brackets, which an HTML part's `cid:` links name; whether its Content-Disposition is `inline`; and the
+            // bytes of a part Gmail sent inside the message (`body.data`, with no attachment id), which can't be
+            // fetched by an attachment id later. Text body parts keep only their decoded text.
+            try db.alter(table: Table.messagePart) { t in
+                t.add(column: "contentId", .text)
+                t.add(column: "isInline", .boolean).notNull().defaults(to: false)
+                t.add(column: "inlineData", .blob)
+            }
+            // Parts stored before this migration lack those. Dropping the history id, and any unfinished full sync,
+            // makes the next sync a full one from the start, which stores every inbox thread whole again, its parts
+            // decoded afresh. The mail stays on screen meanwhile; nothing else is deleted.
+            try db.execute(sql: "DELETE FROM \(Table.syncState)")
+            try db.execute(sql: "DELETE FROM \(Table.fullSyncProgress)")
+            try db.execute(sql: "DELETE FROM \(Table.fullSyncListedThread)")
         }
 
         return migrator

@@ -24,6 +24,47 @@ struct GmailClientTests {
         #expect(calls[1].query["pageToken"] == first.nextPageToken)
     }
 
+    /// FR-24, FR-27: `messages.attachments.get` returns the part's bytes, decoded from base64url.
+    @Test func fetchesAnAttachmentsBytes() async throws {
+        let gmail = FakeGmail()
+        let bytes = Data((0..<300).map { UInt8($0 % 256) })
+        gmail.add("m1", thread: "t1", minutes: 0, attachments: [
+            FakeGmail.Attachment(partID: "1", mimeType: "application/pdf", filename: "plan.pdf", bytes: bytes),
+        ])
+
+        #expect(try await gmail.client().attachment(messageID: "m1", attachmentID: "att-1") == bytes)
+        #expect(gmail.calls.map(\.path) == ["messages/m1/attachments/att-1"])
+        #expect(gmail.calls[0].authorization == "Bearer test-token")
+    }
+
+    @Test func anAttachmentThatIsGoneIsNotFound() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 0)
+        let client = gmail.client()
+
+        await #expect(throws: GmailError.notFound) { try await client.attachment(messageID: "m1", attachmentID: "att-9") }
+        await #expect(throws: GmailError.notFound) { try await client.attachment(messageID: "gone", attachmentID: "att-1") }
+        #expect(gmail.calls.count == 2)
+    }
+
+    @Test func retriesAnAttachmentFetchLikeTheOtherCalls() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 0, attachments: [
+            FakeGmail.Attachment(partID: "1", mimeType: "image/png", bytes: Data([1, 2, 3])),
+        ])
+        gmail.fail("messages/m1/attachments/att-1", with: [503, 429], retryAfter: "2")
+        let sleeps = SleepRecorder()
+
+        #expect(try await gmail.client(sleep: sleeps.sleep).attachment(messageID: "m1", attachmentID: "att-1") == Data([1, 2, 3]))
+        #expect(gmail.calls.count == 3)
+        #expect(sleeps.delays == [.seconds(2), .seconds(2)])
+
+        gmail.fail("messages/m1/attachments/att-1", with: [401])
+        await #expect(throws: GmailError.needsSignIn) {
+            try await gmail.client().attachment(messageID: "m1", attachmentID: "att-1")
+        }
+    }
+
     @Test func retries429And5xxWithBackoffThenSucceeds() async throws {
         let gmail = FakeGmail()
         gmail.add("m1", thread: "t1", minutes: 0)
