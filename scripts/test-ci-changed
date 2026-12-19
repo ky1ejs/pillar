@@ -83,6 +83,7 @@ scripts/test-ios|ios
 scripts/generate-ios-project|ios
 scripts/check-ios-launch|ios
 .xcode-version|ios
+.github/workflows/mac-runner.yml|ios
 scripts/test-scripts|
 scripts/test-ci-changed|
 scripts/test-testflight|

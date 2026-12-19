@@ -77,9 +77,18 @@ jobs:
         if: steps.service.outputs.selected
         run: scripts/test-dead-code
 
+  # Where the macOS jobs run: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
+  runner:
+    uses: ./.github/workflows/mac-runner.yml
+    secrets: inherit
+    permissions:
+      contents: read
+
   dead-code-ios:
-    # The Xcode 27 image, as CI's test-ios job. .xcode-version picks the Xcode release on it.
-    runs-on: xcode-27
+    # The Mac Studio's pillar-mac or GitHub's xcode-27 image, as the runner job chose, as CI's test-ios job
+    # (decision 0050). On GitHub's image .xcode-version picks the Xcode release; the Studio's has it selected already.
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,8 +120,9 @@ jobs:
           else
             echo "::notice::This change touches nothing the app's dead code check covers (scripts/ci-changed), so it is skipped."
           fi
+      # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
       - name: Select Xcode
-        if: steps.app.outputs.selected
+        if: steps.app.outputs.selected && needs.runner.outputs.studio != 'true'
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
