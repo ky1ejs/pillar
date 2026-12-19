@@ -12,7 +12,7 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0002](0002-name-and-bundle-id.md) | Name Pillar, bundle ID `dev.kylejs.pillar` | 2026-12-11 |
 | [0003](0003-one-public-monorepo.md) | One public repo for the service and the app | 2026-12-11 |
 | [0004](0004-tracker-orca.md) | Track work in Orca | 2026-12-11 |
-| [0005](0005-where-the-loop-and-ci-run.md) | The loop runs on the owner's Mac; CI runs on GitHub's hosted runners | 2026-12-11 |
+| [0005](0005-where-the-loop-and-ci-run.md) | The loop runs on the owner's Mac; CI runs on GitHub's hosted runners (keeping the Mac's runners off the repo superseded by 0050) | 2026-12-11 |
 | [0006](0006-first-goal-scope.md) | The first goal: service, app core, sign-in and Bugger | 2026-12-11 |
 | [0007](0007-loop-limits.md) | What the loop must not touch, and what needs the owner's yes | 2026-12-11 |
 | [0008](0008-service-own-process-and-token.md) | The service is its own process with its own sealed token | 2026-12-11 |
@@ -57,3 +57,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0047](0047-mail-views-are-blacked-out-in-bug-report-screenshots.md) | Mail views are blacked out in bug report screenshots, except while a sheet fully covers them | 2026-12-14 |
 | [0048](0048-test-ios-build-cache.md) | CI's `test-ios` job caches the Swift packages and the launch check's Release build (what is cached superseded by 0049) | 2026-12-14 |
 | [0049](0049-test-ios-keeps-package-state-and-caches-derived-data.md) | `test-ios` keeps the package state while it agrees with `Package.resolved`, and CI caches the tests' DerivedData (supersedes 0048 for what is cached) | 2026-12-14 |
+| [0050](0050-macos-jobs-choose-the-mac-studio-or-github.md) | The macOS jobs run on the Mac Studio or GitHub's runner, as `mac-runner.yml`'s runner job chooses (supersedes 0005's "The Mac's own CI runners stay off this repo") | 2026-12-19 |

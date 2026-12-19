@@ -1,0 +1,127 @@
+name: Mac runner
+
+# Chooses where Pillar's macOS jobs run: the Mac Studio's CI slots, on the label pillar-mac, or GitHub's xcode-27
+# runner (decision 0050). CI's test-ios and dead-code.yml's dead-code-ios call it and run on its runs-on output, so
+# the Studio's label is written here and nowhere else.
+#
+# The runner job is the "choose a runner" job of ky1ejs/homelab's mac/ci/workflow-template.yml, copied at
+# c47b465c267f46664dca7359de6596ba5bdc239a with its script unchanged and its EDIT lines set for Pillar.
+# docs/mac-studio.md in that repository, "Workflow template", explains each rule. Copy a newer template's script
+# whole rather than editing it here.
+#
+# A called workflow's github context is the caller's (GitHub's "Reusing workflows"), so the event, the pull
+# request's head repository, the actor and the triggering actor the script reads are the caller run's. The callers
+# pass secrets: inherit, which gives it HEALTHCHECKS_READ_KEY when the run has it; a fork's and Dependabot's runs
+# don't.
+#
+# Only callers triggered by push or pull_request call it. Never call it from a workflow triggered by
+# pull_request_target, pull_request_review, workflow_run or issue_comment, and never name pillar-mac, self-hosted,
+# macOS or ARM64 in such a workflow: the Studio would run untrusted code there.
+
+on:
+  workflow_call:
+    outputs:
+      runs-on:
+        description: The runs-on value for a macOS job, as JSON. Read it with fromJSON.
+        value: ${{ jobs.runner.outputs.runs-on }}
+      studio:
+        description: "'true' when the jobs go to the Mac Studio, 'false' for GitHub's runner."
+        value: ${{ jobs.runner.outputs.studio }}
+
+permissions:
+  contents: read
+
+jobs:
+  runner:
+    name: choose a runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      runs-on: ${{ steps.choose.outputs.runs-on }}
+      studio: ${{ steps.choose.outputs.studio }}
+    steps:
+      - name: the Mac Studio or GitHub's runner
+        id: choose
+        shell: bash
+        env:
+          # EDIT: the entry's label in mac/ci/settings.nix in ky1ejs/homelab.
+          STUDIO_LABEL: pillar-mac
+          # EDIT: the entry's runner group at organisation scope, or '' at
+          # repository scope, which every personal account's entry is.
+          STUDIO_GROUP: ''
+          # EDIT: GitHub's runner, the repository's own fallback: the label
+          # its macOS jobs ran on before the Studio, such as a larger
+          # runner's (ky1ejs/pillar's is xcode-27), or macos-latest.
+          HOSTED_RUNNER: xcode-27
+          OVERRIDE: ${{ vars.MAC_CI_RUNNER }}
+          # The Studio's checks. Mac CI is down when no slot can take a
+          # job; Mac CI scheduler when the scheduler can't serve any entry.
+          HEALTH_CHECKS: mac-ci mac-ci-scheduler
+          HEALTHCHECKS_API: https://healthchecks.io/api/v3
+          HEALTHCHECKS_READ_KEY: ${{ secrets.HEALTHCHECKS_READ_KEY }}
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          hosted() {
+            echo "GitHub's runner, $HOSTED_RUNNER: $1"
+            printf 'runs-on=%s\n' "$(jq -cn --arg l "$HOSTED_RUNNER" '$l')" >>"$GITHUB_OUTPUT"
+            echo 'studio=false' >>"$GITHUB_OUTPUT"
+            exit 0
+          }
+          studio() {
+            echo "the Mac Studio, $STUDIO_LABEL: $1"
+            if [ -n "$STUDIO_GROUP" ]; then
+              on="$(jq -cn --arg g "$STUDIO_GROUP" --arg l "$STUDIO_LABEL" '{group: $g, labels: $l}')"
+            else
+              on="$(jq -cn --arg l "$STUDIO_LABEL" '$l')"
+            fi
+            printf 'runs-on=%s\n' "$on" >>"$GITHUB_OUTPUT"
+            echo 'studio=true' >>"$GITHUB_OUTPUT"
+            exit 0
+          }
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+          # 1. The event. These hold for the override too.
+          case "$EVENT" in
+            push | workflow_dispatch | schedule) ;;
+            pull_request)
+              if [ "$(lower "$HEAD_REPOSITORY")" != "$(lower "$REPOSITORY")" ]; then
+                hosted "a pull request from ${HEAD_REPOSITORY:-a deleted fork}"
+              fi
+              ;;
+            *) hosted "the Studio takes no $EVENT run" ;;
+          esac
+          case "$ACTOR $TRIGGERING_ACTOR" in
+            *'[bot]'*) hosted "a run by $ACTOR, started by $TRIGGERING_ACTOR" ;;
+          esac
+
+          # 2. The override.
+          case "$OVERRIDE" in
+            github) hosted 'MAC_CI_RUNNER is github' ;;
+            mac) studio 'MAC_CI_RUNNER is mac' ;;
+            '') ;;
+            *)
+              echo "::warning::MAC_CI_RUNNER is '$OVERRIDE', not mac, github or unset"
+              hosted 'MAC_CI_RUNNER is not mac or github'
+              ;;
+          esac
+
+          # 3. The key, then 4. the checks. The key goes to curl on standard
+          # input, not on its command line.
+          if [ -z "$HEALTHCHECKS_READ_KEY" ]; then
+            hosted 'no HEALTHCHECKS_READ_KEY secret in this run'
+          fi
+          for slug in $HEALTH_CHECKS; do
+            status="$(printf 'header = "X-Api-Key: %s"\n' "$HEALTHCHECKS_READ_KEY" |
+              curl -fsS --max-time 10 --retry 2 -K - "$HEALTHCHECKS_API/checks/?slug=$slug" |
+              jq -r '[.checks[].status] | if length == 1 then .[0] else "missing" end')" || status=unreadable
+            if [ "$status" != up ]; then
+              hosted "the $slug check is $status"
+            fi
+          done
+          studio "$HEALTH_CHECKS up"

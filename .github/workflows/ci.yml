@@ -75,9 +75,18 @@ jobs:
         if: steps.service.outputs.selected
         run: scripts/test-service
 
+  # Where the macOS jobs run: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
+  runner:
+    uses: ./.github/workflows/mac-runner.yml
+    secrets: inherit
+    permissions:
+      contents: read
+
   test-ios:
-    # The Xcode 27 image. .xcode-version picks the Xcode release on it.
-    runs-on: xcode-27
+    # The Mac Studio's pillar-mac or GitHub's xcode-27 image, as the runner job chose (decision 0050). On GitHub's
+    # image .xcode-version picks the Xcode release; the Studio's image has that release selected already.
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
     # Runs took 11 to 33 minutes on 2026-12-13 and 14 (decision 0048); one hung for over an hour on 2026-12-13.
     timeout-minutes: 45
     steps:
@@ -111,8 +120,9 @@ jobs:
           else
             echo "::notice::This change touches nothing the app's tests cover (scripts/ci-changed), so they are skipped."
           fi
+      # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
       - name: Select Xcode
-        if: steps.app.outputs.selected
+        if: steps.app.outputs.selected && needs.runner.outputs.studio != 'true'
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
