@@ -84,6 +84,7 @@ scripts/generate-ios-project|ios
 scripts/check-ios-launch|ios
 .xcode-version|ios
 .github/workflows/mac-runner.yml|ios
+.github/workflows/app-changed.yml|ios
 scripts/test-scripts|
 scripts/test-ci-changed|
 scripts/test-testflight|
@@ -108,6 +109,7 @@ EOF
 expect "a new, unmapped script" "service ios" "$BASE" "$(change scripts/unmapped-example)"
 expect "scripts/check-ios-launch alone" "ios" "$BASE" "$(change scripts/check-ios-launch)"
 expect "a docs-only change under docs/" "" "$BASE" "$(change docs/decisions/0099-x.md)"
+expect "a change to the loop's settings only" "" "$BASE" "$(change .loop/settings.md)"
 
 expect "a service/ and a docs change" "service" "$BASE" "$(change service/main.go README.md)"
 expect "a service/ and an ios/ change" "service ios" "$BASE" "$(change service/main.go ios/App.swift)"

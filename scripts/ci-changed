@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prints the CI targets a change touches, one per line, in the order service, ios. Prints nothing when the change
 # touches no target, such as a docs-only change. CI's test-service and test-ios jobs (and build-image), and the
-# dead-code-service and dead-code-ios jobs, do their work only when this selects their target (decision 0038).
+# dead-code-service and dead-code-ios jobs, do their work only when this selects their target (decision 0038). For
+# test-ios and dead-code-ios it runs on Linux, in app-changed.yml's job, before a macOS runner is taken (0052).
 #
 #   scripts/ci-changed BASE HEAD
 #
@@ -36,10 +37,10 @@ targets_for() {
     # dead-code-service job is the one that runs it, for the app's half of the check too.
     service/* | scripts/test-service | scripts/build | .github/workflows/image.yml | scripts/test-dead-code)
       echo "service" ;;
-    # The app, its scripts, its Xcode release, and the workflow that chooses where its macOS jobs run (decision 0050).
-    # apple-project doesn't use this mapping: it reads every workflow and files anywhere in the repo, so it runs on
-    # every change.
-    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml)
+    # The app, its scripts, its Xcode release, the workflow that chooses where its macOS jobs run (decision 0050), and
+    # the one that decides on Linux whether they run (decision 0052). apple-project doesn't use this mapping: it
+    # reads every workflow and files anywhere in the repo, so it runs on every change.
+    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml | .github/workflows/app-changed.yml)
       echo "ios" ;;
     # Scripts that neither target's tests run: scripts/test-scripts runs these (CI's test-scripts job, which
     # starts on every change), the TestFlight upload is its own workflow, and the repo checks are their own jobs.
