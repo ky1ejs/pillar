@@ -135,14 +135,17 @@ jobs:
       # framework from the restored Pillar.app that ios/project.yml no longer embeds, so check-ios-launch still fails
       # on it (0048 has the run). Keep the intermediates whenever Build/Products is cached. A pull request reads main's
       # cache; main never reads a pull request's.
+      # Each runner has its own caches (decision 0051): the Studio's key has "-studio" after the OS, and GitHub's key
+      # is unchanged. The build database lists files under the workspace's root, which differs per runner, so a cache
+      # restored on the other runner makes Xcode log a "Stale file" warning for each of them.
       - name: Restore the build cache
         id: build-cache
         if: steps.app.outputs.selected
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
+          key: test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
           restore-keys: |
-            test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-
+            test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-
           path: |
             ios/build/DerivedData
             !ios/build/DerivedData/Logs
