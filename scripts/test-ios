@@ -285,8 +285,9 @@ run_tests() {
   run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests \
     -collect-test-diagnostics never || unit_status=$?
   log "unit tests took $((SECONDS - unit_start)) s"
-  # xcbeautify holds lines back, so say here, from xcodebuild's own log, if the wait came back.
-  if [ -f "$BUILD/xcodebuild.log" ] && grep -q 'Failure collecting diagnostics' "$BUILD/xcodebuild.log"; then
+  # xcbeautify holds lines back, so say here, from xcodebuild's own log, if the wait came back. Only with xcbeautify is
+  # that log written (run_xcodebuild), and without it the file is an earlier run's.
+  if command -v xcbeautify >/dev/null && [ -f "$BUILD/xcodebuild.log" ] && grep -q 'Failure collecting diagnostics' "$BUILD/xcodebuild.log"; then
     log "warning: xcodebuild tried to collect diagnostics in the unit tests despite -collect-test-diagnostics never"
   fi
   if [ "$unit_status" -ne 0 ]; then
