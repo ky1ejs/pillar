@@ -48,11 +48,54 @@ final class InboxTests: XCTestCase {
         let first = element(app, "message-body-m-lunch-1")
         XCTAssertTrue(first.appears(within: 10))
         XCTAssertTrue(first.label.contains("The new place on Elm Street opens at noon."), "Got: \(first.label)")
-        // The reply is in the same thread (FR-20); its body is HTML, shown as text.
-        let reply = element(app, "message-body-m-lunch-2")
-        XCTAssertTrue(reply.exists)
-        XCTAssertTrue(reply.label.contains("I'll book a table for three at 12:15."), "Got: \(reply.label)")
+        // The reply is in the same thread (FR-20); its body is HTML, in a web view.
+        let reply = app.webViews["message-body-m-lunch-2"]
+        XCTAssertTrue(reply.appears(within: 10), "The reply's HTML isn't in a web view")
+        XCTAssertTrue(text(in: reply, containing: "book a table for").appears(within: 10), "The reply's text is missing")
         screenshot(app, "thread")
+    }
+
+    /// The first static text in `webView` whose label contains `text`.
+    @MainActor
+    private func text(in webView: XCUIElement, containing text: String) -> XCUIElement {
+        webView.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// FR-25 and FR-26 in the app: an HTML newsletter renders in a web view in the thread, its script doesn't run,
+    /// and its remote image and stylesheet don't hold it up.
+    @MainActor
+    func testAnHTMLMailRendersInAWebView() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let row = element(app, "inbox-row-t-news")
+        XCTAssertTrue(row.appears(within: 15), "The newsletter didn't reach the inbox")
+        row.tap()
+
+        let body = app.webViews["message-body-m-news-1"]
+        XCTAssertTrue(body.appears(within: 10), "The newsletter isn't in a web view")
+        XCTAssertTrue(text(in: body, containing: "The street fair is on Saturday").appears(within: 10),
+                      "The newsletter's text is missing")
+        XCTAssertTrue(text(in: body, containing: "Scripts in mail never run.").exists, "The script changed the mail")
+        XCTAssertFalse(text(in: body, containing: "A script ran.").exists, "The script ran")
+        // Sized to its content inside the thread's scroll view: the whole mail fits, down to its last line.
+        XCTAssertTrue(text(in: body, containing: "Read the full programme").exists, "The mail is cut short")
+
+        screenshot(app, "html-thread")
+    }
+
+    /// FR-34 for HTML: a cached HTML thread opens and renders with the network down.
+    @MainActor
+    func testACachedHTMLThreadOpensOffline() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-news").appears(within: 15))
+
+        let app = start(auth: "offline", gmail: "offline", keepStore: true)
+        let row = element(app, "inbox-row-t-news")
+        XCTAssertTrue(row.appears(within: 10), "The cached inbox didn't show")
+        row.tap()
+        let body = app.webViews["message-body-m-news-1"]
+        XCTAssertTrue(body.appears(within: 10), "The cached HTML thread didn't open")
+        XCTAssertTrue(text(in: body, containing: "The street fair is on Saturday").appears(within: 10),
+                      "The cached newsletter's text is missing")
     }
 
     /// FR-18: a row tapped while a sync is about to put a new thread above it opens the tapped row's thread.
