@@ -34,11 +34,11 @@ Repo-wide settings for the agent loop. Each value carries its source in square b
 ## Tracker
 
 - Tool: Orca, guide `trackers/orca.md` [given: FOUNDING.md decision 2]
-- Labels: goal, needs-human, loop-read, follow-up, main-fix, loop-owned, blocked, size:small, size:large. Intake looks up their IDs with `list_labels` and writes them into the run's GOAL.md; they are not kept in this public file [inferred: list_labels]
+- Labels: goal, needs-human, loop-read, follow-up, main-fix, loop-owned, blocked, size:small, size:large, sweep, sweep-area, replan. Intake looks up their IDs with `list_labels` and writes them into the run's GOAL.md; they are not kept in this public file [inferred: list_labels; answered: intake, 2026-12-19]
 - Who decides: Kyle. Intake looks up his Orca user ID with `list_workspace_members` and writes it into the run's GOAL.md [default]
 - Assign tasks to: nobody; the loop writes as Kyle, so use the `loop-owned` label [given: FOUNDING.md decision 2]
-- Statuses, loop state, comments, decisions: as the Orca guide says (description log and last-line loop-state) [default]
-- Status command: Orca `list_tasks` with the project ID, limit 100; `harness/loop-status.sh` [default]
+- Statuses, loop state, comments, decisions: as the Orca guide says (log in comments, loop state in task metadata, decisions as decision records where Orca has them) [default; answered: intake, 2026-12-19]
+- Status command: Orca `list_tasks` with the project ID and `summary: true`; `harness/loop-status.sh` [default; answered: intake, 2026-12-19]
 
 ## Models
 
