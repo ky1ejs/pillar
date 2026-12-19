@@ -5,14 +5,13 @@ name: Mac runner
 # the Studio's label is written here and nowhere else.
 #
 # The runner job is the "choose a runner" job of ky1ejs/homelab's mac/ci/workflow-template.yml, copied at
-# c47b465c267f46664dca7359de6596ba5bdc239a with its script unchanged and its EDIT lines set for Pillar.
+# 0c40f0dc2facc60ff7a18dad7273298fdd85e69d with its script unchanged and its EDIT lines set for Pillar.
 # docs/mac-studio.md in that repository, "Workflow template", explains each rule. Copy a newer template's script
 # whole rather than editing it here.
 #
 # A called workflow's github context is the caller's (GitHub's "Reusing workflows"), so the event, the pull
-# request's head repository, the actor and the triggering actor the script reads are the caller run's. The callers
-# pass secrets: inherit, which gives it HEALTHCHECKS_READ_KEY when the run has it; a fork's and Dependabot's runs
-# don't.
+# request's head repository, the actor and the triggering actor the script reads are the caller run's. It reads no
+# secret, so the callers pass none.
 #
 # Only callers triggered by push or pull_request call it. Never call it from a workflow triggered by
 # pull_request_target, pull_request_review, workflow_run or issue_comment, and never name pillar-mac, self-hosted,
@@ -56,11 +55,6 @@ jobs:
           # runner's (ky1ejs/pillar's is xcode-27), or macos-latest.
           HOSTED_RUNNER: xcode-27
           OVERRIDE: ${{ vars.MAC_CI_RUNNER }}
-          # The Studio's checks. Mac CI is down when no slot can take a
-          # job; Mac CI scheduler when the scheduler can't serve any entry.
-          HEALTH_CHECKS: mac-ci mac-ci-scheduler
-          HEALTHCHECKS_API: https://healthchecks.io/api/v3
-          HEALTHCHECKS_READ_KEY: ${{ secrets.HEALTHCHECKS_READ_KEY }}
           EVENT: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
@@ -111,17 +105,6 @@ jobs:
               ;;
           esac
 
-          # 3. The key, then 4. the checks. The key goes to curl on standard
-          # input, not on its command line.
-          if [ -z "$HEALTHCHECKS_READ_KEY" ]; then
-            hosted 'no HEALTHCHECKS_READ_KEY secret in this run'
-          fi
-          for slug in $HEALTH_CHECKS; do
-            status="$(printf 'header = "X-Api-Key: %s"\n' "$HEALTHCHECKS_READ_KEY" |
-              curl -fsS --max-time 10 --retry 2 -K - "$HEALTHCHECKS_API/checks/?slug=$slug" |
-              jq -r '[.checks[].status] | if length == 1 then .[0] else "missing" end')" || status=unreadable
-            if [ "$status" != up ]; then
-              hosted "the $slug check is $status"
-            fi
-          done
-          studio "$HEALTH_CHECKS up"
+          # 3. The Studio. No health check: while it is down, the jobs
+          # wait queued for it (see the header).
+          studio 'a trusted run, and MAC_CI_RUNNER is unset'
