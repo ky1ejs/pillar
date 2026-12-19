@@ -59,3 +59,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0049](0049-test-ios-keeps-package-state-and-caches-derived-data.md) | `test-ios` keeps the package state while it agrees with `Package.resolved`, and CI caches the tests' DerivedData (supersedes 0048 for what is cached) | 2026-12-14 |
 | [0050](0050-macos-jobs-choose-the-mac-studio-or-github.md) | The macOS jobs run on the Mac Studio or GitHub's runner, as `mac-runner.yml`'s runner job chooses (supersedes 0005's "The Mac's own CI runners stay off this repo") | 2026-12-19 |
 | [0051](0051-test-ios-cache-per-runner.md) | CI's `test-ios` job keeps a build cache for each runner (changes 0048's key) | 2026-12-19 |
+| [0052](0052-app-selection-decided-on-linux.md) | A Linux job decides whether the app is touched, before `test-ios` and `dead-code-ios` take a macOS runner (changes where 0038 selects the app, adds a `needs` to 0050's jobs) | 2026-12-19 |
