@@ -80,7 +80,6 @@ jobs:
   # Where the macOS jobs run: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
   runner:
     uses: ./.github/workflows/mac-runner.yml
-    secrets: inherit
     permissions:
       contents: read
 
