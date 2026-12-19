@@ -158,18 +158,18 @@ public enum MIMEBuilder {
     // MARK: - Headers
 
     /// Joins the atoms with spaces, starting a new line, indented with a space, wherever the next atom would pass
-    /// `maxHeaderLine`. An atom never splits, so an atom longer than a line makes a longer line.
+    /// `maxHeaderLine`. That includes the first atom: one too long to follow `Name:` starts on the next line, as a
+    /// long message id or MIME type does. An atom never splits, so an atom longer than a line makes a longer line,
+    /// on a line of its own.
     static func fold(_ name: String, atoms: [String]) -> String {
         var lines: [String] = []
         var line = name + ":"
-        var lineHasAtom = false
         for atom in atoms {
-            if lineHasAtom && line.count + 1 + atom.count > maxHeaderLine {
+            if line.count + 1 + atom.count > maxHeaderLine {
                 lines.append(line)
                 line = ""
             }
             line += " " + atom
-            lineHasAtom = true
         }
         lines.append(line)
         return lines.joined(separator: crlf)

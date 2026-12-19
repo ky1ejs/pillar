@@ -154,6 +154,40 @@ import Testing
         Self.expectLineLimits(part)
     }
 
+    /// Real message ids and Office MIME types are too long to follow their header's name on one line, so they start
+    /// on a continuation line (review of PR 101). An id longer than any line gets a line of its own.
+    @Test func fr24LongMessageIDsAndMIMETypesStartOnAContinuationLine() throws {
+        let gmail = "<CAF1x9Yq2hZr8Kd3pL0mN7vB4sT6wE9uI1oP5aS3dF8gH2jK4lQ@mail.gmail.com>"
+        let outlook = "<AM0PR04MB7123ABCDEF0123456789@AM0PR04MB7123.eurprd04.prod.outlook.com>"
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        let attachment = OutgoingAttachment(filename: "notes.docx", mimeType: docx, data: Data("PK".utf8))
+        let reply = Self.mail(
+            subject: "Re: Lunch on Friday", attachments: [attachment], inReplyTo: gmail, references: [outlook, gmail]
+        )
+        let (_, parsed) = try Self.build(reply)
+
+        #expect(try parsed.header("In-Reply-To") == gmail)
+        let references = try #require(try parsed.header("References"))
+        #expect(references.split(whereSeparator: \.isWhitespace).map(String.init) == [outlook, gmail])
+        #expect(parsed.headerLines.contains("In-Reply-To:"))
+        #expect(parsed.headerLines.contains(" " + gmail))
+        Self.expectLineLimits(parsed)
+
+        let part = try parsed.parts()[1]
+        #expect(try part.contentType().type == docx)
+        #expect(try part.contentType().parameters["name"] == "notes.docx")
+        #expect(try part.decodedBody() == Data("PK".utf8))
+        Self.expectLineLimits(part)
+
+        // Longer than a line even on its own: it stands alone on a continuation line, as short as it can be.
+        let tooLong = "<AM0PR04MB7123ABCDEF0123456789ABCDEF0123456@AM0PR04MB7123.eurprd04.prod.outlook.com>"
+        let (_, long) = try Self.build(Self.mail(inReplyTo: tooLong, references: [tooLong]))
+        #expect(try long.header("In-Reply-To") == tooLong)
+        #expect(long.headerLines.contains("In-Reply-To:"))
+        #expect(long.headerLines.contains("References:"))
+        #expect(long.headerLines.filter { $0.count > 78 } == [" " + tooLong, " " + tooLong])
+    }
+
     // MARK: - Message-ID
 
     @Test func messageIDIsStablePerDraftUniqueAcrossDraftsAndOnTheFromDomain() throws {
