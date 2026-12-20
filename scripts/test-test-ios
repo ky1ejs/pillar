@@ -189,7 +189,7 @@ pass "a passing run hashes the inputs, generates, builds the Release build in th
 order=$(grep -E '^(xcodebuild (build-for-testing|test-without-building)|simctl bootstatus)$' "$CALLS" | uniq | paste -sd, -)
 [ "$order" = "xcodebuild build-for-testing,simctl bootstatus,xcodebuild test-without-building" ] \
   || fail "a passing run built, booted and tested in the order $order"
-# One xcodebuild runs the unit and UI tests together (decision 0053).
+# One xcodebuild runs the unit and UI tests together (decision 0054).
 [ "$(grep -cxF 'xcodebuild test-without-building' "$CALLS")" = 1 ] \
   || fail "a passing run called test-without-building $(grep -cxF 'xcodebuild test-without-building' "$CALLS") times, not once"
 pass "a passing run builds, then boots the simulator and waits for it, then tests in one xcodebuild"

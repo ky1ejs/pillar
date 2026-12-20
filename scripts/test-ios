@@ -31,7 +31,7 @@
 # Tests: the tests are built first, then the simulator is booted and awaited (simctl bootstatus) before any test runs.
 # One xcodebuild test-without-building runs the unit and UI tests together, with no retries; on a run where only UI tests
 # (PillarUITests) failed, a second one runs those once more, so unit tests run once and a UI test gets one retry
-# (decision 0053). The launch check's Release build (scripts/check-ios-launch --build) runs in the background from the
+# (decision 0054). The launch check's Release build (scripts/check-ios-launch --build) runs in the background from the
 # start of the tests' build until it is done, through the boot if need be.
 # With CI's build cache it ends before the tests' build; with no cache it can run on past the boot, untimed on CI.
 #
@@ -272,7 +272,7 @@ run_tests() {
 
   # One xcodebuild runs every test target: the unit tests (PillarTests, PillarStoreTests, PillarSyncTests) and the UI
   # tests (PillarUITests), in the scheme's order, so the project is loaded, the package graph resolved and the app
-  # installed once (PILLAR-146, decision 0053). Unit tests run once: a failure there is real. The UI tests drive the app
+  # installed once (PILLAR-146, decision 0054). Unit tests run once: a failure there is real. The UI tests drive the app
   # through the runner's simulator and can fail to launch or terminate it with no assertion of their own failing, so a
   # UI test that fails gets one more run, and fails the run only if it fails that too. xcodebuild's retry flags and a
   # test plan's repetition settings apply to every target of the run, so this run has no retries, and the UI tests that

@@ -61,3 +61,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0051](0051-test-ios-cache-per-runner.md) | CI's `test-ios` job keeps a build cache for each runner (changes 0048's key) | 2026-12-19 |
 | [0052](0052-app-selection-decided-on-linux.md) | A Linux job decides whether the app is touched, before `test-ios` and `dead-code-ios` take a macOS runner (supersedes how 0038's `test-ios` and 0046's `dead-code-ios` select the app and skip; adds a `needs` to 0050's jobs) | 2026-12-19 |
 | [0053](0053-attachment-bytes-cached-on-disk.md) | Attachment and inline image bytes are cached on disk by message and part, and dropped with their message | 2026-12-19 |
+| [0054](0054-test-ios-runs-every-test-in-one-xcodebuild.md) | `test-ios` runs the unit and UI tests in one xcodebuild, and runs again only the UI tests that failed | 2026-12-20 |
