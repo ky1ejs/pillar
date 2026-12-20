@@ -6,8 +6,10 @@ name: CI
 # change those scripts.
 #
 # A job tests its target only when the change touches it (decision 0038): scripts/ci-changed maps the changed
-# paths to targets, and a change to the API contract in api/ selects both. Both jobs still start and report on
-# every run, since both are required checks; a job whose target isn't selected skips its build with a notice.
+# paths to targets, and a change to the API contract in api/ selects both. test-service starts and reports on every
+# run, and skips its build with a notice when the service isn't selected. test-ios's choice is made on Linux by the
+# app-changed job before any macOS runner is taken (decision 0052): when the app isn't selected, test-ios is skipped
+# as a whole, which GitHub shows as a skipped check, and a failed or empty answer from app-changed runs it.
 # On a pull request the change is the PR's whole diff (its base against the merge commit CI tests); on a push to
 # main it is the pushed range. When the change can't be worked out, every target is selected.
 #
@@ -75,6 +77,13 @@ jobs:
         if: steps.service.outputs.selected
         run: scripts/test-service
 
+  # Whether the change selects the app, worked out on Linux before any macOS job queues (decision 0052,
+  # .github/workflows/app-changed.yml).
+  app-changed:
+    uses: ./.github/workflows/app-changed.yml
+    permissions:
+      contents: read
+
   # Where the macOS jobs run: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
   runner:
     uses: ./.github/workflows/mac-runner.yml
@@ -84,7 +93,11 @@ jobs:
   test-ios:
     # The Mac Studio's pillar-mac or GitHub's xcode-27 image, as the runner job chose (decision 0050). On GitHub's
     # image .xcode-version picks the Xcode release; the Studio's image has that release selected already.
-    needs: runner
+    # It runs only when the app-changed job, on Linux, didn't say the change leaves the app alone (decision 0052),
+    # so a change that doesn't touch the app never takes a macOS runner. A failed, cancelled or empty answer from
+    # app-changed counts the app as selected. A failed runner job still skips it, as before (0050's "Limits").
+    needs: [ app-changed, runner ]
+    if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.app-changed.result == 'success' && needs.app-changed.outputs.ios == 'false') }}
     runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
     # Runs took 11 to 33 minutes on 2026-12-13 and 14 (decision 0048); one hung for over an hour on 2026-12-13.
     timeout-minutes: 45
@@ -92,33 +105,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The whole history, so scripts/ci-changed has the base to diff against.
+          # The whole history, as before decision 0052 moved scripts/ci-changed to the app-changed job.
           fetch-depth: 0
-      - name: Look for the app and the change
+      # Whether the change selects the app was decided on Linux (the app-changed job). This job runs only when it did, or
+      # when that job gave no answer; either way the app counts as selected here.
+      - name: Look for the app
         id: app
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          APP_CHANGED: ${{ needs.app-changed.result }}
         run: |
           if [ ! -d ios ]; then
             echo "::notice::No ios/ folder yet, so there is nothing to test."
             exit 0
           fi
-          # This runs the PR's own copy of scripts/ci-changed, so a change to that script selects every target here,
-          # whatever the new copy says: a PR can't narrow its own run by editing the mapping. A git error selects
-          # every target too.
-          if git diff --quiet "$BASE" "$GITHUB_SHA" -- scripts/ci-changed; then
-            targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
+          if [ "$APP_CHANGED" != success ]; then
+            echo "The app-changed job's result is $APP_CHANGED, so the app counts as selected."
           else
-            echo "scripts/ci-changed differs from the base's copy, or the change can't be worked out, so every target is selected."
-            targets=$(printf '%s\n' service ios)
+            echo "The app-changed job says this change touches the app."
           fi
-          echo "Targets this change touches: ${targets:-none}" | tr '\n' ' '
-          echo
-          if grep -qx ios <<<"$targets"; then
-            echo "selected=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::This change touches nothing the app's tests cover (scripts/ci-changed), so they are skipped."
-          fi
+          echo "selected=true" >> "$GITHUB_OUTPUT"
       # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
       - name: Select Xcode
         if: steps.app.outputs.selected && needs.runner.outputs.studio != 'true'
