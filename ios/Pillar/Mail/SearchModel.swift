@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PillarStore
+import PillarSync
 import os
 
 /// Where a search's threads come from. `StoredMailSearch` in the app, the store's full-text search (decision 0056);
