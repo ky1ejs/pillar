@@ -42,8 +42,8 @@ struct StoredMailSearch: MailSearching {
 /// found. Each change of either runs a new search; only the newest search's answer is shown, so a slower earlier
 /// one never replaces it.
 ///
-/// A search session starts when the field is first used and ends with Cancel, or when the field loses focus with
-/// nothing in it. The switch is off at the start of every session, never remembered.
+/// A search session starts when the field is first used and ends with Cancel, when the field loses focus with
+/// nothing in it, or when the text is cleared while the field has no focus. The switch is off at the start of every session, never remembered.
 ///
 /// Nothing here logs the search text: it is mail-adjacent (decision 0061).
 @Observable @MainActor
