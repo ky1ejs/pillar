@@ -76,6 +76,7 @@ final class FakeGmail: @unchecked Sendable {
     private var oldestHistoryID = 1000
     private var recorded: [Call] = []
     private var offline: (on: Bool, paths: Set<String>?) = (false, nil)
+    private var offlineError = URLError.Code.notConnectedToInternet
     /// Calls to `settings/...`, kept apart from `calls`: the sync engine lists the send-as addresses after every
     /// sync, and the tests of the mail sync count the calls it makes for the mail.
     private var recordedSettings: [Call] = []
@@ -144,8 +145,11 @@ final class FakeGmail: @unchecked Sendable {
          "verificationStatus": "pending"],
     ] }
 
-    /// Makes calls to `paths` (every call when nil) fail as with no network, until `goOnline()`.
-    func goOffline(paths: Set<String>? = nil) { locked { offline = (true, paths) } }
+    /// Makes calls to `paths` (every call when nil) fail before they leave, with `code`, until `goOnline()`.
+    func goOffline(paths: Set<String>? = nil, with code: URLError.Code = .notConnectedToInternet) {
+        locked { offline = (true, paths); offlineError = code }
+    }
+    fileprivate var offlineCode: URLError.Code { locked { offlineError } }
 
     func goOnline() { locked { offline = (false, nil) } }
 
@@ -629,7 +633,7 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         if fake.isUnreachable(request) {
-            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            client?.urlProtocol(self, didFailWithError: URLError(fake.offlineCode))
             return
         }
         let (answer, hold, dropped) = fake.respond(to: request)

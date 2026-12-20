@@ -128,7 +128,7 @@ public struct GmailClient: Sendable {
     /// `messages.send`: sends `raw`, a whole RFC 5322 message in base64url, into thread `threadID` when given.
     /// Returns the sent message's id and thread. Never retried after a 5xx or a network error, which leave unknown
     /// whether Gmail took the mail.
-    public func send(raw: String, threadID: String?) async throws -> GmailSentMessage {
+    func send(raw: String, threadID: String?) async throws -> GmailSentMessage {
         var body: [String: String] = ["raw": raw]
         if let threadID { body["threadId"] = threadID }
         return try await call(
@@ -137,7 +137,7 @@ public struct GmailClient: Sendable {
 
     /// `messages.list` with Gmail search query `query`, such as `rfc822msgid:<id>`: the first page of matches, at most
     /// `maxResults`.
-    public func messages(matching query: String, maxResults: Int = 10) async throws -> [GmailRef] {
+    func messages(matching query: String, maxResults: Int = 10) async throws -> [GmailRef] {
         let list: GmailMessageList = try await get("messages", [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "maxResults", value: String(maxResults)),

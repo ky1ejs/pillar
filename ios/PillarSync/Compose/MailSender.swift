@@ -219,10 +219,13 @@ struct GmailMailSender: MailSender {
         }
     }
 
-    /// Network errors raised before a request leaves the phone, so Gmail can't have the mail.
+    /// Network errors raised before a request leaves the phone, so Gmail can't have the mail. A failed TLS handshake,
+    /// as behind a captive portal, is one.
     private static let neverLeft: Set<URLError.Code> = [
         .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .internationalRoamingOff,
-        .dataNotAllowed, .callIsActive,
+        .dataNotAllowed, .callIsActive, .secureConnectionFailed, .serverCertificateUntrusted,
+        .serverCertificateHasBadDate, .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot,
+        .clientCertificateRejected, .clientCertificateRequired,
     ]
 
     /// A message id without its angle brackets, as `rfc822msgid:` takes it.

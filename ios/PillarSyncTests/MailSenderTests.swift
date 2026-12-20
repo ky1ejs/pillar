@@ -189,6 +189,15 @@ struct MailSenderTests {
         #expect(gmail.calls.isEmpty && gmail.received.isEmpty)
     }
 
+    /// A failed TLS handshake, as behind a captive portal, never sent the mail: no connection, and no look-up.
+    @Test func aFailedHandshakeIsNoConnection() async throws {
+        let gmail = FakeGmail()
+        gmail.goOffline(with: .secureConnectionFailed)
+
+        await #expect(throws: SendError.noConnection) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        #expect(gmail.calls.isEmpty && gmail.received.isEmpty)
+    }
+
     @Test func aTokenThatCantRefreshIsNoConnectionAndAGoneGrantNeedsSignIn() async throws {
         let gmail = FakeGmail()
 

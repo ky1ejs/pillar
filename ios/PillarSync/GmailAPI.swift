@@ -112,9 +112,9 @@ public struct GmailSendAs: Decodable, Sendable {
 }
 
 /// `messages.send`'s answer: the sent message's id and thread.
-public struct GmailSentMessage: Decodable, Sendable {
-    public var id: String
-    public var threadId: String
+struct GmailSentMessage: Decodable, Sendable {
+    var id: String
+    var threadId: String
 }
 
 /// `messages.list`'s answer, one page.
