@@ -208,7 +208,7 @@ struct MailModelTests {
         let thread = ThreadModel(threadID: "t-lunch", store: store)
         #expect(thread.subject == "Lunch on Friday")
         #expect(thread.messages.map(\.id) == ["m1", "m2"])
-        #expect(thread.messages.map { MessageText.body($0.bodyParts) } == ["Are we still on for Friday?", "Count me in."])
+        #expect(thread.messages.map { MessageText.body($0.bodyParts) } == [.plain("Are we still on for Friday?"), .html("<p>Count me <b>in</b>.</p>")])
         _ = ThreadView(model: thread).body
         _ = MessageView(item: thread.messages[1]).body
     }

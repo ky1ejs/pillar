@@ -1,0 +1,308 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+/// A message's HTML as the web view loads it, and the two locks that keep it off the network (decision 0054).
+///
+/// FR-25: nothing in a mail makes a request. A content rule list blocks every load with a `scheme://` URL (http,
+/// https, ws, ftp, file) before it starts, and a content security policy put in front of the mail allows nothing
+/// but inline styles and `data:` URLs. FR-26: content JavaScript is off for the web view, and the policy allows no
+/// script either. A later task that loads remote content on a tap (PILLAR-122) swaps both for that one message.
+enum MailHTML {
+    /// The policy every mail is loaded under: no script, no frame, no form, no remote anything.
+    static let contentSecurityPolicy = [
+        "default-src 'none'", "style-src 'unsafe-inline'", "img-src data:", "font-src data:", "media-src data:",
+        "form-action 'none'", "base-uri 'none'",
+    ].joined(separator: "; ")
+
+    /// The content rule list: block every load whose URL has an authority (`scheme://`). The mail itself is
+    /// `about:blank`, and `data:` URLs have none, so both still load.
+    static let blockingRules = #"[{"trigger":{"url-filter":"^[a-z0-9+.-]+://"},"action":{"type":"block"}}]"#
+
+    /// What goes in front of a mail's own markup: the policy, no DNS prefetch, a page as wide as the screen, light
+    /// colours (the mail's own colours assume a light page), and images no wider than the page.
+    private static let head = """
+        <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">\
+        <meta http-equiv="x-dns-prefetch-control" content="off">\
+        <meta name="viewport" content="width=device-width, initial-scale=1">\
+        <meta name="color-scheme" content="light">\
+        <style>html{-webkit-text-size-adjust:100%}body{margin:0;overflow-wrap:break-word}\
+        img{max-width:100%;height:auto}</style>
+        """
+
+    /// The document the web view loads for a mail's HTML: `head` first, so the policy is in force before any of
+    /// the mail's own markup is parsed. A doctype stays first, so the mail keeps the mode it asked for.
+    static func document(_ html: String) -> String {
+        let start = html.drop { $0.isWhitespace }
+        if start.prefix(9).lowercased() == "<!doctype", let end = start.firstIndex(of: ">") {
+            let after = start.index(after: end)
+            return String(start[..<after]) + head + String(start[after...])
+        }
+        return head + html
+    }
+}
+
+/// What a navigation in a mail's web view does.
+enum MailNavigation: Equatable {
+    /// The mail's own document, as the web view first loads it.
+    case load
+    /// A tapped web link: it opens in the system browser, never in the mail.
+    case openInBrowser(URL)
+    /// Anything else: other links (`mailto:` until compose exists, `javascript:`), frames, forms, refreshes.
+    case ignore
+
+    /// The rule: only the first load of the mail's own document goes ahead in the web view.
+    static func decide(_ url: URL?, type: WKNavigationType, isMainFrame: Bool) -> MailNavigation {
+        guard let url else { return .ignore }
+        let scheme = url.scheme?.lowercased()
+        if type == .linkActivated {
+            return scheme == "http" || scheme == "https" ? .openInBrowser(url) : .ignore
+        }
+        // `loadHTMLString(_:baseURL: nil)` loads the mail as `about:blank`.
+        if type == .other, isMainFrame, url.absoluteString == "about:blank" { return .load }
+        return .ignore
+    }
+}
+
+/// How tall a mail's web view is, and when to measure it again.
+///
+/// The height is the bottom of the mail's own content, measured by the app's script at the end of the body, not the
+/// scroll view's content size. WebKit's content is never shorter than the view, so following the content size feeds
+/// the view's height back into itself: a `100vh` element, or a `height="100%"` table in a mail with no doctype, grows
+/// the view without end, and a taller view never shrinks when it gets wider.
+enum MailHeight {
+    /// The tallest a mail's view gets, so a mail that still depends on the view's height can't grow without end.
+    static let maximum: CGFloat = 40_000
+
+    /// The app's script, run in its own world: adds a 1-point marker at the end of the body (1 point, so no margin
+    /// collapses past it), and returns the lowest bottom of the marker and the body's children, counting what a
+    /// child scrolls, plus what the body has below. It keeps nothing, and reaches the DOM through the prototypes, so
+    /// a mail's `id` or `name` can't stand in for anything it uses. Content JavaScript being off doesn't stop it.
+    static let script = """
+        (() => {
+          const body = Reflect.get(Document.prototype, 'body', document);
+          if (!body) { return 0; }
+          const box = (node) => Element.prototype.getBoundingClientRect.call(node);
+          const end = Document.prototype.createElement.call(document, 'div');
+          end.style.cssText = 'display:block!important;clear:both!important;height:1px!important;'
+            + 'margin:0!important;padding:0!important;border:0!important;position:static!important;'
+            + 'float:none!important;overflow:hidden!important';
+          body.appendChild(end);
+          let bottom = box(end).bottom;
+          for (const child of body.children) {
+            const scrolled = box(child).top + Reflect.get(Element.prototype, 'scrollHeight', child);
+            bottom = Math.max(bottom, box(child).bottom, scrolled);
+          }
+          end.remove();
+          const style = getComputedStyle(body);
+          const below = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
+            .reduce((sum, key) => sum + (parseFloat(style[key]) || 0), 0);
+          return bottom + window.scrollY + below;
+        })()
+        """
+
+    /// The view's height for a measured content height: whole points, at least 1, at most `maximum`.
+    static func height(measured: Double) -> CGFloat {
+        guard measured.isFinite else { return 1 }
+        return min(max(CGFloat(measured.rounded(.up)), 1), maximum)
+    }
+
+    /// Whether a change in the page's content calls for measuring again: only once the view's width differs from
+    /// the width of the last measurement. A change at the same width is what setting the height itself causes.
+    static func measuresAgain(measuredAt width: CGFloat?, width now: CGFloat) -> Bool {
+        guard let width else { return false }
+        return abs(width - now) >= 0.5
+    }
+}
+
+/// One web view showing one mail's HTML, sized to its content (`MailHeight`). If WebKit's content process ends,
+/// as iOS does under memory pressure, it loads the mail again.
+@MainActor
+final class MailWebPage: NSObject, WKNavigationDelegate {
+    let webView: WKWebView
+    /// The page's height, each time it changes.
+    var onHeight: ((CGFloat) -> Void)?
+    private let open: @MainActor (URL) -> Void
+    private var sizeObservation: NSKeyValueObservation?
+    private var loading: [CheckedContinuation<Void, Never>] = []
+    /// The mail as last loaded, to load again after the content process ends.
+    private var html: String?
+    /// Loads again since the caller's last load: a mail that keeps ending the process is tried only so often.
+    private var reloads = 0
+    private static let maximumReloads = 3
+    /// The view's width at the last measurement, nil until the page has loaded.
+    private var measuredWidth: CGFloat?
+    private var measurement = 0
+    #if DEBUG
+    /// For tests: each time the content process ends, whether the page loads the mail again. It reports the
+    /// decision itself, so a test can wait on it rather than on time.
+    var onContentProcessEnd: ((_ reloading: Bool) -> Void)?
+    #endif
+
+    init(open: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0) }) {
+        self.open = open
+        let configuration = WKWebViewConfiguration()
+        // No cookies, cache or storage kept between mails, or with anything else.
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        configuration.dataDetectorTypes = []
+        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 1), configuration: configuration)
+        super.init()
+        webView.navigationDelegate = self
+        // The thread's scroll view scrolls; the mail is as tall as its content and never scrolls inside.
+        webView.scrollView.isScrollEnabled = false
+        webView.scrollView.bounces = false
+        webView.scrollView.showsVerticalScrollIndicator = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.isOpaque = true
+        webView.backgroundColor = .white
+        webView.scrollView.backgroundColor = .white
+        webView.overrideUserInterfaceStyle = .light
+        // A new content size is WebKit's sign it has laid the page out again, such as at a new width.
+        sizeObservation = webView.scrollView.observe(\.contentSize) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.contentChanged() }
+        }
+    }
+
+    /// Loads `html` with remote content blocked, and returns once the page has loaded. Throws, loading nothing,
+    /// if the content rule list can't be compiled: a mail is never shown without it.
+    func load(_ html: String) async throws {
+        reloads = 0
+        try await show(html)
+    }
+
+    private func show(_ html: String) async throws {
+        let rules = try await Self.blockingRules()
+        self.html = html
+        measuredWidth = nil
+        webView.configuration.userContentController.removeAllContentRuleLists()
+        webView.configuration.userContentController.add(rules)
+        await withCheckedContinuation { continuation in
+            loading.append(continuation)
+            webView.loadHTMLString(MailHTML.document(html), baseURL: nil)
+        }
+    }
+
+    private static var compiled: Task<WKContentRuleList, any Error>?
+
+    /// The content rule list, compiled once per launch.
+    private static func blockingRules() async throws -> WKContentRuleList {
+        if let compiled, let rules = try? await compiled.value { return rules }
+        let task = Task { @MainActor in
+            let list = try await WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: "pillar.mail.block-remote", encodedContentRuleList: MailHTML.blockingRules)
+            guard let list else { throw CocoaError(.featureUnsupported) }
+            return list
+        }
+        compiled = task
+        return try await task.value
+    }
+
+    private func finishLoading() {
+        let waiting = loading
+        loading = []
+        for continuation in waiting { continuation.resume() }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        // A link with a target opens no frame: targetFrame is nil, and it is decided as the main frame's.
+        let isMainFrame = action.targetFrame?.isMainFrame ?? true
+        switch MailNavigation.decide(action.request.url, type: action.navigationType, isMainFrame: isMainFrame) {
+        case .load:
+            return .allow
+        case .openInBrowser(let url):
+            open(url)
+            return .cancel
+        case .ignore:
+            return .cancel
+        }
+    }
+
+    private func contentChanged() {
+        if MailHeight.measuresAgain(measuredAt: measuredWidth, width: webView.bounds.width) { measure() }
+    }
+
+    /// Measures the mail's content and reports the view's height. Only the newest measurement reports.
+    private func measure() {
+        measuredWidth = webView.bounds.width
+        measurement += 1
+        let this = measurement
+        Task {
+            let value = try? await webView.evaluateJavaScript(MailHeight.script, in: nil, contentWorld: .defaultClient)
+            guard this == measurement, let measured = (value as? NSNumber)?.doubleValue else { return }
+            onHeight?(MailHeight.height(measured: measured))
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        measure()
+        finishLoading()
+    }
+
+    /// iOS ended WebKit's content process, and the page is gone: load the mail again, rule list first.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finishLoading()
+        let reloading = html != nil && reloads < Self.maximumReloads
+        #if DEBUG
+        onContentProcessEnd?(reloading)
+        #endif
+        guard reloading, let html else { return }
+        reloads += 1
+        Task { try? await show(html) }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        finishLoading()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: any Error) {
+        finishLoading()
+    }
+}
+
+/// A message's HTML body in the thread: a web view with scripts off and remote content blocked, as tall as the
+/// mail. Shows the mail as plain text instead if the web view can't be made safe.
+struct MailWebView: View {
+    let html: String
+    let accessibilityID: String
+    @State private var height: CGFloat = 1
+    @State private var failed = false
+
+    var body: some View {
+        if failed {
+            Text(MessageText.plainText(fromHTML: html))
+                .textSelection(.enabled)
+                .accessibilityIdentifier(accessibilityID)
+        } else {
+            MailWebRepresentable(html: html, accessibilityID: accessibilityID, height: $height, failed: $failed)
+                .frame(height: height)
+        }
+    }
+}
+
+private struct MailWebRepresentable: UIViewRepresentable {
+    let html: String
+    let accessibilityID: String
+    @Binding var height: CGFloat
+    @Binding var failed: Bool
+
+    func makeCoordinator() -> MailWebPage { MailWebPage() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let page = context.coordinator
+        page.webView.accessibilityIdentifier = accessibilityID
+        page.onHeight = { height = $0 }
+        let html = html, failed = $failed
+        Task {
+            do { try await page.load(html) } catch { failed.wrappedValue = true }
+        }
+        return page.webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.onHeight = { height = $0 }
+    }
+}

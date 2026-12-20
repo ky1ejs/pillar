@@ -8,20 +8,21 @@ struct MessageTextTests {
         MessagePart(partID: "0", mimeType: type, text: text, size: text?.utf8.count ?? 0)
     }
 
-    @Test func thePlainPartWinsOverHTML() {
+    @Test func theHTMLPartWinsOverPlain() {
         let parts = [part("text/plain", "Plain words."), part("text/html", "<p>HTML words.</p>")]
-        #expect(MessageText.body(parts) == "Plain words.")
+        #expect(MessageText.body(parts) == .html("<p>HTML words.</p>"))
     }
 
-    @Test func htmlAloneIsConvertedToText() {
-        let parts = [part("text/html", "<div><p>Count me in.</p><p>I&#39;ll book a table for <b>three</b>.</p></div>")]
-        #expect(MessageText.body(parts) == "Count me in.\n\nI'll book a table for three.")
+    @Test func plainAloneIsText() {
+        #expect(MessageText.body([part("text/plain", "One."), part("text/plain", "Two.")]) == .plain("One.\n\nTwo."))
     }
 
     @Test func attachedTextFilesAreNotTheBody() {
         let notes = MessagePart(partID: "2", mimeType: "text/plain", filename: "notes.txt", text: "Attached notes.", size: 15)
-        #expect(MessageText.body([part("text/html", "<p>HTML words.</p>"), notes]) == "HTML words.")
-        #expect(MessageText.body([part("text/plain", "Plain words."), notes]) == "Plain words.")
+        #expect(MessageText.body([part("text/html", "<p>HTML words.</p>"), notes]) == .html("<p>HTML words.</p>"))
+        #expect(MessageText.body([part("text/plain", "Plain words."), notes]) == .plain("Plain words."))
+        let page = MessagePart(partID: "4", mimeType: "text/html", filename: "page.html", text: "<p>Page</p>", size: 11)
+        #expect(MessageText.body([part("text/plain", "Plain words."), page]) == .plain("Plain words."))
         let fetched = MessagePart(partID: "3", mimeType: "text/plain", text: "Fetched.", attachmentID: "a3", size: 8)
         #expect(MessageText.body([fetched]) == nil)
     }

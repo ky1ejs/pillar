@@ -1,7 +1,8 @@
 import PillarStore
 import SwiftUI
 
-/// One thread: its messages oldest first, each with sender, recipients, date and body as plain text (FR-20).
+/// One thread: its messages oldest first, each with sender, recipients, date and body (FR-20): HTML in a web view
+/// with scripts off and remote content blocked (FR-25, FR-26), plain text as text.
 /// Reads only the store, so a cached thread opens and reads offline (FR-34).
 struct ThreadView: View {
     @State var model: ThreadModel
@@ -65,12 +66,18 @@ struct MessageView: View {
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
-            if let body = MessageText.body(item.bodyParts) {
-                Text(body)
+            switch MessageText.body(item.bodyParts) {
+            case .html(let html):
+                // Scripts off and remote content blocked (FR-25, FR-26). The message's redaction covers it.
+                MailWebView(html: html, accessibilityID: ThreadView.ID.body(message.id))
+                    .clipShape(.rect(cornerRadius: 6))
+                    .padding(.top, 4)
+            case .plain(let text):
+                Text(text)
                     .textSelection(.enabled)
                     .padding(.top, 4)
                     .accessibilityIdentifier(ThreadView.ID.body(message.id))
-            } else {
+            case nil:
                 // Only a body that was never fetched; the inbox's threads always have theirs.
                 Text(MessageText.decodeEntities(message.snippet))
                     .italic()

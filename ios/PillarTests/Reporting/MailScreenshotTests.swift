@@ -15,22 +15,22 @@ import UIKit
 struct MailScreenshotTests {
     @Test func theInboxRowsAreBlackUntilASheetCoversThem() async throws {
         let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer())
-        #expect(mail.threads.count == 2)
+        #expect(mail.threads.count == 3)
         let cover = Cover()
         let screen = try Screen(InboxHost(mail: mail, cover: cover))
         defer { screen.close() }
 
-        let shown = try await screen.capture(until: { $0 > 0.5 })
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
         Attachment.record(shown.data, named: "inbox-capture.png")
         #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
 
         cover.isCovered = true
-        let covered = try await screen.capture(until: { $0 < 0.25 })
+        let covered = try await screen.capture(until: { $0.longestBlackRun < 0.25 })
         Attachment.record(covered.data, named: "inbox-covered-capture.png")
         #expect(covered.longestBlackRun < 0.25, "The rows stay black under a sheet")
 
         cover.isCovered = false
-        let uncovered = try await screen.capture(until: { $0 > 0.5 })
+        let uncovered = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
         #expect(uncovered.longestBlackRun > 0.5, "The rows aren't black again once the sheet goes")
     }
 
@@ -39,10 +39,10 @@ struct MailScreenshotTests {
         let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
         let screen = try Screen(SheetHost(mail: mail, cover: cover))
         defer { screen.close() }
-        #expect(try await screen.capture(until: { $0 > 0.5 }).longestBlackRun > 0.5, "The inbox rows aren't black")
+        #expect(try await screen.capture(until: { $0.longestBlackRun > 0.5 }).longestBlackRun > 0.5, "The inbox rows aren't black")
 
         cover.showsSheet = true
-        #expect(try await screen.capture(until: { $0 < 0.25 }).longestBlackRun < 0.25, "The sheet is black once up")
+        #expect(try await screen.capture(until: { $0.longestBlackRun < 0.25 }).longestBlackRun < 0.25, "The sheet is black once up")
 
         cover.showsSheet = false
         let going = try await screen.capture(until: { _ in true })
@@ -56,10 +56,40 @@ struct MailScreenshotTests {
         let screen = try Screen(NavigationStack { ThreadView(model: thread) })
         defer { screen.close() }
 
-        let shown = try await screen.capture(until: { $0 > 0.5 })
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
         Attachment.record(shown.data, named: "thread-capture.png")
         #expect(shown.longestBlackRun > 0.5, "The thread isn't black")
         #expect(shown.blackRows > 0.3, "Less than a third of the thread's screen is black")
+    }
+
+    /// An HTML mail's web view is black like any mail view, and shows once a sheet covers it.
+    @Test func theHTMLMailIsBlackUntilASheetCoversIt() async throws {
+        let thread = ThreadModel(threadID: "t-news", store: try Fixture.store())
+        #expect(thread.messages.count == 1)
+        let cover = Cover()
+        let screen = try Screen(ThreadHost(thread: thread, cover: cover))
+        defer { screen.close() }
+
+        // The web view grows to the mail's height once it has loaded.
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 && $0.blackRows > 0.3 })
+        Attachment.record(shown.data, named: "html-thread-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The HTML thread isn't black")
+        #expect(shown.blackRows > 0.3, "Less than a third of the HTML thread's screen is black")
+
+        cover.isCovered = true
+        let covered = try await screen.capture(until: { $0.longestBlackRun < 0.25 })
+        Attachment.record(covered.data, named: "html-thread-covered-capture.png")
+        #expect(covered.longestBlackRun < 0.25, "The HTML thread stays black under a sheet")
+    }
+}
+
+private struct ThreadHost: View {
+    let thread: ThreadModel
+    let cover: Cover
+
+    var body: some View {
+        NavigationStack { ThreadView(model: thread) }
+            .environment(\.mailIsCovered, cover.isCovered)
     }
 }
 
@@ -110,8 +140,8 @@ private final class Screen {
         window.rootViewController = nil
     }
 
-    /// Captures until `accept` takes the longest black run, or about 5 seconds pass; returns the last capture.
-    func capture(until accept: (Double) -> Bool) async throws -> Capture {
+    /// Captures until `accept` takes the capture, or about 5 seconds pass; returns the last capture.
+    func capture(until accept: (Capture) -> Bool) async throws -> Capture {
         var last: Capture?
         for _ in 0..<50 {
             window.layoutIfNeeded()
@@ -120,7 +150,7 @@ private final class Screen {
             let attachment = BuggerScreenCapture.capture(scene: scene, includingWindow: { $0 === window })
             let capture = try Capture(data: try #require(attachment?.data))
             last = capture
-            if accept(capture.longestBlackRun) { break }
+            if accept(capture) { break }
         }
         return try #require(last)
     }
@@ -164,7 +194,7 @@ private struct Capture {
     }
 }
 
-/// Made-up people on example.com: a thread with a reply, and a single-message thread, all with bodies.
+/// Made-up people on example.com: a thread with a reply, a single-message thread and an HTML mail, all with bodies.
 private enum Fixture {
     static let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
     static let bruno = EmailAddress(name: "Bruno Quill", address: "bruno@example.com")
@@ -176,6 +206,10 @@ private enum Fixture {
                 headers: MessageHeaders(subject: subject, from: from, to: [me]))
     }
 
+    /// A mail long enough to fill the screen, on a white page, as HTML mail mostly is.
+    static let newsletter = "<h2>This week on Hollow Lane</h2>"
+        + (1...30).map { "<p>Item \($0): the street fair is on Saturday from ten until four.</p>" }.joined()
+
     static func store() throws -> MailStore {
         let store = try MailStore.inMemory()
         let plain = { (text: String) in [MessagePart(partID: "0", mimeType: "text/plain", text: text, size: text.utf8.count)] }
@@ -184,9 +218,11 @@ private enum Fixture {
                 message("m1", thread: "t-lunch", minutes: 0, from: ada, subject: "Lunch on Friday"),
                 message("m2", thread: "t-lunch", minutes: 30, from: bruno, subject: "Re: Lunch on Friday"),
                 message("m3", thread: "t-garden", minutes: 10, from: ada, subject: "Garden club minutes"),
+                message("m4", thread: "t-news", minutes: 20, from: bruno, subject: "This week on Hollow Lane"),
             ],
             bodyParts: ["m1": plain("Are we still on for Friday?"), "m2": plain("Count me in."),
-                        "m3": plain("Bulbs arrive soon.")],
+                        "m3": plain("Bulbs arrive soon."), "m4": [MessagePart(partID: "1", mimeType: "text/html",
+                            text: Self.newsletter, size: newsletter.utf8.count)]],
             historyID: "100"))
         return store
     }

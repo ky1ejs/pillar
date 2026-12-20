@@ -6,8 +6,8 @@ import Synchronization
 /// screenshots and the fake-data mode. Nothing leaves the process. Every person in it is made up, on example.com.
 ///
 /// Modes (`--pillar-fake-gmail=<mode>`):
-/// - `fixture`: three inbox threads, one of them a conversation with a reply. The receipt has a text attachment,
-///   whose bytes `messages.attachments.get` serves.
+/// - `fixture`: four inbox threads, one of them a conversation with a reply and one an HTML newsletter. The receipt
+///   has a text attachment, whose bytes `messages.attachments.get` serves.
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
 /// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
 ///   it (`releaseHeldAnswers()`), so the test taps before the new thread lands however slow its runner. For a
@@ -119,6 +119,24 @@ final class FakeGmailServer: Sendable {
              to: "Ada Fernsby <ada@example.com>, Sam Tester <sam@example.com>", subject: "Re: Lunch on Friday",
              labels: ["INBOX", "UNREAD"],
              html: "<div><p>Count me in.</p><p>I&#39;ll book a table for <b>three</b> at 12:15.</p></div>"),
+        // An HTML newsletter (FR-25, FR-26): its remote image and stylesheet must never load, and its script must
+        // never run, so the thread reads the same with or without them.
+        Mail(id: "m-news-1", thread: "t-news", minutesAgo: 60 * 5, from: "Hollow Lane Gazette <news@example.com>",
+             to: "sam@example.com", subject: "This week on Hollow Lane",
+             labels: ["INBOX"],
+             html: """
+                 <!DOCTYPE html><html><head><title>Hollow Lane Gazette</title>
+                 <link rel="stylesheet" href="https://news.example.com/style.css"></head>
+                 <body style="font-family: -apple-system, sans-serif; padding: 12px">
+                 <h2 style="color: #2f5d50">This week on Hollow Lane</h2>
+                 <img src="https://news.example.com/pixel.png" width="1" height="1" alt="">
+                 <p>The street fair is on Saturday from ten until four.</p>
+                 <p id="scripted">Scripts in mail never run.</p>
+                 <ul><li>Bake sale by the library</li><li>Bicycle repair stall</li></ul>
+                 <p><a href="https://www.example.com/fair">Read the full programme</a></p>
+                 <script>document.getElementById("scripted").textContent = "A script ran.";</script>
+                 </body></html>
+                 """),
         Mail(id: "m-garden-1", thread: "t-garden", minutesAgo: 60 * 26, from: "Cleo Marsh <cleo@example.com>",
              to: "Garden Club <garden@example.com>", subject: "Garden club minutes",
              labels: ["INBOX"],

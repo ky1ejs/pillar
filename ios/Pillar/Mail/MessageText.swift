@@ -1,21 +1,29 @@
 import Foundation
 import PillarStore
 
+/// A message's body, by the part the thread shows.
+enum MessageBody: Equatable {
+    case plain(String)
+    case html(String)
+}
+
 /// Turns stored messages into the text the views show.
 enum MessageText {
-    /// A message's body as plain text: its `text/plain` parts, or else its `text/html` parts converted to text.
-    /// Nil when no text part has been stored, such as before the body is fetched. A part with a filename or an
-    /// attachment id is an attachment, never the body, even when Gmail inlines its text.
-    static func body(_ parts: [MessagePart]) -> String? {
+    /// A message's body as the thread shows it: its `text/html` parts, rendered as HTML (FR-25, FR-26), or else
+    /// its `text/plain` parts as text. Nil when no text part has been stored, such as before the body is fetched.
+    /// A part with a filename or an attachment id is an attachment, never the body, even when Gmail inlines its
+    /// text.
+    static func body(_ parts: [MessagePart]) -> MessageBody? {
         let inline = parts.filter { $0.filename == nil && $0.attachmentID == nil }
-        let plain = inline.filter { $0.mimeType == "text/plain" }.compactMap(\.text)
-        if !plain.isEmpty { return plain.joined(separator: "\n\n") }
         let html = inline.filter { $0.mimeType == "text/html" }.compactMap(\.text)
-        return html.isEmpty ? nil : html.map(plainText(fromHTML:)).joined(separator: "\n\n")
+        if !html.isEmpty { return .html(html.joined(separator: "\n")) }
+        let plain = inline.filter { $0.mimeType == "text/plain" }.compactMap(\.text)
+        return plain.isEmpty ? nil : .plain(plain.joined(separator: "\n\n"))
     }
 
     /// HTML as readable text: scripts, styles and comments dropped, line breaks for block ends, tags removed and
-    /// entities decoded. No web view and no network: remote images and links are never loaded.
+    /// entities decoded. No web view and no network: remote images and links are never loaded. For a mail whose web
+    /// view can't be made safe (`MailWebView`).
     static func plainText(fromHTML html: String) -> String {
         var text = html
         func replace(_ pattern: String, with template: String) {
