@@ -20,6 +20,7 @@ import Synchronization
 ///   would be (FR-28, FR-29).
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
+/// - `odd-mail`: the odd mails of `OddMail`, one inbox thread each, with their attachments' made-up bytes.
 /// - `offline`: every call fails as with no network.
 /// - `api-disabled`: every call is refused as Gmail refuses a project without the Gmail API enabled: 403
 ///   `accessNotConfigured`, `PERMISSION_DENIED`, `SERVICE_DISABLED`.
@@ -35,6 +36,7 @@ import Synchronization
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable, CaseIterable {
         case fixture, arriving, archived, held, empty, offline
+        case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
         case apiDisabled = "api-disabled"
         case scopeInsufficient = "scope-insufficient"
@@ -227,7 +229,7 @@ final class FakeGmailServer: Sendable {
     private var mail: [Mail] {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
-        case .empty, .offline, .apiDisabled, .scopeInsufficient: return sentMail
+        case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
         case .fixture, .held: return Self.mailbox + sentMail
         case .archived:
             var trip = Self.trip
@@ -306,7 +308,8 @@ final class FakeGmailServer: Sendable {
                  "verificationStatus": "pending"],
             ] as [[String: Any]]]
         case "threads":
-            var ids: [String] = []
+            // The odd mails, newest first, as the fixture numbers count up in time.
+            var ids = mode == .oddMail ? OddMail.fixtures.reversed().map(\.threadID) : []
             for item in mail.sorted(by: { $0.minutesAgo < $1.minutesAgo })
             where item.labels.contains("INBOX") && !ids.contains(item.thread) {
                 ids.append(item.thread)
@@ -340,11 +343,19 @@ final class FakeGmailServer: Sendable {
         default:
             let parts = path.split(separator: "/").map(String.init)
             if parts.count == 4, parts[0] == "messages", parts[2] == "attachments" {
+                if mode == .oddMail, let bytes = OddMail.attachment(parts[3]) {
+                    return ["size": bytes.count, "data": base64URL(bytes)]
+                }
                 return mail.first { $0.id == parts[1] }?.attachments.first { $0.id == parts[3] }.map {
                     ["size": $0.bytes.count, "data": base64URL($0.bytes)]
                 }
             }
             guard parts.count == 2 else { return nil }
+            if mode == .oddMail, let fixture = OddMail.fixtures.first(where: {
+                [$0.threadID, $0.messageID].contains(parts[1])
+            }), let message = try? OddMail.message(fixture) {
+                return parts[0] == "threads" ? ["id": fixture.threadID, "messages": [message]] : message
+            }
             if parts[0] == "threads" {
                 let messages = mail.filter { $0.thread == parts[1] }
                 return messages.isEmpty ? nil : ["id": parts[1], "messages": messages.map(json)]
@@ -483,7 +494,7 @@ private struct SentMessage {
 }
 
 /// Base64url without padding, as Gmail sends bytes.
-private func base64URL(_ data: Data) -> String {
+func base64URL(_ data: Data) -> String {
     data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
         .replacingOccurrences(of: "=", with: "")
 }

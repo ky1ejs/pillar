@@ -88,6 +88,24 @@ struct MailHeightTests {
     }
 }
 
+/// FR-27 (odd mail 16): a mail wider than its view is zoomed out to fit it, never past `minimumZoom`.
+struct MailWidthTests {
+    @Test func aWideMailIsZoomedOutToFit() {
+        #expect(abs(MailWidth.zoom(content: 900, viewport: 390, at: 1) - 390.0 / 900.0) < 1e-9)
+        // Measured again after a zoom: the viewport is wider in CSS pixels, and the zoom is a share of the old one.
+        #expect(abs(MailWidth.zoom(content: 1000, viewport: 900, at: 0.5) - 0.45) < 1e-9)
+        #expect(MailWidth.zoom(content: 10_000, viewport: 390, at: 1) == MailWidth.minimumZoom)
+    }
+
+    @Test func aMailThatFitsKeepsItsZoom() {
+        #expect(MailWidth.zoom(content: 390, viewport: 390, at: 1) == 1)
+        #expect(MailWidth.zoom(content: 390.4, viewport: 390, at: 1) == 1)
+        #expect(MailWidth.zoom(content: 200, viewport: 390, at: 0.5) == 0.5)
+        #expect(MailWidth.zoom(content: .infinity, viewport: 390, at: 1) == 1)
+        #expect(MailWidth.zoom(content: 900, viewport: 0, at: 1) == 1)
+    }
+}
+
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct MailWebPageTests {
