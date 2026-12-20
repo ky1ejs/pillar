@@ -121,6 +121,7 @@ struct MailModelTests {
             ALTER TABLE messagePart DROP COLUMN isInline;
             ALTER TABLE messagePart DROP COLUMN inlineData;
             DROP TABLE finishedSync;
+            DROP TABLE sendAs;
             DELETE FROM grdb_migrations WHERE identifier NOT LIKE 'v1%' AND identifier NOT LIKE 'v2%';
             INSERT INTO syncState (id, historyId) VALUES (1, '42');
             """
