@@ -9,7 +9,7 @@ import os
 /// (FR-24) through `MailSender`. Every change is kept in the local draft (`DraftStore`) at once, so it survives the
 /// app being killed.
 ///
-/// A send needs a connection (decision 0056, Kyle's answer A to PILLAR-D45): with none it is refused, the draft and
+/// A send needs a connection (decision 0057, Kyle's answer A to PILLAR-D45): with none it is refused, the draft and
 /// the sheet stay, and nothing is queued or sent later on its own.
 @Observable @MainActor
 final class ComposeModel: Identifiable {

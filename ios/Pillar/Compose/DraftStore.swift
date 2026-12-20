@@ -1,7 +1,7 @@
 import Foundation
 import os
 
-/// The one mail being written, as compose keeps it on this iPhone: never in Gmail's Drafts (decision 0056). The
+/// The one mail being written, as compose keeps it on this iPhone: never in Gmail's Drafts (decision 0057). The
 /// recipient fields are kept as typed, so a draft comes back exactly as it was left, invalid entries included.
 struct Draft: Codable, Equatable, Sendable {
     /// The mail's `Message-ID` is made from it (`OutgoingMail.draftID`), so every send of this draft carries the same
