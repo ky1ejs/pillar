@@ -10,14 +10,15 @@ public enum SearchScope: Sendable, Hashable {
     case everythingStored
 }
 
-/// The full-text index over stored mail (migration v6, decision 0056): one row per message, in the FTS5 table
+/// The full-text index over stored mail (migrations v6 and v7, decision 0056): one row per message, in the FTS5 table
 /// `messageSearch`, whose rowid is the message row's rowid. Its columns are the subject, the sender's name and
 /// address, the To and Cc names and addresses, and the body text: the `text/plain` parts and the `text/html`
 /// parts turned to text (`HTMLText`). Attachments are never indexed.
 ///
 /// `MailStore.apply` reindexes every message it writes or whose body parts it replaces, in the same transaction; a
-/// trigger deletes a message's row whenever the message row goes, cascades included. So the index always has one
-/// row per message.
+/// trigger deletes a message's row whenever the message row goes, cascades included. So the index has at most one
+/// row per message, and one for every message written since v6. Mail stored before v6 is indexed after launch, by
+/// `MailStore.fillSearchIndex` (migration v7); until it finishes, search answers from what is indexed so far.
 ///
 /// The tokenizer is `unicode61` with `remove_diacritics 2`: words are runs of letters and digits, matched without
 /// case or accents. It has no dictionary for languages written without spaces, such as Chinese and Japanese: a run of
@@ -42,22 +43,39 @@ enum SearchIndex {
         try db.create(index: "thread_on_lastMessageDate_id", on: Schema.Table.thread, columns: ["lastMessageDate", "id"])
     }
 
-    /// Indexes every stored message afresh, as migration v6 does for mail stored before it.
+    /// What migration v6, which can't change once shipped, does for the mail stored before it: it starts the new
+    /// table empty and indexes nothing. v6 once indexed every stored message here, on the thread that opens the store
+    /// at launch, which for a few thousand HTML mails could outlast the launch watchdog (PILLAR-149). Migration v7
+    /// now records the fill as owed (`Schema.Table.searchIndexFill`), and `fill` does it after launch, off the main
+    /// thread. The name is the one v6 calls.
     static func indexAll(_ db: Database) throws {
         try db.execute(sql: "DELETE FROM \(table)")
-        let ids = try String.fetchAll(db, sql: "SELECT id FROM \(Schema.Table.message)")
-        for id in ids { try reindex(messageID: id, db) }
+    }
+
+    /// One message's index row, worked out but not yet written.
+    struct PendingRow {
+        var rowID: Int64
+        var messageID: String
+        var subject: String
+        var sender: String
+        var recipients: String
+        var body: String
     }
 
     /// Replaces the index row of message `messageID` with one made from what the store holds now. Does nothing for a
-    /// message the store lacks: the delete trigger has already removed its row. Migration v6 runs it too, so it reads
-    /// only columns that exist at v6; a later migration that changes them must index with code of its own.
+    /// message the store lacks: the delete trigger has already removed its row.
     static func reindex(messageID: String, _ db: Database) throws {
+        guard let row = try pendingRow(messageID: messageID, db) else { return }
+        try write(row, db)
+    }
+
+    /// The index row message `messageID` would get from what the store holds now, or nil when the store lacks it.
+    /// Only reads, so the fill can work rows out in a read transaction, HTML and all, and write them in a short one.
+    private static func pendingRow(messageID: String, _ db: Database) throws -> PendingRow? {
         guard let row = try Row.fetchOne(db, sql: """
             SELECT rowid, subject, fromName, fromAddress, toAddresses, ccAddresses
             FROM \(Schema.Table.message) WHERE id = ?
-            """, arguments: [messageID]) else { return }
-        let rowID: Int64 = row["rowid"]
+            """, arguments: [messageID]) else { return nil }
         let parts = try Row.fetchAll(db, sql: """
             SELECT mimeType, filename, attachmentId, text FROM \(Schema.Table.messagePart)
             WHERE messageId = ? ORDER BY position
@@ -71,15 +89,66 @@ enum SearchIndex {
             }
         }
         let fromName: String = row["fromName"], fromAddress: String = row["fromAddress"]
-        try db.execute(sql: "DELETE FROM \(table) WHERE rowid = ?", arguments: [rowID])
+        return PendingRow(
+            rowID: row["rowid"], messageID: messageID,
+            subject: normalized(row["subject"]),
+            sender: normalized(fromName + " " + fromAddress),
+            recipients: normalized(recipients.joined(separator: " ")),
+            body: normalized(bodyText(parts)))
+    }
+
+    private static func write(_ row: PendingRow, _ db: Database) throws {
+        try db.execute(sql: "DELETE FROM \(table) WHERE rowid = ?", arguments: [row.rowID])
         try db.execute(sql: "INSERT INTO \(table) (rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)",
-                       arguments: [
-                           rowID,
-                           normalized(row["subject"]),
-                           normalized(fromName + " " + fromAddress),
-                           normalized(recipients.joined(separator: " ")),
-                           normalized(bodyText(parts)),
-                       ])
+                       arguments: [row.rowID, row.subject, row.sender, row.recipients, row.body])
+    }
+
+    // MARK: The fill after launch
+
+    /// Whether the index still owes rows for mail stored before it (migration v7's marker).
+    static func fillIsOwed(_ db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM \(Schema.Table.searchIndexFill))") ?? false
+    }
+
+    /// Works out the index rows of up to `limit` messages that have none, those with the lowest rowids above
+    /// `rowID`, in rowid order. Only reads. Empty when no message above `rowID` lacks a row.
+    static func pendingRows(after rowID: Int64, limit: Int, _ db: Database) throws -> [PendingRow] {
+        let ids = try String.fetchAll(db, sql: """
+            SELECT m.id FROM \(Schema.Table.message) m
+            WHERE m.rowid > ? AND NOT EXISTS (SELECT 1 FROM \(table) s WHERE s.rowid = m.rowid)
+            ORDER BY m.rowid
+            LIMIT ?
+            """, arguments: [rowID, limit])
+        return try ids.compactMap { try pendingRow(messageID: $0, db) }
+    }
+
+    /// Writes the rows `pendingRows` worked out, skipping each one the store has moved past since: its message is
+    /// gone or its rowid now holds another message (the trigger took the row away, and `apply` indexed the new one),
+    /// or it has a row already (`apply` wrote the message or its parts and indexed it from what it wrote). So a
+    /// message never gets a second row, nor a row made from text older than its last write.
+    static func writeIfStillMissing(_ rows: [PendingRow], _ db: Database) throws {
+        for row in rows {
+            let current = try String.fetchOne(
+                db, sql: "SELECT id FROM \(Schema.Table.message) WHERE rowid = ?", arguments: [row.rowID])
+            guard current == row.messageID else { continue }
+            let indexed = try Bool.fetchOne(
+                db, sql: "SELECT EXISTS (SELECT 1 FROM \(table) WHERE rowid = ?)", arguments: [row.rowID]) ?? false
+            guard !indexed else { continue }
+            try write(row, db)
+        }
+    }
+
+    /// Clears migration v7's marker, once no message lacks a row. Run in a write transaction, so no write can slip
+    /// in between the check and the clear.
+    static func finishFillIfDone(_ db: Database) throws -> Bool {
+        let missing = try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (
+              SELECT 1 FROM \(Schema.Table.message) m
+              WHERE NOT EXISTS (SELECT 1 FROM \(table) s WHERE s.rowid = m.rowid)
+            )
+            """) ?? false
+        if !missing { try db.execute(sql: "DELETE FROM \(Schema.Table.searchIndexFill)") }
+        return !missing
     }
 
     /// The body as the index holds it: the message's own `text/plain` parts and its `text/html` parts turned to

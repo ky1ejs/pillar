@@ -335,61 +335,266 @@ struct SearchTests {
     }
 }
 
-// MARK: Migration
+// MARK: Migration and the fill after launch
 
+/// Mail stored before the index (a store written at v5) is indexed after launch by `MailStore.fillSearchIndex`, not
+/// by the migration (migration v7, decision 0056, PILLAR-149).
 @Suite(.timeLimit(.minutes(1)))
-struct SearchMigrationTests {
-    /// A store written at v5, before the index, with mail in it: v6 indexes that mail, plain and HTML bodies alike,
-    /// and the index has one row per message.
-    @Test func aV5DatabaseWithMailIsIndexedByV6() throws {
+struct SearchFillTests {
+    private func temporaryFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    private func counts(_ reader: any DatabaseReader) throws -> (index: Int, distinct: Int, messages: Int, owed: Bool) {
+        try reader.read { db in
+            (try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM messageSearch") ?? -1,
+             try Int.fetchOne(db, sql: "SELECT COUNT(DISTINCT rowid) FROM messageSearch") ?? -1,
+             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message") ?? -1,
+             try SearchIndex.fillIsOwed(db))
+        }
+    }
+
+    /// A store written at v5 with three messages: an inbox thread with a plain body, an archived thread with an
+    /// HTML body and an attachment, and an inbox thread with headers only.
+    private func writeSmallV5Store(at url: URL) throws {
+        let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try Schema.migrator.migrate(queue, upTo: Schema.v5)
+        try queue.write { db in
+            #expect(try !db.tableExists("messageSearch"))
+            try db.execute(sql: """
+                INSERT INTO thread (id, subject, isInInbox, messageCount, lastMessageDate)
+                VALUES ('t1', 'Fence posts', 1, 1, 2), ('t2', 'Archived', 0, 1, 1), ('t3', 'Headers only', 1, 1, 3);
+                INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                  toAddresses, ccAddresses, replyToAddresses)
+                VALUES ('m1', 't1', 2, '', 'Fence posts', 'Ada Fernsby', 'ada@example.com',
+                        '[{"name":"Sam Tester","address":"sam@example.com"}]', '[]', '[]'),
+                       ('m2', 't2', 1, '', 'Archived', 'Bruno Quill', 'bruno@example.com', '[]',
+                        '[{"name":"Dora Pennick","address":"dora@example.com"}]', '[]'),
+                       ('m3', 't3', 3, '', 'Headers only', '', 'cleo@example.com', '[]', '[]', '[]');
+                INSERT INTO messageLabel (messageId, labelId) VALUES ('m1', 'INBOX'), ('m3', 'INBOX');
+                INSERT INTO messagePart (messageId, partId, position, mimeType, filename, text, attachmentId, size)
+                VALUES ('m1', '0', 0, 'text/plain', NULL, 'Creosote the posts', NULL, 18),
+                       ('m2', '0', 0, 'text/html', NULL, '<p>Hedge&amp;ditch, the rhubarb bed</p>', NULL, 22),
+                       ('m2', '1', 1, 'text/plain', 'list.txt', 'Attached secateurs', NULL, 18);
+                INSERT INTO syncState (id, historyId) VALUES (1, '42');
+                """)
+        }
+        try queue.close()
+    }
+
+    /// A store written at v5 with `count` inbox messages, one per thread, each with a newsletter-style HTML body of
+    /// about 12 KB: a style sheet, nested layout tables, links, images and entities, as most bulk mail is. Message
+    /// `n` is `m<n>` in thread `t<n>`, and its body holds the word `issue<n>`.
+    private func writeLargeV5Store(at url: URL, count: Int) throws {
+        let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try Schema.migrator.migrate(queue, upTo: Schema.v5)
+        let style = String(repeating: ".col td { padding: 0 12px; font: 15px/1.4 Helvetica, Arial, sans-serif; } ", count: 12)
+        let story = """
+            <tr><td class="col"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+            <td><img src="https://news.example.com/img/hero.png" width="560" alt="Allotment news"></td></tr><tr><td>
+            <h2 style="margin:0;color:#2a5d34">Seed swap &amp; plant sale</h2><p style="margin:8px 0">Bring your spare
+            seedlings to the hut on Sunday&nbsp;morning. Ada Fernsby will run the tombola &mdash; tickets &pound;1.
+            <a href="https://news.example.com/r/abc123?utm_source=mail">Read more&nbsp;&rarr;</a></p></td></tr>
+            </table></td></tr>
+            """
+        let stories = String(repeating: story, count: 14)
+        try queue.write { db in
+            let thread = try db.makeStatement(sql: """
+                INSERT INTO thread (id, subject, isInInbox, messageCount, lastMessageDate) VALUES (?, ?, 1, 1, ?)
+                """)
+            let message = try db.makeStatement(sql: """
+                INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                  toAddresses, ccAddresses, replyToAddresses)
+                VALUES (?, ?, ?, '', ?, 'Allotment Society', 'news@example.com',
+                  '[{"name":"Sam Tester","address":"sam@example.com"}]', '[]', '[]')
+                """)
+            let label = try db.makeStatement(sql: "INSERT INTO messageLabel (messageId, labelId) VALUES (?, 'INBOX')")
+            let part = try db.makeStatement(sql: """
+                INSERT INTO messagePart (messageId, partId, position, mimeType, filename, text, attachmentId, size)
+                VALUES (?, '0', 0, 'text/html', NULL, ?, NULL, ?)
+                """)
+            for n in 0..<count {
+                let html = """
+                    <!DOCTYPE html><html><head><meta charset="utf-8"><title>Issue \(n)</title><style>\(style)</style>
+                    </head><body><!-- preheader --><table role="presentation" width="600" align="center">
+                    <tr><td><p>Newsletter issue\(n)</p></td></tr>\(stories)</table></body></html>
+                    """
+                try thread.execute(arguments: ["t\(n)", "Issue \(n)", n])
+                try message.execute(arguments: ["m\(n)", "t\(n)", n, "Issue \(n)"])
+                try label.execute(arguments: ["m\(n)"])
+                try part.execute(arguments: ["m\(n)", html, html.utf8.count])
+            }
+        }
+        try queue.close()
+    }
+
+    /// Opening a store that owes the index for 5,000 HTML mails parses no HTML and indexes no message: the
+    /// migration only records the fill as owed, so it finishes within the bound. Measured on the mac studio's
+    /// simulator: see the PR. Indexing these in the migration, as v6 did, took several seconds.
+    @Test func migratingAStoreOf5000HTMLMailsIndexesNothingAndFinishesWithin500ms() throws {
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "Mail.sqlite")
+        try writeLargeV5Store(at: url, count: 5_000)
+        // Read through, so the timing measures the migration, not the first read of the file from disk.
+        _ = try Data(contentsOf: url)
 
-        do {
-            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
-            try Schema.migrator.migrate(queue, upTo: Schema.v5)
-            try queue.write { db in
-                #expect(try !db.tableExists("messageSearch"))
-                try db.execute(sql: """
-                    INSERT INTO thread (id, subject, isInInbox, messageCount, lastMessageDate)
-                    VALUES ('t1', 'Fence posts', 1, 1, 2), ('t2', 'Archived', 0, 1, 1), ('t3', 'Headers only', 1, 1, 3);
-                    INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
-                      toAddresses, ccAddresses, replyToAddresses)
-                    VALUES ('m1', 't1', 2, '', 'Fence posts', 'Ada Fernsby', 'ada@example.com',
-                            '[{"name":"Sam Tester","address":"sam@example.com"}]', '[]', '[]'),
-                           ('m2', 't2', 1, '', 'Archived', 'Bruno Quill', 'bruno@example.com', '[]',
-                            '[{"name":"Dora Pennick","address":"dora@example.com"}]', '[]'),
-                           ('m3', 't3', 3, '', 'Headers only', '', 'cleo@example.com', '[]', '[]', '[]');
-                    INSERT INTO messageLabel (messageId, labelId) VALUES ('m1', 'INBOX'), ('m3', 'INBOX');
-                    INSERT INTO messagePart (messageId, partId, position, mimeType, filename, text, attachmentId, size)
-                    VALUES ('m1', '0', 0, 'text/plain', NULL, 'Creosote the posts', NULL, 18),
-                           ('m2', '0', 0, 'text/html', NULL, '<p>Hedge&amp;ditch</p>', NULL, 22),
-                           ('m2', '1', 1, 'text/plain', 'list.txt', 'Attached secateurs', NULL, 18);
-                    INSERT INTO syncState (id, historyId) VALUES (1, '42');
-                    """)
-            }
-            try queue.close()
-        }
+        let clock = ContinuousClock()
+        let started = clock.now
+        let store = try MailStore(url: url)
+        let elapsed = clock.now - started
+        let timing = "Migrating a v5 store of 5,000 HTML mails to the latest version: \(elapsed)"
+        print(timing)
+        Attachment.record(timing, named: "search-migration-timing.txt")
+
+        #expect(elapsed < .milliseconds(500), "\(timing), over the 500 ms bound")
+        #expect(try store.reader.read { db in try Schema.migrator.appliedIdentifiers(db).contains(Schema.v7) })
+        let after = try counts(store.reader)
+        #expect(after.index == 0, "the migration indexed \(after.index) messages")
+        #expect(after.messages == 5_000 && after.owed)
+        #expect(try store.search("issue42").isEmpty)
+    }
+
+    /// FR-28 and FR-29: once the fill after launch finishes, mail stored before the index is found, the inbox thread
+    /// by the default search and the archived thread only with everything stored, plain and HTML bodies alike.
+    @Test func FR28_FR29_mailStoredBeforeTheIndexIsFoundInBothScopesOnceTheFillFinishes() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        try writeSmallV5Store(at: url)
 
         let store = try MailStore(url: url)
-        #expect(try store.reader.read { db in try Schema.migrator.appliedIdentifiers(db).contains(Schema.v6) })
+        // Until the fill runs, nothing stored before the index is found.
+        #expect(try store.search("creosote").isEmpty)
+        try store.fillSearchIndex()
+
         #expect(try store.search("creosote").map(\.id) == ["t1"])
         #expect(try store.search("sam tester").map(\.id) == ["t1"])
         #expect(try store.search("cleo").map(\.id) == ["t3"])
-        #expect(try store.search("hedge ditch", scope: .everythingStored).map(\.id) == ["t2"])
+        // FR-28: the archived thread is absent from the default search. FR-29: with everything stored, it appears.
+        #expect(try store.search("rhubarb").isEmpty)
+        #expect(try store.search("hedge ditch rhubarb", scope: .everythingStored).map(\.id) == ["t2"])
         #expect(try store.search("pennick", scope: .everythingStored).map(\.id) == ["t2"])
         #expect(try store.search("secateurs", scope: .everythingStored).isEmpty)
-        // The migration left the rest of the store as it was.
+        // The rest of the store is as it was, the fill is no longer owed, and the index has one row per message.
         #expect(try store.historyID() == "42")
-        let counts = try store.reader.read { db in
-            (try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM messageSearch"),
-             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message"))
-        }
-        #expect(counts.0 == 3 && counts.1 == 3)
-        // And keeps it in step from there.
+        let after = try counts(store.reader)
+        #expect(after.index == 3 && after.distinct == 3 && after.messages == 3 && !after.owed)
+        // A second fill does nothing, and the index keeps in step from here.
+        try store.fillSearchIndex()
+        #expect(try counts(store.reader).index == 3)
         try store.apply(SyncBatch(deletedMessageIDs: ["m1"]))
         #expect(try store.search("creosote").isEmpty)
+    }
+
+    /// A fill stopped partway, as when the app is killed, keeps the batches it wrote; with the store closed and opened
+    /// again, the next fill carries on and ends with exactly one index row per message.
+    @Test func anInterruptedFillCarriesOnAfterReopeningAndEndsWithOneRowPerMessage() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        try writeLargeV5Store(at: url, count: 250)
+
+        do {
+            // Migrates the file.
+            _ = try MailStore(url: url)
+            // One batch of the fill, then it stops: what `fillSearchIndex` writes first, for the lowest rowids.
+            let pool = try DatabasePool(path: url.path(percentEncoded: false))
+            let rows = try pool.read { db in
+                try SearchIndex.pendingRows(after: .min, limit: MailStore.fillBatchSize, db)
+            }
+            try pool.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
+            let partway = try counts(pool)
+            #expect(partway.index == MailStore.fillBatchSize && partway.messages == 250 && partway.owed)
+            try pool.close()
+        }
+
+        let reopened = try MailStore(url: url)
+        #expect(try counts(reopened.reader).index == MailStore.fillBatchSize)
+        try reopened.fillSearchIndex()
+        let after = try counts(reopened.reader)
+        #expect(after.index == 250 && after.distinct == 250 && after.messages == 250 && !after.owed)
+        // Every message's row is its own: each issue number finds its one thread.
+        for n in [0, 99, 100, 249] {
+            #expect(try reopened.search("issue\(n)").map(\.id) == ["t\(n)"], "issue\(n)")
+        }
+    }
+
+    /// Mail that `apply` writes while the fill is owed, even between a batch's read and its write, is indexed once,
+    /// from what `apply` wrote: the fill skips a message that has a row or is gone.
+    @Test func mailAppliedDuringTheFillIsIndexedOnce() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        try writeLargeV5Store(at: url, count: 20)
+        let store = try MailStore(url: url)
+
+        // The fill works out a batch...
+        let pool = try DatabasePool(path: url.path(percentEncoded: false))
+        let rows = try pool.read { db in try SearchIndex.pendingRows(after: .min, limit: 10, db) }
+        #expect(rows.map(\.messageID) == (0..<10).map { "m\($0)" })
+
+        // ...then, before it writes, a sync rewrites a message in that batch and one after it, deletes one in it, and
+        // adds a new one.
+        let rewritten = Fixtures.message("m3", thread: "t3", minutes: 0, subject: "Issue 3, corrected")
+        let later = Fixtures.message("m15", thread: "t15", minutes: 0, subject: "Issue 15, corrected")
+        let added = Fixtures.message("new1", thread: "new", minutes: 1, subject: "Plot inspection")
+        try store.apply(SyncBatch(
+            messages: [rewritten, later, added],
+            deletedMessageIDs: ["m5"],
+            bodyParts: [
+                "m3": [MessagePart(partID: "0", mimeType: "text/plain", text: "Marrows", size: 7)],
+                "m15": [MessagePart(partID: "0", mimeType: "text/plain", text: "Parsnips", size: 8)],
+            ]))
+        #expect(try counts(store.reader).index == 3)
+
+        try pool.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
+        try pool.close()
+        try store.fillSearchIndex()
+
+        let after = try counts(store.reader)
+        #expect(after.messages == 20)
+        #expect(after.index == 20 && after.distinct == 20 && !after.owed)
+        // The rewritten messages are indexed from what `apply` wrote, not from the batch worked out before it.
+        #expect(try store.search("marrows").map(\.id) == ["t3"])
+        #expect(try store.search("issue3").isEmpty)
+        #expect(try store.search("parsnips").map(\.id) == ["t15"])
+        #expect(try store.search("issue15").isEmpty)
+        #expect(try store.search("issue5").isEmpty)
+        #expect(try store.search("inspection").map(\.id) == ["new"])
+    }
+
+    /// A store that ran v6 when v6 still filled the index (every message has a row) gets v7's marker if it holds
+    /// mail; the fill then finds nothing to write and clears it.
+    @Test func aStoreAlreadyIndexedByV6NeedsNoFill() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        try writeSmallV5Store(at: url)
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: Schema.v6)
+            // As v6 did before PILLAR-149.
+            try queue.write { db in
+                for id in try String.fetchAll(db, sql: "SELECT id FROM message") {
+                    try SearchIndex.reindex(messageID: id, db)
+                }
+            }
+            try queue.close()
+        }
+        let store = try MailStore(url: url)
+        #expect(try counts(store.reader).owed)
+        try store.fillSearchIndex()
+        let after = try counts(store.reader)
+        #expect(after.index == 3 && after.distinct == 3 && !after.owed)
+        #expect(try store.search("creosote").map(\.id) == ["t1"])
+    }
+
+    /// An empty store owes no fill: a new install, or a store that never held mail.
+    @Test func anEmptyStoreOwesNoFill() throws {
+        let store = try MailStore.inMemory()
+        #expect(try !counts(store.reader).owed)
     }
 }

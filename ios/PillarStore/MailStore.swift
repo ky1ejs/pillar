@@ -139,6 +139,39 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// Indexes, for search, the mail stored before the index existed, if migration v7 recorded that as owed, and
+    /// clears the record when no message lacks a row. Does nothing once the fill is done. Call it after launch, off
+    /// the main thread: on a large store it parses every HTML body and can take many seconds (PILLAR-149).
+    ///
+    /// It works in batches of `fillBatchSize` messages, lowest rowid first. Each batch's rows are worked out in a
+    /// read transaction, which doesn't hold up `apply`, and written in a write transaction of their own, which skips
+    /// a message `apply` has indexed, changed or deleted meanwhile. So a fill that stops partway, the app killed or
+    /// the store closed, keeps what it wrote, and the next one carries on with the messages still without a row.
+    /// Search answers from what is indexed so far.
+    public func fillSearchIndex() throws {
+        guard try reader.read(SearchIndex.fillIsOwed) else { return }
+        var after = Int64.min
+        while true {
+            let rows = try reader.read { db in
+                try SearchIndex.pendingRows(after: after, limit: Self.fillBatchSize, db)
+            }
+            if let last = rows.last {
+                try writer.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
+                after = last.rowID
+                continue
+            }
+            if try writer.write(SearchIndex.finishFillIfDone) { return }
+            // A message below the cursor still lacks a row, which only a write that skipped `SearchIndex` leaves:
+            // one more pass from the start, and no more, so such a write can't keep the fill going for ever.
+            guard after != Int64.min else { return }
+            after = Int64.min
+        }
+    }
+
+    /// Messages per batch of `fillSearchIndex`. At the 4.5 ms an 80 KB newsletter took to turn to text on the mac
+    /// studio, a batch of those takes under half a second there; most mail is much smaller.
+    static let fillBatchSize = 100
+
     private func clearFullSyncProgress(_ db: Database) throws {
         try db.execute(sql: "DELETE FROM \(Schema.Table.fullSyncProgress)")
         try db.execute(sql: "DELETE FROM \(Schema.Table.fullSyncListedThread)")

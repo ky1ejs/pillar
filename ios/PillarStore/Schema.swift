@@ -14,6 +14,7 @@ enum Schema {
         static let fullSyncListedThread = "fullSyncListedThread"
         static let sendAs = "sendAs"
         static let finishedSync = "finishedSync"
+        static let searchIndexFill = "searchIndexFill"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -25,6 +26,7 @@ enum Schema {
 
     static let v5 = "v5: a finished sync survives migration v3"
     static let v6 = "v6: full-text search index"
+    static let v7 = "v7: search index filled after launch"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -191,6 +193,19 @@ enum Schema {
             // before it. From here `MailStore.apply` keeps it in step, in the transaction that changes the messages.
             try SearchIndex.createTable(db)
             try SearchIndex.indexAll(db)
+        }
+
+        migrator.registerMigration(v7) { db in
+            // One row (id 1) while the search index owes rows for mail stored before it. v6 no longer fills the
+            // index (`SearchIndex.indexAll` says why); `MailStore.fillSearchIndex` does, after launch, and deletes
+            // the row when every message has one. A store that ran v6 when it still filled the index gets the row too
+            // if it holds mail, and the fill's one pass finds nothing to do. Nothing here reads a message's parts.
+            try db.create(table: Table.searchIndexFill) { t in
+                t.primaryKey("id", .integer).check { $0 == 1 }
+            }
+            try db.execute(sql: """
+                INSERT INTO \(Table.searchIndexFill) (id) SELECT 1 WHERE EXISTS (SELECT 1 FROM \(Table.message))
+                """)
         }
 
         return migrator
