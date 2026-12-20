@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import Pillar
 
@@ -35,7 +36,8 @@ struct RemoteImagesTests {
 
     /// A pixel loads nothing: none of its URLs is allowed, and nor are its picture's sources.
     @Test func aPixelAndItsSourcesLoadNothing() {
-        let source = RemoteImages.Reference(kind: .source, urls: [URL(string: "https://www.example.com/a.gif")])
+        let source = RemoteImages.Reference(kind: .source(width: nil, height: nil),
+                                            urls: [URL(string: "https://www.example.com/a.gif")])
         let decisions = RemoteImages.decide([source, image(width: 1, height: 1, sources: [0])], trackers: trackers)
         #expect(decisions == [RemoteImages.Decision(isPixel: false, allowed: [nil]),
                               RemoteImages.Decision(isPixel: true, allowed: [nil])])
@@ -43,11 +45,23 @@ struct RemoteImagesTests {
 
     @Test func aRealImageAndItsSourcesLoad() {
         let a = URL(string: "https://www.example.com/a.png")!, b = URL(string: "https://www.example.com/b.png")!
-        let source = RemoteImages.Reference(kind: .source, urls: [a])
+        let source = RemoteImages.Reference(kind: .source(width: nil, height: nil), urls: [a])
         let decisions = RemoteImages.decide([source, image(width: 160, height: 48, srcset: [b], sources: [0])],
                                             trackers: trackers)
         #expect(decisions == [RemoteImages.Decision(isPixel: false, allowed: [a]),
                               RemoteImages.Decision(isPixel: false, allowed: [real, b])])
+    }
+
+    /// FR-25: a `<picture>` whose source declares 1 by 1 is a pixel, whatever its `<img>` declares, since WebKit
+    /// lays the `<img>` out at the source's size; a source that just misses leaves it to the `<img>`.
+    @Test func aTinySourceMakesItsPictureAPixel() {
+        let a = URL(string: "https://www.example.com/a.gif")!
+        let tiny = RemoteImages.Reference(kind: .source(width: 1, height: 1), urls: [a])
+        let decisions = RemoteImages.decide([tiny, image(width: 600, height: 400, sources: [0])], trackers: trackers)
+        #expect(decisions == [RemoteImages.Decision(isPixel: false, allowed: [nil]),
+                              RemoteImages.Decision(isPixel: true, allowed: [nil])])
+        let wide = RemoteImages.Reference(kind: .source(width: 600, height: 1), urls: [a])
+        #expect(!RemoteImages.decide([wide, image(width: 600, height: 400, sources: [0])], trackers: trackers)[1].isPixel)
     }
 
     // MARK: Hidden
@@ -93,13 +107,13 @@ struct RemoteImagesTests {
             ["kind": "image", "urls": ["https://www.example.com/i.png", NSNull()], "hidden": false,
              "width": NSNumber(value: 1), "height": NSNull(), "sources": [NSNumber(value: 2)]],
             ["kind": "url", "urls": ["https://www.example.com/b.png"]],
-            ["kind": "source", "urls": []],
+            ["kind": "source", "urls": [], "width": NSNumber(value: 1), "height": NSNull()],
             "not a reference",
         ]
         #expect(RemoteImages.references(from: body) == [
             RemoteImages.Reference(kind: .image(hidden: false, width: 1, height: nil, sources: [2]), urls: [real, nil]),
             RemoteImages.Reference(kind: .url, urls: [URL(string: "https://www.example.com/b.png")]),
-            RemoteImages.Reference(kind: .source, urls: []),
+            RemoteImages.Reference(kind: .source(width: 1, height: nil), urls: []),
             RemoteImages.Reference(kind: .url, urls: []),
         ])
         #expect(RemoteImages.references(from: ["done": true]).isEmpty)
@@ -131,6 +145,45 @@ struct RemoteImagesTests {
         await #expect(throws: RemoteImageFetcher.Failure.refused) {
             try await RemoteImageFetcher.shared.image(at: URL(string: url)!, trackers: trackers)
         }
+    }
+
+    /// FR-25, decision 0069: an image is kept to `RemoteImageFetcher.byteLimit` bytes once decoded. A body that
+    /// runs past it fails the image once the limit is passed, without reading the rest; so does one sent compressed,
+    /// whose decoded bytes are what count; a declared length over it, and a type that isn't an image, fail before
+    /// any of the body is read.
+    @Test func theFetchStopsAtTheByteLimit() async throws {
+        let chunk = 65_536, limit = RemoteImageFetcher.byteLimit
+        let mostChunks = limit / chunk + 1
+        let endless = ServedBody(headers: ["Content-Type": "image/png"], chunk: chunk, chunks: 1_000)
+        await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
+            try await RemoteImageFetcher(transport: endless).image(at: real, trackers: trackers)
+        }
+        #expect(endless.read <= mostChunks, "Read \(endless.read) chunks of \(chunk) bytes")
+        let compressed = ServedBody(headers: ["Content-Type": "image/png", "Content-Encoding": "gzip",
+                                              "Content-Length": "20000"], chunk: chunk, chunks: 1_000)
+        await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
+            try await RemoteImageFetcher(transport: compressed).image(at: real, trackers: trackers)
+        }
+        #expect(compressed.read <= mostChunks, "Read \(compressed.read) chunks of \(chunk) bytes")
+        let declared = ServedBody(headers: ["Content-Type": "image/png", "Content-Length": "\(limit + 1)"],
+                                  chunk: chunk, chunks: 1)
+        await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
+            try await RemoteImageFetcher(transport: declared).image(at: real, trackers: trackers)
+        }
+        #expect(declared.read == 0)
+        let page = ServedBody(headers: ["Content-Type": "text/html"], chunk: chunk, chunks: 1)
+        await #expect(throws: RemoteImageFetcher.Failure.notAnImage) {
+            try await RemoteImageFetcher(transport: page).image(at: real, trackers: trackers)
+        }
+        #expect(page.read == 0)
+    }
+
+    /// An image under the limit comes through whole, with its type.
+    @Test func anImageUnderTheLimitLoads() async throws {
+        let body = ServedBody(headers: ["Content-Type": "IMAGE/PNG"], chunk: 1_000, chunks: 3)
+        let image = try await RemoteImageFetcher(transport: body).image(at: real, trackers: trackers)
+        #expect(image.data.count == 3_000)
+        #expect(image.mimeType == "image/png")
     }
 
     // MARK: The list
@@ -173,5 +226,38 @@ struct RemoteImagesTests {
                       "customeriomail.com", "mailchimp.com", "mcusercontent.com", "hubspot.com", "example.com"] {
             #expect(!list.hosts.contains(broad), "\(broad) serves ordinary images too")
         }
+    }
+}
+
+/// Serves a 200 answer with `headers` and a body of `chunks` chunks of zeros, `chunk` bytes each, made only as they
+/// are read, and counts the chunks read.
+private final class ServedBody: RemoteImageTransport {
+    private let headers: [String: String]
+    private let chunk: Int
+    private let chunks: Int
+    private let count = Mutex(0)
+
+    init(headers: [String: String], chunk: Int, chunks: Int) {
+        self.headers = headers
+        self.chunk = chunk
+        self.chunks = chunks
+    }
+
+    var read: Int { count.withLock { $0 } }
+
+    func open(_ request: URLRequest, trackers: TrackerHosts) async throws
+        -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
+        let url = try #require(request.url)
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                                    headerFields: headers))
+        let chunk = chunk, chunks = chunks
+        let body = AsyncThrowingStream<Data, any Error> { [self] in
+            let index = self.count.withLock { read in
+                read += 1
+                return read
+            }
+            return index <= chunks ? Data(count: chunk) : nil
+        }
+        return (response, body)
     }
 }

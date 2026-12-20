@@ -77,8 +77,8 @@ enum RemoteImages {
             /// `src` (or `href`), then each `srcset` candidate.
             case image(hidden: Bool, width: Double?, height: Double?, sources: [Int])
             /// A `<source>` in a `<picture>`, which loads only if its picture's `<img>` isn't a pixel: one URL per
-            /// `srcset` candidate.
-            case source
+            /// `srcset` candidate. Its declared size is the one WebKit lays the `<img>` out at when it picks it.
+            case source(width: Double?, height: Double?)
             /// A CSS `url()` (inline or in a style sheet) or a `background` attribute, judged by its host alone.
             case url
         }
@@ -106,8 +106,18 @@ enum RemoteImages {
 
     /// 0063's rules on the references. An image is a likely tracking pixel when it is declared tiny (width and
     /// height both 0 or 1 pixels, or one of them 0 or 1 and the other not declared), hidden, or names any URL at a
-    /// tracker host. A pixel's `<picture>` sources load nothing either. Every other URL loads if it is allowed.
+    /// tracker host; a `<picture>`'s `<img>` also when any of its sources is declared tiny, since WebKit lays the
+    /// `<img>` out at the size of the source it picks. A pixel's `<picture>` sources load nothing either. Every
+    /// other URL loads if it is allowed.
     static func decide(_ references: [Reference], trackers: TrackerHosts) -> [Decision] {
+        let tiny: (Double?) -> Bool = { $0.map { $0 <= 1 } ?? false }
+        let declaredTiny = { (width: Double?, height: Double?) in
+            (tiny(width) && (tiny(height) || height == nil)) || (tiny(height) && width == nil)
+        }
+        let tinySources = Set(references.indices.filter { index in
+            guard case .source(let width, let height) = references[index].kind else { return false }
+            return declaredTiny(width, height)
+        })
         var pixelSources = Set<Int>()
         var decisions = references.map { reference -> Decision in
             let allowed = reference.urls.map { url in url.flatMap { allows($0, trackers: trackers) ? $0 : nil } }
@@ -117,9 +127,7 @@ enum RemoteImages {
             let atTracker = reference.urls.contains { url in
                 url?.host(percentEncoded: false).map(trackers.contains(host:)) ?? false
             }
-            let tiny: (Double?) -> Bool = { $0.map { $0 <= 1 } ?? false }
-            let isPixel = hidden || atTracker || (tiny(width) && (tiny(height) || height == nil))
-                || (tiny(height) && width == nil)
+            let isPixel = hidden || atTracker || declaredTiny(width, height) || !tinySources.isDisjoint(with: sources)
             if isPixel { pixelSources.formUnion(sources) }
             return Decision(isPixel: isPixel, allowed: isPixel ? allowed.map { _ in nil } : allowed)
         }
@@ -143,7 +151,7 @@ enum RemoteImages {
                 return Reference(kind: .image(hidden: (object["hidden"] as? Bool) ?? false, width: number("width"),
                                               height: number("height"), sources: sources), urls: urls)
             case "source":
-                return Reference(kind: .source, urls: urls)
+                return Reference(kind: .source(width: number("width"), height: number("height")), urls: urls)
             default:
                 return Reference(kind: .url, urls: urls)
             }
@@ -158,11 +166,18 @@ enum RemoteImages {
     /// any `name` or `id` the mail gives an element), as `MailHeight.script` does. One pass over the image elements,
     /// the elements with a `background` or `style` attribute, and one over the style sheets' rules.
     ///
-    /// Sizes are read as WebKit reads them: each image's `width` and `height` attributes and its own `width`,
-    /// `height`, `max-width` and `max-height` style are copied onto two probe `<img>`s in a closed shadow root,
-    /// where the mail's style sheets don't reach, and WebKit lays them out. The probes have no image and size
-    /// containment, with a different natural size each, so a dimension the mail declared comes out the same on
-    /// both, and one it didn't (or declared in a way WebKit ignores) doesn't.
+    /// Sizes are read as WebKit reads them: each image's (and each `<picture>` source's) `width` and `height`
+    /// attributes and its own `width`, `height`, `max-width` and `max-height` style, physical or logical, are
+    /// copied onto two probe `<img>`s in a closed shadow root, where the mail's style sheets don't reach, and WebKit
+    /// lays them out. The probes have no image and size containment, with a different natural size each, so a
+    /// dimension the mail declared comes out the same on both, and one it didn't (or declared in a way WebKit
+    /// ignores) doesn't. An `<svg>` `<image>` gets one probe `<image>` in an `<svg>` that isn't laid out, whose
+    /// computed size stays `auto` where it declares none; where it declares one, its laid-out size counts.
+    ///
+    /// Hidden is read from the style WebKit computed for the image itself: `display:none`, `opacity` 0 (as WebKit
+    /// clamps and works it out, so `calc(0)` and `-1` count), or `visibility` hidden or collapse where its parent's
+    /// isn't, whether from its inline style, a presentation attribute or a style sheet rule; or the `hidden`
+    /// attribute.
     static func script(hold: String) -> String {
         let constants = "const handler = window.webkit.messageHandlers.\(messageName);"
             + "const scheme = '\(scheme):'; const holdToken = '\(hold)';"
@@ -245,28 +260,35 @@ enum RemoteImages {
         };
         const srcset = (text, tokens) => candidates(text).map(([url, descriptors], index) =>
           ((tokens[index] ? scheme + tokens[index] : url) + (descriptors ? ' ' + descriptors : ''))).join(', ');
-        // The probes that read declared sizes, one pair for each distinct set of size attributes and styles.
-        const sizeNames = ['width', 'height', 'max-width', 'max-height'];
+        // The probes that read declared sizes, one for each distinct set of size attributes and styles.
+        const sizeNames = ['width', 'height', 'max-width', 'max-height', 'inline-size', 'block-size',
+          'max-inline-size', 'max-block-size'];
         const probes = new Map();
-        let probeHost = null, shadow = null;
+        let probeHost = null, shadow = null, svgBox = null;
+        const createSVG = (name) => call(document, 'createElementNS', SVG, name);
+        const probeRoot = () => {
+          if (shadow) { return shadow; }
+          probeHost = create('div');
+          call(probeHost, 'setAttribute', 'style', 'all:initial!important;display:block!important;'
+            + 'position:absolute!important;left:0!important;top:0!important;width:100%!important;'
+            + 'height:1000px!important;visibility:hidden!important;overflow:hidden!important');
+          call(root, 'appendChild', probeHost);
+          shadow = call(probeHost, 'attachShadow', { mode: 'closed' });
+          const sheet = create('style');
+          call(sheet, 'append', 'img{display:inline-block;contain:size}'
+            + '.a{contain-intrinsic-size:10007px 20011px}.b{contain-intrinsic-size:10009px 20021px}');
+          call(shadow, 'append', sheet);
+          return shadow;
+        };
+        // The declared size of an <img>, an <input type="image"> or a <picture>'s <source>: two probe <img>s
+        // with its size attributes and styles, which WebKit lays out.
         const probe = (element, style) => {
           const width = attribute(element, 'width'), height = attribute(element, 'height');
           const values = sizeNames.map((name) => (style ? style.getPropertyValue(name) : ''));
           if (width === null && height === null && values.every((value) => value === '')) { return null; }
-          const key = JSON.stringify([width, height, values]);
+          const key = JSON.stringify(['img', width, height, values]);
           if (probes.has(key)) { return probes.get(key); }
-          if (!shadow) {
-            probeHost = create('div');
-            call(probeHost, 'setAttribute', 'style', 'all:initial!important;display:block!important;'
-              + 'position:absolute!important;left:0!important;top:0!important;width:100%!important;'
-              + 'height:1000px!important;visibility:hidden!important;overflow:hidden!important');
-            call(root, 'appendChild', probeHost);
-            shadow = call(probeHost, 'attachShadow', { mode: 'closed' });
-            const sheet = create('style');
-            call(sheet, 'append', 'img{display:inline-block;contain:size}'
-              + '.a{contain-intrinsic-size:10007px 20011px}.b{contain-intrinsic-size:10009px 20021px}');
-            call(shadow, 'append', sheet);
-          }
+          const box = probeRoot();
           const pair = ['a', 'b'].map((name) => {
             const image = create('img');
             call(image, 'setAttribute', 'class', name);
@@ -274,13 +296,38 @@ enum RemoteImages {
             if (height !== null) { call(image, 'setAttribute', 'height', height); }
             const imageStyle = get(image, 'style');
             sizeNames.forEach((size, index) => { if (values[index]) { imageStyle.setProperty(size, values[index]); } });
-            call(shadow, 'append', image);
+            call(box, 'append', image);
             return image;
           });
           probes.set(key, pair);
           return pair;
         };
-        const sized = [];
+        // Whether an <svg> <image> declares each dimension: a probe <image> with its size attributes and style, in
+        // an <svg> that isn't laid out, where an undeclared size (or one WebKit ignores) stays `auto`.
+        const svgProbe = (element, style) => {
+          const width = attribute(element, 'width'), height = attribute(element, 'height');
+          const values = ['width', 'height'].map((name) => (style ? style.getPropertyValue(name) : ''));
+          if (width === null && height === null && values.every((value) => value === '')) { return null; }
+          const key = JSON.stringify(['svg', width, height, values]);
+          if (probes.has(key)) { return probes.get(key); }
+          const box = probeRoot();
+          if (!svgBox) {
+            svgBox = createSVG('svg');
+            call(svgBox, 'setAttribute', 'style', 'display:none');
+            call(box, 'append', svgBox);
+          }
+          const image = createSVG('image');
+          if (width !== null) { call(image, 'setAttribute', 'width', width); }
+          if (height !== null) { call(image, 'setAttribute', 'height', height); }
+          const imageStyle = get(image, 'style');
+          ['width', 'height'].forEach((size, index) => {
+            if (values[index]) { imageStyle.setProperty(size, values[index]); }
+          });
+          call(svgBox, 'append', image);
+          probes.set(key, image);
+          return image;
+        };
+        const sized = [], svgSized = [], images = [];
         const pictures = new Map();
         const elements = call(document, 'querySelectorAll', 'img,input,image,source,[background],[style]');
         for (let n = 0; n < elements.length; n++) {
@@ -291,11 +338,6 @@ enum RemoteImages {
           const isInput = ns === HTML && name === 'input' && get(element, 'type') === 'image';
           const isSVG = ns === SVG && name === 'image';
           if (isImg || isInput || isSVG) {
-            const display = style ? style.getPropertyValue('display') : '';
-            const visibility = style ? style.getPropertyValue('visibility') : '';
-            const opacity = style ? style.getPropertyValue('opacity') : '';
-            const hidden = call(element, 'hasAttribute', 'hidden') || display === 'none'
-              || visibility === 'hidden' || visibility === 'collapse' || (opacity !== '' && parseFloat(opacity) === 0);
             let urls, set = '';
             if (isSVG) {
               const href = attribute(element, 'href') ?? call(element, 'getAttributeNS', XLINK, 'href');
@@ -306,12 +348,11 @@ enum RemoteImages {
             }
             const parent = get(element, 'parentNode');
             const sources = isImg && parent && get(parent, 'localName') === 'picture' ? (pictures.get(parent) ?? []) : [];
-            const reference = { kind: 'image', urls, hidden, width: null, height: null, sources };
+            const reference = { kind: 'image', urls, hidden: false, width: null, height: null, sources };
             references.push(reference);
+            images.push([reference, element]);
             if (isSVG) {
-              const length = (size) => (call(element, 'hasAttribute', size) ? get(element, size).baseVal.value : null);
-              reference.width = length('width');
-              reference.height = length('height');
+              svgSized.push([reference, element, svgProbe(element, style)]);
             } else {
               sized.push([reference, probe(element, style)]);
             }
@@ -332,7 +373,10 @@ enum RemoteImages {
               const set = attribute(element, 'srcset') ?? '';
               if (!pictures.has(parent)) { pictures.set(parent, []); }
               pictures.get(parent).push(references.length);
-              references.push({ kind: 'source', urls: candidates(set).map(([url]) => resolve(url)) });
+              const reference = { kind: 'source', urls: candidates(set).map(([url]) => resolve(url)),
+                width: null, height: null };
+              references.push(reference);
+              sized.push([reference, probe(element, null)]);
               apply.push((answer) => {
                 if (answer.tokens.some((token) => token)) {
                   call(element, 'setAttribute', 'srcset', srcset(set, answer.tokens));
@@ -362,6 +406,32 @@ enum RemoteImages {
           let list = null;
           try { list = sheets.item(i).cssRules; } catch (error) { list = null; }
           if (list) { rules(list); }
+        }
+        // Hidden, as WebKit computed the image's own style, from its inline style, its presentation attributes or
+        // a rule naming it: `display` and `opacity` aren't inherited, and `visibility` counts only where it differs
+        // from its parent's, so an ancestor's style doesn't count. Read once every probe is in place, so the style
+        // is worked out once.
+        const computed = (element) => getComputedStyle(element);
+        for (const [reference, element] of images) {
+          const own = computed(element);
+          const visibility = own.getPropertyValue('visibility');
+          const parent = get(element, 'parentElement');
+          const inherited = parent ? computed(parent).getPropertyValue('visibility') : 'visible';
+          reference.hidden = call(element, 'hasAttribute', 'hidden') || own.getPropertyValue('display') === 'none'
+            || ((visibility === 'hidden' || visibility === 'collapse') && visibility !== inherited)
+            || parseFloat(own.getPropertyValue('opacity')) === 0;
+        }
+        // An <svg> <image>'s declared size is the size WebKit lays it out at, where its probe shows it declares one.
+        for (const [reference, element, image] of svgSized) {
+          if (!image) { continue; }
+          const declared = computed(image), laid = computed(element);
+          const read = (size) => {
+            if (declared.getPropertyValue(size) === 'auto') { return null; }
+            const value = parseFloat(laid.getPropertyValue(size));
+            return Number.isFinite(value) ? value : null;
+          };
+          reference.width = read('width');
+          reference.height = read('height');
         }
         for (const [reference, pair] of sized) {
           if (!pair) { continue; }

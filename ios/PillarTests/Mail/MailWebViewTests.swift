@@ -422,26 +422,43 @@ struct MailWebPageTests {
         #expect(try await page.evaluate("String(document.images[0].naturalWidth)") == "0")
     }
 
-    /// FR-25: sizes are read as WebKit reads them. A width or height WebKit parses as 0 or 1 is a pixel whatever its
-    /// text (`1/`, `1px;`, ` 1 `), and so is a hidden image; the fixtures that just miss still load.
+    /// FR-25: sizes and hiding are read as WebKit reads them. A width or height WebKit parses as 0 or 1 is a pixel
+    /// whatever its text (`1/`, `1px;`, ` 1 `) or property (logical sizes too), and so is an image WebKit computes
+    /// as hidden (`opacity:calc(0)` and `-1` included). An `<svg>` `<image>` sized by its own style or hidden by a
+    /// presentation attribute is a pixel, and so is a `<picture>` whose `<source>` declares 1 by 1, since WebKit lays
+    /// the `<img>` out at the source's size. The fixtures that just miss still load, an image in a hidden parent
+    /// too, since only the image's own style counts.
     @Test func sizesAreReadAsWebKitReadsThem() async throws {
+        let image = { (size: String) in "<img src=\"SRC\" \(size)>" }
+        let svg = { (attributes: String) in "<svg width=\"40\" height=\"40\"><image href=\"SRC\" \(attributes)/></svg>" }
         let pixels = [
             #"width="1" height="1""#, #"width="1/" height="1/""#, #"width="1px;" height="1px;""#, #"width=" 1 ""#,
             #"height="0""#, #"width="0.5" height="1.0""#, #"style="width:1px;height:1px""#, #"style="max-width:1px""#,
             #"width="600" style="max-width:1px""#, #"style="WIDTH: 1PX; Height: 0""#, "hidden",
             #"width="300" height="100" style="display:none""#, #"width="300" height="100" style="visibility:hidden""#,
             #"width="300" height="100" style="opacity:0""#, #"width="300" height="100" style="opacity:0%""#,
+            #"style="inline-size:1px;block-size:1px""#, #"width="300" height="100" style="opacity:calc(0)""#,
+            #"width="300" height="100" style="opacity:-1""#,
+        ].map(image) + [
+            #"style="width:1px;height:1px""#, #"width="40" height="40" visibility="hidden""#,
+            #"width="40" height="40" display="none""#, #"width="40" height="40" opacity="0""#,
+            #"width="1" height="1""#,
+        ].map(svg) + [
+            #"<picture><source srcset="SRC" width="1" height="1"><img src="SRC" width="600" height="400"></picture>"#,
         ]
         let misses = [
             #"width="2" height="2""#, #"width="600" height="1""#, #"width="1" height="600""#,
             #"width="100%" height="1%""#, #"width="300" height="100" style="opacity:0.5""#, "",
             #"style="width:1em;height:1em""#, #"width="abc" height="10""#,
+        ].map(image) + [#"width="40" height="40""#, ""].map(svg) + [
+            #"<picture><source srcset="SRC" width="600" height="400"><img width="600" height="400"></picture>"#,
+            #"<div style="visibility:hidden"><img src="SRC" width="50" height="50"></div>"#,
         ]
         var listeners: [PixelListener] = []
         for _ in 0..<(pixels.count + misses.count) { listeners.append(try await PixelListener()) }
         defer { listeners.forEach { $0.stop() } }
-        let html = "<p id='t'>Hello</p>" + (pixels + misses).enumerated().map { index, size in
-            "<img src=\"https://127.0.0.1:\(listeners[index].port)/\(index).png\" \(size)>"
+        let html = "<p id='t'>Hello</p>" + (pixels + misses).enumerated().map { index, markup in
+            markup.replacingOccurrences(of: "SRC", with: "https://127.0.0.1:\(listeners[index].port)/\(index).png")
         }.joined()
         let host = try Host()
         defer { host.close() }
