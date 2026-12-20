@@ -35,7 +35,9 @@ struct ComposeView: View {
         static let cancel = "compose-cancel"
         static let status = "compose-status"
         static let attach = "compose-attach"
+        #if DEBUG
         static let attachTestFile = "compose-attach-test-file"
+        #endif
         static func attachment(_ index: Int) -> String { "compose-attachment-\(index)" }
         static func removeAttachment(_ index: Int) -> String { "compose-remove-attachment-\(index)" }
         static func invalid(_ field: String) -> String { "compose-invalid-\(field)" }
