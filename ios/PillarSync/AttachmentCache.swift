@@ -36,6 +36,19 @@ public protocol AttachmentCaching: Sendable {
     func removeAllFiles() async throws
 }
 
+#if DEBUG
+/// Debug builds only, where the fakes are: the live cache has its own, and Release has no other cache.
+extension AttachmentCaching {
+    /// For caches that don't keep files on disk between requests, such as the fake: every part.
+    public func partsNotOnDisk(_ parts: [PartKey]) async -> [PartKey] { parts }
+
+    /// For caches that don't keep files on disk between requests, such as the fake: a request.
+    public func prefetch(messageID: String, partID: String) async throws {
+        _ = try await file(messageID: messageID, partID: partID)
+    }
+}
+#endif
+
 /// Internal until a caller outside PillarSync tells these errors apart, such as PILLAR-125's attachment list.
 enum AttachmentError: Error, Sendable, Equatable {
     /// The store has no such part: the message is gone, its body isn't stored, or it has no part by that id.
