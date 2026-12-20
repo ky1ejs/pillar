@@ -74,6 +74,13 @@ struct MailHTMLTests {
         #expect(MailHTML.withoutViewport(kept) == kept)
     }
 
+    /// A crafted mail can't freeze the app on open: 128 KB of `<meta` with no `>` is stripped in linear time.
+    @Test func craftedMetaTagsTakeLinearTime() {
+        let crafted = String(repeating: "<meta a ", count: 16_000) + "viewport"
+        let time = ContinuousClock().measure { #expect(MailHTML.document(crafted).hasSuffix(crafted)) }
+        #expect(time < .milliseconds(500), "\(time)")
+    }
+
     @Test func thePolicyAllowsNoScriptAndNothingRemote() {
         let policy = MailHTML.contentSecurityPolicy
         #expect(policy.hasPrefix("default-src 'none'"))

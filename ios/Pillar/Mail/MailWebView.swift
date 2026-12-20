@@ -49,18 +49,32 @@ enum MailHTML {
     }
 
     /// A `<meta>` tag named `viewport`, in any case, quoted or not. Quoted attribute values are skipped whole, so a
-    /// `>` or a `name=viewport` inside one neither ends the tag nor counts.
+    /// `>` or a `name=viewport` inside one neither ends the tag nor counts. It runs on one tag at a time, anchored.
     private static let viewportTag = try? NSRegularExpression(
         pattern: #"<meta\b(?:[^>"']|"[^"]*"|'[^']*')*?\bname\s*=\s*"#
             + #"(?:"\s*viewport\s*"|'\s*viewport\s*'|viewport(?=[\s/>]))(?:[^>"']|"[^"]*"|'[^']*')*>"#,
         options: [.caseInsensitive])
 
     /// `html` without its own viewport tags. WebKit takes the last viewport tag in a page, so a mail's
-    /// `width=600` would win over the app's `width=device-width`.
+    /// `width=600` would win over the app's `width=device-width`. One forward pass, so the time is linear in the
+    /// mail's size: each `<meta` is read to its `>` outside quotes, and a tag with no such `>` ends the search.
     static func withoutViewport(_ html: String) -> String {
         guard let viewportTag, html.range(of: "viewport", options: .caseInsensitive) != nil else { return html }
-        return viewportTag.stringByReplacingMatches(
-            in: html, range: NSRange(html.startIndex..., in: html), withTemplate: "")
+        var kept = "", rest = html[...]
+        while let open = rest.range(of: "<meta", options: .caseInsensitive) {
+            var quote: Character?
+            guard let close = rest[open.upperBound...].firstIndex(where: { character in
+                if character == quote { quote = nil } else if quote == nil, character == "\"" || character == "'" {
+                    quote = character
+                }
+                return quote == nil && character == ">"
+            }) else { break }
+            let tag = String(rest[open.lowerBound...close])
+            let match = viewportTag.firstMatch(in: tag, options: .anchored, range: NSRange(tag.startIndex..., in: tag))
+            kept += rest[..<(match == nil ? rest.index(after: close) : open.lowerBound)]
+            rest = rest[rest.index(after: close)...]
+        }
+        return kept + rest
     }
 }
 
