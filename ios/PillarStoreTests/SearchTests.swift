@@ -41,16 +41,18 @@ struct SearchTests {
         #expect(try ids(store, "compost").isEmpty)
     }
 
-    @Test func anHTMLOnlyBodyIsIndexedAsTextAndAPlainPartWins() throws {
+    @Test func anHTMLBodyIsIndexedAsTextBesideThePlainPart() throws {
         let store = try MailStore.inMemory()
         try store.apply(SyncBatch(
             messages: [
                 Fixtures.message("m1", thread: "html", minutes: 0, subject: "Newsletter"),
                 Fixtures.message("m2", thread: "both", minutes: 1, subject: "Both kinds"),
+                Fixtures.message("m3", thread: "stub", minutes: 2, subject: "Receipt"),
             ],
             bodyParts: [
                 "m1": [Self.html("<style>.gooseberry { }</style><p>Seed&nbsp;swap on <b>Sunday</b></p>")],
                 "m2": [Self.plain("Plain version"), Self.html("<p>Marrow fancy version</p>")],
+                "m3": [Self.plain("\r\n"), Self.html("<p>Invoice 4471 from Quill Hardware</p>")],
             ]))
 
         #expect(try ids(store, "seed swap sunday") == ["html"])
@@ -59,7 +61,9 @@ struct SearchTests {
         #expect(try ids(store, "style").isEmpty)
         #expect(try ids(store, "nbsp").isEmpty)
         #expect(try ids(store, "plain version") == ["both"])
-        #expect(try ids(store, "marrow").isEmpty)
+        // The thread shows the HTML, so its words are found though the plain part differs or is only a line break.
+        #expect(try ids(store, "marrow fancy") == ["both"])
+        #expect(try ids(store, "invoice 4471 quill") == ["stub"])
     }
 
     @Test func attachmentsAreNotIndexed() throws {

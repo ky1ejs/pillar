@@ -82,16 +82,15 @@ enum SearchIndex {
                        ])
     }
 
-    /// The body as the index holds it: the message's own `text/plain` parts, or, when it has none, its `text/html`
-    /// parts turned to text. A part with a filename or an attachment id is an attachment, never the body.
+    /// The body as the index holds it: the message's own `text/plain` parts and its `text/html` parts turned to
+    /// text, both, so the words the thread shows (the HTML when there is any) are found even when the plain part is
+    /// a stub. A part with a filename or an attachment id is an attachment, never the body.
     private static func bodyText(_ parts: [Row]) -> String {
         let body = parts.filter { ($0["filename"] as String?) == nil && ($0["attachmentId"] as String?) == nil }
         func texts(_ type: String) -> [String] {
             body.filter { ($0["mimeType"] as String) == type }.compactMap { $0["text"] as String? }
         }
-        let plain = texts("text/plain")
-        if !plain.isEmpty { return plain.joined(separator: "\n") }
-        return texts("text/html").map(HTMLText.plainText(fromHTML:)).joined(separator: "\n")
+        return (texts("text/plain") + texts("text/html").map(HTMLText.plainText(fromHTML:))).joined(separator: "\n")
     }
 
     /// Text in one Unicode form, so an accent typed as a separate combining mark matches one stored precomposed.
