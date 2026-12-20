@@ -278,12 +278,21 @@ struct MailWebView: View {
     let accessibilityID: String
     @State private var height: CGFloat = 1
     @State private var failed = false
+    #if DEBUG
+    /// Tests: told the text the fallback shows when it appears. SwiftUI's `Text` has no view or accessibility
+    /// element a hosted test can read while no assistive technology runs.
+    var onFallbackShown: ((String) -> Void)?
+    #endif
 
     var body: some View {
         if failed {
-            Text(MessageText.plainText(fromHTML: html))
+            let text = MessageText.plainText(fromHTML: html)
+            Text(text)
                 .textSelection(.enabled)
                 .accessibilityIdentifier(accessibilityID)
+                #if DEBUG
+                .onAppear { onFallbackShown?(text) }
+                #endif
         } else {
             MailWebRepresentable(html: html, accessibilityID: accessibilityID, height: $height, failed: $failed)
                 .frame(height: height)
