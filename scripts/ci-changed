@@ -40,12 +40,12 @@ targets_for() {
     # The app, its scripts, its Xcode release, the workflow that chooses where its macOS jobs run (decision 0050), and
     # the one that decides on Linux whether they run (decision 0052). apple-project doesn't use this mapping: it
     # reads every workflow and files anywhere in the repo, so it runs on every change.
-    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml | .github/workflows/app-changed.yml)
+    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/check-ios-warnings | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml | .github/workflows/app-changed.yml)
       echo "ios" ;;
     # Scripts that neither target's tests run: scripts/test-scripts runs these (CI's test-scripts job, which
     # starts on every change), the TestFlight upload is its own workflow, and the repo checks are their own jobs.
     # Gemfile and Gemfile.lock pin fastlane's gems, which only the signing lanes and the TestFlight upload use.
-    scripts/test-scripts | scripts/test-ci-changed | scripts/test-testflight | scripts/test-test-ios | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-lfs | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
+    scripts/test-scripts | scripts/test-ci-changed | scripts/test-testflight | scripts/test-test-ios | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
       echo "" ;;
     # Every other script: unknown, so both targets.
     scripts/*)

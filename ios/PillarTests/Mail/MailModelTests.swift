@@ -223,7 +223,7 @@ struct MailModelTests {
         #expect(lunch.messageCount == 2)
         #expect(lunch.isUnread)
         #expect(!mail.threads[1].isUnread)
-        _ = InboxView(mail: mail).body
+        try render(InboxView(mail: mail))
         #expect(syncer.calls == 0)
     }
 
@@ -262,7 +262,7 @@ struct MailModelTests {
         #expect(mail.content == .failed(message))
         #expect(!message.contains("can still be read"))
         #expect(mail.syncNote == nil)
-        _ = InboxView(mail: mail).body
+        try render(InboxView(mail: mail))
     }
 
     @Test func aFailedSyncOverAnEmptyCachedInboxSaysWhy() async throws {
@@ -275,7 +275,7 @@ struct MailModelTests {
         await mail.refresh()
         #expect(mail.content == .empty)
         #expect(mail.syncNote == MailModel.message(for: GmailError.needsSignIn))
-        _ = InboxView(mail: mail).body
+        try render(InboxView(mail: mail))
     }
 
     @Test func syncedThreadsAppearThroughTheObservation() async throws {
@@ -305,14 +305,14 @@ struct MailModelTests {
         #expect(mail.syncError == MailModel.message(for: URLError(.notConnectedToInternet)))
         #expect(mail.content == .threads)
         #expect(mail.threads.map(\.id) == ["t-lunch", "t-garden"])
-        _ = InboxView(mail: mail).body
+        try render(InboxView(mail: mail))
 
         let thread = ThreadModel(threadID: "t-lunch", store: store, attachments: FakeAttachmentCache())
         #expect(thread.subject == "Lunch on Friday")
         #expect(thread.messages.map(\.id) == ["m1", "m2"])
         #expect(thread.messages.map { MessageText.body($0.bodyParts) } == [.plain("Are we still on for Friday?"), .html("<p>Count me <b>in</b>.</p>")])
-        _ = ThreadView(model: thread).body
-        _ = MessageView(item: thread.messages[1], attachments: thread.attachments, opener: thread.opener).body
+        try render(ThreadView(model: thread))
+        try render(MessageView(item: thread.messages[1], attachments: thread.attachments, opener: thread.opener))
     }
 
     /// FR-20: a reply is one more message in its thread's view, not a row of its own.
@@ -413,7 +413,7 @@ struct MailModelTests {
     @Test func aThreadTheStoreLacksShowsNoMessages() throws {
         let thread = ThreadModel(threadID: "t-gone", store: try MailStore.inMemory(), attachments: FakeAttachmentCache())
         #expect(thread.messages.isEmpty)
-        _ = ThreadView(model: thread).body
+        try render(ThreadView(model: thread))
     }
 
     @Test func syncErrorsReadAsWhatToDo() {

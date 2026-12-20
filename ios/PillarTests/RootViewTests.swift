@@ -27,16 +27,16 @@ struct RootViewTests {
             onSignOut: {}
         )
         let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        _ = RootView(auth: auth, mail: mail).body
-        _ = MainView(auth: auth, mail: mail).body
-        _ = SettingsView(auth: auth).body
-        _ = SplashView().body
-        _ = PillarMark(height: 72, posting: true).body
+        try render(RootView(auth: auth, mail: mail))
+        try render(MainView(auth: auth, mail: mail))
+        try render(SettingsView(auth: auth))
+        try render(SplashView())
+        try render(PillarMark(height: 72, posting: true))
         for state: AuthState in [
             .starting, .signingIn, .signedIn, .signedInCantRefresh, .signedOut(nil), .signedOut(.sessionEnded),
             .signedOut(.failed("Sign-in didn't finish.")), .notConfigured(.invalid(setting: AppConfig.Setting.urlScheme)),
         ] {
-            _ = SignInView(state: state) {}.body
+            try render(SignInView(state: state) {})
         }
     }
 
@@ -68,7 +68,7 @@ struct RootViewTests {
             historyID: "100"))
         let cached = MailModel(store: store, syncer: ScriptedSyncer())
         #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
-        _ = RootView(auth: auth, mail: cached).body
+        try render(RootView(auth: auth, mail: cached))
 
         // A pull while the restore is out ends without a sync, so nothing says Gmail can't be reached.
         let refused = ScriptedSyncer { throw AccessTokenError.refreshUnavailable }

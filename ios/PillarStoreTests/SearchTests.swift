@@ -460,136 +460,144 @@ struct SearchFillTests {
     /// FR-28 and FR-29: once the fill after launch finishes, mail stored before the index is found, the inbox thread
     /// by the default search and the archived thread only with everything stored, plain and HTML bodies alike.
     @Test func FR28_FR29_mailStoredBeforeTheIndexIsFoundInBothScopesOnceTheFillFinishes() async throws {
-        let folder = try temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appending(path: "Mail.sqlite")
-        try writeSmallV5Store(at: url)
+        try await atStorePriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appending(path: "Mail.sqlite")
+            try writeSmallV5Store(at: url)
 
-        let store = try MailStore(url: url)
-        // Until the fill runs, nothing stored before the index is found.
-        #expect(try store.search("creosote").isEmpty)
-        try await store.fillSearchIndex()
+            let store = try MailStore(url: url)
+            // Until the fill runs, nothing stored before the index is found.
+            #expect(try store.search("creosote").isEmpty)
+            try await store.fillSearchIndex()
 
-        #expect(try store.search("creosote").map(\.id) == ["t1"])
-        #expect(try store.search("sam tester").map(\.id) == ["t1"])
-        #expect(try store.search("cleo").map(\.id) == ["t3"])
-        // FR-28: the archived thread is absent from the default search. FR-29: with everything stored, it appears.
-        #expect(try store.search("rhubarb").isEmpty)
-        #expect(try store.search("hedge ditch rhubarb", scope: .everythingStored).map(\.id) == ["t2"])
-        #expect(try store.search("pennick", scope: .everythingStored).map(\.id) == ["t2"])
-        #expect(try store.search("secateurs", scope: .everythingStored).isEmpty)
-        // The rest of the store is as it was, the fill is no longer owed, and the index has one row per message.
-        #expect(try store.historyID() == "42")
-        let after = try counts(store.reader)
-        #expect(after.index == 3 && after.distinct == 3 && after.messages == 3 && !after.owed)
-        // A second fill does nothing, and the index keeps in step from here.
-        try await store.fillSearchIndex()
-        #expect(try counts(store.reader).index == 3)
-        try store.apply(SyncBatch(deletedMessageIDs: ["m1"]))
-        #expect(try store.search("creosote").isEmpty)
+            #expect(try store.search("creosote").map(\.id) == ["t1"])
+            #expect(try store.search("sam tester").map(\.id) == ["t1"])
+            #expect(try store.search("cleo").map(\.id) == ["t3"])
+            // FR-28: the archived thread is absent from the default search. FR-29: with everything stored, it appears.
+            #expect(try store.search("rhubarb").isEmpty)
+            #expect(try store.search("hedge ditch rhubarb", scope: .everythingStored).map(\.id) == ["t2"])
+            #expect(try store.search("pennick", scope: .everythingStored).map(\.id) == ["t2"])
+            #expect(try store.search("secateurs", scope: .everythingStored).isEmpty)
+            // The rest of the store is as it was, the fill is no longer owed, and the index has one row per message.
+            #expect(try store.historyID() == "42")
+            let after = try counts(store.reader)
+            #expect(after.index == 3 && after.distinct == 3 && after.messages == 3 && !after.owed)
+            // A second fill does nothing, and the index keeps in step from here.
+            try await store.fillSearchIndex()
+            #expect(try counts(store.reader).index == 3)
+            try store.apply(SyncBatch(deletedMessageIDs: ["m1"]))
+            #expect(try store.search("creosote").isEmpty)
+        }
     }
 
     /// A fill stopped partway, as when the app is killed, keeps the batches it wrote; with the store closed and opened
     /// again, the next fill carries on and ends with exactly one index row per message.
     @Test func anInterruptedFillCarriesOnAfterReopeningAndEndsWithOneRowPerMessage() async throws {
-        let folder = try temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appending(path: "Mail.sqlite")
-        try writeLargeV5Store(at: url, count: 250)
+        try await atStorePriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appending(path: "Mail.sqlite")
+            try writeLargeV5Store(at: url, count: 250)
 
-        do {
-            // Migrates the file.
-            _ = try MailStore(url: url)
-            // One batch of the fill, then it stops: what `fillSearchIndex` writes first, for the lowest rowids.
-            let pool = try DatabasePool(path: url.path(percentEncoded: false))
-            let rows = try await pool.read { db in
-                try SearchIndex.pendingRows(after: .min, limit: MailStore.fillBatchSize, db)
+            do {
+                // Migrates the file.
+                _ = try MailStore(url: url)
+                // One batch of the fill, then it stops: what `fillSearchIndex` writes first, for the lowest rowids.
+                let pool = try DatabasePool(path: url.path(percentEncoded: false))
+                let rows = try await pool.read { db in
+                    try SearchIndex.pendingRows(after: .min, limit: MailStore.fillBatchSize, db)
+                }
+                try await pool.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
+                let partway = try counts(pool)
+                #expect(partway.index == MailStore.fillBatchSize && partway.messages == 250 && partway.owed)
+                try pool.close()
             }
-            try await pool.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
-            let partway = try counts(pool)
-            #expect(partway.index == MailStore.fillBatchSize && partway.messages == 250 && partway.owed)
-            try pool.close()
-        }
 
-        let reopened = try MailStore(url: url)
-        #expect(try counts(reopened.reader).index == MailStore.fillBatchSize)
-        try await reopened.fillSearchIndex()
-        let after = try counts(reopened.reader)
-        #expect(after.index == 250 && after.distinct == 250 && after.messages == 250 && !after.owed)
-        // Every message's row is its own: each issue number finds its one thread.
-        for n in [0, 99, 100, 249] {
-            #expect(try reopened.search("issue\(n)").map(\.id) == ["t\(n)"], "issue\(n)")
+            let reopened = try MailStore(url: url)
+            #expect(try counts(reopened.reader).index == MailStore.fillBatchSize)
+            try await reopened.fillSearchIndex()
+            let after = try counts(reopened.reader)
+            #expect(after.index == 250 && after.distinct == 250 && after.messages == 250 && !after.owed)
+            // Every message's row is its own: each issue number finds its one thread.
+            for n in [0, 99, 100, 249] {
+                #expect(try reopened.search("issue\(n)").map(\.id) == ["t\(n)"], "issue\(n)")
+            }
         }
     }
 
     /// Mail that `apply` writes while the fill is owed, even between a batch's read and its write, is indexed once,
     /// from what `apply` wrote: the fill skips a message that has a row or is gone.
     @Test func mailAppliedDuringTheFillIsIndexedOnce() async throws {
-        let folder = try temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appending(path: "Mail.sqlite")
-        try writeLargeV5Store(at: url, count: 20)
-        let store = try MailStore(url: url)
+        try await atStorePriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appending(path: "Mail.sqlite")
+            try writeLargeV5Store(at: url, count: 20)
+            let store = try MailStore(url: url)
 
-        // The fill works out a batch...
-        let pool = try DatabasePool(path: url.path(percentEncoded: false))
-        let rows = try await pool.read { db in try SearchIndex.pendingRows(after: .min, limit: 10, db) }
-        #expect(rows.map(\.messageID) == (0..<10).map { "m\($0)" })
+            // The fill works out a batch...
+            let pool = try DatabasePool(path: url.path(percentEncoded: false))
+            let rows = try await pool.read { db in try SearchIndex.pendingRows(after: .min, limit: 10, db) }
+            #expect(rows.map(\.messageID) == (0..<10).map { "m\($0)" })
 
-        // ...then, before it writes, a sync rewrites a message in that batch and one after it, deletes one in it, and
-        // adds a new one.
-        let rewritten = Fixtures.message("m3", thread: "t3", minutes: 0, subject: "Issue 3, corrected")
-        let later = Fixtures.message("m15", thread: "t15", minutes: 0, subject: "Issue 15, corrected")
-        let added = Fixtures.message("new1", thread: "new", minutes: 1, subject: "Plot inspection")
-        try store.apply(SyncBatch(
-            messages: [rewritten, later, added],
-            deletedMessageIDs: ["m5"],
-            bodyParts: [
-                "m3": [MessagePart(partID: "0", mimeType: "text/plain", text: "Marrows", size: 7)],
-                "m15": [MessagePart(partID: "0", mimeType: "text/plain", text: "Parsnips", size: 8)],
-            ]))
-        #expect(try counts(store.reader).index == 3)
+            // ...then, before it writes, a sync rewrites a message in that batch and one after it, deletes one in it, and
+            // adds a new one.
+            let rewritten = Fixtures.message("m3", thread: "t3", minutes: 0, subject: "Issue 3, corrected")
+            let later = Fixtures.message("m15", thread: "t15", minutes: 0, subject: "Issue 15, corrected")
+            let added = Fixtures.message("new1", thread: "new", minutes: 1, subject: "Plot inspection")
+            try store.apply(SyncBatch(
+                messages: [rewritten, later, added],
+                deletedMessageIDs: ["m5"],
+                bodyParts: [
+                    "m3": [MessagePart(partID: "0", mimeType: "text/plain", text: "Marrows", size: 7)],
+                    "m15": [MessagePart(partID: "0", mimeType: "text/plain", text: "Parsnips", size: 8)],
+                ]))
+            #expect(try counts(store.reader).index == 3)
 
-        try await pool.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
-        try pool.close()
-        try await store.fillSearchIndex()
+            try await pool.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
+            try pool.close()
+            try await store.fillSearchIndex()
 
-        let after = try counts(store.reader)
-        #expect(after.messages == 20)
-        #expect(after.index == 20 && after.distinct == 20 && !after.owed)
-        // The rewritten messages are indexed from what `apply` wrote, not from the batch worked out before it.
-        #expect(try store.search("marrows").map(\.id) == ["t3"])
-        #expect(try store.search("issue3").isEmpty)
-        #expect(try store.search("parsnips").map(\.id) == ["t15"])
-        #expect(try store.search("issue15").isEmpty)
-        #expect(try store.search("issue5").isEmpty)
-        #expect(try store.search("inspection").map(\.id) == ["new"])
+            let after = try counts(store.reader)
+            #expect(after.messages == 20)
+            #expect(after.index == 20 && after.distinct == 20 && !after.owed)
+            // The rewritten messages are indexed from what `apply` wrote, not from the batch worked out before it.
+            #expect(try store.search("marrows").map(\.id) == ["t3"])
+            #expect(try store.search("issue3").isEmpty)
+            #expect(try store.search("parsnips").map(\.id) == ["t15"])
+            #expect(try store.search("issue15").isEmpty)
+            #expect(try store.search("issue5").isEmpty)
+            #expect(try store.search("inspection").map(\.id) == ["new"])
+        }
     }
 
     /// A store that ran v6 when v6 still filled the index (every message has a row) gets v7's marker if it holds
     /// mail; the fill then finds nothing to write and clears it.
     @Test func aStoreAlreadyIndexedByV6NeedsNoFill() async throws {
-        let folder = try temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appending(path: "Mail.sqlite")
-        try writeSmallV5Store(at: url)
-        do {
-            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
-            try Schema.migrator.migrate(queue, upTo: Schema.v6)
-            // As v6 did before PILLAR-149.
-            try await queue.write { db in
-                for id in try String.fetchAll(db, sql: "SELECT id FROM message") {
-                    try SearchIndex.reindex(messageID: id, db)
+        try await atStorePriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appending(path: "Mail.sqlite")
+            try writeSmallV5Store(at: url)
+            do {
+                let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+                try Schema.migrator.migrate(queue, upTo: Schema.v6)
+                // As v6 did before PILLAR-149.
+                try await queue.write { db in
+                    for id in try String.fetchAll(db, sql: "SELECT id FROM message") {
+                        try SearchIndex.reindex(messageID: id, db)
+                    }
                 }
+                try queue.close()
             }
-            try queue.close()
+            let store = try MailStore(url: url)
+            #expect(try counts(store.reader).owed)
+            try await store.fillSearchIndex()
+            let after = try counts(store.reader)
+            #expect(after.index == 3 && after.distinct == 3 && !after.owed)
+            #expect(try store.search("creosote").map(\.id) == ["t1"])
         }
-        let store = try MailStore(url: url)
-        #expect(try counts(store.reader).owed)
-        try await store.fillSearchIndex()
-        let after = try counts(store.reader)
-        #expect(after.index == 3 && after.distinct == 3 && !after.owed)
-        #expect(try store.search("creosote").map(\.id) == ["t1"])
     }
 
     /// An empty store owes no fill: a new install, or a store that never held mail.

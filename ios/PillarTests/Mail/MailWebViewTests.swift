@@ -757,13 +757,14 @@ private final class Heights {
     }
 }
 
-/// A window of its own in the test host's scene, as wide as a phone, for web views to load in.
 @MainActor
 private final class Counter {
     var count = 0
     var texts: [String] = []
 }
 
+/// A window of its own in the test host's scene, as wide as a phone, for web views to load in.
+@MainActor
 private final class Host {
     let window: UIWindow
 

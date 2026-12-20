@@ -1,4 +1,5 @@
 import Observation
+import PillarSync
 
 /// The app's sign-in. In Debug builds UI tests can swap it for a fresh one on other fakes (`UITestScenarios`),
 /// which stands in for a relaunch; a release build never replaces it.
@@ -46,4 +47,13 @@ final class AppSession {
         await this.value
     }
     #endif
+}
+
+/// The Gmail client's tokens come from whichever sign-in the session holds now, so a UI test's scenario switch
+/// (`AppSession.replace`) doesn't leave the mail asking a signed-out model. It is declared here, beside the class,
+/// because the protocol is `Sendable`, and Swift accepts that conformance only in the class's own file.
+extension AppSession: AccessTokenProvider {
+    func accessToken() async throws -> String {
+        try await auth.accessToken()
+    }
 }
