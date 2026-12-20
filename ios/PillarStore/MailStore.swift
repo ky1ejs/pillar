@@ -15,7 +15,7 @@ public final class MailStore: Sendable {
 
     private init(writer: any DatabaseWriter) throws {
         self.writer = writer
-        try Schema.migrator.migrate(writer)
+        try Schema.migrate(writer)
     }
 
     /// Opens, or creates, the store's database file at `url`, and brings its schema up to date.
@@ -188,6 +188,7 @@ public final class MailStore: Sendable {
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
+                Schema.Table.finishedSync,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
@@ -201,6 +202,17 @@ public final class MailStore: Sendable {
     public func historyID() throws -> String? {
         try reader.read { db in
             try String.fetchOne(db, sql: "SELECT historyId FROM \(Schema.Table.syncState) WHERE id = 1")
+        }
+    }
+
+    /// Whether a sync has finished: the store holds a history id, or recorded one before migration v3 dropped it. An
+    /// empty inbox then means no mail, not mail still to come. Erased with the rest at sign-out.
+    public func hasSynced() throws -> Bool {
+        try reader.read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM \(Schema.Table.syncState))
+                    OR EXISTS (SELECT 1 FROM \(Schema.Table.finishedSync))
+                """) ?? false
         }
     }
 

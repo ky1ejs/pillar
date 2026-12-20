@@ -1,6 +1,7 @@
 import Foundation
 import PillarStore
 import PillarSync
+import SQLite3
 import SwiftUI
 import Synchronization
 import Testing
@@ -105,6 +106,42 @@ struct MailModelTests {
         await #expect(throws: GmailError.notFound) {
             try await client.attachment(messageID: "m-receipt-1", attachmentID: "att-other")
         }
+    }
+
+    /// A store file as migration v2 left it, after a sync of an empty inbox finished: a current store with v3's part
+    /// columns and the later migrations taken back out. The test then opens it as the app does after an update.
+    private func emptySyncedV2StoreFile(in folder: URL) throws -> URL {
+        let url = folder.appending(path: "Mail.sqlite")
+        try MailStore(url: url).eraseAll()
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        #expect(sqlite3_open(url.path(percentEncoded: false), &db) == SQLITE_OK)
+        let sql = """
+            ALTER TABLE messagePart DROP COLUMN contentId;
+            ALTER TABLE messagePart DROP COLUMN isInline;
+            ALTER TABLE messagePart DROP COLUMN inlineData;
+            DROP TABLE finishedSync;
+            DROP TABLE sendAs;
+            DELETE FROM grdb_migrations WHERE identifier NOT LIKE 'v1%' AND identifier NOT LIKE 'v2%';
+            INSERT INTO syncState (id, historyId) VALUES (1, '42');
+            """
+        #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        return url
+    }
+
+    /// A user whose inbox was empty and synced gets migration v3, which drops the history id. The first launch
+    /// after the update still shows the empty inbox, not the first sync, before the sync v3 owes.
+    @Test func aMigratedEmptySyncedStoreStillReadsAsEmpty() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let store = try MailStore(url: try emptySyncedV2StoreFile(in: folder))
+        #expect(try store.historyID() == nil)
+        let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        #expect(mail.threads.isEmpty)
+        #expect(mail.hasCachedMail)
+        #expect(mail.content == .empty)
     }
 
     @Test func theInboxRendersFromTheStoreAtOnceWithNoSync() throws {
