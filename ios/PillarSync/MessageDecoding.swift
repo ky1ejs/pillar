@@ -30,8 +30,9 @@ extension GmailMessage {
         )
     }
 
-    /// The body's leaf parts in order. Text and HTML parts carry their decoded text; other parts, attachments
-    /// included, carry only their metadata (type, filename, attachment id, size).
+    /// The body's leaf parts in order, each with its Content-ID and whether it is inline. Text and HTML parts carry
+    /// their decoded text. Other parts, attachments included, carry their metadata (type, filename, attachment id,
+    /// size), and their bytes when Gmail sent them inside the message rather than behind an attachment id.
     var bodyParts: [MessagePart] {
         var parts: [MessagePart] = []
         if let payload { Self.collectLeaves(payload, into: &parts) }
@@ -46,21 +47,48 @@ extension GmailMessage {
         let mimeType = (part.mimeType ?? "application/octet-stream").lowercased()
         let data = part.body?.data.flatMap(Data.init(base64URLEncoded:))
         let isText = mimeType == "text/plain" || mimeType == "text/html"
+        let filename = part.filename.flatMap { $0.isEmpty ? nil : $0 }
+        // A text part with no filename is body text, kept as text. Any other part keeps the bytes Gmail sent with
+        // it, since a part with no attachment id can't be fetched on its own later.
+        let isBodyText = isText && filename == nil
         parts.append(MessagePart(
             partID: part.partId ?? "",
             mimeType: mimeType,
-            filename: part.filename.flatMap { $0.isEmpty ? nil : $0 },
+            filename: filename,
             text: isText ? data.map { decodeText($0, charset: charset(of: part)) } : nil,
             attachmentID: part.body?.attachmentId,
-            size: part.body?.size ?? data?.count ?? 0
+            size: part.body?.size ?? data?.count ?? 0,
+            contentID: contentID(of: part),
+            isInline: dispositionType(of: part) == "inline",
+            inlineData: isBodyText ? nil : data
         ))
+    }
+
+    /// The value of the part's header `name`, matched without regard to case.
+    private static func header(_ name: String, of part: GmailMessagePart) -> String? {
+        part.headers?.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+
+    /// The part's `Content-ID` without its angle brackets, or nil when it has none or an empty one.
+    private static func contentID(of part: GmailMessagePart) -> String? {
+        guard var value = header("Content-ID", of: part)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return nil
+        }
+        if value.hasPrefix("<") && value.hasSuffix(">") && value.count >= 2 {
+            value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        return value.isEmpty ? nil : value
+    }
+
+    /// The type of the part's `Content-Disposition`, lowercased: `inline`, `attachment`, or nil with no header.
+    private static func dispositionType(of part: GmailMessagePart) -> String? {
+        header("Content-Disposition", of: part)?.split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     /// The `charset` parameter of the part's `Content-Type` header.
     private static func charset(of part: GmailMessagePart) -> String? {
-        guard let contentType = part.headers?.first(where: {
-            $0.name.caseInsensitiveCompare("Content-Type") == .orderedSame
-        })?.value else { return nil }
+        guard let contentType = header("Content-Type", of: part) else { return nil }
         for parameter in contentType.split(separator: ";").dropFirst() {
             let pair = parameter.split(separator: "=", maxSplits: 1).map {
                 $0.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: "\"")))

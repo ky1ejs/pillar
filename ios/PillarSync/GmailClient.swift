@@ -106,6 +106,17 @@ public struct GmailClient: Sendable {
         try await get("messages/\(id)", [URLQueryItem(name: "format", value: format.rawValue)])
     }
 
+    /// `messages.attachments.get`: the bytes of the part of message `messageID` that Gmail keeps behind
+    /// `attachmentID`. Throws `GmailError.notFound` when the message or the attachment is gone.
+    public func attachment(messageID: String, attachmentID: String) async throws -> Data {
+        let body: GmailAttachmentBody = try await get("messages/\(messageID)/attachments/\(attachmentID)")
+        // An empty part may come with no data at all; a part with a size must bring its bytes.
+        guard let data = Data(base64URLEncoded: body.data ?? ""), data.count > 0 || (body.size ?? 0) == 0 else {
+            throw GmailError.invalidResponse
+        }
+        return data
+    }
+
     /// `history.list` from `startHistoryID`, one page. Throws `GmailError.notFound` when the id is too old.
     public func history(startHistoryID: String, pageToken: String?, maxResults: Int) async throws -> GmailHistoryList {
         try await get("history", [

@@ -22,6 +22,10 @@ struct MigrationTests {
                 "id", "threadId", "internalDate", "snippet", "subject", "fromName", "fromAddress", "toAddresses",
                 "ccAddresses", "replyToAddresses", "rfc822MessageId", "inReplyTo", "referencesHeader",
             ]))
+            #expect(try db.columns(in: "messagePart").map(\.name) == [
+                "messageId", "partId", "position", "mimeType", "filename", "text", "attachmentId", "size",
+                "contentId", "isInline", "inlineData",
+            ])
             #expect(try db.columns(in: "syncState").map(\.name) == ["id", "historyId"])
             #expect(try db.foreignKeys(on: "message").map(\.destinationTable) == ["thread"])
         }
@@ -30,7 +34,8 @@ struct MigrationTests {
         #expect(try store.reader.read(InboxThread.fetchInbox).isEmpty)
     }
 
-    /// A store written before the full sync progress existed opens with its data, its history id and no progress.
+    /// A store written before the full sync progress existed opens with no progress. Migration v3 then drops its
+    /// history id, so the next sync is a full one (see `aV2DatabaseGainsPartFieldsAndOwesAFullSync`).
     @Test func aV1DatabaseGainsFullSyncProgressAndKeepsItsData() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -47,10 +52,54 @@ struct MigrationTests {
             try queue.close()
         }
         let store = try MailStore(url: url)
-        #expect(try store.historyID() == "42")
+        #expect(try store.historyID() == nil)
         #expect(try store.fullSyncProgress() == nil)
         try store.apply(SyncBatch(fullSync: .listed(FullSyncProgress(startHistoryID: "50", pageToken: "p2"), threadIDs: ["t1"])))
         #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "50", pageToken: "p2"))
+    }
+
+    /// FR-24, FR-27: a store written at v2 opens with its mail and its parts, which gain an empty Content-ID, not
+    /// inline and no bytes. Its history id and any unfinished full sync are dropped, so the next sync is a full one
+    /// from the start, which stores the parts again with the new fields.
+    @Test func aV2DatabaseGainsPartFieldsAndOwesAFullSync() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: Schema.v2)
+            try queue.write { db in
+                try db.execute(sql: "INSERT INTO thread (id, subject, isInInbox, messageCount) VALUES ('t1', 'Lunch', 1, 1)")
+                try db.execute(sql: """
+                    INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                      toAddresses, ccAddresses, replyToAddresses)
+                    VALUES ('m1', 't1', 0, '', 'Lunch', 'Ada Fernsby', 'ada@example.com', '[]', '[]', '[]')
+                    """)
+                try db.execute(sql: "INSERT INTO messageLabel (messageId, labelId) VALUES ('m1', 'INBOX')")
+                try db.execute(sql: """
+                    INSERT INTO messagePart (messageId, partId, position, mimeType, filename, text, attachmentId, size)
+                    VALUES ('m1', '0', 0, 'text/plain', NULL, 'Hello', NULL, 5),
+                           ('m1', '1', 1, 'image/png', 'logo.png', NULL, 'att-1', 120)
+                    """)
+                try db.execute(sql: "INSERT INTO syncState (id, historyId) VALUES (1, '42')")
+                try db.execute(sql: "INSERT INTO fullSyncProgress (id, startHistoryId, pageToken) VALUES (1, '40', 'p2')")
+                try db.execute(sql: "INSERT INTO fullSyncListedThread (threadId) VALUES ('t1')")
+                #expect(try !db.columns(in: "messagePart").map(\.name).contains("contentId"))
+            }
+            try queue.close()
+        }
+
+        let store = try MailStore(url: url)
+        #expect(try store.reader.read(InboxThread.fetchInbox).map(\.id) == ["t1"])
+        #expect(try store.bodyParts(messageID: "m1") == [
+            MessagePart(partID: "0", mimeType: "text/plain", text: "Hello", size: 5),
+            MessagePart(partID: "1", mimeType: "image/png", filename: "logo.png", attachmentID: "att-1", size: 120),
+        ])
+        #expect(try store.historyID() == nil)
+        #expect(try store.fullSyncProgress() == nil)
+        #expect(try store.reader.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM fullSyncListedThread") } == 0)
     }
 
     @Test func reopeningAFileKeepsItsData() throws {
@@ -171,6 +220,35 @@ struct SyncBatchTests {
             try store.apply(SyncBatch(bodyParts: ["m2": replacement], historyID: ""))
         }
         #expect(try store.bodyParts(messageID: "m2") == parts)
+    }
+
+    /// FR-24, FR-27: a part's Content-ID, disposition and inline bytes are stored and read back, with the thread
+    /// and on their own.
+    @Test func storesAndReadsAPartsContentIDDispositionAndBytes() throws {
+        let store = try seededStore()
+        let parts = [
+            MessagePart(partID: "0", mimeType: "text/html", text: "<img src=\"cid:logo@example.com\">", size: 34),
+            MessagePart(partID: "1", mimeType: "image/png", filename: "logo.png", attachmentID: "att-1", size: 120,
+                        contentID: "logo@example.com", isInline: true),
+            MessagePart(partID: "2", mimeType: "application/octet-stream", filename: "note.bin", size: 3,
+                        inlineData: Data([1, 2, 3])),
+        ]
+        try store.apply(SyncBatch(bodyParts: ["m1": parts]))
+
+        #expect(try store.bodyParts(messageID: "m1") == parts)
+        #expect(try store.bodyPart(messageID: "m1", partID: "1") == parts[1])
+        #expect(try store.bodyPart(messageID: "m1", partID: "2")?.inlineData == Data([1, 2, 3]))
+        #expect(try store.bodyPart(messageID: "m1", partID: "9") == nil)
+        #expect(try store.bodyPart(messageID: "unknown", partID: "1") == nil)
+    }
+
+    @Test func tellsWhichMessagesItHolds() throws {
+        let store = try seededStore()
+        let many = (0..<1200).map { "x\($0)" }
+        #expect(try store.storedMessageIDs(among: many + ["m1", "m1"]) == ["m1"])
+        #expect(try store.storedMessageIDs(among: [String]()).isEmpty)
+        try store.apply(SyncBatch(deletedMessageIDs: ["m1"]))
+        #expect(try store.storedMessageIDs(among: ["m1"]).isEmpty)
     }
 
     @Test func readsThreadsAndTheirMessageIDs() throws {

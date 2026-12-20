@@ -24,8 +24,26 @@ final class FakeGmail: @unchecked Sendable {
         var subject: String
         var text: String
         var html: String?
+        var attachments: [Attachment] = []
 
         var isHidden: Bool { !labels.isDisjoint(with: [Label.trashID, Label.spamID, Label.draftID]) }
+    }
+
+    /// A non-text part of a message: an attachment or an inline image. Its bytes are made up.
+    struct Attachment {
+        var partID: String
+        var mimeType: String
+        var filename: String = ""
+        /// The `Content-ID` header's value, angle brackets included, or nil for none.
+        var contentID: String?
+        /// The `Content-Disposition` type (`inline` or `attachment`), or nil for no header.
+        var disposition: String?
+        var bytes: Data
+        /// True when Gmail sends the bytes inside the message (`body.data`), false when behind an attachment id.
+        var sentInline = false
+
+        /// The id `messages.attachments.get` serves the bytes by, for a part not sent inline.
+        var attachmentID: String { "att-\(partID)" }
     }
 
     static let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
@@ -89,12 +107,13 @@ final class FakeGmail: @unchecked Sendable {
 
     func add(
         _ id: String, thread: String, minutes: Int, from: EmailAddress = ada, subject: String = "Lunch on Friday",
-        labels: Set<String> = [Label.inboxID, Label.unreadID], text: String? = nil, html: String? = nil
+        labels: Set<String> = [Label.inboxID, Label.unreadID], text: String? = nil, html: String? = nil,
+        attachments: [Attachment] = []
     ) {
         locked {
             let message = Mail(
                 id: id, threadID: thread, labels: labels, minutes: minutes, from: from, subject: subject,
-                text: text ?? "Text of \(id)", html: html)
+                text: text ?? "Text of \(id)", html: html, attachments: attachments)
             mail[id] = message
             record(["messagesAdded": [["message": ref(message)]]])
         }
@@ -276,6 +295,11 @@ final class FakeGmail: @unchecked Sendable {
         case ("messages", 2):
             guard let message = mail[parts[1]] else { return notFound }
             return ok(format(message, query))
+        case ("messages", 4) where parts[2] == "attachments":
+            guard let attachment = mail[parts[1]]?.attachments.first(where: {
+                !$0.sentInline && $0.attachmentID == parts[3]
+            }) else { return notFound }
+            return ok(["size": attachment.bytes.count, "data": attachment.bytes.base64URLEncoded])
         case ("history", 1):
             guard let start = Int(query["startHistoryId"] ?? ""), start >= oldestHistoryID else { return notFound }
             let records = history.filter { Int($0["id"] as! String)! > start }.map(served)
@@ -332,10 +356,30 @@ final class FakeGmail: @unchecked Sendable {
     }
 
     /// The message as `format=full` returns it: a multipart/alternative body with a text part and, if it has
-    /// one, an HTML part.
+    /// one, an HTML part; multipart/mixed when it has attachments, which follow the text parts. A message whose one
+    /// attachment has part id `""` is single-part, as Gmail sends a message whose whole body is a file: the payload
+    /// is that attachment, with no text parts.
     private func full(_ message: Mail) -> [String: Any] {
-        var parts: [[String: Any]] = [leaf("0", "text/plain", message.text)]
-        if let html = message.html { parts.append(leaf("1", "text/html", html)) }
+        let headers = [
+            ["name": "From", "value": "\"\(message.from.name)\" <\(message.from.address)>"],
+            ["name": "To", "value": "\(Self.me.name) <\(Self.me.address)>"],
+            ["name": "Subject", "value": message.subject],
+            ["name": "Message-ID", "value": "<\(message.id)@mail.example.com>"],
+        ]
+        var payload: [String: Any]
+        if message.attachments.count == 1, let only = message.attachments.first, only.partID.isEmpty {
+            payload = attachmentLeaf(only)
+            payload["headers"] = headers + (payload["headers"] as? [[String: String]] ?? [])
+        } else {
+            var parts: [[String: Any]] = [leaf("0", "text/plain", message.text)]
+            if let html = message.html { parts.append(leaf("1", "text/html", html)) }
+            parts += message.attachments.map(attachmentLeaf)
+            payload = [
+                "partId": "",
+                "mimeType": message.attachments.isEmpty ? "multipart/alternative" : "multipart/mixed",
+                "filename": "", "headers": headers, "body": ["size": 0], "parts": parts,
+            ]
+        }
         let date = Int64(1_790_000_000_000) + Int64(message.minutes) * 60_000
         return [
             "id": message.id,
@@ -343,19 +387,7 @@ final class FakeGmail: @unchecked Sendable {
             "labelIds": message.labels.sorted(),
             "snippet": String(message.text.prefix(40)),
             "internalDate": String(date),
-            "payload": [
-                "partId": "",
-                "mimeType": "multipart/alternative",
-                "filename": "",
-                "headers": [
-                    ["name": "From", "value": "\"\(message.from.name)\" <\(message.from.address)>"],
-                    ["name": "To", "value": "\(Self.me.name) <\(Self.me.address)>"],
-                    ["name": "Subject", "value": message.subject],
-                    ["name": "Message-ID", "value": "<\(message.id)@mail.example.com>"],
-                ],
-                "body": ["size": 0],
-                "parts": parts,
-            ] as [String: Any],
+            "payload": payload,
         ]
     }
 
@@ -365,6 +397,25 @@ final class FakeGmail: @unchecked Sendable {
             "partId": partID, "mimeType": mimeType, "filename": "",
             "headers": [["name": "Content-Type", "value": "\(mimeType); charset=\"UTF-8\""]],
             "body": ["size": data.count, "data": data.base64URLEncoded],
+        ]
+    }
+
+    private func attachmentLeaf(_ attachment: Attachment) -> [String: Any] {
+        var headers = [["name": "Content-Type", "value": attachment.mimeType]]
+        if let contentID = attachment.contentID { headers.append(["name": "Content-ID", "value": contentID]) }
+        if let disposition = attachment.disposition {
+            let filename = attachment.filename.isEmpty ? "" : "; filename=\"\(attachment.filename)\""
+            headers.append(["name": "Content-Disposition", "value": disposition + filename])
+        }
+        var body: [String: Any] = ["size": attachment.bytes.count]
+        if attachment.sentInline {
+            body["data"] = attachment.bytes.base64URLEncoded
+        } else {
+            body["attachmentId"] = attachment.attachmentID
+        }
+        return [
+            "partId": attachment.partID, "mimeType": attachment.mimeType, "filename": attachment.filename,
+            "headers": headers, "body": body,
         ]
     }
 
