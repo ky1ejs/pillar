@@ -251,31 +251,36 @@ struct MailWebPageTests {
         try await page.load("<p id='t'>Hello</p><img src='http://127.0.0.1:\(listener.port)/pixel.png'>")
         #expect(try await page.evaluate(Self.text) == "Hello")
 
-        let kill = NSSelectorFromString("_killWebContentProcess")
-        try #require(page.webView.responds(to: kill))
-        page.webView.perform(kill)
+        try page.endContentProcess()
         #expect(await page.shows("Hello"), "The mail stayed blank")
         try await Task.sleep(for: .seconds(1))
         #expect(listener.connections == 0, "The reloaded mail made \(listener.connections) connection(s)")
     }
 
     /// A mail that ends the content process after every finished load is loaded again three times, then left.
+    ///
+    /// Every step waits on what the page reports, not on time: each end of the process is the page's own
+    /// `onContentProcessEnd`, saying whether it loads again, and each reload is read back before the next kill, so
+    /// every kill ends a process that has the mail loaded.
     @Test func aMailThatKeepsEndingTheProcessStopsLoadingAgain() async throws {
         let host = try Host()
         defer { host.close() }
         let page = MailWebPage(open: { _ in })
+        let (ends, ended) = AsyncStream<Bool>.makeStream()
+        page.onContentProcessEnd = { ended.yield($0) }
+        var nextEnd = ends.makeAsyncIterator()
         host.show(page.webView)
         try await page.load("<p id='t'>Hello</p>")
-        let kill = NSSelectorFromString("_killWebContentProcess")
-        try #require(page.webView.responds(to: kill))
         for time in 1...3 {
-            page.webView.perform(kill)
-            try await Task.sleep(for: .milliseconds(300))
-            #expect(await page.shows("Hello"), "Reload \(time) didn't happen")
+            try page.endContentProcess()
+            #expect(await nextEnd.next() == true, "Reload \(time) wasn't started")
+            #expect(await page.shows("Hello"), "Reload \(time) didn't show the mail")
         }
-        page.webView.perform(kill)
-        try await Task.sleep(for: .seconds(2))
-        #expect(await !page.shows("Hello", tries: 10), "A fourth reload happened")
+        try page.endContentProcess()
+        #expect(await nextEnd.next() == false, "A fourth reload was started")
+        // Past the cap the page loads nothing: no navigation is under way, and the mail never comes back.
+        #expect(!page.webView.isLoading)
+        #expect(await !page.shows("Hello", tries: 20), "The mail loaded again after the cap")
     }
 
     fileprivate static let text = "String(document.getElementById('t') && document.getElementById('t').textContent)"
@@ -392,6 +397,15 @@ extension MailWebPage {
     fileprivate func evaluate(_ script: String) async throws -> String {
         let value = try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
         return value as? String ?? String(describing: value)
+    }
+
+    /// Ends WebKit's content process for this page, as iOS does under memory pressure: SIGKILL to the process by
+    /// its ID. WebKit's own `_killWebContentProcess` asks ExtensionKit to end it, which on the simulator sometimes
+    /// fails ("Failed to terminate process") and leaves the process running, so a test could read the old page.
+    fileprivate func endContentProcess() throws {
+        let pid = try #require(webView.value(forKey: "_webProcessIdentifier") as? pid_t)
+        try #require(pid > 0, "The page has no content process")
+        try #require(kill(pid, SIGKILL) == 0, "kill: \(String(cString: strerror(errno)))")
     }
 
     /// Whether the fixture's `t` paragraph reads `text` within `tries` tenths of a second.

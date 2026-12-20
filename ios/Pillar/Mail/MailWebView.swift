@@ -133,6 +133,11 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
     /// The view's width at the last measurement, nil until the page has loaded.
     private var measuredWidth: CGFloat?
     private var measurement = 0
+    #if DEBUG
+    /// For tests: each time the content process ends, whether the page loads the mail again. It reports the
+    /// decision itself, so a test can wait on it rather than on time.
+    var onContentProcessEnd: ((_ reloading: Bool) -> Void)?
+    #endif
 
     init(open: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0) }) {
         self.open = open
@@ -239,7 +244,11 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
     /// iOS ended WebKit's content process, and the page is gone: load the mail again, rule list first.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         finishLoading()
-        guard let html, reloads < Self.maximumReloads else { return }
+        let reloading = html != nil && reloads < Self.maximumReloads
+        #if DEBUG
+        onContentProcessEnd?(reloading)
+        #endif
+        guard reloading, let html else { return }
         reloads += 1
         Task { try? await show(html) }
     }
