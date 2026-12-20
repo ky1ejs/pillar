@@ -115,7 +115,7 @@ struct RemoteImagesTests {
     @Test func aPictureFollowsItsImage() {
         let pixel = #"<picture><source srcset="https://www.example.com/a.gif"><img width="1" height="1"></picture>"#
         let filtered = RemoteImages.filter(pixel, trackers: trackers)
-        #expect(!filtered.contains(" srcset="), filtered)
+        #expect(!filtered.contains(" srcset="), "\(filtered)")
         let tracked = #"<picture><source srcset="https://t.example.com/a.png"><img alt="x"></picture>"#
         #expect(!RemoteImages.filter(tracked, trackers: trackers).contains(" srcset="))
         let real = #"<picture><source srcset="https://www.example.com/a.png"><img alt="x"></picture>"#
