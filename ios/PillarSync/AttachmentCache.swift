@@ -15,6 +15,10 @@ public protocol AttachmentCaching: Sendable {
 
     /// Removes the files of every message the store no longer holds.
     func removeFilesOfDeletedMessages() async throws
+
+    /// For sign-out, after the store is erased: stops every fetch under way so it writes nothing, and removes every
+    /// file. A request that was waiting on such a fetch throws `CancellationError`.
+    func removeAllFiles() async throws
 }
 
 // periphery:ignore - public for the app's callers in PILLAR-124 and PILLAR-125, which tell these errors apart.
@@ -50,6 +54,17 @@ actor AttachmentCache: AttachmentCaching {
     private var inFlight: [Key: Task<URL, any Error>] = [:]
     /// For tests: told each time a request waits on a fetch already under way. Nothing in the app sets it.
     private var onJoinedRunningFetch: (@Sendable () -> Void)?
+    /// Counts the times `removeAllFiles()` ran. A fetch writes its file only if no such call ran since it began.
+    private var generation = 0
+    #if DEBUG
+    /// For tests: awaited by each fetch once it has its bytes and before it checks whether it may write them.
+    private var beforeWrite: (@Sendable () async -> Void)?
+
+    /// For tests, which build Debug: sets the hook `beforeWrite` describes.
+    func setObserver(beforeWrite: (@Sendable () async -> Void)?) {
+        self.beforeWrite = beforeWrite
+    }
+    #endif
 
     #if DEBUG
     /// For tests, which build Debug: sets what `onJoinedRunningFetch` describes.
@@ -94,6 +109,7 @@ actor AttachmentCache: AttachmentCaching {
             throw AttachmentError.partNotFound
         }
         let client = client
+        let startedIn = generation
         let task = Task<URL, any Error> {
             let data: Data
             if let inline = part.inlineData {
@@ -103,14 +119,32 @@ actor AttachmentCache: AttachmentCaching {
             } else {
                 throw AttachmentError.noBytes
             }
+            #if DEBUG
+            await beforeWrite?()
+            #endif
+            // This body runs on the actor and nothing below suspends, so `removeAllFiles()` can't run between this
+            // check and the write.
+            guard generation == startedIn, !Task.isCancelled else { throw CancellationError() }
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             return url
         }
         inFlight[key] = task
-        defer { inFlight[key] = nil }
+        defer { if inFlight[key] == task { inFlight[key] = nil } }
         return try await task.value
+    }
+
+    func removeAllFiles() throws {
+        generation += 1
+        for task in inFlight.values { task.cancel() }
+        inFlight = [:]
+        if FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) {
+            // Remove what the folder holds, not the folder: it carries the file protection and backup exclusion.
+            for entry in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                try FileManager.default.removeItem(at: entry)
+            }
+        }
     }
 
     func removeFilesOfDeletedMessages() throws {
@@ -183,6 +217,16 @@ public actor FakeAttachmentCache: AttachmentCaching {
     /// Counts the call. The fake has no store, so it keeps its bytes.
     public func removeFilesOfDeletedMessages() async throws {
         cleanups += 1
+    }
+
+    /// How many times `removeAllFiles()` was called.
+    public private(set) var signOutCleanups = 0
+
+    /// Counts the call and forgets the bytes it was given.
+    public func removeAllFiles() async throws {
+        signOutCleanups += 1
+        bytes = [:]
+        try? FileManager.default.removeItem(at: folder)
     }
 }
 #endif
