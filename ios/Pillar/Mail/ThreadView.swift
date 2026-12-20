@@ -4,11 +4,14 @@ import SwiftUI
 
 /// One thread: its messages oldest first, each with sender, recipients, date and body (FR-20): HTML in a web view
 /// with scripts off and remote content blocked (FR-25, FR-26) and its inline images shown from the attachment cache
-/// (FR-27), plain text as text, and its attachments under it, each opened in Quick Look on a tap (FR-27).
+/// (FR-27), plain text as text, and its attachments under it, each opened in Quick Look on a tap (FR-27). Each
+/// message offers Reply, Reply All and Forward, which open the compose sheet filled in (FR-22, FR-24).
 /// Reads only the store, so a cached thread opens and reads offline (FR-34); an attachment's bytes are fetched only
 /// when its row is tapped.
 struct ThreadView: View {
     @State var model: ThreadModel
+    /// Opens the compose sheet on a Reply, Reply All or Forward of a message (`MainView`). Nil hides the actions.
+    var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
     /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
     /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
     @State private var previewCoversMail = false
@@ -19,6 +22,9 @@ struct ThreadView: View {
         static let subject = "thread-subject"
         static func view(_ threadID: String) -> String { "thread-\(threadID)" }
         static func body(_ messageID: String) -> String { "message-body-\(messageID)" }
+        static func reply(_ messageID: String) -> String { "message-reply-\(messageID)" }
+        static func replyAll(_ messageID: String) -> String { "message-reply-all-\(messageID)" }
+        static func forward(_ messageID: String) -> String { "message-forward-\(messageID)" }
     }
 
     var body: some View {
@@ -36,7 +42,7 @@ struct ThreadView: View {
                     ForEach(model.messages) { item in
                         Divider()
                         // Black in a bug report's screenshot: sender, recipients and body are mail.
-                        MessageView(item: item, attachments: model.attachments, opener: model.opener)
+                        MessageView(item: item, attachments: model.attachments, opener: model.opener, onReply: onReply)
                             .padding()
                             .redactedMail()
                     }
@@ -65,6 +71,8 @@ struct MessageView: View {
     let attachments: any AttachmentCaching
     /// Opens the message's attachments.
     let opener: AttachmentOpener
+    /// Opens a Reply, Reply All or Forward of the message; nil shows no actions.
+    var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
 
     var body: some View {
         let message = item.message
@@ -116,6 +124,26 @@ struct MessageView: View {
                 }
             }
             AttachmentListView(rows: content.attachments, opener: opener)
+            if let onReply { actions(onReply) }
         }
+    }
+
+    /// Reply, Reply All and Forward, side by side, or one above another when the text is too large for a row.
+    private func actions(_ onReply: @escaping (Draft.Kind, ThreadMessage) -> Void) -> some View {
+        let buttons = Group {
+            Button("Reply", systemImage: "arrowshape.turn.up.left") { onReply(.reply, item) }
+                .accessibilityIdentifier(ThreadView.ID.reply(item.id))
+            Button("Reply All", systemImage: "arrowshape.turn.up.left.2") { onReply(.replyAll, item) }
+                .accessibilityIdentifier(ThreadView.ID.replyAll(item.id))
+            Button("Forward", systemImage: "arrowshape.turn.up.right") { onReply(.forward, item) }
+                .accessibilityIdentifier(ThreadView.ID.forward(item.id))
+        }
+        .buttonStyle(.bordered)
+        .font(.subheadline)
+        return ViewThatFits(in: .horizontal) {
+            HStack { buttons }
+            VStack(alignment: .leading) { buttons }
+        }
+        .padding(.top, 8)
     }
 }

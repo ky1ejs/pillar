@@ -1,3 +1,4 @@
+import PillarStore
 import SwiftUI
 
 /// The app's root: the sign-in screen when signed out, the main view when signed in, under the splash while the
@@ -81,13 +82,15 @@ struct MainView: View {
     @State private var composeCoversMail = false
     /// Asks whether to carry on with the kept draft.
     @State private var offersDraft = false
+    /// The reply or forward to open if Kyle discards the kept draft, while `offersDraft` asks; nil for a new mail.
+    @State private var waitingReply: ComposeModel?
 
     static let settingsButton = "settings-button"
     static let composeButton = "compose-button"
 
     var body: some View {
         NavigationStack {
-            InboxView(mail: mail, onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess)
+            InboxView(mail: mail, onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess, onReply: startReply)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Settings", systemImage: "gearshape") { showsSettings = true }
@@ -101,12 +104,17 @@ struct MainView: View {
         }
         .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
         .confirmationDialog("Carry on with your unsent mail?", isPresented: $offersDraft, titleVisibility: .visible) {
-            Button("Continue Draft") { compose = mail.compose(mail.drafts.load()) }
+            Button("Continue Draft") {
+                compose = mail.compose(mail.drafts.load())
+                waitingReply = nil
+            }
             Button("Discard Draft", role: .destructive) {
                 mail.drafts.delete()
-                compose = mail.compose(nil)
+                compose = waitingReply ?? mail.compose(nil)
+                waitingReply = nil
             }
         }
+        .onChange(of: offersDraft) { if !offersDraft { waitingReply = nil } }
         .sheet(item: $compose) { model in
             ComposeView(model: model) { compose = nil }
                 .onSheetCovering { composeCoversMail = $0 }
@@ -130,6 +138,18 @@ struct MainView: View {
             offersDraft = true
         } else {
             compose = mail.compose(nil)
+        }
+    }
+
+    /// Reply, Reply All or Forward from a thread: as New Mail, the kept draft is offered first, since compose keeps
+    /// one draft.
+    private func startReply(_ kind: Draft.Kind, _ item: ThreadMessage) {
+        let reply = mail.reply(kind, to: item)
+        if mail.drafts.load() != nil {
+            waitingReply = reply
+            offersDraft = true
+        } else {
+            compose = reply
         }
     }
 

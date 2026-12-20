@@ -5,8 +5,9 @@ import PillarStore
 import PillarSync
 import os
 
-/// A new mail being written: the From picker (FR-21), the recipients, subject and plain text body, and its send
-/// (FR-24) through `MailSender`. Every change is kept in the local draft (`DraftStore`) at once, so it survives the
+/// A mail being written, new or a reply or forward (`ReplyRules` fills those in): the From picker (FR-21), the
+/// recipients, subject and plain text body, and its send (FR-24) through `MailSender`, into the replied thread for a
+/// reply. Every change is kept in the local draft (`DraftStore`) at once, so it survives the
 /// app being killed.
 ///
 /// A send needs a connection (decision 0057, Kyle's answer A to PILLAR-D45): with none it is refused, the draft and
@@ -36,8 +37,17 @@ final class ComposeModel: Identifiable {
         case menu([SendAsAddress])
     }
 
+    /// The field the sheet puts the cursor in when it opens.
+    enum Field: Hashable {
+        case to, cc, bcc, subject, body
+    }
+
     /// The draft's id: the mail's `Message-ID` is made from it.
     let id: UUID
+    /// A reply or a forward, or nil for a new mail.
+    let kind: Draft.Kind?
+    /// A reply's place in its thread, sent with it (`Draft.threading`).
+    let threading: Draft.Threading?
     /// The addresses the account may send from (`MailStore.sendableAddresses()`), in Gmail's order. Nothing else can
     /// be picked, and no address can be typed.
     private(set) var addresses: [SendAsAddress] = []
@@ -53,11 +63,28 @@ final class ComposeModel: Identifiable {
     @ObservationIgnored private let sender: any MailSender
     @ObservationIgnored private let drafts: DraftStore
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
+    /// A reply or forward as `ReplyRules` filled it in, before any change: it isn't worth keeping or asking about.
+    @ObservationIgnored private var untouched: Draft?
+    /// Picks the From when the listed addresses no longer hold the one picked, or first arrive: a reply's own rule
+    /// (`ReplyRules.from`), so a reply opened before the first send-as listing still goes from the alias it was
+    /// sent to (FR-22), else the default address.
+    @ObservationIgnored private let pickFrom: ([SendAsAddress]) -> String?
+    /// True until `init` is done: the picker's first fill there is no change of Kyle's to keep.
+    @ObservationIgnored private var isOpening = true
 
-    /// - Parameter draft: the kept draft to carry on with, or nil for a new mail.
-    init(store: MailStore, sender: any MailSender, drafts: DraftStore, draft: Draft? = nil) {
-        let draft = draft ?? Draft(id: UUID())
+    /// - Parameters:
+    ///   - draft: the kept draft to carry on with, or nil for a new mail.
+    ///   - prefilled: with no kept draft, a reply or forward as `ReplyRules` filled it in.
+    ///   - pickFrom: for `prefilled`, its From rule; nil for the default address.
+    init(
+        store: MailStore, sender: any MailSender, drafts: DraftStore, draft: Draft? = nil, prefilled: Draft? = nil,
+        pickFrom: (([SendAsAddress]) -> String?)? = nil
+    ) {
+        let isPrefilled = draft == nil && prefilled != nil
+        let draft = draft ?? prefilled ?? Draft(id: UUID())
         id = draft.id
+        kind = draft.kind
+        threading = draft.threading
         from = draft.from
         to = draft.to
         cc = draft.cc
@@ -67,6 +94,7 @@ final class ComposeModel: Identifiable {
         status = draft.unconfirmed ? .unconfirmed : .editing
         self.sender = sender
         self.drafts = drafts
+        self.pickFrom = pickFrom ?? { addresses in (addresses.first(where: \.isDefault) ?? addresses.first)?.address }
         // Immediate: the picker is filled on the sheet's first frame, and again when a sync replaces the list.
         observation = MailStore.sendableAddressList.start(
             in: store.reader, scheduling: .immediate,
@@ -75,6 +103,29 @@ final class ComposeModel: Identifiable {
                     .error("send-as observation failed: \(String(describing: error), privacy: .public)")
             },
             onChange: { [weak self] addresses in self?.addressesChanged(addresses) })
+        // After the picker's first fill, which may have picked a From.
+        if isPrefilled { untouched = currentDraft }
+        isOpening = false
+    }
+
+    /// The sheet's title.
+    var title: String {
+        switch kind {
+        case nil: "New Mail"
+        case .reply: "Reply"
+        case .replyAll: "Reply All"
+        case .forward: "Forward"
+        }
+    }
+
+    /// Where the cursor starts: a reply's body, at its start above the quote; a forward's To. A new mail opens with
+    /// no field chosen.
+    var openingField: Field? {
+        switch kind {
+        case .reply, .replyAll: .body
+        case .forward: .to
+        case nil: nil
+        }
     }
 
     var fromChoice: FromChoice {
@@ -103,8 +154,8 @@ final class ComposeModel: Identifiable {
         entries(text).filter { !OutgoingMail.isValidAddress($0) }
     }
 
-    /// Whether the mail has anything written in it.
-    var hasContent: Bool { !currentDraft.isEmpty }
+    /// Whether the mail has anything written in it worth keeping: a reply or forward as it opened has not.
+    var hasContent: Bool { !currentDraft.isEmpty && currentDraft != untouched }
 
     var isSending: Bool { status == .sending }
 
@@ -144,9 +195,11 @@ final class ComposeModel: Identifiable {
             to: Self.entries(to).map { EmailAddress(address: $0) },
             cc: Self.entries(cc).map { EmailAddress(address: $0) },
             bcc: Self.entries(bcc).map { EmailAddress(address: $0) },
-            subject: subject, body: body)
+            subject: subject, body: body,
+            // A forward's attachments go here once PILLAR-132 carries them.
+            inReplyTo: threading?.inReplyTo, references: threading?.references ?? [])
         do {
-            let sent = try await sender.send(mail, threadID: nil)
+            let sent = try await sender.send(mail, threadID: threading?.threadID)
             // The mail has gone: nothing is kept that could send it again.
             drafts.delete()
             if case .differs(let sentFrom) = sent.fromCheck {
@@ -209,20 +262,20 @@ final class ComposeModel: Identifiable {
 
     private var currentDraft: Draft {
         Draft(id: id, from: from, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
-              unconfirmed: status == .sending || status == .unconfirmed)
+              unconfirmed: status == .sending || status == .unconfirmed, kind: kind, threading: threading)
     }
 
     private func addressesChanged(_ addresses: [SendAsAddress]) {
         self.addresses = addresses
-        // A draft's From stays while the account may still send from it; otherwise the default is picked.
+        // A draft's From stays while the account may still send from it; otherwise the rule picks one.
         if !addresses.contains(where: { $0.address == from }) {
-            from = (addresses.first(where: \.isDefault) ?? addresses.first)?.address
+            from = pickFrom(addresses)
         }
     }
 
     /// Keeps the draft as it now is, while it can still be sent.
     private func keep() {
-        guard isEditable else { return }
-        drafts.save(currentDraft)
+        guard isEditable, !isOpening else { return }
+        if hasContent { drafts.save(currentDraft) } else { drafts.delete() }
     }
 }

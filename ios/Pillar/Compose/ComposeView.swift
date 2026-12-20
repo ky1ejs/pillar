@@ -1,7 +1,8 @@
 import PillarStore
 import SwiftUI
 
-/// The compose sheet: From, To, Cc, Bcc, subject and a plain text body, with Send and Cancel. Its logic is in
+/// The compose sheet, for a new mail, a reply or a forward: From, To, Cc, Bcc, subject and a plain text body, with
+/// Send and Cancel. Its logic is in
 /// `ComposeModel`. The sheet covers the mail under it, and the mail written in it is mail too: each field is black
 /// in a bug report's screenshot (`redactedMail()`).
 struct ComposeView: View {
@@ -9,7 +10,9 @@ struct ComposeView: View {
     /// Closes the sheet. The draft is already kept, or deleted, by then.
     let onClose: () -> Void
     @State private var asksToKeep = false
-    @FocusState private var isTyping: Bool
+    @FocusState private var focus: ComposeModel.Field?
+    /// The body's cursor, which a reply starts at the top, above the quote.
+    @State private var bodySelection: TextSelection?
     /// The field names' column, which grows with the text size so "Subject" never wraps.
     @ScaledMetric(relativeTo: .body) private var labelWidth = 64
 
@@ -50,20 +53,20 @@ struct ComposeView: View {
                 }
                 Section {
                     fromRow
-                    recipients("To", text: $model.to, id: ID.to)
-                    recipients("Cc", text: $model.cc, id: ID.cc)
-                    recipients("Bcc", text: $model.bcc, id: ID.bcc)
+                    recipients("To", text: $model.to, id: ID.to, field: .to)
+                    recipients("Cc", text: $model.cc, id: ID.cc, field: .cc)
+                    recipients("Bcc", text: $model.bcc, id: ID.bcc, field: .bcc)
                     labelled("Subject") {
                         TextField("Subject", text: $model.subject, prompt: Text(""))
-                            .focused($isTyping)
+                            .focused($focus, equals: .subject)
                             .accessibilityIdentifier(ID.subject)
                             .redactedMail()
                     }
                 }
                 Section {
-                    TextField("Message", text: $model.body, axis: .vertical)
+                    TextField("Message", text: $model.body, selection: $bodySelection, axis: .vertical)
                         .lineLimit(8...)
-                        .focused($isTyping)
+                        .focused($focus, equals: .body)
                         .accessibilityIdentifier(ID.body)
                         .redactedMail()
                 }
@@ -83,13 +86,14 @@ struct ComposeView: View {
         .environment(\.mailIsCovered, false)
         .interactiveDismissDisabled(model.hasContent || model.isSending)
         .onChange(of: model.status) { if model.status == .sent { onClose() } }
+        .onAppear(perform: placeCursor)
     }
 
     /// Cancel, the title and Send, in a bar that never scrolls.
     private var header: some View {
         HStack {
             leadingButton.fixedSize()
-            Text("New Mail")
+            Text(model.title)
                 .font(.headline)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
@@ -120,13 +124,24 @@ struct ComposeView: View {
         } else {
             Button("Send") {
                 // The keyboard goes, so the sheet's message shows whatever the send answers.
-                isTyping = false
+                focus = nil
                 Task { await model.send() }
             }
             .bold()
             .disabled(!model.canSend)
             .accessibilityIdentifier(ID.send)
         }
+    }
+
+    /// A reply opens with the cursor at the start of its body, above the quote, and a forward in To. Only while the
+    /// mail can still be written: a kept draft whose send may have gone opens with no keyboard.
+    private func placeCursor() {
+        guard model.isEditable, let field = model.openingField else { return }
+        if field == .body {
+            bodySelection = TextSelection(insertionPoint: model.body.startIndex)
+        }
+        // On the next turn, once the sheet's fields are in place: a focus set while the sheet presents is lost.
+        Task { focus = field }
     }
 
     /// An empty mail closes at once; one with text asks whether to keep it.
@@ -160,7 +175,9 @@ struct ComposeView: View {
         .redactedMail()
     }
 
-    private func recipients(_ label: String, text: Binding<String>, id: String) -> some View {
+    private func recipients(
+        _ label: String, text: Binding<String>, id: String, field: ComposeModel.Field
+    ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             labelled(label) {
                 TextField(label, text: text, prompt: Text(""))
@@ -168,7 +185,7 @@ struct ComposeView: View {
                     .textContentType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .focused($isTyping)
+                    .focused($focus, equals: field)
                     .accessibilityIdentifier(id)
                     .redactedMail()
             }

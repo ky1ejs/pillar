@@ -60,6 +60,21 @@ enum MessageText {
         return text.isEmpty ? "This message has no text." : text
     }
 
+    /// A message's body as plain text, for a reply's quote or a forward: its `text/plain` parts, or else its
+    /// `text/html` parts through `HTMLText.plainText(fromHTML:)`. Empty when no text part has been stored. Line
+    /// endings are `\n`.
+    static func plainText(_ parts: [MessagePart]) -> String {
+        let inline = parts.filter { $0.filename == nil && $0.attachmentID == nil }
+        let plain = inline.filter { $0.mimeType == "text/plain" }.compactMap(\.text)
+        let text = if plain.isEmpty {
+            inline.filter { $0.mimeType == "text/html" }.compactMap(\.text)
+                .map(HTMLText.plainText(fromHTML:)).joined(separator: "\n\n")
+        } else {
+            plain.joined(separator: "\n\n")
+        }
+        return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
     /// The inbox's date column: the time for today's mail, the day and month this year, the full date before.
     static func listDate(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
         if calendar.isDate(date, inSameDayAs: now) {

@@ -4,6 +4,22 @@ import os
 /// The one mail being written, as compose keeps it on this iPhone: never in Gmail's Drafts (decision 0057). The
 /// recipient fields are kept as typed, so a draft comes back exactly as it was left, invalid entries included.
 struct Draft: Codable, Equatable, Sendable {
+    /// What a draft started as, other than a new mail (`ReplyRules`).
+    enum Kind: String, Codable, Sendable {
+        case reply, replyAll, forward
+    }
+
+    /// How a reply joins the thread it answers. Kept in the draft, so a reply refused for want of a connection still
+    /// lands in its thread when it is sent later (decision 0057).
+    struct Threading: Codable, Equatable, Sendable {
+        /// Gmail's id of the thread the reply is sent into.
+        var threadID: String
+        /// The `Message-ID` of the mail replied to, angle brackets included.
+        var inReplyTo: String?
+        /// The thread's message ids, oldest first: the original's `References`, then its `Message-ID`.
+        var references: [String]
+    }
+
     /// The mail's `Message-ID` is made from it (`OutgoingMail.draftID`), so every send of this draft carries the same
     /// id.
     var id: UUID
@@ -18,6 +34,11 @@ struct Draft: Codable, Equatable, Sendable {
     /// outcome unknown (`SendError.unconfirmed`). Compose never sends this draft again. A send that fails for certain
     /// clears it.
     var unconfirmed = false
+    /// A reply or a forward, or nil for a new mail. Optional, as `threading` is, so a draft file written before
+    /// replies existed still reads.
+    var kind: Kind?
+    /// A reply's place in its thread; nil for a new mail and a forward, which start threads of their own.
+    var threading: Threading?
 
     /// Whether nothing has been written in it. A From picked alone isn't worth keeping.
     var isEmpty: Bool {

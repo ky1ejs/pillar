@@ -159,8 +159,10 @@ struct UITestScenarioLabel: View {
             .accessibilityIdentifier(UITestScenarios.labelID)
     }
 }
-/// The element the UI tests read the fake Gmail's sends from: `sent=<count>`, the mails `messages.send` took since
-/// the scenario began (`FakeGmailServer.received`). Read every quarter second, since the server isn't observable.
+/// The element the UI tests read the fake Gmail's sends from: its label is `sent=<count>`, the mails `messages.send`
+/// took since the scenario began (`FakeGmailServer.received`), and its value `<thread> <raw in base64>` for the last
+/// of them (`FakeGmailServer.lastSent`), or empty, for a test to parse. Read every quarter second, since the server
+/// isn't observable.
 struct FakeGmailSentLabel: View {
     static let id = "fake-gmail-sent"
 
@@ -171,6 +173,7 @@ struct FakeGmailSentLabel: View {
                 .foregroundStyle(.clear)
                 .allowsHitTesting(false)
                 .accessibilityIdentifier(Self.id)
+                .accessibilityValue(FakeGmailServer.lastSent.map { "\($0.thread) \($0.raw.base64EncodedString())" } ?? "")
         }
     }
 }
