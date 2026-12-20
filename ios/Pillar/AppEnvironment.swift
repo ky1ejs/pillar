@@ -144,8 +144,13 @@ enum AppEnvironment {
         // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system
         // empties the temporary one.
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
+        let syncer = SyncEngine(client: client, store: store)
+        // Mail out of the inbox stored before the charset fixes is fetched again in the background (decision 0064).
+        Task.detached(priority: .utility) {
+            do { try await syncer.redecodeStoredText() } catch { log.error("couldn't decode stored mail again: \(error)") }
+        }
         return MailModel(
-            store: store, syncer: SyncEngine(client: client, store: store), attachments: attachments,
+            store: store, syncer: syncer, attachments: attachments,
             sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draftURL))
     }
 

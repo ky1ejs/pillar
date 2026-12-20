@@ -15,6 +15,7 @@ enum Schema {
         static let sendAs = "sendAs"
         static let finishedSync = "finishedSync"
         static let searchIndexFill = "searchIndexFill"
+        static let textRedecode = "textRedecode"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -226,6 +227,16 @@ enum Schema {
             try db.execute(sql: "DELETE FROM \(Table.syncState)")
             try db.execute(sql: "DELETE FROM \(Table.fullSyncProgress)")
             try db.execute(sql: "DELETE FROM \(Table.fullSyncListedThread)")
+            // The full sync fetches only inbox threads again. For the mail out of the inbox, which All Mail search
+            // still opens, one row (id 1) owes a pass after launch, `MailStore.redecodeStoredText`, which fetches
+            // those messages again. `afterRowid` is how far it got. Nothing here reads a message's parts.
+            try db.create(table: Table.textRedecode) { t in
+                t.primaryKey("id", .integer).check { $0 == 1 }
+                t.column("afterRowid", .integer).notNull().defaults(to: 0)
+            }
+            try db.execute(sql: """
+                INSERT INTO \(Table.textRedecode) (id) SELECT 1 WHERE EXISTS (SELECT 1 FROM \(Table.message))
+                """)
         }
 
         return migrator

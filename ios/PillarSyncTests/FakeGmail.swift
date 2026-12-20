@@ -35,6 +35,9 @@ final class FakeGmail: @unchecked Sendable {
         var text: String
         var html: String?
         var attachments: [Attachment] = []
+        /// The charset the plain part's `Content-Type` names, and the bytes it holds when they aren't `text`'s UTF-8.
+        var textCharset = "UTF-8"
+        var textBytes: Data?
         /// The `Message-ID` header's value, angle brackets included; nil for `<id@mail.example.com>`.
         var messageIDHeader: String?
 
@@ -177,12 +180,13 @@ final class FakeGmail: @unchecked Sendable {
     func add(
         _ id: String, thread: String, minutes: Int, from: EmailAddress = ada, subject: String = "Lunch on Friday",
         labels: Set<String> = [Label.inboxID, Label.unreadID], text: String? = nil, html: String? = nil,
-        attachments: [Attachment] = []
+        attachments: [Attachment] = [], textCharset: String = "UTF-8", textBytes: Data? = nil
     ) {
         locked {
             let message = Mail(
                 id: id, threadID: thread, labels: labels, minutes: minutes, from: from, subject: subject,
-                text: text ?? "Text of \(id)", html: html, attachments: attachments)
+                text: text ?? "Text of \(id)", html: html, attachments: attachments,
+                textCharset: textCharset, textBytes: textBytes)
             mail[id] = message
             record(["messagesAdded": [["message": ref(message)]]])
         }
@@ -507,7 +511,7 @@ final class FakeGmail: @unchecked Sendable {
             payload = attachmentLeaf(only)
             payload["headers"] = headers + (payload["headers"] as? [[String: String]] ?? [])
         } else {
-            var parts: [[String: Any]] = [leaf("0", "text/plain", message.text)]
+            var parts: [[String: Any]] = [leaf("0", "text/plain", message.text, charset: message.textCharset, bytes: message.textBytes)]
             if let html = message.html { parts.append(leaf("1", "text/html", html)) }
             parts += message.attachments.map(attachmentLeaf)
             payload = [
@@ -527,11 +531,13 @@ final class FakeGmail: @unchecked Sendable {
         ]
     }
 
-    private func leaf(_ partID: String, _ mimeType: String, _ text: String) -> [String: Any] {
-        let data = Data(text.utf8)
+    private func leaf(
+        _ partID: String, _ mimeType: String, _ text: String, charset: String = "UTF-8", bytes: Data? = nil
+    ) -> [String: Any] {
+        let data = bytes ?? Data(text.utf8)
         return [
             "partId": partID, "mimeType": mimeType, "filename": "",
-            "headers": [["name": "Content-Type", "value": "\(mimeType); charset=\"UTF-8\""]],
+            "headers": [["name": "Content-Type", "value": "\(mimeType); charset=\"\(charset)\""]],
             "body": ["size": data.count, "data": data.base64URLEncoded],
         ]
     }

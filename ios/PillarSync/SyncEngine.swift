@@ -490,6 +490,31 @@ public actor SyncEngine {
         try store.apply(batch)
     }
 
+    /// Fetches again, with `messages.get`, the stored mail out of the inbox that migration v8 owes a new decoding
+    /// (decision 0064), and stores its parts and search row afresh. The full sync does that for the inbox. Works in
+    /// batches of `redecodeBatchSize`, each stored with the cursor in one transaction, so a pass cut short, or one
+    /// that fails on the network, carries on from its last batch at the next call. A message Gmail answers 404 for is
+    /// left as it is. Call it after launch, off the main thread.
+    public func redecodeStoredText() async throws {
+        while true {
+            let (ids, last) = try await store.messagesToRedecode(limit: Self.redecodeBatchSize)
+            guard let last else {
+                // None left, or never owed: clearing a marker that isn't there does nothing.
+                try await store.applyRedecoded([:], upTo: 0, finished: true)
+                return
+            }
+            let client = client
+            let fetched = try await fetchEach(ids) { id in
+                try await ignoringNotFound { try await client.message(id: id) }
+            }
+            try Task.checkCancellation()
+            try await store.applyRedecoded(
+                Dictionary(fetched.map { ($0.id, $0.bodyParts) }, uniquingKeysWith: { _, last in last }), upTo: last)
+        }
+    }
+
+    static let redecodeBatchSize = 50
+
     /// Fetches each thread, pairing its id with the thread, or nil when Gmail answers 404.
     private func fetchThreads(
         _ ids: [String], format: GmailClient.MessageFormat

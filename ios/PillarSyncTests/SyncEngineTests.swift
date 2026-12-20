@@ -20,10 +20,14 @@ struct SyncEngineTests {
         return (gmail, store, SyncEngine(client: gmail.client(), store: store, pageSize: pageSize))
     }
 
-    /// FR-27 (PILLAR-151, decision 0064): a store that holds a body decoded before the charset fixes ("RÃ©sumÃ©", as
-    /// UTF-8 labelled ISO-8859-1 was read) shows the right text after the next sync, a full one that migration v8
-    /// owes, with no sign-out. The sync stores every message's text afresh from Gmail's bytes.
-    @Test func mailDecodedBeforeTheCharsetFixesIsDecodedAgainBySyncAfterMigration() async throws {
+    /// FR-27 (PILLAR-151, decision 0064): a store holding bodies decoded before the charset fixes ("RÃ©sumÃ©", as
+    /// UTF-8 labelled ISO-8859-1 was read) shows the right text afterwards, with no sign-out. The full sync that
+    /// migration v8 owes stores the inbox mail afresh; `redecodeStoredText` does the mail out of the inbox, text and
+    /// search row, and leaves a message Gmail no longer has as it was. Gmail serves the bytes as UTF-8 under an
+    /// ISO-8859-1 label, which the decoder before decision 0060 read as Latin-1.
+    @Test func mailDecodedBeforeTheCharsetFixesIsDecodedAgain() async throws {
+        let garbled = "R\u{C3}\u{A9}sum\u{C3}\u{A9} attached"
+        let fixed = "R\u{E9}sum\u{E9} attached"
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -32,31 +36,48 @@ struct SyncEngineTests {
             let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
             try Schema.migrator.migrate(queue, upTo: Schema.v7)
             try await queue.write { db in
-                try db.execute(sql: "INSERT INTO thread (id, subject, isInInbox, messageCount) VALUES ('t1', 'Lunch', 1, 1)")
-                try db.execute(sql: """
-                    INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
-                      toAddresses, ccAddresses, replyToAddresses)
-                    VALUES ('m1', 't1', 0, '', 'Lunch', 'Ada Fernsby', 'ada@example.com', '[]', '[]', '[]')
-                    """)
-                try db.execute(sql: "INSERT INTO messageLabel (messageId, labelId) VALUES ('m1', 'INBOX')")
-                try db.execute(sql: """
-                    INSERT INTO messagePart (messageId, partId, position, mimeType, filename, text, attachmentId, size)
-                    VALUES ('m1', '0', 0, 'text/plain', NULL, 'R\u{C3}\u{A9}sum\u{C3}\u{A9} attached', NULL, 20)
-                    """)
+                for (thread, message, inInbox) in [("t1", "m1", 1), ("t2", "m2", 0), ("t3", "m3", 0)] {
+                    try db.execute(sql: "INSERT INTO thread (id, subject, isInInbox, messageCount) VALUES (?, 'Lunch', ?, 1)",
+                                   arguments: [thread, inInbox])
+                    try db.execute(sql: """
+                        INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                          toAddresses, ccAddresses, replyToAddresses)
+                        VALUES (?, ?, 0, '', 'Lunch', 'Ada Fernsby', 'ada@example.com', '[]', '[]', '[]')
+                        """, arguments: [message, thread])
+                    if inInbox == 1 { try db.execute(sql: "INSERT INTO messageLabel (messageId, labelId) VALUES (?, 'INBOX')", arguments: [message]) }
+                    try db.execute(sql: """
+                        INSERT INTO messagePart (messageId, partId, position, mimeType, filename, text, attachmentId, size)
+                        VALUES (?, '0', 0, 'text/plain', NULL, ?, NULL, 20)
+                        """, arguments: [message, garbled])
+                }
                 try db.execute(sql: "INSERT INTO syncState (id, historyId) VALUES (1, '1')")
             }
             try queue.close()
         }
         let store = try MailStore(url: url)
-        #expect(try store.bodyParts(messageID: "m1").first?.text == "R\u{C3}\u{A9}sum\u{C3}\u{A9} attached")
-
+        let latin1Label = Data(fixed.utf8)
         let gmail = FakeGmail()
-        gmail.add("m1", thread: "t1", minutes: 1, text: "R\u{E9}sum\u{E9} attached")
+        gmail.add("m1", thread: "t1", minutes: 1, text: fixed, textCharset: "ISO-8859-1", textBytes: latin1Label)
+        gmail.add("m2", thread: "t2", minutes: 2, labels: [], text: fixed, textCharset: "ISO-8859-1", textBytes: latin1Label)
+        // m3 is gone from Gmail (404).
         let engine = SyncEngine(client: gmail.client(), store: store)
+
+        // The full sync, owed by v8, fixes the inbox mail and leaves the archived one as it was.
         #expect(try await engine.sync() == .full)
-        #expect(try store.bodyParts(messageID: "m1").first?.text == "R\u{E9}sum\u{E9} attached")
-        #expect(try store.historyID() != nil)
-        // Done once: the next sync is incremental.
+        #expect(try store.bodyParts(messageID: "m1").first?.text == fixed)
+        #expect(try store.bodyParts(messageID: "m2").first?.text == garbled)
+        #expect(try store.search("r\u{E9}sum\u{E9}", scope: .everythingStored).map(\.id) == ["t1"])
+
+        // The pass after launch fixes the archived one, text and search row, and keeps the one Gmail lacks.
+        try await engine.redecodeStoredText()
+        #expect(try store.bodyParts(messageID: "m2").first?.text == fixed)
+        #expect(try store.bodyParts(messageID: "m3").first?.text == garbled)
+        #expect(try Set(store.search("r\u{E9}sum\u{E9}", scope: .everythingStored).map(\.id)) == ["t1", "t2"])
+        #expect(try store.bodyParts(messageID: "m1").first?.text == fixed)
+        // Done once: nothing is owed now, so a second pass fetches nothing.
+        let fetched = gmail.calls.count
+        try await engine.redecodeStoredText()
+        #expect(gmail.calls.count == fetched)
         #expect(try await engine.sync() == .incremental)
     }
 

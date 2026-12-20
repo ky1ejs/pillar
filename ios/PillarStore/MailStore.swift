@@ -180,6 +180,44 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// The next batch of stored messages that `redecodeStoredText` owes a fetch (decision 0064): up to `limit` ids of
+    /// messages out of the inbox that hold a text part, those with the lowest rowids above the stored cursor, with
+    /// the rowid of the last one. Empty when the pass isn't owed or none is left.
+    public func messagesToRedecode(limit: Int) async throws -> (ids: [String], lastRowID: Int64?) {
+        try await reader.read { db in
+            guard let after = try Int64.fetchOne(
+                db, sql: "SELECT afterRowid FROM \(Schema.Table.textRedecode) WHERE id = 1") else { return ([], nil) }
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT m.id, m.rowid FROM \(Schema.Table.message) m
+                JOIN \(Schema.Table.thread) t ON t.id = m.threadId
+                WHERE m.rowid > ? AND t.isInInbox = 0
+                  AND EXISTS (SELECT 1 FROM \(Schema.Table.messagePart) p WHERE p.messageId = m.id AND p.text IS NOT NULL)
+                ORDER BY m.rowid LIMIT ?
+                """, arguments: [after, limit])
+            return (rows.map { $0["id"] as String }, rows.last.map { $0["rowid"] as Int64 })
+        }
+    }
+
+    /// Stores `parts` afresh for each message they name (skipping one the store no longer has) and reindexes it, and
+    /// moves the cursor to `rowID`, in one transaction, so an interrupted pass carries on from its last batch. With
+    /// `finished`, clears the marker instead (no message above the cursor is left). Does nothing once cleared.
+    public func applyRedecoded(_ parts: [String: [MessagePart]], upTo rowID: Int64, finished: Bool = false) async throws {
+        try await writer.write { db in
+            guard try Bool.fetchOne(
+                db, sql: "SELECT EXISTS (SELECT 1 FROM \(Schema.Table.textRedecode))") ?? false else { return }
+            for (messageID, messageParts) in parts {
+                guard try self.threadID(ofMessage: messageID, db) != nil else { continue }
+                try self.replaceBodyParts(messageParts, messageID: messageID, db)
+                try SearchIndex.reindex(messageID: messageID, db)
+            }
+            if finished {
+                try db.execute(sql: "DELETE FROM \(Schema.Table.textRedecode)")
+            } else {
+                try db.execute(sql: "UPDATE \(Schema.Table.textRedecode) SET afterRowid = ? WHERE id = 1", arguments: [rowID])
+            }
+        }
+    }
+
     /// Messages per batch of `fillSearchIndex`. At the 4.5 ms an 80 KB newsletter took to turn to text on the mac
     /// studio, a batch of those takes under half a second there; most mail is much smaller.
     static let fillBatchSize = 100
