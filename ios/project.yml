@@ -136,6 +136,11 @@ targets:
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Pillar would use speech recognition only to turn a bug report you dictate into text. Dictation is turned off.
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Pillar would use the microphone only to let you dictate a bug report. Dictation is turned off.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Pillar would read your photo library only to let you add a picture to a bug report. Adding pictures is turned off.
+      configs:
+        Release:
+          # The odd-mail fixtures (Pillar/Mail/OddMail/) are for the Debug build's fake Gmail only, as is the
+          # code that reads them (#if DEBUG), so the Release app doesn't carry them.
+          EXCLUDED_SOURCE_FILE_NAMES: odd-mail-*.json
 
   # The local mail store (threads, messages, labels, history id), in its own framework so the app, the sync
   # engine and later extensions share it. No UI and no network code.

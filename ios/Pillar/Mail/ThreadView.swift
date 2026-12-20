@@ -89,7 +89,8 @@ struct MessageView: View {
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
-            switch MessageText.body(item.bodyParts) {
+            let content = MessageContent(item)
+            switch content.body {
             case .html(let html):
                 // Scripts off and remote content blocked (FR-25, FR-26). The message's redaction covers it.
                 // Its inline images come from the cache, fetched once if they aren't on disk (FR-27).
@@ -104,14 +105,17 @@ struct MessageView: View {
                     .padding(.top, 4)
                     .accessibilityIdentifier(ThreadView.ID.body(message.id))
             case nil:
-                // Only a body that was never fetched; the inbox's threads always have theirs.
-                Text(HTMLText.decodeEntities(message.snippet))
-                    .italic()
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier(ThreadView.ID.body(message.id))
+                // A body that was never fetched, or a mail with no text part. With attachments, the list is the
+                // body; with none, the placeholder says so, so the space is never blank (FR-27).
+                if let placeholder = content.placeholder {
+                    Text(placeholder)
+                        .italic()
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier(ThreadView.ID.body(message.id))
+                }
             }
-            AttachmentListView(rows: AttachmentRow.rows(messageID: message.id, parts: item.bodyParts), opener: opener)
+            AttachmentListView(rows: content.attachments, opener: opener)
         }
     }
 }
