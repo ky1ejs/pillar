@@ -64,13 +64,18 @@ final class SearchModel {
 
     /// The search text as typed.
     var text = "" {
-        didSet { if text != oldValue { run() } }
+        didSet {
+            guard text != oldValue else { return }
+            // Emptied with no focus (the clear button after opening a result or scrolling): the session is over,
+            // so the switch turns off here, whichever way the text was emptied (FR-29).
+            if text.isEmpty, !isEditing, !isEnding { end() } else { run() }
+        }
     }
 
     /// The All Mail switch: on, the search looks through every stored thread but those in Trash or Spam (FR-29);
     /// off, through inbox threads only (FR-28).
     var allMail = false {
-        didSet { if allMail != oldValue { run() } }
+        didSet { if allMail != oldValue, !isEnding { run() } }
     }
 
     /// Whether the search field has focus.
@@ -80,6 +85,8 @@ final class SearchModel {
     /// doesn't blank between keystrokes.
     private(set) var results: [InboxThread] = []
 
+    /// Set while `end()` resets the state, so the resets start no search and don't end the session again.
+    @ObservationIgnored private var isEnding = false
     @ObservationIgnored private let searcher: any MailSearching
     /// Counts the searches started, so an answer that isn't the newest's is dropped.
     @ObservationIgnored private var generation = 0
@@ -107,9 +114,11 @@ final class SearchModel {
     /// Ends the session: Cancel, sign-out and a UI test's scenario switch. The text empties, the switch turns
     /// off and any running search's answer is dropped.
     func end() {
+        isEnding = true
+        defer { isEnding = false }
         isEditing = false
-        allMail = false
         text = ""
+        allMail = false
         running?.cancel()
         running = nil
         generation += 1
@@ -133,7 +142,8 @@ final class SearchModel {
             phase = .inbox
             return
         }
-        if phase == .inbox || phase == .failed { phase = .searching }
+        // From no results too, so the placeholder doesn't answer for a search that hasn't finished.
+        if phase == .inbox || phase == .failed || phase == .noResults { phase = .searching }
         let searcher = searcher, text = text, scope = scope
         running = Task { [weak self] in
             let answer: Result<[InboxThread], any Error>

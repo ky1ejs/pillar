@@ -203,6 +203,48 @@ struct SearchModelTests {
         #expect(search.results.map(\.id) == ["t-trip"])
     }
 
+    /// FR-29: the clear button after the field lost focus (a result was opened, or the results scrolled) ends the
+    /// session, so the next one starts with All Mail off.
+    @Test func clearingAnUnfocusedFieldEndsTheSession() async throws {
+        let searcher = HeldSearcher(store: try SearchFixture.store())
+        let search = SearchModel(searcher: searcher)
+        search.setEditing(true)
+        search.text = "coast"
+        search.allMail = true
+        search.setEditing(false)
+        search.text = ""
+        #expect(!search.isActive && !search.allMail && search.phase == .inbox)
+        search.setEditing(true)
+        #expect(!search.allMail)
+        searcher.releaseAll()
+    }
+
+    /// Ending a session with All Mail on starts no search for the text it is emptying.
+    @Test func endingTheSessionStartsNoSearch() async throws {
+        let searcher = HeldSearcher(store: try SearchFixture.store())
+        let search = SearchModel(searcher: searcher)
+        search.allMail = true
+        search.text = "tulip"
+        await waitUntil { searcher.count == 1 }
+        search.end()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(searcher.count == 1)
+        searcher.releaseAll()
+    }
+
+    /// Turning All Mail on after a search that found nothing shows the searching state until the new search answers.
+    @Test func allMailAfterNoResultsShowsSearching() async throws {
+        let searcher = HeldSearcher(store: try SearchFixture.store())
+        let search = SearchModel(searcher: searcher)
+        search.text = "zeppelin"
+        await waitUntil { searcher.count == 1 }
+        searcher.release(0)
+        await waitUntil { search.phase == .noResults }
+        search.allMail = true
+        #expect(search.phase == .searching)
+        searcher.releaseAll()
+    }
+
     /// The switch is off at every new session: Cancel ends one, and so does leaving the field empty.
     @Test func theAllMailSwitchIsOffAtEveryNewSession() async throws {
         let searcher = HeldSearcher(store: try SearchFixture.store())
