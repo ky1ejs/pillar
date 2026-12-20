@@ -161,12 +161,34 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// Replaces the stored send-as addresses with `addresses`, as `settings.sendAs.list` returns them, in one
+    /// transaction. Pass only a complete, successful listing: an address it lacks is gone from the account.
+    public func replaceSendAs(_ addresses: [SendAsAddress]) throws {
+        try writer.write { db in
+            try db.execute(sql: "DELETE FROM \(Schema.Table.sendAs)")
+            for (position, entry) in addresses.enumerated() {
+                try db.execute(sql: """
+                    INSERT INTO \(Schema.Table.sendAs)
+                      (address, displayName, isPrimary, isDefault, verificationStatus, position)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (address) DO NOTHING
+                    """, arguments: [
+                        entry.address, entry.displayName, entry.isPrimary, entry.isDefault,
+                        entry.verificationStatus, position,
+                    ])
+            }
+        }
+    }
+
     /// Deletes every thread, message, label, the history id and any unfinished full sync's progress, as on
     /// sign-out. The next sync is a full one from the start. Safe to run more than once.
     public func eraseAll() throws {
         try writer.write { db in
             // Messages cascade to their labels and body parts.
-            for table in [Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState] {
+            for table in [
+                Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
+                Schema.Table.sendAs,
+            ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
             try clearFullSyncProgress(db)
@@ -188,6 +210,21 @@ public final class MailStore: Sendable {
             try Row.fetchOne(
                 db, sql: "SELECT startHistoryId, pageToken FROM \(Schema.Table.fullSyncProgress) WHERE id = 1"
             ).map { FullSyncProgress(startHistoryID: $0["startHistoryId"], pageToken: $0["pageToken"]) }
+        }
+    }
+
+    /// The addresses the user may send from, in Gmail's order: the primary address, and every other address whose
+    /// verification status is `accepted`. A pending or unverified alias is never in it. The default address is the
+    /// one with `isDefault` set. Reads the store only, so it answers offline.
+    // periphery:ignore - the compose task (PILLAR-129) reads it for its From picker and its send guard
+    public func sendableAddresses() throws -> [SendAsAddress] {
+        try reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT address, displayName, isPrimary, isDefault, verificationStatus
+                FROM \(Schema.Table.sendAs)
+                WHERE isPrimary = 1 OR verificationStatus = ?
+                ORDER BY position
+                """, arguments: [SendAsAddress.acceptedStatus]).map(SendAsAddress.init(row:))
         }
     }
 

@@ -118,6 +118,14 @@ extension GmailLabel {
     }
 }
 
+extension GmailSendAs {
+    var storeAddress: SendAsAddress {
+        SendAsAddress(
+            address: sendAsEmail, displayName: displayName ?? "", isPrimary: isPrimary ?? false,
+            isDefault: isDefault ?? false, verificationStatus: verificationStatus)
+    }
+}
+
 extension Data {
     /// Decodes base64url (RFC 4648 section 5), with or without padding, as Gmail sends body data.
     init?(base64URLEncoded string: String) {

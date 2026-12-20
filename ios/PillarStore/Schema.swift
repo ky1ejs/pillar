@@ -12,12 +12,15 @@ enum Schema {
         static let syncState = "syncState"
         static let fullSyncProgress = "fullSyncProgress"
         static let fullSyncListedThread = "fullSyncListedThread"
+        static let sendAs = "sendAs"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
     static let v1 = "v1: threads, messages, labels, sync state"
     static let v2 = "v2: full sync progress"
     static let v3 = "v3: message part content id, disposition and inline bytes"
+    /// The name of the fourth migration, which adds the send-as table.
+    static let v4 = "v4: send-as addresses"
 
     static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
@@ -127,6 +130,21 @@ enum Schema {
             try db.execute(sql: "DELETE FROM \(Table.syncState)")
             try db.execute(sql: "DELETE FROM \(Table.fullSyncProgress)")
             try db.execute(sql: "DELETE FROM \(Table.fullSyncListedThread)")
+        }
+
+        migrator.registerMigration(v4) { db in
+            // The account's send-as addresses as `settings.sendAs.list` last returned them, one row each, in
+            // Gmail's order. Every entry is kept, verified or not; `MailStore.sendableAddresses()` filters.
+            try db.create(table: Table.sendAs) { t in
+                t.primaryKey("address", .text).check { length($0) > 0 }
+                t.column("displayName", .text).notNull().defaults(to: "")
+                t.column("isPrimary", .boolean).notNull().defaults(to: false)
+                t.column("isDefault", .boolean).notNull().defaults(to: false)
+                // Gmail's `verificationStatus`, such as `accepted` or `pending`; null when it names none, as for the
+                // primary address.
+                t.column("verificationStatus", .text)
+                t.column("position", .integer).notNull()
+            }
         }
 
         return migrator

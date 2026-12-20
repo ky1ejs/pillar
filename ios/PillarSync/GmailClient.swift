@@ -80,6 +80,12 @@ public struct GmailClient: Sendable {
         return list.labels ?? []
     }
 
+    /// `settings.sendAs.list`: the addresses the account can send from, the primary one included.
+    public func sendAs() async throws -> [GmailSendAs] {
+        let list: GmailSendAsList = try await get("settings/sendAs")
+        return list.sendAs ?? []
+    }
+
     /// `threads.list` for the inbox, one page.
     public func inboxThreads(pageToken: String?, maxResults: Int) async throws -> GmailThreadList {
         try await get("threads", [

@@ -13,7 +13,7 @@ struct MigrationTests {
 
             for table in [
                 "thread", "message", "messageLabel", "messagePart", "label", "syncState", "fullSyncProgress",
-                "fullSyncListedThread",
+                "fullSyncListedThread", "sendAs",
             ] {
                 #expect(try db.tableExists(table), "missing table \(table)")
             }

@@ -61,6 +61,13 @@ final class FakeGmail: @unchecked Sendable {
     /// `history.list` from an id below this answers 404.
     private var oldestHistoryID = 1000
     private var recorded: [Call] = []
+    private var offline: (on: Bool, paths: Set<String>?) = (false, nil)
+    /// Calls to `settings/...`, kept apart from `calls`: the sync engine lists the send-as addresses after every
+    /// sync, and the tests of the mail sync count the calls it makes for the mail.
+    private var recordedSettings: [Call] = []
+    /// The send-as addresses `settings/sendAs` lists, as Gmail's JSON entries: a primary address, an accepted alias
+    /// and a pending alias, all made up on example.com.
+    private var sendAsEntries: [[String: Any]] = FakeGmail.defaultSendAs
     private var failures: [String: [(status: Int, retryAfter: String?, error: [String: Any])]] = [:]
     private var holds: [String: Hold] = [:]
     private var unlisted = Set<String>()
@@ -103,7 +110,33 @@ final class FakeGmail: @unchecked Sendable {
     /// Every call so far, in order.
     var calls: [Call] { locked { recorded } }
 
-    func clearCalls() { locked { recorded = [] } }
+    func clearCalls() { locked { recorded = []; recordedSettings = [] } }
+
+    /// Every call to a `settings/...` path so far, in order.
+    var settingsCalls: [Call] { locked { recordedSettings } }
+
+    static var defaultSendAs: [[String: Any]] { [
+        ["sendAsEmail": me.address, "displayName": me.name, "isPrimary": true, "isDefault": true],
+        ["sendAsEmail": "sam.alias@example.com", "displayName": "Sam at Work", "isDefault": false,
+         "verificationStatus": "accepted"],
+        ["sendAsEmail": "sam.pending@example.com", "displayName": "Sam Pending", "isDefault": false,
+         "verificationStatus": "pending"],
+    ] }
+
+    /// Makes calls to `paths` (every call when nil) fail as with no network, until `goOnline()`.
+    func goOffline(paths: Set<String>? = nil) { locked { offline = (true, paths) } }
+
+    func goOnline() { locked { offline = (false, nil) } }
+
+    /// Whether the request can't reach the fake because it is offline for that request's path.
+    fileprivate func isUnreachable(_ request: URLRequest) -> Bool {
+        guard let url = request.url else { return false }
+        let path = String(url.path.dropFirst(baseURL.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return locked { offline.on && (offline.paths?.contains(path) ?? true) }
+    }
+
+    /// Replaces what `settings/sendAs` lists.
+    func setSendAs(_ entries: [[String: Any]]) { locked { sendAsEntries = entries } }
 
     func add(
         _ id: String, thread: String, minutes: Int, from: EmailAddress = ada, subject: String = "Lunch on Friday",
@@ -257,7 +290,8 @@ final class FakeGmail: @unchecked Sendable {
         for action in due { action() }
 
         let (hold, result): (Hold?, (Int, [String: String], Data)) = locked {
-            recorded.append(Call(path: path, query: query, authorization: request.value(forHTTPHeaderField: "Authorization")))
+            let call = Call(path: path, query: query, authorization: request.value(forHTTPHeaderField: "Authorization"))
+            if path.hasPrefix("settings/") { recordedSettings.append(call) } else { recorded.append(call) }
             let hold = holds.removeValue(forKey: path)
             if var queued = failures[path], !queued.isEmpty {
                 let failure = queued.removeFirst()
@@ -283,6 +317,8 @@ final class FakeGmail: @unchecked Sendable {
             let user: [[String: String]] = userLabels.map { id, name in ["id": id, "name": name, "type": "user"] }
                 .sorted { first, second in first["id"]! < second["id"]! }
             return ok(["labels": system + user])
+        case ("settings", 2) where parts[1] == "sendAs":
+            return ok(["sendAs": sendAsEntries])
         case ("threads", 1):
             let ids = Set(mail.values.filter { $0.labels.contains(Label.inboxID) }.map(\.threadID))
                 .subtracting(unlisted).sorted()
@@ -494,6 +530,10 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         guard let url = request.url, let host = url.host(), let fake = Self.fake(for: host) else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+            return
+        }
+        if fake.isUnreachable(request) {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
         let (answer, hold) = fake.respond(to: request)
