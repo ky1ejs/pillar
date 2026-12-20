@@ -13,7 +13,7 @@
 - Nothing is deleted: the mail stays on screen until the sync replaces it, and attachments and inline images in the cache are untouched, since the cache is keyed by message and part, not by the rows the sync replaces.
 - It runs once per store, as a migration, and the work is the sync's own: off the main thread, in pages that each commit with their progress, so an interrupted run continues from its next page, or starts again if Gmail has dropped the history.
 
-**Reason.** It reuses a path that already exists and is already tested for interruption, and it adds no column, no marker and no second fetcher. Re-decoding from stored bytes would need raw bytes the store doesn't keep, and keeping them for every text part to cover a one-time fix is the larger change. The pass for mail out of the inbox is the one extra fetcher, because the full sync lists only the inbox.
+**Reason.** It reuses a path that already exists and is already tested for interruption, and the inbox needs no new code. Re-decoding from stored bytes would need raw bytes the store doesn't keep, and keeping them for every text part to cover a one-time fix is the larger change. The pass for mail out of the inbox is the one extra fetcher, because the full sync lists only the inbox.
 
 **Not chosen.** A marker and a fill after launch, as in 0059, that clears text parts and fetches them: it is the same full sync with more code. Clearing stored text parts: a thread with no text would show an empty body until the sync, and the sync's invariant (a body for every shown message) would be broken in between.
 
