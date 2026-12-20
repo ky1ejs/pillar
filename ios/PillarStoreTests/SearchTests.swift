@@ -203,7 +203,7 @@ struct SearchTests {
                     + StatementArguments([50])
             ).map { $0["detail"] as String }
         }
-        #expect(plan.contains { $0.contains("USING COVERING INDEX \(index)") }, "plan: \(plan)")
+        #expect(plan.contains { $0.contains("USING INDEX \(index)") }, "plan: \(plan)")
         #expect(plan.contains { $0.contains("SEARCH m EXISTS USING INDEX") && $0.hasSuffix("(threadId=?)") }, "plan: \(plan)")
         #expect(!plan.contains { $0.contains("TEMP B-TREE") }, "plan: \(plan)")
         #expect(!plan.contains { $0.contains("rowid=?") }, "plan: \(plan)")

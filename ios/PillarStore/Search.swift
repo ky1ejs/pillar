@@ -2,7 +2,6 @@ import Foundation
 import GRDB
 
 /// Which stored threads a search looks through.
-// periphery:ignore - the search screen (PILLAR-136) passes it; until then only the tests do
 public enum SearchScope: Sendable, Hashable {
     /// Threads the inbox shows (FR-28). The default.
     case inbox
@@ -148,8 +147,8 @@ enum SearchIndex {
     /// thread's messages are checked against the matching rowids, which SQLite reads from the index once and keeps,
     /// with a Bloom filter. The `+` keeps SQLite from looking each thread's messages up by those rowids instead,
     /// one lookup per matching message for every thread walked: 276 ms, in a copy of the performance fixture on the
-    /// mac studio's own SQLite, for a word in all its 55,000 messages. On the simulator this way takes about 7 ms for
-    /// that word and about 10 ms for a rare one, which walks all 50,000 threads (`SearchPerformanceTests`). A test
+    /// mac studio's own SQLite, for a word in all its 55,000 messages. On the simulator this way takes about 8 ms for
+    /// that word and about 11 ms for a rare one, which walks all 50,000 threads (`SearchPerformanceTests`). A test
     /// asserts the plan.
     static func searchSQL(_ scope: SearchScope) -> String {
         let scopeCondition = switch scope {
