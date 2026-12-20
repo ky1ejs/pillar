@@ -426,8 +426,9 @@ struct MailWebPageTests {
     /// whatever its text (`1/`, `1px;`, ` 1 `) or property (logical sizes too), and so is an image WebKit computes
     /// as hidden (`opacity:calc(0)` and `-1` included). An `<svg>` `<image>` sized by its own style or hidden by a
     /// presentation attribute is a pixel, and so is a `<picture>` whose `<source>` declares 1 by 1, since WebKit lays
-    /// the `<img>` out at the source's size. The fixtures that just miss still load, an image in a hidden parent
-    /// too, since only the image's own style counts.
+    /// the `<img>` out at the source's size. An image whose own style or attribute hides it is a pixel inside a
+    /// hidden parent too. The fixtures that just miss still load, an image in a hidden parent too, since only the
+    /// image's own style counts.
     @Test func sizesAreReadAsWebKitReadsThem() async throws {
         let image = { (size: String) in "<img src=\"SRC\" \(size)>" }
         let svg = { (attributes: String) in "<svg width=\"40\" height=\"40\"><image href=\"SRC\" \(attributes)/></svg>" }
@@ -445,6 +446,8 @@ struct MailWebPageTests {
             #"width="1" height="1""#,
         ].map(svg) + [
             #"<picture><source srcset="SRC" width="1" height="1"><img src="SRC" width="600" height="400"></picture>"#,
+            #"<div style="visibility:hidden"><img src="SRC" width="300" height="100" style="visibility:hidden"></div>"#,
+            #"<svg width="40" height="40" visibility="hidden"><image href="SRC" width="40" height="40" visibility="hidden"/></svg>"#,
         ]
         let misses = [
             #"width="2" height="2""#, #"width="600" height="1""#, #"width="1" height="600""#,
@@ -570,6 +573,32 @@ struct MailWebPageTests {
              document.styleSheets[1].cssRules[4999].style.backgroundImage.includes('pillar-image:')].join()
             """) == "true,true")
         #expect(fetcher.asked.contains(URL(string: "https://www.example.com/c7.png")!))
+    }
+
+    /// FR-25, decision 0069: the limit on remote image fetches at once is the app's, not each page's. Three pages,
+    /// as a thread shows them, each with 10 approved images, share the slots; while every fetch is held, no more
+    /// than 6 run at once across them, and once they answer the rest are fetched in turn.
+    @Test func fetchesAtOnceAreLimitedAcrossPages() async throws {
+        let fetcher = HeldImages(logoPNG)
+        let slots = RemoteImageFetchSlots(limit: 6)
+        let host = try Host()
+        defer { host.close() }
+        var loads: [Task<Void, any Error>] = []
+        for index in 0..<3 {
+            let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: fetcher, fetchSlots: slots)
+            host.show(page.webView)
+            let html = "<p id='t'>Hello</p>" + (0..<10).map {
+                "<img src='https://www.example.com/\(index)-\($0).png' width='20' height='20'>"
+            }.joined()
+            loads.append(Task { try await page.load(html) })
+        }
+        #expect(await eventually { fetcher.started == 6 }, "\(fetcher.started) fetches started")
+        try await Task.sleep(for: .seconds(1))
+        #expect(fetcher.started == 6 && fetcher.most == 6, "\(fetcher.started) started, \(fetcher.most) at once")
+        fetcher.answer()
+        for load in loads { try await load.value }
+        #expect(fetcher.started == 30, "\(fetcher.started) of 30 images fetched")
+        #expect(fetcher.most == 6, "\(fetcher.most) fetches at once")
     }
 
     /// FR-25: a mail shows before its remote images arrive. An image host that takes the connection and never
@@ -1071,6 +1100,45 @@ private final class ServedImages: RemoteImageFetching {
 
     func image(at url: URL, trackers: TrackerHosts) async throws -> (data: Data, mimeType: String) {
         log.withLock { $0.append(url) }
+        return (bytes, "image/png")
+    }
+}
+
+/// Holds every fetch until `answer()`, then serves the same image for each, and counts how many ran at once.
+private final class HeldImages: RemoteImageFetching {
+    private let bytes: Data
+    private let state = Mutex<(started: Int, open: Int, most: Int, answered: Bool,
+                               waiting: [CheckedContinuation<Void, Never>])>((0, 0, 0, false, []))
+
+    init(_ bytes: Data) {
+        self.bytes = bytes
+    }
+
+    var started: Int { state.withLock { $0.started } }
+    var most: Int { state.withLock { $0.most } }
+
+    /// Lets every held fetch, and every later one, answer.
+    func answer() {
+        let waiting = state.withLock { state in
+            state.answered = true
+            defer { state.waiting = [] }
+            return state.waiting
+        }
+        waiting.forEach { $0.resume() }
+    }
+
+    func image(at url: URL, trackers: TrackerHosts) async throws -> (data: Data, mimeType: String) {
+        await withCheckedContinuation { (wait: CheckedContinuation<Void, Never>) in
+            let answered = state.withLock { state in
+                state.started += 1
+                state.open += 1
+                state.most = max(state.most, state.open)
+                if !state.answered { state.waiting.append(wait) }
+                return state.answered
+            }
+            if answered { wait.resume() }
+        }
+        state.withLock { $0.open -= 1 }
         return (bytes, "image/png")
     }
 }

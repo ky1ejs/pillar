@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import WebKit
 
 /// Fetches one remote image the mail's check approved (FR-25, decision 0069). Tests serve bytes through it.
@@ -9,8 +10,9 @@ protocol RemoteImageFetching: Sendable {
 
 /// Where `RemoteImageFetcher` gets its answers: `URLSession` in the app, served bytes in tests.
 protocol RemoteImageTransport: Sendable {
-    /// The answer to `request`, and its body as decoded bytes (URLSession unpacks `Content-Encoding` itself), in
-    /// chunks read only as they are asked for. A redirect is followed only to a URL `RemoteImages.allows`.
+    /// The answer to `request`, and its body. A redirect is followed only to a URL `RemoteImages.allows`. An answer
+    /// with a `Content-Encoding` is refused before any of its body is unpacked, and the body ends with
+    /// `RemoteImageFetcher.Failure.tooLarge` once it passes `RemoteImageFetcher.byteLimit`.
     func open(_ request: URLRequest, trackers: TrackerHosts) async throws
         -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>)
 }
@@ -18,12 +20,16 @@ protocol RemoteImageTransport: Sendable {
 /// The app's own fetch of a remote image: over https only, never from a tracker host, with no cookie, credential
 /// or cache, no `Referer`, and a `User-Agent` that doesn't name the app. A redirect is followed only to an https
 /// URL at an unlisted host, so a tracker host is refused here as well as by the check. Only an image type is
-/// taken, and no more than `byteLimit` bytes of it once decoded, so no mail can fill the app's memory.
+/// taken, sent as it is with no `Content-Encoding`, and no more than `byteLimit` bytes of it, within
+/// `timeLimit` seconds, so no mail can fill the app's memory or hold a fetch open.
 struct RemoteImageFetcher: RemoteImageFetching {
     static let shared = RemoteImageFetcher(transport: SessionTransport())
 
-    /// The most bytes one image may have once decoded: 10 MB, far above any real mail image (decision 0069).
+    /// The most bytes one image may have: 10 MB, far above any real mail image (decision 0069).
     static let byteLimit = 10 * 1024 * 1024
+
+    /// The longest one fetch may take, start to end, however steadily its host sends (decision 0069).
+    static let timeLimit: TimeInterval = 30
 
     enum Failure: Error, Equatable {
         /// Not https, or at a tracker host.
@@ -34,6 +40,15 @@ struct RemoteImageFetcher: RemoteImageFetching {
         case notAnImage
         /// The answer declared, or sent, more than `byteLimit` bytes.
         case tooLarge
+        /// The answer came compressed, which would be unpacked to an unknown size before it could be counted.
+        case encoded
+    }
+
+    /// Whether `response` names a `Content-Encoding` other than `identity`.
+    static func isEncoded(_ response: HTTPURLResponse) -> Bool {
+        let encoding = (response.value(forHTTPHeaderField: "Content-Encoding") ?? "")
+            .trimmingCharacters(in: .whitespaces).lowercased()
+        return !encoding.isEmpty && encoding != "identity"
     }
 
     /// A browser's generic first word, not the app's name and build, which URLSession sends by default.
@@ -48,18 +63,21 @@ struct RemoteImageFetcher: RemoteImageFetching {
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForRequest = timeLimit
+        configuration.timeoutIntervalForResource = timeLimit
         return configuration
     }
 
     let transport: any RemoteImageTransport
 
-    /// The request for `url`: no cookies, the generic agent, images only.
+    /// The request for `url`: no cookies, the generic agent, images only, sent as they are.
     static func request(for url: URL) -> URLRequest {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+                                 timeoutInterval: timeLimit)
         request.httpShouldHandleCookies = false
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("image/*", forHTTPHeaderField: "Accept")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         return request
     }
 
@@ -70,6 +88,7 @@ struct RemoteImageFetcher: RemoteImageFetching {
         guard (200..<300).contains(http.statusCode) else { throw Failure.status(http.statusCode) }
         guard let final = http.url, RemoteImages.allows(final, trackers: trackers) else { throw Failure.refused }
         guard let mimeType = http.mimeType?.lowercased(), mimeType.hasPrefix("image/") else { throw Failure.notAnImage }
+        guard !Self.isEncoded(http) else { throw Failure.encoded }
         guard http.expectedContentLength <= Self.byteLimit else { throw Failure.tooLarge }
         var data = Data()
         for try await chunk in body {
@@ -79,45 +98,55 @@ struct RemoteImageFetcher: RemoteImageFetching {
         return (data, mimeType)
     }
 
-    /// The app's transport: an ephemeral `URLSession`, its body read 64 KB at a time.
+    /// The app's transport: an ephemeral `URLSession`. Its task's own delegate sees the answer before any of the body
+    /// is unpacked, and refuses one with a `Content-Encoding`; it counts the body as it arrives and cancels the task
+    /// once it passes `byteLimit`, so no more than that is ever held.
     struct SessionTransport: RemoteImageTransport {
         private let session = URLSession(configuration: RemoteImageFetcher.configuration)
 
         func open(_ request: URLRequest, trackers: TrackerHosts) async throws
             -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
-            let (bytes, response) = try await session.bytes(for: request, delegate: Policy(trackers: trackers))
-            let reader = Reader(bytes)
-            return (response, AsyncThrowingStream { try await reader.next() })
+            let (body, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+            let task = session.dataTask(with: request)
+            let policy = Policy(trackers: trackers, body: continuation)
+            task.delegate = policy
+            continuation.onTermination = { _ in task.cancel() }
+            let response = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { answer in
+                    policy.awaitAnswer(answer)
+                    task.resume()
+                }
+            } onCancel: {
+                task.cancel()
+            }
+            return (response, body)
         }
     }
 
-    /// Reads a body in chunks, and cancels its request once it is let go, read to the end or not.
-    private final class Reader: @unchecked Sendable {
-        // Read by one consumer at a time: the fetch's loop.
-        private var iterator: URLSession.AsyncBytes.AsyncIterator
-        private let task: URLSessionDataTask
-
-        init(_ bytes: URLSession.AsyncBytes) {
-            iterator = bytes.makeAsyncIterator()
-            task = bytes.task
-        }
-
-        deinit { task.cancel() }
-
-        func next() async throws -> Data? {
-            var chunk = Data(capacity: 65_536)
-            while chunk.count < 65_536, let byte = try await iterator.next() { chunk.append(byte) }
-            return chunk.isEmpty ? nil : chunk
-        }
-    }
-
-    /// Each request's redirects and challenges: a redirect goes ahead only to a URL `RemoteImages.allows`, with the
-    /// app's own headers again; a challenge other than the server's certificate is cancelled.
-    private final class Policy: NSObject, URLSessionTaskDelegate, Sendable {
+    /// Each request's redirects, challenges, answer and body: a redirect goes ahead only to a URL
+    /// `RemoteImages.allows`, with the app's own headers again; a challenge other than the server's certificate is
+    /// cancelled; an encoded answer is cancelled before its body; the body is passed on until it passes `byteLimit`.
+    private final class Policy: NSObject, URLSessionDataDelegate, Sendable {
         let trackers: TrackerHosts
+        private let body: AsyncThrowingStream<Data, any Error>.Continuation
+        /// The caller waiting for the answer, and the body's bytes so far.
+        private let state = Mutex<(answer: CheckedContinuation<URLResponse, any Error>?, count: Int)>((nil, 0))
 
-        init(trackers: TrackerHosts) {
+        init(trackers: TrackerHosts, body: AsyncThrowingStream<Data, any Error>.Continuation) {
             self.trackers = trackers
+            self.body = body
+        }
+
+        func awaitAnswer(_ answer: CheckedContinuation<URLResponse, any Error>) {
+            state.withLock { $0.answer = answer }
+        }
+
+        private func answer(_ result: Result<URLResponse, any Error>) {
+            let answer = state.withLock { state in
+                defer { state.answer = nil }
+                return state.answer
+            }
+            answer?.resume(with: result)
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -131,20 +160,46 @@ struct RemoteImageFetcher: RemoteImageFetching {
             challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
                 ? (.performDefaultHandling, nil) : (.cancelAuthenticationChallenge, nil)
         }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse)
+            async -> URLSession.ResponseDisposition {
+            if let http = response as? HTTPURLResponse, RemoteImageFetcher.isEncoded(http) {
+                answer(.failure(Failure.encoded))
+                body.finish(throwing: Failure.encoded)
+                return .cancel
+            }
+            answer(.success(response))
+            return .allow
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let count = state.withLock { state in
+                state.count += data.count
+                return state.count
+            }
+            guard count <= RemoteImageFetcher.byteLimit else {
+                body.finish(throwing: Failure.tooLarge)
+                dataTask.cancel()
+                return
+            }
+            body.yield(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            answer(.failure(error ?? URLError(.badServerResponse)))
+            if let error { body.finish(throwing: error) } else { body.finish() }
+        }
     }
 }
 
 /// Answers a mail web view's `pillar-image:` requests (decision 0069). A token exists only once the check approved
 /// its image, and only for the load it was issued in, so a URL the mail wrote itself, or one from an earlier load,
-/// fails at once with no connection. An approved token's image is fetched in the app (`RemoteImageFetching`), at
-/// most `concurrentFetches` at a time. The load's hold request stays open until the check is done.
+/// fails at once with no connection. An approved token's image is fetched in the app (`RemoteImageFetching`),
+/// when `RemoteImageFetchSlots` has a place for it. The load's hold request stays open until the check is done.
 @MainActor
 final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
-    /// The most images fetched at once for a page, so its fetches hold at most this many times
-    /// `RemoteImageFetcher.byteLimit` in memory.
-    static let concurrentFetches = 6
-
     private let fetcher: any RemoteImageFetching
+    private let slots: RemoteImageFetchSlots
     /// The current load's tracker list, which every fetch is checked against again.
     private(set) var trackers = TrackerHosts(text: "")
     /// The current load's approved URLs by token, and the token issued for each URL.
@@ -152,13 +207,15 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
     private var tokens: [URL: String] = [:]
     private var hold: String?
     private var held: [ObjectIdentifier: any WKURLSchemeTask] = [:]
-    /// Requests being fetched, by the task WebKit gave. WebKit's `stop` removes one, after which it gets nothing.
+    /// Requests being fetched, by the task WebKit gave, with their place in `slots`. WebKit's `stop` removes one,
+    /// after which it gets nothing.
     private var running: [ObjectIdentifier: Task<Void, Never>] = [:]
-    /// Requests waiting for a place among the `concurrentFetches`, oldest first.
-    private var queued: [(task: ObjectIdentifier, start: () -> Void)] = []
+    /// Each request's place in `slots`, held or waited for, by the task WebKit gave.
+    private var places: [ObjectIdentifier: UUID] = [:]
 
-    init(fetcher: any RemoteImageFetching) {
+    init(fetcher: any RemoteImageFetching, slots: RemoteImageFetchSlots) {
         self.fetcher = fetcher
+        self.slots = slots
     }
 
     /// A new load of the mail: every earlier token stops working, and the new load's hold token is returned.
@@ -207,9 +264,10 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
             urlSchemeTask.didFailWithError(URLError(.resourceUnavailable))
             return
         }
-        let fetcher = fetcher, trackers = trackers
-        let start = { [weak self] in
-            guard let self else { return }
+        let fetcher = fetcher, trackers = trackers, slots = slots, place = UUID()
+        places[key] = place
+        slots.wait(place) { [weak self] in
+            guard let self, places[key] == place else { return false }
             running[key] = Task { [weak self] in
                 let result: Result<(data: Data, mimeType: String), any Error>
                 do {
@@ -217,8 +275,9 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
                 } catch {
                     result = .failure(error)
                 }
-                guard let self, running.removeValue(forKey: key) != nil else { return }
-                startQueued()
+                slots.leave(place)
+                guard let self, places[key] == place, running.removeValue(forKey: key) != nil else { return }
+                places[key] = nil
                 switch result {
                 case .success(let image):
                     urlSchemeTask.didReceive(URLResponse(
@@ -229,25 +288,50 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
                     urlSchemeTask.didFailWithError(error)
                 }
             }
+            return true
         }
-        queued.append((key, start))
-        startQueued()
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
         let key = ObjectIdentifier(urlSchemeTask)
         held.removeValue(forKey: key)
-        queued.removeAll { entry in entry.task == key }
-        if let task = running.removeValue(forKey: key) {
-            task.cancel()
-            startQueued()
-        }
+        running.removeValue(forKey: key)?.cancel()
+        if let place = places.removeValue(forKey: key) { slots.leave(place) }
+    }
+}
+
+/// The places for remote image fetches, shared by every mail page in the app (decision 0069): at most `limit`
+/// run at once, whichever pages asked, so all fetches together hold at most `limit` times
+/// `RemoteImageFetcher.byteLimit` in memory. Others wait their turn, oldest first.
+@MainActor
+final class RemoteImageFetchSlots {
+    static let shared = RemoteImageFetchSlots(limit: 6)
+
+    let limit: Int
+    private var running: Set<UUID> = []
+    private var waiting: [(place: UUID, start: () -> Bool)] = []
+
+    init(limit: Int) {
+        self.limit = limit
     }
 
-    /// Starts waiting requests while fewer than `concurrentFetches` are running.
-    private func startQueued() {
-        while running.count < Self.concurrentFetches, !queued.isEmpty {
-            queued.removeFirst().start()
+    /// Queues `place`; `start` runs once a place is free, and returns false if the request no longer wants it.
+    func wait(_ place: UUID, start: @escaping () -> Bool) {
+        waiting.append((place, start))
+        startWaiting()
+    }
+
+    /// Gives up `place`, running or waiting. Leaving twice does nothing.
+    func leave(_ place: UUID) {
+        waiting.removeAll { $0.place == place }
+        if running.remove(place) != nil { startWaiting() }
+    }
+
+    private func startWaiting() {
+        while running.count < limit, !waiting.isEmpty {
+            let next = waiting.removeFirst()
+            running.insert(next.place)
+            if !next.start() { running.remove(next.place) }
         }
     }
 }

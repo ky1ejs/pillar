@@ -176,8 +176,8 @@ enum RemoteImages {
     ///
     /// Hidden is read from the style WebKit computed for the image itself: `display:none`, `opacity` 0 (as WebKit
     /// clamps and works it out, so `calc(0)` and `-1` count), or `visibility` hidden or collapse where its parent's
-    /// isn't, whether from its inline style, a presentation attribute or a style sheet rule; or the `hidden`
-    /// attribute.
+    /// isn't, whether from its inline style, a presentation attribute or a style sheet rule, or where the image's
+    /// own inline style or attribute declares it, whatever its parent's; or the `hidden` attribute.
     static func script(hold: String) -> String {
         let constants = "const handler = window.webkit.messageHandlers.\(messageName);"
             + "const scheme = '\(scheme):'; const holdToken = '\(hold)';"
@@ -408,17 +408,21 @@ enum RemoteImages {
           if (list) { rules(list); }
         }
         // Hidden, as WebKit computed the image's own style, from its inline style, its presentation attributes or
-        // a rule naming it: `display` and `opacity` aren't inherited, and `visibility` counts only where it differs
-        // from its parent's, so an ancestor's style doesn't count. Read once every probe is in place, so the style
-        // is worked out once.
+        // a rule naming it: `display` and `opacity` aren't inherited, and `visibility` counts where it differs
+        // from its parent's or the image's own inline style or attribute declares it, so an ancestor's style alone
+        // doesn't count. Read once every probe is in place, so the style is worked out once.
         const computed = (element) => getComputedStyle(element);
+        const hiding = (value) => value === 'hidden' || value === 'collapse';
         for (const [reference, element] of images) {
           const own = computed(element);
           const visibility = own.getPropertyValue('visibility');
           const parent = get(element, 'parentElement');
           const inherited = parent ? computed(parent).getPropertyValue('visibility') : 'visible';
+          const declared = get(element, 'style');
+          const stated = hiding(declared ? declared.getPropertyValue('visibility').trim().toLowerCase() : '')
+            || hiding(String(call(element, 'getAttribute', 'visibility')).trim().toLowerCase());
           reference.hidden = call(element, 'hasAttribute', 'hidden') || own.getPropertyValue('display') === 'none'
-            || ((visibility === 'hidden' || visibility === 'collapse') && visibility !== inherited)
+            || (hiding(visibility) && (visibility !== inherited || stated))
             || parseFloat(own.getPropertyValue('opacity')) === 0;
         }
         // An <svg> <image>'s declared size is the size WebKit lays it out at, where its probe shows it declares one.

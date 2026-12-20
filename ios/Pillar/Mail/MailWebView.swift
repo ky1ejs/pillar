@@ -243,12 +243,15 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
 
     /// `images`: where the mail's `cid:` images come from, or nil to show none. `trackers`: the hosts whose images
     /// never load, or nil for the list the app ships (`TrackerHosts.txt`). `fetcher`: how approved remote images
-    /// are fetched, or nil for the app's own (`RemoteImageFetcher`).
+    /// are fetched, or nil for the app's own (`RemoteImageFetcher`). `fetchSlots`: the places fetches wait for, or
+    /// nil for the app's one set, which every page shares.
     init(open: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0) }, images: MailImages? = nil,
-         trackers: TrackerHosts? = nil, fetcher: (any RemoteImageFetching)? = nil) {
+         trackers: TrackerHosts? = nil, fetcher: (any RemoteImageFetching)? = nil,
+         fetchSlots: RemoteImageFetchSlots? = nil) {
         self.open = open
         self.trackers = trackers
-        remoteImages = RemoteImageSchemeHandler(fetcher: fetcher ?? RemoteImageFetcher.shared)
+        remoteImages = RemoteImageSchemeHandler(fetcher: fetcher ?? RemoteImageFetcher.shared,
+                                                slots: fetchSlots ?? .shared)
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(MailImageSchemeHandler(images: images), forURLScheme: InlineImages.scheme)
         configuration.setURLSchemeHandler(remoteImages, forURLScheme: RemoteImages.scheme)

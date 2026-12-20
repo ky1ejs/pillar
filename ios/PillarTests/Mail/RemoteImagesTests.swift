@@ -1,11 +1,13 @@
 import Foundation
+import Network
 import Synchronization
 import Testing
 @testable import Pillar
 
 /// FR-25: which of a mail's remote image references load, judged from the facts the check reads from WebKit's DOM
 /// (`RemoteImages.decide`), what the app's fetch sends (`RemoteImageFetcher`), and the tracker host list
-/// (`TrackerHosts`). Fixtures on example.com; nothing here reaches the network. `MailWebViewTests` runs the check
+/// (`TrackerHosts`). Fixtures on example.com; nothing here leaves the device: the app's transport is tested against a
+/// listener on the loopback. `MailWebViewTests` runs the check
 /// itself in a real web view.
 struct RemoteImagesTests {
     private let trackers = TrackerHosts(["tracker.example", "t.example.com"])
@@ -130,7 +132,10 @@ struct RemoteImagesTests {
         #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
         #expect(!request.httpShouldHandleCookies)
         #expect(request.cachePolicy == .reloadIgnoringLocalAndRemoteCacheData)
+        #expect(request.value(forHTTPHeaderField: "Accept-Encoding") == "identity")
         let configuration = RemoteImageFetcher.configuration
+        #expect(configuration.timeoutIntervalForResource == 30, "A trickling host could hold a fetch open")
+        #expect(configuration.timeoutIntervalForRequest == 30)
         #expect(configuration.urlCache == nil)
         #expect(configuration.httpCookieStorage == nil)
         #expect(configuration.urlCredentialStorage == nil)
@@ -147,10 +152,9 @@ struct RemoteImagesTests {
         }
     }
 
-    /// FR-25, decision 0069: an image is kept to `RemoteImageFetcher.byteLimit` bytes once decoded. A body that
-    /// runs past it fails the image once the limit is passed, without reading the rest; so does one sent compressed,
-    /// whose decoded bytes are what count; a declared length over it, and a type that isn't an image, fail before
-    /// any of the body is read.
+    /// FR-25, decision 0069: an image is kept to `RemoteImageFetcher.byteLimit` bytes. A body that runs past it
+    /// fails the image once the limit is passed, without reading the rest; one sent compressed, a declared length
+    /// over it, and a type that isn't an image fail before any of the body is read.
     @Test func theFetchStopsAtTheByteLimit() async throws {
         let chunk = 65_536, limit = RemoteImageFetcher.byteLimit
         let mostChunks = limit / chunk + 1
@@ -161,10 +165,10 @@ struct RemoteImagesTests {
         #expect(endless.read <= mostChunks, "Read \(endless.read) chunks of \(chunk) bytes")
         let compressed = ServedBody(headers: ["Content-Type": "image/png", "Content-Encoding": "gzip",
                                               "Content-Length": "20000"], chunk: chunk, chunks: 1_000)
-        await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
+        await #expect(throws: RemoteImageFetcher.Failure.encoded) {
             try await RemoteImageFetcher(transport: compressed).image(at: real, trackers: trackers)
         }
-        #expect(compressed.read <= mostChunks, "Read \(compressed.read) chunks of \(chunk) bytes")
+        #expect(compressed.read == 0)
         let declared = ServedBody(headers: ["Content-Type": "image/png", "Content-Length": "\(limit + 1)"],
                                   chunk: chunk, chunks: 1)
         await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
@@ -184,6 +188,35 @@ struct RemoteImagesTests {
         let image = try await RemoteImageFetcher(transport: body).image(at: real, trackers: trackers)
         #expect(image.data.count == 3_000)
         #expect(image.mimeType == "image/png")
+    }
+
+    /// FR-25, decision 0069: the app's own transport asks for an image as it is, and refuses one sent with
+    /// `Content-Encoding: gzip` before URLSession unpacks any of it: 24 MiB of zeros, under 30 KB on the wire,
+    /// would otherwise be unpacked far past the limit before a reader could count it.
+    @Test func theTransportRefusesACompressedBody() async throws {
+        let zeros = try (Data(count: 24 << 20) as NSData).compressed(using: .zlib) as Data
+        // A gzip header and the deflated zeros. The trailer's checksum is left off: nothing reads that far.
+        let gzip = Data([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]) + zeros
+        let listener = try await BodyListener(headers: "Content-Type: image/png\r\nContent-Encoding: gzip\r\n",
+                                              body: gzip)
+        defer { listener.stop() }
+        await #expect(throws: RemoteImageFetcher.Failure.encoded) {
+            _ = try await RemoteImageFetcher.SessionTransport().open(listener.request, trackers: trackers)
+        }
+        #expect(listener.asked.lowercased().contains("accept-encoding: identity"), "\(listener.asked)")
+    }
+
+    /// FR-25, decision 0069: the app's own transport ends a body that passes `RemoteImageFetcher.byteLimit`, so no
+    /// more than that reaches the fetch, whatever the server sends.
+    @Test func theTransportStopsAtTheByteLimit() async throws {
+        let listener = try await BodyListener(headers: "Content-Type: image/png\r\n", body: Data(count: 24 << 20))
+        defer { listener.stop() }
+        let (_, body) = try await RemoteImageFetcher.SessionTransport().open(listener.request, trackers: trackers)
+        var read = 0
+        await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
+            for try await chunk in body { read += chunk.count }
+        }
+        #expect(read <= RemoteImageFetcher.byteLimit, "Passed on \(read) bytes")
     }
 
     // MARK: The list
@@ -260,4 +293,50 @@ private final class ServedBody: RemoteImageTransport {
         }
         return (response, body)
     }
+}
+
+/// A TCP listener on the loopback that answers each connection over plain HTTP with `headers` and `body`, and keeps
+/// the last request's head.
+private final class BodyListener: Sendable {
+    let port: UInt16
+    private let listener: NWListener
+    private let head = Head()
+
+    var asked: String { head.value.withLock { $0 } }
+
+    private final class Head: Sendable {
+        let value = Mutex("")
+    }
+
+    /// A request for an image at the listener, as the app's fetch makes it.
+    var request: URLRequest { RemoteImageFetcher.request(for: URL(string: "http://127.0.0.1:\(port)/i.png")!) }
+
+    init(headers: String, body: Data) async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: parameters)
+        self.listener = listener
+        let head = self.head
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
+                head.value.withLock { $0 = String(decoding: data ?? Data(), as: UTF8.self) }
+                let answer = "HTTP/1.1 200 OK\r\n" + headers + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(answer.utf8) + body, completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
+            }
+        }
+        let ready = AsyncStream<NWListener.State>.makeStream()
+        listener.stateUpdateHandler = { ready.continuation.yield($0) }
+        listener.start(queue: .global())
+        for await state in ready.stream {
+            if case .ready = state { break }
+            if case .failed(let error) = state { throw error }
+        }
+        listener.stateUpdateHandler = nil
+        port = try #require(listener.port?.rawValue)
+    }
+
+    func stop() { listener.cancel() }
 }
