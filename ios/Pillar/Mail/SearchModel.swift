@@ -38,14 +38,14 @@ struct StoredMailSearch: MailSearching {
     }
 }
 
-/// The inbox's search (decision 0060): the text as typed, the All Mail switch, and the threads the last search
+/// The inbox's search (decision 0061): the text as typed, the All Mail switch, and the threads the last search
 /// found. Each change of either runs a new search; only the newest search's answer is shown, so a slower earlier
 /// one never replaces it.
 ///
 /// A search session starts when the field is first used and ends with Cancel, or when the field loses focus with
 /// nothing in it. The switch is off at the start of every session, never remembered.
 ///
-/// Nothing here logs the search text: it is mail-adjacent (decision 0060).
+/// Nothing here logs the search text: it is mail-adjacent (decision 0061).
 @Observable @MainActor
 final class SearchModel {
     /// What the inbox shows for the search.

@@ -1,4 +1,4 @@
-# 0060. Search looks through the inbox by default; one All Mail switch, off at every session, widens it to all stored mail
+# 0061. Search looks through the inbox by default; one All Mail switch, off at every session, widens it to all stored mail
 
 - **Date:** 2026-12-20
 - **Source:** PILLAR-136 (goal PILLAR-117, M4); the design Kyle confirmed in PILLAR-D43; the store half is decisions 0056 and 0059
