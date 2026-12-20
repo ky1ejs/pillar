@@ -40,7 +40,8 @@ cat >"$repo/scripts/check-ios-launch" <<'EOF'
 #!/usr/bin/env bash
 echo "check-ios-launch $*" >>"$CALLS"
 [ "$1" != --inputs ] || { echo FAKE-HASH; exit 0; }
-[ "$1" = --build ] || exit 0
+# The launch after the tests passes unless $FAKE/launch says fail.
+[ "$1" = --build ] || { [ "$(cat "$FAKE/launch" 2>/dev/null)" != fail ] || exit 1; exit 0; }
 case "$(cat "$FAKE/release" 2>/dev/null || echo pass)" in
   pass) exit 0 ;;
   fail) exit 1 ;;
@@ -197,7 +198,7 @@ grep -qxF 'check-ios-launch --build --generated FAKE-HASH' "$CALLS" \
   || fail "the launch check's inputs weren't hashed before the project was generated: $(cat "$CALLS")"
 pass "a passing run hashes the inputs, generates, builds the Release build in the background, then launches it, exits 0 and deletes the simulator"
 
-check_call=$(grep -n '^check-ios-warnings ' "$CALLS" | head -1)
+check_call=$(grep -n '^check-ios-warnings ' "$CALLS" | tail -1)
 [ -n "$check_call" ] || fail "a passing run didn't check for warnings: $(cat "$CALLS")"
 [ "${check_call%%:*}" -gt "$(line_of 'check-ios-launch SIM-UDID')" ] \
   || fail "the warning check came before the launch: $(cat "$CALLS")"
@@ -227,19 +228,42 @@ grep -q '^check-ios-warnings ' "$CALLS" || fail "a failing run didn't list its w
 grep -qF '1 compiler warnings' "$tmp/out" || fail "a failing run's warnings weren't printed: $(cat "$tmp/out")"
 pass "a failing run lists its warnings and exits with the tests' status"
 
-# Each file an earlier run found a warning in is touched before the build, so this run compiles it again.
-mkdir -p "$repo/ios/build" "$repo/ios/Example"
+# A failed launch after passing tests lists the run's warnings too, and exits with the launch's status.
+WARNINGS=warn start pass
+echo fail >"$FAKE/launch"
+status=0 && wait "$pid" || status=$?
+[ "$status" = 1 ] || fail "a run whose launch failed exited $status, not 1: $(cat "$tmp/out")"
+[ "$(grep -c '^check-ios-warnings .*--results' "$CALLS")" -ge 1 ] \
+  || fail "a run whose launch failed didn't list its warnings: $(cat "$CALLS")"
+grep -qF '1 compiler warnings' "$tmp/out" || fail "a failed launch's warnings weren't printed: $(cat "$tmp/out")"
+grep -qF 'test-ios: passed' "$tmp/out" && fail "a run whose launch failed said it passed"
+pass "a failed launch lists the run's warnings and exits with the launch's status"
+
+# The tests' build's warnings are recorded as soon as it ends, so a run stopped during the tests still has them.
+grep -q "^check-ios-warnings --log $repo/ios/build/build-for-testing.log --touched $repo/ios/build/warned-build.txt" "$CALLS" \
+  || fail "the tests' build's warnings weren't recorded when it ended: $(cat "$CALLS")"
+[ "$(line_of 'xcodebuild build-for-testing')" -lt "$(grep -n 'warned-build.txt' "$CALLS" | head -1 | cut -d: -f1)" ] \
+  && [ "$(grep -n 'warned-build.txt' "$CALLS" | head -1 | cut -d: -f1)" -lt "$(line_of 'simctl bootstatus')" ] \
+  || fail "the tests' build's warnings weren't recorded between the build and the boot: $(cat "$CALLS")"
+pass "the files the tests' build warned about are recorded when the build ends, before any test"
+
+# Each file an earlier run found a warning in is touched before the build, and so is each file inside a listed
+# folder, such as an asset catalog, so this run compiles it again.
+mkdir -p "$repo/ios/build" "$repo/ios/Example/Assets.xcassets/AppIcon.appiconset"
 echo '// example' >"$repo/ios/Example/Warned.swift"
-touch -t 202001010000 "$repo/ios/Example/Warned.swift"
-printf 'ios/Example/Warned.swift\nios/Example/Gone.swift\n' >"$repo/ios/build/warned-files.txt"
+echo '{}' >"$repo/ios/Example/Assets.xcassets/AppIcon.appiconset/Contents.json"
+touch -t 202001010000 "$repo/ios/Example/Warned.swift" "$repo/ios/Example/Assets.xcassets/AppIcon.appiconset/Contents.json"
+printf 'ios/Example/Warned.swift\nios/Example/Assets.xcassets\nios/Example/Gone.swift\n' >"$repo/ios/build/warned-files.txt"
 start pass
 status=0 && wait "$pid" || status=$?
 [ "$status" = 0 ] || fail "a run after one with warnings exited $status: $(cat "$tmp/out")"
 [ -n "$(find "$repo/ios/Example/Warned.swift" -newer "$repo/ios/Package.resolved")" ] \
   || fail "a file an earlier run found a warning in wasn't touched"
+[ -n "$(find "$repo/ios/Example/Assets.xcassets/AppIcon.appiconset/Contents.json" -newer "$repo/ios/Package.resolved")" ] \
+  || fail "a file inside a folder an earlier run found a warning in wasn't touched"
 [ -e "$repo/ios/Example/Gone.swift" ] && fail "a listed file that no longer exists was created"
 rm -rf "$repo/ios/Example" "$repo/ios/build/warned-files.txt"
-pass "the files an earlier run found warnings in are touched before the build, and a listed file that is gone is skipped"
+pass "the files an earlier run found warnings in, and those inside a listed folder, are touched before the build; a listed file that is gone is skipped"
 
 # The tests are built before the simulator boots, which slows CI's build about threefold (PILLAR-111), and no test
 # starts before the boot has finished.

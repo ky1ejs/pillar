@@ -205,13 +205,18 @@ UNIT_RESULT="$BUILD/TestResults.xcresult"
 UI_RESULT="$BUILD/UITestResults.xcresult"
 rm -rf "$UNIT_RESULT" "$UI_RESULT"
 # xcodebuild's own output of the tests' build, which the warning check reads, and the files an earlier run found
-# warnings in. Touching those makes this run's builds compile them again, so their warnings show again until fixed.
+# warnings in. Touching those, and each file inside a listed folder such as an asset catalog, makes this run's builds
+# compile them again, so their warnings show again until fixed.
 BUILD_LOG="$BUILD/build-for-testing.log"
 WARNED_FILES="$BUILD/warned-files.txt"
 rm -f "$BUILD_LOG"
 if [ -f "$WARNED_FILES" ]; then
   while IFS= read -r file; do
-    [ -f "$ROOT/$file" ] && touch "$ROOT/$file"
+    if [ -d "$ROOT/$file" ]; then
+      find "$ROOT/$file" -type f -exec touch {} +
+    elif [ -f "$ROOT/$file" ]; then
+      touch "$ROOT/$file"
+    fi
   done <"$WARNED_FILES"
 fi
 
@@ -269,6 +274,13 @@ run_tests() {
   fi
   log "built for testing in $((SECONDS - start)) s"
   cp "$BUILD/xcodebuild.log" "$BUILD_LOG"
+  # Add the files this build warned about to the list now, not only at the end, so a run stopped during the tests
+  # (Ctrl-C, a cancelled job) still has the next run compile them again. The check at the end writes the whole list.
+  local warned
+  warned=$("$ROOT/scripts/check-ios-warnings" --log "$BUILD_LOG" --touched "$BUILD/warned-build.txt" 2>/dev/null; \
+    cat "$BUILD/warned-build.txt" "$WARNED_FILES" 2>/dev/null | sed '/^$/d' | sort -u) || true
+  printf '%s\n' "$warned" | sed '/^$/d' >"$WARNED_FILES"
+  rm -f "$BUILD/warned-build.txt"
   # xcbeautify drops the summary; print its slowest lines from xcodebuild's own log, which run_xcodebuild keeps then.
   if command -v xcbeautify >/dev/null; then
     sed -n '/Build Timing Summary/,$p' "$BUILD/xcodebuild.log" | grep -E '\| [0-9.]+ seconds' | head -6 \
@@ -387,8 +399,14 @@ fi
 log "launching the Release build on \"$SIM_NAME\""
 "$ROOT/scripts/check-ios-launch" "$SIM_UDID" </dev/null &
 TEST_PID=$!
-wait "$TEST_PID"
+LAUNCH_STATUS=0
+wait "$TEST_PID" || LAUNCH_STATUS=$?
 TEST_PID=""
+# A failed launch lists the run's warnings too, as failed tests do, and exits with the launch's status.
+if [ "$LAUNCH_STATUS" -ne 0 ]; then
+  check_warnings || true
+  exit "$LAUNCH_STATUS"
+fi
 # Last, once every test and the launch have run, and the launch check has built the Release app if it had to.
 check_warnings || die "the tests passed, but the build or the tests gave warnings (listed above); fix them (decision 0065)."
 log "passed"

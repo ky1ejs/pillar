@@ -35,11 +35,17 @@ $ROOT/ios/build/DerivedData/SourcePackages/checkouts/GRDB.swift/GRDB/Core/Databa
 /elsewhere/Other.swift:1:1: warning: a file outside the repo
 2026-12-20 07:21:41.031 appintentsmetadataprocessor[78957:201440308] warning: Metadata extraction skipped, no AppIntents.framework dependency found
 $ROOT/ios/Pillar/AppConfig.swift:3:1: error: an error is the build's to fail on, not this check's
+$ROOT/ios/Pillar/Assets.xcassets: warning: The app icon set "AppIcon" has an unassigned child.
+$ROOT/ios/Pillar/Info.plist: warning: The Copy Bundle Resources build phase contains this target's Info.plist file.
+$ROOT/ios/build/DerivedData/SourcePackages/checkouts/GRDB.swift/Package.swift: warning: a package's own file
 EOF
 
 run --log "$log" --touched "$tmp/touched.txt"
 [ "$status" = 1 ] || fail "a log with warnings in the repo's code exited $status, not 1: $(cat "$tmp/out")"
-grep -qF '2 compiler warnings' "$tmp/out" || fail "the repo's two warnings weren't counted once each: $(cat "$tmp/out")"
+grep -qF '4 compiler warnings' "$tmp/out" || fail "the repo's four warnings weren't counted once each: $(cat "$tmp/out")"
+grep -qF '  ios/Pillar/Assets.xcassets: warning: The app icon set' "$tmp/out" \
+  || fail "an asset catalog's warning, with no line or column, wasn't listed: $(cat "$tmp/out")"
+grep -qF '  ios/Pillar/Info.plist: warning:' "$tmp/out" || fail "Info.plist's warning wasn't listed: $(cat "$tmp/out")"
 grep -qF '  ios/Pillar/PillarApp.swift:187:1: warning: conformance' "$tmp/out" \
   || fail "a warning wasn't listed by its path in the repo: $(cat "$tmp/out")"
 grep -qF 'ios/PillarTests/Mail/MailWebViewTests.swift:448:18' "$tmp/out" || fail "a test file's warning wasn't listed"
@@ -47,9 +53,9 @@ grep -qF 'GRDB' "$tmp/out" && fail "a Swift package's warning was counted: $(cat
 grep -qF 'elsewhere' "$tmp/out" && fail "a warning outside the repo was counted: $(cat "$tmp/out")"
 grep -qF 'appintentsmetadataprocessor' "$tmp/out" && fail "a tool's warning with no file was counted: $(cat "$tmp/out")"
 grep -qF 'an error is' "$tmp/out" && fail "an error was listed as a warning: $(cat "$tmp/out")"
-pass "warnings in the repo's own code count once each; packages', other files', tools' and errors don't"
+pass "warnings in the repo's own code count once each, with or without a line; packages', other files', tools' and errors don't"
 
-[ "$(cat "$tmp/touched.txt")" = "$(printf 'ios/Pillar/PillarApp.swift\nios/PillarTests/Mail/MailWebViewTests.swift')" ] \
+[ "$(cat "$tmp/touched.txt")" = "$(printf 'ios/Pillar/Assets.xcassets\nios/Pillar/Info.plist\nios/Pillar/PillarApp.swift\nios/PillarTests/Mail/MailWebViewTests.swift')" ] \
   || fail "the files to touch were $(cat "$tmp/touched.txt")"
 pass "the files with warnings are written for the next run to touch, once each"
 

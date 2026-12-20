@@ -4,19 +4,21 @@
 #
 # Usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--touched FILE]
 #
-#   --log FILE        xcodebuild's own output (not xcbeautify's). Every compiler warning in it at a file in this
-#                     repo counts, apart from ios/build/, which holds the Swift packages' checkouts. A warning in a
-#                     package is the package's to fix, and Xcode builds packages with their warnings shown anyway.
-#                     Warnings with no file, such as the App Intents metadata step's note that the target doesn't
-#                     use App Intents, aren't counted: they come from Xcode's tools, not from code here.
+#   --log FILE        xcodebuild's own output (not xcbeautify's). Every warning in it at a file in this repo counts,
+#                     with a line and column or, for a warning about a whole file such as an asset catalog's,
+#                     Info.plist's or the project's, without. ios/build/ holds the Swift packages' checkouts and
+#                     isn't counted: a package's warning is the package's to fix. Warnings with no file, such as the
+#                     App Intents metadata step's note that the target doesn't use App Intents, aren't counted
+#                     either: they come from Xcode's tools, not from code here.
 #   --results BUNDLE  A test result bundle. Every runtime warning a test recorded counts: SwiftUI's "Accessing
 #                     State's value outside of being installed on a View", the Thread Performance Checker's priority
 #                     inversions, and any issue a test records as a warning. A bundle that doesn't exist is skipped,
 #                     as when the run stopped before those tests.
-#   --touched FILE    Where to write the repo's source files that had a compiler warning, one path per line. An
-#                     incremental build compiles only changed files and doesn't repeat an unchanged file's warnings,
-#                     so scripts/test-ios touches the files listed here before its next build, and a warning that
-#                     failed one run fails the next too, until it's fixed.
+#   --touched FILE    Where to write the repo's files and folders (an asset catalog) that had a compiler warning,
+#                     one path per line. An incremental build compiles only what changed and doesn't repeat the
+#                     warnings of what it doesn't, so scripts/test-ios touches what is listed here, and each file
+#                     inside a listed folder, before its next build: a warning that failed one run fails the next
+#                     too, until it's fixed.
 #
 # Exit status: 0 with no warnings, 1 with any, 2 on a usage error.
 set -euo pipefail
@@ -39,12 +41,13 @@ log() { echo "check-ios-warnings: $*" >&2; }
 
 # --- Compiler warnings ------------------------------------------------------------------------------------------
 
-# "path:line:column: warning: message", once each: xcodebuild prints a warning again for each architecture or
-# when a file is compiled for more than one target.
+# "path:line:column: warning: message", or "path: warning: message" for a warning about a whole file, such as an
+# asset catalog's, Info.plist's or the project's, once each: xcodebuild prints a warning again for each architecture
+# or when a file is compiled for more than one target.
 compiler=""
 for file in ${LOGS[@]+"${LOGS[@]}"}; do
   [ -f "$file" ] || { log "no build log at $file, so it is skipped"; continue; }
-  found=$(grep -aE '^/[^:]+:[0-9]+:[0-9]+: warning: ' "$file" \
+  found=$(grep -aE '^/[^:]+(:[0-9]+:[0-9]+)?: warning: ' "$file" \
     | awk -v root="$ROOT/" -v build="$ROOT/ios/build/" \
         'index($0, root) == 1 && index($0, build) != 1 { print substr($0, length(root) + 1) }' || true)
   [ -z "$found" ] || compiler+="$found"$'\n'
@@ -53,7 +56,7 @@ compiler=$(printf '%s' "$compiler" | sed '/^$/d' | sort -u)
 
 if [ -n "$TOUCHED" ]; then
   mkdir -p "$(dirname "$TOUCHED")"
-  printf '%s\n' "$compiler" | sed -E 's/:[0-9]+:[0-9]+: warning: .*$//' | sed '/^$/d' | sort -u >"$TOUCHED"
+  printf '%s\n' "$compiler" | sed -E 's/(:[0-9]+:[0-9]+)?: warning: .*$//' | sed '/^$/d' | sort -u >"$TOUCHED"
 fi
 
 # --- Runtime warnings -------------------------------------------------------------------------------------------
