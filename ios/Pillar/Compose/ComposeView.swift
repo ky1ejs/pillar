@@ -9,6 +9,7 @@ struct ComposeView: View {
     /// Closes the sheet. The draft is already kept, or deleted, by then.
     let onClose: () -> Void
     @State private var asksToKeep = false
+    @FocusState private var isTyping: Bool
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -29,27 +30,30 @@ struct ComposeView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    fromRow
-                    recipients("To", text: $model.to, id: ID.to)
-                    recipients("Cc", text: $model.cc, id: ID.cc)
-                    recipients("Bcc", text: $model.bcc, id: ID.bcc)
-                    TextField("Subject", text: $model.subject)
-                        .accessibilityIdentifier(ID.subject)
-                        .redactedMail()
-                }
-                Section {
-                    TextField("Message", text: $model.body, axis: .vertical)
-                        .lineLimit(8...)
-                        .accessibilityIdentifier(ID.body)
-                        .redactedMail()
-                }
+                // At the top, so the keyboard never hides it.
                 if let message = model.statusMessage {
                     Section {
                         Label(message, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(Theme.error)
                             .accessibilityIdentifier(ID.status)
                     }
+                }
+                Section {
+                    fromRow
+                    recipients("To", text: $model.to, id: ID.to)
+                    recipients("Cc", text: $model.cc, id: ID.cc)
+                    recipients("Bcc", text: $model.bcc, id: ID.bcc)
+                    TextField("Subject", text: $model.subject)
+                        .focused($isTyping)
+                        .accessibilityIdentifier(ID.subject)
+                        .redactedMail()
+                }
+                Section {
+                    TextField("Message", text: $model.body, axis: .vertical)
+                        .lineLimit(8...)
+                        .focused($isTyping)
+                        .accessibilityIdentifier(ID.body)
+                        .redactedMail()
                 }
             }
             .disabled(!model.isEditable)
@@ -88,7 +92,11 @@ struct ComposeView: View {
                     .accessibilityLabel("Sending")
                     .accessibilityIdentifier(ID.sending)
             } else {
-                Button("Send") { Task { await model.send() } }
+                Button("Send") {
+                    // The keyboard goes, so the sheet's message and toolbar show whatever the send answers.
+                    isTyping = false
+                    Task { await model.send() }
+                }
                     .disabled(!model.canSend)
                     .accessibilityIdentifier(ID.send)
             }
@@ -133,6 +141,7 @@ struct ComposeView: View {
                 .textContentType(.emailAddress)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .focused($isTyping)
                 .accessibilityIdentifier(id)
                 .redactedMail()
             let invalid = ComposeModel.invalidEntries(text.wrappedValue)
