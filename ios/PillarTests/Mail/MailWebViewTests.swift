@@ -61,6 +61,36 @@ struct MailHTMLTests {
         #expect(document.hasSuffix("<html><body>Hi</body></html>"))
     }
 
+    /// FR-27: a doctype behind what HTML's parser lets stand before one (a byte order mark, whitespace, comments,
+    /// `<?xml?>`) still comes before the app's head, so the mail stays in standards mode (decision 0068).
+    @Test func aDoctypeBehindCommentsStaysAheadOfTheHead() {
+        let mail = "<html><body>Hi</body></html>"
+        let cases = [
+            ("\u{FEFF}<!DOCTYPE html>", "<!DOCTYPE html>"),
+            ("<!-- template 3 -->\n<!doctype html>", "<!-- template 3 -->\n<!doctype html>"),
+            (" \r\n<!-- a -- b --->\t<!---->\n<!DOCTYPE html>", "<!-- a -- b --->\t<!---->\n<!DOCTYPE html>"),
+            (#"<?xml version="1.0"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN">"#,
+             #"<?xml version="1.0"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN">"#),
+        ]
+        for (prolog, kept) in cases {
+            let document = MailHTML.document(prolog + mail, trackers: none)
+            #expect(document.hasPrefix(kept + #"<meta http-equiv="Content-Security-Policy""#), "\(document)")
+            #expect(document.hasSuffix(mail))
+        }
+    }
+
+    /// FR-25: the head goes ahead of the mail's markup wherever the parser would read markup before the doctype:
+    /// after a comment that ends early (`<!-->`, `<!--->`, `--!>`), text, a tag, or a comment with no end.
+    @Test func markupBeforeADoctypeNeverComesAheadOfThePolicy() {
+        for mail in ["<!--><img src=x><!-- --><!DOCTYPE html>", "<!---><p>Hi</p>--><!DOCTYPE html>",
+                     "<!-- a --!><p>Hi</p>--><!DOCTYPE html>", "Hi<!DOCTYPE html>", "<p>Hi</p><!DOCTYPE html>",
+                     "\u{A0}<!DOCTYPE html>", "<!-- open <!DOCTYPE html", "<!-- a > b --><!DOCTYPE html>"] {
+            let document = MailHTML.document(mail, trackers: none)
+            #expect(document.hasPrefix(#"<meta http-equiv="Content-Security-Policy""#), "\(mail)")
+            #expect(document.hasSuffix(mail), "\(mail)")
+        }
+    }
+
     /// The mail's own viewport tags are taken out, so the app's `width=device-width` wins (decision 0060).
     @Test func theMailsOwnViewportIsTakenOut() {
         let tags = [
@@ -452,6 +482,25 @@ struct MailWebPageTests {
                 "Page \(scrollHeight), view \(heights.last)")
     }
 
+    /// The view is as tall as the page however the mail ends: in text after a block, in a line break, in an inline
+    /// element, in a block whose margin collapses with the body's, or in an element that makes no box after one.
+    @Test(arguments: ["<p>One</p>Trailing text", "Hi<br>there", "<p>One</p><span>Inline</span>",
+                      "<p>One</p><p>Two</p>", "<p>One</p>Trailing text<!-- end -->\n",
+                      #"<p>One</p><div style="display:none">x</div>"#, "<p>One</p><style>p{color:#333}</style>"])
+    func theWebViewIsAsTallAsAMailEndingIn(html: String) async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { heights.last = $0 }
+        host.show(page.webView)
+        try await page.load(html)
+        #expect(await eventually { heights.last > 1 }, "Height: \(heights.last)")
+        let scrollHeight = try await page.evaluate("String(document.documentElement.scrollHeight)")
+        #expect(Double(scrollHeight).map { abs($0 - heights.last) < 2 } == true,
+                "Page \(scrollHeight), view \(heights.last)")
+    }
+
     /// A mail laid out by the view's height doesn't grow without end when the height is fed back into the view's
     /// frame, as `MailWebView` does: a `100vh` element, and a `height="100%"` table in a mail with no doctype.
     @Test(arguments: [
@@ -745,6 +794,260 @@ struct MailWebPageTests {
                 <form action="\(base)/form"><input name="q" value="x"></form>
                 """
         }.joined()
+    }
+}
+
+/// FR-27: a mail is laid out as its sender's markup asks (PILLAR-154, decision 0068). Mail 17 and 18 of the odd-mail
+/// set, made up on example.com, in the real web view and, for the sender's spacing, beside an ordinary web view
+/// loading the same markup, which lays it out as Safari does.
+extension MailWebPageTests {
+    /// Mail 17 with its banner served from the message's own parts, as the thread shows it.
+    private static func notification(banner: String = #"width="560" height="168""#) -> String {
+        OddMail.notification.replacingOccurrences(
+            of: #"src="cid:\#(OddMail.notificationImage)" width="560" height="168""#,
+            with: #"src="cid:\#(InlineFixture.contentID)" "# + banner)
+    }
+
+    /// The layout of mail 17 or 18 as the app's own script reads it: each element's box, a few computed styles, and
+    /// the document's mode, as JSON.
+    private static let layout = """
+        (() => {
+          const box = (id) => {
+            const node = document.getElementById(id);
+            if (!node) { return null; }
+            const r = node.getBoundingClientRect();
+            return {top: r.top, bottom: r.bottom, left: r.left, width: r.width, height: r.height};
+          };
+          const style = (id) => {
+            const node = document.getElementById(id);
+            return node ? getComputedStyle(node) : null;
+          };
+          const ids = ['content', 'banner', 'heading', 'first', 'second', 'third', 'footer-first', 'footer-second', 'link',
+                       'coloured'];
+          return JSON.stringify({
+            mode: document.compatMode,
+            boxes: Object.fromEntries(ids.map((id) => [id, box(id)])),
+            padding: style('content') && [style('content').paddingTop, style('content').paddingLeft],
+            margin: style('first') && style('first').marginBottom,
+            bodyMargin: getComputedStyle(document.body).marginLeft,
+            font: style('first') && style('first').fontFamily,
+            link: style('link') && style('link').color,
+            coloured: style('coloured') && style('coloured').color,
+            fit: style('banner') && style('banner').objectFit,
+          });
+        })()
+        """
+
+    private struct Layout: Decodable {
+        struct Box: Decodable, CustomStringConvertible {
+            let top, bottom, left, width, height: Double
+            var description: String { "\(width) by \(height) at \(left), \(top)" }
+        }
+        let mode: String
+        let boxes: [String: Box?]
+        let padding: [String]?
+        let margin: String?
+        let bodyMargin: String
+        let font: String?
+        let link: String?
+        let coloured: String?
+        let fit: String?
+
+        /// The element's box, or one of NaNs, which fails every comparison, with an issue recorded.
+        func box(_ id: String) -> Box {
+            if let box = boxes[id] ?? nil { return box }
+            Issue.record("The mail has no \(id)")
+            return Box(top: .nan, bottom: .nan, left: .nan, width: .nan, height: .nan)
+        }
+        /// The gap from the bottom of `above` to the top of `below`.
+        func gap(_ above: String, _ below: String) -> Double { box(below).top - box(above).bottom }
+    }
+
+    private static func layout(of webView: WKWebView) async throws -> Layout {
+        let value = try await webView.evaluateJavaScript(layout, in: nil, contentWorld: .defaultClient)
+        return try JSONDecoder().decode(Layout.self, from: Data(try #require(value as? String).utf8))
+    }
+
+    /// The same markup in an ordinary web view, which lays it out as Safari does: no policy, no app style.
+    private static func reference(_ html: String, in host: Host) async throws -> Layout {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        host.show(webView)
+        webView.loadHTMLString(html, baseURL: nil)
+        for _ in 0..<100 where webView.isLoading { try await Task.sleep(for: .milliseconds(100)) }
+        return try await layout(of: webView)
+    }
+
+    /// FR-27: mail 17 keeps its sender's spacing. Its paragraphs are as far apart as its `<style>` says, its
+    /// content cell has the padding it sets, its footer's paragraphs keep WebKit's own margins, and each gap is the
+    /// one an ordinary web view lays the same markup out with. The comment before its doctype doesn't put it in
+    /// quirks mode, which collapses a cell's first and last paragraph margins and the space under an inline image.
+    @Test func aMailKeepsItsSendersSpacing() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let cache = CountingCache(remote: ["2": logoPNG])
+        let page = MailWebPage(
+            open: { _ in },
+            images: MailImages(messageID: InlineFixture.messageID, parts: InlineFixture.parts, cache: cache))
+        host.show(page.webView)
+        let html = Self.notification()
+        try await page.load(html)
+        let app = try await Self.layout(of: page.webView)
+        let safari = try await Self.reference(html, in: host)
+
+        #expect(app.mode == "CSS1Compat")
+        #expect(app.padding == ["24px", "28px"])
+        #expect(app.margin == "14px")
+        // The values the fixture's CSS sets: 14 between paragraphs, 12 under the heading, 28 of padding at the left.
+        #expect(abs(app.gap("first", "second") - 14) < 0.5, "\(app.boxes)")
+        #expect(abs(app.gap("heading", "first") - 12) < 0.5, "\(app.boxes)")
+        #expect(abs(app.box("heading").left - app.box("content").left - 28) < 0.5, "\(app.boxes)")
+        #expect(abs(app.box("banner").top - app.box("content").top - 24) < 0.5, "\(app.boxes)")
+        // WebKit's own margin of 1em between the footer's paragraphs, 12 at its 12-pixel font.
+        #expect(abs(app.gap("footer-first", "footer-second") - 12) < 0.5, "\(app.boxes)")
+        // 14 under the last paragraph, 24 and 4 of the cells' padding, and 12 above the footer's first paragraph,
+        // which quirks mode would collapse to nothing.
+        #expect(abs(app.gap("third", "footer-first") - 54) < 0.5, "\(app.boxes)")
+        // Every gap as the ordinary web view has it. Only the app scales the banner to the cell, so the text wraps
+        // at other widths and the gaps are measured between neighbours. The gap under the banner holds the line's
+        // descent below an inline image, which is a fraction of a point off for the scaled one.
+        for (above, below) in [("banner", "heading"), ("heading", "first"), ("first", "second"), ("second", "third"),
+                               ("third", "footer-first"), ("footer-first", "footer-second")] {
+            #expect(abs(app.gap(above, below) - safari.gap(above, below)) < 1,
+                    "\(above) to \(below): \(app.gap(above, below)), Safari \(safari.gap(above, below))")
+        }
+        #expect(safari.mode == app.mode)
+    }
+
+    /// FR-27: a mail that sets no margin of its own on its body keeps WebKit's 8 pixels, as an ordinary web view
+    /// shows it; the app sets none.
+    @Test func aMailsBodyKeepsWebKitsMargin() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        host.show(page.webView)
+        try await page.load(OddMail.plainNotification)
+        let app = try await Self.layout(of: page.webView)
+        let safari = try await Self.reference(OddMail.plainNotification, in: host)
+        #expect(app.bodyMargin == "8px" && safari.bodyMargin == "8px")
+        #expect(abs(app.box("first").left - 8) < 0.5, "\(app.boxes)")
+        #expect(abs(app.gap("first", "second") - safari.gap("first", "second")) < 0.5, "\(app.boxes)")
+    }
+
+    /// FR-25, FR-27: an image with a declared size takes its box before it loads, so the text below it doesn't move
+    /// when it arrives. The image's part (a 160 by 48 logo) is held until the test releases it, as a slow host holds
+    /// a response; the mail's first paragraph and the page's height are the same before and after. A width and
+    /// height in pixels, from attributes or an inline style, keep their declared shape, scaled down to the cell, 334
+    /// wide (560 by 168 becomes 334 by 100.2), in any mix of the two, also when the logo's own shape differs (300 by
+    /// 300 stays 300 by 300, 560 by 300 becomes 334 by 178.9): the same shape an ordinary web view gives the markup.
+    /// A percent width keeps the height the mail declared, and a height alone keeps it with the logo drawn at its
+    /// own shape inside the box.
+    @Test(arguments: zip([
+        #"width="560" height="168""#, #"width="100%" height="168""#, #"height="168""#, #"style="height:168px""#,
+        #"style="width:560px;height:168px""#, #"width="560" height="168" style="display:block;width:100%""#,
+        #"width="300" height="300""#, #"width="560" height="300""#, #"style="width:300px;height:300px""#,
+        #"style="width:560px" height="168""#, #"width="560" style="height:168px""#,
+    ], [100.2, 168, 168, 168, 100.2, 100.2, 300, 178.9, 300, 100.2, 100.2]))
+    func anImagesSpaceIsHeldBeforeItLoads(banner: String, height: Double) async throws {
+        let host = try Host()
+        defer { host.close() }
+        let cache = CountingCache(remote: ["2": logoPNG], network: .held)
+        let page = MailWebPage(
+            open: { _ in },
+            images: MailImages(messageID: InlineFixture.messageID, parts: InlineFixture.parts, cache: cache))
+        let heights = Heights()
+        page.onHeight = { height in
+            heights.last = height
+            page.webView.frame.size.height = height
+        }
+        host.show(page.webView)
+        let loading = Task { try await page.load(Self.notification(banner: banner)) }
+        #expect(await eventually { !heights.all.isEmpty }, "The mail was never measured")
+        try await Task.sleep(for: .milliseconds(500))
+        let before = try await Self.layout(of: page.webView)
+        let heightBefore = heights.last
+        #expect(page.webView.isLoading, "The image wasn't held, so this tested nothing")
+        await cache.release()
+        _ = await loading.result
+        try await Task.sleep(for: .milliseconds(300))
+        let after = try await Self.layout(of: page.webView)
+
+        #expect(abs(before.box("banner").height - height) < 0.5, "Banner before it loaded: \(before.box("banner"))")
+        #expect(abs(after.box("banner").height - height) < 0.5, "Banner once loaded: \(after.box("banner"))")
+        #expect(before.box("banner").width <= 334.5 && after.box("banner").width <= 334.5)
+        // With no width declared, the box has no width until the image's own shape is known, as in Safari.
+        #expect(!banner.contains("width") || abs(before.box("banner").width - after.box("banner").width) < 0.5,
+                "Banner \(before.box("banner")), then \(after.box("banner"))")
+        #expect(after.fit == (banner.contains("width") ? "fill" : "contain"), "object-fit \(after.fit ?? "none")")
+        #expect(abs(before.box("first").top - after.box("first").top) < 0.5,
+                "The text moved from \(before.box("first").top) to \(after.box("first").top)")
+        #expect(abs(heightBefore - heights.last) < 1, "Height \(heightBefore), then \(heights.last)")
+        // A width and height in pixels keep the shape an ordinary web view draws, which doesn't cap the width.
+        if !banner.contains("%"), banner.contains("width"), banner.contains("height") {
+            let safari = try await Self.reference(Self.notification(banner: banner), in: host).box("banner")
+            for (when, app) in [("before", before.box("banner")), ("after", after.box("banner"))] {
+                #expect(abs(app.width / app.height - safari.width / safari.height) < 0.01,
+                        "Banner \(when) it loaded: \(app), Safari \(safari)")
+            }
+        }
+    }
+
+    /// FR-27: an image that declares a height alone but gets its width from the mail's own `<style>` fills that
+    /// box, as an ordinary web view draws it: the width isn't the page's to cap, so the logo isn't drawn inside it.
+    @Test func anImageSizedByTheMailsStyleFillsItsBox() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let cache = CountingCache(remote: ["2": logoPNG])
+        let page = MailWebPage(
+            open: { _ in },
+            images: MailImages(messageID: InlineFixture.messageID, parts: InlineFixture.parts, cache: cache))
+        host.show(page.webView)
+        let html = Self.notification(banner: #"height="168""#)
+            .replacingOccurrences(of: "</style>", with: "#banner { width: 200px; }\n</style>")
+        try await page.load(html)
+        let app = try await Self.layout(of: page.webView)
+        let safari = try await Self.reference(html, in: host)
+        #expect(app.fit == "fill" && safari.fit == "fill", "object-fit \(app.fit ?? "none")")
+        #expect(abs(app.box("banner").width - 200) < 0.5 && abs(app.box("banner").height - 168) < 0.5,
+                "Banner \(app.box("banner")), Safari \(safari.box("banner"))")
+    }
+
+    /// FR-27: a mail that sets no font shows in the system font, and one that sets its own keeps it: mail 18 as it
+    /// is and with a `<style>` setting Georgia on its body, and mail 17's Helvetica on its paragraphs.
+    @Test func aMailWithNoFontShowsInTheSystemFont() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        host.show(page.webView)
+        try await page.load(OddMail.plainNotification)
+        #expect(try await Self.layout(of: page.webView).font == "-apple-system")
+        try await page.load("<style>body { font-family: Georgia, serif; }</style>" + OddMail.plainNotification)
+        #expect(try await Self.layout(of: page.webView).font == "Georgia, serif")
+        try await page.load(#"<p id="first"><font face="Georgia">Words</font></p>"#)
+        #expect(try await page.evaluate("getComputedStyle(document.querySelector('font')).fontFamily") == "Georgia")
+        try await page.load(Self.notification())
+        #expect(try await Self.layout(of: page.webView).font == "Helvetica, Arial, sans-serif")
+    }
+
+    /// FR-27: a link with no colour of its own takes the app's tint (`AccentColor`, brass); one its sender coloured,
+    /// inline or from its `<style>`, keeps that colour.
+    @Test func linksTakeTheAppsTintUnlessTheMailColoursThem() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        host.show(page.webView)
+        #expect(MailHTML.linkColor == "#7d5f22")
+        try await page.load(OddMail.plainNotification)
+        let plain = try await Self.layout(of: page.webView)
+        #expect(plain.link == "rgb(125, 95, 34)")
+        #expect(plain.coloured == "rgb(102, 102, 102)")
+        try await page.load("<style>a { color: #0366d6; }</style>" + OddMail.plainNotification)
+        #expect(try await Self.layout(of: page.webView).link == "rgb(3, 102, 214)")
+        // A colour from `<body link>`, which WebKit applies as its own default, not as a rule of the mail's.
+        try await page.load(##"<html><body link="#ff0000"><p><a id="link" href="https://code.example.com/x">x</a></p>"##
+            + "</body></html>")
+        #expect(try await Self.layout(of: page.webView).link == "rgb(255, 0, 0)")
     }
 }
 

@@ -45,30 +45,129 @@ enum MailHTML {
     }
 
     /// What goes in front of a mail's own markup: the policy, no referrer, no DNS prefetch, a page as wide as the
-    /// screen, light colours (the mail's own colours assume a light page), and images no wider than the page.
+    /// screen, light colours (the mail's own colours assume a light page), images no wider than the page, and the
+    /// defaults for a mail that sets none (decision 0068): the system font and the app's tint for links. The mail's
+    /// own rules beat each default: the font is set on the root, so a font the mail sets on its body or anything in
+    /// it wins, and the link colour and an image's scaled height sit in `:where()`, which counts for nothing against
+    /// any selector of the mail's. The body keeps WebKit's own margin, as Safari shows the same markup.
+    ///
+    /// A link takes the tint only in a body with no `link` attribute: WebKit applies `<body link>` as its own
+    /// default link colour, which any rule of the app's would beat.
+    ///
+    /// An image's height follows its scaled width (`height:auto`) only where it declares a width and height that
+    /// aren't percents; `heldImages` pins that box to the declared shape. An image with a percent keeps the height it
+    /// declared, so the text below it doesn't move when it arrives.
     private static let head = """
         <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">\
         <meta name="referrer" content="no-referrer">\
         <meta http-equiv="x-dns-prefetch-control" content="off">\
         <meta name="viewport" content="width=device-width, initial-scale=1">\
         <meta name="color-scheme" content="light">\
-        <style>html{-webkit-text-size-adjust:100%}body{margin:0;overflow-wrap:break-word}\
-        img{max-width:100%;height:auto}</style>
+        <style>html{-webkit-text-size-adjust:100%;font-family:-apple-system}body{overflow-wrap:break-word}\
+        :where(body:not([link]) a:link){color:\(linkColor)}img{max-width:100%}\
+        :where(img[width][height]:not([width$="%"]):not([height$="%"])){height:auto}</style>
         """
+
+    /// The app's script, run in its own world once the mail's markup is parsed, which holds each image's declared box
+    /// whether or not the image has loaded (decision 0068). A width and height in pixels, each from the image's
+    /// inline style or its attributes in any mix, become its `aspect-ratio`, with no `auto`, so the image's real shape
+    /// can't replace the declared one when it loads; the declared height gives way to `height:auto`, unless a rule
+    /// of the mail's sets another, so the box keeps that shape when it is scaled down to the page. The image fills
+    /// its box, as Safari draws it. An image that declares a height but no width, and gets none from the mail's
+    /// rules, is drawn at its own shape inside its box (`object-fit:contain`), since the page's width caps the box's
+    /// width. A mail's own `aspect-ratio` or `object-fit` stays. It reaches the DOM through the
+    /// prototypes, so a mail's `id` or `name` can't stand in for anything it uses.
+    static let heldImages = """
+        (() => {
+          const images = Reflect.get(Document.prototype, 'images', document);
+          if (!images) { return; }
+          const attribute = (node, name) => Element.prototype.getAttribute.call(node, name);
+          const pixels = (value) => {
+            const match = /^\\s*(\\d+(?:\\.\\d+)?)(?:px)?\\s*$/i.exec(value || '');
+            const number = match ? parseFloat(match[1]) : 0;
+            return number > 0 ? number : null;
+          };
+          // Whether no rule of the mail's sets the image's width: a width attribute, which every rule beats, stays.
+          const autoWidth = (image) => {
+            Element.prototype.setAttribute.call(image, 'width', '1');
+            const auto = getComputedStyle(image).width === '1px';
+            Element.prototype.removeAttribute.call(image, 'width');
+            return auto;
+          };
+          for (const image of Array.from(images)) {
+            const style = Reflect.get(HTMLElement.prototype, 'style', image);
+            const computed = getComputedStyle(image);
+            const inlineHeight = style.getPropertyValue('height');
+            const width = pixels(style.getPropertyValue('width')) ?? pixels(attribute(image, 'width'));
+            const height = pixels(inlineHeight) ?? pixels(attribute(image, 'height'));
+            if (width && height) {
+              if (inlineHeight && !pixels(inlineHeight) && inlineHeight !== 'auto') { continue; }
+              if (!computed.aspectRatio.startsWith('auto')) { continue; }
+              // Still the declared height, so no rule of the mail's sets another: it gives way to the ratio.
+              const declared = Math.abs(parseFloat(computed.height) - height) < 0.5;
+              style.setProperty('aspect-ratio', width + ' / ' + height);
+              if (declared) { style.setProperty('height', 'auto'); }
+            } else if (height && !style.getPropertyValue('width') && attribute(image, 'width') === null
+                       && computed.objectFit === 'fill' && autoWidth(image)) {
+              style.setProperty('object-fit', 'contain');
+            }
+          }
+        })()
+        """
+
+    /// The app's tint (`AccentColor`) as CSS, in its light appearance: a mail's page is always light.
+    static let linkColor: String = {
+        let tint = (UIColor(named: "AccentColor") ?? .systemBlue)
+            .resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        tint.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let byte = { (value: CGFloat) in Int((min(max(value, 0), 1) * 255).rounded()) }
+        return String(format: "#%02x%02x%02x", byte(red), byte(green), byte(blue))
+    }()
 
     /// The document the web view loads for a mail's HTML: its likely tracking pixels taken out of loading
     /// (`RemoteImages.filter`, run on the markup left once the viewport tags are cut, so a cut can't join halves the filter
     /// read apart), and `head` first, so the policy is in force before any of the mail's own markup is
-    /// parsed. A doctype stays first, so the mail keeps the mode it asked for. The mail's own viewport tags are taken
-    /// out, so the app's wins and the page is always as wide as the view (decision 0060).
+    /// parsed. A doctype stays first, also behind a byte order mark or comments (`prolog`), so the mail keeps the
+    /// mode it asked for. The mail's own viewport tags are taken out, so the app's wins and the page is always as
+    /// wide as the view (decision 0060).
     static func document(_ html: String, trackers: TrackerHosts) -> String {
         let html = RemoteImages.filter(withoutViewport(html), trackers: trackers)
-        let start = html.drop { $0.isWhitespace }
-        if start.prefix(9).lowercased() == "<!doctype", let end = start.firstIndex(of: ">") {
-            let after = start.index(after: end)
-            return String(start[..<after]) + head + String(start[after...])
+        guard let prolog = prolog(html) else { return head + html }
+        let scalars = html.unicodeScalars
+        return String(scalars[prolog]) + head + String(scalars[prolog.upperBound...])
+    }
+
+    /// The mail's comments and doctype, when its markup opens with a doctype behind nothing but what HTML's parser
+    /// lets stand before one: a byte order mark at the very start, HTML's whitespace, comments, and `<?...>`, which
+    /// the parser reads as a comment. The byte order mark and the whitespace before the first of them are left out.
+    /// Anything else before a doctype makes the parser ignore it and lay the page out in quirks mode, so `head`
+    /// must come after the doctype, never before it. Nil when the markup doesn't open that way: then `head` goes
+    /// first, and the mail is in quirks mode, as it would be anywhere.
+    ///
+    /// A comment is read past only where it can't end anywhere else: it holds no `>` before its closing `-->`, so the
+    /// early ends `<!-->`, `<!--->` and `--!>` are never read past, and no markup in front of the policy is taken
+    /// for a comment.
+    static func prolog(_ html: String) -> Range<String.UnicodeScalarView.Index>? {
+        let scalars = html.unicodeScalars
+        let whitespace: Set<Unicode.Scalar> = ["\t", "\n", "\u{0C}", "\r", " "]
+        var index = scalars.startIndex
+        if scalars.first == "\u{FEFF}" { index = scalars.index(after: index) }
+        var start: String.UnicodeScalarView.Index?
+        while true {
+            while index < scalars.endIndex, whitespace.contains(scalars[index]) { index = scalars.index(after: index) }
+            guard let close = scalars[index...].firstIndex(of: ">") else { return nil }
+            let opening = String(String.UnicodeScalarView(scalars[index...].prefix(9))).lowercased()
+            if opening == "<!doctype" { return (start ?? index)..<scalars.index(after: close) }
+            if opening.hasPrefix("<!--") {
+                let inside = scalars[index..<close].dropFirst(4)
+                guard inside.count >= 2, inside.suffix(2).elementsEqual(["-", "-"]) else { return nil }
+            } else if !opening.hasPrefix("<?") {
+                return nil
+            }
+            start = start ?? index
+            index = scalars.index(after: close)
         }
-        return head + html
     }
 
     /// A `<meta>` tag named `viewport`, in any case, quoted or not. Quoted attribute values are skipped whole, so a
@@ -135,8 +234,10 @@ enum MailHeight {
 
     /// The app's script, run in its own world: adds a 1-point marker at the end of the body (1 point, so no margin
     /// collapses past it), and returns the lowest bottom of the marker and the body's children, counting what a
-    /// child scrolls, plus what the body has below. It keeps nothing, and reaches the DOM through the prototypes, so
-    /// a mail's `id` or `name` can't stand in for anything it uses. Content JavaScript being off doesn't stop it.
+    /// child scrolls, plus what the body has below: its bottom padding and border, and its bottom margin less the
+    /// last child's, which the two share when nothing comes between them (a body keeps WebKit's 8-pixel margin,
+    /// decision 0068). It keeps nothing, and reaches the DOM through the prototypes, so a mail's `id` or `name` can't
+    /// stand in for anything it uses. Content JavaScript being off doesn't stop it.
     static let script = """
         (() => {
           const body = Reflect.get(Document.prototype, 'body', document);
@@ -148,15 +249,40 @@ enum MailHeight {
             + 'float:none!important;overflow:hidden!important';
           body.appendChild(end);
           let bottom = box(end).bottom;
+          // The node before the marker, past whitespace and comments. Only a block's bottom margin can collapse with
+          // the body's: after text or an inline element, the gap above the marker is the line itself.
+          let previous = Reflect.get(Node.prototype, 'previousSibling', end);
+          // An element that makes no box in the flow (`display:none`, such as a `<style>`, floated or positioned)
+          // ends no collapse, so it is passed over too.
+          const passed = (node) => {
+            const type = Reflect.get(Node.prototype, 'nodeType', node);
+            if (type === 8) { return true; }
+            if (type === 3) { return !/\\S/.test(Reflect.get(CharacterData.prototype, 'data', node)); }
+            if (type !== 1) { return false; }
+            const style = getComputedStyle(node);
+            return style.display === 'none' || style.float !== 'none' || ['absolute', 'fixed'].includes(style.position);
+          };
+          while (previous && passed(previous)) {
+            previous = Reflect.get(Node.prototype, 'previousSibling', previous);
+          }
+          const flow = previous && Reflect.get(Node.prototype, 'nodeType', previous) === 1
+            ? getComputedStyle(previous) : null;
+          const block = flow && !flow.display.startsWith('inline') && !['none', 'contents'].includes(flow.display)
+            && flow.float === 'none' && !['absolute', 'fixed'].includes(flow.position);
+          const above = block ? Math.max(0, box(end).top - box(previous).bottom) : 0;
           for (const child of body.children) {
             const scrolled = box(child).top + Reflect.get(Element.prototype, 'scrollHeight', child);
             bottom = Math.max(bottom, box(child).bottom, scrolled);
           }
           end.remove();
           const style = getComputedStyle(body);
-          const below = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
+          const padding = ['paddingBottom', 'borderBottomWidth']
             .reduce((sum, key) => sum + (parseFloat(style[key]) || 0), 0);
-          return bottom + window.scrollY + below;
+          let margin = parseFloat(style.marginBottom) || 0;
+          // With nothing under the body's content, its bottom margin and its last child's collapse into one, which
+          // the marker holds apart: the child's lies above the marker, so count only what the body's adds to it.
+          if (padding === 0) { margin = Math.max(0, margin - above); }
+          return bottom + window.scrollY + padding + margin;
         })()
         """
 
@@ -261,6 +387,8 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         self.trackers = trackers
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(MailImageSchemeHandler(images: images), forURLScheme: InlineImages.scheme)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: MailHTML.heldImages, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.userContentController.addUserScript(WKUserScript(
             source: MailHeight.parsedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         // No cookies, cache or storage kept between mails, or with anything else.
