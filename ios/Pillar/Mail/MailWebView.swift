@@ -32,11 +32,13 @@ enum MailHTML {
             #"{"trigger":{"url-filter":"^[a-z0-9+.-]+://"},"action":{"type":"block"}}"#,
             #"{"trigger":{"url-filter":"^https://","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}"#,
         ]
-        // A host's name, after any subdomain or user name, and before its port or path. Hosts are only letters,
-        // digits, dots and hyphens (`TrackerHosts`), so escaping the dots is all the pattern needs.
+        // A host's name, after any subdomain or user name, and before its port or path, with or without the DNS
+        // root's trailing dot (`t.example.com.`), which WebKit keeps in the URL it matches. Hosts are only letters,
+        // digits, dots and hyphens (`TrackerHosts`), so escaping the dots is all the pattern needs. WebKit matches
+        // URL filters without regard to case.
         rules += trackers.hosts.map { host in
             let pattern = #"^[a-z0-9+.-]+://([^/]*[.@])?"# + host.replacingOccurrences(of: ".", with: #"\\."#)
-                + "[:/]"
+                + #"\\.?[:/]"#
             return #"{"trigger":{"url-filter":""# + pattern + #""},"action":{"type":"block"}}"#
         }
         return "[" + rules.joined(separator: ",") + "]"

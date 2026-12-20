@@ -114,8 +114,8 @@ struct MailHTMLTests {
         let rules = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
         let filters = rules.map { ($0["trigger"] as? [String: Any])?["url-filter"] as? String }
         let actions = rules.map { ($0["action"] as? [String: Any])?["type"] as? String }
-        #expect(filters == ["^[a-z0-9+.-]+://", "^https://", #"^[a-z0-9+.-]+://([^/]*[.@])?t\.example\.com[:/]"#,
-                            #"^[a-z0-9+.-]+://([^/]*[.@])?pixel\.example[:/]"#])
+        #expect(filters == ["^[a-z0-9+.-]+://", "^https://", #"^[a-z0-9+.-]+://([^/]*[.@])?t\.example\.com\.?[:/]"#,
+                            #"^[a-z0-9+.-]+://([^/]*[.@])?pixel\.example\.?[:/]"#])
         #expect(actions == ["block", "ignore-previous-rules", "block", "block"])
         #expect((rules[1]["trigger"] as? [String: Any])?["resource-type"] as? [String] == ["image"])
     }
@@ -130,7 +130,8 @@ struct MailHTMLTests {
             regex.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)) != nil
         }
         for url in ["https://t.example.com/o.gif", "http://t.example.com:8443/o", "https://a.b.t.example.com/",
-                    "https://user@t.example.com/", "HTTPS://T.EXAMPLE.COM/o"] {
+                    "https://user@t.example.com/", "HTTPS://T.EXAMPLE.COM/o", "https://t.example.com./o.gif",
+                    "https://a.t.example.com.:8443/o", "HTTPS://T.EXAMPLE.COM./o"] {
             #expect(matches(url), "\(url)")
         }
         for url in ["https://nott.example.com/", "https://t.example.com.evil.example/", "https://example.com/t.example.com/",
@@ -289,7 +290,8 @@ struct MailWebPageTests {
     /// opens, with no tap, from an `<img>`, `srcset`, `<picture>`, an inline style's `url()` and a table
     /// `background`, each at its own listener. Its likely tracking pixels make no request: one declared 1 by 1, a
     /// hidden one, and images at a tracker host (the test's list names the tracker listener's host, `localhost`),
-    /// named by `<img>`, `srcset`, CSS `url()` and `background`. Nor does an `http` image.
+    /// named by `<img>`, `srcset`, CSS `url()` and `background`, also with the host's trailing dot (`localhost.`) and in
+    /// upper case. Nor does an `http` image.
     ///
     /// The listeners don't speak TLS, so a connection is the proof the web view asked: no test shows a remote
     /// image's pixels.
@@ -318,6 +320,8 @@ struct MailWebPageTests {
             <img srcset="\(trackerURL("t2.png")) 2x">
             <div style="background: url(\(trackerURL("t3.png")))">Tracked</div>
             <table background="\(trackerURL("t4.png"))"><tr><td>Cell</td></tr></table>
+            <div style="background: url(\(at(tracker, "t5.png", host: "localhost.")))">Dotted</div>
+            <table background="\(at(tracker, "t6.png", host: "LOCALHOST."))"><tr><td>Dotted cell</td></tr></table>
             <img src="http://127.0.0.1:\(http.port)/plain.png" width="120" height="40">
             """
         let host = try Host()
