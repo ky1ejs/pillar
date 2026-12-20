@@ -533,7 +533,9 @@ public actor SyncEngine {
         guard redecode == nil, !Task.isCancelled else { return }
         redecodeCount += 1
         let id = redecodeCount
-        let task = Task(priority: .utility) { await self.runRedecode(id) }
+        // At GRDB's own priority, as `MailStore.fillSearchIndex` runs: its async `read` and `write` hand connections
+        // back at the calling task's priority, so from a lower one a main thread read could wait on it (decision 0065).
+        let task = Task(priority: .userInitiated) { await self.runRedecode(id) }
         redecode = (id, task)
         #if DEBUG
         lastRedecode = task
