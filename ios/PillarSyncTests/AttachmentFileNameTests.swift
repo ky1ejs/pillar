@@ -19,11 +19,12 @@ struct AttachmentFileNameTests {
         (" . . /..", "application/octet-stream", "Attachment"),
         ("..", "application/octet-stream", "Attachment"),
         ("  agenda.pdf  ", "application/pdf", "agenda.pdf"),
+        (".\u{301}x.pdf", "application/pdf", "\u{301}x.pdf"),
     ])
     func separatorsAndLeadingDotsAreStripped(name: String, mimeType: String, safe: String) {
         let result = AttachmentFileName.safe(name, mimeType: mimeType)
         #expect(result == safe)
-        #expect(!result.contains("/") && !result.contains("\\") && !result.hasPrefix("."))
+        #expect(!result.contains("/") && !result.contains("\\") && result.unicodeScalars.first != ".")
     }
 
     /// FR-27: an empty name, or none, gets a name of its own, with its type's extension where Gmail gives a type.
@@ -59,10 +60,22 @@ struct AttachmentFileNameTests {
         #expect(safe.hasSuffix("é.pdf"))
     }
 
+    /// FR-27: a name that is one long grapheme cluster keeps a stem: it is never just its extension, or empty.
+    @Test(arguments: [Self.marks, Self.selectors, Self.selectors + ".pdf"])
+    func oneLongClusterKeepsAStem(name: String) {
+        let safe = AttachmentFileName.safe(name, mimeType: "application/octet-stream")
+        #expect(safe.utf8.count <= AttachmentFileName.maxBytes && safe.unicodeScalars.first == "a")
+        #expect(!(safe as NSString).deletingPathExtension.isEmpty)
+    }
+
+    /// One Character each: a letter with 300 combining marks (APFS takes 31 in a row), or 300 variation selectors.
+    static let marks = "a" + String(repeating: "\u{301}", count: 300)
+    static let selectors = "a" + String(repeating: "\u{FE0F}", count: 300)
+
     /// FR-27: the file a part is opened by is the cache's own file linked under the part's safe name, in a folder
     /// beside it inside the cache's folder, whatever the mail named it. A second request fetches nothing, and
     /// sign-out's cleanup removes it.
-    @Test(arguments: ["../../x", "", "/etc/passwd", ".profile"])
+    @Test(arguments: ["../../x", "", "/etc/passwd", ".profile", Self.marks, Self.selectors, ".\u{301}x.pdf"])
     func theNamedFileStaysInsideTheCachesFolder(name: String) async throws {
         let gmail = FakeGmail()
         let pdf = Data("%PDF-1.4 made-up agenda".utf8)
@@ -86,6 +99,8 @@ struct AttachmentFileNameTests {
         #expect(path.dropFirst(root.count) == ["m1", "3.named", file.lastPathComponent])
         #expect(file.lastPathComponent == AttachmentFileName.safe(stored.filename, mimeType: stored.mimeType))
         #expect(file.pathExtension == "pdf")
+        #expect(!file.deletingPathExtension().lastPathComponent.isEmpty)
+        #expect(file.lastPathComponent.unicodeScalars.first != ".")
         #expect(try Data(contentsOf: file) == pdf)
 
         #expect(try await cache.file(

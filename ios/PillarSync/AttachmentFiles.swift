@@ -15,8 +15,8 @@ public enum AttachmentFileName {
     /// `filename` as one safe path component:
     /// - path separators (`/`, `\`, `:`), control characters and invisible format characters (such as the
     ///   right-to-left override that makes `exe.pdf` read `fdp.exe`) are stripped, but not the joiners (U+200C,
-    ///   U+200D) that emoji and Persian or Indic names need, then surrounding spaces and
-    ///   every leading dot, so the name is never `.`, `..`, a hidden file or a path;
+    ///   U+200D) that emoji and Persian or Indic names need, then surrounding spaces and every leading dot (by
+    ///   scalar, so a dot under a combining mark counts), so the name is never `.`, `..`, a hidden file or a path;
     /// - an empty result is `fallback`;
     /// - when the part's MIME type is a known type and the name's extension isn't of that type (or it has none),
     ///   the type's own extension is added, so the file opens as what Gmail says it is: `x.html` sent as
@@ -24,14 +24,19 @@ public enum AttachmentFileName {
     ///   own extension;
     /// - a name longer than `maxBytes` is cut short before its extension.
     public static func safe(_ filename: String?, mimeType: String) -> String {
+        var marksInARow = 0
         let kept = (filename ?? "").unicodeScalars.filter { scalar in
-            joiners.contains(scalar) || !separators.contains(scalar)
+            guard joiners.contains(scalar) || !separators.contains(scalar)
                 && ![.control, .format, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
+            else { return false }
+            // APFS refuses a name with more than 31 combining marks in a row (EILSEQ); keep at most 30.
+            marksInARow = scalar.properties.canonicalCombiningClass == .notReordered ? 0 : marksInARow + 1
+            return marksInARow <= 30
         }
         var name = String(String.UnicodeScalarView(kept))
         repeat {
             name = name.trimmingCharacters(in: .whitespaces)
-            while name.hasPrefix(".") { name.removeFirst() }
+            while name.unicodeScalars.first == "." { name.unicodeScalars.removeFirst() }
         } while name.first?.isWhitespace == true
         if name.isEmpty { name = fallback }
         return shortened(withTypeExtension(name, mimeType: mimeType))
@@ -55,9 +60,9 @@ public enum AttachmentFileName {
         guard name.utf8.count > maxBytes else { return name }
         let ownExtension = (name as NSString).pathExtension
         let suffix = ownExtension.isEmpty || ownExtension.utf8.count > 20 ? "" : "." + ownExtension
-        var stem = suffix.isEmpty ? name : String(name.dropLast(suffix.count))
-        while stem.utf8.count + suffix.utf8.count > maxBytes { stem.removeLast() }
-        return stem + suffix
+        var stem = name.unicodeScalars.dropLast(suffix.unicodeScalars.count), bytes = String(stem).utf8.count
+        while bytes + suffix.utf8.count > maxBytes { bytes -= UTF8.width(stem.removeLast()) }
+        return (stem.isEmpty ? fallback : String(stem)) + suffix
     }
 }
 
