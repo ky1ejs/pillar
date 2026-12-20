@@ -69,7 +69,10 @@ struct RemoteImagesTests {
     ])
     func aListedHostOrItsSubdomainIsAPixel(url: String) throws {
         #expect(try isPixel(#"<img src="\#(url)" width="600" height="200">"#), "\(url)")
-        #expect(try isPixel(#"<img srcset="https://www.example.com/a.png 1x, \#(url) 2x">"#), "\(url) in srcset")
+        // A srcset ends a URL at whitespace, so a URL broken by a newline isn't one there.
+        if !url.contains("\n") {
+            #expect(try isPixel(#"<img srcset="https://www.example.com/a.png 1x, \#(url) 2x">"#), "\(url) in srcset")
+        }
     }
 
     @Test(arguments: [
@@ -156,7 +159,6 @@ struct RemoteImagesTests {
             *.wild.example
             ^evil\\.example
             bad host.example
-            nodot
             -lead.example
 
             ok-host.example.net
@@ -174,6 +176,7 @@ struct RemoteImagesTests {
         let list = try TrackerHosts.bundled()
         #expect(list.hosts.count >= 15, "\(list.hosts.count) hosts")
         #expect(list.hosts == lines, "A line in the file isn't a plain host, or is there twice")
+        #expect(list.hosts.allSatisfy { $0.contains(".") }, "A one-label host would block a whole top-level domain")
         for broad in ["appspot.com", "amazonaws.com", "cloudfront.net", "googleusercontent.com", "sendgrid.net",
                       "customeriomail.com", "mailchimp.com", "mcusercontent.com", "hubspot.com", "example.com"] {
             #expect(!list.hosts.contains(broad), "\(broad) serves ordinary images too")

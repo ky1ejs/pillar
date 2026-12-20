@@ -94,7 +94,8 @@ struct MailHTMLTests {
     @Test func theHeadSendsNoReferrer() throws {
         let document = MailHTML.document("<p>Hi</p>", trackers: none)
         let referrer = try #require(document.range(of: #"<meta name="referrer" content="no-referrer">"#))
-        #expect(referrer.lowerBound < try #require(document.range(of: "<p>Hi</p>")).lowerBound)
+        let mail = try #require(document.range(of: "<p>Hi</p>"))
+        #expect(referrer.lowerBound < mail.lowerBound)
     }
 
     /// FR-25: the document the web view loads has its likely tracking pixels already out of loading.

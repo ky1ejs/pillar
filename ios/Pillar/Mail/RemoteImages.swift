@@ -3,7 +3,8 @@ import Foundation
 /// The hosts whose images never load (FR-25, decision 0063): mail-sending services' tracking domains, from
 /// `TrackerHosts.txt` beside this file. A host on the list blocks itself and every subdomain of it.
 struct TrackerHosts: Equatable, Sendable {
-    /// Lower-case host names, each made only of letters, digits, `.` and `-`.
+    /// Lower-case host names, each made only of letters, digits, `.` and `-`. A one-label name such as `localhost`
+    /// is allowed (the tests use it); the shipped list has none (`theShippedListHasAtLeastFifteenHosts`).
     let hosts: [String]
 
     /// The list from `text`, a host a line, with `#` comments. A line that isn't a plain host name is skipped, so
@@ -47,7 +48,7 @@ struct TrackerHosts: Equatable, Sendable {
 
     private static func isPlainHost(_ host: String) -> Bool {
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        return labels.count >= 2 && labels.allSatisfy { label in
+        return labels.allSatisfy { label in
             !label.isEmpty && !label.hasPrefix("-") && !label.hasSuffix("-")
                 && label.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
         }
