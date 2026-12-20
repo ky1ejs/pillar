@@ -59,6 +59,13 @@ struct SyncEngineTests {
                   text: Self.fixed, textCharset: "ISO-8859-1", textBytes: Data(Self.fixed.utf8))
     }
 
+    /// Runs `body` at `.userInitiated`, the priority of GRDB's own queues, as the app calls the store. At the default
+    /// priority, a synchronous read after an async write can wait on a connection handed back at that lower one,
+    /// which the Thread Performance Checker reports and `scripts/test-ios` fails on (decision 0065).
+    private func atUserInitiatedPriority(_ body: @escaping @Sendable () async throws -> Void) async throws {
+        try await Task.detached(priority: .userInitiated, operation: body).value
+    }
+
     private func temporaryFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -115,67 +122,73 @@ struct SyncEngineTests {
     /// nothing and leaves every message owed, so mail the sync's reconcile takes out of the inbox with no new body
     /// (m4) is still fetched once, by the pass that sync starts.
     @Test func aPassBeforeTheFullSyncWaitsForIt() async throws {
-        let folder = try temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = try await legacyStore([("t1", "m1", true), ("t2", "m2", false), ("t4", "m4", true)], in: folder)
-        let gmail = FakeGmail()
-        addLegacy(gmail, "m1", thread: "t1", minutes: 1, inInbox: true)
-        addLegacy(gmail, "m2", thread: "t2", minutes: 2, inInbox: false)
-        addLegacy(gmail, "m4", thread: "t4", minutes: 4, inInbox: false)
-        let engine = SyncEngine(client: gmail.client(), store: store)
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let store = try await legacyStore([("t1", "m1", true), ("t2", "m2", false), ("t4", "m4", true)], in: folder)
+            let gmail = FakeGmail()
+            addLegacy(gmail, "m1", thread: "t1", minutes: 1, inInbox: true)
+            addLegacy(gmail, "m2", thread: "t2", minutes: 2, inInbox: false)
+            addLegacy(gmail, "m4", thread: "t4", minutes: 4, inInbox: false)
+            let engine = SyncEngine(client: gmail.client(), store: store)
 
-        try await engine.redecodeStoredText()
-        #expect(gmail.calls.isEmpty)
-        #expect(try text(store, "m2") == Self.garbled)
+            try await engine.redecodeStoredText()
+            #expect(gmail.calls.isEmpty)
+            #expect(try text(store, "m2") == Self.garbled)
 
-        #expect(try await engine.sync() == .full)
-        await engine.waitForRedecode()
-        #expect(try ["m1", "m2", "m4"].map { try text(store, $0) } == [Self.fixed, Self.fixed, Self.fixed])
-        #expect(calls(gmail, "messages/m1") == 0 && calls(gmail, "messages/m2") == 1 && calls(gmail, "messages/m4") == 1)
+            #expect(try await engine.sync() == .full)
+            await engine.waitForRedecode()
+            #expect(try ["m1", "m2", "m4"].map { try text(store, $0) } == [Self.fixed, Self.fixed, Self.fixed])
+            #expect(calls(gmail, "messages/m1") == 0 && calls(gmail, "messages/m2") == 1 && calls(gmail, "messages/m4") == 1)
+        }
     }
 
     /// FR-27: the pass is bounded and resumable. It works one batch per store transaction; one cut short by a
     /// network failure keeps the batches it stored, and the next call carries on with the messages still owed
     /// without fetching the stored ones again.
     @Test func aPassCutShortCarriesOnWithTheMessagesLeft() async throws {
-        let folder = try temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = try await legacyStore([("t2", "m2", false), ("t3", "m3", false), ("t4", "m4", false)], in: folder)
-        let gmail = FakeGmail()
-        for (index, id) in ["2", "3", "4"].enumerated() {
-            addLegacy(gmail, "m\(id)", thread: "t\(id)", minutes: index, inInbox: false)
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let store = try await legacyStore([("t2", "m2", false), ("t3", "m3", false), ("t4", "m4", false)], in: folder)
+            let gmail = FakeGmail()
+            for (index, id) in ["2", "3", "4"].enumerated() {
+                addLegacy(gmail, "m\(id)", thread: "t\(id)", minutes: index, inInbox: false)
+            }
+            gmail.goOffline(paths: ["messages/m3"])
+            let engine = SyncEngine(client: gmail.client(), store: store, redecodeBatchSize: 1)
+
+            #expect(try await engine.sync() == .full)
+            await engine.waitForRedecode()
+            // Batches go in id order: m2 is stored, m3 fails on the network, and the pass stops before m4.
+            #expect(try ["m2", "m3", "m4"].map { try text(store, $0) } == [Self.fixed, Self.garbled, Self.garbled])
+            #expect(calls(gmail, "messages/m4") == 0)
+
+            gmail.goOnline()
+            try await engine.redecodeStoredText()
+            #expect(try ["m2", "m3", "m4"].map { try text(store, $0) } == [Self.fixed, Self.fixed, Self.fixed])
+            #expect(calls(gmail, "messages/m2") == 1)
         }
-        gmail.goOffline(paths: ["messages/m3"])
-        let engine = SyncEngine(client: gmail.client(), store: store, redecodeBatchSize: 1)
-
-        #expect(try await engine.sync() == .full)
-        await engine.waitForRedecode()
-        // Batches go in id order: m2 is stored, m3 fails on the network, and the pass stops before m4.
-        #expect(try ["m2", "m3", "m4"].map { try text(store, $0) } == [Self.fixed, Self.garbled, Self.garbled])
-        #expect(calls(gmail, "messages/m4") == 0)
-
-        gmail.goOnline()
-        try await engine.redecodeStoredText()
-        #expect(try ["m2", "m3", "m4"].map { try text(store, $0) } == [Self.fixed, Self.fixed, Self.fixed])
-        #expect(calls(gmail, "messages/m2") == 1)
     }
 
     /// Sign-out's `cancel()` stops the pass: a batch whose fetch was in flight stores nothing.
     @Test func cancelStopsThePass() async throws {
-        let folder = try temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = try await legacyStore([("t2", "m2", false)], in: folder)
-        let gmail = FakeGmail()
-        addLegacy(gmail, "m2", thread: "t2", minutes: 2, inInbox: false)
-        let fetch = gmail.hold("messages/m2")
-        let engine = SyncEngine(client: gmail.client(), store: store)
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let store = try await legacyStore([("t2", "m2", false)], in: folder)
+            let gmail = FakeGmail()
+            addLegacy(gmail, "m2", thread: "t2", minutes: 2, inInbox: false)
+            let fetch = gmail.hold("messages/m2")
+            let engine = SyncEngine(client: gmail.client(), store: store)
 
-        #expect(try await engine.sync() == .full)
-        await fetch.arrived()
-        await engine.cancel()
-        fetch.open()
-        await engine.waitForRedecode()
-        #expect(try text(store, "m2") == Self.garbled)
+            #expect(try await engine.sync() == .full)
+            await fetch.arrived()
+            await engine.cancel()
+            fetch.open()
+            await engine.waitForRedecode()
+            #expect(try text(store, "m2") == Self.garbled)
+        }
     }
 
     /// The invariant, checked against the fake's mailbox after a finished sync: the store shows in the inbox exactly
