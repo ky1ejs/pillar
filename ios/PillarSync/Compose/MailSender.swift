@@ -22,8 +22,8 @@ public protocol MailSender: Sendable {
 /// A mail Gmail has taken.
 public struct SentMail: Sendable, Equatable {
     /// Gmail's id of the sent message.
-    // periphery:ignore - compose (PILLAR-130) needs only `fromCheck`; the send service's tests read the ids, and
-    // reply and forward (PILLAR-131, 132), which send into a thread, are their first callers in the app.
+    // periphery:ignore - compose, reply and forward (PILLAR-130, 131) need only `fromCheck`: a reply names its
+    // thread before the send, so nothing in the app reads the ids back yet. The send service's tests read them.
     public var messageID: String
     /// Gmail's id of the thread it is in: the reply's thread, or a new one.
     // periphery:ignore - as `messageID`.

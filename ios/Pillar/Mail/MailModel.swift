@@ -184,6 +184,15 @@ final class MailModel {
         ComposeModel(store: store, sender: sender, drafts: drafts, draft: draft)
     }
 
+    /// A Reply, Reply All or Forward of `item`, filled in by `ReplyRules` from the store alone, so it opens offline.
+    func reply(_ kind: Draft.Kind, to item: ThreadMessage) -> ComposeModel {
+        let addresses = (try? store.sendableAddresses()) ?? []
+        let draft = ReplyRules.draft(kind, to: item.message, parts: item.bodyParts, addresses: addresses)
+        return ComposeModel(
+            store: store, sender: sender, drafts: drafts, prefilled: draft,
+            pickFrom: { ReplyRules.from(item.message, addresses: $0) })
+    }
+
     /// The sign-out hook: stops any sync and deletes the account's mail, the draft with it. Safe to run more than
     /// once.
     func eraseAll() async {

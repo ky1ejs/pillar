@@ -7,8 +7,8 @@ import Synchronization
 /// screenshots and the fake-data mode. Nothing leaves the process. Every person in it is made up, on example.com.
 ///
 /// Modes (`--pillar-fake-gmail=<mode>`):
-/// - `fixture`: four inbox threads, one of them a conversation with a reply and one an HTML newsletter. The receipt
-///   has two attachments, a text file and a PNG image, and the newsletter an inline logo it shows by `cid:`, whose
+/// - `fixture`: five inbox threads, one of them a conversation with a reply, one an HTML newsletter and one a mail
+///   sent to the account's alias, for a reply's From (FR-22). The receipt has two attachments, a text file and a PNG image, and the newsletter an inline logo it shows by `cid:`, whose
 ///   bytes `messages.attachments.get` serves.
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
 /// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
@@ -93,6 +93,12 @@ final class FakeGmailServer: Sendable {
         current.withLock { $0 }?.sent.withLock { $0.map(\.raw) } ?? []
     }
 
+    /// The thread the current server put its last sent mail in, with that mail's raw bytes: the thread the send named,
+    /// or a new `t-sent-<n>` when it named none.
+    static var lastSent: (thread: String, raw: Data)? {
+        current.withLock { $0 }?.sent.withLock { $0.last.map { ($0.mail.thread, $0.raw) } }
+    }
+
     /// The message ids of the current server's `messages.attachments.get` requests, in order, each counted when it
     /// arrives, whether or not the mode answers it.
     static var attachmentRequests: [String] {
@@ -132,6 +138,8 @@ final class FakeGmailServer: Sendable {
         var attachments: [Attachment] = []
         /// The `Message-ID` header's value; nil for `<id@mail.example.com>`.
         var messageID: String?
+        /// The `References` header's value, if it has one.
+        var references: String?
 
         /// Gmail's snippets are text, with entities escaped.
         var snippet: String {
@@ -190,6 +198,13 @@ final class FakeGmailServer: Sendable {
              attachments: [Attachment(
                 partID: "2", id: "att-news-logo", mimeType: "image/png", filename: "logo.png", bytes: logo,
                 contentID: "logo.hollow-lane@example.com")]),
+        // Sent to the alias, with a thread before it: a reply goes from the alias (FR-22) and carries this mail's
+        // `References` with its `Message-ID` after them.
+        Mail(id: "m-alias-1", thread: "t-alias", minutesAgo: 60 * 3, from: "Ada Fernsby <ada@example.com>",
+             to: "Sam at Work <sam.alias@example.com>", cc: "Bruno Quill <bruno@example.com>",
+             subject: "Plans for the spring fair", labels: ["INBOX"],
+             plain: "Could you send me the stall list by Thursday?\nThe hall needs it a week ahead.\n\nAda",
+             references: "<plans-0@mail.example.com>"),
         Mail(id: "m-garden-1", thread: "t-garden", minutesAgo: 60 * 26, from: "Cleo Marsh <cleo@example.com>",
              to: "Garden Club <garden@example.com>", subject: "Garden club minutes",
              labels: ["INBOX"],
@@ -402,6 +417,7 @@ final class FakeGmailServer: Sendable {
                        ["name": "Subject", "value": mail.subject],
                        ["name": "Message-ID", "value": messageIDHeader(mail)]]
         if let cc = mail.cc { headers.append(["name": "Cc", "value": cc]) }
+        if let references = mail.references { headers.append(["name": "References", "value": references]) }
         func part(_ id: String, _ type: String, _ text: String) -> [String: Any] {
             ["partId": id, "mimeType": type, "body": ["size": text.utf8.count, "data": base64URL(Data(text.utf8))]]
         }
