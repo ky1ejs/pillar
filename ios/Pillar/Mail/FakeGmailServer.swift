@@ -175,8 +175,8 @@ final class FakeGmailServer: Sendable {
              to: "Ada Fernsby <ada@example.com>, Sam Tester <sam@example.com>", subject: "Re: Lunch on Friday",
              labels: ["INBOX", "UNREAD"],
              html: "<div><p>Count me in.</p><p>I&#39;ll book a table for <b>three</b> at 12:15.</p></div>"),
-        // An HTML newsletter (FR-25, FR-26): its remote image and stylesheet must never load, and its script must
-        // never run, so the thread reads the same with or without them.
+        // An HTML newsletter (FR-25, FR-26): its tracking pixel, declared 1 by 1, and its remote stylesheet must
+        // never load, and its script must never run, so the thread reads the same with or without them.
         Mail(id: "m-news-1", thread: "t-news", minutesAgo: 60 * 5, from: "Hollow Lane Gazette <news@example.com>",
              to: "sam@example.com", subject: "This week on Hollow Lane",
              labels: ["INBOX"],

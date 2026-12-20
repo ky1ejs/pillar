@@ -45,8 +45,10 @@ struct MailNavigationTests {
 }
 
 struct MailHTMLTests {
+    private let none = TrackerHosts([])
+
     @Test func thePolicyComesBeforeTheMail() throws {
-        let document = MailHTML.document("<p>Hi</p>")
+        let document = MailHTML.document("<p>Hi</p>", trackers: none)
         let policy = try #require(document.range(of: "Content-Security-Policy"))
         let mail = try #require(document.range(of: "<p>Hi</p>"))
         #expect(policy.lowerBound < mail.lowerBound)
@@ -54,7 +56,7 @@ struct MailHTMLTests {
     }
 
     @Test func aDoctypeStaysFirst() {
-        let document = MailHTML.document("\n  <!DOCTYPE html><html><body>Hi</body></html>")
+        let document = MailHTML.document("\n  <!DOCTYPE html><html><body>Hi</body></html>", trackers: none)
         #expect(document.hasPrefix("<!DOCTYPE html><meta http-equiv=\"Content-Security-Policy\""))
         #expect(document.hasSuffix("<html><body>Hi</body></html>"))
     }
@@ -67,7 +69,7 @@ struct MailHTMLTests {
         ]
         for tag in tags {
             #expect(MailHTML.withoutViewport("<head>\(tag)</head><p>Hi</p>") == "<head></head><p>Hi</p>", "\(tag)")
-            let document = MailHTML.document("<head>\(tag)</head><p>Hi</p>")
+            let document = MailHTML.document("<head>\(tag)</head><p>Hi</p>", trackers: none)
             #expect(document.components(separatedBy: "name=\"viewport\"").count == 2, "\(document)")
         }
         let kept = #"<meta name="viewportish"><meta content="name=viewport" name="author"><p>viewport</p>"#
@@ -77,16 +79,72 @@ struct MailHTMLTests {
     /// A crafted mail can't freeze the app on open: 128 KB of `<meta` with no `>` is stripped in linear time.
     @Test func craftedMetaTagsTakeLinearTime() {
         let crafted = String(repeating: "<meta a ", count: 16_000) + "viewport"
-        let time = ContinuousClock().measure { #expect(MailHTML.document(crafted).hasSuffix(crafted)) }
+        let time = ContinuousClock().measure { #expect(MailHTML.document(crafted, trackers: none).hasSuffix(crafted)) }
         #expect(time < .milliseconds(500), "\(time)")
     }
 
-    @Test func thePolicyAllowsNoScriptAndNothingRemote() {
-        let policy = MailHTML.contentSecurityPolicy
-        #expect(policy.hasPrefix("default-src 'none'"))
-        #expect(!policy.contains("script-src"))
-        #expect(!policy.contains("http"))
-        #expect(!policy.contains("*"))
+    /// FR-25, FR-26: the one policy every mail gets. No script, frame, form or base URL; nothing remote but
+    /// images, and those over https only.
+    @Test func thePolicyAllowsNoScriptAndOnlyHTTPSImages() {
+        #expect(MailHTML.contentSecurityPolicy == "default-src 'none'; style-src 'unsafe-inline'; "
+            + "img-src data: cid: https:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'")
+    }
+
+    /// FR-25: image requests send no referrer.
+    @Test func theHeadSendsNoReferrer() throws {
+        let document = MailHTML.document("<p>Hi</p>", trackers: none)
+        let referrer = try #require(document.range(of: #"<meta name="referrer" content="no-referrer">"#))
+        let mail = try #require(document.range(of: "<p>Hi</p>"))
+        #expect(referrer.lowerBound < mail.lowerBound)
+    }
+
+    /// FR-25: the document the web view loads has its likely tracking pixels already out of loading.
+    @Test func theDocumentHasItsPixelsTakenOut() {
+        let document = MailHTML.document(
+            #"<img src="https://a.example.com/p.gif" width="1" height="1"><img src="https://a.example.com/r.png">"#,
+            trackers: none)
+        #expect(document.contains(#"data-pillar-src="https://a.example.com/p.gif""#))
+        #expect(document.contains(#"<img src="https://a.example.com/r.png">"#))
+    }
+
+    /// FR-25: cutting the mail's viewport tag can't join the halves of a tag into a pixel the filter never read.
+    @Test func aViewportTagSplicedIntoAnImgDoesNotHideAPixel() {
+        let document = MailHTML.document(
+            #"<im<meta name="viewport">g src="https://a.example.com/p.gif" width="1" height="1">"#, trackers: none)
+        #expect(!document.contains(#" src="https://a.example.com/p.gif""#), "\(document)")
+    }
+
+    /// The rule list: everything with an authority blocked, https images let through, then each tracker host and
+    /// its subdomains blocked again.
+    @Test func theRulesBlockTrackersAfterLettingHTTPSImagesThrough() throws {
+        let json = MailHTML.rules(trackers: TrackerHosts(["t.example.com", "pixel.example"]))
+        let rules = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+        let filters = rules.map { ($0["trigger"] as? [String: Any])?["url-filter"] as? String }
+        let actions = rules.map { ($0["action"] as? [String: Any])?["type"] as? String }
+        #expect(filters == ["^[a-z0-9+.-]+://", "^https://", #"^[a-z0-9+.-]+://([^/]*[.@])?t\.example\.com\.?[:/]"#,
+                            #"^[a-z0-9+.-]+://([^/]*[.@])?pixel\.example\.?[:/]"#])
+        #expect(actions == ["block", "ignore-previous-rules", "block", "block"])
+        #expect((rules[1]["trigger"] as? [String: Any])?["resource-type"] as? [String] == ["image"])
+    }
+
+    /// The patterns mean what they say, read as the regular expressions WebKit reads them as.
+    @Test func aTrackerPatternMatchesTheHostAndItsSubdomainsOnly() throws {
+        let json = MailHTML.rules(trackers: TrackerHosts(["t.example.com"]))
+        let rules = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+        let pattern = try #require((rules[2]["trigger"] as? [String: Any])?["url-filter"] as? String)
+        let regex = try NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+        func matches(_ url: String) -> Bool {
+            regex.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)) != nil
+        }
+        for url in ["https://t.example.com/o.gif", "http://t.example.com:8443/o", "https://a.b.t.example.com/",
+                    "https://user@t.example.com/", "HTTPS://T.EXAMPLE.COM/o", "https://t.example.com./o.gif",
+                    "https://a.t.example.com.:8443/o", "HTTPS://T.EXAMPLE.COM./o"] {
+            #expect(matches(url), "\(url)")
+        }
+        for url in ["https://nott.example.com/", "https://t.example.com.evil.example/", "https://example.com/t.example.com/",
+                    "https://www.example.com/?u=t.example.com/"] {
+            #expect(!matches(url), "\(url)")
+        }
     }
 }
 
@@ -172,17 +230,18 @@ struct MailWebPageTests {
         #expect(page.webView.title == "Original")
     }
 
-    /// FR-25: nothing in a mail reaches the network. A listener in this process serves a pixel; a mail asks for it
-    /// over http and https from an image, a CSS `url()`, a stylesheet `<link>`, a prefetch, a font, a frame, an
-    /// audio element and a refresh, and the listener sees no connection. The same markup in a web view without the
-    /// locks does reach it, so the listener can see the web view's requests.
+    /// FR-25: nothing in a mail but an https image reaches the network. A listener in this process serves a
+    /// pixel; a mail asks for it over http and https from a stylesheet `<link>`, CSS `@import`, a prefetch, a
+    /// preload, an icon, a font, a frame, an audio element, a video and its poster, an object and a refresh, and
+    /// over http from every kind of image, and the listener sees no connection. The same markup in a web view
+    /// without the locks does reach it, so the listener can see the web view's requests.
     ///
     /// FR-27: the mail also shows an inline image by `cid:`, which loads from the app with remote content still
     /// blocked.
     @Test func remoteContentIsBlocked() async throws {
         let listener = try await PixelListener()
         defer { listener.stop() }
-        let html = Self.remoteMail(port: listener.port)
+        let html = Self.remoteMail(port: listener.port, httpsImages: false)
         let mail = InlineFixture.html + html
 
         let host = try Host()
@@ -217,7 +276,7 @@ struct MailWebPageTests {
         let script = "<script>fetch('\(base)/script'); new Image().src = '\(base)/script.png'</script>"
         let body = name.hasSuffix(".svg")
             ? "<svg xmlns='http://www.w3.org/2000/svg'><image href='\(base)/svg.png' width='9' height='9'/>\(script)</svg>"
-            : Self.remoteMail(port: listener.port) + script
+            : Self.remoteMail(port: listener.port, httpsImages: true) + script
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -232,6 +291,148 @@ struct MailWebPageTests {
         try await Task.sleep(for: .seconds(3))
         #expect(preview.currentPreviewItem != nil, "Quick Look didn't take the file")
         #expect(listener.connections == 0, "Quick Look made \(listener.connections) connection(s)")
+    }
+
+    /// FR-25, as Kyle changed it on 2026-12-20 (PILLAR-D55, B): a mail's remote images load over https when it
+    /// opens, with no tap, from an `<img>`, `srcset`, `<picture>`, an inline style's `url()` and a table
+    /// `background`, each at its own listener. Its likely tracking pixels make no request: one declared 1 by 1, a
+    /// hidden one, and images at a tracker host (the test's list names the tracker listener's host, `localhost`),
+    /// named by `<img>`, `srcset`, CSS `url()` and `background`, also with the host's trailing dot (`localhost.`) and in
+    /// upper case. Nor does an `http` image.
+    ///
+    /// The listeners don't speak TLS, so a connection is the proof the web view asked: no test shows a remote
+    /// image's pixels.
+    @Test func httpsImagesLoadAndLikelyTrackingPixelsDont() async throws {
+        let kinds = ["img", "srcset", "picture", "style", "background"]
+        var real: [String: PixelListener] = [:]
+        for kind in kinds { real[kind] = try await PixelListener() }
+        let pixel = try await PixelListener(), hidden = try await PixelListener()
+        let tracker = try await PixelListener(), http = try await PixelListener()
+        let all = Array(real.values) + [pixel, hidden, tracker, http]
+        defer { all.forEach { $0.stop() } }
+        func at(_ listener: PixelListener?, _ path: String, host: String = "127.0.0.1") -> String {
+            "https://\(host):\(listener!.port)/\(path)"
+        }
+        let trackerURL = { (path: String) in at(tracker, path, host: "localhost") }
+        let html = """
+            <p id="t">Hello</p>
+            <img src="\(at(real["img"], "real.png"))" width="120" height="40" alt="Real">
+            <img srcset="\(at(real["srcset"], "srcset.png")) 1x">
+            <picture><source srcset="\(at(real["picture"], "source.png"))"><img alt=""></picture>
+            <div style="background-image: url('\(at(real["style"], "style.png"))'); height: 20px">Styled</div>
+            <table background="\(at(real["background"], "table.png"))"><tr><td>Cell</td></tr></table>
+            <img src="\(at(pixel, "open.gif"))" width="1" height="1" alt="">
+            <img src="\(at(hidden, "hidden.gif"))" style="display:none" width="300" height="100">
+            <img src="\(trackerURL("t.png"))" width="600" height="200" alt="Banner">
+            <img srcset="\(trackerURL("t2.png")) 2x">
+            <div style="background: url(\(trackerURL("t3.png")))">Tracked</div>
+            <table background="\(trackerURL("t4.png"))"><tr><td>Cell</td></tr></table>
+            <div style="background: url(\(at(tracker, "t5.png", host: "localhost.")))">Dotted</div>
+            <table background="\(at(tracker, "t6.png", host: "LOCALHOST."))"><tr><td>Dotted cell</td></tr></table>
+            <img src="http://127.0.0.1:\(http.port)/plain.png" width="120" height="40">
+            """
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts(["localhost"]))
+        host.show(page.webView)
+        // The listeners never finish a TLS handshake, so the load isn't awaited; the images' connections are.
+        let loading = Task { try await page.load(html) }
+        #expect(await page.shows("Hello"), "The mail didn't show")
+        for kind in kinds {
+            #expect(await eventually { real[kind]!.connections > 0 }, "The \(kind) image made no connection")
+        }
+        try await Task.sleep(for: .seconds(2))
+        #expect(pixel.connections == 0, "The 1 by 1 pixel made \(pixel.connections) connection(s)")
+        #expect(hidden.connections == 0, "The hidden image made \(hidden.connections) connection(s)")
+        #expect(tracker.connections == 0, "The tracker host's images made \(tracker.connections) connection(s)")
+        #expect(http.connections == 0, "The http image made \(http.connections) connection(s)")
+        all.forEach { $0.stop() }
+        _ = await loading.result
+
+        // The control: with no tracker list, the same mail does reach the tracker listener, so `localhost` is
+        // reachable and the list is what kept it away.
+        let control = try await PixelListener()
+        defer { control.stop() }
+        let unlisted = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        host.show(unlisted.webView)
+        let controlLoad = Task {
+            try await unlisted.load("<img src='https://localhost:\(control.port)/t.png' width='600' height='200'>")
+        }
+        #expect(await eventually { control.connections > 0 }, "localhost was never reached")
+        control.stop()
+        _ = await controlLoad.result
+    }
+
+    /// FR-25: a mail shows before its remote images arrive. An image host that takes the connection and never
+    /// answers holds up neither the mail's text nor its height.
+    @Test func anImageHostThatNeverAnswersHoldsUpNothing() async throws {
+        let silent = try await PixelListener(answers: false)
+        defer { silent.stop() }
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { heights.last = $0 }
+        host.show(page.webView)
+        let paragraphs = (1...30).map { "<p>Paragraph \($0) of a mail with a slow image.</p>" }.joined()
+        let loading = Task {
+            try await page.load("<p id='t'>Hello</p><img src='https://127.0.0.1:\(silent.port)/slow.png' "
+                + "width='300' height='100'>" + paragraphs)
+        }
+        #expect(await eventually { silent.connections > 0 }, "The image was never asked for")
+        #expect(await page.shows("Hello"), "The text waited for the image")
+        #expect(await eventually { heights.last > 800 }, "The height waited for the image: \(heights.last)")
+        #expect(page.webView.isLoading, "The image answered after all, so this tested nothing")
+        silent.stop()
+        _ = await loading.result
+    }
+
+    /// FR-25, FR-27: the fit to width (decision 0060) is worked out again once the mail's images have loaded, as
+    /// after any load. The mail is shown at full size while its one image is held; the image, 900 pixels wide with
+    /// its `max-width` lifted, then arrives and the page is zoomed out to fit it. A `cid:` image stands in for a
+    /// remote one, whose listener can't answer over TLS: both end the same load, which is what measures again.
+    @Test func theFitIsWorkedOutAgainOnceImagesLoad() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let wide = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 60), format: format).pngData { context in
+            UIColor.gray.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 900, height: 60))
+        }
+        let cache = CountingCache(remote: ["2": wide], network: .held)
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(
+            open: { _ in },
+            images: MailImages(messageID: InlineFixture.messageID, parts: InlineFixture.parts, cache: cache))
+        let heights = Heights()
+        page.onHeight = { height in
+            heights.all.append(height)
+            page.webView.frame.size.height = height
+        }
+        host.show(page.webView)
+        let paragraphs = (1...10).map { "<p>Paragraph \($0) of a mail with a wide banner.</p>" }.joined()
+        let loading = Task {
+            try await page.load("<p id='t'>Hello</p><img src='cid:\(InlineFixture.contentID)' alt='' "
+                + "style='max-width:none'>" + paragraphs)
+        }
+        #expect(await page.shows("Hello"), "The text waited for the image")
+        #expect(await eventually { !heights.all.isEmpty }, "The mail was never measured")
+        try await Task.sleep(for: .seconds(1))
+        #expect(page.webView.pageZoom == 1, "Zoomed before the image arrived: \(page.webView.pageZoom)")
+        await cache.release()
+        _ = await loading.result
+        let view = page.webView.bounds.width
+        #expect(await eventually { abs(page.webView.pageZoom - view / 900) < 0.02 },
+                "Zoom \(page.webView.pageZoom) after the image loaded, view \(view)")
+    }
+
+    /// FR-25: the web view keeps nothing between mails, and runs none of a mail's script.
+    @Test func theWebViewKeepsNothingAndRunsNoScript() {
+        let page = MailWebPage(open: { _ in })
+        let configuration = page.webView.configuration
+        #expect(!configuration.websiteDataStore.isPersistent)
+        #expect(!configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        #expect(!configuration.preferences.javaScriptCanOpenWindowsAutomatically)
     }
 
     /// The web view is as tall as the mail and never scrolls inside, so the thread's scroll view scrolls it.
@@ -510,10 +711,19 @@ struct MailWebPageTests {
 
     fileprivate static let text = "String(document.getElementById('t') && document.getElementById('t').textContent)"
 
-    /// Every way a mail can name a remote resource, each over http and https, at the listener.
-    private static func remoteMail(port: UInt16) -> String {
+    /// Every way a mail can name a remote resource, each over http and https, at the listener. The image kinds are
+    /// over http only unless `httpsImages`, since a mail's https images now load (FR-25, decision 0063).
+    private static func remoteMail(port: UInt16, httpsImages: Bool) -> String {
         ["http", "https"].map { scheme in
             let base = "\(scheme)://127.0.0.1:\(port)"
+            let images = scheme == "http" || httpsImages ? """
+                <style>.bg\(scheme) { background-image: url("\(base)/background.png"); }</style>
+                <div class="bg\(scheme)">Remote pixel ahead.</div>
+                <img src="\(base)/image.png" width="40" height="30">
+                <img srcset="\(base)/srcset.png 2x">
+                <picture><source srcset="\(base)/source.png"><img alt=""></picture>
+                <table background="\(base)/table.png"><tr><td>Cell</td></tr></table>
+                """ : ""
             return """
                 <link rel="stylesheet" href="\(base)/style.css">
                 <link rel="prefetch" href="\(base)/prefetch.png">
@@ -523,17 +733,16 @@ struct MailWebPageTests {
                 <style>
                   @import url("\(base)/import.css");
                   @font-face { font-family: Remote\(scheme); src: url("\(base)/font.woff"); }
-                  .bg\(scheme) { background-image: url("\(base)/background.png"); font-family: Remote\(scheme); }
+                  .font\(scheme) { font-family: Remote\(scheme); }
                 </style>
-                <div class="bg\(scheme)">Remote pixel ahead.</div>
+                <p class="font\(scheme)">Remote font ahead.</p>
                 <img src="\(base)/pixel.png" width="1" height="1">
-                <img srcset="\(base)/srcset.png 2x">
-                <picture><source srcset="\(base)/source.png"><img alt=""></picture>
-                <table background="\(base)/table.png"><tr><td>Cell</td></tr></table>
+                \(images)
                 <iframe src="\(base)/frame.html"></iframe>
                 <audio src="\(base)/audio.mp3" autoplay></audio>
-                <video poster="\(base)/poster.png"></video>
+                <video poster="\(base)/poster.png"><source src="\(base)/video.mp4"></video>
                 <object data="\(base)/object.svg"></object>
+                <form action="\(base)/form"><input name="q" value="x"></form>
                 """
         }.joined()
     }
@@ -589,15 +798,20 @@ private final class PixelListener: Sendable {
         let value = Mutex(0)
     }
 
-    init() async throws {
+    /// `answers`: whether each connection is answered with the pixel, or taken and left waiting for ever.
+    init(answers: Bool = true) async throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: parameters)
         self.listener = listener
-        let count = self.count
+        let count = self.count, waiting = self.waiting
         listener.newConnectionHandler = { connection in
             count.value.withLock { $0 += 1 }
             connection.start(queue: .global())
+            guard answers else {
+                waiting.value.withLock { $0.append(connection) }
+                return
+            }
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { _, _, _, _ in
                 let gif = Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")!
                 let head = "HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nContent-Length: \(gif.count)\r\n"
@@ -618,7 +832,20 @@ private final class PixelListener: Sendable {
         port = try #require(listener.port?.rawValue)
     }
 
-    func stop() { listener.cancel() }
+    func stop() {
+        listener.cancel()
+        waiting.value.withLock { open in
+            open.forEach { $0.cancel() }
+            open.removeAll()
+        }
+    }
+
+    /// Connections left waiting, to end when the listener stops.
+    private let waiting = Waiting()
+
+    private final class Waiting: Sendable {
+        let value = Mutex<[NWConnection]>([])
+    }
 }
 
 extension WKWebView {

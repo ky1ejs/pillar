@@ -1,33 +1,54 @@
+import CryptoKit
 import PillarStore
 import PillarSync
 import SwiftUI
 import UIKit
 import WebKit
 
-/// A message's HTML as the web view loads it, and the two locks that keep it off the network (decision 0054).
+/// A message's HTML as the web view loads it, and the locks on what it may load (decisions 0054 and 0063).
 ///
-/// FR-25: nothing in a mail makes a request. A content rule list blocks every load with a `scheme://` URL (http,
-/// https, ws, ftp, file) before it starts, and a content security policy put in front of the mail allows nothing
-/// but inline styles and `data:` URLs. FR-26: content JavaScript is off for the web view, and the policy allows no
-/// script either. A later task that loads remote content on a tap (PILLAR-122) swaps both for that one message.
-/// FR-27: inline images load from `cid:` URLs, which the app answers from the message's own parts
-/// (`MailImageSchemeHandler`), never from the network.
+/// FR-25: a mail's remote images load over https when it opens, with no tap, except likely tracking pixels, and
+/// nothing else in a mail makes a request. `RemoteImages.filter` takes the pixels out of loading before the markup
+/// reaches the web view: an image declared 1 by 1 or smaller, a hidden one, and one at a tracker host
+/// (`TrackerHosts.txt`). A content rule list blocks every load with a `scheme://` URL (http, https, ws, ftp, file)
+/// but https images, and every image at a tracker host however the mail names it. A content security policy put in
+/// front of the mail allows inline styles, `data:` URLs, and images from `cid:` and https only. FR-26: content
+/// JavaScript is off for the web view, and the policy allows no script either. FR-27: inline images load from `cid:`
+/// URLs, which the app answers from the message's own parts (`MailImageSchemeHandler`), never from the network.
 enum MailHTML {
-    /// The policy every mail is loaded under: no script, no frame, no form, no remote anything. Images may also come
-    /// from `cid:`, the message's own parts.
+    /// The policy every mail is loaded under, the same for every mail: no script, no frame, no form, no base URL,
+    /// and nothing remote but images over https. Images may also come from `cid:`, the message's own parts.
     static let contentSecurityPolicy = [
-        "default-src 'none'", "style-src 'unsafe-inline'", "img-src data: cid:", "font-src data:", "media-src data:",
-        "form-action 'none'", "base-uri 'none'",
+        "default-src 'none'", "style-src 'unsafe-inline'", "img-src data: cid: https:", "font-src data:",
+        "media-src data:", "form-action 'none'", "base-uri 'none'",
     ].joined(separator: "; ")
 
-    /// The content rule list: block every load whose URL has an authority (`scheme://`). The mail itself is
-    /// `about:blank`, and `data:` and `cid:` URLs have none, so they still load.
-    static let blockingRules = #"[{"trigger":{"url-filter":"^[a-z0-9+.-]+://"},"action":{"type":"block"}}]"#
+    /// The content rule list for a tracker list, in WebKit's JSON. In order, later rules winning: block every load
+    /// whose URL has an authority (`scheme://`); let https images through; block every load at a tracker host or a
+    /// subdomain of one. The mail itself is `about:blank`, and `data:` and `cid:` URLs have no authority, so they
+    /// still load.
+    static func rules(trackers: TrackerHosts) -> String {
+        var rules = [
+            #"{"trigger":{"url-filter":"^[a-z0-9+.-]+://"},"action":{"type":"block"}}"#,
+            #"{"trigger":{"url-filter":"^https://","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}"#,
+        ]
+        // A host's name, after any subdomain or user name, and before its port or path, with or without the DNS
+        // root's trailing dot (`t.example.com.`), which WebKit keeps in the URL it matches. Hosts are only letters,
+        // digits, dots and hyphens (`TrackerHosts`), so escaping the dots is all the pattern needs. WebKit matches
+        // URL filters without regard to case.
+        rules += trackers.hosts.map { host in
+            let pattern = #"^[a-z0-9+.-]+://([^/]*[.@])?"# + host.replacingOccurrences(of: ".", with: #"\\."#)
+                + #"\\.?[:/]"#
+            return #"{"trigger":{"url-filter":""# + pattern + #""},"action":{"type":"block"}}"#
+        }
+        return "[" + rules.joined(separator: ",") + "]"
+    }
 
-    /// What goes in front of a mail's own markup: the policy, no DNS prefetch, a page as wide as the screen, light
-    /// colours (the mail's own colours assume a light page), and images no wider than the page.
+    /// What goes in front of a mail's own markup: the policy, no referrer, no DNS prefetch, a page as wide as the
+    /// screen, light colours (the mail's own colours assume a light page), and images no wider than the page.
     private static let head = """
         <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">\
+        <meta name="referrer" content="no-referrer">\
         <meta http-equiv="x-dns-prefetch-control" content="off">\
         <meta name="viewport" content="width=device-width, initial-scale=1">\
         <meta name="color-scheme" content="light">\
@@ -35,11 +56,13 @@ enum MailHTML {
         img{max-width:100%;height:auto}</style>
         """
 
-    /// The document the web view loads for a mail's HTML: `head` first, so the policy is in force before any of
-    /// the mail's own markup is parsed. A doctype stays first, so the mail keeps the mode it asked for. The mail's
-    /// own viewport tags are taken out, so the app's wins and the page is always as wide as the view (decision 0060).
-    static func document(_ html: String) -> String {
-        let html = withoutViewport(html)
+    /// The document the web view loads for a mail's HTML: its likely tracking pixels taken out of loading
+    /// (`RemoteImages.filter`, run on the markup left once the viewport tags are cut, so a cut can't join halves the filter
+    /// read apart), and `head` first, so the policy is in force before any of the mail's own markup is
+    /// parsed. A doctype stays first, so the mail keeps the mode it asked for. The mail's own viewport tags are taken
+    /// out, so the app's wins and the page is always as wide as the view (decision 0060).
+    static func document(_ html: String, trackers: TrackerHosts) -> String {
+        let html = RemoteImages.filter(withoutViewport(html), trackers: trackers)
         let start = html.drop { $0.isWhitespace }
         if start.prefix(9).lowercased() == "<!doctype", let end = start.firstIndex(of: ">") {
             let after = start.index(after: end)
@@ -204,6 +227,8 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// mail another way instead of leaving a blank view.
     var onGiveUp: (() -> Void)?
     private let open: @MainActor (URL) -> Void
+    /// The tracker hosts whose images never load, or nil for the list the app ships.
+    private let trackers: TrackerHosts?
     private var sizeObservation: NSKeyValueObservation?
     private var loading: [CheckedContinuation<Void, Never>] = []
     /// The mail as last loaded, to load again after the content process ends.
@@ -228,9 +253,12 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     var onContentProcessEnd: ((_ reloading: Bool) -> Void)?
     #endif
 
-    /// `images`: where the mail's `cid:` images come from, or nil to show none.
-    init(open: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0) }, images: MailImages? = nil) {
+    /// `images`: where the mail's `cid:` images come from, or nil to show none. `trackers`: the hosts whose images
+    /// never load, or nil for the list the app ships (`TrackerHosts.txt`).
+    init(open: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0) }, images: MailImages? = nil,
+         trackers: TrackerHosts? = nil) {
         self.open = open
+        self.trackers = trackers
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(MailImageSchemeHandler(images: images), forURLScheme: InlineImages.scheme)
         configuration.userContentController.addUserScript(WKUserScript(
@@ -262,15 +290,17 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         }
     }
 
-    /// Loads `html` with remote content blocked, and returns once the page has loaded. Throws, loading nothing,
-    /// if the content rule list can't be compiled: a mail is never shown without it.
+    /// Loads `html` with its https images and nothing else remote, and returns once the page has loaded, images
+    /// and all. Throws, loading nothing, if the tracker list can't be read or the content rule list can't be
+    /// compiled: a mail is never shown without them.
     func load(_ html: String) async throws {
         reloads = 0
         try await show(html)
     }
 
     private func show(_ html: String) async throws {
-        let rules = try await Self.blockingRules()
+        let trackers = try trackers ?? Self.bundledTrackers.get()
+        let rules = try await Self.ruleList(MailHTML.rules(trackers: trackers))
         self.html = html
         measuredWidth = nil
         fitsAgain = false
@@ -280,22 +310,27 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         webView.configuration.userContentController.add(rules)
         await withCheckedContinuation { continuation in
             loading.append(continuation)
-            webView.loadHTMLString(MailHTML.document(html), baseURL: nil)
+            webView.loadHTMLString(MailHTML.document(html, trackers: trackers), baseURL: nil)
         }
     }
 
-    private static var compiled: Task<WKContentRuleList, any Error>?
+    /// The tracker list the app ships, read once per launch.
+    private static let bundledTrackers = Result { try TrackerHosts.bundled() }
 
-    /// The content rule list, compiled once per launch.
-    private static func blockingRules() async throws -> WKContentRuleList {
-        if let compiled, let rules = try? await compiled.value { return rules }
+    /// Each content rule list by its JSON, compiled once per launch.
+    private static var compiled: [String: Task<WKContentRuleList, any Error>] = [:]
+
+    private static func ruleList(_ json: String) async throws -> WKContentRuleList {
+        if let task = compiled[json], let rules = try? await task.value { return rules }
+        let identifier = "pillar.mail.rules." + SHA256.hash(data: Data(json.utf8))
+            .prefix(8).map { String(format: "%02x", $0) }.joined()
         let task = Task { @MainActor in
             let list = try await WKContentRuleListStore.default().compileContentRuleList(
-                forIdentifier: "pillar.mail.block-remote", encodedContentRuleList: MailHTML.blockingRules)
+                forIdentifier: identifier, encodedContentRuleList: json)
             guard let list else { throw CocoaError(.featureUnsupported) }
             return list
         }
-        compiled = task
+        compiled[json] = task
         return try await task.value
     }
 
@@ -419,9 +454,9 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// A message's HTML body in the thread: a web view with scripts off and remote content blocked, as tall as the
-/// mail. Shows the mail as plain text instead if the web view can't be made safe, or has stopped loading the mail
-/// after its content process ended too often.
+/// A message's HTML body in the thread: a web view with scripts off, https images on, and likely tracking pixels
+/// and all other remote content blocked, as tall as the mail. Shows the mail as plain text instead if the web view
+/// can't be made safe, or has stopped loading the mail after its content process ended too often.
 struct MailWebView: View {
     let html: String
     let accessibilityID: String
