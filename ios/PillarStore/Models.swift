@@ -121,6 +121,34 @@ public struct Label: Sendable, Hashable, Identifiable {
     }
 }
 
+/// One of the account's send-as addresses, as `settings.sendAs.list` returns it (FR-21).
+public struct SendAsAddress: Sendable, Hashable, Identifiable {
+    /// The `verificationStatus` of an address Gmail has verified for sending.
+    public static let acceptedStatus = "accepted"
+
+    public var address: String
+    public var displayName: String
+    /// The account's own address. Gmail names no verification status for it.
+    public var isPrimary: Bool
+    /// The address new mail is sent from unless the user picks another.
+    public var isDefault: Bool
+    /// Gmail's `verificationStatus`, nil when it names none.
+    public var verificationStatus: String?
+
+    public var id: String { address }
+
+    public init(
+        address: String, displayName: String = "", isPrimary: Bool = false, isDefault: Bool = false,
+        verificationStatus: String? = nil
+    ) {
+        self.address = address
+        self.displayName = displayName
+        self.isPrimary = isPrimary
+        self.isDefault = isDefault
+        self.verificationStatus = verificationStatus
+    }
+}
+
 /// One MIME part of a fetched message body. Bodies are fetched after headers, so a message may have none yet.
 public struct MessagePart: Sendable, Hashable {
     /// Gmail's `partId`, such as `0` or `1.2`.

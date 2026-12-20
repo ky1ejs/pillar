@@ -200,6 +200,15 @@ final class FakeGmailServer: Sendable {
             return ["labels": ["INBOX", "UNREAD", "SENT", "TRASH", "SPAM", "DRAFT"].map {
                 ["id": $0, "name": $0, "type": "system"]
             }]
+        case "settings/sendAs":
+            // A primary address, an accepted alias and a pending one: the picker lists the first two only.
+            return ["sendAs": [
+                ["sendAsEmail": "sam@example.com", "displayName": "Sam Tester", "isPrimary": true, "isDefault": true],
+                ["sendAsEmail": "sam.alias@example.com", "displayName": "Sam at Work", "isDefault": false,
+                 "verificationStatus": "accepted"],
+                ["sendAsEmail": "sam.pending@example.com", "displayName": "Sam Pending", "isDefault": false,
+                 "verificationStatus": "pending"],
+            ] as [[String: Any]]]
         case "threads":
             var ids: [String] = []
             for item in mail.sorted(by: { $0.minutesAgo < $1.minutesAgo }) where !ids.contains(item.thread) {

@@ -321,4 +321,25 @@ struct MessageDecodingTests {
         #expect(Data(base64URLEncoded: "_-8=") == Data([0xFF, 0xEF]))
         #expect(Data(base64URLEncoded: "SGVsbG8") == Data("Hello".utf8))
     }
+
+    // FR-21: the data under the From picker.
+    @Test func sendAsReadsEachEntrysAddressNameAndStatuses() async throws {
+        let gmail = FakeGmail()
+        let entries = try await gmail.client().sendAs()
+
+        #expect(entries.map(\.sendAsEmail) == ["sam@example.com", "sam.alias@example.com", "sam.pending@example.com"])
+        #expect(entries.map(\.displayName) == ["Sam Tester", "Sam at Work", "Sam Pending"])
+        #expect(entries.map { $0.isPrimary ?? false } == [true, false, false])
+        #expect(entries.map { $0.isDefault ?? false } == [true, false, false])
+        #expect(entries.map(\.verificationStatus) == [nil, "accepted", "pending"])
+        let call = try #require(gmail.settingsCalls.first)
+        #expect(gmail.settingsCalls.count == 1 && call.path == "settings/sendAs")
+        #expect(call.authorization == "Bearer test-token")
+    }
+
+    @Test func sendAsOfAnAccountWithNoEntriesIsEmpty() async throws {
+        let gmail = FakeGmail()
+        gmail.setSendAs([])
+        #expect(try await gmail.client().sendAs().isEmpty)
+    }
 }

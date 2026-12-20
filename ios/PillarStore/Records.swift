@@ -172,3 +172,13 @@ extension MessagePart {
         inlineData = row["inlineData"]
     }
 }
+
+extension SendAsAddress {
+    init(row: Row) {
+        address = row["address"]
+        displayName = row["displayName"]
+        isPrimary = row["isPrimary"]
+        isDefault = row["isDefault"]
+        verificationStatus = row["verificationStatus"]
+    }
+}

@@ -96,3 +96,17 @@ public struct GmailHistoryRecord: Decodable, Sendable {
     public var labelsAdded: [LabelEntry]?
     public var labelsRemoved: [LabelEntry]?
 }
+
+struct GmailSendAsList: Decodable {
+    var sendAs: [GmailSendAs]?
+}
+
+/// One entry of `settings.sendAs.list`.
+public struct GmailSendAs: Decodable, Sendable {
+    public var sendAsEmail: String
+    public var displayName: String?
+    public var isPrimary: Bool?
+    public var isDefault: Bool?
+    /// `accepted`, `pending`, or absent (the primary address names none).
+    public var verificationStatus: String?
+}

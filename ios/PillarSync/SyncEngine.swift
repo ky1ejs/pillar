@@ -143,6 +143,7 @@ public actor SyncEngine {
         // Gmail has already refused.
         if let progress = try store.fullSyncProgress() {
             try await fullSync(resuming: progress)
+            await refreshSendAs()
             return .full
         }
         if let historyID = try store.historyID() {
@@ -153,6 +154,7 @@ public actor SyncEngine {
                 syncsSinceLabels += 1
                 try await incrementalSync(from: historyID)
                 if knownLabelIDs == nil || labelsOwed || syncsSinceLabels >= labelRefreshInterval { try await refreshLabels(bestEffort: true) }
+                await refreshSendAs()
                 return .incremental
             } catch GmailError.notFound {
                 // FR-32: Gmail no longer has history from this id. Only history.list throws notFound here:
@@ -160,7 +162,27 @@ public actor SyncEngine {
             }
         }
         try await fullSync(resuming: nil)
+        await refreshSendAs()
         return .full
+    }
+
+    /// FR-21: lists the account's send-as addresses and replaces the stored ones, after the mail has synced. It
+    /// never fails the sync: a failed call (a 403, no network, a body that doesn't decode) is logged and leaves the
+    /// stored addresses as they were. Only a cancellation stops it, and then it writes nothing.
+    private func refreshSendAs() async {
+        let addresses: [SendAsAddress]
+        do {
+            addresses = try await client.sendAs().map(\.storeAddress)
+            try Task.checkCancellation()
+        } catch {
+            Logger(subsystem: "pillar.sync", category: "sendAs").error("Send-as listing failed; keeping the stored addresses")
+            return
+        }
+        do {
+            try store.replaceSendAs(addresses)
+        } catch {
+            Logger(subsystem: "pillar.sync", category: "sendAs").error("Storing the send-as addresses failed")
+        }
     }
 
     // MARK: Full sync
