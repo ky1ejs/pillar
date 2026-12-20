@@ -1,4 +1,4 @@
-# Hosts that mail-sending services use for tracking (FR-25, decision 0063).
+# Hosts that mail-sending services use for tracking (FR-25, decisions 0063 and 0069).
 #
 # An image whose URL's host is one of these, or a subdomain of one, makes no request, whatever its size and however
 # the mail names it. A listed host blocks every image from it, so a host goes here only when its service's own
@@ -8,11 +8,12 @@
 #
 # Each comment says what its source ties the host to: "opens" when the page names the host for the open-tracking
 # image (with clicks or not), "clicks" when the page names it only for tracked links. 9 hosts are sourced for opens
-# and 10 for clicks only; Kyle settled that the list ships so (PILLAR-D56, answer A). A clicks host still serves nothing a reader wants to see, so blocking images from it costs nothing.
+# and 10 for clicks only; Kyle settled that the list ships so (PILLAR-D56, answer A). A clicks host still serves
+# nothing a reader wants to see, so blocking images from it costs nothing.
 #
 # Written for Pillar from each service's public documentation, read on 2026-12-20; not copied from any list.
-# One host a line, lower case, no scheme, port or path. `#` starts a comment. The app reads this file at launch and
-# compiles it into the web view's content rule list; a line that isn't a plain host name is skipped.
+# One host a line, lower case, no scheme, port or path. `#` starts a comment. The app reads this file at launch; its
+# image check and its image fetch both refuse these hosts. A line that isn't a plain host name is skipped.
 #
 # To add a host: find the page where the service names it as its tracking domain, for opens if you can, check that
 # the service hosts no ordinary images there, and add the host under a comment naming the service, the page, and

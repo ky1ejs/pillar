@@ -45,10 +45,8 @@ struct MailNavigationTests {
 }
 
 struct MailHTMLTests {
-    private let none = TrackerHosts([])
-
     @Test func thePolicyComesBeforeTheMail() throws {
-        let document = MailHTML.document("<p>Hi</p>", trackers: none)
+        let document = MailHTML.document("<p>Hi</p>")
         let policy = try #require(document.range(of: "Content-Security-Policy"))
         let mail = try #require(document.range(of: "<p>Hi</p>"))
         #expect(policy.lowerBound < mail.lowerBound)
@@ -56,7 +54,7 @@ struct MailHTMLTests {
     }
 
     @Test func aDoctypeStaysFirst() {
-        let document = MailHTML.document("\n  <!DOCTYPE html><html><body>Hi</body></html>", trackers: none)
+        let document = MailHTML.document("\n  <!DOCTYPE html><html><body>Hi</body></html>")
         #expect(document.hasPrefix("<!DOCTYPE html><meta http-equiv=\"Content-Security-Policy\""))
         #expect(document.hasSuffix("<html><body>Hi</body></html>"))
     }
@@ -73,7 +71,7 @@ struct MailHTMLTests {
              #"<?xml version="1.0"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN">"#),
         ]
         for (prolog, kept) in cases {
-            let document = MailHTML.document(prolog + mail, trackers: none)
+            let document = MailHTML.document(prolog + mail)
             #expect(document.hasPrefix(kept + #"<meta http-equiv="Content-Security-Policy""#), "\(document)")
             #expect(document.hasSuffix(mail))
         }
@@ -85,7 +83,7 @@ struct MailHTMLTests {
         for mail in ["<!--><img src=x><!-- --><!DOCTYPE html>", "<!---><p>Hi</p>--><!DOCTYPE html>",
                      "<!-- a --!><p>Hi</p>--><!DOCTYPE html>", "Hi<!DOCTYPE html>", "<p>Hi</p><!DOCTYPE html>",
                      "\u{A0}<!DOCTYPE html>", "<!-- open <!DOCTYPE html", "<!-- a > b --><!DOCTYPE html>"] {
-            let document = MailHTML.document(mail, trackers: none)
+            let document = MailHTML.document(mail)
             #expect(document.hasPrefix(#"<meta http-equiv="Content-Security-Policy""#), "\(mail)")
             #expect(document.hasSuffix(mail), "\(mail)")
         }
@@ -99,7 +97,7 @@ struct MailHTMLTests {
         ]
         for tag in tags {
             #expect(MailHTML.withoutViewport("<head>\(tag)</head><p>Hi</p>") == "<head></head><p>Hi</p>", "\(tag)")
-            let document = MailHTML.document("<head>\(tag)</head><p>Hi</p>", trackers: none)
+            let document = MailHTML.document("<head>\(tag)</head><p>Hi</p>")
             #expect(document.components(separatedBy: "name=\"viewport\"").count == 2, "\(document)")
         }
         let kept = #"<meta name="viewportish"><meta content="name=viewport" name="author"><p>viewport</p>"#
@@ -109,72 +107,38 @@ struct MailHTMLTests {
     /// A crafted mail can't freeze the app on open: 128 KB of `<meta` with no `>` is stripped in linear time.
     @Test func craftedMetaTagsTakeLinearTime() {
         let crafted = String(repeating: "<meta a ", count: 16_000) + "viewport"
-        let time = ContinuousClock().measure { #expect(MailHTML.document(crafted, trackers: none).hasSuffix(crafted)) }
+        let time = ContinuousClock().measure { #expect(MailHTML.document(crafted).hasSuffix(crafted)) }
         #expect(time < .milliseconds(500), "\(time)")
     }
 
-    /// FR-25, FR-26: the one policy every mail gets. No script, frame, form or base URL; nothing remote but
-    /// images, and those over https only.
-    @Test func thePolicyAllowsNoScriptAndOnlyHTTPSImages() {
+    /// FR-25, FR-26: the one policy every mail gets. No script, frame, form or base URL, and nothing remote:
+    /// images only from the mail's own parts and the app's scheme (decision 0069).
+    @Test func thePolicyAllowsNoScriptAndNoRemoteImages() {
         #expect(MailHTML.contentSecurityPolicy == "default-src 'none'; style-src 'unsafe-inline'; "
-            + "img-src data: cid: https:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'")
+            + "img-src data: cid: pillar-image:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'")
     }
 
     /// FR-25: image requests send no referrer.
     @Test func theHeadSendsNoReferrer() throws {
-        let document = MailHTML.document("<p>Hi</p>", trackers: none)
+        let document = MailHTML.document("<p>Hi</p>")
         let referrer = try #require(document.range(of: #"<meta name="referrer" content="no-referrer">"#))
         let mail = try #require(document.range(of: "<p>Hi</p>"))
         #expect(referrer.lowerBound < mail.lowerBound)
     }
 
-    /// FR-25: the document the web view loads has its likely tracking pixels already out of loading.
-    @Test func theDocumentHasItsPixelsTakenOut() {
-        let document = MailHTML.document(
-            #"<img src="https://a.example.com/p.gif" width="1" height="1"><img src="https://a.example.com/r.png">"#,
-            trackers: none)
-        #expect(document.contains(#"data-pillar-src="https://a.example.com/p.gif""#))
-        #expect(document.contains(#"<img src="https://a.example.com/r.png">"#))
+    /// FR-25: the mail's markup goes to the web view as it is, images and all; WebKit's DOM is what the check reads.
+    @Test func theMarkupIsLoadedAsItIs() {
+        let mail = #"<img src="https://a.example.com/p.gif" width="1" height="1"><img src="https://a.example.com/r.png">"#
+        #expect(MailHTML.document(mail).hasSuffix(mail))
     }
 
-    /// FR-25: cutting the mail's viewport tag can't join the halves of a tag into a pixel the filter never read.
-    @Test func aViewportTagSplicedIntoAnImgDoesNotHideAPixel() {
-        let document = MailHTML.document(
-            #"<im<meta name="viewport">g src="https://a.example.com/p.gif" width="1" height="1">"#, trackers: none)
-        #expect(!document.contains(#" src="https://a.example.com/p.gif""#), "\(document)")
-    }
-
-    /// The rule list: everything with an authority blocked, https images let through, then each tracker host and
-    /// its subdomains blocked again.
-    @Test func theRulesBlockTrackersAfterLettingHTTPSImagesThrough() throws {
-        let json = MailHTML.rules(trackers: TrackerHosts(["t.example.com", "pixel.example"]))
-        let rules = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
-        let filters = rules.map { ($0["trigger"] as? [String: Any])?["url-filter"] as? String }
-        let actions = rules.map { ($0["action"] as? [String: Any])?["type"] as? String }
-        #expect(filters == ["^[a-z0-9+.-]+://", "^https://", #"^[a-z0-9+.-]+://([^/]*[.@])?t\.example\.com\.?[:/]"#,
-                            #"^[a-z0-9+.-]+://([^/]*[.@])?pixel\.example\.?[:/]"#])
-        #expect(actions == ["block", "ignore-previous-rules", "block", "block"])
-        #expect((rules[1]["trigger"] as? [String: Any])?["resource-type"] as? [String] == ["image"])
-    }
-
-    /// The patterns mean what they say, read as the regular expressions WebKit reads them as.
-    @Test func aTrackerPatternMatchesTheHostAndItsSubdomainsOnly() throws {
-        let json = MailHTML.rules(trackers: TrackerHosts(["t.example.com"]))
-        let rules = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
-        let pattern = try #require((rules[2]["trigger"] as? [String: Any])?["url-filter"] as? String)
-        let regex = try NSRegularExpression(pattern: pattern, options: .caseInsensitive)
-        func matches(_ url: String) -> Bool {
-            regex.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)) != nil
-        }
-        for url in ["https://t.example.com/o.gif", "http://t.example.com:8443/o", "https://a.b.t.example.com/",
-                    "https://user@t.example.com/", "HTTPS://T.EXAMPLE.COM/o", "https://t.example.com./o.gif",
-                    "https://a.t.example.com.:8443/o", "HTTPS://T.EXAMPLE.COM./o"] {
-            #expect(matches(url), "\(url)")
-        }
-        for url in ["https://nott.example.com/", "https://t.example.com.evil.example/", "https://example.com/t.example.com/",
-                    "https://www.example.com/?u=t.example.com/"] {
-            #expect(!matches(url), "\(url)")
-        }
+    /// FR-25: the rule list blocks every URL with an authority, images too, with no exception (decision 0069).
+    @Test func theRulesBlockEveryURLWithAnAuthority() throws {
+        let rules = try #require(try JSONSerialization.jsonObject(with: Data(MailHTML.rules.utf8)) as? [[String: Any]])
+        #expect(rules.count == 1)
+        #expect((rules[0]["trigger"] as? [String: Any])?["url-filter"] as? String == "^[a-z0-9+.-]+://")
+        #expect((rules[0]["trigger"] as? [String: Any])?["resource-type"] == nil)
+        #expect((rules[0]["action"] as? [String: Any])?["type"] as? String == "block")
     }
 }
 
@@ -333,7 +297,8 @@ struct MailWebPageTests {
     /// The listeners don't speak TLS, so a connection is the proof the web view asked: no test shows a remote
     /// image's pixels.
     @Test func httpsImagesLoadAndLikelyTrackingPixelsDont() async throws {
-        let kinds = ["img", "srcset", "picture", "style", "background"]
+        let kinds = ["img", "srcset", "picture", "style", "background", "sheet", "media", "list", "svg", "input",
+                     "imageSet"]
         var real: [String: PixelListener] = [:]
         for kind in kinds { real[kind] = try await PixelListener() }
         let pixel = try await PixelListener(), hidden = try await PixelListener()
@@ -351,6 +316,13 @@ struct MailWebPageTests {
             <picture><source srcset="\(at(real["picture"], "source.png"))"><img alt=""></picture>
             <div style="background-image: url('\(at(real["style"], "style.png"))'); height: 20px">Styled</div>
             <table background="\(at(real["background"], "table.png"))"><tr><td>Cell</td></tr></table>
+            <style>.sheet { background: url(\(at(real["sheet"], "sheet.png"))) }
+              @media screen { .media { background-image: url("\(at(real["media"], "media.png"))") } }
+              ul { list-style-image: url('\(at(real["list"], "list.png"))') }
+              .set { background-image: image-set("\(at(real["imageSet"], "set.png"))" 1x) }</style>
+            <div class="sheet">Sheet</div><div class="media">Media</div><ul><li>Item</li></ul><div class="set">Set</div>
+            <svg width="40" height="40"><image href="\(at(real["svg"], "svg.png"))" width="40" height="40"/></svg>
+            <input type="image" src="\(at(real["input"], "go.png"))" width="80" height="30" alt="Go">
             <img src="\(at(pixel, "open.gif"))" width="1" height="1" alt="">
             <img src="\(at(hidden, "hidden.gif"))" style="display:none" width="300" height="100">
             <img src="\(trackerURL("t.png"))" width="600" height="200" alt="Banner">
@@ -391,6 +363,272 @@ struct MailWebPageTests {
         #expect(await eventually { control.connections > 0 }, "localhost was never reached")
         control.stop()
         _ = await controlLoad.result
+    }
+
+    /// FR-25, decision 0069: markup WebKit's tree builder misnests hides no pixel, since the check reads WebKit's
+    /// own DOM. The 6 shapes of PR 125's review 6431561890 and the 2 spliced shapes of PR 122's reviews. Each runs
+    /// twice: with a declared 1 by 1 pixel it sees no connection; with an ordinary 10 by 10 image in the same place
+    /// it sees one wherever WebKit builds that image as an HTML `<img>`, which shows the shape is live.
+    @Test(arguments: [
+        "<form><svg></form><style>IMAGE</style>",
+        "<table><svg><foreignObject><td></td></foreignObject><style><!--</style>IMAGE-->",
+        "<table><tbody><svg><foreignObject><tr></tr></foreignObject><style><!--</style>IMAGE-->",
+        "<p><b></p><svg></b><style><!--</style>IMAGE-->",
+        "<b><b><b><b></b></b></b><div><svg></b><style>IMAGE</style>",
+        "<svg></p><style>IMAGE</style>",
+        "<title></titlex><script></title>IMAGE</script>",
+        "<script><!--<script></script><style></script>IMAGE</style>",
+    ])
+    func misnestedPixelsMakeNoConnection(shape: String) async throws {
+        let host = try Host()
+        defer { host.close() }
+        for size in [1, 10] {
+            let listener = try await PixelListener()
+            defer { listener.stop() }
+            let image = "<img id=\"i\" src=\"https://127.0.0.1:\(listener.port)/i.gif\" width=\"\(size)\" height=\"\(size)\">"
+            let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+            host.show(page.webView)
+            try await page.load("<p id=\"t\">Hello</p>" + shape.replacingOccurrences(of: "IMAGE", with: image))
+            let built = try await page.evaluate("""
+                (() => { const i = document.getElementById('i');
+                  return String(!!i && i.localName === 'img' && i.namespaceURI === 'http://www.w3.org/1999/xhtml'); })()
+                """) == "true"
+            if size == 1 {
+                try await Task.sleep(for: .milliseconds(500))
+                #expect(listener.connections == 0, "\(shape): the pixel made \(listener.connections) connection(s)")
+            } else if built {
+                #expect(await eventually { listener.connections > 0 }, "\(shape): the built image made no connection")
+            } else {
+                try await Task.sleep(for: .milliseconds(500))
+                #expect(listener.connections == 0, "\(shape): an image WebKit didn't build made a connection")
+            }
+            page.webView.removeFromSuperview()
+        }
+    }
+
+    /// FR-25, decision 0069: the design fails closed. With the check switched off, the mail with every image kind
+    /// over https makes no connection: nothing in the web view itself reaches the network.
+    @Test func withTheCheckOffNothingRemoteLoads() async throws {
+        let listener = try await PixelListener()
+        defer { listener.stop() }
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        page.checksRemoteImages = false
+        host.show(page.webView)
+        try await page.load("<p id='t'>Hello</p>" + Self.remoteMail(port: listener.port, httpsImages: true))
+        #expect(await page.shows("Hello"))
+        try await Task.sleep(for: .seconds(2))
+        #expect(listener.connections == 0, "The mail made \(listener.connections) connection(s) with no check")
+    }
+
+    /// FR-25, decision 0069: a URL in the app's scheme that the mail writes itself loads nothing, whether it names
+    /// an https URL, a made-up token, or a token the check issued in an earlier load.
+    @Test func aMailsOwnSchemeURLsLoadNothing() async throws {
+        let listener = try await PixelListener()
+        defer { listener.stop() }
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        host.show(page.webView)
+        try await page.load("<p id='t'>Hello</p><img id='r' src='https://127.0.0.1:\(listener.port)/r.png' "
+            + "width='120' height='40'>")
+        #expect(await eventually { listener.connections > 0 }, "The real image made no connection")
+        let issued = try await page.evaluate("document.getElementById('r').getAttribute('src')")
+        #expect(issued.hasPrefix("pillar-image:"), "\(issued)")
+        try await Task.sleep(for: .milliseconds(500))
+        let before = listener.connections
+        let base = "https://127.0.0.1:\(listener.port)"
+        let urls = [issued, "pillar-image:\(base)/a.png", "pillar-image:00000000000000000000000000000000",
+                    "PILLAR-IMAGE:\(String(issued.dropFirst("pillar-image:".count)))", "pillar-image://127.0.0.1/b.png"]
+        let mail = "<p id='t'>Again</p>" + urls.enumerated().map { index, url in
+            "<img src='\(url)' width='120' height='40'><div style='background-image:url(\"\(url)\")'>\(index)</div>"
+                + "<table background='\(url)'><tr><td>\(index)</td></tr></table>"
+        }.joined()
+        try await page.load(mail)
+        #expect(await page.shows("Again"))
+        try await Task.sleep(for: .seconds(1))
+        #expect(listener.connections == before, "The mail's own scheme URLs made \(listener.connections - before)")
+        #expect(try await page.evaluate("String(document.images[0].naturalWidth)") == "0")
+    }
+
+    /// FR-25: sizes and hiding are read as WebKit reads them. A width or height WebKit parses as 0 or 1 is a pixel
+    /// whatever its text (`1/`, `1px;`, ` 1 `) or property (logical sizes too), and so is an image WebKit computes
+    /// as hidden (`opacity:calc(0)` and `-1` included). An `<svg>` `<image>` sized by its own style or hidden by a
+    /// presentation attribute is a pixel, and so is a `<picture>` whose `<source>` declares 1 by 1, since WebKit lays
+    /// the `<img>` out at the source's size. An image whose own style or attribute hides it is a pixel inside a
+    /// hidden parent too. The fixtures that just miss still load, an image in a hidden parent too, since only the
+    /// image's own style counts.
+    @Test func sizesAreReadAsWebKitReadsThem() async throws {
+        let image = { (size: String) in "<img src=\"SRC\" \(size)>" }
+        let svg = { (attributes: String) in "<svg width=\"40\" height=\"40\"><image href=\"SRC\" \(attributes)/></svg>" }
+        let pixels = [
+            #"width="1" height="1""#, #"width="1/" height="1/""#, #"width="1px;" height="1px;""#, #"width=" 1 ""#,
+            #"height="0""#, #"width="0.5" height="1.0""#, #"style="width:1px;height:1px""#, #"style="max-width:1px""#,
+            #"width="600" style="max-width:1px""#, #"style="WIDTH: 1PX; Height: 0""#, "hidden",
+            #"width="300" height="100" style="display:none""#, #"width="300" height="100" style="visibility:hidden""#,
+            #"width="300" height="100" style="opacity:0""#, #"width="300" height="100" style="opacity:0%""#,
+            #"style="inline-size:1px;block-size:1px""#, #"width="300" height="100" style="opacity:calc(0)""#,
+            #"width="300" height="100" style="opacity:-1""#,
+        ].map(image) + [
+            #"style="width:1px;height:1px""#, #"width="40" height="40" visibility="hidden""#,
+            #"width="40" height="40" display="none""#, #"width="40" height="40" opacity="0""#,
+            #"width="1" height="1""#,
+        ].map(svg) + [
+            #"<picture><source srcset="SRC" width="1" height="1"><img src="SRC" width="600" height="400"></picture>"#,
+            #"<div style="visibility:hidden"><img src="SRC" width="300" height="100" style="visibility:hidden"></div>"#,
+            #"<svg width="40" height="40" visibility="hidden"><image href="SRC" width="40" height="40" visibility="hidden"/></svg>"#,
+        ]
+        let misses = [
+            #"width="2" height="2""#, #"width="600" height="1""#, #"width="1" height="600""#,
+            #"width="100%" height="1%""#, #"width="300" height="100" style="opacity:0.5""#, "",
+            #"style="width:1em;height:1em""#, #"width="abc" height="10""#,
+        ].map(image) + [#"width="40" height="40""#, ""].map(svg) + [
+            #"<picture><source srcset="SRC" width="600" height="400"><img width="600" height="400"></picture>"#,
+            #"<div style="visibility:hidden"><img src="SRC" width="50" height="50"></div>"#,
+        ]
+        var listeners: [PixelListener] = []
+        for _ in 0..<(pixels.count + misses.count) { listeners.append(try await PixelListener()) }
+        defer { listeners.forEach { $0.stop() } }
+        let html = "<p id='t'>Hello</p>" + (pixels + misses).enumerated().map { index, markup in
+            markup.replacingOccurrences(of: "SRC", with: "https://127.0.0.1:\(listeners[index].port)/\(index).png")
+        }.joined()
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        host.show(page.webView)
+        try await page.load(html)
+        for (index, size) in misses.enumerated() {
+            let listener = listeners[pixels.count + index]
+            #expect(await eventually { listener.connections > 0 }, "\(size) made no connection")
+        }
+        try await Task.sleep(for: .seconds(1))
+        for (index, size) in pixels.enumerated() {
+            #expect(listeners[index].connections == 0, "The pixel \(size) made \(listeners[index].connections)")
+        }
+    }
+
+    /// FR-25: a mail can't steer the check. Elements named or id'd after what the script uses (`body`, `images`,
+    /// `styleSheets`, `querySelectorAll`, `src`, `documentElement`, `getAttribute`) still have their pixel blocked
+    /// and their real images loaded.
+    @Test func aMailCantSteerTheCheck() async throws {
+        let pixel = try await PixelListener(), image = try await PixelListener()
+        let input = try await PixelListener(), styled = try await PixelListener()
+        let all = [pixel, image, input, styled]
+        defer { all.forEach { $0.stop() } }
+        let at = { (listener: PixelListener, path: String) in "https://127.0.0.1:\(listener.port)/\(path)" }
+        let html = """
+            <p id="t">Hello</p>
+            <form name="body"><input name="src"><input name="getAttribute"><input name="style"></form>
+            <img name="images" id="querySelectorAll" src="data:,">
+            <form id="documentElement" name="styleSheets"><input name="querySelectorAll"></form>
+            <img name="body" id="src" src="\(at(pixel, "p.gif"))" width="1" height="1">
+            <img name="querySelectorAll" id="styleSheets" src="\(at(image, "r.png"))" width="120" height="40">
+            <form name="images"><input type="image" name="src" src="\(at(input, "go.png"))" width="80" height="30"></form>
+            <form name="createElement" style="background-image:url('\(at(styled, "s.png"))')">
+              <input name="style"><input name="hasAttribute">Styled</form>
+            """
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        host.show(page.webView)
+        try await page.load(html)
+        for (listener, name) in [(image, "image"), (input, "input"), (styled, "form's style")] {
+            #expect(await eventually { listener.connections > 0 }, "The \(name) made no connection")
+        }
+        try await Task.sleep(for: .seconds(1))
+        #expect(pixel.connections == 0, "The pixel made \(pixel.connections) connection(s)")
+    }
+
+    /// FR-25, decision 0063: a blocked pixel shows nothing (no `src` left to break, empty alt text) and keeps its
+    /// declared size; a tracker host's image too. The approved image is served through the app's fetcher, and
+    /// shows at its natural size. The fetcher is asked only for the approved image.
+    @Test func aBlockedPixelShowsNothingAndAnApprovedImageShows() async throws {
+        let fetcher = ServedImages(logoPNG)
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts(["tracker.example"]), fetcher: fetcher)
+        host.show(page.webView)
+        try await page.load("""
+            <p id="t">Hello</p>
+            <img id="p" src="https://www.example.com/open.gif" width="1" height="1" alt="Open">
+            <img id="k" src="https://t.tracker.example/o.gif" width="600" height="200" alt="Banner">
+            <img id="logo" src="https://www.example.com/logo.png" alt="Logo">
+            """)
+        #expect(try await page.evaluate("""
+            ['p', 'k'].map((id) => { const i = document.getElementById(id);
+              return [i.hasAttribute('src'), i.getAttribute('alt'), i.getAttribute('width')].join(); }).join('|')
+            """) == "false,,1|false,,600")
+        #expect(try await page.evaluate("String(document.getElementById('p').getBoundingClientRect().width)") == "1")
+        #expect(try await page.evaluate(
+            "(() => { const i = document.getElementById('logo'); return i.naturalWidth + 'x' + i.naturalHeight; })()")
+            == "160x48")
+        #expect(fetcher.asked == [URL(string: "https://www.example.com/logo.png")!])
+    }
+
+    /// FR-25: after the content process ends, the mail loads again and is checked again, with new tokens; the last
+    /// load's tokens no longer work.
+    @Test func aReloadIssuesNewTokens() async throws {
+        let fetcher = ServedImages(logoPNG)
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: fetcher)
+        host.show(page.webView)
+        try await page.load("<p id='t'>Hello</p><img id='logo' src='https://www.example.com/logo.png'>")
+        let first = try await page.evaluate("document.getElementById('logo').getAttribute('src')")
+        try page.endContentProcess()
+        #expect(await page.shows("Hello"), "The mail stayed blank")
+        #expect(await eventually { fetcher.asked.count == 2 }, "The reloaded mail's image wasn't fetched again")
+        let second = try await page.evaluate("document.getElementById('logo').getAttribute('src')")
+        #expect(first.hasPrefix("pillar-image:") && second.hasPrefix("pillar-image:") && first != second,
+                "\(first), \(second)")
+    }
+
+    /// FR-25: the check is one pass over the elements and the style rules. A mail with 5,000 images of 1,000
+    /// sizes and 5,000 style rules naming images loads within the suite's limit, with its images and rules pointed
+    /// at the app's scheme.
+    @Test func theCheckIsBoundedWork() async throws {
+        let fetcher = ServedImages(logoPNG)
+        let images = (0..<5_000).map { "<img src=\"https://www.example.com/i\($0 % 50).png\" width=\"\(10 + $0 % 1_000)\" height=\"20\">" }
+        let rules = (0..<5_000).map { ".r\($0){background-image:url(https://www.example.com/c\($0).png)}" }
+        let html = "<style>" + rules.joined() + "</style><p id='t' class='r7'>Hello</p>" + images.joined()
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: fetcher)
+        host.show(page.webView)
+        let time = try await ContinuousClock().measure { try await page.load(html) }
+        #expect(time < .seconds(30), "\(time)")
+        #expect(try await page.evaluate("""
+            [document.images[4999].getAttribute('src').startsWith('pillar-image:'),
+             document.styleSheets[1].cssRules[4999].style.backgroundImage.includes('pillar-image:')].join()
+            """) == "true,true")
+        #expect(fetcher.asked.contains(URL(string: "https://www.example.com/c7.png")!))
+    }
+
+    /// FR-25, decision 0069: the limit on remote image fetches at once is the app's, not each page's. Three pages,
+    /// as a thread shows them, each with 10 approved images, share the slots; while every fetch is held, no more
+    /// than 6 run at once across them, and once they answer the rest are fetched in turn.
+    @Test func fetchesAtOnceAreLimitedAcrossPages() async throws {
+        let fetcher = HeldImages(logoPNG)
+        let slots = RemoteImageFetchSlots(limit: 6)
+        let host = try Host()
+        defer { host.close() }
+        var loads: [Task<Void, any Error>] = []
+        for index in 0..<3 {
+            let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: fetcher, fetchSlots: slots)
+            host.show(page.webView)
+            let html = "<p id='t'>Hello</p>" + (0..<10).map {
+                "<img src='https://www.example.com/\(index)-\($0).png' width='20' height='20'>"
+            }.joined()
+            loads.append(Task { try await page.load(html) })
+        }
+        #expect(await eventually { fetcher.started == 6 }, "\(fetcher.started) fetches started")
+        try await Task.sleep(for: .seconds(1))
+        #expect(fetcher.started == 6 && fetcher.most == 6, "\(fetcher.started) started, \(fetcher.most) at once")
+        fetcher.answer()
+        for load in loads { try await load.value }
+        #expect(fetcher.started == 30, "\(fetcher.started) of 30 images fetched")
+        #expect(fetcher.most == 6, "\(fetcher.most) fetches at once")
     }
 
     /// FR-25: a mail shows before its remote images arrive. An image host that takes the connection and never
@@ -1149,6 +1387,62 @@ private final class PixelListener: Sendable {
 
     private final class Waiting: Sendable {
         let value = Mutex<[NWConnection]>([])
+    }
+}
+
+/// Serves the same image for every approved URL, in place of the network, and keeps the URLs it was asked for.
+private final class ServedImages: RemoteImageFetching {
+    private let bytes: Data
+    private let log = Mutex<[URL]>([])
+
+    init(_ bytes: Data) {
+        self.bytes = bytes
+    }
+
+    var asked: [URL] { log.withLock { $0 } }
+
+    func image(at url: URL, trackers: TrackerHosts) async throws -> (data: Data, mimeType: String) {
+        log.withLock { $0.append(url) }
+        return (bytes, "image/png")
+    }
+}
+
+/// Holds every fetch until `answer()`, then serves the same image for each, and counts how many ran at once.
+private final class HeldImages: RemoteImageFetching {
+    private let bytes: Data
+    private let state = Mutex<(started: Int, open: Int, most: Int, answered: Bool,
+                               waiting: [CheckedContinuation<Void, Never>])>((0, 0, 0, false, []))
+
+    init(_ bytes: Data) {
+        self.bytes = bytes
+    }
+
+    var started: Int { state.withLock { $0.started } }
+    var most: Int { state.withLock { $0.most } }
+
+    /// Lets every held fetch, and every later one, answer.
+    func answer() {
+        let waiting = state.withLock { state in
+            state.answered = true
+            defer { state.waiting = [] }
+            return state.waiting
+        }
+        waiting.forEach { $0.resume() }
+    }
+
+    func image(at url: URL, trackers: TrackerHosts) async throws -> (data: Data, mimeType: String) {
+        await withCheckedContinuation { (wait: CheckedContinuation<Void, Never>) in
+            let answered = state.withLock { state in
+                state.started += 1
+                state.open += 1
+                state.most = max(state.most, state.open)
+                if !state.answered { state.waiting.append(wait) }
+                return state.answered
+            }
+            if answered { wait.resume() }
+        }
+        state.withLock { $0.open -= 1 }
+        return (bytes, "image/png")
     }
 }
 
