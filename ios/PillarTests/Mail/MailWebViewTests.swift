@@ -61,19 +61,61 @@ struct MailHTMLTests {
         #expect(document.hasSuffix("<html><body>Hi</body></html>"))
     }
 
-    /// The mail's own viewport tags are taken out, so the app's `width=device-width` wins (decision 0060).
+    /// The `<meta>` tags WebKit reads as a viewport: those its parser reads as tags, named `viewport`.
+    private func viewportTags(in html: String) -> Int {
+        var scanner = TagScanner(html)
+        var count = 0
+        while let tag = scanner.next() {
+            if !tag.isEnd, tag.name == "meta",
+               tag.value("name")?.trimmingCharacters(in: .whitespaces).lowercased() == "viewport" { count += 1 }
+        }
+        return count
+    }
+
+    /// The mail's own viewport tags are made inert, so the app's `width=device-width` wins (decisions 0060 and
+    /// 0066): their `name` is renamed, and the tag stays where it was.
     @Test func theMailsOwnViewportIsTakenOut() {
         let tags = [
-            #"<meta name="viewport" content="width=600">"#, #"<META NAME='Viewport' CONTENT='width=900'>"#,
-            #"<meta content="width=600" name=viewport />"#, #"<meta content="a>b" name=" viewport ">"#,
+            (#"<meta name="viewport" content="width=600">"#, #"<meta data-pillar-name="viewport" content="width=600">"#),
+            (#"<META NAME='Viewport' CONTENT='width=900'>"#, #"<META data-pillar-name='Viewport' CONTENT='width=900'>"#),
+            (#"<meta content="width=600" name=viewport />"#, #"<meta content="width=600" data-pillar-name=viewport />"#),
+            (#"<meta content="a>b" name=" viewport ">"#, #"<meta content="a>b" data-pillar-name=" viewport ">"#),
+            (#"<meta name="&#118;iewport" content="width=600">"#,
+             #"<meta data-pillar-name="&#118;iewport" content="width=600">"#),
         ]
-        for tag in tags {
-            #expect(MailHTML.withoutViewport("<head>\(tag)</head><p>Hi</p>") == "<head></head><p>Hi</p>", "\(tag)")
+        for (tag, inert) in tags {
+            #expect(MailHTML.withoutViewport("<head>\(tag)</head><p>Hi</p>") == "<head>\(inert)</head><p>Hi</p>",
+                    "\(tag)")
             let document = MailHTML.document("<head>\(tag)</head><p>Hi</p>", trackers: none)
-            #expect(document.components(separatedBy: "name=\"viewport\"").count == 2, "\(document)")
+            #expect(viewportTags(in: document) == 1, "\(document)")
         }
         let kept = #"<meta name="viewportish"><meta content="name=viewport" name="author"><p>viewport</p>"#
+            + #"<!-- <meta name="viewport"> --><title><meta name="viewport"></title>"#
         #expect(MailHTML.withoutViewport(kept) == kept)
+    }
+
+    /// PILLAR-153: a commented-out `<meta` with an unclosed quote ends with its comment, as WebKit reads it, so the
+    /// real viewport tag after it is still found. On main the quote ran on and the mail's `width=600` stayed.
+    @Test func aCommentedOutTagCantHideTheViewport() {
+        let html = #"<head><!-- <meta content="x --><meta name="viewport" content="width=600"></head><p>Hi</p>"#
+        #expect(MailHTML.withoutViewport(html)
+            == #"<head><!-- <meta content="x --><meta data-pillar-name="viewport" content="width=600"></head><p>Hi</p>"#)
+        #expect(viewportTags(in: MailHTML.document(html, trackers: none)) == 1)
+    }
+
+    /// PILLAR-153: the strip reads Unicode scalars, as WebKit's parser reads code points. A combining mark after a
+    /// closing `"` neither keeps the quote open nor hides the `name` after it, and one after a tag's `>` doesn't
+    /// stretch the tag over the markup that follows.
+    @Test func aCombiningMarkCantHideTheViewport() {
+        let afterQuote = "<head><meta content=\"a\"\u{301} name=\"viewport\"></head><p>Hi</p>"
+        #expect(MailHTML.withoutViewport(afterQuote)
+            == "<head><meta content=\"a\"\u{301} data-pillar-name=\"viewport\"></head><p>Hi</p>")
+        let afterEnd = "<head><meta name=\"viewport\" content=\"width=600\">\u{301}</head><p>Hi</p>"
+        #expect(MailHTML.withoutViewport(afterEnd)
+            == "<head><meta data-pillar-name=\"viewport\" content=\"width=600\">\u{301}</head><p>Hi</p>")
+        for html in [afterQuote, afterEnd] {
+            #expect(viewportTags(in: MailHTML.document(html, trackers: none)) == 1, "\(html)")
+        }
     }
 
     /// A crafted mail can't freeze the app on open: 128 KB of `<meta` with no `>` is stripped in linear time.
@@ -107,11 +149,17 @@ struct MailHTMLTests {
         #expect(document.contains(#"<img src="https://a.example.com/r.png">"#))
     }
 
-    /// FR-25: cutting the mail's viewport tag can't join the halves of a tag into a pixel the filter never read.
+    /// FR-25: the viewport pass can't join the halves of a tag into a pixel the filter never read. It cuts
+    /// nothing, and `<im<meta` is one tag named `im<meta` to HTML, not a `<meta>`, so the markup stays as it was and
+    /// holds no `<img>`: what follows it is text.
     @Test func aViewportTagSplicedIntoAnImgDoesNotHideAPixel() {
-        let document = MailHTML.document(
-            #"<im<meta name="viewport">g src="https://a.example.com/p.gif" width="1" height="1">"#, trackers: none)
-        #expect(!document.contains(#" src="https://a.example.com/p.gif""#), "\(document)")
+        let mail = #"<im<meta name="viewport">g src="https://a.example.com/p.gif" width="1" height="1">"#
+        let document = MailHTML.document(mail, trackers: none)
+        #expect(document.hasSuffix(mail), "\(document)")
+        var scanner = TagScanner(document)
+        while let tag = scanner.next() {
+            #expect(tag.name != "img", "\(document)")
+        }
     }
 
     /// The rule list: everything with an authority blocked, https images let through, then each tracker host and
@@ -361,6 +409,115 @@ struct MailWebPageTests {
         #expect(await eventually { control.connections > 0 }, "localhost was never reached")
         control.stop()
         _ = await controlLoad.result
+    }
+
+    /// FR-25, PILLAR-153: markup that ends a raw text element or a script where WebKit ends it, not where a naive
+    /// scan does, hides no declared pixel. `</titlex>` doesn't end a `<title>`, and a `</script>` inside a
+    /// double-escaped script doesn't end the script, so each pixel after them is markup, which the filter now reads.
+    /// On main both made a connection. The real image beside them shows the page loads images.
+    @Test func splicedRawTextHidesNoPixel() async throws {
+        let title = try await PixelListener(), script = try await PixelListener(), real = try await PixelListener()
+        let all = [title, script, real]
+        defer { all.forEach { $0.stop() } }
+        func pixel(_ listener: PixelListener) -> String {
+            "<img src=\"https://127.0.0.1:\(listener.port)/p.gif\" width=\"1\" height=\"1\">"
+        }
+        let html = "<p id=\"t\">Hello</p>"
+            + "<title></titlex><script></title>\(pixel(title))</script>"
+            + "<script><!--<script></script><style></script>\(pixel(script))</style>"
+            + "<img src=\"https://127.0.0.1:\(real.port)/real.png\" width=\"120\" height=\"40\">"
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        host.show(page.webView)
+        let loading = Task { try await page.load(html) }
+        #expect(await page.shows("Hello"), "The mail didn't show")
+        #expect(await eventually { real.connections > 0 }, "The real image made no connection")
+        // Both pixels are elements WebKit parsed, so a connection would be theirs to make.
+        #expect(try await page.evaluate("String(document.querySelectorAll('img').length)") == "3")
+        try await Task.sleep(for: .seconds(2))
+        #expect(title.connections == 0, "The pixel after </titlex> made \(title.connections) connection(s)")
+        #expect(script.connections == 0, "The pixel after the double-escaped script made \(script.connections)")
+        all.forEach { $0.stop() }
+        _ = await loading.result
+    }
+
+    /// PILLAR-153: `TagScanner` reads the markup as WebKit's parser does. For each fixture, the `<img>` and
+    /// `<image>` start tags the scanner finds are the image elements WebKit builds, and the viewport tags the strip
+    /// leaves are the ones WebKit reads: the app's own, and no other. The fixtures cover raw text and RCDATA end
+    /// tags, script data's escapes, bogus comments, CDATA, `<svg>` and `<math>` with their integration points, the
+    /// tags that break out of them and the end tags that close them, and `<select>`, `<table>` and `<noscript>`
+    /// (content JavaScript is off, so its content is markup).
+    @Test func theScannerReadsTheMarkupAsWebKitDoes() async throws {
+        let fixtures = [
+            "<noscript><img id=a></noscript>",
+            "<select><img id=b></select>",
+            "<select><svg><style><img id=c></style></svg></select>",
+            "<title></titlex><script></title><img id=d></script>",
+            "<script><!--<script></script><style></script><img id=e></style>",
+            "<svg><style><img id=f></style></svg>",
+            "<math><style><!--</style><img id=g>-->",
+            "</ <style><img id=h></style>",
+            "<svg><foreignObject><style><!--</style><img id=i>-->",
+            "<select><svg></select><style><!--</style><img id=j>-->",
+            "<b><div><svg></b><style><!--</style><img id=k>-->",
+            "<svg><![CDATA[<img id=l>]]>",
+            "<select><svg><style><!--</style></select><img id=m>-->",
+            "<select><math><mi><style><!--</style></select><img id=n>-->",
+            "<p><svg></p><style><!--</style><img id=o>-->",
+            "<table><svg><style><!--</style><img id=p>-->",
+            "<svg><title><style><!--</style><img id=q>-->",
+            "<math><annotation-xml encoding=text/html><style><!--</style><img id=r>-->",
+            "<math><annotation-xml><style><!--</style><img id=s>-->",
+            "<svg><desc><div></div><style><!--</style><img id=t>-->",
+            "<span><svg></span><style><!--</style><img id=u>-->",
+            "<div><span><svg></div><style><!--</style><img id=v>-->",
+            "<select><option><svg><style><!--</style><img id=w>-->",
+            "<svg><font color=red><style><!--</style><img id=x>-->",
+            "<svg><font><style><!--</style><img id=y>-->",
+            "<iframe><img id=z1></iframe><noframes><img id=z2></noframes><noembed><img id=z3></noembed><img id=z4>",
+            "<script><!--<script>--></script><title></script><img id=s1></title><img id=s2>",
+            "<script><!--<SCRIPT\n></SCRIPT ><xmp></script><img id=s3>",
+            "<textarea></textarea\u{301}><xmp></textarea><img id=s4></xmp>",
+            "<svg><title></svg><img id=f1></title>",
+            "<svg><g><xmp></g></svg><img id=f2></xmp>",
+            "<svg><script></svg><img id=f3></script>",
+            "<svg/><style><!--</style><img id=f4>-->",
+            "<svg><image id=f5 width=1 height=1/><title><style><!--</style><img id=f6>-->",
+            "<math><mi><mglyph><style><!--</style><img id=f7>-->",
+            "<math><annotation-xml><svg><style><!--</style><img id=f8>-->",
+            "<li><svg><li><style><!--</style><img id=f9>-->",
+            "<dd><dt><svg></dd><style><!--</style><img id=g1>-->",
+            "<table><tr><td><svg></tr><style><!--</style><img id=g2>-->",
+            "<a><svg><a><style><!--</style><img id=g3>-->",
+            "<b><svg><foreignObject><div></b><style><!--</style><img id=g4>-->",
+            "<!--><img id=c1><!-- --!><img id=c2>--><!---><img id=c3>",
+            "<img id=cut width=1",
+            #"<!-- <meta content="x --><meta name="viewport" content="width=600"><img id=v1>"#,
+            "<meta content=\"a\"\u{301} name=\"viewport\"><img id=v2>",
+            "<meta name=\"viewport\" content=\"width=600\">\u{301}<img id=v3>",
+            "<svg><style><meta name=viewport content=width=600></style></svg><img id=v4>",
+            #"<im<meta name="viewport">g src="https://a.example.com/p.gif" width="1" height="1"><img id=v5>"#,
+        ]
+        let host = try Host()
+        defer { host.close() }
+        for fixture in fixtures {
+            var scanner = TagScanner(fixture)
+            var scanned: [String] = []
+            while let tag = scanner.next() {
+                if !tag.isEnd, tag.name == "img" || tag.name == "image" { scanned.append(tag.value("id") ?? "") }
+            }
+            let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+            host.show(page.webView)
+            try await page.load(fixture)
+            let parsed = try await page.evaluate(
+                "Array.from(document.querySelectorAll('img, image')).map(e => e.id).join(',')")
+            #expect(parsed == scanned.joined(separator: ","), "\(fixture)")
+            let viewports = try await page.evaluate(
+                #"String(document.querySelectorAll('meta[name="viewport" i]').length)"#)
+            #expect(viewports == "1", "\(fixture): \(viewports) viewport tags")
+            page.webView.removeFromSuperview()
+        }
     }
 
     /// FR-25: a mail shows before its remote images arrive. An image host that takes the connection and never

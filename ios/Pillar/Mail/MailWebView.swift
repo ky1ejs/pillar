@@ -57,10 +57,11 @@ enum MailHTML {
         """
 
     /// The document the web view loads for a mail's HTML: its likely tracking pixels taken out of loading
-    /// (`RemoteImages.filter`, run on the markup left once the viewport tags are cut, so a cut can't join halves the filter
-    /// read apart), and `head` first, so the policy is in force before any of the mail's own markup is
-    /// parsed. A doctype stays first, so the mail keeps the mode it asked for. The mail's own viewport tags are taken
-    /// out, so the app's wins and the page is always as wide as the view (decision 0060).
+    /// (`RemoteImages.filter`), and `head` first, so the policy is in force before any of the mail's own markup is
+    /// parsed. A doctype stays first, so the mail keeps the mode it asked for. The mail's own viewport tags are made
+    /// inert, so the app's wins and the page is always as wide as the view (decisions 0060 and 0066). Both passes
+    /// read the markup with `TagScanner` and change only attribute names inside tags, so the filter reads the
+    /// markup as WebKit then parses it.
     static func document(_ html: String, trackers: TrackerHosts) -> String {
         let html = RemoteImages.filter(withoutViewport(html), trackers: trackers)
         let start = html.drop { $0.isWhitespace }
@@ -71,34 +72,32 @@ enum MailHTML {
         return head + html
     }
 
-    /// A `<meta>` tag named `viewport`, in any case, quoted or not. Quoted attribute values are skipped whole, so a
-    /// `>` or a `name=viewport` inside one neither ends the tag nor counts. It runs on one tag at a time, anchored.
-    private static let viewportTag = try? NSRegularExpression(
-        pattern: #"<meta\b(?:[^>"']|"[^"]*"|'[^']*')*?\bname\s*=\s*"#
-            + #"(?:"\s*viewport\s*"|'\s*viewport\s*'|viewport(?=[\s/>]))(?:[^>"']|"[^"]*"|'[^']*')*>"#,
-        options: [.caseInsensitive])
-
-    /// `html` without its own viewport tags. WebKit takes the last viewport tag in a page, so a mail's
-    /// `width=600` would win over the app's `width=device-width`. One forward pass, so the time is linear in the
-    /// mail's size: each `<meta` is read to its `>` outside quotes, and a tag with no such `>` ends the search.
+    /// `html` with its own viewport tags made inert. WebKit takes the last viewport tag in a page, so a mail's
+    /// `width=600` would win over the app's `width=device-width`. Each `<meta>` tag that WebKit's parser reads as one
+    /// (`TagScanner`, so a tag in a comment, in a `<style>` or `<title>`, or cut off by the mail's end isn't one, and a
+    /// combining mark after a quote or `>` hides nothing) whose `name` is `viewport`, in any ASCII case and with
+    /// spaces around it or not, has that attribute renamed `data-pillar-name` (decision 0066). The tag stays where it
+    /// was, so WebKit parses the markup around it as before, and it no longer sets the viewport. One pass, linear in
+    /// the mail's size.
     static func withoutViewport(_ html: String) -> String {
-        guard let viewportTag, html.range(of: "viewport", options: .caseInsensitive) != nil else { return html }
-        var kept = "", rest = html[...]
-        while let open = rest.range(of: "<meta", options: .caseInsensitive) {
-            var quote: Character?
-            guard let close = rest[open.upperBound...].firstIndex(where: { character in
-                if character == quote { quote = nil } else if quote == nil, character == "\"" || character == "'" {
-                    quote = character
-                }
-                return quote == nil && character == ">"
-            }) else { break }
-            let tag = String(rest[open.lowerBound...close])
-            let match = viewportTag.firstMatch(in: tag, options: .anchored, range: NSRange(tag.startIndex..., in: tag))
-            kept += rest[..<(match == nil ? rest.index(after: close) : open.lowerBound)]
-            rest = rest[rest.index(after: close)...]
+        var scanner = TagScanner(html)
+        let scalars = html.unicodeScalars
+        var pieces: [String] = []
+        var copied = html.startIndex
+        while let tag = scanner.next() {
+            guard !tag.isEnd, tag.name == "meta", let name = tag.value("name"),
+                  TagScanner.asciiLowercased(name.trimmingCharacters(in: htmlSpace)) == "viewport" else { continue }
+            pieces.append(String(scalars[copied..<tag.range.lowerBound]))
+            pieces.append(tag.renaming(["name"]))
+            copied = tag.range.upperBound
         }
-        return kept + rest
+        guard !pieces.isEmpty else { return html }
+        pieces.append(String(scalars[copied...]))
+        return pieces.joined()
     }
+
+    /// HTML's whitespace: tab, line feed, form feed, carriage return and space.
+    private static let htmlSpace = CharacterSet(charactersIn: " \t\n\u{0C}\r")
 }
 
 /// What a navigation in a mail's web view does.

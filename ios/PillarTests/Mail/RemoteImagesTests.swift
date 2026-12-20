@@ -162,6 +162,152 @@ struct RemoteImagesTests {
         #expect(!filtered.contains(" src="), "\(filtered)")
     }
 
+    // MARK: Raw text, script data and foreign content, as WebKit reads them (decision 0066)
+
+    private let pixel = #"<img src="https://www.example.com/p.gif" width="1" height="1">"#
+    private let link = #"<link rel="preload" as="image" href="https://www.example.com/l.png">"#
+
+    /// Whether `markup`, with `<PIXEL>` and `<LINK>` put in, comes out of the filter with them unable to load.
+    private func filtersEverything(_ markup: String) -> Bool {
+        let filtered = RemoteImages.filter(
+            markup.replacingOccurrences(of: "<PIXEL>", with: pixel).replacingOccurrences(of: "<LINK>", with: link),
+            trackers: trackers)
+        return !filtered.contains(" src=") && !filtered.contains(" href=")
+    }
+
+    /// FR-25, PILLAR-153: the text of `<title>`, `<style>` and the other raw text elements ends only at an end tag
+    /// of exactly their name, then whitespace, `/` or `>`: `</titlex>` doesn't end a `<title>`, so the `<script>`
+    /// after it is text, and the `</title>` inside that ends the title. A real WKWebView loaded the first case's
+    /// pixel on main.
+    @Test(arguments: [
+        "<title></titlex><script></title><PIXEL></script>",
+        "<style></stylex><title></style><PIXEL></title>",
+        "<textarea></textarea\u{301}><xmp></textarea><PIXEL></xmp>",
+        "<TITLE></TITLE2><iframe></Title\t><PIXEL></iframe>",
+    ])
+    func rawTextEndsOnlyAtItsOwnEndTag(markup: String) {
+        #expect(filtersEverything(markup), "\(markup)")
+    }
+
+    /// FR-25, PILLAR-153: a `<script>`'s text follows HTML's script data states. `<!--` escapes it, a `<script>`
+    /// inside that double-escapes it, and there `</script>` only ends the double escape, so the `<style>` after it
+    /// is still script and the next `</script>` ends the script. A real WKWebView loaded the first case's pixel on
+    /// main.
+    @Test(arguments: [
+        "<script><!--<script></script><style></script><PIXEL></style>",
+        "<script><!--<SCRIPT\n></SCRIPT ><xmp></script><PIXEL>",
+        "<script><!-- <script/></script><textarea></script><PIXEL>",
+    ])
+    func scriptTextIsReadAsHTMLReadsIt(markup: String) {
+        #expect(filtersEverything(markup), "\(markup)")
+    }
+
+    /// The other side of the script data states: what they make text stays as it is. A `-->` ends either escape,
+    /// so the `</script>` after it ends the script, and the `<title>` after that is text to its own end tag.
+    @Test func scriptTextIsLeftAlone() {
+        for markup in [
+            "<script><!--<script>-->var a = '<img width=1 height=1>';</script>",
+            "<script><!--<script></script><img width=1 height=1></script>",
+            "<script><!--<script>--></script><title></script><img width=1 height=1></title>",
+        ] {
+            #expect(RemoteImages.filter(markup, trackers: trackers) == markup, "\(markup)")
+        }
+    }
+
+    /// FR-25, PILLAR-153: inside `<svg>` or `<math>`, `<style>`, `<title>` and the like are markup, not text, so
+    /// a pixel or a `<link>` placed inside them, which breaks out to HTML, is read. A real WKWebView loaded them on
+    /// main.
+    @Test(arguments: [
+        "<svg><style><PIXEL></style></svg>",
+        "<math><style><PIXEL></style></math>",
+        "<svg><title></svg><LINK></title>",
+        "<math><mrow><textarea><PIXEL></textarea></mrow></math>",
+        "<svg><g><xmp></g></svg><LINK></xmp>",
+        "<svg><script></svg><PIXEL></script>",
+        // `<font>` with `color` breaks out; the `<style>` after it is HTML's again, and so is its text.
+        "<svg><font color=red><style>x</style><PIXEL>",
+    ])
+    func foreignContentIsMarkup(markup: String) {
+        #expect(filtersEverything(markup), "\(markup)")
+    }
+
+    /// Where HTML's rules hold inside foreign content, raw text is text again: at an HTML integration point
+    /// (`<foreignObject>`, `<desc>`, SVG's `<title>`, `<annotation-xml encoding="text/html">`), a MathML text
+    /// integration point (`<mi>`), and once the `<svg>` or `<math>` is closed, by its own end tag or by an HTML
+    /// element's. What is text there is left alone, and what follows is read.
+    @Test(arguments: [
+        "<svg><foreignObject><style><!--</style><PIXEL>-->",
+        "<svg><desc><div></div><title><!--</title><PIXEL>-->",
+        "<svg><title><style><!--</style><PIXEL>-->",
+        #"<math><annotation-xml encoding="TEXT/HTML"><style><!--</style><PIXEL>-->"#,
+        "<math><mi><style><!--</style><PIXEL>-->",
+        "<svg></svg><style><!--</style><PIXEL>-->",
+        "<svg/><style><!--</style><PIXEL>-->",
+        "<div><span><svg><g></div><style><!--</style><PIXEL>-->",
+        "<p><svg></p><style><!--</style><PIXEL>-->",
+        "<b><div><svg></b><style><!--</style><PIXEL>-->",
+        "<select><svg></select><style><!--</style><PIXEL>-->",
+    ])
+    func rawTextIsTextAgainInHTMLContent(markup: String) {
+        #expect(filtersEverything(markup), "\(markup)")
+    }
+
+    /// Text inside foreign content stays text: a comment in an SVG `<style>`, a CDATA section, and an
+    /// `<annotation-xml>` with no HTML encoding, where `<style>` is still MathML.
+    @Test func textInForeignContentIsLeftAlone() {
+        for markup in [
+            "<math><style><!--</style><img width=1 height=1>-->",
+            "<svg><![CDATA[<img width=1 height=1>]]></svg>",
+            "<math><annotation-xml><style><!--</style><img width=1 height=1>-->",
+            "<svg><font><style><!--</style><img width=1 height=1>-->",
+            "<table><svg><style><!--</style><img width=1 height=1>-->",
+        ] {
+            #expect(RemoteImages.filter(markup, trackers: trackers) == markup, "\(markup)")
+        }
+    }
+
+    /// `</` and anything but a letter or `>` is a bogus comment to the next `>`, so the `<style>` in it is no
+    /// element, and a tag the mail's end cuts off is no tag.
+    @Test func bogusCommentsAndCutOffTagsAreReadAsHTMLReadsThem() {
+        #expect(filtersEverything("</ <style><PIXEL></style>"))
+        #expect(filtersEverything("</1><title></title><PIXEL>"))
+        let cutOff = #"<p>Hi</p><img src="https://www.example.com/p.gif" width="1" height="1""#
+        #expect(RemoteImages.filter(cutOff, trackers: trackers) == cutOff)
+    }
+
+    /// A tag's self-closing `/` stays, and a `/` that ends an unquoted value stays part of it, so HTML reads the
+    /// rewritten tag as it read the old one.
+    @Test func aRewrittenTagKeepsItsEnd() {
+        #expect(RemoteImages.filter(#"<svg><image href="https://www.example.com/p.gif" width=1 height=1/></svg>"#,
+                                    trackers: trackers)
+            == #"<svg><image data-pillar-href="https://www.example.com/p.gif" width=1 height=1/ alt=""></svg>"#)
+    }
+
+    /// A crafted mail can't freeze the app on open: about 128 KB of each kind of markup that makes a naive parser
+    /// walk back over the whole stack or the whole text, again and again, is scanned in linear time.
+    @Test func craftedMarkupTakesLinearTime() {
+        let count = 16_000
+        let crafted = [
+            "<svg>" + String(repeating: "<g>", count: count) + String(repeating: "</x>", count: count),
+            String(repeating: "<span>", count: count) + String(repeating: "</x>", count: count),
+            String(repeating: "<em>", count: count) + String(repeating: "</section>", count: count),
+            String(repeating: "<b><div>", count: count / 2) + String(repeating: "</b>", count: count),
+            String(repeating: "<li><p>", count: count / 2) + String(repeating: "<dd>", count: count),
+            "<script><!--" + String(repeating: "<script>", count: count),
+            "<title>" + String(repeating: "</titl", count: count),
+            "<svg>" + String(repeating: "<![CDATA[", count: count),
+            String(repeating: "<!--", count: count),
+            String(repeating: "<a title=\"", count: count),
+            String(repeating: "<meta a ", count: count) + "viewport",
+        ]
+        for markup in crafted {
+            let time = ContinuousClock().measure {
+                _ = RemoteImages.filter(MailHTML.withoutViewport(markup), trackers: trackers)
+            }
+            #expect(time < .seconds(1), "\(markup.prefix(20)): \(time)")
+        }
+    }
+
     @Test func aCombiningMarkIsKeptWhereItWas() {
         let html = "<p title=\"a\"\u{301}>e\u{301}<img src=\"https://www.example.com/p.gif\" width=\"1\" height=\"1\">\u{301}x"
         #expect(RemoteImages.filter(html, trackers: trackers)
