@@ -7,8 +7,8 @@ import Synchronization
 ///
 /// Modes (`--pillar-fake-gmail=<mode>`):
 /// - `fixture`: four inbox threads, one of them a conversation with a reply and one an HTML newsletter. The receipt
-///   has a text attachment, and the newsletter an inline logo it shows by `cid:`, whose bytes
-///   `messages.attachments.get` serves.
+///   has two attachments, a text file and a PNG image, and the newsletter an inline logo it shows by `cid:`, whose
+///   bytes `messages.attachments.get` serves.
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
 /// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
 ///   it (`releaseHeldAnswers()`), so the test taps before the new thread lands however slow its runner. For a
@@ -46,6 +46,8 @@ final class FakeGmailServer: Sendable {
     private let now = Date.now
     /// Each mail `messages.send` took, with the raw bytes it came as, in order.
     private let sent = Mutex<[(raw: Data, mail: Mail)]>([])
+    /// The message id of each `messages.attachments.get` request, answered or not, in order.
+    private let attachmentRequests = Mutex<[String]>([])
     /// Answers waiting for `releaseHeldAnswers()`, and whether it has come, after which none waits.
     private let held = Mutex<(released: Bool, answers: [@Sendable () -> Void])>((false, []))
 
@@ -80,6 +82,20 @@ final class FakeGmailServer: Sendable {
     /// The raw messages the current server's `messages.send` took, in order.
     static var received: [Data] {
         current.withLock { $0 }?.sent.withLock { $0.map(\.raw) } ?? []
+    }
+
+    /// The message ids of the current server's `messages.attachments.get` requests, in order, each counted when it
+    /// arrives, whether or not the mode answers it.
+    static var attachmentRequests: [String] {
+        current.withLock { $0 }?.attachmentRequests.withLock { $0 } ?? []
+    }
+
+    /// Counts a request of `path`, as `attachmentRequests` describes.
+    fileprivate func record(_ path: String) {
+        let parts = path.split(separator: "/")
+        if parts.count == 4, parts[0] == "messages", parts[2] == "attachments" {
+            attachmentRequests.withLock { $0.append(String(parts[1])) }
+        }
     }
 
     private func releaseHeldAnswers() {
@@ -173,9 +189,14 @@ final class FakeGmailServer: Sendable {
              to: "sam@example.com", subject: "Your receipt for December",
              labels: ["INBOX", "UNREAD"],
              plain: "Thanks for your order. Total: $18.00. This is a made-up receipt.",
-             attachments: [Attachment(
-                partID: "1", id: "att-receipt-1", mimeType: "text/plain", filename: "receipt.txt",
-                bytes: Data("Made-up receipt\nOne lunch voucher: $18.00\n".utf8))]),
+             attachments: [
+                Attachment(
+                    partID: "1", id: "att-receipt-1", mimeType: "text/plain", filename: "receipt.txt",
+                    bytes: Data("Made-up receipt\nOne lunch voucher: $18.00\n".utf8)),
+                // An image the plain text body can't show inline, so it is listed and opens in Quick Look.
+                Attachment(
+                    partID: "2", id: "att-receipt-2", mimeType: "image/png", filename: "voucher.png", bytes: logo),
+             ]),
     ]
 
     private static let arrival = Mail(
@@ -454,6 +475,7 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             uniquingKeysWith: { _, last in last })
         let isPost = request.httpMethod == "POST"
         let requestBody = Self.body(of: request)
+        server.record(path)
         server.whenAnswerable(path) { [self] in
             guard server.mode != .offline else {
                 client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))

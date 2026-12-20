@@ -82,6 +82,29 @@ struct MailScreenshotTests {
         Attachment.record(covered.data, named: "html-thread-covered-capture.png")
         #expect(covered.longestBlackRun < 0.25, "The HTML thread stays black under a sheet")
     }
+
+    /// FR-27: an attachment's Quick Look preview covers the thread, so the thread sets `mailIsCovered` while it is
+    /// up and the shot shows the preview unmarked; once it goes, the thread is black again.
+    @Test func theThreadIsUnmarkedWhileAnAttachmentsPreviewCoversIt() async throws {
+        let cache = FakeAttachmentCache(bytes: ["m3": ["1": FakeGmailServer.logo]])
+        let thread = ThreadModel(threadID: "t-garden", store: try Fixture.store(), attachments: cache)
+        let item = try #require(thread.messages.first)
+        let row = try #require(AttachmentRow.rows(messageID: item.id, parts: item.bodyParts).first)
+        let screen = try Screen(NavigationStack { ThreadView(model: thread) })
+        defer { screen.close() }
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        #expect(shown.longestBlackRun > 0.5, "The thread isn't black")
+
+        await thread.opener.open(row)
+        #expect(thread.opener.preview != nil)
+        let covered = try await screen.capture(until: { $0.longestBlackRun < 0.25 })
+        Attachment.record(covered.data, named: "attachment-preview-capture.png")
+        #expect(covered.longestBlackRun < 0.25, "The thread stays black under the preview")
+
+        thread.opener.preview = nil
+        let uncovered = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        #expect(uncovered.longestBlackRun > 0.5, "The thread isn't black again once the preview goes")
+    }
 }
 
 private struct ThreadHost: View {
@@ -211,6 +234,11 @@ private enum Fixture {
     static let newsletter = "<h2>This week on Hollow Lane</h2>"
         + (1...30).map { "<p>Item \($0): the street fair is on Saturday from ten until four.</p>" }.joined()
 
+    /// An image attachment of m3, sent inside the message.
+    static let voucher = MessagePart(
+        partID: "1", mimeType: "image/png", filename: "voucher.png", size: FakeGmailServer.logo.count,
+        inlineData: FakeGmailServer.logo)
+
     static func store() throws -> MailStore {
         let store = try MailStore.inMemory()
         let plain = { (text: String) in [MessagePart(partID: "0", mimeType: "text/plain", text: text, size: text.utf8.count)] }
@@ -222,7 +250,7 @@ private enum Fixture {
                 message("m4", thread: "t-news", minutes: 20, from: bruno, subject: "This week on Hollow Lane"),
             ],
             bodyParts: ["m1": plain("Are we still on for Friday?"), "m2": plain("Count me in."),
-                        "m3": plain("Bulbs arrive soon."), "m4": [MessagePart(partID: "1", mimeType: "text/html",
+                        "m3": plain("Bulbs arrive soon.") + [voucher], "m4": [MessagePart(partID: "1", mimeType: "text/html",
                             text: Self.newsletter, size: newsletter.utf8.count)]],
             historyID: "100"))
         return store
