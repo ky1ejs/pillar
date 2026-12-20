@@ -107,24 +107,36 @@ struct ComposeView: View {
     }
 
     /// The attachments, one row each with its name, its size or how its download is going, and a remove button,
-    /// then the button that attaches more.
+    /// then the button that attaches more. Attaching puts the keyboard away, so the new row shows.
     private var attachmentsSection: some View {
         Section {
             ForEach(Array(model.attachments.enumerated()), id: \.element.id) { index, attachment in
                 attachmentRow(attachment, index: index)
             }
             Menu {
-                Button("Photo Library", systemImage: "photo.on.rectangle") { picksPhotos = true }
-                Button("Choose File", systemImage: "folder") { importsFile = true }
+                Button("Photo Library", systemImage: "photo.on.rectangle") {
+                    focus = nil
+                    picksPhotos = true
+                }
+                Button("Choose File", systemImage: "folder") {
+                    focus = nil
+                    importsFile = true
+                }
                 #if DEBUG
                 if AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: ProcessInfo.processInfo.arguments)
                     != nil {
-                    Button("Attach Test File", systemImage: "hammer") { model.attachTestFile() }
+                    Button("Attach Test File", systemImage: "hammer") {
+                        focus = nil
+                        model.attachTestFile()
+                    }
                         .accessibilityIdentifier(ID.attachTestFile)
                 }
                 #endif
             } label: {
+                // Across the whole row, so a tap anywhere on it opens the menu, as on any other row.
                 Label("Attach", systemImage: "paperclip")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
             }
             .accessibilityIdentifier(ID.attach)
         }

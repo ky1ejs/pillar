@@ -164,8 +164,17 @@ final class ComposeTests: XCTestCase {
         let attach = app.buttons["compose-attach"]
         XCTAssertTrue(attach.appears(within: 5), "No Attach button")
         attach.tap()
-        let hook = app.buttons["compose-attach-test-file"]
-        XCTAssertTrue(hook.appears(within: 5), "No Debug attach hook in the Attach menu")
+        // A menu's items may not carry their identifiers into the accessibility tree; the label is the same one.
+        let hook = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "compose-attach-test-file", "Attach Test File")).firstMatch
+        if !hook.appears(within: 5) {
+            let tree = XCTAttachment(string: app.debugDescription)
+            tree.name = "attach-menu-tree"
+            tree.lifetime = .keepAlways
+            add(tree)
+            screenshot(app, "attach-menu")
+        }
+        XCTAssertTrue(hook.exists, "No Debug attach hook in the Attach menu")
         hook.tap()
     }
 
@@ -187,8 +196,7 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(notes.label.contains("Café notes.txt"), "Got: \(notes.label)")
         XCTAssertTrue(plan.label.contains("Hall plan.png"), "Got: \(plan.label)")
         XCTAssertTrue(plan.label.contains("KB") || plan.label.contains("bytes"), "No size: \(plan.label)")
-        // The keyboard down, so the capture shows the rows.
-        element(app, "compose-view").swipeDown()
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "The keyboard stayed over the attachments")
         screenshot(app, "compose-two-attachments")
 
         app.buttons["compose-remove-attachment-1"].tap()
