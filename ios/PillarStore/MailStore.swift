@@ -150,6 +150,16 @@ public final class MailStore: Sendable {
     /// Search answers from what is indexed so far. Every transaction runs on GRDB's own queues through its async
     /// `read` and `write`, so the calling task suspends meanwhile and holds no cooperative thread.
     public func fillSearchIndex() async throws {
+        // GRDB's queues run at `.userInitiated` (its default `Configuration.qos`), but its async `read` and `write`
+        // take and give back a pooled connection at the calling task's priority. From a lower priority task, such as
+        // the `.utility` one the app started this from, a read on the main thread could wait on that lower priority
+        // thread for a connection: a priority inversion, which the Thread Performance Checker reports and
+        // `scripts/test-ios` fails on (decision 0063). So the fill runs at GRDB's own priority, whoever calls it.
+        // The batches' work runs on GRDB's queues at that priority either way.
+        try await Task.detached(priority: .userInitiated) { [self] in try await fillSearchIndexBatches() }.value
+    }
+
+    private func fillSearchIndexBatches() async throws {
         guard try await reader.read(SearchIndex.fillIsOwed) else { return }
         var after = Int64.min
         while true {

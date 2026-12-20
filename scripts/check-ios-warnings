@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Fails when the app's build or its tests gave a warning (decision 0063). scripts/test-ios runs it after the tests,
+# so a run with warnings tests everything first and then fails with one list of what to fix.
+#
+# Usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--touched FILE]
+#
+#   --log FILE        xcodebuild's own output (not xcbeautify's). Every compiler warning in it at a file in this
+#                     repo counts, apart from ios/build/, which holds the Swift packages' checkouts. A warning in a
+#                     package is the package's to fix, and Xcode builds packages with their warnings shown anyway.
+#                     Warnings with no file, such as the App Intents metadata step's note that the target doesn't
+#                     use App Intents, aren't counted: they come from Xcode's tools, not from code here.
+#   --results BUNDLE  A test result bundle. Every runtime warning a test recorded counts: SwiftUI's "Accessing
+#                     State's value outside of being installed on a View", the Thread Performance Checker's priority
+#                     inversions, and any issue a test records as a warning. A bundle that doesn't exist is skipped,
+#                     as when the run stopped before those tests.
+#   --touched FILE    Where to write the repo's source files that had a compiler warning, one path per line. An
+#                     incremental build compiles only changed files and doesn't repeat an unchanged file's warnings,
+#                     so scripts/test-ios touches the files listed here before its next build, and a warning that
+#                     failed one run fails the next too, until it's fixed.
+#
+# Exit status: 0 with no warnings, 1 with any, 2 on a usage error.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
+LOGS=()
+RESULTS=()
+TOUCHED=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --log) [ $# -ge 2 ] || { echo "check-ios-warnings: --log needs a file" >&2; exit 2; }; LOGS+=("$2"); shift 2 ;;
+    --results) [ $# -ge 2 ] || { echo "check-ios-warnings: --results needs a bundle" >&2; exit 2; }; RESULTS+=("$2"); shift 2 ;;
+    --touched) [ $# -ge 2 ] || { echo "check-ios-warnings: --touched needs a file" >&2; exit 2; }; TOUCHED=$2; shift 2 ;;
+    *) echo "usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--touched FILE]" >&2; exit 2 ;;
+  esac
+done
+
+log() { echo "check-ios-warnings: $*" >&2; }
+
+# --- Compiler warnings ------------------------------------------------------------------------------------------
+
+# "path:line:column: warning: message", once each: xcodebuild prints a warning again for each architecture or
+# when a file is compiled for more than one target.
+compiler=""
+for file in ${LOGS[@]+"${LOGS[@]}"}; do
+  [ -f "$file" ] || { log "no build log at $file, so it is skipped"; continue; }
+  found=$(grep -aE '^/[^:]+:[0-9]+:[0-9]+: warning: ' "$file" \
+    | awk -v root="$ROOT/" -v build="$ROOT/ios/build/" \
+        'index($0, root) == 1 && index($0, build) != 1 { print substr($0, length(root) + 1) }' || true)
+  [ -z "$found" ] || compiler+="$found"$'\n'
+done
+compiler=$(printf '%s' "$compiler" | sed '/^$/d' | sort -u)
+
+if [ -n "$TOUCHED" ]; then
+  mkdir -p "$(dirname "$TOUCHED")"
+  printf '%s\n' "$compiler" | sed -E 's/:[0-9]+:[0-9]+: warning: .*$//' | sed '/^$/d' | sort -u >"$TOUCHED"
+fi
+
+# --- Runtime warnings -------------------------------------------------------------------------------------------
+
+# "test: message (file:line)" for each runtime warning a test recorded. The bundle's test tree marks each test
+# that has any; a test with more than one shows there only as "Multiple Runtime Warnings", so the warnings
+# themselves, with where each was recorded, are read from that test's details.
+runtime=""
+for bundle in ${RESULTS[@]+"${RESULTS[@]}"}; do
+  [ -d "$bundle" ] || { log "no result bundle at $bundle, so it is skipped"; continue; }
+  tests=$(xcrun xcresulttool get test-results tests --path "$bundle" | jq -r '
+      .. | objects | select(.nodeType? == "Test Case")
+      | select([.. | objects | select(.nodeType? == "Runtime Warning")] | length > 0) | .nodeIdentifier' \
+    | sort -u) || { log "couldn't read the tests in $bundle"; exit 1; }
+  while IFS= read -r test; do
+    [ -n "$test" ] || continue
+    found=$(xcrun xcresulttool get test-results test-details --path "$bundle" --test-id "$test" | jq -r \
+        --arg root "$ROOT/" --arg test "$test" '
+        .. | objects | select(.nodeType? == "Runtime Warning" and .name != "Multiple Runtime Warnings")
+        | (.sourceLocation // ([.. | objects | .sourceLocation? // empty][0])) as $at
+        | "\($test): \(.name)\(if $at then " (\($at.filePath | ltrimstr($root)):\($at.lineNumber))" else "" end)"') \
+      || { log "couldn't read the details of $test in $bundle"; exit 1; }
+    [ -z "$found" ] || runtime+="$found"$'\n'
+  done <<<"$tests"
+done
+runtime=$(printf '%s' "$runtime" | sed '/^$/d' | sort -u)
+
+# --- Report -----------------------------------------------------------------------------------------------------
+
+if [ -z "$compiler" ] && [ -z "$runtime" ]; then
+  log "no warnings"
+  exit 0
+fi
+
+annotate() { # kind, message
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    echo "::error title=$1::$2"
+  fi
+}
+
+if [ -n "$compiler" ]; then
+  log "$(printf '%s\n' "$compiler" | wc -l | tr -d ' ') compiler warnings in the app's code:"
+  while IFS= read -r line; do
+    echo "  $line" >&2
+    annotate "Compiler warning" "$line"
+  done <<<"$compiler"
+fi
+if [ -n "$runtime" ]; then
+  log "$(printf '%s\n' "$runtime" | wc -l | tr -d ' ') runtime warnings recorded by the tests:"
+  while IFS= read -r line; do
+    echo "  $line" >&2
+    annotate "Runtime warning" "$line"
+  done <<<"$runtime"
+fi
+log "fix each warning, or the run fails. Decision 0063 says how, and when one may be turned off."
+exit 1

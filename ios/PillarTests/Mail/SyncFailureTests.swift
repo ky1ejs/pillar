@@ -33,7 +33,7 @@ struct SyncFailureTests {
         #expect(message.contains("403, accessNotConfigured, PERMISSION_DENIED, SERVICE_DISABLED"))
         #expect(mail.failureTitle == "Gmail API Not Enabled")
         #expect(!mail.needsGmailAccess)
-        _ = InboxView(mail: mail, onGrantAccess: {}).body
+        try render(InboxView(mail: mail, onGrantAccess: {}))
     }
 
     /// Criterion 2, the missing scope, as Gmail reports it: Pillar wasn't given access, with the button that asks
@@ -48,7 +48,7 @@ struct SyncFailureTests {
         #expect(message.contains("insufficientPermissions"))
         #expect(mail.failureTitle == "Gmail Access Needed")
         #expect(mail.needsGmailAccess)
-        _ = InboxView(mail: mail, onGrantAccess: {}).body
+        try render(InboxView(mail: mail, onGrantAccess: {}))
     }
 
     /// Criterion 3: the missing scope as Google reports it at sign-in, before any Gmail call, reads the same way.
@@ -72,7 +72,7 @@ struct SyncFailureTests {
         #expect(mail.content == .empty)
         #expect(mail.syncNote?.contains("wasn't given access to Gmail") == true)
         #expect(mail.needsGmailAccess)
-        _ = InboxView(mail: mail, onGrantAccess: {}).body
+        try render(InboxView(mail: mail, onGrantAccess: {}))
     }
 
     /// Gmail says the scope is missing while Google lists it, so Google's add-scopes flow answers "already granted"
@@ -97,7 +97,7 @@ struct SyncFailureTests {
         #expect(message.contains("403, insufficientPermissions"))
         #expect(mail.needsGmailAccess)
         #expect(!mail.offersGmailAccess)
-        _ = InboxView(mail: mail, onGrantAccess: {}).body
+        try render(InboxView(mail: mail, onGrantAccess: {}))
 
         // A sync that works clears it.
         failing.error = nil

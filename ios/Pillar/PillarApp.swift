@@ -181,11 +181,3 @@ extension PillarApp {
         return registration
     }
 }
-
-/// The Gmail client's tokens come from whichever sign-in the session holds now, so a UI test's scenario switch
-/// (`AppSession.replace`) doesn't leave the mail asking a signed-out model.
-extension AppSession: AccessTokenProvider {
-    func accessToken() async throws -> String {
-        try await auth.accessToken()
-    }
-}

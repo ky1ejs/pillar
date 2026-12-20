@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Tests scripts/check-ios-warnings on Linux or macOS, against made-up build logs and a stand-in for xcrun's
+# xcresulttool: which compiler warnings count, which runtime warnings it reads from a result bundle, its exit status
+# and the list of files it writes for the next run to touch. Needs bash and jq. scripts/test-scripts runs it.
+#
+# The stand-in is written in single quotes, to expand when it runs.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export ROOT # the stand-in xcrun writes paths in the repo
+CHECK=$ROOT/scripts/check-ios-warnings
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# Runs the check with the given arguments; its status goes in $status and its output in $tmp/out.
+run() {
+  status=0
+  "$CHECK" "$@" >"$tmp/out" 2>&1 || status=$?
+}
+
+# --- compiler warnings ------------------------------------------------------------------------------------------
+
+log=$tmp/build.log
+cat >"$log" <<EOF
+[Pillar] Compiling AppSession.swift
+$ROOT/ios/Pillar/PillarApp.swift:187:1: warning: conformance to 'Sendable' must occur in the same source file as class 'AppSession'
+$ROOT/ios/Pillar/PillarApp.swift:187:1: warning: conformance to 'Sendable' must occur in the same source file as class 'AppSession'
+    | \`- warning: conformance to 'Sendable' must occur in the same source file as class 'AppSession'
+$ROOT/ios/PillarTests/Mail/MailWebViewTests.swift:448:18: warning: call to main actor-isolated initializer 'init(windowScene:)' in a synchronous nonisolated context [#ActorIsolatedCall]
+$ROOT/ios/build/DerivedData/SourcePackages/checkouts/GRDB.swift/GRDB/Core/Database.swift:10:5: warning: a package's warning
+/elsewhere/Other.swift:1:1: warning: a file outside the repo
+2026-12-20 07:21:41.031 appintentsmetadataprocessor[78957:201440308] warning: Metadata extraction skipped, no AppIntents.framework dependency found
+$ROOT/ios/Pillar/AppConfig.swift:3:1: error: an error is the build's to fail on, not this check's
+EOF
+
+run --log "$log" --touched "$tmp/touched.txt"
+[ "$status" = 1 ] || fail "a log with warnings in the repo's code exited $status, not 1: $(cat "$tmp/out")"
+grep -qF '2 compiler warnings' "$tmp/out" || fail "the repo's two warnings weren't counted once each: $(cat "$tmp/out")"
+grep -qF '  ios/Pillar/PillarApp.swift:187:1: warning: conformance' "$tmp/out" \
+  || fail "a warning wasn't listed by its path in the repo: $(cat "$tmp/out")"
+grep -qF 'ios/PillarTests/Mail/MailWebViewTests.swift:448:18' "$tmp/out" || fail "a test file's warning wasn't listed"
+grep -qF 'GRDB' "$tmp/out" && fail "a Swift package's warning was counted: $(cat "$tmp/out")"
+grep -qF 'elsewhere' "$tmp/out" && fail "a warning outside the repo was counted: $(cat "$tmp/out")"
+grep -qF 'appintentsmetadataprocessor' "$tmp/out" && fail "a tool's warning with no file was counted: $(cat "$tmp/out")"
+grep -qF 'an error is' "$tmp/out" && fail "an error was listed as a warning: $(cat "$tmp/out")"
+pass "warnings in the repo's own code count once each; packages', other files', tools' and errors don't"
+
+[ "$(cat "$tmp/touched.txt")" = "$(printf 'ios/Pillar/PillarApp.swift\nios/PillarTests/Mail/MailWebViewTests.swift')" ] \
+  || fail "the files to touch were $(cat "$tmp/touched.txt")"
+pass "the files with warnings are written for the next run to touch, once each"
+
+clean=$tmp/clean.log
+grep -v 'ios/Pillar' "$log" >"$clean"
+run --log "$clean" --log "$tmp/missing.log" --touched "$tmp/touched.txt"
+[ "$status" = 0 ] || fail "a log with no warnings in the repo's code exited $status: $(cat "$tmp/out")"
+grep -qF 'no warnings' "$tmp/out" || fail "a clean run didn't say so: $(cat "$tmp/out")"
+grep -qF 'no build log at' "$tmp/out" || fail "a missing log wasn't named: $(cat "$tmp/out")"
+[ ! -s "$tmp/touched.txt" ] || fail "a clean run left files to touch: $(cat "$tmp/touched.txt")"
+pass "a clean log passes, a missing log is named and skipped, and the files to touch are cleared"
+
+GITHUB_ACTIONS=true run --log "$log"
+grep -qF '::error title=Compiler warning::ios/Pillar/PillarApp.swift:187:1' "$tmp/out" \
+  || fail "on GitHub Actions a warning wasn't annotated: $(cat "$tmp/out")"
+pass "on GitHub Actions each warning is also an error annotation"
+
+# --- runtime warnings -------------------------------------------------------------------------------------------
+
+# xcresulttool's test tree marks the tests with runtime warnings; a test with several shows one "Multiple Runtime
+# Warnings" node there, and its details list them.
+fake=$tmp/bin
+mkdir -p "$fake" "$tmp/Unit.xcresult" "$tmp/Clean.xcresult"
+cat >"$fake/xcrun" <<'EOF'
+#!/usr/bin/env bash
+bundle="" test=""
+for ((i = 1; i <= $#; i++)); do
+  case "${!i}" in
+    --path) j=$((i + 1)); bundle=${!j} ;;
+    --test-id) j=$((i + 1)); test=${!j} ;;
+  esac
+done
+case "$*" in
+  "xcresulttool get test-results tests "*)
+    case "$bundle" in
+      */Clean.xcresult) echo '{"testNodes": [{"nodeType": "Test Case", "nodeIdentifier": "A/clean()", "children": []}]}' ;;
+      *) cat <<'JSON'
+{"testNodes": [{"nodeType": "Unit test bundle", "children": [
+  {"nodeType": "Test Case", "nodeIdentifier": "RootViewTests/views()", "children": [
+    {"nodeType": "Runtime Warning", "name": "Multiple Runtime Warnings"}]},
+  {"nodeType": "Test Case", "nodeIdentifier": "InboxTests/testLaunch()", "children": [
+    {"nodeType": "Runtime Warning", "name": "Thread running at User-interactive quality-of-service class waiting on a lower QoS thread running at Utility quality-of-service class."}]},
+  {"nodeType": "Test Case", "nodeIdentifier": "A/clean()", "children": []}]}]}
+JSON
+      ;;
+    esac ;;
+  "xcresulttool get test-results test-details "*)
+    case "$test" in
+      "RootViewTests/views()") cat <<JSON
+{"testRuns": [{"children": [{"nodeType": "Runtime Warning", "name": "Accessing State<Bool>'s value without being installed on a View.",
+  "sourceLocation": {"filePath": "$ROOT/ios/PillarTests/RootViewTests.swift", "lineNumber": 30}},
+  {"nodeType": "Runtime Warning", "name": "Accessing Environment<Bool>'s value outside of being installed on a View.",
+  "children": [{"nodeType": "Source Code Reference", "sourceLocation": {"filePath": "$ROOT/ios/PillarTests/RootViewTests.swift", "lineNumber": 34}}]}]}]}
+JSON
+      ;;
+      *) echo '{"testRuns": [{"children": [{"nodeType": "Runtime Warning", "name": "Thread running at User-interactive quality-of-service class waiting on a lower QoS thread running at Utility quality-of-service class."}]}]}' ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$fake/xcrun"
+
+PATH="$fake:$PATH" run --results "$tmp/Unit.xcresult" --results "$tmp/Missing.xcresult"
+[ "$status" = 1 ] || fail "a bundle with runtime warnings exited $status, not 1: $(cat "$tmp/out")"
+grep -qF '3 runtime warnings' "$tmp/out" || fail "the bundle's three runtime warnings weren't counted: $(cat "$tmp/out")"
+grep -qF "RootViewTests/views(): Accessing State<Bool>'s value without being installed on a View. (ios/PillarTests/RootViewTests.swift:30)" "$tmp/out" \
+  || fail "a warning under Multiple Runtime Warnings wasn't listed with its place: $(cat "$tmp/out")"
+grep -qF "(ios/PillarTests/RootViewTests.swift:34)" "$tmp/out" \
+  || fail "a warning whose place is in a child node wasn't listed with it: $(cat "$tmp/out")"
+grep -qF 'InboxTests/testLaunch(): Thread running at User-interactive' "$tmp/out" \
+  || fail "a warning with no place wasn't listed: $(cat "$tmp/out")"
+grep -qF 'Multiple Runtime Warnings' "$tmp/out" && fail "the Multiple Runtime Warnings node was listed as a warning"
+grep -qF 'no result bundle at' "$tmp/out" || fail "a missing bundle wasn't named: $(cat "$tmp/out")"
+pass "runtime warnings are read from each test's details, with their place where it is known; a missing bundle is skipped"
+
+PATH="$fake:$PATH" run --results "$tmp/Clean.xcresult" --log "$clean"
+[ "$status" = 0 ] || fail "a bundle with no runtime warnings exited $status: $(cat "$tmp/out")"
+pass "a bundle with no runtime warnings passes"
+
+run --bogus
+[ "$status" = 2 ] || fail "an unknown argument exited $status, not 2"
+run --log
+[ "$status" = 2 ] || fail "--log with no file exited $status, not 2"
+pass "a usage error exits 2"
+
+echo "test-check-ios-warnings: passed"
