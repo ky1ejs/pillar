@@ -973,7 +973,8 @@ extension MailWebPageTests {
         #expect(abs(before.box("banner").height - height) < 0.5, "Banner before it loaded: \(before.box("banner"))")
         #expect(abs(after.box("banner").height - height) < 0.5, "Banner once loaded: \(after.box("banner"))")
         #expect(before.box("banner").width <= 334.5 && after.box("banner").width <= 334.5)
-        #expect(abs(before.box("banner").width - after.box("banner").width) < 0.5,
+        // With no width declared, the box has no width until the image's own shape is known, as in Safari.
+        #expect(!banner.contains("width") || abs(before.box("banner").width - after.box("banner").width) < 0.5,
                 "Banner \(before.box("banner")), then \(after.box("banner"))")
         #expect(after.fit == (banner.contains("width") ? "fill" : "contain"), "object-fit \(after.fit ?? "none")")
         #expect(abs(before.box("first").top - after.box("first").top) < 0.5,
@@ -1013,7 +1014,7 @@ extension MailWebPageTests {
         try await page.load("<style>a { color: #0366d6; }</style>" + OddMail.plainNotification)
         #expect(try await Self.layout(of: page.webView).link == "rgb(3, 102, 214)")
         // A colour from `<body link>`, which WebKit applies as its own default, not as a rule of the mail's.
-        try await page.load(#"<html><body link="#ff0000"><p><a id="link" href="https://code.example.com/x">x</a></p>"#
+        try await page.load(##"<html><body link="#ff0000"><p><a id="link" href="https://code.example.com/x">x</a></p>"##
             + "</body></html>")
         #expect(try await Self.layout(of: page.webView).link == "rgb(255, 0, 0)")
     }
