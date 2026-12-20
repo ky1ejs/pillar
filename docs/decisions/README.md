@@ -64,5 +64,6 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0054](0054-html-mail-blocks-remote-content-with-a-rule-list-and-a-policy.md) | HTML mail renders in a web view with scripts off; remote content is blocked by a content rule list and a content security policy both | 2026-12-19 |
 | [0055](0055-finished-sync-recorded-before-migration-v3.md) | A finished sync is recorded before migration v3 drops the history id, so a synced empty inbox still reads as synced | 2026-12-20 |
 | [0056](0056-offline-search-is-an-fts5-index-in-the-store.md) | Offline search is an FTS5 index in the store, over inbox threads by default (filling the index in v6 superseded by 0059) | 2026-12-20 |
+| [0057](0057-a-send-needs-a-connection-and-the-draft-is-kept.md) | In M4 a send needs a connection: Send with none refuses and keeps the local draft; M3's one outbox can retry M4 sends by their `Message-ID` | 2026-12-20 |
 | [0058](0058-attachment-cache-is-capped-at-256-mib.md) | The attachment cache is capped at 256 MiB, evicting the least recently opened files first and keeping inbox mail's inline images (extends 0053) | 2026-12-20 |
 | [0059](0059-search-index-filled-after-launch.md) | Mail stored before the search index is indexed after launch, not by migration v6 (supersedes 0056's rule that v6 fills the index) | 2026-12-20 |

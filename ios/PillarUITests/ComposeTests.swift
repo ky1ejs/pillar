@@ -36,11 +36,9 @@ final class ComposeTests: XCTestCase {
         openCompose(first)
         XCTAssertTrue(fromPicker(first).holds(NSPredicate(format: "label CONTAINS %@", "sam@example.com"), within: 10),
                       "The From picker never showed the default address")
+        first.buttons["compose-cancel"].tap()
+        XCTAssertTrue(element(first, "compose-view").disappears(within: 5))
         let app = gmail == "fixture" ? first : SharedApp.start(auth: "signed-in", gmail: gmail, keepStore: true)
-        if gmail == "fixture" {
-            first.buttons["compose-cancel"].tap()
-            XCTAssertTrue(element(first, "compose-view").disappears(within: 5))
-        }
         XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The inbox didn't show")
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed")
         return app
@@ -134,7 +132,7 @@ final class ComposeTests: XCTestCase {
         type(app, "Lunch on Friday", into: "compose-subject")
         app.buttons["compose-send"].tap()
 
-        let status = element(app, "compose-status")
+        let status = app.staticTexts["compose-status"]
         XCTAssertTrue(status.appears(within: 15), "No message after the refusal")
         XCTAssertTrue(status.label.contains("Gmail refused"), "Got: \(status.label)")
         XCTAssertEqual(app.textFields["compose-subject"].value as? String, "Lunch on Friday")
@@ -154,7 +152,7 @@ final class ComposeTests: XCTestCase {
         fill(app)
         app.buttons["compose-send"].tap()
 
-        let status = element(app, "compose-status")
+        let status = app.staticTexts["compose-status"]
         XCTAssertTrue(status.appears(within: 15), "No message after the offline send")
         XCTAssertTrue(status.label.contains("needs a connection"), "Got: \(status.label)")
         XCTAssertTrue(element(app, "compose-view").exists, "The sheet closed")
