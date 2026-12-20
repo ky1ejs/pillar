@@ -43,10 +43,12 @@ struct ComposeView: View {
                     recipients("To", text: $model.to, id: ID.to)
                     recipients("Cc", text: $model.cc, id: ID.cc)
                     recipients("Bcc", text: $model.bcc, id: ID.bcc)
-                    TextField("Subject", text: $model.subject)
-                        .focused($isTyping)
-                        .accessibilityIdentifier(ID.subject)
-                        .redactedMail()
+                    labelled("Subject") {
+                        TextField("Subject", text: $model.subject, prompt: Text(""))
+                            .focused($isTyping)
+                            .accessibilityIdentifier(ID.subject)
+                            .redactedMail()
+                    }
                 }
                 Section {
                     TextField("Message", text: $model.body, axis: .vertical)
@@ -136,14 +138,16 @@ struct ComposeView: View {
 
     private func recipients(_ label: String, text: Binding<String>, id: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            TextField(label, text: text)
-                .keyboardType(.emailAddress)
-                .textContentType(.emailAddress)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .focused($isTyping)
-                .accessibilityIdentifier(id)
-                .redactedMail()
+            labelled(label) {
+                TextField(label, text: text, prompt: Text(""))
+                    .keyboardType(.emailAddress)
+                    .textContentType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($isTyping)
+                    .accessibilityIdentifier(id)
+                    .redactedMail()
+            }
             let invalid = ComposeModel.invalidEntries(text.wrappedValue)
             if !invalid.isEmpty {
                 Text("Not an address: " + invalid.joined(separator: ", "))
@@ -152,6 +156,17 @@ struct ComposeView: View {
                     .accessibilityIdentifier(ID.invalid(label.lowercased()))
                     .redactedMail()
             }
+        }
+    }
+
+    /// A field with its name beside it, which stays once the field has text.
+    private func labelled(_ label: String, @ViewBuilder field: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .frame(width: 64, alignment: .leading)
+                .accessibilityHidden(true)
+            field()
         }
     }
 }
