@@ -356,11 +356,30 @@ final class FakeGmail: @unchecked Sendable {
     }
 
     /// The message as `format=full` returns it: a multipart/alternative body with a text part and, if it has
-    /// one, an HTML part; multipart/mixed when it has attachments, which follow the text parts.
+    /// one, an HTML part; multipart/mixed when it has attachments, which follow the text parts. A message whose one
+    /// attachment has part id `""` is single-part, as Gmail sends a message whose whole body is a file: the payload
+    /// is that attachment, with no text parts.
     private func full(_ message: Mail) -> [String: Any] {
-        var parts: [[String: Any]] = [leaf("0", "text/plain", message.text)]
-        if let html = message.html { parts.append(leaf("1", "text/html", html)) }
-        parts += message.attachments.map(attachmentLeaf)
+        let headers = [
+            ["name": "From", "value": "\"\(message.from.name)\" <\(message.from.address)>"],
+            ["name": "To", "value": "\(Self.me.name) <\(Self.me.address)>"],
+            ["name": "Subject", "value": message.subject],
+            ["name": "Message-ID", "value": "<\(message.id)@mail.example.com>"],
+        ]
+        var payload: [String: Any]
+        if message.attachments.count == 1, let only = message.attachments.first, only.partID.isEmpty {
+            payload = attachmentLeaf(only)
+            payload["headers"] = headers + (payload["headers"] as? [[String: String]] ?? [])
+        } else {
+            var parts: [[String: Any]] = [leaf("0", "text/plain", message.text)]
+            if let html = message.html { parts.append(leaf("1", "text/html", html)) }
+            parts += message.attachments.map(attachmentLeaf)
+            payload = [
+                "partId": "",
+                "mimeType": message.attachments.isEmpty ? "multipart/alternative" : "multipart/mixed",
+                "filename": "", "headers": headers, "body": ["size": 0], "parts": parts,
+            ]
+        }
         let date = Int64(1_790_000_000_000) + Int64(message.minutes) * 60_000
         return [
             "id": message.id,
@@ -368,19 +387,7 @@ final class FakeGmail: @unchecked Sendable {
             "labelIds": message.labels.sorted(),
             "snippet": String(message.text.prefix(40)),
             "internalDate": String(date),
-            "payload": [
-                "partId": "",
-                "mimeType": message.attachments.isEmpty ? "multipart/alternative" : "multipart/mixed",
-                "filename": "",
-                "headers": [
-                    ["name": "From", "value": "\"\(message.from.name)\" <\(message.from.address)>"],
-                    ["name": "To", "value": "\(Self.me.name) <\(Self.me.address)>"],
-                    ["name": "Subject", "value": message.subject],
-                    ["name": "Message-ID", "value": "<\(message.id)@mail.example.com>"],
-                ],
-                "body": ["size": 0],
-                "parts": parts,
-            ] as [String: Any],
+            "payload": payload,
         ]
     }
 

@@ -267,8 +267,45 @@ struct AttachmentCacheTests {
         let names = ids.map(AttachmentCache.fileName)
         #expect(Set(names).count == ids.count)
         #expect(names.allSatisfy { !$0.contains("/") && $0 != "." && $0 != ".." })
-        #expect(names.map { $0.removingPercentEncoding } == ids)
+        #expect(names.allSatisfy { !$0.isEmpty })
+        #expect(names.map(AttachmentCache.id(fromFileName:)) == ids)
         #expect(AttachmentCache.fileName("18c0ffee") == "18c0ffee")
+    }
+
+    /// FR-24, FR-27: Gmail gives the only part of a single-part message, here a PDF that is the whole body, the
+    /// part id `""`. Its bytes go to a file of their own, and a second request, by this cache or a new one with no
+    /// network, is answered from that file with no call.
+    @Test func aSinglePartMessagesPartIsAnsweredFromDiskOffline() async throws {
+        let gmail = FakeGmail()
+        var wholeBody = attachedPDF
+        wholeBody.partID = ""
+        gmail.add("m1", thread: "t1", minutes: 1, attachments: [wholeBody])
+        let store = try MailStore.inMemory()
+        try await SyncEngine(client: gmail.client(), store: store).sync()
+        #expect(try store.parts(of: "m1").map(\.partID) == [""])
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        gmail.clearCalls()
+        let cache = makeCache(gmail, store, folder)
+
+        let file = try await cache.file(messageID: "m1", partID: "")
+        #expect(try Data(contentsOf: file) == pdfBytes)
+        #expect(file.deletingLastPathComponent() == folder.appending(path: "m1", directoryHint: .isDirectory))
+        #expect(!file.hasDirectoryPath)
+        #expect(try await cache.file(messageID: "m1", partID: "") == file)
+        #expect(attachmentCalls(gmail) == ["messages/m1/attachments/att-"])
+
+        // A host no fake answers fails every call, as a phone with no network does.
+        let offline = GmailClient(
+            tokens: FixedToken(), baseURL: URL(string: "https://offline.gmail.test/gmail/v1/users/me/")!,
+            session: gmail.session)
+        let restarted = AttachmentCache(folder: folder, store: store, client: offline)
+        #expect(try await restarted.file(messageID: "m1", partID: "") == file)
+        #expect(attachmentCalls(gmail).count == 1)
+
+        // The cleanup reads the file's folder back to its message id, and keeps it while the store holds m1.
+        try await restarted.removeFilesOfDeletedMessages()
+        #expect(FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
     }
 
     @Test func theFakeServesTheBytesItIsGivenAndRecordsRequests() async throws {

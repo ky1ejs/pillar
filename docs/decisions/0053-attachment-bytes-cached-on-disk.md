@@ -7,7 +7,7 @@
 
 **Choice.**
 
-- `AttachmentCaching` (PillarSync) serves a part's bytes as a file. The live cache writes each part to `Application Support/Pillar/Attachments/<message id>/<part id>`, both percent-encoded to one path component, with the store's file protection (readable after the first unlock) and left out of backups. A second request is answered from disk; requests for one part at the same time share one fetch.
+- `AttachmentCaching` (PillarSync) serves a part's bytes as a file. The live cache writes each part to `Application Support/Pillar/Attachments/<message id>/<part id>`, both percent-encoded to one path component (the empty part id Gmail gives a single-part message's only part becomes `%`, which no encoded id can be), with the store's file protection (readable after the first unlock) and left out of backups. A second request is answered from disk; requests for one part at the same time share one fetch.
 - Bytes Gmail sends inside the message are kept in the store at sync (`messagePart.inlineData`), so the cache serves them without a call. Text body parts stay text.
 - The store also keeps each part's Content-ID and whether it is inline (migration v3). Mail stored before v3 gets them through a full sync: the migration drops the history id and any unfinished full sync, and the next sync stores every inbox thread whole again.
 - A message's files go when the store no longer holds the message: `removeFilesOfDeletedMessages()` removes them. The tasks that first create the cache in the app (PILLAR-124, 125) run it after each sync, and also on sign-out, right after the store is erased, which empties the folder: a signed-out app doesn't sync, so without that call the previous account's bytes would stay on the phone. There is no size cap.

@@ -118,7 +118,7 @@ actor AttachmentCache: AttachmentCaching {
             at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
         var byMessage: [String: URL] = [:]
         for messageFolder in folders {
-            guard let messageID = messageFolder.lastPathComponent.removingPercentEncoding else { continue }
+            guard let messageID = Self.id(fromFileName: messageFolder.lastPathComponent) else { continue }
             byMessage[messageID] = messageFolder
         }
         let kept = try store.storedMessageIDs(among: byMessage.keys)
@@ -134,10 +134,19 @@ actor AttachmentCache: AttachmentCaching {
     }
 
     /// `id` as one path component: letters, digits, `-` and `_` as they are, every other byte percent-encoded, so
-    /// no id can name `.`, `..` or another folder, and two ids never share a name.
+    /// no id can name `.`, `..` or another folder, and two ids never share a name. The empty id, which Gmail gives
+    /// the only part of a single-part message, is `%`, which no encoded id can be, since an empty name would make
+    /// the part's file the message's folder.
     static func fileName(_ id: String) -> String {
-        id.addingPercentEncoding(withAllowedCharacters: fileNameCharacters) ?? id
+        id.isEmpty ? emptyIDFileName : id.addingPercentEncoding(withAllowedCharacters: fileNameCharacters) ?? id
     }
+
+    /// The id `fileName(_:)` made `name` from, or nil for a name it doesn't make.
+    static func id(fromFileName name: String) -> String? {
+        name == emptyIDFileName ? "" : name.removingPercentEncoding
+    }
+
+    private static let emptyIDFileName = "%"
 
     private static let fileNameCharacters = CharacterSet(
         charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
