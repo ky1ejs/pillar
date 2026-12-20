@@ -3,8 +3,9 @@ import PillarStore
 @testable import PillarSync
 
 /// An in-memory Gmail mailbox served to `GmailClient` through a `URLProtocol` stub. It answers the calls the sync
-/// engine makes, keeps Gmail's history as the mailbox changes, records every call, and can be told to fail or
-/// slow down chosen calls. Each fake has its own host, so tests running in parallel don't share one.
+/// engine and the send service make, keeps Gmail's history as the mailbox changes, records every call, and can be
+/// told to fail or slow down chosen calls. `messages/send` takes a raw message into the mailbox as a sent mail and
+/// keeps its bytes (`received`). Each fake has its own host, so tests running in parallel don't share one.
 ///
 /// Every person in it is made up, on example.com.
 final class FakeGmail: @unchecked Sendable {
@@ -13,6 +14,15 @@ final class FakeGmail: @unchecked Sendable {
         var path: String
         var query: [String: String]
         var authorization: String?
+        var method = "GET"
+        /// The request's body, for a POST.
+        var body: Data?
+    }
+
+    /// A message `messages/send` took: its raw bytes and the thread id the request named.
+    struct Received {
+        var raw: Data
+        var threadID: String?
     }
 
     struct Mail {
@@ -25,6 +35,10 @@ final class FakeGmail: @unchecked Sendable {
         var text: String
         var html: String?
         var attachments: [Attachment] = []
+        /// The `Message-ID` header's value, angle brackets included; nil for `<id@mail.example.com>`.
+        var messageIDHeader: String?
+
+        var messageIDValue: String { messageIDHeader ?? "<\(id)@mail.example.com>" }
 
         var isHidden: Bool { !labels.isDisjoint(with: [Label.trashID, Label.spamID, Label.draftID]) }
     }
@@ -72,6 +86,12 @@ final class FakeGmail: @unchecked Sendable {
     private var holds: [String: Hold] = [:]
     private var unlisted = Set<String>()
     private var hooks: [(path: String, skip: Int, action: @Sendable () -> Void)] = []
+    private var receivedMail: [Received] = []
+    /// Paths whose next answer is dropped after the fake has acted on the call, as a connection lost on the way back.
+    private var dropped: [String: Int] = [:]
+    /// When set, `messages/send` sends from this address whatever the raw message's `From` says, as Gmail does
+    /// for an alias the account can no longer send from.
+    private var sendFromOverride: EmailAddress?
     /// When set, `history.list` names messages without their thread id.
     var historyOmitsThreadIDs: Bool {
         get { locked { omitsThreadIDs } }
@@ -134,6 +154,15 @@ final class FakeGmail: @unchecked Sendable {
         let path = String(url.path.dropFirst(baseURL.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return locked { offline.on && (offline.paths?.contains(path) ?? true) }
     }
+
+    /// Every message `messages/send` took, in order.
+    var received: [Received] { locked { receivedMail } }
+
+    /// The next `times` calls to `path` are acted on, then answered with a lost connection instead of the answer.
+    func dropAnswer(_ path: String, times: Int = 1) { locked { dropped[path, default: 0] += times } }
+
+    /// Makes `messages/send` send from `address`, whatever the raw message's `From` says.
+    func sendFrom(_ address: EmailAddress?) { locked { sendFromOverride = address } }
 
     /// Replaces what `settings/sendAs` lists.
     func setSendAs(_ entries: [[String: Any]]) { locked { sendAsEntries = entries } }
@@ -274,7 +303,9 @@ final class FakeGmail: @unchecked Sendable {
     // MARK: Serving
 
     /// The answer to `request`, and the hold its call must wait on before the answer is delivered, if any.
-    func respond(to request: URLRequest) -> (answer: (status: Int, headers: [String: String], body: Data), hold: Hold?) {
+    func respond(
+        to request: URLRequest
+    ) -> (answer: (status: Int, headers: [String: String], body: Data), hold: Hold?, dropped: Bool) {
         let url = request.url!
         let path = String(url.path.dropFirst(baseURL.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let query = Dictionary(
@@ -289,19 +320,74 @@ final class FakeGmail: @unchecked Sendable {
         }
         for action in due { action() }
 
-        let (hold, result): (Hold?, (Int, [String: String], Data)) = locked {
-            let call = Call(path: path, query: query, authorization: request.value(forHTTPHeaderField: "Authorization"))
+        let body = Self.body(of: request)
+        let (hold, result, drop): (Hold?, (Int, [String: String], Data), Bool) = locked {
+            let call = Call(
+                path: path, query: query, authorization: request.value(forHTTPHeaderField: "Authorization"),
+                method: request.httpMethod ?? "GET", body: body)
             if path.hasPrefix("settings/") { recordedSettings.append(call) } else { recorded.append(call) }
             let hold = holds.removeValue(forKey: path)
             if var queued = failures[path], !queued.isEmpty {
                 let failure = queued.removeFirst()
                 failures[path] = queued
                 let headers = failure.retryAfter.map { ["Retry-After": $0] } ?? [:]
-                return (hold, (failure.status, headers, json(["error": failure.error])))
+                return (hold, (failure.status, headers, json(["error": failure.error])), false)
             }
-            return (hold, serve(path, query))
+            let result = call.method == "POST" ? post(path, body) : serve(path, query)
+            let drop = (dropped[path] ?? 0) > 0
+            if drop { dropped[path]! -= 1 }
+            return (hold, result, drop)
         }
-        return (result, hold)
+        return (result, hold, drop)
+    }
+
+    /// A request's body: `httpBody`, or what its stream holds, as `URLSession` hands a protocol the body.
+    private static func body(of request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+
+    /// `messages/send`: takes the raw message into the mailbox as a sent mail in the named thread, or a new one,
+    /// and records it in the history, as Gmail does.
+    private func post(_ path: String, _ body: Data?) -> (Int, [String: String], Data) {
+        guard path == "messages/send", let body,
+              let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let raw = (request["raw"] as? String).flatMap({ Data(base64URLEncoded: $0) }),
+              let parsed = try? ParsedEntity(raw)
+        else { return (400, [:], json(["error": ["code": 400, "status": "INVALID_ARGUMENT"]])) }
+        let threadID = request["threadId"] as? String
+        receivedMail.append(Received(raw: raw, threadID: threadID))
+
+        let number = receivedMail.count
+        let id = "sent-\(number)"
+        let text = (try? Self.text(of: parsed)) ?? ""
+        let from = sendFromOverride ?? (try? parsed.addresses("From").first) ?? EmailAddress(address: "")
+        let message = Mail(
+            id: id, threadID: threadID ?? "t-sent-\(number)", labels: ["SENT"],
+            minutes: (mail.values.map(\.minutes).max() ?? 0) + 1, from: from,
+            subject: (try? parsed.decodedHeader("Subject")) ?? "", text: text,
+            messageIDHeader: try? parsed.header("Message-ID"))
+        mail[id] = message
+        record(["messagesAdded": [["message": ref(message)]]])
+        return ok(ref(message))
+    }
+
+    /// The first text part's decoded text.
+    private static func text(of entity: ParsedEntity) throws -> String {
+        if try entity.contentType().type.hasPrefix("multipart/") {
+            return try entity.parts().first.map(text) ?? ""
+        }
+        return String(decoding: try entity.decodedBody(), as: UTF8.self)
     }
 
     private func serve(_ path: String, _ query: [String: String]) -> (Int, [String: String], Data) {
@@ -328,6 +414,12 @@ final class FakeGmail: @unchecked Sendable {
             let messages = mail.values.filter { $0.threadID == parts[1] }.sorted { ($0.minutes, $0.id) < ($1.minutes, $1.id) }
             guard !messages.isEmpty else { return notFound }
             return ok(["id": parts[1], "messages": messages.map { format($0, query) }])
+        case ("messages", 1):
+            // Only the one search the send service makes: `rfc822msgid:<id>`.
+            let wanted = (query["q"] ?? "").replacingOccurrences(of: "rfc822msgid:", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+            let matches = mail.values.filter { $0.messageIDValue == "<\(wanted)>" }.sorted { $0.id < $1.id }
+            return ok(matches.isEmpty ? [:] : ["messages": matches.map { ["id": $0.id, "threadId": $0.threadID] }])
         case ("messages", 2):
             guard let message = mail[parts[1]] else { return notFound }
             return ok(format(message, query))
@@ -400,7 +492,7 @@ final class FakeGmail: @unchecked Sendable {
             ["name": "From", "value": "\"\(message.from.name)\" <\(message.from.address)>"],
             ["name": "To", "value": "\(Self.me.name) <\(Self.me.address)>"],
             ["name": "Subject", "value": message.subject],
-            ["name": "Message-ID", "value": "<\(message.id)@mail.example.com>"],
+            ["name": "Message-ID", "value": message.messageIDValue],
         ]
         var payload: [String: Any]
         if message.attachments.count == 1, let only = message.attachments.first, only.partID.isEmpty {
@@ -536,10 +628,14 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
-        let (answer, hold) = fake.respond(to: request)
+        let (answer, hold, dropped) = fake.respond(to: request)
         let deliver: @Sendable () -> Void = { [self] in
             // A load the session has stopped gets no answer.
             guard !stopLock.withLock({ stopped }) else { return }
+            guard !dropped else {
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
             let response = HTTPURLResponse(
                 url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

@@ -24,6 +24,69 @@ struct GmailClientTests {
         #expect(calls[1].query["pageToken"] == first.nextPageToken)
     }
 
+    /// A raw message the fake can parse, in base64url.
+    static func raw(subject: String = "Lunch on Friday") -> String {
+        let text = "From: Sam Tester <sam@example.com>\r\nTo: ada@example.com\r\nSubject: \(subject)\r\n"
+            + "Message-ID: <draft-1@example.com>\r\n\r\nNoon works.\r\n"
+        return Data(text.utf8).base64URLEncoded
+    }
+
+    /// FR-24: `messages.send` is a POST of `{"raw": ..., "threadId": ...}` that returns the sent message's id and
+    /// thread.
+    @Test func sendPostsTheRawMessageAndReturnsItsIDs() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 0)
+
+        let sent = try await gmail.client().send(raw: Self.raw(), threadID: "t1")
+
+        #expect(sent.id == "sent-1" && sent.threadId == "t1")
+        let call = try #require(gmail.calls.first)
+        #expect(call.path == "messages/send" && call.method == "POST" && call.authorization == "Bearer test-token")
+        let callBody = try #require(call.body)
+        let body = try #require(try JSONSerialization.jsonObject(with: callBody) as? [String: String])
+        #expect(body == ["raw": Self.raw(), "threadId": "t1"])
+
+        _ = try await gmail.client().send(raw: Self.raw(), threadID: nil)
+        let secondBody = try #require(gmail.calls.last?.body)
+        let second = try #require(try JSONSerialization.jsonObject(with: secondBody) as? [String: String])
+        #expect(second == ["raw": Self.raw()])
+        #expect(gmail.received.count == 2)
+    }
+
+    /// A 5xx on a send leaves unknown whether Gmail took the mail, so the client doesn't send again by itself.
+    @Test func aSendIsNotRetriedAfterAServerError() async throws {
+        let gmail = FakeGmail()
+        gmail.fail("messages/send", with: [503])
+
+        await #expect(throws: GmailError.http(status: 503)) { try await gmail.client().send(raw: Self.raw(), threadID: nil) }
+        #expect(gmail.calls.count == 1)
+    }
+
+    /// A 429 or a rate-limit 403 says Gmail took nothing, so a send is retried after it.
+    @Test func aSendIsRetriedAfterARateLimit() async throws {
+        let gmail = FakeGmail()
+        gmail.fail("messages/send", with: [429])
+        gmail.fail("messages/send", with: [403], reason: "userRateLimitExceeded")
+
+        let sent = try await gmail.client().send(raw: Self.raw(), threadID: nil)
+
+        #expect(sent.id == "sent-1")
+        #expect(gmail.calls.count == 3)
+        #expect(gmail.received.count == 1)
+    }
+
+    @Test func findsAMessageByItsMessageID() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 0)
+        gmail.add("m2", thread: "t2", minutes: 1)
+        let client = gmail.client()
+
+        let found = try await client.messages(matching: "rfc822msgid:m2@mail.example.com")
+        #expect(found.map(\.id) == ["m2"] && found.first?.threadId == "t2")
+        #expect(try await client.messages(matching: "rfc822msgid:nothing@example.com").isEmpty)
+        #expect(gmail.calls.first?.query["q"] == "rfc822msgid:m2@mail.example.com")
+    }
+
     /// FR-24, FR-27: `messages.attachments.get` returns the part's bytes, decoded from base64url.
     @Test func fetchesAnAttachmentsBytes() async throws {
         let gmail = FakeGmail()
