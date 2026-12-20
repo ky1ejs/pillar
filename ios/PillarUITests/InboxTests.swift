@@ -62,7 +62,7 @@ final class InboxTests: XCTestCase {
     }
 
     /// FR-25 and FR-26 in the app: an HTML newsletter renders in a web view in the thread, its script doesn't run,
-    /// and its remote image and stylesheet don't hold it up.
+    /// and its tracking pixel (declared 1 by 1) and remote stylesheet, which never load, don't hold it up.
     @MainActor
     func testAnHTMLMailRendersInAWebView() {
         let app = start(auth: "signed-in", gmail: "fixture")
