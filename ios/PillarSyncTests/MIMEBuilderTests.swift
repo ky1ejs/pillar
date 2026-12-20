@@ -140,6 +140,23 @@ import Testing
         Self.expectLineLimits(parsed)
     }
 
+    /// RFC 2046 forbids base64 for message/* and multipart/*, so an attached .eml goes out as opaque bytes
+    /// (review of PR 101).
+    @Test func fr24MessageAndMultipartAttachmentsGoOutAsOctetStream() throws {
+        let eml = Data("Subject: x\r\n\r\nhi\r\n".utf8)
+        let attachments = [
+            OutgoingAttachment(filename: "fwd.eml", mimeType: "message/rfc822", data: eml),
+            OutgoingAttachment(filename: "parts.bin", mimeType: "Multipart/Mixed", data: eml),
+        ]
+        let (_, parsed) = try Self.build(Self.mail(attachments: attachments))
+        for (part, attachment) in zip(try parsed.parts().dropFirst(), attachments) {
+            #expect(try part.contentType().type == "application/octet-stream")
+            #expect(try part.contentType().parameters["name"] == attachment.filename)
+            #expect(try part.header("Content-Transfer-Encoding") == "base64")
+            #expect(try part.decodedBody() == eml)
+        }
+    }
+
     @Test func fr24LongNonASCIIFilenameUsesRFC2231Sections() throws {
         let filename = "Réunion trimestrielle — 会議の議事録と予算の見直し 2026 🎉 final version.pdf"
         let attachment = OutgoingAttachment(filename: filename, mimeType: "application/pdf", data: Data("%PDF".utf8))

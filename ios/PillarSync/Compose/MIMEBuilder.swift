@@ -291,7 +291,11 @@ public enum MIMEBuilder {
     }
 
     private static func attachmentPart(_ attachment: OutgoingAttachment) -> Part {
-        let type = attachment.mimeType.isEmpty ? "application/octet-stream" : attachment.mimeType.lowercased()
+        // RFC 2046 allows only 7bit, 8bit or binary for message/* and multipart/* (sections 5.1 and 5.2), so those
+        // go out as opaque bytes, keeping every attachment base64.
+        let declared = attachment.mimeType.lowercased()
+        let opaque = declared.isEmpty || declared.hasPrefix("message/") || declared.hasPrefix("multipart/")
+        let type = opaque ? "application/octet-stream" : declared
         let filename = attachment.filename.isEmpty ? "attachment" : attachment.filename
         let encoded = attachment.data.base64EncodedString(
             options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed]
