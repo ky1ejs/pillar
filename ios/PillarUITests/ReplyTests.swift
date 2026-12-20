@@ -160,6 +160,64 @@ final class ReplyTests: XCTestCase {
         XCTAssertTrue(mail.body.contains("Are we still on for lunch on Friday?"), "Got: \(mail.body)")
         back(app)
     }
+
+    /// Leaves a new mail to dev@example.com kept as a draft, from the inbox.
+    @MainActor
+    private func keepADraft(_ app: XCUIApplication) {
+        app.buttons["compose-button"].tap()
+        let carryOn = app.buttons["Continue Draft"]
+        if carryOn.appears(within: 2) { carryOn.tap() }
+        XCTAssertTrue(element(app, "compose-view").appears(within: 10), "The compose sheet didn't open")
+        let to = field(app, "compose-to")
+        to.tap()
+        to.typeText("dev@example.com")
+        app.buttons["compose-cancel"].tap()
+        let keep = app.buttons["Keep Draft"]
+        XCTAssertTrue(keep.appears(within: 5), "Cancel didn't offer to keep the draft")
+        keep.tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
+    }
+
+    /// Reply with a draft already kept: the kept draft is offered first. Discard Draft opens the reply, filled in;
+    /// Continue Draft opens the kept mail instead.
+    @MainActor
+    func testAReplyWithADraftKeptOffersTheDraftFirst() {
+        let app = start()
+        keepADraft(app)
+        element(app, "inbox-row-t-alias").tap()
+        XCTAssertTrue(element(app, "thread-t-alias").appears(within: 10), "The thread didn't open")
+        let reply = app.buttons["message-reply-m-alias-1"]
+        XCTAssertTrue(reply.appears(within: 10), "No Reply button")
+
+        reply.tap()
+        let discard = app.buttons["Discard Draft"]
+        XCTAssertTrue(discard.appears(within: 5), "The kept draft wasn't offered")
+        discard.tap()
+        let sheet = element(app, "compose-view")
+        XCTAssertTrue(sheet.appears(within: 10), "Discard Draft opened no sheet")
+        // The title sits in the sheet's bar, outside `compose-view`.
+        XCTAssertTrue(app.staticTexts["Reply"].appears(within: 5), "Discard Draft didn't open the reply")
+        XCTAssertEqual(field(app, "compose-to").value as? String, "ada@example.com")
+        // The reply is as it opened, so Cancel closes it without asking.
+        app.buttons["compose-cancel"].tap()
+        XCTAssertTrue(sheet.disappears(within: 5), "Cancel asked about an untouched reply")
+
+        back(app)
+        keepADraft(app)
+        element(app, "inbox-row-t-alias").tap()
+        XCTAssertTrue(reply.appears(within: 10), "No Reply button")
+        reply.tap()
+        let carryOn = app.buttons["Continue Draft"]
+        XCTAssertTrue(carryOn.appears(within: 5), "The kept draft wasn't offered")
+        carryOn.tap()
+        XCTAssertTrue(sheet.appears(within: 10), "Continue Draft opened no sheet")
+        XCTAssertTrue(app.staticTexts["New Mail"].appears(within: 5), "Continue Draft didn't open the kept mail")
+        XCTAssertEqual(field(app, "compose-to").value as? String, "dev@example.com")
+        app.buttons["compose-cancel"].tap()
+        app.buttons["Discard Draft"].tap()
+        XCTAssertTrue(sheet.disappears(within: 5))
+        back(app)
+    }
 }
 
 /// A raw RFC 5322 message's unfolded headers and its body as sent, enough to check a reply or forward.

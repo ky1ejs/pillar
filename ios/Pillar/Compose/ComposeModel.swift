@@ -64,6 +64,8 @@ final class ComposeModel: Identifiable {
     @ObservationIgnored private let drafts: DraftStore
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     /// A reply or forward as `ReplyRules` filled it in, before any change: it isn't worth keeping or asking about.
+    /// Nil for a new mail and a kept draft, and from the first send on: a draft a send was tried with is kept, and
+    /// Cancel asks about it, even with nothing changed (PILLAR-D45, A).
     @ObservationIgnored private var untouched: Draft?
     /// Picks the From when the listed addresses no longer hold the one picked, or first arrive: a reply's own rule
     /// (`ReplyRules.from`), so a reply opened before the first send-as listing still goes from the alias it was
@@ -186,6 +188,7 @@ final class ComposeModel: Identifiable {
     /// Sends the mail once. Does nothing unless `canSend`, so a second tap while one send is out sends nothing.
     func send() async {
         guard canSend, let picked = pickedAddress else { return }
+        untouched = nil
         status = .sending
         // Kept as unconfirmed before the send goes out: if the app is killed meanwhile, Gmail may have the mail, so
         // the draft a relaunch finds can't be sent again.
@@ -269,7 +272,10 @@ final class ComposeModel: Identifiable {
         self.addresses = addresses
         // A draft's From stays while the account may still send from it; otherwise the rule picks one.
         if !addresses.contains(where: { $0.address == from }) {
-            from = pickFrom(addresses)
+            let picked = pickFrom(addresses)
+            // The rule's own pick is no change of Kyle's: a reply still as it opened stays untouched.
+            if let opened = untouched, opened == currentDraft { untouched?.from = picked }
+            from = picked
         }
     }
 

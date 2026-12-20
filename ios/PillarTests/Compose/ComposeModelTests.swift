@@ -400,12 +400,18 @@ struct ComposeModelTests {
                 to: [EmailAddress(address: "sam.alias@example.com")]))
         let draft = ReplyRules.draft(.reply, to: original, parts: [], addresses: [])
         #expect(draft.from == nil)
+        let drafts = DraftStore.temporary()
         let model = ComposeModel(
-            store: store, sender: FakeMailSender(), drafts: .temporary(), prefilled: draft,
+            store: store, sender: FakeMailSender(), drafts: drafts, prefilled: draft,
             pickFrom: { ReplyRules.from(original, addresses: $0) })
         try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
         for _ in 0..<50 where model.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(model.from == "sam.alias@example.com")
+        // The rule's pick is no change of Kyle's: the reply is still as it opened, so it isn't kept or asked about.
+        #expect(!model.hasContent, "The late From pick reads as an edit")
+        #expect(drafts.load() == nil, "The late From pick kept an untouched reply")
+        model.body = "Yes."
+        #expect(model.hasContent)
     }
 
     /// A reply as it opened isn't kept or asked about; once changed it is, and changed back it isn't again.
@@ -442,13 +448,17 @@ struct ComposeModelTests {
     }
 
     /// PILLAR-D45, A: offline a reply is refused and kept with its thread, and the kept draft sends into it later.
+    /// A reply sent as it opened counts as written once the send is refused: Cancel asks before it drops the draft,
+    /// and the sheet can't be swiped away.
     @Test func anOfflineReplyIsKeptWithItsThreadAndSentIntoItLater() async throws {
         let sender = FakeMailSender()
         sender.answer([.failure(.noConnection)])
         let drafts = DraftStore.temporary()
         let reply = try model(sender: sender, drafts: drafts, prefilled: aliasReply())
+        #expect(!reply.hasContent)
         await reply.send()
         #expect(reply.status == .failed(ComposeModel.message(for: .noConnection)))
+        #expect(reply.hasContent, "An unchanged reply refused offline reads as empty, so Cancel drops its draft")
         let kept = try #require(drafts.load())
         #expect(kept.kind == .reply)
         #expect(kept.threading?.threadID == "t1")

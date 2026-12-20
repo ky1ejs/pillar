@@ -83,6 +83,8 @@ struct MainView: View {
     /// Asks whether to carry on with the kept draft.
     @State private var offersDraft = false
     /// The reply or forward to open if Kyle discards the kept draft, while `offersDraft` asks; nil for a new mail.
+    /// Set only by `startReply` and cleared by `startCompose` and the dialog's buttons, so the buttons never depend
+    /// on SwiftUI running their action before the dialog's close is seen.
     @State private var waitingReply: ComposeModel?
 
     static let settingsButton = "settings-button"
@@ -114,7 +116,6 @@ struct MainView: View {
                 waitingReply = nil
             }
         }
-        .onChange(of: offersDraft) { if !offersDraft { waitingReply = nil } }
         .sheet(item: $compose) { model in
             ComposeView(model: model) { compose = nil }
                 .onSheetCovering { composeCoversMail = $0 }
@@ -134,6 +135,7 @@ struct MainView: View {
 
     /// New Mail: offers the kept draft when there is one, else opens a new mail.
     private func startCompose() {
+        waitingReply = nil
         if mail.drafts.load() != nil {
             offersDraft = true
         } else {
