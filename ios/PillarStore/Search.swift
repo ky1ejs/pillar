@@ -12,7 +12,7 @@ public enum SearchScope: Sendable, Hashable {
 
 /// The full-text index over stored mail (migration v6, decision 0056): one row per message, in the FTS5 table
 /// `messageSearch`, whose rowid is the message row's rowid. Its columns are the subject, the sender's name and
-/// address, the To and Cc names and addresses, and the body text: the `text/plain` parts, or else the `text/html`
+/// address, the To and Cc names and addresses, and the body text: the `text/plain` parts and the `text/html`
 /// parts turned to text (`HTMLText`). Attachments are never indexed.
 ///
 /// `MailStore.apply` reindexes every message it writes or whose body parts it replaces, in the same transaction; a

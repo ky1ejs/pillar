@@ -9,7 +9,7 @@ import Testing
 /// Each search is timed on a store that is already open, from the call to its rows, as the search screen will make
 /// it. Two queries, each in both scopes:
 /// - `fixture thread`, which every one of the 55,000 messages matches: the worst case, where the most index rows are
-///   read and the most threads sorted.
+///   read and the most threads walked.
 /// - `thread 4999`, which a few match: the usual case.
 ///
 /// As in `InboxPerformanceTests`, the fastest of `samples` runs is held to the limit, since a shared runner's noise
