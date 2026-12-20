@@ -6,16 +6,16 @@ import PillarStore
 /// One rule for every caller: the thread's web view serves only these parts to `cid:` URLs (PILLAR-124), the
 /// attachment list leaves them out (PILLAR-125), and sync fetches their bytes ahead of time (PILLAR-140).
 public enum InlineImages {
-    /// The parts the message's HTML body shows inline: each part with a Content-ID that a `cid:` link in a
-    /// `text/html` body part names, in the message's order. A part with a Content-ID that no `cid:` link names is
-    /// not shown inline, whatever its `Content-Disposition` says, so it is listed as an attachment. A message with
+    /// The parts the message's HTML body shows inline: each `image/*` part with a Content-ID that a `cid:` image
+    /// reference in a `text/html` body part names, in the message's order. Any other part, such as a PDF an
+    /// `<a href="cid:">` links, is listed as an attachment, whatever its `Content-Disposition` says. A message with
     /// no HTML body shows none.
     public static func shownInline(in parts: [MessagePart]) -> [MessagePart] {
         let bodies = parts.filter(isHTMLBody)
         let named = Set(bodies.compactMap(\.text).flatMap(referencedContentIDs).map(normalized))
         guard !named.isEmpty else { return [] }
         return parts.filter { part in
-            guard let contentID = part.contentID, !isHTMLBody(part) else { return false }
+            guard let contentID = part.contentID, part.mimeType.lowercased().hasPrefix("image/") else { return false }
             return named.contains(normalized(contentID))
         }
     }
@@ -40,13 +40,17 @@ public enum InlineImages {
             && part.text != nil
     }
 
-    /// `cid:` links in markup: as an attribute's value (`src`, `background`, any attribute), quoted or not, and in
-    /// a CSS `url()`. A `cid:` in the mail's text is not a link and names nothing.
+    /// `cid:` image references in markup: as a `src`, `background` or `poster` value, quoted or not, and in a CSS
+    /// `url()`. A `cid:` in a link, in the mail's text or inside an HTML comment names nothing.
     private static let reference = try! NSRegularExpression(
-        pattern: #"(?:=\s*["']?|url\(\s*["']?)\s*(cid:[^\s"'<>()]+)"#, options: [.caseInsensitive])
+        pattern: #"(?:\b(?:src|background|poster)\s*=\s*["']?|url\(\s*["']?)\s*(cid:[^\s"'<>()]+)"#,
+        options: [.caseInsensitive])
+    private static let comment = try! NSRegularExpression(pattern: "<!--.*?-->", options: [.dotMatchesLineSeparators])
 
     /// The Content-IDs the `cid:` links in `html` name, decoded but not yet normalized.
-    static func referencedContentIDs(_ html: String) -> [String] {
+    static func referencedContentIDs(_ markup: String) -> [String] {
+        let html = comment.stringByReplacingMatches(
+            in: markup, range: NSRange(markup.startIndex..., in: markup), withTemplate: "")
         let range = NSRange(html.startIndex..., in: html)
         return reference.matches(in: html, range: range).compactMap { match in
             Range(match.range(at: 1), in: html).flatMap { contentID(fromReference: String(html[$0])) }

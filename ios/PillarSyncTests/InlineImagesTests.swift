@@ -59,6 +59,21 @@ struct InlineImagesTests {
         #expect(shown([other, Self.logo]).isEmpty)
     }
 
+    /// FR-27: a `cid:` in a link, an HTML comment or plain text shows nothing, and a part that isn't an image never
+    /// shows inline, so a linked PDF stays in the attachment list.
+    @Test(arguments: [
+        #"<a href="cid:agenda@mail.example.com">the agenda</a><a href="cid:logo.1@mail.example.com">logo</a>"#,
+        #"<!-- <img src="cid:logo.1@mail.example.com"> -->"#,
+        #"<!--[if gte vml 1]><v:imagedata src="cid:logo.1@mail.example.com"><![endif]-->"#,
+        "<p>x = cid:logo.1@mail.example.com, code = cid:agenda@mail.example.com</p>",
+        #"<img src="cid:agenda@mail.example.com">"#,
+    ])
+    func onlyImageReferencesToImagePartsShowInline(markup: String) {
+        let linkedPDF = MessagePart(partID: "4", mimeType: "application/pdf", filename: "agenda.pdf",
+                                    attachmentID: "att-4", size: 10, contentID: "agenda@mail.example.com")
+        #expect(shown([Self.html(markup), Self.logo, linkedPDF]).isEmpty)
+    }
+
     /// Several parts, named in any order and more than once, come back once each in the message's order; a part
     /// with no Content-ID never matches, and a plain text mail shows nothing inline.
     @Test func severalPartsComeBackInTheMessagesOrder() {
