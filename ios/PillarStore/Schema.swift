@@ -24,6 +24,7 @@ enum Schema {
     static let v4 = "v4: send-as addresses"
 
     static let v5 = "v5: a finished sync survives migration v3"
+    static let v6 = "v6: full-text search index"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -183,6 +184,13 @@ enum Schema {
             // inbox still reads as synced until the full sync v3 owes has run. Stores that never ran v3 with a
             // history id get the table empty.
             try createFinishedSync(db)
+        }
+
+        migrator.registerMigration(v6) { db in
+            // The full-text index over stored mail (FR-28 to FR-30, `SearchIndex`), filled here for the mail stored
+            // before it. From here `MailStore.apply` keeps it in step, in the transaction that changes the messages.
+            try SearchIndex.createTable(db)
+            try SearchIndex.indexAll(db)
         }
 
         return migrator

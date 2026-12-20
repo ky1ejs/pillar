@@ -55,6 +55,9 @@ public final class MailStore: Sendable {
     public func apply(_ batch: SyncBatch) throws {
         try writer.write { db in
             var touchedThreads = Set<String>()
+            // Messages whose search index row is rebuilt at the end of the batch: those written and those whose
+            // body parts are replaced. A deleted message's row goes with it, by the trigger `SearchIndex` adds.
+            var reindexed = Set<String>()
 
             for message in batch.messages {
                 let record = try MessageRecord(message)
@@ -71,11 +74,13 @@ public final class MailStore: Sendable {
                     try insertLabel(labelID, messageID: message.id, db)
                 }
                 touchedThreads.insert(message.threadID)
+                reindexed.insert(message.id)
             }
 
             for (messageID, parts) in batch.bodyParts {
                 guard try threadID(ofMessage: messageID, db) != nil else { continue }
                 try replaceBodyParts(parts, messageID: messageID, db)
+                reindexed.insert(messageID)
             }
 
             for change in batch.labelChanges {
@@ -99,6 +104,10 @@ public final class MailStore: Sendable {
 
             for threadID in touchedThreads {
                 try ThreadSummary.refresh(threadID, db)
+            }
+
+            for messageID in reindexed {
+                try SearchIndex.reindex(messageID: messageID, db)
             }
 
             if let historyID = batch.historyID {
@@ -317,6 +326,16 @@ public final class MailStore: Sendable {
             }
             return stored
         }
+    }
+
+    /// Searches the stored mail for `text` and returns the matching threads as inbox rows, newest message first,
+    /// each thread once however many of its messages match, at most `limit` of them. Every word of `text` must
+    /// match, each as the start of a word in a message's subject, sender, To or Cc names and addresses, or body,
+    /// ignoring case and accents; punctuation and search syntax are never read as syntax (`SearchIndex.matchQuery`).
+    /// Text with no word finds nothing. Reads the store only, so it answers offline (FR-30).
+    // periphery:ignore - the search screen (PILLAR-136) calls it; until then only the tests do
+    public func search(_ text: String, scope: SearchScope = .inbox, limit: Int = 100) throws -> [InboxThread] {
+        try reader.read { db in try SearchIndex.search(text, scope: scope, limit: limit, db) }
     }
 
     // MARK: Observations

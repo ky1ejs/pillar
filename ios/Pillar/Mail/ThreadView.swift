@@ -86,7 +86,7 @@ struct MessageView: View {
                     .accessibilityIdentifier(ThreadView.ID.body(message.id))
             case nil:
                 // Only a body that was never fetched; the inbox's threads always have theirs.
-                Text(MessageText.decodeEntities(message.snippet))
+                Text(HTMLText.decodeEntities(message.snippet))
                     .italic()
                     .foregroundStyle(.secondary)
                     .padding(.top, 4)

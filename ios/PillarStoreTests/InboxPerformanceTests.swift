@@ -113,7 +113,8 @@ struct InboxPerformanceTests {
 
 /// Writes messages and their threads straight into a store's tables, much faster than `MailStore.apply`, which
 /// recomputes each thread's summary with queries. The summary rules below copy `ThreadSummary.refresh`;
-/// `FastFixtureParityTests` fails if they stop matching it.
+/// `FastFixtureParityTests` fails if they stop matching it. Each message is indexed for search by the store's own
+/// `SearchIndex.reindex`.
 enum FastFixture {
     /// How long each step of `write` took, so the log shows where a slow build spent its time.
     struct Phases {
@@ -296,6 +297,7 @@ enum FastFixture {
             for message in all {
                 try MessageRecord(message).insert(db)
                 for label in message.labelIDs { try insertLabel.execute(arguments: [message.id, label]) }
+                try SearchIndex.reindex(messageID: message.id, db)
             }
         }
         progress(threadOrder.count)
@@ -411,7 +413,8 @@ extension InboxPerformanceTests {
 }
 
 /// `FastFixture` against the store's own write path: the same threads written through `MailStore.apply` and
-/// through `FastFixture` leave the same thread rows (which the inbox query reads), message rows and label rows.
+/// through `FastFixture` leave the same thread rows (which the inbox query reads), message rows, label rows and
+/// search index rows.
 struct FastFixtureParityTests {
     @Test func writesWhatApplyWrites() async throws {
         let people = [Fixtures.ada, Fixtures.bruno, Fixtures.cleo]
@@ -453,6 +456,11 @@ struct FastFixtureParityTests {
             "SELECT * FROM thread ORDER BY id",
             "SELECT * FROM message ORDER BY id",
             "SELECT * FROM messageLabel ORDER BY messageId, labelId",
+            // By message id: the two write the messages in different orders, so their rowids differ.
+            """
+            SELECT m.id, s.subject, s.sender, s.recipients, s.body
+            FROM messageSearch s JOIN message m ON m.rowid = s.rowid ORDER BY m.id
+            """,
         ]
         for sql in queries {
             let applied = try await rows(sql, at: appliedURL)
