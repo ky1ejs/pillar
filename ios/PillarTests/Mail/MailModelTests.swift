@@ -163,6 +163,7 @@ struct MailModelTests {
             DROP INDEX thread_on_lastMessageDate_id;
             DROP TABLE finishedSync;
             DROP TABLE sendAs;
+            DROP TABLE searchIndexFill;
             DELETE FROM grdb_migrations WHERE identifier NOT LIKE 'v1%' AND identifier NOT LIKE 'v2%';
             INSERT INTO syncState (id, historyId) VALUES (1, '42');
             """

@@ -128,6 +128,11 @@ enum AppEnvironment {
                 store: store, client: client,
                 folder: FileManager.default.temporaryDirectory.appending(path: "PillarAttachments-\(UUID())"))
         }()
+        // Mail stored before the search index existed is indexed now, in the background, never on the main thread
+        // at launch (PILLAR-149). Search finds what is indexed so far meanwhile.
+        Task.detached(priority: .utility) {
+            do { try await store.fillSearchIndex() } catch { log.error("couldn't fill the search index: \(error)") }
+        }
         return MailModel(store: store, syncer: SyncEngine(client: client, store: store), attachments: attachments)
     }
 
