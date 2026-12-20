@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import Synchronization
 
 /// The app's local mail store: a SQLite database of threads, messages, labels, the Gmail history id and an
 /// unfinished full sync's progress.
@@ -9,6 +10,9 @@ import GRDB
 /// single transaction. The store has no network code and no UI.
 public final class MailStore: Sendable {
     private let writer: any DatabaseWriter
+    /// How many `apply` and `eraseAll` transactions this store has run, bumped inside each one. Read by
+    /// `writeMark()`, and checked by `apply(_:ifNothingWrittenSince:)` inside its own transaction.
+    private let mailWrites = Mutex(0)
 
     /// Read-only access, for starting observations and one-off reads.
     public var reader: any DatabaseReader { writer }
@@ -53,88 +57,111 @@ public final class MailStore: Sendable {
     ///
     /// Body parts, label changes and deletions for messages the store doesn't have are skipped.
     public func apply(_ batch: SyncBatch) throws {
+        try writer.write { db in try write(batch, db) }
+    }
+
+    /// Where the store's mail stands: changed by every later `apply` and `eraseAll`. See
+    /// `apply(_:ifNothingWrittenSince:)`.
+    public func writeMark() -> WriteMark {
+        WriteMark(count: mailWrites.withLock { $0 })
+    }
+
+    /// Applies `batch` as `apply(_:)` does, but only if no `apply` or `eraseAll` has run since `mark` was taken,
+    /// checked in the same transaction. Returns false, writing nothing, if one has.
+    ///
+    /// For a writer outside the sync engine, such as `ThreadFetcher`, whose copy from Gmail may be older than what a
+    /// sync stored while it waited for Gmail's answer: take the mark before the request, and on false fetch again.
+    /// It holds for this `MailStore` object only, the one the app's sync engine writes through.
+    public func apply(_ batch: SyncBatch, ifNothingWrittenSince mark: WriteMark) throws -> Bool {
         try writer.write { db in
-            var touchedThreads = Set<String>()
-            // Messages whose search index row is rebuilt at the end of the batch: those written and those whose
-            // body parts are replaced. A deleted message's row goes with it, by the trigger `SearchIndex` adds.
-            var reindexed = Set<String>()
+            guard mailWrites.withLock({ $0 }) == mark.count else { return false }
+            try write(batch, db)
+            return true
+        }
+    }
 
-            for message in batch.messages {
-                let record = try MessageRecord(message)
-                if let previous = try String.fetchOne(
-                    db, sql: "SELECT threadId FROM \(Schema.Table.message) WHERE id = ?", arguments: [message.id]) {
-                    touchedThreads.insert(previous)
-                }
-                try ThreadSummary.ensureThread(message.threadID, db)
-                // An upsert, not a replace: a replace deletes the row first and would cascade to its body parts.
-                try record.upsert(db)
+    private func write(_ batch: SyncBatch, _ db: Database) throws {
+        defer { mailWrites.withLock { $0 += 1 } }
+        var touchedThreads = Set<String>()
+        // Messages whose search index row is rebuilt at the end of the batch: those written and those whose
+        // body parts are replaced. A deleted message's row goes with it, by the trigger `SearchIndex` adds.
+        var reindexed = Set<String>()
+
+        for message in batch.messages {
+            let record = try MessageRecord(message)
+            if let previous = try String.fetchOne(
+                db, sql: "SELECT threadId FROM \(Schema.Table.message) WHERE id = ?", arguments: [message.id]) {
+                touchedThreads.insert(previous)
+            }
+            try ThreadSummary.ensureThread(message.threadID, db)
+            // An upsert, not a replace: a replace deletes the row first and would cascade to its body parts.
+            try record.upsert(db)
+            try db.execute(
+                sql: "DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ?", arguments: [message.id])
+            for labelID in message.labelIDs {
+                try insertLabel(labelID, messageID: message.id, db)
+            }
+            touchedThreads.insert(message.threadID)
+            reindexed.insert(message.id)
+        }
+
+        for (messageID, parts) in batch.bodyParts {
+            guard try threadID(ofMessage: messageID, db) != nil else { continue }
+            try replaceBodyParts(parts, messageID: messageID, db)
+            reindexed.insert(messageID)
+        }
+
+        for change in batch.labelChanges {
+            guard let threadID = try threadID(ofMessage: change.messageID, db) else { continue }
+            for labelID in change.removed {
                 try db.execute(
-                    sql: "DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ?", arguments: [message.id])
-                for labelID in message.labelIDs {
-                    try insertLabel(labelID, messageID: message.id, db)
-                }
-                touchedThreads.insert(message.threadID)
-                reindexed.insert(message.id)
+                    sql: "DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ? AND labelId = ?",
+                    arguments: [change.messageID, labelID])
             }
-
-            for (messageID, parts) in batch.bodyParts {
-                guard try threadID(ofMessage: messageID, db) != nil else { continue }
-                try replaceBodyParts(parts, messageID: messageID, db)
-                reindexed.insert(messageID)
+            for labelID in change.added {
+                try insertLabel(labelID, messageID: change.messageID, db)
             }
+            touchedThreads.insert(threadID)
+        }
 
-            for change in batch.labelChanges {
-                guard let threadID = try threadID(ofMessage: change.messageID, db) else { continue }
-                for labelID in change.removed {
-                    try db.execute(
-                        sql: "DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ? AND labelId = ?",
-                        arguments: [change.messageID, labelID])
-                }
-                for labelID in change.added {
-                    try insertLabel(labelID, messageID: change.messageID, db)
-                }
-                touchedThreads.insert(threadID)
-            }
+        for messageID in batch.deletedMessageIDs {
+            guard let threadID = try threadID(ofMessage: messageID, db) else { continue }
+            try db.execute(sql: "DELETE FROM \(Schema.Table.message) WHERE id = ?", arguments: [messageID])
+            touchedThreads.insert(threadID)
+        }
 
-            for messageID in batch.deletedMessageIDs {
-                guard let threadID = try threadID(ofMessage: messageID, db) else { continue }
-                try db.execute(sql: "DELETE FROM \(Schema.Table.message) WHERE id = ?", arguments: [messageID])
-                touchedThreads.insert(threadID)
-            }
+        for threadID in touchedThreads {
+            try ThreadSummary.refresh(threadID, db)
+        }
 
-            for threadID in touchedThreads {
-                try ThreadSummary.refresh(threadID, db)
-            }
+        for messageID in reindexed {
+            try SearchIndex.reindex(messageID: messageID, db)
+        }
 
-            for messageID in reindexed {
-                try SearchIndex.reindex(messageID: messageID, db)
-            }
+        if let historyID = batch.historyID {
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.syncState) (id, historyId) VALUES (1, ?)
+                ON CONFLICT (id) DO UPDATE SET historyId = excluded.historyId
+                """, arguments: [historyID])
+        }
 
-            if let historyID = batch.historyID {
+        switch batch.fullSync {
+        case nil:
+            break
+        case .cleared:
+            try clearFullSyncProgress(db)
+        case let .listed(progress, threadIDs):
+            let stored = try String.fetchOne(
+                db, sql: "SELECT startHistoryId FROM \(Schema.Table.fullSyncProgress) WHERE id = 1")
+            if stored != progress.startHistoryID { try clearFullSyncProgress(db) }
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.fullSyncProgress) (id, startHistoryId, pageToken) VALUES (1, ?, ?)
+                ON CONFLICT (id) DO UPDATE SET startHistoryId = excluded.startHistoryId, pageToken = excluded.pageToken
+                """, arguments: [progress.startHistoryID, progress.pageToken])
+            for threadID in threadIDs {
                 try db.execute(sql: """
-                    INSERT INTO \(Schema.Table.syncState) (id, historyId) VALUES (1, ?)
-                    ON CONFLICT (id) DO UPDATE SET historyId = excluded.historyId
-                    """, arguments: [historyID])
-            }
-
-            switch batch.fullSync {
-            case nil:
-                break
-            case .cleared:
-                try clearFullSyncProgress(db)
-            case let .listed(progress, threadIDs):
-                let stored = try String.fetchOne(
-                    db, sql: "SELECT startHistoryId FROM \(Schema.Table.fullSyncProgress) WHERE id = 1")
-                if stored != progress.startHistoryID { try clearFullSyncProgress(db) }
-                try db.execute(sql: """
-                    INSERT INTO \(Schema.Table.fullSyncProgress) (id, startHistoryId, pageToken) VALUES (1, ?, ?)
-                    ON CONFLICT (id) DO UPDATE SET startHistoryId = excluded.startHistoryId, pageToken = excluded.pageToken
-                    """, arguments: [progress.startHistoryID, progress.pageToken])
-                for threadID in threadIDs {
-                    try db.execute(sql: """
-                        INSERT INTO \(Schema.Table.fullSyncListedThread) (threadId) VALUES (?) ON CONFLICT DO NOTHING
-                        """, arguments: [threadID])
-                }
+                    INSERT INTO \(Schema.Table.fullSyncListedThread) (threadId) VALUES (?) ON CONFLICT DO NOTHING
+                    """, arguments: [threadID])
             }
         }
     }
@@ -238,6 +265,7 @@ public final class MailStore: Sendable {
     /// sign-out. The next sync is a full one from the start. Safe to run more than once.
     public func eraseAll() throws {
         try writer.write { db in
+            defer { mailWrites.withLock { $0 += 1 } }
             // Messages cascade to their labels and body parts.
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,

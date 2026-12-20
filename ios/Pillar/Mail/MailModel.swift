@@ -395,6 +395,10 @@ final class ThreadModel {
             try await Task.detached(priority: .userInitiated) { try await fetcher.fetch(threadID: threadID) }.value
             fetched = true
             fetchState = .idle
+        } catch GmailError.notFound {
+            // Gone from Gmail: the fetcher has deleted any stored copy, though `messages` may still hold it until
+            // the observation delivers the deletion. Say so whatever the timing.
+            fetchState = .failed(Self.message(for: GmailError.notFound))
         } catch {
             Logger(subsystem: "dev.kylejs.pillar", category: "mail")
                 .error("thread fetch failed: \(MailModel.diagnostic(for: error), privacy: .public)")

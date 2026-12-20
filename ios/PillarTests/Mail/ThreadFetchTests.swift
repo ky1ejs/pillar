@@ -6,7 +6,8 @@ import Testing
 @testable import Pillar
 
 /// A thread fetch a test scripts: each call is counted, then fails with the next queued error or, with none queued,
-/// stores Gmail's copy of the thread (`copy`) in one `MailStore.apply`, as `ThreadFetcher` does.
+/// stores Gmail's copy of the thread (`copy`) in one `MailStore.apply`, as `ThreadFetcher` does. A queued
+/// `GmailError.notFound` first deletes the stored copy, as `ThreadFetcher` does.
 private final class ScriptedFetcher: ThreadFetching {
     private let state = Mutex<(calls: [String], failures: [any Error])>(([], []))
     private let store: MailStore
@@ -25,7 +26,13 @@ private final class ScriptedFetcher: ThreadFetching {
             state.calls.append(threadID)
             return state.failures.isEmpty ? nil : state.failures.removeFirst()
         }
-        if let failure { throw failure }
+        if let failure {
+            if case GmailError.notFound = failure {
+                let stored = try store.messageIDs(inThreads: [threadID])[threadID] ?? []
+                try store.apply(SyncBatch(deletedMessageIDs: Array(stored)))
+            }
+            throw failure
+        }
         let messages = copy.filter { $0.threadID == threadID }
         try store.apply(SyncBatch(
             messages: messages,
@@ -126,6 +133,21 @@ struct ThreadFetchTests {
         let store = try FetchFixture.store()
         let thread = model("t-pottery", store, ScriptedFetcher(store: store, copy: [], failures: [GmailError.notFound]))
         await thread.fetchIfOutOfInbox()
+        #expect(thread.fetchState == .failed("This conversation is no longer in Gmail."))
+    }
+
+    /// A stored out-of-inbox thread that Gmail answers 404 for says it is no longer in Gmail, though the stored
+    /// copy still shows when the fetch returns, before the observation delivers its deletion.
+    @Test func aStoredThreadGoneFromGmailSaysSo() async throws {
+        let store = try FetchFixture.store()
+        let thread = model("t-archived", store, ScriptedFetcher(store: store, copy: [], failures: [GmailError.notFound]))
+        #expect(thread.messages.map(\.id) == ["a1"])
+
+        await thread.fetchIfOutOfInbox()
+
+        #expect(thread.fetchState == .failed("This conversation is no longer in Gmail."))
+        await waitUntil { thread.messages.isEmpty }
+        #expect(thread.messages.isEmpty)
         #expect(thread.fetchState == .failed("This conversation is no longer in Gmail."))
     }
 

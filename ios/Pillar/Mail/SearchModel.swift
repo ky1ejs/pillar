@@ -14,13 +14,14 @@ protocol MailSearching: Sendable {
 /// Gmail's own search over all of the mail, which the All Mail switch adds with a connection (FR-29, decision
 /// 0070). `GmailThreadSearch` in the app; tests pass one that counts, holds or fails.
 protocol GmailSearching: Sendable {
-    /// The threads Gmail finds for `text` as typed, as inbox rows, newest first. Runs off the main thread.
-    func search(_ text: String) async throws -> [InboxThread]
+    /// One page of the threads Gmail finds for `text` as typed, as inbox rows, newest first: the first with
+    /// `pageToken` nil, then the page the last answer's `nextPageToken` names. Runs off the main thread.
+    func search(_ text: String, pageToken: String?) async throws -> GmailSearchPage
 }
 
 extension GmailThreadSearch: GmailSearching {
-    func search(_ text: String) async throws -> [InboxThread] {
-        try await threads(matching: text)
+    func search(_ text: String, pageToken: String?) async throws -> GmailSearchPage {
+        try await page(matching: text, pageToken: pageToken)
     }
 }
 
@@ -54,8 +55,10 @@ struct StoredMailSearch: MailSearching {
 ///
 /// With All Mail on, the store's search answers first, and Gmail's search (`gmail`) runs beside it, after
 /// `gmailDelay` so a burst of keystrokes asks Gmail once. Gmail's threads are merged in when they arrive: each thread
-/// once, newest first. With All Mail off, Gmail is never asked. When Gmail can't be reached or fails, the stored
-/// results stay and `gmailState` says so; it is never shown as an error.
+/// once, newest first. Gmail's rows for the previous text stay until the newer search's answer replaces them, as the
+/// stored rows do, so the list doesn't blank between keystrokes. When Gmail has more, `loadMoreFromGmail()` asks for
+/// its next page, merged in the same way. With All Mail off, Gmail is never asked. When Gmail can't be reached or
+/// fails, the stored results stay and `gmailState` says so; it is never shown as an error.
 ///
 /// A search session starts when the field is first used and ends with Cancel, when the field loses focus with
 /// nothing in it, or when the text is cleared while the field has no focus. The switch is off at the start of every session, never remembered.
@@ -114,9 +117,15 @@ final class SearchModel {
     private var storedResults: [InboxThread] = []
     /// The search whose stored answer `storedResults` holds.
     private var storedSearch = 0
-    /// The threads Gmail found, and for which search.
-    private var gmailResults: (search: Int, threads: [InboxThread]) = (0, [])
+    /// The threads Gmail found, every page asked for so far, for which search, and the token of Gmail's next page.
+    /// Kept while a newer search asks Gmail, so the list doesn't blank between keystrokes; replaced by that
+    /// search's answer, and emptied when Gmail fails or isn't asked.
+    private var gmailResults: (search: Int, threads: [InboxThread], nextPage: String?) = (0, [], nil)
     private(set) var gmailState = GmailState.notAsked
+    /// Whether Gmail's next page is being asked for.
+    private(set) var isLoadingMore = false
+    /// Whether the last ask for Gmail's next page failed. The row stays, to try again.
+    private(set) var loadingMoreFailed = false
 
     /// Set while `end()` resets the state, so the resets start no search and don't end the session again.
     @ObservationIgnored private var isEnding = false
@@ -127,6 +136,7 @@ final class SearchModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private var asking: Task<Void, Never>?
+    @ObservationIgnored private var askingMore: Task<Void, Never>?
     @ObservationIgnored private let log = Logger(subsystem: "dev.kylejs.pillar", category: "search")
 
     /// - Parameters:
@@ -146,11 +156,17 @@ final class SearchModel {
     /// Whether a search session is open, so the field offers Cancel.
     var isActive: Bool { isEditing || !text.isEmpty }
 
-    /// The threads to show: the stored search's, with Gmail's for the same search merged in, each thread once (the
-    /// stored row wins), newest first.
+    /// The threads to show: the stored search's, with Gmail's merged in, each thread once (the stored row wins),
+    /// newest first. Until a newer search's answers arrive, either side's rows may be the previous search's.
     var results: [InboxThread] {
-        guard gmailResults.search == storedSearch, !gmailResults.threads.isEmpty else { return storedResults }
+        guard !gmailResults.threads.isEmpty else { return storedResults }
         return Self.merge(storedResults, gmailResults.threads)
+    }
+
+    /// Whether the results end with a row that loads Gmail's next page: Gmail answered the current search and has
+    /// more.
+    var offersMoreFromGmail: Bool {
+        gmailState == .answered && gmailResults.search == generation && gmailResults.nextPage != nil
     }
 
     var phase: Phase {
@@ -189,6 +205,7 @@ final class SearchModel {
         stop()
         storedResults = []
         storedPhase = .inbox
+        gmailResults = (0, [], nil)
     }
 
     /// Text with a letter or digit in it: the store splits the text into words at every other character, so text
@@ -197,15 +214,37 @@ final class SearchModel {
         text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
     }
 
-    /// Cancels the running searches, drops their answers and Gmail's results.
+    /// Asks Gmail for the next page of the current search, when `offersMoreFromGmail`. Its threads are merged in
+    /// as the first page's were. A failure keeps what is shown and the row, to try again.
+    func loadMoreFromGmail() {
+        guard offersMoreFromGmail, !isLoadingMore, let gmail, let token = gmailResults.nextPage else { return }
+        let current = generation, text = text
+        isLoadingMore = true
+        loadingMoreFailed = false
+        askingMore = Task { [weak self] in
+            let answer: Result<GmailSearchPage, any Error>
+            do {
+                answer = .success(try await gmail.search(text, pageToken: token))
+            } catch {
+                answer = .failure(error)
+            }
+            self?.finishMore(current, answer)
+        }
+    }
+
+    /// Cancels the running searches and drops their answers. Gmail's rows stay until `run()` or an answer
+    /// replaces them.
     private func stop() {
         running?.cancel()
         running = nil
         asking?.cancel()
         asking = nil
+        askingMore?.cancel()
+        askingMore = nil
         generation += 1
-        gmailResults = (0, [])
         gmailState = .notAsked
+        isLoadingMore = false
+        loadingMoreFailed = false
     }
 
     private func run() {
@@ -215,12 +254,14 @@ final class SearchModel {
         guard showsResults else {
             storedResults = []
             storedPhase = .inbox
+            gmailResults = (0, [], nil)
             return
         }
         // From no results too, so the placeholder doesn't answer for a search that hasn't finished.
         if shownBefore == .inbox || shownBefore == .failed || shownBefore == .noResults {
             storedResults = []
             storedPhase = .searching
+            gmailResults = (0, [], nil)
         }
         let searcher = searcher, text = text, scope = scope
         running = Task { [weak self] in
@@ -232,14 +273,17 @@ final class SearchModel {
             }
             self?.finish(current, answer)
         }
-        guard allMail, let gmail else { return }
+        guard allMail, let gmail else {
+            gmailResults = (0, [], nil)
+            return
+        }
         gmailState = .asking
         let delay = gmailDelay
         asking = Task { [weak self] in
-            let answer: Result<[InboxThread], any Error>
+            let answer: Result<GmailSearchPage, any Error>
             do {
                 try await Task.sleep(for: delay)
-                answer = .success(try await gmail.search(text))
+                answer = .success(try await gmail.search(text, pageToken: nil))
             } catch {
                 answer = .failure(error)
             }
@@ -264,18 +308,36 @@ final class SearchModel {
         }
     }
 
-    private func finishGmail(_ search: Int, _ answer: Result<[InboxThread], any Error>) {
+    private func finishGmail(_ search: Int, _ answer: Result<GmailSearchPage, any Error>) {
         // A newer search, or the session's end, came since this one started: its answer is for other text.
         guard search == generation else { return }
         asking = nil
         switch answer {
-        case .success(let threads):
-            gmailResults = (search, threads)
+        case .success(let page):
+            gmailResults = (search, page.threads, page.nextPageToken)
             gmailState = .answered
         case .failure(let error):
             // No connection, or Gmail refused: the stored results stand. The error's type only, as above.
             log.notice("Gmail search failed: \(String(describing: type(of: error)), privacy: .public)")
+            gmailResults = (0, [], nil)
             gmailState = .unavailable
+        }
+    }
+
+    private func finishMore(_ search: Int, _ answer: Result<GmailSearchPage, any Error>) {
+        // A newer search, or the session's end, came since this page was asked for.
+        guard search == generation else { return }
+        askingMore = nil
+        isLoadingMore = false
+        switch answer {
+        case .success(let page):
+            let shown = Set(gmailResults.threads.map(\.id))
+            gmailResults.threads += page.threads.filter { !shown.contains($0.id) }
+            gmailResults.nextPage = page.nextPageToken
+        case .failure(let error):
+            // The error's type only, as above.
+            log.notice("Gmail's next page failed: \(String(describing: type(of: error)), privacy: .public)")
+            loadingMoreFailed = true
         }
     }
 }

@@ -238,6 +238,12 @@ public struct SyncBatch: Sendable {
     }
 }
 
+/// Where a `MailStore`'s mail stood when `MailStore.writeMark()` was read, for
+/// `MailStore.apply(_:ifNothingWrittenSince:)`.
+public struct WriteMark: Sendable, Equatable {
+    let count: Int
+}
+
 /// How far an unfinished full sync got, as its last committed page left it. The ids of the threads it listed are
 /// kept beside it, for the end-of-listing reconcile (`MailStore.unlistedInboxThreadIDs()`).
 public struct FullSyncProgress: Sendable, Equatable {

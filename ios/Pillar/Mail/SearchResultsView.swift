@@ -13,6 +13,7 @@ enum SearchID {
     static let failed = "search-failed"
     static let askingGmail = "search-asking-gmail"
     static let phoneOnly = "search-phone-only"
+    static let loadMore = "search-load-more"
     static func row(_ threadID: String) -> String { "search-row-\(threadID)" }
 }
 
@@ -67,7 +68,7 @@ struct SearchField: View {
 
 /// The threads a search found, as inbox rows, newest first, under the All Mail switch. With All Mail on, a small
 /// spinner beside the switch shows while Gmail is asked, and a line under it says when the results are from this
-/// iPhone only (decision 0070).
+/// iPhone only. When Gmail has more, the last row loads its next page (decision 0070).
 struct SearchResultsView: View {
     @Bindable var search: SearchModel
 
@@ -113,11 +114,32 @@ struct SearchResultsView: View {
                 }
                 .accessibilityIdentifier(SearchID.row(thread.id))
             }
+            if search.offersMoreFromGmail {
+                loadMore
+            }
         }
         .listStyle(.plain)
         .scrollDismissesKeyboard(.immediately)
         .accessibilityIdentifier(SearchID.results)
         .overlay { placeholder.allowsHitTesting(false) }
+    }
+
+    /// The row that asks Gmail for its next page. It shows no mail.
+    private var loadMore: some View {
+        Button {
+            search.loadMoreFromGmail()
+        } label: {
+            HStack(spacing: 8) {
+                Text(search.loadingMoreFailed ? "Couldn't load more from Gmail. Try Again" : "Load More from Gmail")
+                if search.isLoadingMore {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .disabled(search.isLoadingMore)
+        .accessibilityIdentifier(SearchID.loadMore)
     }
 
     /// What shows in place of rows when there are none. It never repeats the search text, which is mail-adjacent.

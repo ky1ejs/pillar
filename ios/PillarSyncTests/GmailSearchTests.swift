@@ -34,7 +34,9 @@ struct GmailSearchTests {
     @Test func searchMergesStoredRowsAndGmailRowsNewestFirst() async throws {
         let (gmail, store) = try await setUp()
 
-        let rows = try await GmailThreadSearch(client: gmail.client(), store: store).threads(matching: "coast trip")
+        let page = try await GmailThreadSearch(client: gmail.client(), store: store).page(matching: "coast trip")
+        let rows = page.threads
+        #expect(page.nextPageToken == nil)
 
         #expect(rows.map(\.id) == ["t-archived", "t-inbox"])
         let archived = try #require(rows.first)
@@ -56,10 +58,28 @@ struct GmailSearchTests {
         let (gmail, store) = try await setUp()
         let search = GmailThreadSearch(client: gmail.client(), store: store)
         gmail.onCall("threads/t-archived") { gmail.delete("a1"); gmail.delete("a2"); gmail.delete("a3") }
-        #expect(try await search.threads(matching: "coast").map(\.id) == ["t-inbox"])
+        #expect(try await search.page(matching: "coast").threads.map(\.id) == ["t-inbox"])
 
         gmail.goOffline()
-        await #expect(throws: URLError.self) { try await search.threads(matching: "coast") }
+        await #expect(throws: URLError.self) { try await search.page(matching: "coast") }
+    }
+
+    /// FR-29: a page names Gmail's next page, and asking for that token returns the next threads, at one more
+    /// `threads.list` with the token, and rows as the first page's.
+    @Test func searchPagesOnWithGmailsToken() async throws {
+        let (gmail, store) = try await setUp()
+        let search = GmailThreadSearch(client: gmail.client(), store: store, maxResults: 1)
+
+        let first = try await search.page(matching: "coast")
+        #expect(first.threads.map(\.id) == ["t-archived"])
+        let token = try #require(first.nextPageToken)
+        let second = try await search.page(matching: "coast", pageToken: token)
+        #expect(second.threads.map(\.id) == ["t-inbox"])
+        #expect(second.nextPageToken == nil)
+
+        let lists = gmail.calls.filter { $0.path == "threads" }
+        #expect(lists.map { $0.query["pageToken"] } == [nil, token])
+        #expect(lists.allSatisfy { $0.query["q"] == "coast" })
     }
 
     /// FR-29: opening a result the store doesn't hold fetches the thread whole (`threads.get`, full) and stores it
@@ -120,5 +140,53 @@ struct GmailSearchTests {
         await #expect(throws: GmailError.notFound) { try await fetcher.fetch(threadID: "t-archived") }
         #expect(try store.messageIDs(inThreads: ["t-archived"]).isEmpty)
         #expect(try inbox(store).map(\.id) == ["t-other", "t-inbox"])
+    }
+
+    /// A sync that stores the thread while the fetch waits for Gmail's answer wins: the fetch's older copy isn't
+    /// written over it, the reply the sync stored survives, the thread stays in the inbox, and the fetch stores
+    /// Gmail's current copy instead.
+    @Test func aSyncDuringTheFetchIsNotUndone() async throws {
+        let (gmail, store) = try await setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store)
+        let fetcher = ThreadFetcher(client: gmail.client(), store: store)
+        try await fetcher.fetch(threadID: "t-archived")
+
+        // The fetch's `threads.get` is answered with {a1, a2, a3}, then held before it reaches the fetcher.
+        let hold = gmail.hold("threads/t-archived")
+        let fetch = Task { try await fetcher.fetch(threadID: "t-archived") }
+        await hold.arrived()
+        // Meanwhile a reply arrives in the inbox, and a sync stores the thread whole, in the inbox, with it.
+        gmail.add("a5", thread: "t-archived", minutes: 70, from: FakeGmail.bruno, subject: "Re: Coast trip tickets",
+                  labels: [Label.inboxID, Label.unreadID])
+        try await engine.sync()
+        #expect(try store.messageIDs(inThreads: ["t-archived"])["t-archived"] == ["a1", "a2", "a3", "a5"])
+        hold.open()
+        try await fetch.value
+
+        #expect(try store.messageIDs(inThreads: ["t-archived"])["t-archived"] == ["a1", "a2", "a3", "a5"])
+        #expect(try !store.bodyParts(messageID: "a5").isEmpty)
+        #expect(try inbox(store).map(\.id) == ["t-archived", "t-other", "t-inbox"])
+        #expect(gmail.calls.filter { $0.path == "threads/t-archived" && $0.query["format"] == "full" }.count == 4,
+                "Expected the first fetch, the held one, the sync's and the fetch's second")
+
+        // A sync afterwards changes nothing.
+        try await engine.sync()
+        #expect(try inbox(store).map(\.id) == ["t-archived", "t-other", "t-inbox"])
+    }
+
+    /// When the store changes under every attempt, the fetch stores nothing and says so.
+    @Test func aFetchTheStoreKeepsChangingUnderGivesUp() async throws {
+        let (gmail, store) = try await setUp()
+        let fetcher = ThreadFetcher(client: gmail.client(), store: store, attempts: 2)
+        for skip in 0..<2 {
+            gmail.onCall("threads/t-archived", skipping: skip) {
+                try? store.apply(SyncBatch(labelChanges: [LabelChange(messageID: "m1", added: [Label.unreadID])]))
+            }
+        }
+
+        await #expect(throws: ThreadFetcher.StoreKeptChanging()) {
+            try await fetcher.fetch(threadID: "t-archived")
+        }
+        #expect(try store.messageIDs(inThreads: ["t-archived"]).isEmpty)
     }
 }
