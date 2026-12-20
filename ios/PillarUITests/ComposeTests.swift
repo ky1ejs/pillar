@@ -157,12 +157,14 @@ final class ComposeTests: XCTestCase {
         app.buttons["compose-cancel"].tap()
     }
 
-    /// Attaches the next made-up file through the Debug-only hook in the Attach menu, standing in for the system
-    /// pickers, which a UI test can't drive reliably.
+    /// Attaches the next made-up file through the Debug-only hook in the Attach menu, in the sheet's bar, standing in
+    /// for the system pickers, which a UI test can't drive reliably.
     @MainActor
     private func attachTestFile(_ app: XCUIApplication) {
         let attach = app.buttons["compose-attach"]
         XCTAssertTrue(attach.appears(within: 5), "No Attach button")
+        // In the sheet's bar, so no scroll of the form or keyboard can put it under the bar or out of reach.
+        XCTAssertTrue(attach.isHittable, "The Attach button can't be tapped")
         attach.tap()
         // A menu's items may not carry their identifiers into the accessibility tree; the label is the same one.
         let hook = app.buttons.matching(NSPredicate(

@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 /// screenshot (`redactedMail()`).
 struct ComposeView: View {
     @Bindable var model: ComposeModel
-    /// Closes the sheet. The draft is already kept, or deleted, by then.
+    /// Closes the sheet. The draft is already kept, or deleted, by then, and the model closed (`close()`).
     let onClose: () -> Void
     @State private var asksToKeep = false
     @FocusState private var focus: ComposeModel.Field?
@@ -40,6 +40,7 @@ struct ComposeView: View {
         static let attachTestFile = "compose-attach-test-file"
         #endif
         static func attachment(_ index: Int) -> String { "compose-attachment-\(index)" }
+        static func loadingPhoto(_ index: Int) -> String { "compose-loading-photo-\(index)" }
         static func removeAttachment(_ index: Int) -> String { "compose-remove-attachment-\(index)" }
         static func invalid(_ field: String) -> String { "compose-invalid-\(field)" }
     }
@@ -95,7 +96,7 @@ struct ComposeView: View {
                 }
             }
             .confirmationDialog("Keep this mail as a draft?", isPresented: $asksToKeep, titleVisibility: .visible) {
-                Button("Keep Draft") { onClose() }
+                Button("Keep Draft") { close() }
                 Button("Discard Draft", role: .destructive) {
                     model.discard()
                     onClose()
@@ -105,8 +106,8 @@ struct ComposeView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         // The sheet's own fields are mail: mark them, whatever covers the inbox under it.
         .environment(\.mailIsCovered, false)
-        .interactiveDismissDisabled(model.hasContent || model.isSending)
-        .onChange(of: model.status) { if model.status == .sent { onClose() } }
+        .interactiveDismissDisabled(model.hasContent || model.isSending || !model.loadingPhotos.isEmpty)
+        .onChange(of: model.status) { if model.status == .sent { close() } }
         .onAppear(perform: placeCursor)
         .fileImporter(
             isPresented: $importsFile, allowedContentTypes: [.item], allowsMultipleSelection: true
@@ -120,39 +121,48 @@ struct ComposeView: View {
     }
 
     /// The attachments, one row each with its name, its size or how its download is going, and a remove button,
-    /// then the button that attaches more. Attaching puts the keyboard away, so the new row shows.
-    private var attachmentsSection: some View {
-        Section {
-            ForEach(Array(model.attachments.enumerated()), id: \.element.id) { index, attachment in
-                attachmentRow(attachment, index: index)
+    /// then a row for each photo still loading. Nothing while there are none, so a reply's body sits where it did.
+    @ViewBuilder private var attachmentsSection: some View {
+        if !model.attachments.isEmpty || !model.loadingPhotos.isEmpty {
+            Section {
+                ForEach(Array(model.attachments.enumerated()), id: \.element.id) { index, attachment in
+                    attachmentRow(attachment, index: index)
+                }
+                ForEach(Array(model.loadingPhotos.enumerated()), id: \.element) { index, _ in
+                    loadingPhotoRow(index: index)
+                }
             }
-            Menu {
-                Button("Photo Library", systemImage: "photo.on.rectangle") {
-                    focus = nil
-                    picksPhotos = true
-                }
-                Button("Choose File", systemImage: "folder") {
-                    focus = nil
-                    importsFile = true
-                }
-                #if DEBUG
-                if AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: ProcessInfo.processInfo.arguments)
-                    != nil {
-                    Button("Attach Test File", systemImage: "hammer") {
-                        focus = nil
-                        model.attachTestFile()
-                    }
-                        .accessibilityIdentifier(ID.attachTestFile)
-                }
-                #endif
-            } label: {
-                // Across the whole row, so a tap anywhere on it opens the menu, as on any other row.
-                Label("Attach", systemImage: "paperclip")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
-            }
-            .accessibilityIdentifier(ID.attach)
         }
+    }
+
+    /// The Attach menu, in the sheet's bar beside Send, so it stays in reach however the form is scrolled and
+    /// whatever the keyboard covers. Attaching puts the keyboard away, so the new row shows.
+    private var attachMenu: some View {
+        Menu {
+            Button("Photo Library", systemImage: "photo.on.rectangle") {
+                focus = nil
+                picksPhotos = true
+            }
+            Button("Choose File", systemImage: "folder") {
+                focus = nil
+                importsFile = true
+            }
+            #if DEBUG
+            if AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: ProcessInfo.processInfo.arguments)
+                != nil {
+                Button("Attach Test File", systemImage: "hammer") {
+                    focus = nil
+                    model.attachTestFile()
+                }
+                    .accessibilityIdentifier(ID.attachTestFile)
+            }
+            #endif
+        } label: {
+            Label("Attach", systemImage: "paperclip")
+                .labelStyle(.iconOnly)
+        }
+        .disabled(!model.isEditable)
+        .accessibilityIdentifier(ID.attach)
     }
 
     private func attachmentRow(_ attachment: DraftAttachment, index: Int) -> some View {
@@ -190,26 +200,47 @@ struct ComposeView: View {
         }
     }
 
-    /// Attaches the photos the picker returned, each loaded as its data in a type Mail can open (`.compatible`
-    /// encoding turns HEIC into JPEG), then clears the selection so the same photo can be picked again.
+    /// A photo still loading: a row with a spinner, which says why Send is off.
+    private func loadingPhotoRow(index: Int) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "photo")
+                .font(.title3)
+                .foregroundStyle(.tint)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Photo")
+                Text(ComposeModel.loadingPhotoDetail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(ID.loadingPhoto(index))
+            Spacer(minLength: 0)
+            ProgressView()
+        }
+    }
+
+    /// Hands the photos the picker returned to the model, which loads each as its data in a type Mail can open
+    /// (`.compatible` encoding turns HEIC into JPEG), then clears the selection so the same photo can be picked again.
     private func attachPhotos() {
         let picked = photos
         guard !picked.isEmpty else { return }
         photos = []
-        Task {
-            for item in picked {
-                let type = item.supportedContentTypes.first { $0.conforms(to: .image) } ?? .jpeg
-                guard let data = try? await item.loadTransferable(type: Data.self) else {
-                    model.attachFailed()
-                    continue
-                }
-                let name = ComposeModel.photoFilename(type: type, taken: model.attachments.map(\.filename))
-                model.attach(data, filename: name, mimeType: type.preferredMIMEType ?? "image/jpeg")
+        model.attachPhotos(picked.map { item in
+            ComposeModel.PickedPhoto(type: item.supportedContentTypes.first { $0.conforms(to: .image) } ?? .jpeg) {
+                try? await item.loadTransferable(type: Data.self)
             }
-        }
+        })
     }
 
-    /// Cancel, the title and Send, in a bar that never scrolls.
+    /// Closes the model, which stops any photo still loading, then the sheet.
+    private func close() {
+        model.close()
+        onClose()
+    }
+
+    /// Cancel, the title, Attach and Send, in a bar that never scrolls.
     private var header: some View {
         HStack {
             leadingButton.fixedSize()
@@ -219,6 +250,7 @@ struct ComposeView: View {
                 .minimumScaleFactor(0.5)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
+            attachMenu.fixedSize()
             trailingButton.fixedSize()
         }
         .padding(.horizontal, 20)
@@ -227,7 +259,7 @@ struct ComposeView: View {
 
     @ViewBuilder private var leadingButton: some View {
         if case .sentFromAnother = model.status {
-            Button("Done", action: onClose)
+            Button("Done", action: close)
                 .accessibilityIdentifier(ID.cancel)
         } else {
             Button("Cancel", action: cancel)

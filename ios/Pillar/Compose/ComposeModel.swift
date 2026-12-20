@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 ///
 /// A forward starts with the original's attachments, as parts of the stored message. Their bytes are fetched
 /// through the attachment cache when Send is tapped, each row showing its progress, and kept beside the draft from
-/// then on (decision 0065).
+/// then on (decision 0067).
 ///
 /// A send needs a connection (decision 0057, Kyle's answer A to PILLAR-D45): with none it is refused, the draft and
 /// the sheet stay, and nothing is queued or sent later on its own.
@@ -78,6 +78,9 @@ final class ComposeModel: Identifiable {
     private(set) var attachments: [DraftAttachment] { didSet { keep() } }
     /// The fetch state of each attachment a send is fetching or failed to fetch, by its id.
     private(set) var attachmentStates: [UUID: AttachmentState] = [:]
+    /// The photos picked whose bytes are still loading, in the order picked, one row each. Send is off until every
+    /// one is attached or has failed.
+    private(set) var loadingPhotos: [UUID] = []
     private(set) var status: Status
 
     @ObservationIgnored private let sender: any MailSender
@@ -95,6 +98,11 @@ final class ComposeModel: Identifiable {
     @ObservationIgnored private let pickFrom: ([SendAsAddress]) -> String?
     /// True until `init` is done: the picker's first fill there is no change of Kyle's to keep.
     @ObservationIgnored private var isOpening = true
+    /// Set once the sheet is gone, by Discard, a close or sign-out: from then on nothing changes the mail or its
+    /// kept draft, so a photo that finishes loading later attaches nothing.
+    @ObservationIgnored private(set) var isClosed = false
+    /// The photo loads still out, one task per pick, by an id of the pick's own.
+    @ObservationIgnored private var photoLoads: [UUID: Task<Void, Never>] = [:]
 
     /// - Parameters:
     ///   - draft: the kept draft to carry on with, or nil for a new mail.
@@ -188,14 +196,15 @@ final class ComposeModel: Identifiable {
 
     /// Whether the fields can still change: not while sending, and not once the mail has gone or may have.
     var isEditable: Bool {
-        switch status {
+        guard !isClosed else { return false }
+        return switch status {
         case .editing, .failed: true
         case .sending, .unconfirmed, .sentFromAnother, .sent: false
         }
     }
 
     var canSend: Bool {
-        guard isEditable, pickedAddress != nil else { return false }
+        guard isEditable, pickedAddress != nil, loadingPhotos.isEmpty else { return false }
         let fields = [to, cc, bcc]
         return fields.contains { !Self.entries($0).isEmpty } && fields.allSatisfy { Self.invalidEntries($0).isEmpty }
     }
@@ -256,6 +265,38 @@ final class ComposeModel: Identifiable {
         return true
     }
 
+    /// A photo the photo picker returned: its type, and a load of its bytes, which can take seconds (a HEIC photo is
+    /// converted, and one kept in iCloud is downloaded first). Nil from `load` means it couldn't be loaded.
+    struct PickedPhoto: Sendable {
+        let type: UTType
+        let load: @Sendable () async -> Data?
+    }
+
+    /// Attaches the photos the photo picker returned, in order, each as its own row that shows it loading until its
+    /// bytes are kept beside the draft. Send is off while any is loading. A close or Discard stops the loads, and a
+    /// load that ends after one attaches nothing.
+    func attachPhotos(_ photos: [PickedPhoto]) {
+        guard isEditable, !photos.isEmpty else { return }
+        let ids = photos.map { _ in UUID() }
+        loadingPhotos += ids
+        let pick = UUID()
+        photoLoads[pick] = Task {
+            for (photoID, photo) in zip(ids, photos) {
+                let data = await photo.load()
+                // Closed meanwhile: `close()` has cleared the rows, and nothing may change the draft now.
+                guard !Task.isCancelled, !isClosed else { return }
+                loadingPhotos.removeAll { $0 == photoID }
+                if let data {
+                    let name = Self.photoFilename(type: photo.type, taken: attachments.map(\.filename))
+                    attach(data, filename: name, mimeType: photo.type.preferredMIMEType ?? "image/jpeg")
+                } else {
+                    attachFailed()
+                }
+            }
+            photoLoads[pick] = nil
+        }
+    }
+
     /// Says that a picked file or photo couldn't be read, so nothing was attached.
     func attachFailed() {
         guard isEditable else { return }
@@ -286,6 +327,9 @@ final class ComposeModel: Identifiable {
         attach(fixture.data, filename: fixture.name, mimeType: fixture.type)
     }
     #endif
+
+    /// What a photo's row says while its bytes load.
+    static let loadingPhotoDetail = "Loading…"
 
     /// What the sheet says when a picked file or photo couldn't be read or kept. Nothing was attached.
     static let attachFailedMessage = "That file couldn't be attached. Try picking it again."
@@ -375,9 +419,19 @@ final class ComposeModel: Identifiable {
         }
     }
 
-    /// Deletes this mail's kept draft, for Cancel's "Discard Draft".
+    /// Deletes this mail's kept draft, for Cancel's "Discard Draft", and closes the mail.
     func discard() {
+        close()
         drafts.delete(id: id)
+    }
+
+    /// Closes the mail as its sheet goes, or at sign-out: stops the photo loads still out, and from then on nothing
+    /// changes the mail or its kept draft. A draft already kept stays as it is.
+    func close() {
+        isClosed = true
+        for load in photoLoads.values { load.cancel() }
+        photoLoads = [:]
+        loadingPhotos = []
     }
 
     /// What the sheet says when a send fails. Plain words; a refusal from Gmail names its status and reason codes,

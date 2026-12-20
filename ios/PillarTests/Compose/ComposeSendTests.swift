@@ -67,6 +67,39 @@ extension MailModelTests {
         #expect(FakeGmailServer.received.isEmpty)
     }
 
+    /// FR-24, PILLAR-D45 A: with the fake Gmail offline, Send refuses a new mail with an attachment, the fake takes
+    /// nothing, and the draft keeps its attachment: its file stays beside it and a relaunch's draft store reads both.
+    @Test func fr24OfflineTheDraftKeepsItsAttachmentFilesAcrossARelaunch() async throws {
+        let client = GmailClient(
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
+        let store = try ComposeFixture.store()
+        let drafts = DraftStore.temporary()
+        let compose = ComposeModel(
+            store: store, sender: MailSenders.gmail(client: client, store: store), drafts: drafts,
+            cache: FakeAttachmentCache())
+        compose.to = "ada@example.com"
+        compose.subject = "Spring fair"
+        let notes = Data("Made-up notes.\nStalls open at ten.\n".utf8)
+        #expect(compose.attach(notes, filename: "Café notes.txt", mimeType: "text/plain"))
+
+        await compose.send()
+
+        #expect(compose.status == .failed(ComposeModel.message(for: .noConnection)))
+        #expect(FakeGmailServer.received.isEmpty)
+        let relaunched = DraftStore(url: drafts.url)
+        let kept = try #require(relaunched.load())
+        #expect(!kept.unconfirmed)
+        let attachment = try #require(kept.attachments.first)
+        #expect(kept.attachments.count == 1)
+        #expect(attachment.filename == "Café notes.txt")
+        #expect(attachment.mimeType == "text/plain")
+        #expect(try relaunched.fileData(of: attachment.id, draft: kept.id) == notes)
+        let again = ComposeModel(
+            store: store, sender: MailSenders.gmail(client: client, store: store), drafts: relaunched,
+            cache: FakeAttachmentCache(), draft: kept)
+        #expect(again.attachments == kept.attachments)
+    }
+
     /// A synced fixture mailbox on the fake Gmail, served in `mode` from then on, and the app's mail model on it.
     private func syncedMail(then mode: FakeGmailServer.Mode = .fixture) async throws -> MailModel {
         let client = GmailClient(

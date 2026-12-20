@@ -314,30 +314,107 @@ struct ComposeAttachmentTests {
         #expect(atLimit <= OutgoingMail.maxMessageBytes)
     }
 
-    // MARK: Offline
+    // MARK: Photos still loading
 
-    /// PILLAR-D45, A: with no connection Send refuses and the draft keeps its attachments, whose files stay beside
-    /// it and are there for a relaunch's draft store.
-    @Test func fr24OfflineTheDraftKeepsItsAttachmentsAcrossARelaunch() async throws {
-        let drafts = DraftStore.temporary()
+    /// Waits until `photo`'s load has answered, then lets the model's main actor task take the answer.
+    private func settle(_ photo: HeldPhoto) async throws {
+        for _ in 0..<200 where !photo.answered { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(photo.answered, "The photo's load never answered")
+        try await Task.sleep(for: .milliseconds(50))
+    }
+
+    /// FR-24: a picked photo shows as a loading row and Send is off until it is attached, so a tap on Send before
+    /// its bytes are in sends nothing; once they are, the mail goes with the photo.
+    @Test func fr24SendIsOffWhileAPhotoLoadsAndThenTheMailGoesWithIt() async throws {
         let sender = FakeMailSender()
-        sender.answer([.failure(.noConnection)])
+        let drafts = DraftStore.temporary()
         let model = try model(sender: sender, drafts: drafts)
         model.to = "ada@example.com"
-        let bytes = Data("Made-up notes.\n".utf8)
-        model.attach(bytes, filename: "Café notes.txt", mimeType: "text/plain")
+        let photo = HeldPhoto(FakeGmailServer.logo)
 
+        model.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)])
+
+        #expect(model.loadingPhotos.count == 1)
+        #expect(model.attachments.isEmpty)
+        #expect(!model.canSend, "Send is on while a photo loads")
         await model.send()
+        #expect(sender.sent.isEmpty, "A mail went while its photo was loading")
+        #expect(model.status == .editing)
 
-        #expect(model.status == .failed(ComposeModel.message(for: SendError.noConnection)))
-        let relaunched = DraftStore(url: drafts.url)
-        let kept = try #require(relaunched.load())
-        #expect(!kept.unconfirmed)
-        let attachment = try #require(kept.attachments.first)
-        #expect(attachment.filename == "Café notes.txt")
-        #expect(try relaunched.fileData(of: attachment.id, draft: kept.id) == bytes)
-        let again = try self.model(drafts: relaunched, draft: kept)
-        #expect(again.attachments == kept.attachments)
+        photo.release()
+        try await settle(photo)
+
+        #expect(model.loadingPhotos.isEmpty)
+        #expect(model.attachments.map(\.filename) == ["Photo.png"])
+        #expect(model.canSend)
+        await model.send()
+        #expect(model.status == .sent)
+        #expect(sender.sent.first?.mail.attachments.map(\.data) == [FakeGmailServer.logo])
+    }
+
+    /// Discard while a photo loads: the load is stopped, and nothing that ends after it, a load or an attach, keeps
+    /// the discarded draft again or touches the next mail's draft and its files.
+    @Test func aPhotoThatLoadsAfterDiscardKeepsNothing() async throws {
+        let drafts = DraftStore.temporary()
+        let discarded = try model(drafts: drafts)
+        discarded.to = "ada@example.com"
+        let photo = HeldPhoto(FakeGmailServer.logo)
+        discarded.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)])
+
+        discarded.discard()
+
+        #expect(discarded.loadingPhotos.isEmpty)
+        #expect(drafts.load() == nil)
+        // The next mail, kept with a file of its own.
+        let next = try model(drafts: drafts)
+        next.to = "bruno@example.com"
+        let bytes = Data("Made-up stall list.\n".utf8)
+        #expect(next.attach(bytes, filename: "Stalls.txt", mimeType: "text/plain"))
+        let file = try #require(next.attachments.first)
+
+        photo.release()
+        try await settle(photo)
+        #expect(!discarded.attach(bytes, filename: "Late.txt", mimeType: "text/plain"),
+                "A discarded mail took an attachment")
+
+        #expect(discarded.attachments.isEmpty)
+        #expect(!exists(drafts.attachmentsFolder(draft: discarded.id)), "The discarded mail's files came back")
+        let kept = try #require(drafts.load())
+        #expect(kept.id == next.id, "The discarded draft was kept again")
+        #expect(try drafts.fileData(of: file.id, draft: next.id) == bytes, "The next mail's file was deleted")
+    }
+
+    /// Sign-out closes the open compose model: a photo still loading then attaches nothing and keeps no draft.
+    @Test func signOutStopsAPhotoStillLoading() async throws {
+        let store = try ComposeFixture.store()
+        let mail = MailModel(
+            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary())
+        let compose = mail.compose(nil)
+        compose.to = "ada@example.com"
+        let photo = HeldPhoto(FakeGmailServer.logo)
+        compose.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)])
+
+        await mail.eraseAll()
+        photo.release()
+        try await settle(photo)
+
+        #expect(compose.isClosed)
+        #expect(compose.attachments.isEmpty)
+        #expect(mail.drafts.load() == nil)
+    }
+
+    /// A photo that can't be loaded attaches nothing, clears its row and says so.
+    @Test func aPhotoThatCantBeLoadedSaysSo() async throws {
+        let model = try model()
+        let photo = HeldPhoto(nil)
+        model.attachPhotos([ComposeModel.PickedPhoto(type: .jpeg, load: photo.load)])
+        photo.release()
+        try await settle(photo)
+
+        #expect(model.loadingPhotos.isEmpty)
+        #expect(model.attachments.isEmpty)
+        #expect(model.statusMessage == ComposeModel.attachFailedMessage)
     }
 }
 
@@ -382,4 +459,37 @@ final class HeldAttachmentCache: AttachmentCaching {
 
     func removeFilesOfDeletedMessages() async throws {}
     func removeAllFiles() async throws {}
+}
+
+/// A photo picker item whose load the test holds until it releases it, then answers with `data`.
+final class HeldPhoto: Sendable {
+    private let data: Data?
+    private let state = Mutex<(released: Bool, answered: Bool, held: [CheckedContinuation<Void, Never>])>(
+        (false, false, []))
+
+    init(_ data: Data?) { self.data = data }
+
+    /// Whether the load has answered.
+    var answered: Bool { state.withLock { $0.answered } }
+
+    func release() {
+        let held = state.withLock { state in
+            state.released = true
+            defer { state.held = [] }
+            return state.held
+        }
+        for continuation in held { continuation.resume() }
+    }
+
+    @Sendable func load() async -> Data? {
+        await withCheckedContinuation { continuation in
+            let atOnce = state.withLock { state in
+                if !state.released { state.held.append(continuation) }
+                return state.released
+            }
+            if atOnce { continuation.resume() }
+        }
+        state.withLock { $0.answered = true }
+        return data
+    }
 }
