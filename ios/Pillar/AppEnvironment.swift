@@ -141,7 +141,8 @@ enum AppEnvironment {
         Task.detached(priority: .utility) {
             do { try await store.fillSearchIndex() } catch { log.error("couldn't fill the search index: \(error)") }
         }
-        // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system empties the temporary one.
+        // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system
+        // empties the temporary one.
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
         return MailModel(
             store: store, syncer: SyncEngine(client: client, store: store), attachments: attachments,
