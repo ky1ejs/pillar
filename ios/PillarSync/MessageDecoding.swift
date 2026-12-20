@@ -104,7 +104,7 @@ extension GmailMessage {
     ///    charsets' text is almost never valid UTF-8 by chance, and mail labelled Latin-1 that is UTF-8 is common.
     /// 2. The part's charset, with Latin-1 and ASCII read as Windows-1252, as browsers read them (WHATWG Encoding),
     ///    since senders label Windows-1252's curly quotes and dashes as Latin-1.
-    /// 3. For HTML, the charset its own `<meta>` names, for a part whose header names none or a wrong one.
+    /// 3. For HTML, the charset its own `<meta>` names, for a part whose header names none, or one its bytes don't decode in; a label that decodes them, even wrongly, wins.
     /// 4. UTF-8, then Windows-1252, then Latin-1, which decodes any bytes.
     private static func decodeText(_ data: Data, charset: String?, isHTML: Bool) -> String {
         if data.contains(where: { $0 >= 0x80 }), let text = String(data: data, encoding: .utf8) { return text }

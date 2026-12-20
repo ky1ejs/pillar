@@ -109,7 +109,9 @@ extension MailModelTests {
             let right = try await page.run("String(document.getElementById('last-column').getBoundingClientRect().right)")
             let inner = try await page.run("String(window.innerWidth)")
             #expect(Double(right).map { $0 <= (Double(inner) ?? 0) + 1 } == true, "Last column at \(right) of \(inner)")
-            #expect(page.webView.pageZoom < 0.5, "Zoom \(page.webView.pageZoom)")
+            // The zoom fits the table's 900 pixels to the view, and no further: not the 0.25 floor.
+            let fitted = view / 900
+            #expect(abs(page.webView.pageZoom - fitted) < 0.02, "Zoom \(page.webView.pageZoom), want \(fitted)")
         case 13:
             // The whole long mail is measured: its last item's bottom is inside the view's height.
             let bottom = try await page.run("String(document.getElementById('last-item').getBoundingClientRect().bottom)")
