@@ -110,3 +110,14 @@ public struct GmailSendAs: Decodable, Sendable {
     /// `accepted`, `pending`, or absent (the primary address names none).
     public var verificationStatus: String?
 }
+
+/// `messages.send`'s answer: the sent message's id and thread.
+struct GmailSentMessage: Decodable, Sendable {
+    var id: String
+    var threadId: String
+}
+
+/// `messages.list`'s answer, one page.
+struct GmailMessageList: Decodable {
+    var messages: [GmailRef]?
+}

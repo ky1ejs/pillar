@@ -12,15 +12,14 @@ import PillarStore
 ///   no line passes 76 characters, well within RFC 5322's 998.
 /// - With attachments the message is `multipart/mixed`, each attachment base64 in 76-character lines with an
 ///   RFC 2231 filename when it needs one, and a boundary checked to appear in no part.
-// periphery:ignore - PILLAR-129 (send through Gmail) is the first caller; only the tests build a message until then.
-public enum MIMEBuilder {
+enum MIMEBuilder {
     /// The longest header line written, CRLF aside (RFC 5322 section 2.1.1's "SHOULD").
     static let maxHeaderLine = 78
 
     /// - Parameters:
     ///   - date: the `Date` header's time.
     ///   - timeZone: the zone the `Date` header is written in.
-    public static func build(_ mail: OutgoingMail, date: Date, timeZone: TimeZone = .current) throws -> BuiltMessage {
+    static func build(_ mail: OutgoingMail, date: Date, timeZone: TimeZone = .current) throws(MIMEBuildError) -> BuiltMessage {
         try validate(mail)
         let domain = mail.from.address.split(separator: "@").last.map { $0.lowercased() } ?? ""
         let messageID = "<\(mail.draftID.uuidString.lowercased())@\(domain)>"
@@ -67,7 +66,7 @@ public enum MIMEBuilder {
 
     // MARK: - Checks
 
-    private static func validate(_ mail: OutgoingMail) throws {
+    private static func validate(_ mail: OutgoingMail) throws(MIMEBuildError) {
         var checks: [(field: String, value: String)] = [("Subject", mail.subject)]
         let addressFields = [("From", [mail.from]), ("To", mail.to), ("Cc", mail.cc), ("Bcc", mail.bcc)]
         for (field, list) in addressFields {

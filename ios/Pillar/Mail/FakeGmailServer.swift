@@ -20,6 +20,10 @@ import Synchronization
 /// - `scope-insufficient`: every call is refused as Gmail refuses a token without the Gmail scope: 403
 ///   `insufficientPermissions`, `PERMISSION_DENIED`, `ACCESS_TOKEN_SCOPE_INSUFFICIENT`.
 ///
+/// In every mode that answers, `messages.send` takes a raw message: the server keeps its bytes (`received`) and
+/// serves it from then on as a sent mail, in the thread the send named or a new one, with a history record, so the
+/// next sync stores it.
+///
 /// The held modes wait on the UI test, not on the clock: a test releases them once it has checked what the wait is
 /// for. `UITestScenarios` passes the release on, so they are for launches with `--pillar-ui-tests`.
 final class FakeGmailServer: Sendable {
@@ -39,6 +43,8 @@ final class FakeGmailServer: Sendable {
     let mode: Mode
     private let historyCalls = Mutex(0)
     private let now = Date.now
+    /// Each mail `messages.send` took, with the raw bytes it came as, in order.
+    private let sent = Mutex<[(raw: Data, mail: Mail)]>([])
     /// Answers waiting for `releaseHeldAnswers()`, and whether it has come, after which none waits.
     private let held = Mutex<(released: Bool, answers: [@Sendable () -> Void])>((false, []))
 
@@ -70,6 +76,11 @@ final class FakeGmailServer: Sendable {
         current.withLock { $0 }?.releaseHeldAnswers()
     }
 
+    /// The raw messages the current server's `messages.send` took, in order.
+    static var received: [Data] {
+        current.withLock { $0 }?.sent.withLock { $0.map(\.raw) } ?? []
+    }
+
     private func releaseHeldAnswers() {
         let answers = held.withLock { held in
             held.released = true
@@ -93,6 +104,8 @@ final class FakeGmailServer: Sendable {
         var plain: String?
         var html: String?
         var attachments: [Attachment] = []
+        /// The `Message-ID` header's value; nil for `<id@mail.example.com>`.
+        var messageID: String?
 
         /// Gmail's snippets are text, with entities escaped.
         var snippet: String {
@@ -160,12 +173,16 @@ final class FakeGmailServer: Sendable {
     }
 
     private var mail: [Mail] {
+        let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
-        case .empty, .offline, .apiDisabled, .scopeInsufficient: []
-        case .fixture, .held: Self.mailbox
-        case .arriving, .arrivingHeld: Self.mailbox + (hasArrived ? [Self.arrival] : [])
+        case .empty, .offline, .apiDisabled, .scopeInsufficient: return sentMail
+        case .fixture, .held: return Self.mailbox + sentMail
+        case .arriving, .arrivingHeld: return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
         }
     }
+
+    /// The history id of the `number`th sent mail, past every id the mailbox's own changes use.
+    private static func sentHistoryID(_ number: Int) -> Int { 3000 + number }
 
     // MARK: Answers
 
@@ -209,8 +226,9 @@ final class FakeGmailServer: Sendable {
     }
 
     /// The JSON body for a GET of `path` under the mailbox root, or nil for a 404.
-    fileprivate func answer(_ path: String) -> Any? {
-        let historyID = hasArrived ? "2001" : "2000"
+    fileprivate func answer(_ path: String, query: [String: String]) -> Any? {
+        let sentCount = sent.withLock { $0.count }
+        let historyID = sentCount > 0 ? String(Self.sentHistoryID(sentCount)) : hasArrived ? "2001" : "2000"
         switch path {
         case "profile":
             return ["emailAddress": "sam@example.com", "historyId": historyID]
@@ -229,14 +247,30 @@ final class FakeGmailServer: Sendable {
             ] as [[String: Any]]]
         case "threads":
             var ids: [String] = []
-            for item in mail.sorted(by: { $0.minutesAgo < $1.minutesAgo }) where !ids.contains(item.thread) {
+            for item in mail.sorted(by: { $0.minutesAgo < $1.minutesAgo })
+            where item.labels.contains("INBOX") && !ids.contains(item.thread) {
                 ids.append(item.thread)
             }
             return ["threads": ids.map { ["id": $0] }]
         case "history":
-            guard hasArrived else { return ["historyId": historyID] }
-            let ref: [String: Any] = ["id": Self.arrival.id, "threadId": Self.arrival.thread, "labelIds": Self.arrival.labels]
-            return ["historyId": historyID, "history": [["id": "2001", "messagesAdded": [["message": ref]]]]]
+            var records: [[String: Any]] = []
+            if hasArrived {
+                let ref: [String: Any] = ["id": Self.arrival.id, "threadId": Self.arrival.thread, "labelIds": Self.arrival.labels]
+                records.append(["id": "2001", "messagesAdded": [["message": ref]]])
+            }
+            let start = Int(query["startHistoryId"] ?? "") ?? 0
+            for (index, item) in sent.withLock({ $0.map(\.mail) }).enumerated()
+            where Self.sentHistoryID(index + 1) > start {
+                let ref: [String: Any] = ["id": item.id, "threadId": item.thread, "labelIds": item.labels]
+                records.append(["id": String(Self.sentHistoryID(index + 1)), "messagesAdded": [["message": ref]]])
+            }
+            return records.isEmpty ? ["historyId": historyID] : ["historyId": historyID, "history": records]
+        case "messages":
+            // Only the search the send service makes: `rfc822msgid:<id>`.
+            let wanted = (query["q"] ?? "").replacingOccurrences(of: "rfc822msgid:", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+            let matches = mail.filter { messageIDHeader($0) == "<\(wanted)>" }
+            return matches.isEmpty ? [:] : ["messages": matches.map { ["id": $0.id, "threadId": $0.thread] }]
         default:
             let parts = path.split(separator: "/").map(String.init)
             if parts.count == 4, parts[0] == "messages", parts[2] == "attachments" {
@@ -256,10 +290,40 @@ final class FakeGmailServer: Sendable {
         }
     }
 
+    /// `messages.send`: takes the raw message in the body's `raw` as a sent mail, in the body's `threadId` or a new
+    /// thread. Returns the answer's JSON, or nil for a 400.
+    fileprivate func send(_ body: Data?) -> Any? {
+        guard let body, let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let raw = (request["raw"] as? String).flatMap(Self.data(base64URL:)),
+              let parsed = SentMessage(raw)
+        else { return nil }
+        let item = sent.withLock { sent in
+            let number = sent.count + 1
+            let item = Mail(
+                id: "m-sent-\(number)", thread: request["threadId"] as? String ?? "t-sent-\(number)",
+                minutesAgo: -Date.now.timeIntervalSince(now) / 60, from: parsed.header("From") ?? "",
+                to: parsed.header("To") ?? "", cc: parsed.header("Cc"), subject: parsed.header("Subject") ?? "",
+                labels: ["SENT"], plain: parsed.text, messageID: parsed.header("Message-ID"))
+            sent.append((raw, item))
+            return item
+        }
+        return ["id": item.id, "threadId": item.thread, "labelIds": item.labels]
+    }
+
+    private static func data(base64URL text: String) -> Data? {
+        var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        return Data(base64Encoded: base64)
+    }
+
+    private func messageIDHeader(_ mail: Mail) -> String {
+        mail.messageID ?? "<\(mail.id)@mail.example.com>"
+    }
+
     private func json(_ mail: Mail) -> [String: Any] {
         var headers = [["name": "From", "value": mail.from], ["name": "To", "value": mail.to],
                        ["name": "Subject", "value": mail.subject],
-                       ["name": "Message-ID", "value": "<\(mail.id)@mail.example.com>"]]
+                       ["name": "Message-ID", "value": messageIDHeader(mail)]]
         if let cc = mail.cc { headers.append(["name": "Cc", "value": cc]) }
         func part(_ id: String, _ type: String, _ text: String) -> [String: Any] {
             ["partId": id, "mimeType": type, "body": ["size": text.utf8.count, "data": base64URL(Data(text.utf8))]]
@@ -284,6 +348,72 @@ final class FakeGmailServer: Sendable {
     }
 }
 
+/// The little of a raw message the fake serves back: its headers as written (encoded words left as they are) and the
+/// text of its first part, when that is plain text in 7bit or quoted-printable. Anything else serves no text.
+private struct SentMessage {
+    private var headers: [(name: String, value: String)] = []
+    var text: String?
+
+    init?(_ raw: Data) {
+        guard let message = String(data: raw, encoding: .utf8), let split = message.range(of: "\r\n\r\n") else {
+            return nil
+        }
+        headers = Self.headers(String(message[..<split.lowerBound]))
+        var body = String(message[split.upperBound...])
+        var partHeaders = headers
+        if let type = header("Content-Type", in: headers), type.lowercased().hasPrefix("multipart/"),
+           let boundary = type.components(separatedBy: "boundary=\"").dropFirst().first?.split(separator: "\"").first {
+            let parts = body.components(separatedBy: "--\(boundary)")
+            guard parts.count > 1, let first = parts[1].range(of: "\r\n\r\n") else { return }
+            partHeaders = Self.headers(String(parts[1][..<first.lowerBound]))
+            body = String(parts[1][first.upperBound...])
+        }
+        guard header("Content-Type", in: partHeaders)?.lowercased().hasPrefix("text/plain") ?? true else { return }
+        switch header("Content-Transfer-Encoding", in: partHeaders)?.lowercased() {
+        case "quoted-printable": text = Self.quotedPrintable(body)
+        case nil, "7bit", "8bit": text = body
+        default: return
+        }
+        text = text?.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .newlines)
+    }
+
+    func header(_ name: String) -> String? { header(name, in: headers) }
+
+    private func header(_ name: String, in headers: [(name: String, value: String)]) -> String? {
+        headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+
+    /// Header lines unfolded, name and trimmed value each.
+    private static func headers(_ block: String) -> [(name: String, value: String)] {
+        var headers: [(name: String, value: String)] = []
+        for line in block.components(separatedBy: "\r\n") {
+            if line.hasPrefix(" ") || line.hasPrefix("\t"), !headers.isEmpty {
+                headers[headers.count - 1].value += line
+            } else if let colon = line.firstIndex(of: ":") {
+                headers.append((String(line[..<colon]), String(line[line.index(after: colon)...])))
+            }
+        }
+        return headers.map { ($0.name, $0.value.trimmingCharacters(in: .whitespaces)) }
+    }
+
+    private static func quotedPrintable(_ body: String) -> String {
+        var bytes: [UInt8] = []
+        let source = Array(body.replacingOccurrences(of: "=\r\n", with: "").utf8)
+        var index = 0
+        while index < source.count {
+            if source[index] == UInt8(ascii: "="), index + 2 < source.count,
+               let byte = UInt8(String(decoding: source[(index + 1)...(index + 2)], as: UTF8.self), radix: 16) {
+                bytes.append(byte)
+                index += 3
+            } else {
+                bytes.append(source[index])
+                index += 1
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+}
+
 /// Base64url without padding, as Gmail sends bytes.
 private func base64URL(_ data: Data) -> String {
     data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
@@ -302,15 +432,25 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
         guard let server = FakeGmailServer.current.withLock({ $0 }), let url = request.url else { return }
         let root = FakeGmailServer.baseURL.path()
         let path = String(url.path().dropFirst(root.count))
+        let query = Dictionary(
+            (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") },
+            uniquingKeysWith: { _, last in last })
+        let isPost = request.httpMethod == "POST"
+        let requestBody = Self.body(of: request)
         server.whenAnswerable(path) { [self] in
             guard server.mode != .offline else {
                 client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
                 return
             }
-            let refusal = server.refusal
-            let body = refusal == nil ? server.answer(path) : nil
-            let status = refusal != nil ? 403 : body == nil ? 404 : 200
-            let data = (try? JSONSerialization.data(withJSONObject: refusal ?? body ?? ["error": ["code": 404]])) ?? Data()
+            let (status, answer): (Int, Any) = if let refusal = server.refusal {
+                (403, refusal)
+            } else if isPost {
+                (path == "messages/send" ? server.send(requestBody) : nil).map { (200, $0) }
+                    ?? (400, ["error": ["code": 400, "status": "INVALID_ARGUMENT"]])
+            } else {
+                server.answer(path, query: query).map { (200, $0) } ?? (404, ["error": ["code": 404]])
+            }
+            let data = (try? JSONSerialization.data(withJSONObject: answer)) ?? Data()
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
                                            headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -320,5 +460,21 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+
+    /// A request's body: `httpBody`, or what its stream holds, as `URLSession` hands a protocol the body.
+    private static func body(of request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            data.append(buffer, count: count)
+        }
+        return data
+    }
 }
 #endif

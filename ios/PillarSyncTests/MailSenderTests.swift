@@ -1,0 +1,282 @@
+import Foundation
+import PillarStore
+import Testing
+@testable import PillarSync
+
+// The send service (PILLAR-129): FR-23's alias guard and From read-back, and the sends of FR-24, against `FakeGmail`.
+// Every person is made up, on example.com.
+
+@Suite(.timeLimit(.minutes(1)))
+struct MailSenderTests {
+    static let alias = EmailAddress(name: "Sam at Work", address: "sam.alias@example.com")
+    static let pending = EmailAddress(name: "Sam Pending", address: "sam.pending@example.com")
+    static let draftID = UUID(uuidString: "0B9E4C1A-6D2F-4A8B-9C3D-2E1F0A9B8C7D")!
+
+    /// The fixture's send-as list as the store keeps it: the primary address, an accepted alias and a pending one.
+    static func store() throws -> MailStore {
+        let store = try MailStore.inMemory()
+        try store.replaceSendAs([
+            SendAsAddress(address: FakeGmail.me.address, displayName: FakeGmail.me.name, isPrimary: true, isDefault: true),
+            SendAsAddress(address: alias.address, displayName: alias.name, verificationStatus: "accepted"),
+            SendAsAddress(address: pending.address, displayName: pending.name, verificationStatus: "pending"),
+        ])
+        return store
+    }
+
+    static func mail(
+        from: EmailAddress = alias, to: [EmailAddress] = [FakeGmail.ada], attachments: [OutgoingAttachment] = [],
+        inReplyTo: String? = nil
+    ) -> OutgoingMail {
+        OutgoingMail(
+            draftID: draftID, from: from, to: to, subject: "Lunch on Friday", body: "Noon works.\nSam",
+            attachments: attachments, inReplyTo: inReplyTo, references: inReplyTo.map { [$0] } ?? [])
+    }
+
+    static func sender(
+        _ gmail: FakeGmail, store: MailStore? = nil, tokens: any AccessTokenProvider = FixedToken()
+    ) throws -> any MailSender {
+        MailSenders.gmail(client: gmail.client(tokens: tokens), store: try store ?? Self.store())
+    }
+
+    /// FR-23: a From the account may not send from (the fixture's pending alias) is refused before any request.
+    @Test func FR23_aPendingAliasIsRefusedBeforeAnyRequest() async throws {
+        let gmail = FakeGmail()
+        let sender = try Self.sender(gmail)
+
+        await #expect(throws: SendError.refusedAddress) { try await sender.send(Self.mail(from: Self.pending), threadID: nil) }
+        await #expect(throws: SendError.refusedAddress) {
+            try await sender.send(Self.mail(from: EmailAddress(address: "someone@example.com")), threadID: nil)
+        }
+        #expect(gmail.calls.isEmpty && gmail.settingsCalls.isEmpty)
+        #expect(gmail.received.isEmpty)
+    }
+
+    /// FR-23: with no send-as list stored, nothing can be shown sendable, so nothing is sent.
+    @Test func FR23_anEmptyStoreRefusesEveryAddress() async throws {
+        let gmail = FakeGmail()
+        let sender = try Self.sender(gmail, store: MailStore.inMemory())
+
+        await #expect(throws: SendError.refusedAddress) { try await sender.send(Self.mail(from: FakeGmail.me), threadID: nil) }
+        #expect(gmail.calls.isEmpty)
+    }
+
+    /// FR-24: a new mail with an attachment reaches Gmail as a raw message that parses back to its headers, text and
+    /// attachment bytes; the From is read back and matches.
+    @Test func FR24_sendsANewMailAndReadsItsFromBack() async throws {
+        let gmail = FakeGmail()
+        let bytes = Data((0..<500).map { UInt8($0 % 256) })
+        let mail = Self.mail(attachments: [OutgoingAttachment(filename: "plan.pdf", mimeType: "application/pdf", data: bytes)])
+
+        let sent = try await Self.sender(gmail).send(mail, threadID: nil)
+
+        #expect(sent == SentMail(messageID: "sent-1", threadID: "t-sent-1", fromCheck: .matches))
+        #expect(gmail.calls.map(\.path) == ["messages/send", "messages/sent-1"])
+        #expect(gmail.calls[0].method == "POST")
+        #expect(gmail.calls[1].query["format"] == "metadata")
+        let received = try #require(gmail.received.first)
+        #expect(gmail.received.count == 1 && received.threadID == nil)
+        let parsed = try ParsedEntity(received.raw)
+        #expect(try parsed.addresses("From") == [Self.alias])
+        #expect(try parsed.addresses("To") == [FakeGmail.ada])
+        #expect(try parsed.header("Subject") == "Lunch on Friday")
+        #expect(try parsed.header("Message-ID") == "<\(Self.draftID.uuidString.lowercased())@example.com>")
+        let parts = try parsed.parts()
+        #expect(String(decoding: try parts[0].decodedBody(), as: UTF8.self).hasPrefix("Noon works.\r\nSam"))
+        #expect(try parts[1].decodedBody() == bytes)
+    }
+
+    /// The request body is `{"raw": ..., "threadId": ...}`, the raw message in base64url.
+    @Test func postsTheRawMessageAndTheThreadID() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 0)
+
+        _ = try await Self.sender(gmail).send(Self.mail(inReplyTo: "<m1@mail.example.com>"), threadID: "t1")
+
+        let body = try #require(gmail.calls.first?.body)
+        let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: String])
+        #expect(Set(json.keys) == ["raw", "threadId"])
+        #expect(json["threadId"] == "t1")
+        #expect(Data(base64URLEncoded: json["raw"]!) == gmail.received.first?.raw)
+    }
+
+    /// FR-23: Gmail sending from another address than the one picked (here the primary) is flagged in the result,
+    /// not thrown: the mail has gone.
+    @Test func FR23_aFromGmailRewroteIsFlagged() async throws {
+        let gmail = FakeGmail()
+        gmail.sendFrom(FakeGmail.me)
+
+        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+
+        #expect(sent.fromCheck == .differs(sentFrom: FakeGmail.me.address))
+        #expect(gmail.received.count == 1)
+    }
+
+    @Test func aFailedReadBackLeavesTheFromUnchecked() async throws {
+        let gmail = FakeGmail()
+        gmail.goOffline(paths: ["messages/sent-1"])
+
+        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+
+        #expect(sent == SentMail(messageID: "sent-1", threadID: "t-sent-1", fromCheck: .unchecked))
+    }
+
+    /// The answer to a send Gmail took is lost on the way back: a look-up by `Message-ID` finds the mail, so it isn't
+    /// sent again, and exactly one mail is sent.
+    @Test func aDroppedAnswerAfterGmailTookTheMailSendsItOnce() async throws {
+        let gmail = FakeGmail()
+        gmail.dropAnswer("messages/send")
+
+        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+
+        #expect(gmail.received.count == 1)
+        #expect(sent == SentMail(messageID: "sent-1", threadID: "t-sent-1", fromCheck: .matches))
+        #expect(gmail.calls.map(\.path) == ["messages/send", "messages", "messages/sent-1"])
+        #expect(gmail.calls[1].query["q"] == "rfc822msgid:\(Self.draftID.uuidString.lowercased())@example.com")
+    }
+
+    /// A 5xx before Gmail took the mail: the look-up finds nothing, so the mail is sent again, once.
+    @Test func aServerErrorBeforeGmailTookTheMailSendsItAgain() async throws {
+        let gmail = FakeGmail()
+        gmail.fail("messages/send", with: [503])
+
+        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+
+        #expect(gmail.received.count == 1)
+        #expect(sent.messageID == "sent-1")
+        #expect(gmail.calls.map(\.path).filter { $0 != "messages" } == ["messages/send", "messages/send", "messages/sent-1"])
+    }
+
+    /// Gmail took the mail but its search lags: the first look-ups miss, a later one finds it, and one mail is sent.
+    @Test func aLookUpBeforeGmailsSearchSeesTheMailStillSendsOnce() async throws {
+        let gmail = FakeGmail()
+        gmail.dropAnswer("messages/send")
+        gmail.lagSearch(times: GmailMailSender.lookUpWaits.count)
+
+        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+
+        #expect(gmail.received.count == 1 && sent.messageID == "sent-1")
+        #expect(gmail.calls.filter { $0.path == "messages/send" }.count == 1)
+    }
+
+    @Test func serverErrorsOnEveryTryEndAsGmailsRefusal() async throws {
+        let gmail = FakeGmail()
+        gmail.fail("messages/send", with: [500, 502, 503])
+
+        await #expect(throws: SendError.gmailRefused(status: 503, reason: nil)) {
+            try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+        }
+        #expect(gmail.received.isEmpty)
+        #expect(gmail.calls.filter { $0.path == "messages/send" }.count == GmailMailSender.maxSends)
+    }
+
+    /// The outcome is unknown and the look-up fails too: the sender doesn't guess, and doesn't send again.
+    @Test func aFailedLookUpAfterAnUnknownOutcomeIsUnconfirmed() async throws {
+        let gmail = FakeGmail()
+        gmail.dropAnswer("messages/send")
+        gmail.goOffline(paths: ["messages"])
+
+        await #expect(throws: SendError.unconfirmed) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        #expect(gmail.received.count == 1)
+        #expect(gmail.calls.map(\.path) == ["messages/send"])
+    }
+
+    /// PILLAR-D45: offline, the send fails at once with no look-up and nothing queued.
+    @Test func offlineTheSendFailsWithNoConnection() async throws {
+        let gmail = FakeGmail()
+        gmail.goOffline()
+
+        await #expect(throws: SendError.noConnection) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        #expect(gmail.calls.isEmpty && gmail.received.isEmpty)
+    }
+
+    /// A failed TLS handshake, as behind a captive portal, never sent the mail: no connection, and no look-up.
+    @Test func aFailedHandshakeIsNoConnection() async throws {
+        let gmail = FakeGmail()
+        gmail.goOffline(with: .secureConnectionFailed)
+
+        await #expect(throws: SendError.noConnection) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        #expect(gmail.calls.isEmpty && gmail.received.isEmpty)
+    }
+
+    @Test func aTokenThatCantRefreshIsNoConnectionAndAGoneGrantNeedsSignIn() async throws {
+        let gmail = FakeGmail()
+
+        await #expect(throws: SendError.noConnection) {
+            try await Self.sender(gmail, tokens: FailingToken(error: .refreshUnavailable)).send(Self.mail(), threadID: nil)
+        }
+        await #expect(throws: SendError.needsSignIn) {
+            try await Self.sender(gmail, tokens: FailingToken(error: .needsSignIn)).send(Self.mail(), threadID: nil)
+        }
+        gmail.fail("messages/send", with: [401])
+        await #expect(throws: SendError.needsSignIn) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        gmail.refuse("messages/send", reason: "insufficientPermissions", details: ["ACCESS_TOKEN_SCOPE_INSUFFICIENT"])
+        await #expect(throws: SendError.needsSignIn) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        #expect(gmail.received.isEmpty)
+    }
+
+    @Test func gmailsRefusalCarriesItsReasonCodes() async throws {
+        let gmail = FakeGmail()
+        gmail.refuse("messages/send", status: 400, reason: "invalidArgument", errorStatus: "INVALID_ARGUMENT")
+
+        await #expect(throws: SendError.gmailRefused(
+            status: 400, reason: GmailErrorReason(reason: "invalidArgument", status: "INVALID_ARGUMENT"))
+        ) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        #expect(gmail.calls.map(\.path) == ["messages/send"])
+    }
+
+    @Test func aMessageOverTheLimitIsTooLarge() async throws {
+        let gmail = FakeGmail()
+        let big = OutgoingAttachment(
+            filename: "big.bin", mimeType: "application/octet-stream", data: Data(count: GmailMailSender.maxMessageBytes))
+
+        await #expect(throws: SendError.tooLarge) {
+            try await Self.sender(gmail).send(Self.mail(attachments: [big]), threadID: nil)
+        }
+        #expect(gmail.calls.isEmpty)
+
+        gmail.fail("messages/send", with: [413])
+        await #expect(throws: SendError.tooLarge) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        #expect(gmail.calls.map(\.path) == ["messages/send"])
+    }
+
+    @Test func aMailTheBuilderRefusesIsNeverSent() async throws {
+        let gmail = FakeGmail()
+
+        await #expect(throws: SendError.invalidMail(.noRecipients)) {
+            try await Self.sender(gmail).send(Self.mail(to: []), threadID: nil)
+        }
+        #expect(gmail.calls.isEmpty)
+    }
+
+    /// FR-24: a reply passes its thread id, and the sent message is in that thread in the store after the next sync.
+    @Test func FR24_aReplyLandsInItsThreadAfterTheNextSync() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 0)
+        let store = try Self.store()
+        let engine = SyncEngine(client: gmail.client(), store: store)
+        try await engine.sync()
+
+        let sent = try await Self.sender(gmail, store: store)
+            .send(Self.mail(inReplyTo: "<m1@mail.example.com>"), threadID: "t1")
+        #expect(sent.threadID == "t1")
+        try await engine.sync()
+
+        #expect(try store.messageIDs(inThreads: ["t1"]) == ["t1": ["m1", sent.messageID]])
+        let parsed = try ParsedEntity(try #require(gmail.received.first).raw)
+        #expect(try parsed.header("In-Reply-To") == "<m1@mail.example.com>")
+    }
+
+    // MARK: The fake
+
+    @Test func theFakeSenderRefusesAsTheLiveOneAndRecordsWhatItTakes() async throws {
+        let sender = FakeMailSender()
+
+        await #expect(throws: SendError.refusedAddress) { try await sender.send(Self.mail(from: Self.pending), threadID: nil) }
+        sender.answer([.failure(.noConnection)])
+        await #expect(throws: SendError.noConnection) { try await sender.send(Self.mail(), threadID: nil) }
+        let sent = try await sender.send(Self.mail(), threadID: "t1")
+
+        #expect(sent == SentMail(messageID: "sent-1", threadID: "t1", fromCheck: .matches))
+        #expect(sender.sent == [FakeMailSender.Sent(mail: Self.mail(), threadID: "t1")])
+    }
+}

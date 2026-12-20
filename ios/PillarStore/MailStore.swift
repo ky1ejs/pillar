@@ -228,7 +228,6 @@ public final class MailStore: Sendable {
     /// The addresses the user may send from, in Gmail's order: the primary address, and every other address whose
     /// verification status is `accepted`. A pending or unverified alias is never in it. The default address is the
     /// one with `isDefault` set. Reads the store only, so it answers offline.
-    // periphery:ignore - the compose task (PILLAR-129) reads it for its From picker and its send guard
     public func sendableAddresses() throws -> [SendAsAddress] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """

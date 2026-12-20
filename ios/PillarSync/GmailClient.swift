@@ -19,10 +19,12 @@ public enum GmailError: Error, Sendable, Equatable {
     }
 }
 
-/// A Gmail API client for the calls the sync engine makes, on `URLSession`.
+/// A Gmail API client for the calls the sync engine and the send service make, on `URLSession`.
 ///
-/// Every call is a GET under `baseURL` with the provider's token. A 429, 5xx or rate-limit 403 is retried with backoff
-/// (or after the response's `Retry-After`, when it gives seconds), up to `RetryPolicy.maxAttempts` tries in all.
+/// Every call goes under `baseURL` with the provider's token. A read (a GET) that answers 429, 5xx or a rate-limit 403 is
+/// retried with backoff (or after the response's `Retry-After`, when it gives seconds), up to `RetryPolicy.maxAttempts`
+/// tries in all. `send` is retried only on a 429 or rate-limit 403, where Gmail says it took nothing: after a 5xx or
+/// a network error Gmail may have the mail, and only a look-up can tell (`messages(matching:)`).
 public struct GmailClient: Sendable {
     /// The signed-in user's mailbox in the Gmail API.
     public static let defaultBaseURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/")!
@@ -52,7 +54,7 @@ public struct GmailClient: Sendable {
     private let baseURL: URL
     private let session: URLSession
     private let tokens: any AccessTokenProvider
-    private let retry: RetryPolicy
+    let retry: RetryPolicy
 
     /// - Parameter baseURL: the mailbox's API root, ending in `/`. Tests point it at a fake.
     public init(
@@ -123,6 +125,26 @@ public struct GmailClient: Sendable {
         return data
     }
 
+    /// `messages.send`: sends `raw`, a whole RFC 5322 message in base64url, into thread `threadID` when given.
+    /// Returns the sent message's id and thread. Never retried after a 5xx or a network error, which leave unknown
+    /// whether Gmail took the mail.
+    func send(raw: String, threadID: String?) async throws -> GmailSentMessage {
+        var body: [String: String] = ["raw": raw]
+        if let threadID { body["threadId"] = threadID }
+        return try await call(
+            "messages/send", method: "POST", body: try JSONEncoder().encode(body), retrying: .refusalsOnly)
+    }
+
+    /// `messages.list` with Gmail search query `query`, such as `rfc822msgid:<id>`: the first page of matches, at most
+    /// `maxResults`.
+    func messages(matching query: String, maxResults: Int = 10) async throws -> [GmailRef] {
+        let list: GmailMessageList = try await get("messages", [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "maxResults", value: String(maxResults)),
+        ])
+        return list.messages ?? []
+    }
+
     /// `history.list` from `startHistoryID`, one page. Throws `GmailError.notFound` when the id is too old.
     public func history(startHistoryID: String, pageToken: String?, maxResults: Int) async throws -> GmailHistoryList {
         try await get("history", [
@@ -137,7 +159,21 @@ public struct GmailClient: Sendable {
         pageToken.map { [URLQueryItem(name: "pageToken", value: $0)] } ?? []
     }
 
+    /// Which answers a call retries.
+    private enum Retrying {
+        /// 429, 5xx and a rate-limit 403: for reads, which are safe to repeat.
+        case all
+        /// 429 and a rate-limit 403 only, where Gmail refused before doing anything: for a send.
+        case refusalsOnly
+    }
+
     private func get<Response: Decodable>(_ path: String, _ query: [URLQueryItem] = []) async throws -> Response {
+        try await call(path, query, retrying: .all)
+    }
+
+    private func call<Response: Decodable>(
+        _ path: String, _ query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil, retrying: Retrying
+    ) async throws -> Response {
         var url = baseURL.appending(path: path)
         if !query.isEmpty { url.append(queryItems: query) }
 
@@ -153,6 +189,11 @@ public struct GmailClient: Sendable {
             var request = URLRequest(url: url)
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.httpMethod = method
+            if let body {
+                request.httpBody = body
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
 
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw GmailError.invalidResponse }
@@ -167,7 +208,7 @@ public struct GmailClient: Sendable {
                 throw GmailError.needsSignIn
             case 404:
                 throw GmailError.notFound
-            case let status where isRetryable(status, data) && attempt < retry.maxAttempts:
+            case let status where isRetryable(status, data, retrying) && attempt < retry.maxAttempts:
                 try await retry.sleep(min(retryAfter(http) ?? delay, retry.maxDelay))
                 attempt += 1
                 delay = min(delay * 2, retry.maxDelay)
@@ -177,10 +218,12 @@ public struct GmailClient: Sendable {
         }
     }
 
-    /// 429, 5xx, and a 403 whose reason is a rate limit: Gmail reports per-user and per-project rate limits as 403
-    /// `rateLimitExceeded` or `userRateLimitExceeded`. Other 403s, such as a missing scope, are not retried.
-    private func isRetryable(_ status: Int, _ body: Data) -> Bool {
-        if status == 429 || (500..<600).contains(status) { return true }
+    /// 429, 5xx (for reads only), and a 403 whose reason is a rate limit: Gmail reports per-user and per-project rate
+    /// limits as 403 `rateLimitExceeded` or `userRateLimitExceeded`. Other 403s, such as a missing scope, are not
+    /// retried.
+    private func isRetryable(_ status: Int, _ body: Data, _ retrying: Retrying) -> Bool {
+        if status == 429 { return true }
+        if (500..<600).contains(status) { return retrying == .all }
         return status == 403 && GmailErrorReason.parse(body)?.kind == .rateLimited
     }
 

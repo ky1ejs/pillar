@@ -4,12 +4,9 @@ import PillarStore
 // What the compose screen hands to the send path, and what can be wrong with it. `MIMEBuilder` turns an
 // `OutgoingMail` into the raw message Gmail's `messages.send` takes.
 //
-// Nothing ships that uses these yet: PILLAR-129 sends the built message through Gmail, and the compose, reply and
-// forward tasks after it fill the draft. Until then only the tests reach them, so each public type carries a
-// Periphery ignore naming that task (ios/.periphery.yml).
+// The send service (`MailSender`) builds and sends them; the compose, reply and forward tasks fill the draft.
 
 /// A mail to send: plain text, with optional attachments and the headers that thread a reply.
-// periphery:ignore - PILLAR-129 (send through Gmail) is the first caller; only the tests build one until then.
 public struct OutgoingMail: Sendable, Hashable {
     /// The draft this mail comes from. Its `Message-ID` is made from it, so every build of one draft carries the
     /// same id, which a later outbox uses to tell whether a send already went through (FOUNDING.md, "Outbox design").
@@ -28,6 +25,7 @@ public struct OutgoingMail: Sendable, Hashable {
     /// `Message-ID`.
     public var references: [String]
 
+    // periphery:ignore - PILLAR-130 (compose) is the first to make a draft; until then only the tests do.
     public init(
         draftID: UUID,
         from: EmailAddress,
@@ -54,13 +52,13 @@ public struct OutgoingMail: Sendable, Hashable {
 }
 
 /// A file attached to an outgoing mail.
-// periphery:ignore - PILLAR-129 (send through Gmail) is the first caller; only the tests build one until then.
 public struct OutgoingAttachment: Sendable, Hashable {
     public var filename: String
     /// Such as `application/pdf`. An empty type sends as `application/octet-stream`.
     public var mimeType: String
     public var data: Data
 
+    // periphery:ignore - PILLAR-132 (attachments in compose and forward) is the first to attach a file.
     public init(filename: String, mimeType: String, data: Data) {
         self.filename = filename
         self.mimeType = mimeType
@@ -70,7 +68,6 @@ public struct OutgoingAttachment: Sendable, Hashable {
 
 /// Why `MIMEBuilder` refused a mail. It refuses before building anything, so no part of a bad mail is sent. The
 /// cases name the field, never its value, so the error can be logged without mail content.
-// periphery:ignore - PILLAR-129 (send through Gmail) is the first caller; only the tests build one until then.
 public enum MIMEBuildError: Error, Sendable, Equatable {
     /// A header value holds a CR, LF or other control character other than a tab: written as it is, it could start
     /// a header of its own.
@@ -86,15 +83,14 @@ public enum MIMEBuildError: Error, Sendable, Equatable {
 }
 
 /// A built message: the RFC 5322 bytes, and the same bytes in base64url for `messages.send`'s `raw` field.
-// periphery:ignore - PILLAR-129 (send through Gmail) is the first caller; only the tests read one until then.
-public struct BuiltMessage: Sendable, Hashable {
+struct BuiltMessage: Sendable, Hashable {
     /// The `Message-ID` header's value, angle brackets included.
-    public let messageID: String
+    let messageID: String
     /// The message, CRLF line endings throughout.
-    public let data: Data
+    let data: Data
 
     /// `data` in base64url (RFC 4648 section 5) without padding, as `messages.send` takes it in `raw`.
-    public var base64URL: String {
+    var base64URL: String {
         data.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
