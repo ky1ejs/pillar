@@ -1,4 +1,4 @@
-# Hosts that mail-sending services use for open and click tracking (FR-25, decision 0063).
+# Hosts that mail-sending services use for tracking (FR-25, decision 0063).
 #
 # An image whose URL's host is one of these, or a subdomain of one, makes no request, whatever its size and however
 # the mail names it. A listed host blocks every image from it, so a host goes here only when its service's own
@@ -6,63 +6,92 @@
 # images from it (a service whose image host shares a domain with its tracker is listed by the tracking subdomain
 # alone, or not at all).
 #
+# Each comment says what its source ties the host to: "opens" when the page names the host for the open-tracking
+# image (with clicks or not), "clicks" when the page names it only for tracked links. 9 hosts are sourced for opens;
+# FR-25's criterion asks for at least 15, and the 10 sourced for clicks only don't count toward it. A clicks host
+# still serves nothing a reader wants to see, so blocking images from it costs nothing.
+#
 # Written for Pillar from each service's public documentation, read on 2026-12-20; not copied from any list.
 # One host a line, lower case, no scheme, port or path. `#` starts a comment. The app reads this file at launch and
 # compiles it into the web view's content rule list; a line that isn't a plain host name is skipped.
 #
-# To add a host: find the page where the service names it as its tracking domain, check that the service hosts no
-# ordinary images there, and add the host under a comment naming the service and the page.
+# To add a host: find the page where the service names it as its tracking domain, for opens if you can, check that
+# the service hosts no ordinary images there, and add the host under a comment naming the service, the page, and
+# whether it says opens or clicks.
 
-# Amazon SES. AWS General Reference, "Amazon Simple Email Service endpoints and quotas", table "Tracking domains for
-# open/click links": r.<region>.awstrack.me for every region.
+# Opens and clicks. Amazon SES. AWS General Reference, "Amazon Simple Email Service endpoints and quotas", table
+# "Tracking domains for open/click links": r.<region>.awstrack.me for every region.
 awstrack.me
 
-# SparkPost. API reference, "Tracking Domains" (developers.sparkpost.com/api/tracking-domains): spgo.io is the
-# default tracking domain, eu.spgo.io in the EU, for engagement (open and click) tracking.
+# Opens and clicks. SparkPost. API reference, "Tracking Domains" (developers.sparkpost.com/api/tracking-domains):
+# spgo.io is the default tracking domain, eu.spgo.io in the EU, for engagement (open and click) tracking.
 spgo.io
 
-# Mailchimp Transactional (Mandrill). "Activity reports" (mailchimp.com/developer/transactional/docs/activity-reports):
-# "By default, the open-tracking image and all click-tracking URLs reference mandrillapp.com".
+# Opens and clicks. Mailchimp Transactional (Mandrill). "Activity reports"
+# (mailchimp.com/developer/transactional/docs/activity-reports): "By default, the open-tracking image and all
+# click-tracking URLs reference mandrillapp.com".
 mandrillapp.com
 
-# Iterable. Iterable support, custom domains: the default link tracking domain is links.iterable.com (US data
-# centre) or links.eu.iterable.com (EU data centre).
+# Opens. Cirrus Insight. Knowledge base, "Whitelist IT security"
+# (cirrusinsight.com/knowledgebase/whitelist-it-security): cirrustracking.com is "Used for Buyer Signals
+# (Email/Link/Reply Tracking)".
+cirrustracking.com
+
+# Opens. Streak. Support, "Create an exception for Streak" (support.streak.com, article 2274158):
+# mailfoogae.appspot.com is one of Streak's own hosts, the one its tracked mail reports to. Only this appspot.com
+# host, never appspot.com.
+mailfoogae.appspot.com
+
+# Opens and clicks. Mailmeteor. Docs, "Custom tracking domain" (mailmeteor.com/docs/analytics/custom-tracking-domain):
+# a tracking domain is used for "Tracking opens (by inserting a tracking pixel)" and clicks, and each user's own
+# default is a subdomain of mmtracking.appspot.com ("johndoeexampleorg.mmtracking.appspot.com"). Only this
+# appspot.com host, never appspot.com.
+mmtracking.appspot.com
+
+# Opens and clicks. GMass. Blog, "What Is a Custom Tracking Domain and How Does It Improve Email Deliverability?"
+# (gmass.co/blog/set-your-tracking-domain): without a custom domain, "one of several domains, including gmreg.net,
+# gmapp.net, or amazonaws.com is used in your emails' open tracking". amazonaws.com is left off: it serves
+# everyone's images.
+gmreg.net
+gmapp.net
+
+# Opens and clicks. Nylas. Support, "Using tracking, how to prevent an open being recorded when the sender opens their
+# own email?" (support.nylas.com, article 4647083639709): the tracking pixel's URL is
+# https://usw2.nyl.as/open/... (US) or https://euw1.nyl.as/open/... (EU). Developer guide, "What is nyl.as?": links
+# to nyl.as are part of Nylas's message tracking.
+nyl.as
+
+# Clicks. Iterable. Iterable support, custom domains: the default link tracking domain is links.iterable.com (US
+# data centre) or links.eu.iterable.com (EU data centre).
 links.iterable.com
 links.eu.iterable.com
 
-# Customer.io. Docs, "Track links with your domain" (docs.customer.io): the default tracking hosts are
+# Clicks. Customer.io. Docs, "Track links with your domain" (docs.customer.io): the default tracking hosts are
 # e.customeriomail.com (US) and e-eu.customeriomail.com (EU). Only these two: Customer.io serves other content from
 # other customeriomail.com subdomains.
 e.customeriomail.com
 e-eu.customeriomail.com
 
-# MailerSend. Help, "Domain tracking options" (mailersend.com/help/domain-tracking-options): tracked links are
-# <unique subdomain>.click.mailersend.net.
+# Clicks. MailerSend. Help, "Domain tracking options" (mailersend.com/help/domain-tracking-options): tracked links
+# are <unique subdomain>.click.mailersend.net.
 click.mailersend.net
 
-# Postmark. Support, "What is pstmrk.it?" (postmarkapp.com/support/article/1059-what-is-pstmrk-it): Postmark's own
-# link tracking domain.
+# Clicks. Postmark. Support, "What is pstmrk.it?" (postmarkapp.com/support/article/1059-what-is-pstmrk-it):
+# Postmark's own link tracking domain.
 pstmrk.it
 
-# Constant Contact. Knowledge base article 5800, "Safelisting Constant Contact with your security program": rs6.net
-# and a.rs6.net are Constant Contact's; its tracked links go through them.
+# Clicks. Constant Contact. Knowledge base article 5800, "Safelisting Constant Contact with your security program":
+# rs6.net and a.rs6.net are Constant Contact's own hosts; the page gives no purpose for them.
 rs6.net
 
-# HubSpot sales email. Knowledge base, "Understand HubSpot sales email open and click tracking": tracked links
-# redirect through a HubSpot-provided hs-sales-engage domain.
+# Clicks. HubSpot sales email. Knowledge base, "How HubSpot email open tracking works": one-to-one emails' tracked
+# links go through an hs-sales-engage domain.
 hs-sales-engage.com
 
-# Klaviyo. Klaviyo Community, "Why do my campaign URLs say trk.klclick.com?": Klaviyo's shared click tracking domain.
+# Clicks. Klaviyo. Klaviyo Academy, "Explore the role of dedicated infrastructure", and Klaviyo Community, "Why do
+# my campaign URLs say trk.klclick.com?": Klaviyo's shared click tracking domain.
 trk.klclick.com
 
-# Cirrus Insight. Knowledge base, "Whitelist IT security" (cirrusinsight.com/knowledgebase/whitelist-it-security):
-# cirrustracking.com is "Used for Buyer Signals (Email/Link/Reply Tracking)".
-cirrustracking.com
-
-# Courier. Docs, "Tracking" (courier.com/docs/monitor/tracking): "Tracked links go through ct0.app unless you set up
-# a custom tracking domain."
+# Clicks. Courier. Docs, "Tracking" (courier.com/docs/monitor/tracking): "Tracked links go through ct0.app unless
+# you set up a custom tracking domain."
 ct0.app
-
-# Streak. Support, "Create an exception for Streak" (support.streak.com, article 2274158): mailfoogae.appspot.com is
-# one of Streak's own hosts, the one its tracked mail reports to. Only this appspot.com host, never appspot.com.
-mailfoogae.appspot.com
