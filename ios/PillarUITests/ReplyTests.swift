@@ -49,6 +49,14 @@ final class ReplyTests: XCTestCase {
         XCTAssertTrue(element(app, "compose-view").appears(within: 10), "The compose sheet didn't open")
     }
 
+    /// Back to the inbox from a thread.
+    @MainActor
+    private func back(_ app: XCUIApplication) {
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5), "No back button")
+        back.tap()
+    }
+
     @MainActor
     private func field(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         app.textFields[id].exists ? app.textFields[id] : app.textViews[id]
@@ -104,7 +112,7 @@ final class ReplyTests: XCTestCase {
                       "No quote in: \(mail.body)")
 
         // FR-20: after the next sync the reply is in its thread, and no row of its own.
-        app.navigationBars.buttons.firstMatch.tap()
+        back(app)
         let list = element(app, "root-view")
         XCTAssertTrue(list.appears(within: 10))
         let top = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
@@ -117,7 +125,7 @@ final class ReplyTests: XCTestCase {
         XCTAssertTrue(element(app, "message-body-m-sent-1").appears(within: 10), "The reply isn't in its thread")
         XCTAssertTrue(element(app, "message-body-m-alias-1").exists)
         screenshot(app, "reply-in-thread")
-        app.navigationBars.buttons.firstMatch.tap()
+        back(app)
     }
 
     /// FR-24: a forward to a new address opens with the original under its headers, and reaches the fake Gmail as a
@@ -150,7 +158,7 @@ final class ReplyTests: XCTestCase {
         XCTAssertNil(mail.header("References"))
         XCTAssertTrue(mail.body.contains("From: Ada Fernsby <ada@example.com>\r\nDate: "), "Got: \(mail.body)")
         XCTAssertTrue(mail.body.contains("Are we still on for lunch on Friday?"), "Got: \(mail.body)")
-        app.navigationBars.buttons.firstMatch.tap()
+        back(app)
     }
 }
 

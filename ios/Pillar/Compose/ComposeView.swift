@@ -137,11 +137,14 @@ struct ComposeView: View {
     /// mail can still be written: a kept draft whose send may have gone opens with no keyboard.
     private func placeCursor() {
         guard model.isEditable, let field = model.openingField else { return }
-        if field == .body {
+        // On the next turn, once the sheet's fields are in place: a focus set while the sheet presents is lost. The
+        // body's cursor is placed once it has focus, which would otherwise move it.
+        Task {
+            focus = field
+            guard field == .body else { return }
+            await Task.yield()
             bodySelection = TextSelection(insertionPoint: model.body.startIndex)
         }
-        // On the next turn, once the sheet's fields are in place: a focus set while the sheet presents is lost.
-        Task { focus = field }
     }
 
     /// An empty mail closes at once; one with text asks whether to keep it.

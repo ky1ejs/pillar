@@ -73,6 +73,9 @@ extension MailModelTests {
         let store = try MailStore.inMemory()
         let engine = SyncEngine(client: client, store: store)
         try await engine.sync()
+        // The sync lists the send-as addresses off its own path: wait for them before the fake changes mode.
+        for _ in 0..<100 where try store.sendableAddresses().isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(try store.sendableAddresses().count == 2)
         if mode != .fixture { FakeGmailServer.serve(mode) }
         return MailModel(
             store: store, syncer: engine, attachments: FakeAttachmentCache(),

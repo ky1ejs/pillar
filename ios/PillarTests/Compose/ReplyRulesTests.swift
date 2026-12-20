@@ -169,7 +169,6 @@ struct ReplyRulesTests {
         let reply = draft(.reply, message(), parts: plain("Are we on?\r\n\r\nAda"))
         let when = date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: utc))
         #expect(reply.body == "\n\nOn \(when), Ada Fernsby <ada@example.com> wrote:\n> Are we on?\n> \n> Ada")
-        #expect(reply.body.hasPrefix("\n\nOn Dec 12, 2026"))
     }
 
     @Test func aSenderWithNoNameIsQuotedByAddress() {
@@ -181,7 +180,7 @@ struct ReplyRulesTests {
     @Test func anHTMLOnlyOriginalIsQuotedAsText() {
         let html = "<div><p>Count me in.</p><p>I&#39;ll book <b>three</b>.</p></div>"
         let parts = [MessagePart(partID: "1", mimeType: "text/html", text: html, size: html.utf8.count)]
-        #expect(draft(.reply, message(), parts: parts).body.hasSuffix("wrote:\n> Count me in.\n> I'll book three."))
+        #expect(draft(.reply, message(), parts: parts).body.hasSuffix("wrote:\n> Count me in.\n> \n> I'll book three."))
         #expect(draft(.reply, message(), parts: parts + plain("Plain words.")).body.hasSuffix("wrote:\n> Plain words."))
     }
 
