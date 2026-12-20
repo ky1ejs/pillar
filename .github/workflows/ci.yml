@@ -158,8 +158,12 @@ jobs:
             ios/build/LaunchCheck/DerivedData
             !ios/build/LaunchCheck/DerivedData/Logs
             !ios/build/LaunchCheck/DerivedData/Index.noindex
+      # On the Studio, scripts/test-ios starts the simulator's boot before the build, so the boot runs under it
+      # (decision 0053). GitHub's runner keeps build-then-boot (PILLAR-111): a booted simulator slows its 3-core build.
       - name: Build and test
         if: steps.app.outputs.selected
+        env:
+          PILLAR_BOOT_FIRST: ${{ needs.runner.outputs.studio == 'true' && '1' || '' }}
         run: scripts/test-ios
       # Saved only when no cache had this exact key, so a run whose key is unchanged skips the upload.
       - name: Save the build cache

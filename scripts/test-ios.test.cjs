@@ -1,6 +1,7 @@
 // Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the tests are built before the
 // simulator boots, the boot is awaited before any test, unit tests run once, only the UI test target is retried, and
-// the launch check's Release build starts in the background before the Debug build.
+// the launch check's Release build starts in the background before the Debug build. With PILLAR_BOOT_FIRST=1 (the Mac
+// Studio's order, decision 0053) the boot starts before both builds and is still awaited before any test.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -34,7 +35,10 @@ function otherScripts(dir = realScripts, rel = '') {
   });
 }
 
-function run(uiFailsTwice, withRetry = false, withAttachment = false) {
+// With bootFirst, the run has PILLAR_BOOT_FIRST=1; the stand-in boot ends a second after the tests' build is called,
+// and both builds' stand-ins wait up to 10 s for the boot to be called first, so the order of the calls shows whether
+// test-ios started the boot without waiting for either build.
+function run(uiFailsTwice, withRetry = false, withAttachment = false, bootFirst = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
   fs.mkdirSync(path.join(dir, 'root', 'scripts'), { recursive: true });
@@ -53,11 +57,17 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false) {
   for (const name of otherScripts()) {
     const standIn = path.join(dir, 'root', 'scripts', name);
     fs.mkdirSync(path.dirname(standIn), { recursive: true });
-    fs.writeFileSync(standIn, `#!/bin/bash\necho "${name} $*" >> "${calls}"\n`, { mode: 0o755 });
+    const awaitBoot = bootFirst && name === 'check-ios-launch'
+      ? `[ "$1" = --build ] && for _ in $(seq 100); do grep -q '^xcrun simctl bootstatus' "${calls}" && break; sleep 0.1; done\n`
+      : '';
+    fs.writeFileSync(standIn, `#!/bin/bash\n${awaitBoot}echo "${name} $*" >> "${calls}"\n`, { mode: 0o755 });
   }
   const write = (name, body) => fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   write('xcodegen', 'echo 2.44.1');
-  write('xcodebuild', `echo "xcodebuild $*" >> "${calls}"
+  write('xcodebuild', `if [ "${bootFirst}" = true ] && [ "$1" = build-for-testing ]; then
+  for _ in $(seq 100); do grep -q '^xcrun simctl bootstatus' "${calls}" && break; sleep 0.1; done
+fi
+echo "xcodebuild $*" >> "${calls}"
 if [ "$1" = test-without-building ] && [[ "$*" == *-only-testing:PillarUITests* ]] && [ "${uiFailsTwice}" = 1 ]; then exit 65; fi`);
   write('xcrun', `echo "xcrun $*" >> "${calls}"
 case "$*" in
@@ -73,11 +83,17 @@ case "$*" in
       echo "cold launch 123 ms" > "\$out/a.txt"
       echo '[{"testIdentifier":"InboxTests/testCold()","attachments":[{"exportedFileName":"a.txt"},{"exportedFileName":"b.png"}]}]' > "\$out/manifest.json"
     fi ;;
-  "simctl bootstatus"*) echo "booted" >> "${calls}" ;;
+  "simctl bootstatus"*)
+    if [ "${bootFirst}" = true ]; then
+      for _ in $(seq 100); do grep -q '^xcodebuild build-for-testing' "${calls}" && break; sleep 0.1; done
+      sleep 1
+    fi
+    echo "booted" >> "${calls}" ;;
 esac
 exit 0`);
   const result = spawnSync('bash', [script], {
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CI: '', PILLAR_FETCH_XCODEGEN: '0' },
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CI: '', PILLAR_FETCH_XCODEGEN: '0',
+      PILLAR_BOOT_FIRST: bootFirst ? '1' : '' },
     encoding: 'utf8',
   });
   const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
@@ -101,6 +117,24 @@ test('builds before booting the simulator, and waits for the boot before any tes
   // A booted simulator slows CI's build about threefold (PILLAR-111), and no test may start on one still booting.
   assert.ok(build < boot, 'the build must come before the simulator boots');
   assert.ok(boot < firstTest, 'bootstatus must come before the first test');
+});
+
+test('with PILLAR_BOOT_FIRST=1, starts the boot before both builds, and waits for it before any test', () => {
+  const { result, log } = run(0, false, false, true);
+  assert.strictEqual(result.status, 0, result.stderr);
+  const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
+  const booted = log.indexOf('booted');
+  const build = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
+  const release = log.findIndex((l) => l.startsWith('check-ios-launch --build'));
+  const firstTest = log.findIndex((l) => l.startsWith('xcodebuild test-without-building'));
+  assert.ok(boot >= 0 && booted >= 0 && build >= 0 && release >= 0 && firstTest >= 0, log.join('\n'));
+  assert.strictEqual(log.filter((l) => l.startsWith('xcrun simctl bootstatus')).length, 1, 'one boot');
+  assert.ok(boot < build, 'the boot must start before the tests\' build');
+  assert.ok(boot < release, 'the boot must start before the background Release build');
+  assert.ok(build < booted, 'the stand-in boot must end after the build, or this proves nothing');
+  assert.ok(booted < firstTest, 'no test may start before the boot has finished');
+  assert.match(result.stderr, /test-ios: built for testing in \d+ s/);
+  assert.match(result.stderr, /test-ios: waited \d+ s for the boot after the build/);
 });
 
 test('unit tests run once, without a retry, and UI tests get one retry', () => {
