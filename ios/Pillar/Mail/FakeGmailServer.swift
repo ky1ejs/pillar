@@ -7,7 +7,8 @@ import Synchronization
 ///
 /// Modes (`--pillar-fake-gmail=<mode>`):
 /// - `fixture`: four inbox threads, one of them a conversation with a reply and one an HTML newsletter. The receipt
-///   has a text attachment, whose bytes `messages.attachments.get` serves.
+///   has a text attachment, and the newsletter an inline logo it shows by `cid:`, whose bytes
+///   `messages.attachments.get` serves.
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
 /// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
 ///   it (`releaseHeldAnswers()`), so the test taps before the new thread lands however slow its runner. For a
@@ -114,14 +115,23 @@ final class FakeGmailServer: Sendable {
         }
     }
 
-    /// A part served behind an attachment id, with made-up bytes.
+    /// A part served behind an attachment id, with made-up bytes. With a `contentID`, it is inline, for the HTML
+    /// to show by `cid:`.
     private struct Attachment {
         var partID: String
         var id: String
         var mimeType: String
         var filename: String
         var bytes: Data
+        var contentID: String?
     }
+
+    /// The newsletter's made-up logo: a 160 by 48 PNG of green and yellow stripes.
+    static let logo = Data(base64Encoded: """
+        iVBORw0KGgoAAAANSUhEUgAAAKAAAAAwCAIAAAAZy+Y5AAAAkElEQVR42u3bMQ0AIAxFwTpCBisGkIsXZDAzdiIpl/z5kfRmYq9uhRdOANgAG2ADbIAN\
+        sF3AbY7Usg/ov+0DBgwAMADA+oD1AesD1gcM2IEAAwAMALA+YH3A+oABOxBgAIABANYHrA9YH7A+YMAOBBgAYH3A+oD1AesDBuxAtYB9kfbD3wAb\
+        YANsgA2wAf5oB8fOqsK6DuDNAAAAAElFTkSuQmCC
+        """)!
 
     private static let mailbox: [Mail] = [
         Mail(id: "m-lunch-1", thread: "t-lunch", minutesAgo: 95, from: "Ada Fernsby <ada@example.com>",
@@ -141,6 +151,8 @@ final class FakeGmailServer: Sendable {
                  <!DOCTYPE html><html><head><title>Hollow Lane Gazette</title>
                  <link rel="stylesheet" href="https://news.example.com/style.css"></head>
                  <body style="font-family: -apple-system, sans-serif; padding: 12px">
+                 <img id="logo" src="cid:logo.hollow-lane@example.com" width="160" height="48"
+                  alt="Hollow Lane Gazette">
                  <h2 style="color: #2f5d50">This week on Hollow Lane</h2>
                  <img src="https://news.example.com/pixel.png" width="1" height="1" alt="">
                  <p>The street fair is on Saturday from ten until four.</p>
@@ -149,7 +161,10 @@ final class FakeGmailServer: Sendable {
                  <p><a href="https://www.example.com/fair">Read the full programme</a></p>
                  <script>document.getElementById("scripted").textContent = "A script ran.";</script>
                  </body></html>
-                 """),
+                 """,
+             attachments: [Attachment(
+                partID: "2", id: "att-news-logo", mimeType: "image/png", filename: "logo.png", bytes: logo,
+                contentID: "logo.hollow-lane@example.com")]),
         Mail(id: "m-garden-1", thread: "t-garden", minutesAgo: 60 * 26, from: "Cleo Marsh <cleo@example.com>",
              to: "Garden Club <garden@example.com>", subject: "Garden club minutes",
              labels: ["INBOX"],
@@ -329,9 +344,11 @@ final class FakeGmailServer: Sendable {
             ["partId": id, "mimeType": type, "body": ["size": text.utf8.count, "data": base64URL(Data(text.utf8))]]
         }
         let attachments: [[String: Any]] = mail.attachments.map {
-            ["partId": $0.partID, "mimeType": $0.mimeType, "filename": $0.filename,
-             "headers": [["name": "Content-Disposition", "value": "attachment; filename=\"\($0.filename)\""]],
-             "body": ["size": $0.bytes.count, "attachmentId": $0.id]]
+            var headers = [["name": "Content-Disposition",
+                            "value": "\($0.contentID == nil ? "attachment" : "inline"); filename=\"\($0.filename)\""]]
+            if let contentID = $0.contentID { headers.append(["name": "Content-ID", "value": "<\(contentID)>"]) }
+            return ["partId": $0.partID, "mimeType": $0.mimeType, "filename": $0.filename, "headers": headers,
+                    "body": ["size": $0.bytes.count, "attachmentId": $0.id]]
         }
         let parts = [mail.plain.map { part("0", "text/plain", $0) }, mail.html.map { part("1", "text/html", $0) }]
             .compactMap { $0 } + attachments

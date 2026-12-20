@@ -1,8 +1,10 @@
 import PillarStore
+import PillarSync
 import SwiftUI
 
 /// One thread: its messages oldest first, each with sender, recipients, date and body (FR-20): HTML in a web view
-/// with scripts off and remote content blocked (FR-25, FR-26), plain text as text.
+/// with scripts off and remote content blocked (FR-25, FR-26) and its inline images shown from the attachment cache
+/// (FR-27), plain text as text.
 /// Reads only the store, so a cached thread opens and reads offline (FR-34).
 struct ThreadView: View {
     @State var model: ThreadModel
@@ -29,7 +31,7 @@ struct ThreadView: View {
                     ForEach(model.messages) { item in
                         Divider()
                         // Black in a bug report's screenshot: sender, recipients and body are mail.
-                        MessageView(item: item).padding().redactedMail()
+                        MessageView(item: item, attachments: model.attachments).padding().redactedMail()
                     }
                 }
             }
@@ -42,6 +44,8 @@ struct ThreadView: View {
 /// One message of a thread.
 struct MessageView: View {
     let item: ThreadMessage
+    /// Where the message's inline images come from.
+    let attachments: any AttachmentCaching
 
     var body: some View {
         let message = item.message
@@ -69,7 +73,10 @@ struct MessageView: View {
             switch MessageText.body(item.bodyParts) {
             case .html(let html):
                 // Scripts off and remote content blocked (FR-25, FR-26). The message's redaction covers it.
-                MailWebView(html: html, accessibilityID: ThreadView.ID.body(message.id))
+                // Its inline images come from the cache, fetched once if they aren't on disk (FR-27).
+                MailWebView(
+                    html: html, accessibilityID: ThreadView.ID.body(message.id),
+                    images: MailImages(messageID: message.id, parts: item.bodyParts, cache: attachments))
                     .clipShape(.rect(cornerRadius: 6))
                     .padding(.top, 4)
             case .plain(let text):

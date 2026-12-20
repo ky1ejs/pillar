@@ -2,6 +2,7 @@ import Bugger
 import Foundation
 import Observation
 import PillarStore
+import PillarSync
 import SwiftUI
 import Testing
 import UIKit
@@ -51,7 +52,7 @@ struct MailScreenshotTests {
     }
 
     @Test func theThreadIsBlack() async throws {
-        let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store())
+        let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store(), attachments: FakeAttachmentCache())
         #expect(thread.messages.count == 2)
         let screen = try Screen(NavigationStack { ThreadView(model: thread) })
         defer { screen.close() }
@@ -64,7 +65,7 @@ struct MailScreenshotTests {
 
     /// An HTML mail's web view is black like any mail view, and shows once a sheet covers it.
     @Test func theHTMLMailIsBlackUntilASheetCoversIt() async throws {
-        let thread = ThreadModel(threadID: "t-news", store: try Fixture.store())
+        let thread = ThreadModel(threadID: "t-news", store: try Fixture.store(), attachments: FakeAttachmentCache())
         #expect(thread.messages.count == 1)
         let cover = Cover()
         let screen = try Screen(ThreadHost(thread: thread, cover: cover))

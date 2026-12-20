@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import PillarSync
 import SwiftUI
 import Synchronization
 import Testing
@@ -124,18 +125,26 @@ struct MailWebPageTests {
     /// over http and https from an image, a CSS `url()`, a stylesheet `<link>`, a prefetch, a font, a frame, an
     /// audio element and a refresh, and the listener sees no connection. The same markup in a web view without the
     /// locks does reach it, so the listener can see the web view's requests.
+    ///
+    /// FR-27: the mail also shows an inline image by `cid:`, which loads from the app with remote content still
+    /// blocked.
     @Test func remoteContentIsBlocked() async throws {
         let listener = try await PixelListener()
         defer { listener.stop() }
         let html = Self.remoteMail(port: listener.port)
+        let mail = InlineFixture.html + html
 
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let cache = FakeAttachmentCache(bytes: [InlineFixture.messageID: ["2": logoPNG]])
+        let page = MailWebPage(
+            open: { _ in },
+            images: MailImages(messageID: InlineFixture.messageID, parts: InlineFixture.parts, cache: cache))
         host.show(page.webView)
-        try await page.load(html)
+        try await page.load(mail)
         try await Task.sleep(for: .seconds(2))
         #expect(listener.connections == 0, "The mail made \(listener.connections) connection(s)")
+        #expect(try await page.logoSize() == "160x48", "The inline image didn't show")
 
         // The control: an ordinary web view, with JavaScript off too, does load the pixel.
         let configuration = WKWebViewConfiguration()

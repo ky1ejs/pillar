@@ -34,6 +34,8 @@ final class MailModel {
     let store: MailStore
     /// The sync a silent push runs too (`SilentPushHandler`).
     let syncer: any MailSyncing
+    /// The bytes of stored messages' parts, such as inline images (decision 0053). Emptied with the store.
+    let attachments: any AttachmentCaching
 
     /// The inbox, newest first, as the store last delivered it.
     private(set) var threads: [InboxThread] = []
@@ -46,9 +48,10 @@ final class MailModel {
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
 
-    init(store: MailStore, syncer: any MailSyncing) {
+    init(store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching) {
         self.store = store
         self.syncer = syncer
+        self.attachments = attachments
         hasSynced = (try? store.hasSynced()) ?? false
         // Immediate: the first value is read here, so a launch with cached mail shows it on its first frame.
         observation = MailStore.inbox.start(
@@ -56,6 +59,13 @@ final class MailModel {
             onError: { [log] error in log.error("inbox observation failed: \(String(describing: error), privacy: .public)") },
             onChange: { [weak self] threads in self?.threads = threads })
     }
+
+    #if DEBUG
+    /// For tests and previews: a model whose part bytes come from an empty `FakeAttachmentCache`.
+    convenience init(store: MailStore, syncer: any MailSyncing) {
+        self.init(store: store, syncer: syncer, attachments: FakeAttachmentCache())
+    }
+    #endif
 
     var isSyncing: Bool { syncsRunning > 0 }
 
@@ -142,6 +152,7 @@ final class MailModel {
             hasSynced = true
             syncFailure = nil
             gmailRefusesDespiteGrant = false
+            await removeFilesOfDeletedMessages()
         } catch is CancellationError {
             // Sign-out cancelled it; `eraseAll()` resets the state.
         } catch {
@@ -158,9 +169,29 @@ final class MailModel {
         } catch {
             log.error("couldn't erase the store: \(String(describing: error), privacy: .public)")
         }
+        await removeAllFiles()
         hasSynced = false
         syncFailure = nil
         gmailRefusesDespiteGrant = false
+    }
+
+    /// After a sync: drops the files of messages the store no longer holds (decision 0053).
+    private func removeFilesOfDeletedMessages() async {
+        do {
+            try await attachments.removeFilesOfDeletedMessages()
+        } catch {
+            log.error("couldn't remove deleted messages' files: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// With the store erased: stops every fetch of part bytes and removes every file, so none of the account's
+    /// bytes outlive it (decision 0053).
+    private func removeAllFiles() async {
+        do {
+            try await attachments.removeAllFiles()
+        } catch {
+            log.error("couldn't remove the attachment files: \(String(describing: error), privacy: .public)")
+        }
     }
 
     #if DEBUG
@@ -176,6 +207,7 @@ final class MailModel {
             }
             // At once, so the next scenario's views never show a row the erase took away.
             threads = []
+            await removeAllFiles()
         }
         hasSynced = (try? store.hasSynced()) ?? false
         syncFailure = nil
@@ -250,11 +282,14 @@ final class MailModel {
 @Observable @MainActor
 final class ThreadModel {
     let threadID: String
+    /// Where the thread's inline images come from.
+    let attachments: any AttachmentCaching
     private(set) var messages: [ThreadMessage] = []
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
 
-    init(threadID: String, store: MailStore) {
+    init(threadID: String, store: MailStore, attachments: any AttachmentCaching) {
         self.threadID = threadID
+        self.attachments = attachments
         observation = MailStore.threadMessages(id: threadID).start(
             in: store.reader, scheduling: .immediate,
             onError: { error in

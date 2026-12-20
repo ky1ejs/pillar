@@ -59,7 +59,7 @@ struct InboxView: View {
         .refreshable { await (onRefresh ?? mail.refresh)() }
         .navigationTitle("Inbox")
         .navigationDestination(for: ThreadRoute.self) { route in
-            ThreadView(model: ThreadModel(threadID: route.threadID, store: mail.store))
+            ThreadView(model: ThreadModel(threadID: route.threadID, store: mail.store, attachments: mail.attachments))
         }
     }
 
