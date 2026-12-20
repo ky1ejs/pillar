@@ -323,6 +323,31 @@ struct ComposeAttachmentTests {
         try await Task.sleep(for: .milliseconds(50))
     }
 
+    /// FR-24: a new mail whose only content is a photo still loading asks before Cancel closes it.
+    @Test func fr24ANewMailWithOnlyALoadingPhotoAsksBeforeClosing() throws {
+        let model = try model()
+        let photo = HeldPhoto(FakeGmailServer.logo)
+        model.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)])
+
+        #expect(model.asksBeforeClosing, "Cancel drops a photo still loading without asking")
+        model.close()
+        photo.release()
+    }
+
+    /// FR-24: while a photo loads, the keep-or-discard dialog says Keep Draft won't keep it; once loaded, it's kept.
+    @Test func fr24TheKeepDialogSaysAPhotoStillLoadingWontBeKept() async throws {
+        let drafts = DraftStore.temporary()
+        let model = try model(drafts: drafts)
+        let photo = HeldPhoto(FakeGmailServer.logo)
+        model.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)])
+
+        #expect(model.keepDraftNote == "A photo is still loading and won't be kept.")
+        photo.release()
+        try await settle(photo)
+        #expect(model.keepDraftNote == nil)
+        #expect(drafts.load()?.attachments.map(\.filename) == ["Photo.png"])
+    }
+
     /// FR-24: a picked photo shows as a loading row and Send is off until it is attached, so a tap on Send before
     /// its bytes are in sends nothing; once they are, the mail goes with the photo.
     @Test func fr24SendIsOffWhileAPhotoLoadsAndThenTheMailGoesWithIt() async throws {

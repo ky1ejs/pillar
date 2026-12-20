@@ -192,6 +192,12 @@ final class ComposeModel: Identifiable {
     /// Whether the mail has anything written in it worth keeping: a reply or forward as it opened has not.
     var hasContent: Bool { !currentDraft.isEmpty && currentDraft != untouched }
 
+    /// Whether Cancel asks before closing: a photo still loading counts, so it is never dropped without a word.
+    var asksBeforeClosing: Bool { hasContent || !loadingPhotos.isEmpty }
+
+    /// What the keep-or-discard dialog says while a photo loads, as Keep Draft stops the load.
+    var keepDraftNote: String? { loadingPhotos.isEmpty ? nil : "A photo is still loading and won't be kept." }
+
     var isSending: Bool { status == .sending }
 
     /// Whether the fields can still change: not while sending, and not once the mail has gone or may have.

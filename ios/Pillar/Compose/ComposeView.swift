@@ -101,12 +101,14 @@ struct ComposeView: View {
                     model.discard()
                     onClose()
                 }
+            } message: {
+                if let note = model.keepDraftNote { Text(note) }
             }
         }
         .background(Color(uiColor: .systemGroupedBackground))
         // The sheet's own fields are mail: mark them, whatever covers the inbox under it.
         .environment(\.mailIsCovered, false)
-        .interactiveDismissDisabled(model.hasContent || model.isSending || !model.loadingPhotos.isEmpty)
+        .interactiveDismissDisabled(model.asksBeforeClosing || model.isSending)
         .onChange(of: model.status) { if model.status == .sent { close() } }
         .onAppear(perform: placeCursor)
         .fileImporter(
@@ -299,9 +301,9 @@ struct ComposeView: View {
         }
     }
 
-    /// An empty mail closes at once; one with text asks whether to keep it.
+    /// An empty mail closes at once; one with text, or a photo still loading, asks whether to keep it.
     private func cancel() {
-        if model.hasContent {
+        if model.asksBeforeClosing {
             asksToKeep = true
         } else {
             model.discard()
