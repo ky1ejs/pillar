@@ -29,13 +29,15 @@ enum AttachmentError: Error, Sendable, Equatable {
 
 public enum AttachmentCaches {
     /// The cache the app uses: files in `folder`, created if needed, or in `Application Support/Pillar/Attachments`
-    /// when it is nil; bytes from `client`.
-    public static func live(store: MailStore, client: GmailClient, folder: URL? = nil) throws -> any AttachmentCaching {
+    /// when it is nil; bytes from `client`. The folder is capped at `limit` bytes, 256 MiB when it is nil (decision 0058).
+    public static func live(
+        store: MailStore, client: GmailClient, folder: URL? = nil, limit: Int? = nil
+    ) throws -> any AttachmentCaching {
         let folder = try folder.map {
             try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: true)
             return $0
         } ?? AttachmentCache.defaultFolder()
-        return AttachmentCache(folder: folder, store: store, client: client)
+        return AttachmentCache(folder: folder, store: store, client: client, limit: limit ?? AttachmentCache.defaultLimit)
     }
 }
 
@@ -51,6 +53,7 @@ actor AttachmentCache: AttachmentCaching {
     private let folder: URL
     private let store: MailStore
     private let client: GmailClient
+    private let limit: Int
     /// Fetches under way, which a second request for the same part waits on rather than fetching again.
     private var inFlight: [Key: Task<URL, any Error>] = [:]
     /// For tests: told each time a request waits on a fetch already under way. Nothing in the app sets it.
@@ -74,7 +77,11 @@ actor AttachmentCache: AttachmentCaching {
     }
     #endif
 
-    init(folder: URL, store: MailStore, client: GmailClient) {
+    /// The cap on the folder's total size, in bytes (decision 0057): 256 MiB.
+    static let defaultLimit = 256 * 1024 * 1024
+
+    init(folder: URL, store: MailStore, client: GmailClient, limit: Int = AttachmentCache.defaultLimit) {
+        self.limit = limit
         self.folder = folder
         self.store = store
         self.client = client
@@ -101,7 +108,11 @@ actor AttachmentCache: AttachmentCaching {
         let key = Key(messageID: messageID, partID: partID)
         let url = fileURL(key)
         let requestedIn = generation
-        if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) { return url }
+        if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+            // Opened now: the order eviction goes by. A hard link shares the file's dates.
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path(percentEncoded: false))
+            return url
+        }
         if let running = inFlight[key] {
             onJoinedRunningFetch?()
             return try await wait(for: running, since: requestedIn)
@@ -130,6 +141,8 @@ actor AttachmentCache: AttachmentCaching {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            // This fetch is still in `inFlight` here, so its own file is not a candidate.
+            try? enforceLimit()
             return url
         }
         inFlight[key] = task
@@ -172,6 +185,69 @@ actor AttachmentCache: AttachmentCaching {
             .union(inFlight.keys.map(\.messageID))
         for (messageID, messageFolder) in byMessage where !kept.contains(messageID) {
             try FileManager.default.removeItem(at: messageFolder)
+        }
+        try enforceLimit()
+    }
+
+    /// Brings the folder's size under `limit` (decision 0057) by removing part files, least recently opened first,
+    /// each with its `<part>.named` folder. Never removes a part with a fetch under way (a file being written, or
+    /// one a request is waiting on), or an inline image of an inbox message, which stays readable offline; those
+    /// can leave the folder over the limit. Runs on the actor with no suspension, so no fetch starts between the
+    /// listing and the removals.
+    func enforceLimit() throws {
+        let files = FileManager.default
+        struct Entry { var url: URL; var messageID: String; var partID: String; var size: Int; var opened: Date }
+        var entries: [Entry] = []
+        var total = 0
+        let messageFolders = (try? files.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        for messageFolder in messageFolders {
+            guard let messageID = Self.id(fromFileName: messageFolder.lastPathComponent),
+                  Self.fileName(messageID) == messageFolder.lastPathComponent else { continue }
+            let partFiles = (try? files.contentsOfDirectory(
+                at: messageFolder,
+                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
+                options: [.skipsHiddenFiles])) ?? []
+            for url in partFiles {
+                // Only a file named as `fileName(_:)` names one: not a `.named` folder, nor a temporary file.
+                guard let partID = Self.id(fromFileName: url.lastPathComponent),
+                      Self.fileName(partID) == url.lastPathComponent,
+                      let values = try? url.resourceValues(forKeys: [
+                        .fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
+                      values.isRegularFile == true else { continue }
+                let size = values.fileSize ?? 0
+                total += size
+                entries.append(Entry(
+                    url: url, messageID: messageID, partID: partID, size: size,
+                    opened: values.contentModificationDate ?? .distantPast))
+            }
+        }
+        guard total > limit else { return }
+
+        let running = Set(inFlight.keys)
+        let inboxMessages = try store.inboxMessageIDs(among: Set(entries.map(\.messageID)))
+        var keptInline = Set<Key>()
+        for messageID in inboxMessages {
+            for part in InlineImages.shownInline(in: try store.bodyParts(messageID: messageID)) {
+                keptInline.insert(Key(messageID: messageID, partID: part.partID))
+            }
+        }
+        let candidates = entries
+            .filter { entry in
+                let key = Key(messageID: entry.messageID, partID: entry.partID)
+                return !running.contains(key) && !keptInline.contains(key)
+            }
+            .sorted { $0.opened < $1.opened }
+        for entry in candidates where total > limit {
+            let named = entry.url.deletingLastPathComponent()
+                .appending(path: entry.url.lastPathComponent + ".named", directoryHint: .isDirectory)
+            try? files.removeItem(at: named)
+            try files.removeItem(at: entry.url)
+            total -= entry.size
+            let messageFolder = entry.url.deletingLastPathComponent()
+            if (try? files.contentsOfDirectory(atPath: messageFolder.path(percentEncoded: false)))?.isEmpty == true {
+                try? files.removeItem(at: messageFolder)
+            }
         }
     }
 
