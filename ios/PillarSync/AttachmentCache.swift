@@ -11,6 +11,14 @@ public protocol AttachmentCaching: Sendable {
     /// passes on the Gmail client's errors, such as `GmailError.notFound` for an attachment Gmail no longer has.
     func file(messageID: String, partID: String) async throws -> URL
 
+    /// The bytes of the part, read while the cache still protects its file from eviction, so a fetch of another
+    /// part can't remove it between the cache handing the file out and this read.
+    func contents(messageID: String, partID: String) async throws -> Data
+
+    /// The part's file under its own safe name, for Quick Look: see `AttachmentFileName.safe`. The name is linked
+    /// beside the cache's file, while the cache still protects that file from eviction.
+    func file(messageID: String, partID: String, filename: String?, mimeType: String) async throws -> URL
+
     /// Removes the files of every message the store no longer holds.
     func removeFilesOfDeletedMessages() async throws
 
@@ -29,15 +37,15 @@ enum AttachmentError: Error, Sendable, Equatable {
 
 public enum AttachmentCaches {
     /// The cache the app uses: files in `folder`, created if needed, or in `Application Support/Pillar/Attachments`
-    /// when it is nil; bytes from `client`. The folder is capped at `limit` bytes, 256 MiB when it is nil (decision 0058).
+    /// when it is nil; bytes from `client`. The folder is capped at 256 MiB (decision 0058).
     public static func live(
-        store: MailStore, client: GmailClient, folder: URL? = nil, limit: Int? = nil
+        store: MailStore, client: GmailClient, folder: URL? = nil
     ) throws -> any AttachmentCaching {
         let folder = try folder.map {
             try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: true)
             return $0
         } ?? AttachmentCache.defaultFolder()
-        return AttachmentCache(folder: folder, store: store, client: client, limit: limit ?? AttachmentCache.defaultLimit)
+        return AttachmentCache(folder: folder, store: store, client: client)
     }
 }
 
@@ -58,6 +66,12 @@ actor AttachmentCache: AttachmentCaching {
     private var inFlight: [Key: Task<URL, any Error>] = [:]
     /// For tests: told each time a request waits on a fetch already under way. Nothing in the app sets it.
     private var onJoinedRunningFetch: (@Sendable () -> Void)?
+    /// Requests that have not finished with a part's file, by part: a part in here is never evicted, so a request
+    /// that waits on a fetch, then reads or links the file, finds it where the fetch wrote it.
+    private var pins: [Key: Int] = [:]
+    /// The part handed out last. It stays out of eviction until another part is handed out, so the file a caller
+    /// was just given, such as the one Quick Look shows, survives the next fetch.
+    private var lastHandedOut: Key?
     /// Counts the times `removeAllFiles()` ran. A fetch writes its file only if no such call ran since it began.
     private var generation = 0
     #if DEBUG
@@ -77,7 +91,7 @@ actor AttachmentCache: AttachmentCaching {
     }
     #endif
 
-    /// The cap on the folder's total size, in bytes (decision 0057): 256 MiB.
+    /// The cap on the folder's total size, in bytes (decision 0058): 256 MiB.
     static let defaultLimit = 256 * 1024 * 1024
 
     init(folder: URL, store: MailStore, client: GmailClient, limit: Int = AttachmentCache.defaultLimit) {
@@ -106,6 +120,40 @@ actor AttachmentCache: AttachmentCaching {
 
     func file(messageID: String, partID: String) async throws -> URL {
         let key = Key(messageID: messageID, partID: partID)
+        pins[key, default: 0] += 1
+        defer { unpin(key) }
+        let url = try await fetchedFile(key)
+        lastHandedOut = key
+        return url
+    }
+
+    func contents(messageID: String, partID: String) async throws -> Data {
+        let key = Key(messageID: messageID, partID: partID)
+        pins[key, default: 0] += 1
+        defer { unpin(key) }
+        let url = try await fetchedFile(key)
+        lastHandedOut = key
+        // On the actor with the part pinned, so no eviction runs during the read.
+        return try Data(contentsOf: url)
+    }
+
+    func file(messageID: String, partID: String, filename: String?, mimeType: String) async throws -> URL {
+        let key = Key(messageID: messageID, partID: partID)
+        pins[key, default: 0] += 1
+        defer { unpin(key) }
+        let url = try await fetchedFile(key)
+        lastHandedOut = key
+        // Nothing suspends between the fetch's result and the link, and the part is pinned throughout.
+        return try AttachmentFileName.link(url, filename: filename, mimeType: mimeType)
+    }
+
+    private func unpin(_ key: Key) {
+        pins[key, default: 1] -= 1
+        if pins[key] == 0 { pins[key] = nil }
+    }
+
+    private func fetchedFile(_ key: Key) async throws -> URL {
+        let (messageID, partID) = (key.messageID, key.partID)
         let url = fileURL(key)
         let requestedIn = generation
         if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
@@ -189,9 +237,9 @@ actor AttachmentCache: AttachmentCaching {
         try enforceLimit()
     }
 
-    /// Brings the folder's size under `limit` (decision 0057) by removing part files, least recently opened first,
+    /// Brings the folder's size under `limit` (decision 0058) by removing part files, least recently opened first,
     /// each with its `<part>.named` folder. Never removes a part with a fetch under way (a file being written, or
-    /// one a request is waiting on), or an inline image of an inbox message, which stays readable offline; those
+    /// one a request is waiting on or still using), the part handed out last, or an inline image of an inbox message, which stays readable offline; those
     /// can leave the folder over the limit. Runs on the actor with no suspension, so no fetch starts between the
     /// listing and the removals.
     func enforceLimit() throws {
@@ -224,7 +272,8 @@ actor AttachmentCache: AttachmentCaching {
         }
         guard total > limit else { return }
 
-        let running = Set(inFlight.keys)
+        var running = Set(inFlight.keys).union(pins.keys)
+        if let lastHandedOut { running.insert(lastHandedOut) }
         let inboxMessages = try store.inboxMessageIDs(among: Set(entries.map(\.messageID)))
         var keptInline = Set<Key>()
         for messageID in inboxMessages {

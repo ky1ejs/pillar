@@ -28,8 +28,7 @@ struct MailImages: Sendable {
     /// reached.
     func image(for url: URL) async throws -> (data: Data, mimeType: String) {
         guard let part = InlineImages.part(named: url, in: parts) else { throw Failure.noSuchPart }
-        let file = try await cache.file(messageID: messageID, partID: part.partID)
-        return (try Data(contentsOf: file), part.mimeType)
+        return (try await cache.contents(messageID: messageID, partID: part.partID), part.mimeType)
     }
 }
 

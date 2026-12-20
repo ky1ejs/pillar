@@ -66,18 +66,14 @@ public enum AttachmentFileName {
     }
 }
 
-extension AttachmentCaching {
-    /// A file holding part `partID`'s bytes under the part's own safe name (`AttachmentFileName.safe`), for Quick
-    /// Look to show and title: the cache's file, fetched if it isn't on disk, linked as
-    /// `<the cache's file>.named/<safe name>` beside it. So the name stays inside the cache's folder, and goes
-    /// when the cache removes the message's files or every file on sign-out. A second request finds the link on
-    /// disk and fetches nothing.
-    public func file(messageID: String, partID: String, filename: String?, mimeType: String) async throws -> URL {
-        let bytes = try await file(messageID: messageID, partID: partID)
+extension AttachmentFileName {
+    /// Links `bytes`, a cache file, as `<the cache's file>.named/<safe name>` beside it, so the name stays inside
+    /// the cache's folder, and goes when the cache removes the message's files or every file on sign-out. A
+    /// second request finds the link on disk. The caller keeps the file from eviction until this returns.
+    static func link(_ bytes: URL, filename: String?, mimeType: String) throws -> URL {
         let folder = bytes.deletingLastPathComponent()
             .appending(path: bytes.lastPathComponent + ".named", directoryHint: .isDirectory)
-        let named = folder.appending(
-            path: AttachmentFileName.safe(filename, mimeType: mimeType), directoryHint: .notDirectory)
+        let named = folder.appending(path: safe(filename, mimeType: mimeType), directoryHint: .notDirectory)
         let files = FileManager.default
         if files.fileExists(atPath: named.path(percentEncoded: false)) { return named }
         // Not intermediate: if sign-out removed the message's folder since, this fails rather than make it again.
@@ -93,5 +89,20 @@ extension AttachmentCaching {
             // Another request for the same part made it first.
         }
         return named
+    }
+}
+
+extension AttachmentCaching {
+    /// For caches that don't evict, such as the fake: reads the file `file(messageID:partID:)` gives. The live
+    /// cache reads it while the part is still protected.
+    public func contents(messageID: String, partID: String) async throws -> Data {
+        try Data(contentsOf: try await file(messageID: messageID, partID: partID))
+    }
+
+    /// For caches that don't evict, such as the fake: links the file `file(messageID:partID:)` gives. The live
+    /// cache does this while the part is still protected.
+    public func file(messageID: String, partID: String, filename: String?, mimeType: String) async throws -> URL {
+        try AttachmentFileName.link(
+            try await file(messageID: messageID, partID: partID), filename: filename, mimeType: mimeType)
     }
 }

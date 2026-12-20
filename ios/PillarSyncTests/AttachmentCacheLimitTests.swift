@@ -99,7 +99,8 @@ struct AttachmentCacheLimitTests {
         #expect(exists(pdf) && !exists(note))
     }
 
-    /// FR-24, FR-27: a fetch that writes a file over the cap evicts older files at once, and keeps its own.
+    /// FR-24, FR-27: a fetch that writes a file over the cap evicts older files at once, and keeps its own and the
+    /// file handed out just before it, which its caller may still be using.
     @Test func aFetchThatFillsTheFolderEvictsOlderFiles() async throws {
         let (gmail, store) = try await mailbox(archiveSecond: false)
         let folder = try temporaryFolder()
@@ -108,6 +109,8 @@ struct AttachmentCacheLimitTests {
         let pdf = try await cache.file(messageID: "m1", partID: "3")
         try openedAgo(pdf, 100)
         let note = try await cache.file(messageID: "m1", partID: "4")
+        #expect(exists(pdf) && exists(note))
+        _ = try await cache.file(messageID: "m1", partID: "2")
         #expect(!exists(pdf) && exists(note))
         // The evicted file is fetched again when it is opened again.
         gmail.clearCalls()
@@ -154,9 +157,54 @@ struct AttachmentCacheLimitTests {
 
         let pdf = try await fetch.value
         #expect(try Data(contentsOf: pdf) == pdfBytes)
-        try await cache.removeFilesOfDeletedMessages()
-        // Over the cap and no longer in flight, it is a candidate like any other.
+        // Over the cap and no longer in flight, it is a candidate like any other once another part is handed out.
+        _ = try await cache.file(messageID: "m1", partID: "2")
+        _ = try await cache.file(messageID: "m1", partID: "4")
         #expect(!exists(pdf))
+    }
+
+    /// FR-24, FR-27: many concurrent opens over a cap that fits one file each fetch, link and read their part
+    /// without it being evicted first: every open returns, its link exists when it is made, and its bytes are right.
+    @Test func concurrentOpensOverTheCapAllSucceed() async throws {
+        let (gmail, store) = try await mailbox(archiveSecond: false)
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = AttachmentCache(folder: folder, store: store, client: gmail.client(), limit: 1)
+        let parts = [("m1", "3", pdfBytes), ("m1", "4", noteBytes), ("m2", "3", pdfBytes), ("m2", "4", noteBytes)]
+        for _ in 0..<10 {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for index in 0..<40 {
+                    let (message, part, bytes) = parts[index % parts.count]
+                    group.addTask {
+                        if index % 2 == 0 {
+                            let named = try await cache.file(
+                                messageID: message, partID: part, filename: "a.bin", mimeType: "application/octet-stream")
+                            #expect(named.lastPathComponent == "a.bin")
+                        } else {
+                            #expect(try await cache.contents(messageID: message, partID: part) == bytes)
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
+        }
+    }
+
+    /// FR-24, FR-27: the file a caller was just handed survives the next fetch, even when files that are never
+    /// evicted fill the cap on their own, and is evicted once another file has been handed out after it.
+    @Test func theFileHandedOutLastSurvivesTheNextFetch() async throws {
+        let (gmail, store) = try await mailbox(archiveSecond: false)
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // 12 bytes of inbox inline image fill a cap of 11 alone.
+        let cache = AttachmentCache(folder: folder, store: store, client: gmail.client(), limit: 11)
+        _ = try await cache.file(messageID: "m1", partID: "2")
+        let named = try await cache.file(
+            messageID: "m1", partID: "3", filename: "agenda.pdf", mimeType: "application/pdf")
+        _ = try await cache.file(messageID: "m1", partID: "2")
+        #expect(exists(named))
+        _ = try await cache.file(messageID: "m1", partID: "4")
+        #expect(!exists(named))
     }
 
     /// A folder at or under the cap, or with no folder yet, is left as it is, and so is a file no fetch of ours
