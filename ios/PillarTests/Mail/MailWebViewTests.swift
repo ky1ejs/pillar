@@ -482,6 +482,24 @@ struct MailWebPageTests {
                 "Page \(scrollHeight), view \(heights.last)")
     }
 
+    /// The view is as tall as the page however the mail ends: in text after a block, in a line break, in an inline
+    /// element, or in a block whose margin collapses with the body's.
+    @Test(arguments: ["<p>One</p>Trailing text", "Hi<br>there", "<p>One</p><span>Inline</span>",
+                      "<p>One</p><p>Two</p>", "<p>One</p>Trailing text<!-- end -->\n"])
+    func theWebViewIsAsTallAsAMailEndingIn(html: String) async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { heights.last = $0 }
+        host.show(page.webView)
+        try await page.load(html)
+        #expect(await eventually { heights.last > 1 }, "Height: \(heights.last)")
+        let scrollHeight = try await page.evaluate("String(document.documentElement.scrollHeight)")
+        #expect(Double(scrollHeight).map { abs($0 - heights.last) < 2 } == true,
+                "Page \(scrollHeight), view \(heights.last)")
+    }
+
     /// A mail laid out by the view's height doesn't grow without end when the height is fed back into the view's
     /// frame, as `MailWebView` does: a `100vh` element, and a `height="100%"` table in a mail with no doctype.
     @Test(arguments: [
@@ -814,6 +832,7 @@ extension MailWebPageTests {
             font: style('first') && style('first').fontFamily,
             link: style('link') && style('link').color,
             coloured: style('coloured') && style('coloured').color,
+            fit: style('banner') && style('banner').objectFit,
           });
         })()
         """
@@ -831,6 +850,7 @@ extension MailWebPageTests {
         let font: String?
         let link: String?
         let coloured: String?
+        let fit: String?
 
         /// The element's box, or one of NaNs, which fails every comparison, with an issue recorded.
         func box(_ id: String) -> Box {
@@ -915,14 +935,17 @@ extension MailWebPageTests {
     }
 
     /// FR-25, FR-27: an image with a declared size takes its box before it loads, so the text below it doesn't move
-    /// when it arrives. The image's part is held until the test releases it, as a slow host holds a response; the
-    /// mail's first paragraph and the page's height are the same before and after. A width and height in pixels
-    /// are scaled down to the cell, 334 wide, keeping their shape (560 by 168 becomes 334 by 100.2); a percent
-    /// width, a height alone or an inline style keeps the height the mail declared.
+    /// when it arrives. The image's part (a 160 by 48 logo) is held until the test releases it, as a slow host holds
+    /// a response; the mail's first paragraph and the page's height are the same before and after. A width and
+    /// height in pixels, from attributes or an inline style, keep their declared shape, scaled down to the cell, 334
+    /// wide (560 by 168 becomes 334 by 100.2), also when the logo's own shape differs (300 by 300 stays 300 by 300,
+    /// 560 by 300 becomes 334 by 178.9). A percent width keeps the height the mail declared, and a height alone
+    /// keeps it with the logo drawn at its own shape inside the box.
     @Test(arguments: zip([
-        #"width="560" height="168""#, #"width="100%" height="168""#, #"height="168""#,
+        #"width="560" height="168""#, #"width="100%" height="168""#, #"height="168""#, #"style="height:168px""#,
         #"style="width:560px;height:168px""#, #"width="560" height="168" style="display:block;width:100%""#,
-    ], [100.2, 168, 168, 168, 100.2]))
+        #"width="300" height="300""#, #"width="560" height="300""#, #"style="width:300px;height:300px""#,
+    ], [100.2, 168, 168, 168, 100.2, 100.2, 300, 178.9, 300]))
     func anImagesSpaceIsHeldBeforeItLoads(banner: String, height: Double) async throws {
         let host = try Host()
         defer { host.close() }
@@ -950,6 +973,9 @@ extension MailWebPageTests {
         #expect(abs(before.box("banner").height - height) < 0.5, "Banner before it loaded: \(before.box("banner"))")
         #expect(abs(after.box("banner").height - height) < 0.5, "Banner once loaded: \(after.box("banner"))")
         #expect(before.box("banner").width <= 334.5 && after.box("banner").width <= 334.5)
+        #expect(abs(before.box("banner").width - after.box("banner").width) < 0.5,
+                "Banner \(before.box("banner")), then \(after.box("banner"))")
+        #expect(after.fit == (banner.contains("width") ? "fill" : "contain"), "object-fit \(after.fit ?? "none")")
         #expect(abs(before.box("first").top - after.box("first").top) < 0.5,
                 "The text moved from \(before.box("first").top) to \(after.box("first").top)")
         #expect(abs(heightBefore - heights.last) < 1, "Height \(heightBefore), then \(heights.last)")
@@ -986,6 +1012,10 @@ extension MailWebPageTests {
         #expect(plain.coloured == "rgb(102, 102, 102)")
         try await page.load("<style>a { color: #0366d6; }</style>" + OddMail.plainNotification)
         #expect(try await Self.layout(of: page.webView).link == "rgb(3, 102, 214)")
+        // A colour from `<body link>`, which WebKit applies as its own default, not as a rule of the mail's.
+        try await page.load(#"<html><body link="#ff0000"><p><a id="link" href="https://code.example.com/x">x</a></p>"#
+            + "</body></html>")
+        #expect(try await Self.layout(of: page.webView).link == "rgb(255, 0, 0)")
     }
 }
 

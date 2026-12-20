@@ -51,9 +51,12 @@ enum MailHTML {
     /// it wins, and the link colour and an image's scaled height sit in `:where()`, which counts for nothing against
     /// any selector of the mail's. The body keeps WebKit's own margin, as Safari shows the same markup.
     ///
-    /// An image's height follows its scaled width (`height:auto`) only where WebKit holds its box before it loads,
-    /// from a declared width and height that aren't percents. An image with a declared height alone, or a percent,
-    /// keeps the height it declared, so the text below it doesn't move when it arrives.
+    /// A link takes the tint only in a body with no `link` attribute: WebKit applies `<body link>` as its own
+    /// default link colour, which any rule of the app's would beat.
+    ///
+    /// An image's height follows its scaled width (`height:auto`) only where it declares a width and height that
+    /// aren't percents; `heldImages` pins that box to the declared shape. An image with a percent keeps the height it
+    /// declared, so the text below it doesn't move when it arrives.
     private static let head = """
         <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">\
         <meta name="referrer" content="no-referrer">\
@@ -61,8 +64,45 @@ enum MailHTML {
         <meta name="viewport" content="width=device-width, initial-scale=1">\
         <meta name="color-scheme" content="light">\
         <style>html{-webkit-text-size-adjust:100%;font-family:-apple-system}body{overflow-wrap:break-word}\
-        :where(a:link){color:\(linkColor)}img{max-width:100%}\
+        :where(body:not([link]) a:link){color:\(linkColor)}img{max-width:100%}\
         :where(img[width][height]:not([width$="%"]):not([height$="%"])){height:auto}</style>
+        """
+
+    /// The app's script, run in its own world once the mail's markup is parsed, which holds each image's declared box
+    /// whether or not the image has loaded (decision 0068). A width and height in pixels, from the image's inline
+    /// style or its attributes, become its `aspect-ratio`, with no `auto`, so the image's real shape can't replace
+    /// the declared one when it loads; an inline height in pixels gives way to `height:auto`, so the box keeps that
+    /// shape when it is scaled down to the page. The image fills its box, as Safari draws it. An image that declares
+    /// a height but no width is drawn at its own shape inside its box (`object-fit:contain`), since the page's width
+    /// caps the box's width. A mail's own `aspect-ratio` or `object-fit` stays. It reaches the DOM through the
+    /// prototypes, so a mail's `id` or `name` can't stand in for anything it uses.
+    static let heldImages = """
+        (() => {
+          const images = Reflect.get(Document.prototype, 'images', document);
+          if (!images) { return; }
+          const attribute = (node, name) => Element.prototype.getAttribute.call(node, name);
+          const pixels = (value) => {
+            const match = /^\\s*(\\d+(?:\\.\\d+)?)(?:px)?\\s*$/i.exec(value || '');
+            const number = match ? parseFloat(match[1]) : 0;
+            return number > 0 ? number : null;
+          };
+          for (const image of Array.from(images)) {
+            const style = Reflect.get(HTMLElement.prototype, 'style', image);
+            const computed = getComputedStyle(image);
+            const inlineHeight = style.getPropertyValue('height');
+            const width = pixels(style.getPropertyValue('width')) ?? pixels(attribute(image, 'width'));
+            const height = pixels(inlineHeight) ?? pixels(attribute(image, 'height'));
+            if (width && height) {
+              if (inlineHeight && !pixels(inlineHeight) && inlineHeight !== 'auto') { continue; }
+              if (!computed.aspectRatio.startsWith('auto')) { continue; }
+              style.setProperty('aspect-ratio', width + ' / ' + height);
+              if (pixels(inlineHeight)) { style.setProperty('height', 'auto'); }
+            } else if (height && !style.getPropertyValue('width') && attribute(image, 'width') === null
+                       && computed.objectFit === 'fill') {
+              style.setProperty('object-fit', 'contain');
+            }
+          }
+        })()
         """
 
     /// The app's tint (`AccentColor`) as CSS, in its light appearance: a mail's page is always light.
@@ -199,8 +239,19 @@ enum MailHeight {
             + 'float:none!important;overflow:hidden!important';
           body.appendChild(end);
           let bottom = box(end).bottom;
-          const previous = Reflect.get(Element.prototype, 'previousElementSibling', end);
-          const above = previous ? Math.max(0, box(end).top - box(previous).bottom) : 0;
+          // The node before the marker, past whitespace and comments. Only a block's bottom margin can collapse with
+          // the body's: after text or an inline element, the gap above the marker is the line itself.
+          let previous = Reflect.get(Node.prototype, 'previousSibling', end);
+          while (previous && (Reflect.get(Node.prototype, 'nodeType', previous) === 8
+                 || (Reflect.get(Node.prototype, 'nodeType', previous) === 3
+                     && !/\\S/.test(Reflect.get(CharacterData.prototype, 'data', previous))))) {
+            previous = Reflect.get(Node.prototype, 'previousSibling', previous);
+          }
+          const flow = previous && Reflect.get(Node.prototype, 'nodeType', previous) === 1
+            ? getComputedStyle(previous) : null;
+          const block = flow && !flow.display.startsWith('inline') && !['none', 'contents'].includes(flow.display)
+            && flow.float === 'none' && !['absolute', 'fixed'].includes(flow.position);
+          const above = block ? Math.max(0, box(end).top - box(previous).bottom) : 0;
           for (const child of body.children) {
             const scrolled = box(child).top + Reflect.get(Element.prototype, 'scrollHeight', child);
             bottom = Math.max(bottom, box(child).bottom, scrolled);
@@ -318,6 +369,8 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         self.trackers = trackers
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(MailImageSchemeHandler(images: images), forURLScheme: InlineImages.scheme)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: MailHTML.heldImages, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.userContentController.addUserScript(WKUserScript(
             source: MailHeight.parsedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         // No cookies, cache or storage kept between mails, or with anything else.
