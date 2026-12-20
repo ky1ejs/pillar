@@ -1,9 +1,11 @@
+import PhotosUI
 import PillarStore
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The compose sheet, for a new mail, a reply or a forward: From, To, Cc, Bcc, subject and a plain text body, with
-/// Send and Cancel. Its logic is in
-/// `ComposeModel`. The sheet covers the mail under it, and the mail written in it is mail too: each field is black
+/// The compose sheet, for a new mail, a reply or a forward: From, To, Cc, Bcc, subject, attachments and a plain text
+/// body, with Send and Cancel. Files are attached from the system file importer and photos from the system photo
+/// picker, which runs outside the app and needs no photo library permission. Its logic is in `ComposeModel`. The sheet covers the mail under it, and the mail written in it is mail too: each field is black
 /// in a bug report's screenshot (`redactedMail()`).
 struct ComposeView: View {
     @Bindable var model: ComposeModel
@@ -15,6 +17,9 @@ struct ComposeView: View {
     @State private var bodySelection: TextSelection?
     /// The field names' column, which grows with the text size so "Subject" never wraps.
     @ScaledMetric(relativeTo: .body) private var labelWidth = 64
+    @State private var importsFile = false
+    @State private var picksPhotos = false
+    @State private var photos: [PhotosPickerItem] = []
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -29,6 +34,10 @@ struct ComposeView: View {
         static let sending = "compose-sending"
         static let cancel = "compose-cancel"
         static let status = "compose-status"
+        static let attach = "compose-attach"
+        static let attachTestFile = "compose-attach-test-file"
+        static func attachment(_ index: Int) -> String { "compose-attachment-\(index)" }
+        static func removeAttachment(_ index: Int) -> String { "compose-remove-attachment-\(index)" }
         static func invalid(_ field: String) -> String { "compose-invalid-\(field)" }
     }
 
@@ -63,6 +72,7 @@ struct ComposeView: View {
                             .redactedMail()
                     }
                 }
+                attachmentsSection
                 Section {
                     TextField("Message", text: $model.body, selection: $bodySelection, axis: .vertical)
                         .lineLimit(8...)
@@ -87,6 +97,91 @@ struct ComposeView: View {
         .interactiveDismissDisabled(model.hasContent || model.isSending)
         .onChange(of: model.status) { if model.status == .sent { onClose() } }
         .onAppear(perform: placeCursor)
+        .fileImporter(isPresented: $importsFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            for url in urls { model.attachFile(at: url) }
+        }
+        .photosPicker(
+            isPresented: $picksPhotos, selection: $photos, matching: .images, preferredItemEncoding: .compatible)
+        .onChange(of: photos) { attachPhotos() }
+    }
+
+    /// The attachments, one row each with its name, its size or how its download is going, and a remove button,
+    /// then the button that attaches more.
+    private var attachmentsSection: some View {
+        Section {
+            ForEach(Array(model.attachments.enumerated()), id: \.element.id) { index, attachment in
+                attachmentRow(attachment, index: index)
+            }
+            Menu {
+                Button("Photo Library", systemImage: "photo.on.rectangle") { picksPhotos = true }
+                Button("Choose File", systemImage: "folder") { importsFile = true }
+                #if DEBUG
+                if AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: ProcessInfo.processInfo.arguments)
+                    != nil {
+                    Button("Attach Test File", systemImage: "hammer") { model.attachTestFile() }
+                        .accessibilityIdentifier(ID.attachTestFile)
+                }
+                #endif
+            } label: {
+                Label("Attach", systemImage: "paperclip")
+            }
+            .accessibilityIdentifier(ID.attach)
+        }
+    }
+
+    private func attachmentRow(_ attachment: DraftAttachment, index: Int) -> some View {
+        let state = model.attachmentStates[attachment.id]
+        return HStack(spacing: 12) {
+            Image(systemName: AttachmentRow.systemImage(mimeType: attachment.mimeType, filename: attachment.filename))
+                .font(.title3)
+                .foregroundStyle(.tint)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(attachment.filename)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(model.detail(of: attachment))
+                    .font(.footnote)
+                    .foregroundStyle(state == .needsConnection || state == .failed ? Theme.error : .secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(ID.attachment(index))
+            .redactedMail()
+            Spacer(minLength: 0)
+            if state == .fetching {
+                ProgressView()
+            }
+            Button {
+                model.removeAttachment(attachment.id)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Remove \(attachment.filename)")
+            .accessibilityIdentifier(ID.removeAttachment(index))
+        }
+    }
+
+    /// Attaches the photos the picker returned, each loaded as its data in a type Mail can open (`.compatible`
+    /// encoding turns HEIC into JPEG), then clears the selection so the same photo can be picked again.
+    private func attachPhotos() {
+        let picked = photos
+        guard !picked.isEmpty else { return }
+        photos = []
+        Task {
+            for item in picked {
+                let type = item.supportedContentTypes.first { $0.conforms(to: .image) } ?? .jpeg
+                guard let data = try? await item.loadTransferable(type: Data.self) else {
+                    model.attachFailed()
+                    continue
+                }
+                let name = ComposeModel.photoFilename(type: type, taken: model.attachments.map(\.filename))
+                model.attach(data, filename: name, mimeType: type.preferredMIMEType ?? "image/jpeg")
+            }
+        }
     }
 
     /// Cancel, the title and Send, in a bar that never scrolls.

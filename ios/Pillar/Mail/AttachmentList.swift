@@ -25,7 +25,10 @@ struct AttachmentRow: Identifiable, Hashable, Sendable {
 
     /// An SF Symbol for the attachment's type: by its MIME type, or by its name's extension when the MIME type
     /// says nothing, such as `application/octet-stream`.
-    var systemImage: String {
+    var systemImage: String { Self.systemImage(mimeType: mimeType, filename: filename) }
+
+    /// The SF Symbol `systemImage` describes, for any file by its MIME type and name, such as one attached in compose.
+    static func systemImage(mimeType: String, filename: String) -> String {
         let declared = UTType(mimeType: mimeType).flatMap { $0.isDynamic || $0 == .data ? nil : $0 }
         guard let type = declared ?? UTType(filenameExtension: (filename as NSString).pathExtension) else {
             return "doc"

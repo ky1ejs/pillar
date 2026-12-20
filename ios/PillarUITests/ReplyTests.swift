@@ -161,6 +161,37 @@ final class ReplyTests: XCTestCase {
         back(app)
     }
 
+    /// FR-24: a forward of the fixture receipt opens with its two attachments as rows, fetches them at Send, and the
+    /// fake Gmail receives each with exactly the original's bytes, type and name.
+    @MainActor
+    func testFR24AForwardCarriesTheOriginalsAttachmentsByteForByte() throws {
+        let app = start()
+        open(app, thread: "t-receipt", action: "message-forward-m-receipt-1")
+        let first = element(app, "compose-attachment-0")
+        XCTAssertTrue(first.appears(within: 10), "The forward has no attachment rows")
+        XCTAssertTrue(first.label.contains("receipt.txt"), "Got: \(first.label)")
+        XCTAssertTrue(element(app, "compose-attachment-1").label.contains("voucher.png"))
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "To isn't ready to type in")
+        app.typeText("dev@example.com")
+        screenshot(app, "forward-with-attachments")
+
+        let send = app.buttons["compose-send"]
+        XCTAssertTrue(send.holds(NSPredicate(format: "isEnabled == true"), within: 10))
+        send.tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 15), "The sheet didn't close after the send")
+        XCTAssertTrue(element(app, "fake-gmail-sent").holds(NSPredicate(format: "label == %@", "sent=1"), within: 10))
+
+        let (thread, mail) = try lastSent(app)
+        XCTAssertTrue(thread.hasPrefix("t-sent-"))
+        XCTAssertEqual(mail.header("Subject"), "Fwd: Your receipt for December")
+        XCTAssertEqual(mail.attachments.map(\.filename), ["receipt.txt", "voucher.png"])
+        XCTAssertEqual(mail.attachments.map(\.mimeType), ["text/plain", "image/png"])
+        // The fixture's bytes, kept in step with `FakeGmailServer`'s receipt.
+        XCTAssertEqual(mail.attachments.first?.data, Data("Made-up receipt\nOne lunch voucher: $18.00\n".utf8))
+        XCTAssertEqual(mail.attachments.last?.data, FixtureBytes.logo)
+        back(app)
+    }
+
     /// Leaves a new mail to dev@example.com kept as a draft, from the inbox.
     @MainActor
     private func keepADraft(_ app: XCUIApplication) {
@@ -217,29 +248,5 @@ final class ReplyTests: XCTestCase {
         app.buttons["Discard Draft"].tap()
         XCTAssertTrue(sheet.disappears(within: 5))
         back(app)
-    }
-}
-
-/// A raw RFC 5322 message's unfolded headers and its body as sent, enough to check a reply or forward.
-private struct SentMail {
-    private let headers: [(name: String, value: String)]
-    let body: String
-
-    init?(_ raw: String) {
-        guard let split = raw.range(of: "\r\n\r\n") else { return nil }
-        var headers: [(name: String, value: String)] = []
-        for line in raw[..<split.lowerBound].components(separatedBy: "\r\n") {
-            if line.hasPrefix(" ") || line.hasPrefix("\t"), !headers.isEmpty {
-                headers[headers.count - 1].value += line
-            } else if let colon = line.firstIndex(of: ":") {
-                headers.append((String(line[..<colon]), String(line[line.index(after: colon)...])))
-            }
-        }
-        self.headers = headers.map { ($0.name, $0.value.trimmingCharacters(in: .whitespaces)) }
-        body = String(raw[split.upperBound...]).trimmingCharacters(in: .newlines)
-    }
-
-    func header(_ name: String) -> String? {
-        headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
 }

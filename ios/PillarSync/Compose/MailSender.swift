@@ -87,8 +87,8 @@ public enum MailSenders {
 ///    `maxSends` tries in all.
 /// 4. `messages.get` in metadata format reads back the `From` Gmail used and compares its address with the draft's.
 struct GmailMailSender: MailSender {
-    /// Gmail's limit on a sent message, attachments and encoding included: 25 MB.
-    static let maxMessageBytes = 25 * 1024 * 1024
+    /// Gmail's limit on a sent message, attachments and encoding included (`OutgoingMail.maxMessageBytes`).
+    static let maxMessageBytes = OutgoingMail.maxMessageBytes
     /// Tries of `messages.send` for one mail, the first included.
     static let maxSends = 3
     /// Waits before each further look-up after a miss, while Gmail's search may not yet see a mail it took.

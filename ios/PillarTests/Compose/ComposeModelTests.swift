@@ -14,7 +14,8 @@ struct ComposeModelTests {
         draft: Draft? = nil, prefilled: Draft? = nil
     ) throws -> ComposeModel {
         ComposeModel(
-            store: try store ?? ComposeFixture.store(), sender: sender, drafts: drafts, draft: draft,
+            store: try store ?? ComposeFixture.store(), sender: sender, drafts: drafts, cache: FakeAttachmentCache(),
+            draft: draft,
             prefilled: prefilled)
     }
 
@@ -402,7 +403,7 @@ struct ComposeModelTests {
         #expect(draft.from == nil)
         let drafts = DraftStore.temporary()
         let model = ComposeModel(
-            store: store, sender: FakeMailSender(), drafts: drafts, prefilled: draft,
+            store: store, sender: FakeMailSender(), drafts: drafts, cache: FakeAttachmentCache(), prefilled: draft,
             pickFrom: { ReplyRules.from(original, addresses: $0) })
         try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
         for _ in 0..<50 where model.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
@@ -424,7 +425,7 @@ struct ComposeModelTests {
         drafts.save(kept)
         let original = lateListingOriginal()
         let model = ComposeModel(
-            store: store, sender: FakeMailSender(), drafts: drafts,
+            store: store, sender: FakeMailSender(), drafts: drafts, cache: FakeAttachmentCache(),
             prefilled: ReplyRules.draft(.reply, to: original, parts: [], addresses: []),
             pickFrom: { ReplyRules.from(original, addresses: $0) })
         #expect(drafts.load()?.to == "dev@example.com")

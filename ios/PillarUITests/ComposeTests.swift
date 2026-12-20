@@ -157,6 +157,59 @@ final class ComposeTests: XCTestCase {
         app.buttons["compose-cancel"].tap()
     }
 
+    /// Attaches the next made-up file through the Debug-only hook in the Attach menu, standing in for the system
+    /// pickers, which a UI test can't drive reliably.
+    @MainActor
+    private func attachTestFile(_ app: XCUIApplication) {
+        let attach = app.buttons["compose-attach"]
+        XCTAssertTrue(attach.appears(within: 5), "No Attach button")
+        attach.tap()
+        let hook = app.buttons["compose-attach-test-file"]
+        XCTAssertTrue(hook.appears(within: 5), "No Debug attach hook in the Attach menu")
+        hook.tap()
+    }
+
+    /// FR-24: a new mail with two attachments shows a row for each with its name and size, a row can be removed, and
+    /// the fake Gmail receives the attachments with their bytes, types and names, the non-ASCII one included.
+    @MainActor
+    func testFR24ANewMailWithTwoAttachmentsIsSentWithTheirBytes() throws {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        XCTAssertTrue(fromPicker(app).holds(NSPredicate(format: "label CONTAINS %@", "sam@example.com"), within: 10))
+        type(app, "ada@example.com", into: "compose-to")
+        type(app, "Spring fair", into: "compose-subject")
+        type(app, "The notes and the hall plan.", into: "compose-body")
+        attachTestFile(app)
+        attachTestFile(app)
+        let notes = element(app, "compose-attachment-0")
+        let plan = element(app, "compose-attachment-1")
+        XCTAssertTrue(plan.appears(within: 5), "The second attachment has no row")
+        XCTAssertTrue(notes.label.contains("Café notes.txt"), "Got: \(notes.label)")
+        XCTAssertTrue(plan.label.contains("Hall plan.png"), "Got: \(plan.label)")
+        XCTAssertTrue(plan.label.contains("KB") || plan.label.contains("bytes"), "No size: \(plan.label)")
+        // The keyboard down, so the capture shows the rows.
+        element(app, "compose-view").swipeDown()
+        screenshot(app, "compose-two-attachments")
+
+        app.buttons["compose-remove-attachment-1"].tap()
+        XCTAssertTrue(plan.disappears(within: 5), "The removed attachment's row stayed")
+        attachTestFile(app)
+        XCTAssertTrue(plan.appears(within: 5))
+
+        sendButton(app).tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 15), "The sheet didn't close after the send")
+        XCTAssertTrue(sends(app, are: 1), "The fake Gmail didn't take exactly one mail")
+        let value = try XCTUnwrap(element(app, "fake-gmail-sent").value as? String)
+        let raw = try XCTUnwrap(value.split(separator: " ", maxSplits: 1).last
+            .flatMap { Data(base64Encoded: String($0)) }.flatMap { String(data: $0, encoding: .utf8) })
+        let mail = try XCTUnwrap(SentMail(raw))
+        XCTAssertEqual(mail.attachments.map(\.filename), ["Café notes.txt", "Hall plan.png"])
+        XCTAssertEqual(mail.attachments.map(\.mimeType), ["text/plain", "image/png"])
+        XCTAssertEqual(mail.attachments.first?.data, FixtureBytes.notes)
+        XCTAssertEqual(mail.attachments.last?.data, FixtureBytes.logo)
+        XCTAssertEqual(mail.body, "The notes and the hall plan.")
+    }
+
     /// FR-24: Send and Cancel stay on screen, with no scrolling, while the body is typed at larger text sizes:
     /// Extra Extra Large, the slider's second step above the default, and an accessibility size. Each size is its own
     /// launch, since UIKit reads the size from the launch arguments; the last is ended so later tests start at the

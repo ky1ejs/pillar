@@ -51,6 +51,24 @@ public struct OutgoingMail: Sendable, Hashable {
 }
 
 extension OutgoingMail {
+    /// Gmail's limit on a sent message, attachments and encoding included: 25 MB, counted as 25 MiB (26,214,400
+    /// bytes) of the raw RFC 5322 message `MIMEBuilder` writes, so attachments count as their base64, a third
+    /// larger than the files. Gmail's help on attachments (support.google.com/mail/answer/6584) gives 25 MB as the
+    /// most a sent mail can carry.
+    public static let maxMessageBytes = 25 * 1024 * 1024
+
+    /// The fewest bytes a message carrying attachments of `attachmentSizes` bytes and `text` can take once
+    /// `MIMEBuilder` writes it: each attachment in base64, in lines of 76 characters ending CRLF, and the text's own
+    /// UTF-8 bytes. Headers and part headers come on top, so a mail over `maxMessageBytes` by this count is over
+    /// the limit for certain, before any of its bytes are fetched.
+    public static func minimumEncodedSize(attachmentSizes: [Int], text: String) -> Int {
+        attachmentSizes.reduce(text.utf8.count) { total, size in
+            let characters = (size + 2) / 3 * 4
+            let lines = (characters + 75) / 76
+            return total + characters + 2 * lines
+        }
+    }
+
     /// Whether `address` is one plain `local@domain` address, as `MIMEBuilder` takes it: the compose screen marks
     /// an entry that isn't, so Send never meets `MIMEBuildError.invalidAddress`.
     public static func isValidAddress(_ address: String) -> Bool {
@@ -65,7 +83,6 @@ public struct OutgoingAttachment: Sendable, Hashable {
     public var mimeType: String
     public var data: Data
 
-    // periphery:ignore - PILLAR-132 (attachments in compose and forward) is the first to attach a file.
     public init(filename: String, mimeType: String, data: Data) {
         self.filename = filename
         self.mimeType = mimeType

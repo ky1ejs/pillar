@@ -181,7 +181,7 @@ final class MailModel {
 
     /// A compose sheet: on the kept draft, or a new mail when `draft` is nil.
     func compose(_ draft: Draft?) -> ComposeModel {
-        ComposeModel(store: store, sender: sender, drafts: drafts, draft: draft)
+        ComposeModel(store: store, sender: sender, drafts: drafts, cache: attachments, draft: draft)
     }
 
     /// A Reply, Reply All or Forward of `item`, filled in by `ReplyRules` from the store alone, so it opens offline.
@@ -189,7 +189,7 @@ final class MailModel {
         let addresses = (try? store.sendableAddresses()) ?? []
         let draft = ReplyRules.draft(kind, to: item.message, parts: item.bodyParts, addresses: addresses)
         return ComposeModel(
-            store: store, sender: sender, drafts: drafts, prefilled: draft,
+            store: store, sender: sender, drafts: drafts, cache: attachments, prefilled: draft,
             pickFrom: { ReplyRules.from(item.message, addresses: $0) })
     }
 
