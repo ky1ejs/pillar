@@ -100,6 +100,35 @@ struct MigrationTests {
         #expect(try store.historyID() == nil)
         #expect(try store.fullSyncProgress() == nil)
         #expect(try store.reader.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM fullSyncListedThread") } == 0)
+        #expect(try store.hasSynced())
+    }
+
+    /// A store that finished a sync before v3 still reads as synced after it, though v3 dropped its history id, so
+    /// a synced empty inbox isn't shown as a first sync. A store that never synced doesn't. Sign-out erases it.
+    @Test func aSyncFinishedBeforeMigrationV3StillReadsAsSynced() throws {
+        func v2Store(historyID: String?, in folder: URL) throws -> URL {
+            let url = folder.appending(path: "\(UUID().uuidString).sqlite")
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: Schema.v2)
+            if let historyID {
+                try queue.write { try $0.execute(sql: "INSERT INTO syncState (id, historyId) VALUES (1, ?)", arguments: [historyID]) }
+            }
+            try queue.close()
+            return url
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let synced = try MailStore(url: try v2Store(historyID: "42", in: folder))
+        #expect(try synced.historyID() == nil)
+        #expect(try synced.hasSynced())
+        try synced.eraseAll()
+        #expect(try !synced.hasSynced())
+
+        let neverSynced = try MailStore(url: try v2Store(historyID: nil, in: folder))
+        #expect(try !neverSynced.hasSynced())
+        #expect(try !MailStore.inMemory().hasSynced())
     }
 
     @Test func reopeningAFileKeepsItsData() throws {

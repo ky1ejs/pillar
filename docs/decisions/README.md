@@ -62,3 +62,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0052](0052-app-selection-decided-on-linux.md) | A Linux job decides whether the app is touched, before `test-ios` and `dead-code-ios` take a macOS runner (supersedes how 0038's `test-ios` and 0046's `dead-code-ios` select the app and skip; adds a `needs` to 0050's jobs) | 2026-12-19 |
 | [0053](0053-attachment-bytes-cached-on-disk.md) | Attachment and inline image bytes are cached on disk by message and part, and dropped with their message | 2026-12-19 |
 | [0054](0054-html-mail-blocks-remote-content-with-a-rule-list-and-a-policy.md) | HTML mail renders in a web view with scripts off; remote content is blocked by a content rule list and a content security policy both | 2026-12-19 |
+| [0055](0055-finished-sync-recorded-before-migration-v3.md) | A finished sync is recorded before migration v3 drops the history id, so a synced empty inbox still reads as synced | 2026-12-20 |

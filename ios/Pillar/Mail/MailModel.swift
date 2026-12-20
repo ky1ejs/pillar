@@ -49,7 +49,7 @@ final class MailModel {
     init(store: MailStore, syncer: any MailSyncing) {
         self.store = store
         self.syncer = syncer
-        hasSynced = ((try? store.historyID()) ?? nil) != nil
+        hasSynced = (try? store.hasSynced()) ?? false
         // Immediate: the first value is read here, so a launch with cached mail shows it on its first frame.
         observation = MailStore.inbox.start(
             in: store.reader, scheduling: .immediate,
@@ -177,7 +177,7 @@ final class MailModel {
             // At once, so the next scenario's views never show a row the erase took away.
             threads = []
         }
-        hasSynced = ((try? store.historyID()) ?? nil) != nil
+        hasSynced = (try? store.hasSynced()) ?? false
         syncFailure = nil
         gmailRefusesDespiteGrant = false
     }

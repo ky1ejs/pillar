@@ -13,6 +13,7 @@ enum Schema {
         static let fullSyncProgress = "fullSyncProgress"
         static let fullSyncListedThread = "fullSyncListedThread"
         static let sendAs = "sendAs"
+        static let finishedSync = "finishedSync"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -21,6 +22,36 @@ enum Schema {
     static let v3 = "v3: message part content id, disposition and inline bytes"
     /// The name of the fourth migration, which adds the send-as table.
     static let v4 = "v4: send-as addresses"
+
+    static let v5 = "v5: a finished sync survives migration v3"
+
+    /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
+    /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
+    /// migrations v3 and later are separate transactions, so a stop between them leaves the record and v3 still to run.
+    static func migrate(_ writer: any DatabaseWriter) throws {
+        let migrator = Self.migrator
+        let applied = try writer.read { try migrator.appliedIdentifiers($0) }
+        if !applied.contains(v3) {
+            try migrator.migrate(writer, upTo: v2)
+            try writer.write { db in
+                let hadSynced = try String.fetchOne(
+                    db, sql: "SELECT historyId FROM \(Table.syncState) WHERE id = 1") != nil
+                if hadSynced { try recordFinishedSync(db) }
+            }
+        }
+        try migrator.migrate(writer)
+    }
+
+    private static func recordFinishedSync(_ db: Database) throws {
+        try createFinishedSync(db)
+        try db.execute(sql: "INSERT OR IGNORE INTO \(Table.finishedSync) (id) VALUES (1)")
+    }
+
+    private static func createFinishedSync(_ db: Database) throws {
+        try db.create(table: Table.finishedSync, options: .ifNotExists) { t in
+            t.primaryKey("id", .integer).check { $0 == 1 }
+        }
+    }
 
     static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
@@ -145,6 +176,13 @@ enum Schema {
                 t.column("verificationStatus", .text)
                 t.column("position", .integer).notNull()
             }
+        }
+
+        migrator.registerMigration(v5) { db in
+            // One row when a sync had finished before v3 dropped the history id (see `migrate`), so a synced, empty
+            // inbox still reads as synced until the full sync v3 owes has run. Stores that never ran v3 with a
+            // history id get the table empty.
+            try createFinishedSync(db)
         }
 
         return migrator
