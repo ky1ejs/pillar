@@ -130,6 +130,61 @@ final class InboxTests: XCTestCase {
                       "The cached newsletter's text is missing")
     }
 
+    /// FR-27 and FR-34 for inline images (PILLAR-140): the sync fetches the newsletter's inline logo ahead, with the
+    /// thread never opened, and none of the receipt's attachments. On that kept store, with the fake Gmail offline,
+    /// the newsletter shows its logo.
+    @MainActor
+    func testASyncedInlineImageShowsOffline() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-news").appears(within: 15), "The newsletter didn't reach the inbox")
+        // The fixture answers a fetch as it arrives, and the cache writes what it gets, so once the request is in
+        // the bytes are on their way to disk; the thread opens long after.
+        let fetches = element(first, "fake-gmail-attachments")
+        XCTAssertTrue(fetches.holds(NSPredicate(format: "label CONTAINS %@", "m-news-1"), within: 15),
+                      "The sync didn't fetch the inline logo: \(fetches.label)")
+        XCTAssertFalse(fetches.label.contains("m-receipt-1"), "The sync fetched an attachment: \(fetches.label)")
+
+        let app = start(auth: "offline", gmail: "offline", keepStore: true)
+        let row = element(app, "inbox-row-t-news")
+        XCTAssertTrue(row.appears(within: 10), "The cached inbox didn't show")
+        row.tap()
+        let body = app.webViews["message-body-m-news-1"]
+        XCTAssertTrue(body.appears(within: 10), "The cached HTML thread didn't open")
+        XCTAssertTrue(text(in: body, containing: "The street fair is on Saturday").appears(within: 10),
+                      "The cached newsletter's text is missing")
+        let logo = body.images["Hollow Lane Gazette"]
+        XCTAssertTrue(logo.appears(within: 10), "The logo isn't in the page: \(body.debugDescription)")
+        // Loaded, the logo is green and yellow stripes; an image that didn't load shows no colour at all.
+        let shown = eventually(within: 10) { Self.colourfulShare(of: logo) > 0.5 }
+        screenshot(app, "inline-image-offline")
+        XCTAssertTrue(shown, "The inline logo didn't load offline (colourful share \(Self.colourfulShare(of: logo)))")
+    }
+
+    /// The share of `element`'s pixels, as a screenshot shows it, that are strongly coloured rather than white, grey
+    /// or black.
+    @MainActor
+    private static func colourfulShare(of element: XCUIElement) -> Double {
+        guard element.exists, let image = element.screenshot().image.cgImage else { return 0 }
+        let (width, height) = (image.width, image.height)
+        guard width > 0, height > 0 else { return 0 }
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return 0 }
+        var colourful = 0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let channels = pixels[index..<index + 3]
+            if Int(channels.max()!) - Int(channels.min()!) > 60 { colourful += 1 }
+        }
+        return Double(colourful) / Double(width * height)
+    }
+
     /// FR-18: a row tapped while a sync is about to put a new thread above it opens the tapped row's thread.
     @MainActor
     func testATapDuringASyncOpensTheTappedThread() {

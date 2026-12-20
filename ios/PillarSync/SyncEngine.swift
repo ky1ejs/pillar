@@ -621,8 +621,11 @@ public actor SyncEngine {
             inlineImagesOwed = false
             do {
                 let result = try await fetch.run()
+                // Counts only: no message id, address, subject or filename.
                 if result.failed > 0 {
                     log.error("\(result.failed, privacy: .public) inline image fetches failed; the next sync tries again")
+                } else if result.fetched > 0 {
+                    log.info("Fetched \(result.fetched, privacy: .public) inline images ahead")
                 }
                 #if DEBUG
                 onInlineImagesRun?(result)

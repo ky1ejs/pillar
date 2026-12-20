@@ -177,4 +177,22 @@ struct FakeGmailSentLabel: View {
         }
     }
 }
+
+/// The element the UI tests read the fake Gmail's attachment fetches from: its label is `attachments=` and the
+/// message id of each `messages.attachments.get` request since the scenario began, in order, joined by commas
+/// (`FakeGmailServer.attachmentRequests`). The fixture mode answers a request as it arrives, so a test that sees one
+/// here knows its bytes are on their way to the cache. Read every quarter second, since the server isn't observable.
+struct FakeGmailAttachmentsLabel: View {
+    static let id = "fake-gmail-attachments"
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            Text("attachments=" + FakeGmailServer.attachmentRequests.joined(separator: ","))
+                .font(.system(size: 1))
+                .foregroundStyle(.clear)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier(Self.id)
+        }
+    }
+}
 #endif
