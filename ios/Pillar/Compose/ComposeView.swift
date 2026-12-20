@@ -5,8 +5,9 @@ import UniformTypeIdentifiers
 
 /// The compose sheet, for a new mail, a reply or a forward: From, To, Cc, Bcc, subject, attachments and a plain text
 /// body, with Send and Cancel. Files are attached from the system file importer and photos from the system photo
-/// picker, which runs outside the app and needs no photo library permission. Its logic is in `ComposeModel`. The sheet covers the mail under it, and the mail written in it is mail too: each field is black
-/// in a bug report's screenshot (`redactedMail()`).
+/// picker, which runs outside the app and needs no photo library permission. Its logic is in `ComposeModel`. The
+/// sheet covers the mail under it, and the mail written in it is mail too: each field is black in a bug report's
+/// screenshot (`redactedMail()`).
 struct ComposeView: View {
     @Bindable var model: ComposeModel
     /// Closes the sheet. The draft is already kept, or deleted, by then.
@@ -53,38 +54,46 @@ struct ComposeView: View {
                 .background(Color(uiColor: .systemGroupedBackground))
                 .zIndex(1) // over the form, whose rows can scroll up under the bar's edge
             Divider()
-            Form {
-                // At the top, so the keyboard never hides it.
-                if let message = model.statusMessage {
-                    Section {
-                        Label(message, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(Theme.error)
-                            .accessibilityIdentifier(ID.status)
+            ScrollViewReader { scroller in
+                Form {
+                    // At the top, so the keyboard never hides it, and scrolled to when it appears: a mail long enough
+                    // to scroll, as one with attachments is, would otherwise leave it out of sight above.
+                    if let message = model.statusMessage {
+                        Section {
+                            Label(message, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(Theme.error)
+                                .accessibilityIdentifier(ID.status)
+                        }
+                        .id(ID.status)
                     }
-                }
-                Section {
-                    fromRow
-                    recipients("To", text: $model.to, id: ID.to, field: .to)
-                    recipients("Cc", text: $model.cc, id: ID.cc, field: .cc)
-                    recipients("Bcc", text: $model.bcc, id: ID.bcc, field: .bcc)
-                    labelled("Subject") {
-                        TextField("Subject", text: $model.subject, prompt: Text(""))
-                            .focused($focus, equals: .subject)
-                            .accessibilityIdentifier(ID.subject)
+                    Section {
+                        fromRow
+                        recipients("To", text: $model.to, id: ID.to, field: .to)
+                        recipients("Cc", text: $model.cc, id: ID.cc, field: .cc)
+                        recipients("Bcc", text: $model.bcc, id: ID.bcc, field: .bcc)
+                        labelled("Subject") {
+                            TextField("Subject", text: $model.subject, prompt: Text(""))
+                                .focused($focus, equals: .subject)
+                                .accessibilityIdentifier(ID.subject)
+                                .redactedMail()
+                        }
+                    }
+                    attachmentsSection
+                    Section {
+                        TextField("Message", text: $model.body, selection: $bodySelection, axis: .vertical)
+                            .lineLimit(8...)
+                            .focused($focus, equals: .body)
+                            .accessibilityIdentifier(ID.body)
                             .redactedMail()
                     }
                 }
-                attachmentsSection
-                Section {
-                    TextField("Message", text: $model.body, selection: $bodySelection, axis: .vertical)
-                        .lineLimit(8...)
-                        .focused($focus, equals: .body)
-                        .accessibilityIdentifier(ID.body)
-                        .redactedMail()
+                .disabled(!model.isEditable)
+                .accessibilityIdentifier(ID.view)
+                .onChange(of: model.statusMessage) {
+                    guard model.statusMessage != nil else { return }
+                    withAnimation { scroller.scrollTo(ID.status, anchor: .top) }
                 }
             }
-            .disabled(!model.isEditable)
-            .accessibilityIdentifier(ID.view)
             .confirmationDialog("Keep this mail as a draft?", isPresented: $asksToKeep, titleVisibility: .visible) {
                 Button("Keep Draft") { onClose() }
                 Button("Discard Draft", role: .destructive) {
@@ -99,7 +108,9 @@ struct ComposeView: View {
         .interactiveDismissDisabled(model.hasContent || model.isSending)
         .onChange(of: model.status) { if model.status == .sent { onClose() } }
         .onAppear(perform: placeCursor)
-        .fileImporter(isPresented: $importsFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+        .fileImporter(
+            isPresented: $importsFile, allowedContentTypes: [.item], allowsMultipleSelection: true
+        ) { result in
             guard case .success(let urls) = result else { return }
             for url in urls { model.attachFile(at: url) }
         }

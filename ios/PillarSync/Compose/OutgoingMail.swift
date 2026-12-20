@@ -53,8 +53,8 @@ public struct OutgoingMail: Sendable, Hashable {
 extension OutgoingMail {
     /// Gmail's limit on a sent message, attachments and encoding included: 25 MB, counted as 25 MiB (26,214,400
     /// bytes) of the raw RFC 5322 message `MIMEBuilder` writes, so attachments count as their base64, a third
-    /// larger than the files. Gmail's help on attachments (support.google.com/mail/answer/6584) gives 25 MB as the
-    /// most a sent mail can carry.
+    /// larger than the files. Gmail's help on attachments gives 25 MB as the most a sent mail can carry; if Gmail
+    /// means 25,000,000 bytes, a mail between the two gets Gmail's 413, which the sender reports as too large.
     public static let maxMessageBytes = 25 * 1024 * 1024
 
     /// The fewest bytes a message carrying attachments of `attachmentSizes` bytes and `text` can take once
