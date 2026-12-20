@@ -20,6 +20,177 @@ struct SyncEngineTests {
         return (gmail, store, SyncEngine(client: gmail.client(), store: store, pageSize: pageSize))
     }
 
+    // MARK: Mail stored before the charset fixes (FR-27, PILLAR-151, decision 0064)
+
+    private static let garbled = "R\u{C3}\u{A9}sum\u{C3}\u{A9} attached"
+    private static let fixed = "R\u{E9}sum\u{E9} attached"
+
+    /// A store at v7, synced to history id 1, holding `garbled` as the text of each message, one per thread, as the
+    /// decoder before decision 0060 read UTF-8 labelled ISO-8859-1. Opening it runs v8.
+    private func legacyStore(_ messages: [(thread: String, message: String, inInbox: Bool)], in folder: URL) async throws -> MailStore {
+        let url = folder.appending(path: "Mail.sqlite")
+        let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try Schema.migrator.migrate(queue, upTo: Schema.v7)
+        try await queue.write { db in
+            for (thread, message, inInbox) in messages {
+                try db.execute(sql: "INSERT INTO thread (id, subject, isInInbox, messageCount) VALUES (?, 'Lunch', ?, 1)",
+                               arguments: [thread, inInbox])
+                try db.execute(sql: """
+                    INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                      toAddresses, ccAddresses, replyToAddresses)
+                    VALUES (?, ?, 0, '', 'Lunch', 'Ada Fernsby', 'ada@example.com', '[]', '[]', '[]')
+                    """, arguments: [message, thread])
+                if inInbox { try db.execute(sql: "INSERT INTO messageLabel (messageId, labelId) VALUES (?, 'INBOX')", arguments: [message]) }
+                try db.execute(sql: """
+                    INSERT INTO messagePart (messageId, partId, position, mimeType, filename, text, attachmentId, size)
+                    VALUES (?, '0', 0, 'text/plain', NULL, ?, NULL, 20)
+                    """, arguments: [message, Self.garbled])
+            }
+            try db.execute(sql: "INSERT INTO syncState (id, historyId) VALUES (1, '1')")
+        }
+        try queue.close()
+        return try MailStore(url: url)
+    }
+
+    /// Gmail's copy of a message: the UTF-8 bytes of `fixed` under an ISO-8859-1 label, which only the decoder after
+    /// decision 0060 reads as `fixed`.
+    private func addLegacy(_ gmail: FakeGmail, _ id: String, thread: String, minutes: Int, inInbox: Bool) {
+        gmail.add(id, thread: thread, minutes: minutes, labels: inInbox ? [Label.inboxID] : [],
+                  text: Self.fixed, textCharset: "ISO-8859-1", textBytes: Data(Self.fixed.utf8))
+    }
+
+    /// Runs `body` at `.userInitiated`, the priority of GRDB's own queues, as the app calls the store. At the default
+    /// priority, a synchronous read after an async write can wait on a connection handed back at that lower one,
+    /// which the Thread Performance Checker reports and `scripts/test-ios` fails on (decision 0065).
+    private func atUserInitiatedPriority(_ body: @escaping @Sendable () async throws -> Void) async throws {
+        try await Task.detached(priority: .userInitiated, operation: body).value
+    }
+
+    private func temporaryFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    private func text(_ store: MailStore, _ messageID: String) throws -> String? {
+        try store.bodyParts(messageID: messageID).first?.text
+    }
+
+    private func calls(_ gmail: FakeGmail, _ path: String) -> Int {
+        gmail.calls.filter { $0.path == path }.count
+    }
+
+    /// FR-27: a store holding bodies decoded before the charset fixes shows the right text afterwards, with no
+    /// sign-out, in the app's order: the full sync v8 owes, then the pass it starts. The sync stores the inbox's
+    /// mail afresh (m1); the pass fetches the rest once each, whatever its labels: mail out of the inbox (m2), and
+    /// mail the store still showed in the inbox that was archived elsewhere before the update (m4), which the
+    /// sync's reconcile takes out of the inbox with no new body. It keeps a message Gmail no longer has (m3) as it
+    /// was, text and search row are both fixed, and nothing is fetched twice.
+    @Test func mailDecodedBeforeTheCharsetFixesIsDecodedAgain() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try await legacyStore([
+            ("t1", "m1", true), ("t2", "m2", false), ("t3", "m3", false), ("t4", "m4", true),
+        ], in: folder)
+        let gmail = FakeGmail()
+        addLegacy(gmail, "m1", thread: "t1", minutes: 1, inInbox: true)
+        addLegacy(gmail, "m2", thread: "t2", minutes: 2, inInbox: false)
+        addLegacy(gmail, "m4", thread: "t4", minutes: 4, inInbox: false)  // archived elsewhere since the last sync
+        // m3 is gone from Gmail (404).
+        let engine = SyncEngine(client: gmail.client(), store: store)
+
+        #expect(try await engine.sync() == .full)
+        await engine.waitForRedecode()
+        #expect(try text(store, "m1") == Self.fixed)
+        #expect(try text(store, "m2") == Self.fixed)
+        #expect(try text(store, "m4") == Self.fixed)
+        #expect(try text(store, "m3") == Self.garbled)
+        #expect(try store.inboxThreadIDs() == ["t1"])
+        #expect(try Set(store.search("r\u{E9}sum\u{E9}", scope: .everythingStored).map(\.id)) == ["t1", "t2", "t4"])
+        // Each message is decoded again once: m1 by the sync's thread fetch, the rest by the pass.
+        #expect(calls(gmail, "messages/m1") == 0)
+        #expect(calls(gmail, "messages/m2") == 1 && calls(gmail, "messages/m4") == 1 && calls(gmail, "messages/m3") == 1)
+
+        // Done once: nothing is owed now, so the next sync's pass fetches nothing.
+        gmail.clearCalls()
+        #expect(try await engine.sync() == .incremental)
+        await engine.waitForRedecode()
+        #expect(!gmail.calls.contains { $0.path.hasPrefix("messages/") })
+    }
+
+    /// FR-27: the pass run before the full sync v8 owes has finished (the order the reviewer's probe used) fetches
+    /// nothing and leaves every message owed, so mail the sync's reconcile takes out of the inbox with no new body
+    /// (m4) is still fetched once, by the pass that sync starts.
+    @Test func aPassBeforeTheFullSyncWaitsForIt() async throws {
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let store = try await legacyStore([("t1", "m1", true), ("t2", "m2", false), ("t4", "m4", true)], in: folder)
+            let gmail = FakeGmail()
+            addLegacy(gmail, "m1", thread: "t1", minutes: 1, inInbox: true)
+            addLegacy(gmail, "m2", thread: "t2", minutes: 2, inInbox: false)
+            addLegacy(gmail, "m4", thread: "t4", minutes: 4, inInbox: false)
+            let engine = SyncEngine(client: gmail.client(), store: store)
+
+            try await engine.redecodeStoredText()
+            #expect(gmail.calls.isEmpty)
+            #expect(try text(store, "m2") == Self.garbled)
+
+            #expect(try await engine.sync() == .full)
+            await engine.waitForRedecode()
+            #expect(try ["m1", "m2", "m4"].map { try text(store, $0) } == [Self.fixed, Self.fixed, Self.fixed])
+            #expect(calls(gmail, "messages/m1") == 0 && calls(gmail, "messages/m2") == 1 && calls(gmail, "messages/m4") == 1)
+        }
+    }
+
+    /// FR-27: the pass is bounded and resumable. It works one batch per store transaction; one cut short by a
+    /// network failure keeps the batches it stored, and the next call carries on with the messages still owed
+    /// without fetching the stored ones again.
+    @Test func aPassCutShortCarriesOnWithTheMessagesLeft() async throws {
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let store = try await legacyStore([("t2", "m2", false), ("t3", "m3", false), ("t4", "m4", false)], in: folder)
+            let gmail = FakeGmail()
+            for (index, id) in ["2", "3", "4"].enumerated() {
+                addLegacy(gmail, "m\(id)", thread: "t\(id)", minutes: index, inInbox: false)
+            }
+            gmail.goOffline(paths: ["messages/m3"])
+            let engine = SyncEngine(client: gmail.client(), store: store, redecodeBatchSize: 1)
+
+            #expect(try await engine.sync() == .full)
+            await engine.waitForRedecode()
+            // Batches go in id order: m2 is stored, m3 fails on the network, and the pass stops before m4.
+            #expect(try ["m2", "m3", "m4"].map { try text(store, $0) } == [Self.fixed, Self.garbled, Self.garbled])
+            #expect(calls(gmail, "messages/m4") == 0)
+
+            gmail.goOnline()
+            try await engine.redecodeStoredText()
+            #expect(try ["m2", "m3", "m4"].map { try text(store, $0) } == [Self.fixed, Self.fixed, Self.fixed])
+            #expect(calls(gmail, "messages/m2") == 1)
+        }
+    }
+
+    /// Sign-out's `cancel()` stops the pass: a batch whose fetch was in flight stores nothing.
+    @Test func cancelStopsThePass() async throws {
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let store = try await legacyStore([("t2", "m2", false)], in: folder)
+            let gmail = FakeGmail()
+            addLegacy(gmail, "m2", thread: "t2", minutes: 2, inInbox: false)
+            let fetch = gmail.hold("messages/m2")
+            let engine = SyncEngine(client: gmail.client(), store: store)
+
+            #expect(try await engine.sync() == .full)
+            await fetch.arrived()
+            await engine.cancel()
+            fetch.open()
+            await engine.waitForRedecode()
+            #expect(try text(store, "m2") == Self.garbled)
+        }
+    }
+
     /// The invariant, checked against the fake's mailbox after a finished sync: the store shows in the inbox exactly
     /// the threads Gmail does, and each has every message Gmail has in it, with Gmail's labels, and a body for every
     /// message it shows.

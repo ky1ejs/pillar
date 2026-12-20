@@ -131,6 +131,64 @@ struct MigrationTests {
         #expect(try !MailStore.inMemory().hasSynced())
     }
 
+    /// FR-27 (PILLAR-151, decision 0064): a store at v7 holding mail decoded before the charset fixes opens with the
+    /// mail and its parts as they were, but with no history id and no unfinished full sync, so the next sync is a
+    /// full one that decodes each body afresh. A synced store still reads as synced; one that never synced doesn't.
+    @Test func aV7DatabaseOwesAFullSyncToDecodeItsTextAgain() throws {
+        func v7Store(historyID: String?, in folder: URL) throws -> URL {
+            let url = folder.appending(path: "\(UUID().uuidString).sqlite")
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: Schema.v7)
+            try queue.write { db in
+                try db.execute(sql: "INSERT INTO thread (id, subject, isInInbox, messageCount) VALUES ('t1', 'Lunch', 1, 1)")
+                try db.execute(sql: """
+                    INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                      toAddresses, ccAddresses, replyToAddresses)
+                    VALUES ('m1', 't1', 0, '', 'Lunch', 'Ada Fernsby', 'ada@example.com', '[]', '[]', '[]')
+                    """)
+                try db.execute(sql: """
+                    INSERT INTO messagePart (messageId, partId, position, mimeType, filename, text, attachmentId, size)
+                    VALUES ('m1', '0', 0, 'text/plain', NULL, 'R\u{C3}\u{A9}sum\u{C3}\u{A9}', NULL, 8),
+                           ('m1', '1', 1, 'image/png', 'logo.png', NULL, 'att-1', 120)
+                    """)
+                if let historyID {
+                    try db.execute(sql: "INSERT INTO syncState (id, historyId) VALUES (1, ?)", arguments: [historyID])
+                    try db.execute(sql: "INSERT INTO fullSyncProgress (id, startHistoryId, pageToken) VALUES (1, '40', 'p2')")
+                    try db.execute(sql: "INSERT INTO fullSyncListedThread (threadId) VALUES ('t1')")
+                }
+            }
+            try queue.close()
+            return url
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let synced = try MailStore(url: try v7Store(historyID: "42", in: folder))
+        #expect(try synced.historyID() == nil)
+        #expect(try synced.fullSyncProgress() == nil)
+        #expect(try synced.hasSynced())
+        #expect(try synced.reader.read(InboxThread.fetchInbox).map(\.id) == ["t1"])
+        #expect(try synced.bodyParts(messageID: "m1").map(\.attachmentID) == [nil, "att-1"])
+
+        // Every message holding a text part owes a new decoding. Sign-out's erase leaves none owed, so the pass
+        // doesn't run over the next account's mail.
+        func owed(_ store: MailStore) throws -> [String] {
+            try store.reader.read { try String.fetchAll($0, sql: "SELECT messageId FROM textRedecode") }
+        }
+        #expect(try owed(synced) == ["m1"])
+        try synced.eraseAll()
+        #expect(try owed(synced).isEmpty)
+
+        let neverSynced = try MailStore(url: try v7Store(historyID: nil, in: folder))
+        #expect(try !neverSynced.hasSynced())
+
+        // It runs once: a sync's history id survives the next open.
+        let url = try v7Store(historyID: "42", in: folder)
+        try MailStore(url: url).apply(SyncBatch(historyID: "50"))
+        #expect(try MailStore(url: url).historyID() == "50")
+    }
+
     @Test func reopeningAFileKeepsItsData() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

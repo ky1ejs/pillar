@@ -89,7 +89,7 @@ struct SendAsTests {
             try queue.close()
         }
         let store = try MailStore(url: url)
-        #expect(try store.historyID() == "42")
+        #expect(try store.historyID() == nil && store.hasSynced())  // v8 owes a full sync (decision 0064)
         #expect(try store.sendableAddresses().isEmpty)
         try store.replaceSendAs([Self.primary, Self.accepted, Self.pending])
         #expect(try store.sendableAddresses() == [Self.primary, Self.accepted])

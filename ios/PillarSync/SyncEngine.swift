@@ -56,6 +56,14 @@ public actor SyncEngine {
     /// The send-as refresh the last sync started, which runs beside the sync's result rather than inside it.
     private var sendAsRefresh: (id: Int, task: Task<Void, Never>)?
     private var refreshCount = 0
+    /// The pass that decodes stored mail again (decision 0064), which the last sync started, while it runs.
+    private var redecode: (id: Int, task: Task<Void, Never>)?
+    private var redecodeCount = 0
+    #if DEBUG
+    /// For tests: the last pass started, kept after it ends or `cancel()` drops it.
+    private var lastRedecode: Task<Void, Never>?
+    #endif
+    private let redecodeBatchSize: Int
     /// Bumped by `cancel()`, so a cancelled worker that is still unwinding leaves the next one's state alone.
     private var generation = 0
     /// For tests: told how many callers wait, for this pass and the next, each time one more asks. Nothing in the
@@ -76,14 +84,16 @@ public actor SyncEngine {
     ///   - pageSize: threads per `threads.list` page and records per `history.list` page; each page is one
     ///     store transaction.
     ///   - fetchConcurrency: how many thread or message fetches run at once.
+    ///   - redecodeBatchSize: messages per batch of `redecodeStoredText`, each one store transaction.
     ///   - labelRefreshInterval: an incremental sync lists the labels again every this many incremental syncs, and
     ///     on the first one this engine runs, so a renamed or deleted label shows within that bound. A label id the
     ///     last listing lacked, named in history, lists them at the end of that sync. A sync lists at most once,
     ///     with one `labels.list` call, always after its history replay (see `refreshLabels`).
     public init(
         client: GmailClient, store: MailStore, pageSize: Int = 100, fetchConcurrency: Int = 4,
-        labelRefreshInterval: Int = 10
+        labelRefreshInterval: Int = 10, redecodeBatchSize: Int = 50
     ) {
+        self.redecodeBatchSize = max(1, redecodeBatchSize)
         self.labelRefreshInterval = max(1, labelRefreshInterval)
         self.client = client
         self.store = store
@@ -110,9 +120,12 @@ public actor SyncEngine {
 
     /// Stops the running sync before its next store write, and fails every call waiting on it with
     /// `CancellationError`. The store keeps the pages already applied, with the history id or full sync progress
-    /// they stored. A `sync()` made after this starts a new pass, which continues from what the store holds.
+    /// they stored. A `sync()` made after this starts a new pass, which continues from what the store holds. It also
+    /// stops the pass that decodes stored mail again, which keeps the batches it stored (decision 0064).
     public func cancel() {
         sendAsRefresh?.task.cancel()
+        redecode?.task.cancel()
+        redecode = nil
         guard let worker else { return }
         worker.cancel()
         self.worker = nil
@@ -148,6 +161,7 @@ public actor SyncEngine {
         if let progress = try store.fullSyncProgress() {
             try await fullSync(resuming: progress)
             startSendAsRefresh()
+            startRedecode()
             return .full
         }
         if let historyID = try store.historyID() {
@@ -159,6 +173,7 @@ public actor SyncEngine {
                 try await incrementalSync(from: historyID)
                 if knownLabelIDs == nil || labelsOwed || syncsSinceLabels >= labelRefreshInterval { try await refreshLabels(bestEffort: true) }
                 startSendAsRefresh()
+                startRedecode()
                 return .incremental
             } catch GmailError.notFound {
                 // FR-32: Gmail no longer has history from this id. Only history.list throws notFound here:
@@ -167,6 +182,7 @@ public actor SyncEngine {
         }
         try await fullSync(resuming: nil)
         startSendAsRefresh()
+        startRedecode()
         return .full
     }
 
@@ -489,6 +505,58 @@ public actor SyncEngine {
         try Task.checkCancellation()
         try store.apply(batch)
     }
+
+    /// FR-27: fetches again, with `messages.get`, the stored mail migration v8 owes a new decoding (decision 0064)
+    /// that no sync has stored since, whatever its labels, and stores its parts and search row afresh. It does
+    /// nothing until the full sync v8 owes has finished: that sync stores the inbox's mail afresh, so each message is
+    /// fetched again once, by the sync or by this pass. Works in batches of `redecodeBatchSize`, each stored in one
+    /// transaction that takes its messages off the list, so a pass cut short, or one that fails on the network,
+    /// carries on with the messages still listed at the next call. A message Gmail answers 404 for is left as it is.
+    /// The engine starts it in the background after each sync (`startRedecode`); `cancel()` stops it.
+    func redecodeStoredText() async throws {
+        while true {
+            let ids = try await store.messagesToRedecode(limit: redecodeBatchSize)
+            if ids.isEmpty { return }
+            let client = client
+            let fetched = try await fetchEach(ids) { id in
+                try await ignoringNotFound { try await client.message(id: id) }
+            }
+            try Task.checkCancellation()
+            try await store.applyRedecoded(
+                Dictionary(fetched.map { ($0.id, $0.bodyParts) }, uniquingKeysWith: { _, last in last }), batch: ids)
+        }
+    }
+
+    /// Starts `redecodeStoredText` beside the sync's result, unless a pass is still running. A failed pass is logged
+    /// and tried again after the next sync. A sync that `cancel()` cut off starts none.
+    private func startRedecode() {
+        guard redecode == nil, !Task.isCancelled else { return }
+        redecodeCount += 1
+        let id = redecodeCount
+        // At GRDB's own priority, as `MailStore.fillSearchIndex` runs: its async `read` and `write` hand connections
+        // back at the calling task's priority, so from a lower one a main thread read could wait on it (decision 0065).
+        let task = Task(priority: .userInitiated) { await self.runRedecode(id) }
+        redecode = (id, task)
+        #if DEBUG
+        lastRedecode = task
+        #endif
+    }
+
+    private func runRedecode(_ id: Int) async {
+        defer { if redecode?.id == id { redecode = nil } }
+        do {
+            try await redecodeStoredText()
+        } catch {
+            Logger(subsystem: "pillar.sync", category: "redecode").error("Decoding stored mail again stopped; the next sync tries again")
+        }
+    }
+
+    #if DEBUG
+    /// For tests: waits for the last pass `startRedecode` started to end, cancelled or not.
+    func waitForRedecode() async {
+        await lastRedecode?.value
+    }
+    #endif
 
     /// Fetches each thread, pairing its id with the thread, or nil when Gmail answers 404.
     private func fetchThreads(

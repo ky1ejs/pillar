@@ -180,6 +180,44 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// The next batch of stored messages that `SyncEngine.redecodeStoredText` owes a fetch (decision 0064): up to
+    /// `limit` ids of messages migration v8 listed whose parts no sync has stored since, whatever their labels.
+    /// Empty while the full sync v8 owes hasn't finished (no history id, or a full sync's progress), since that sync
+    /// stores the inbox's mail afresh and takes it off the list, and empty when none is left.
+    public func messagesToRedecode(limit: Int) async throws -> [String] {
+        try await reader.read { db in
+            let fullSyncDone = try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM \(Schema.Table.syncState))
+                   AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.fullSyncProgress))
+                """) ?? false
+            guard fullSyncDone else { return [] }
+            return try String.fetchAll(db, sql: """
+                SELECT messageId FROM \(Schema.Table.textRedecode) ORDER BY messageId LIMIT ?
+                """, arguments: [limit])
+        }
+    }
+
+    /// Takes the messages of one batch of `messagesToRedecode` off the list, in one transaction: each in `parts` that
+    /// is still on it gets its parts stored afresh and its search row rebuilt; the rest of `batch` (gone from Gmail)
+    /// is left as it was. A message a sync stored meanwhile is already off the list and keeps the sync's parts.
+    public func applyRedecoded(_ parts: [String: [MessagePart]], batch: [String]) async throws {
+        try await writer.write { db in
+            for messageID in batch {
+                let owed = try Bool.fetchOne(db, sql: """
+                    SELECT EXISTS (SELECT 1 FROM \(Schema.Table.textRedecode) WHERE messageId = ?)
+                    """, arguments: [messageID]) ?? false
+                guard owed else { continue }
+                if let messageParts = parts[messageID] {
+                    try self.replaceBodyParts(messageParts, messageID: messageID, db)
+                    try SearchIndex.reindex(messageID: messageID, db)
+                } else {
+                    try db.execute(
+                        sql: "DELETE FROM \(Schema.Table.textRedecode) WHERE messageId = ?", arguments: [messageID])
+                }
+            }
+        }
+    }
+
     /// Messages per batch of `fillSearchIndex`. At the 4.5 ms an 80 KB newsletter took to turn to text on the mac
     /// studio, a batch of those takes under half a second there; most mail is much smaller.
     static let fillBatchSize = 100
@@ -242,7 +280,7 @@ public final class MailStore: Sendable {
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
-                Schema.Table.finishedSync,
+                Schema.Table.finishedSync, Schema.Table.textRedecode,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
@@ -473,8 +511,10 @@ public final class MailStore: Sendable {
         Array(repeating: "?", count: count).joined(separator: ", ")
     }
 
+    /// Also takes the message off migration v8's list of mail owed a new decoding: its parts are decoded afresh now.
     private func replaceBodyParts(_ parts: [MessagePart], messageID: String, _ db: Database) throws {
         try db.execute(sql: "DELETE FROM \(Schema.Table.messagePart) WHERE messageId = ?", arguments: [messageID])
+        try db.execute(sql: "DELETE FROM \(Schema.Table.textRedecode) WHERE messageId = ?", arguments: [messageID])
         for (position, part) in parts.enumerated() {
             try db.execute(sql: """
                 INSERT INTO \(Schema.Table.messagePart)
