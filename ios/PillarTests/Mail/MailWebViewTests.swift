@@ -107,6 +107,13 @@ struct MailHTMLTests {
         #expect(document.contains(#"<img src="https://a.example.com/r.png">"#))
     }
 
+    /// FR-25: cutting the mail's viewport tag can't join the halves of a tag into a pixel the filter never read.
+    @Test func aViewportTagSplicedIntoAnImgDoesNotHideAPixel() {
+        let document = MailHTML.document(
+            #"<im<meta name="viewport">g src="https://a.example.com/p.gif" width="1" height="1">"#, trackers: none)
+        #expect(!document.contains(#" src="https://a.example.com/p.gif""#), "\(document)")
+    }
+
     /// The rule list: everything with an authority blocked, https images let through, then each tracker host and
     /// its subdomains blocked again.
     @Test func theRulesBlockTrackersAfterLettingHTTPSImagesThrough() throws {

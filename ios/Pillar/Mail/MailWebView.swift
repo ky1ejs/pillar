@@ -57,11 +57,12 @@ enum MailHTML {
         """
 
     /// The document the web view loads for a mail's HTML: its likely tracking pixels taken out of loading
-    /// (`RemoteImages.filter`), and `head` first, so the policy is in force before any of the mail's own markup is
+    /// (`RemoteImages.filter`, run on the markup left once the viewport tags are cut, so a cut can't join halves the filter
+    /// read apart), and `head` first, so the policy is in force before any of the mail's own markup is
     /// parsed. A doctype stays first, so the mail keeps the mode it asked for. The mail's own viewport tags are taken
     /// out, so the app's wins and the page is always as wide as the view (decision 0060).
     static func document(_ html: String, trackers: TrackerHosts) -> String {
-        let html = withoutViewport(RemoteImages.filter(html, trackers: trackers))
+        let html = RemoteImages.filter(withoutViewport(html), trackers: trackers)
         let start = html.drop { $0.isWhitespace }
         if start.prefix(9).lowercased() == "<!doctype", let end = start.firstIndex(of: ">") {
             let after = start.index(after: end)
