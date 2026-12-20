@@ -53,7 +53,7 @@ final class ScriptedSyncer: MailSyncing {
 }
 
 /// A token for the fake Gmail, which ignores it.
-private struct FixedToken: AccessTokenProvider {
+struct FixedToken: AccessTokenProvider {
     func accessToken() async throws -> String { "fixture-token" }
 }
 
@@ -311,7 +311,7 @@ struct MailModelTests {
         #expect(thread.messages.map(\.id) == ["m1", "m2"])
         #expect(thread.messages.map { MessageText.body($0.bodyParts) } == [.plain("Are we still on for Friday?"), .html("<p>Count me <b>in</b>.</p>")])
         _ = ThreadView(model: thread).body
-        _ = MessageView(item: thread.messages[1], attachments: thread.attachments).body
+        _ = MessageView(item: thread.messages[1], attachments: thread.attachments, opener: thread.opener).body
     }
 
     /// FR-20: a reply is one more message in its thread's view, not a row of its own.

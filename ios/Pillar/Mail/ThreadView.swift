@@ -4,10 +4,15 @@ import SwiftUI
 
 /// One thread: its messages oldest first, each with sender, recipients, date and body (FR-20): HTML in a web view
 /// with scripts off and remote content blocked (FR-25, FR-26) and its inline images shown from the attachment cache
-/// (FR-27), plain text as text.
-/// Reads only the store, so a cached thread opens and reads offline (FR-34).
+/// (FR-27), plain text as text, and its attachments under it, each opened in Quick Look on a tap (FR-27).
+/// Reads only the store, so a cached thread opens and reads offline (FR-34); an attachment's bytes are fetched only
+/// when its row is tapped.
 struct ThreadView: View {
     @State var model: ThreadModel
+    /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
+    /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
+    @State private var previewCoversMail = false
+    @Environment(\.mailIsCovered) private var coveredFromAbove
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -31,13 +36,25 @@ struct ThreadView: View {
                     ForEach(model.messages) { item in
                         Divider()
                         // Black in a bug report's screenshot: sender, recipients and body are mail.
-                        MessageView(item: item, attachments: model.attachments).padding().redactedMail()
+                        MessageView(item: item, attachments: model.attachments, opener: model.opener)
+                            .padding()
+                            .redactedMail()
                     }
                 }
             }
         }
+        .environment(\.mailIsCovered, coveredFromAbove || previewCoversMail)
         .accessibilityIdentifier(ID.view(model.threadID))
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: Bindable(model.opener).preview) { preview in
+            // Black in a bug report's screenshot: the attachment is mail. The sheet sees the thread's own
+            // `mailIsCovered`, not `previewCoversMail`, so this mark stays on while the preview is up.
+            QuickLookPreview(url: preview.url) { model.opener.preview = nil }
+                .ignoresSafeArea()
+                .redactedMail()
+                .onSheetCovering { previewCoversMail = $0 }
+        }
+        .onChange(of: model.opener.preview) { if model.opener.preview == nil { previewCoversMail = false } }
     }
 }
 
@@ -46,6 +63,8 @@ struct MessageView: View {
     let item: ThreadMessage
     /// Where the message's inline images come from.
     let attachments: any AttachmentCaching
+    /// Opens the message's attachments.
+    let opener: AttachmentOpener
 
     var body: some View {
         let message = item.message
@@ -92,6 +111,7 @@ struct MessageView: View {
                     .padding(.top, 4)
                     .accessibilityIdentifier(ThreadView.ID.body(message.id))
             }
+            AttachmentListView(rows: AttachmentRow.rows(messageID: message.id, parts: item.bodyParts), opener: opener)
         }
     }
 }

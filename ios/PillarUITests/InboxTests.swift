@@ -82,6 +82,38 @@ final class InboxTests: XCTestCase {
         screenshot(app, "html-thread")
     }
 
+    /// FR-27 in the app: the receipt lists its attachments under its body, each with its name and size. A tap on
+    /// its image fetches it and opens it in Quick Look, titled with its name. (That an inline image isn't listed is
+    /// `AttachmentRowTests`.)
+    @MainActor
+    func testAnAttachmentListsAndOpensInQuickLook() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let row = element(app, "inbox-row-t-receipt")
+        XCTAssertTrue(row.appears(within: 15), "The receipt didn't reach the inbox")
+        row.tap()
+        let text = element(app, "attachment-m-receipt-1-1")
+        let image = element(app, "attachment-m-receipt-1-2")
+        XCTAssertTrue(text.appears(within: 10), "The receipt's text attachment isn't listed")
+        XCTAssertTrue(image.exists, "The receipt's image isn't listed")
+        XCTAssertTrue(text.label.contains("receipt.txt"), "Got: \(text.label)")
+        XCTAssertTrue(image.label.contains("voucher.png") && image.label.contains("bytes"), "Got: \(image.label)")
+        screenshot(app, "attachments")
+
+        image.tap()
+        let preview = element(app, "attachment-preview")
+        XCTAssertTrue(preview.appears(within: 10), "Quick Look didn't open")
+        let title = preview.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "voucher")).firstMatch
+        let titled = title.appears(within: 10)
+        // The image itself, which Quick Look shows once it has read the file.
+        let shown = preview.images.firstMatch.appears(within: 10)
+        screenshot(app, "attachment-preview")
+        XCTAssertTrue(titled, "Quick Look isn't titled with the file's name: \(preview.debugDescription)")
+        XCTAssertTrue(shown, "Quick Look shows no image: \(preview.debugDescription)")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(image.appears(within: 10), "The thread isn't back once the preview closed")
+    }
+
     /// FR-34 for HTML: a cached HTML thread opens and renders with the network down.
     @MainActor
     func testACachedHTMLThreadOpensOffline() {

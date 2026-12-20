@@ -282,14 +282,17 @@ final class MailModel {
 @Observable @MainActor
 final class ThreadModel {
     let threadID: String
-    /// Where the thread's inline images come from.
+    /// Where the thread's inline images and attachments come from.
     let attachments: any AttachmentCaching
+    /// Opens the thread's attachments, fetching each on its first tap.
+    let opener: AttachmentOpener
     private(set) var messages: [ThreadMessage] = []
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
 
     init(threadID: String, store: MailStore, attachments: any AttachmentCaching) {
         self.threadID = threadID
         self.attachments = attachments
+        opener = AttachmentOpener(cache: attachments)
         observation = MailStore.threadMessages(id: threadID).start(
             in: store.reader, scheduling: .immediate,
             onError: { error in
