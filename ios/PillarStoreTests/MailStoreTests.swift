@@ -171,6 +171,15 @@ struct MigrationTests {
         #expect(try synced.reader.read(InboxThread.fetchInbox).map(\.id) == ["t1"])
         #expect(try synced.bodyParts(messageID: "m1").map(\.attachmentID) == [nil, "att-1"])
 
+        // Every message holding a text part owes a new decoding. Sign-out's erase leaves none owed, so the pass
+        // doesn't run over the next account's mail.
+        func owed(_ store: MailStore) throws -> [String] {
+            try store.reader.read { try String.fetchAll($0, sql: "SELECT messageId FROM textRedecode") }
+        }
+        #expect(try owed(synced) == ["m1"])
+        try synced.eraseAll()
+        #expect(try owed(synced).isEmpty)
+
         let neverSynced = try MailStore(url: try v7Store(historyID: nil, in: folder))
         #expect(try !neverSynced.hasSynced())
 

@@ -227,15 +227,16 @@ enum Schema {
             try db.execute(sql: "DELETE FROM \(Table.syncState)")
             try db.execute(sql: "DELETE FROM \(Table.fullSyncProgress)")
             try db.execute(sql: "DELETE FROM \(Table.fullSyncListedThread)")
-            // The full sync fetches only inbox threads again. For the mail out of the inbox, which All Mail search
-            // still opens, one row (id 1) owes a pass after launch, `MailStore.redecodeStoredText`, which fetches
-            // those messages again. `afterRowid` is how far it got. Nothing here reads a message's parts.
-            try db.create(table: Table.textRedecode) { t in
-                t.primaryKey("id", .integer).check { $0 == 1 }
-                t.column("afterRowid", .integer).notNull().defaults(to: 0)
+            // The full sync fetches only the threads Gmail lists in the inbox again, so every message holding a
+            // decoded text part is listed here as owing a new decoding. Storing a message's parts afresh, by any
+            // sync, takes it off the list (`replaceBodyParts`), and a deleted message goes with it. Once the full
+            // sync is done, `SyncEngine.redecodeStoredText` fetches whatever is left, whatever its labels.
+            try db.create(table: Table.textRedecode, options: .withoutRowID) { t in
+                t.primaryKey("messageId", .text).references(Table.message, onDelete: .cascade)
             }
             try db.execute(sql: """
-                INSERT INTO \(Table.textRedecode) (id) SELECT 1 WHERE EXISTS (SELECT 1 FROM \(Table.message))
+                INSERT INTO \(Table.textRedecode) (messageId)
+                SELECT DISTINCT messageId FROM \(Table.messagePart) WHERE text IS NOT NULL
                 """)
         }
 
