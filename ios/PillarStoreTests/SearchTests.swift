@@ -338,7 +338,7 @@ struct SearchTests {
 // MARK: Migration and the fill after launch
 
 /// Mail stored before the index (a store written at v5) is indexed after launch by `MailStore.fillSearchIndex`, not
-/// by the migration (migration v7, decision 0056, PILLAR-149).
+/// by the migration (migration v7, decision 0059, PILLAR-149).
 @Suite(.timeLimit(.minutes(1)))
 struct SearchFillTests {
     private func temporaryFolder() throws -> URL {
@@ -459,7 +459,7 @@ struct SearchFillTests {
 
     /// FR-28 and FR-29: once the fill after launch finishes, mail stored before the index is found, the inbox thread
     /// by the default search and the archived thread only with everything stored, plain and HTML bodies alike.
-    @Test func FR28_FR29_mailStoredBeforeTheIndexIsFoundInBothScopesOnceTheFillFinishes() throws {
+    @Test func FR28_FR29_mailStoredBeforeTheIndexIsFoundInBothScopesOnceTheFillFinishes() async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "Mail.sqlite")
@@ -468,7 +468,7 @@ struct SearchFillTests {
         let store = try MailStore(url: url)
         // Until the fill runs, nothing stored before the index is found.
         #expect(try store.search("creosote").isEmpty)
-        try store.fillSearchIndex()
+        try await store.fillSearchIndex()
 
         #expect(try store.search("creosote").map(\.id) == ["t1"])
         #expect(try store.search("sam tester").map(\.id) == ["t1"])
@@ -483,7 +483,7 @@ struct SearchFillTests {
         let after = try counts(store.reader)
         #expect(after.index == 3 && after.distinct == 3 && after.messages == 3 && !after.owed)
         // A second fill does nothing, and the index keeps in step from here.
-        try store.fillSearchIndex()
+        try await store.fillSearchIndex()
         #expect(try counts(store.reader).index == 3)
         try store.apply(SyncBatch(deletedMessageIDs: ["m1"]))
         #expect(try store.search("creosote").isEmpty)
@@ -491,7 +491,7 @@ struct SearchFillTests {
 
     /// A fill stopped partway, as when the app is killed, keeps the batches it wrote; with the store closed and opened
     /// again, the next fill carries on and ends with exactly one index row per message.
-    @Test func anInterruptedFillCarriesOnAfterReopeningAndEndsWithOneRowPerMessage() throws {
+    @Test func anInterruptedFillCarriesOnAfterReopeningAndEndsWithOneRowPerMessage() async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "Mail.sqlite")
@@ -502,10 +502,10 @@ struct SearchFillTests {
             _ = try MailStore(url: url)
             // One batch of the fill, then it stops: what `fillSearchIndex` writes first, for the lowest rowids.
             let pool = try DatabasePool(path: url.path(percentEncoded: false))
-            let rows = try pool.read { db in
+            let rows = try await pool.read { db in
                 try SearchIndex.pendingRows(after: .min, limit: MailStore.fillBatchSize, db)
             }
-            try pool.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
+            try await pool.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
             let partway = try counts(pool)
             #expect(partway.index == MailStore.fillBatchSize && partway.messages == 250 && partway.owed)
             try pool.close()
@@ -513,7 +513,7 @@ struct SearchFillTests {
 
         let reopened = try MailStore(url: url)
         #expect(try counts(reopened.reader).index == MailStore.fillBatchSize)
-        try reopened.fillSearchIndex()
+        try await reopened.fillSearchIndex()
         let after = try counts(reopened.reader)
         #expect(after.index == 250 && after.distinct == 250 && after.messages == 250 && !after.owed)
         // Every message's row is its own: each issue number finds its one thread.
@@ -524,7 +524,7 @@ struct SearchFillTests {
 
     /// Mail that `apply` writes while the fill is owed, even between a batch's read and its write, is indexed once,
     /// from what `apply` wrote: the fill skips a message that has a row or is gone.
-    @Test func mailAppliedDuringTheFillIsIndexedOnce() throws {
+    @Test func mailAppliedDuringTheFillIsIndexedOnce() async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "Mail.sqlite")
@@ -533,7 +533,7 @@ struct SearchFillTests {
 
         // The fill works out a batch...
         let pool = try DatabasePool(path: url.path(percentEncoded: false))
-        let rows = try pool.read { db in try SearchIndex.pendingRows(after: .min, limit: 10, db) }
+        let rows = try await pool.read { db in try SearchIndex.pendingRows(after: .min, limit: 10, db) }
         #expect(rows.map(\.messageID) == (0..<10).map { "m\($0)" })
 
         // ...then, before it writes, a sync rewrites a message in that batch and one after it, deletes one in it, and
@@ -550,9 +550,9 @@ struct SearchFillTests {
             ]))
         #expect(try counts(store.reader).index == 3)
 
-        try pool.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
+        try await pool.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
         try pool.close()
-        try store.fillSearchIndex()
+        try await store.fillSearchIndex()
 
         let after = try counts(store.reader)
         #expect(after.messages == 20)
@@ -568,7 +568,7 @@ struct SearchFillTests {
 
     /// A store that ran v6 when v6 still filled the index (every message has a row) gets v7's marker if it holds
     /// mail; the fill then finds nothing to write and clears it.
-    @Test func aStoreAlreadyIndexedByV6NeedsNoFill() throws {
+    @Test func aStoreAlreadyIndexedByV6NeedsNoFill() async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "Mail.sqlite")
@@ -577,7 +577,7 @@ struct SearchFillTests {
             let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
             try Schema.migrator.migrate(queue, upTo: Schema.v6)
             // As v6 did before PILLAR-149.
-            try queue.write { db in
+            try await queue.write { db in
                 for id in try String.fetchAll(db, sql: "SELECT id FROM message") {
                     try SearchIndex.reindex(messageID: id, db)
                 }
@@ -586,7 +586,7 @@ struct SearchFillTests {
         }
         let store = try MailStore(url: url)
         #expect(try counts(store.reader).owed)
-        try store.fillSearchIndex()
+        try await store.fillSearchIndex()
         let after = try counts(store.reader)
         #expect(after.index == 3 && after.distinct == 3 && !after.owed)
         #expect(try store.search("creosote").map(\.id) == ["t1"])

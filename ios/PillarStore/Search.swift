@@ -10,7 +10,7 @@ public enum SearchScope: Sendable, Hashable {
     case everythingStored
 }
 
-/// The full-text index over stored mail (migrations v6 and v7, decision 0056): one row per message, in the FTS5 table
+/// The full-text index over stored mail (migrations v6 and v7, decisions 0056 and 0059): one row per message, in FTS5
 /// `messageSearch`, whose rowid is the message row's rowid. Its columns are the subject, the sender's name and
 /// address, the To and Cc names and addresses, and the body text: the `text/plain` parts and the `text/html`
 /// parts turned to text (`HTMLText`). Attachments are never indexed.
@@ -43,11 +43,11 @@ enum SearchIndex {
         try db.create(index: "thread_on_lastMessageDate_id", on: Schema.Table.thread, columns: ["lastMessageDate", "id"])
     }
 
-    /// What migration v6, which can't change once shipped, does for the mail stored before it: it starts the new
-    /// table empty and indexes nothing. v6 once indexed every stored message here, on the thread that opens the store
-    /// at launch, which for a few thousand HTML mails could outlast the launch watchdog (PILLAR-149). Migration v7
-    /// now records the fill as owed (`Schema.Table.searchIndexFill`), and `fill` does it after launch, off the main
-    /// thread. The name is the one v6 calls.
+    /// Indexes nothing: empties the table, which is new and empty when migration v6 runs. Don't call it to index
+    /// mail; `MailStore.fillSearchIndex` does that. It keeps the name v6, which can't change once shipped, calls:
+    /// v6 once indexed every stored message here, on the thread that opens the store at launch, which for a few
+    /// thousand HTML mails could outlast the launch watchdog (PILLAR-149, decision 0059). Migration v7 now records
+    /// the fill as owed (`Schema.Table.searchIndexFill`), and `MailStore.fillSearchIndex` does it after launch.
     static func indexAll(_ db: Database) throws {
         try db.execute(sql: "DELETE FROM \(table)")
     }

@@ -200,6 +200,8 @@ enum Schema {
             // index (`SearchIndex.indexAll` says why); `MailStore.fillSearchIndex` does, after launch, and deletes
             // the row when every message has one. A store that ran v6 when it still filled the index gets the row too
             // if it holds mail, and the fill's one pass finds nothing to do. Nothing here reads a message's parts.
+            // v6's own comment, "filled here for the mail stored before it", is out of date: v6 fills nothing now
+            // (decision 0059).
             try db.create(table: Table.searchIndexFill) { t in
                 t.primaryKey("id", .integer).check { $0 == 1 }
             }

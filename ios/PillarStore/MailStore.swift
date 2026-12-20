@@ -147,20 +147,22 @@ public final class MailStore: Sendable {
     /// read transaction, which doesn't hold up `apply`, and written in a write transaction of their own, which skips
     /// a message `apply` has indexed, changed or deleted meanwhile. So a fill that stops partway, the app killed or
     /// the store closed, keeps what it wrote, and the next one carries on with the messages still without a row.
-    /// Search answers from what is indexed so far.
-    public func fillSearchIndex() throws {
-        guard try reader.read(SearchIndex.fillIsOwed) else { return }
+    /// Search answers from what is indexed so far. Every transaction runs on GRDB's own queues through its async
+    /// `read` and `write`, so the calling task suspends meanwhile and holds no cooperative thread.
+    public func fillSearchIndex() async throws {
+        guard try await reader.read(SearchIndex.fillIsOwed) else { return }
         var after = Int64.min
         while true {
-            let rows = try reader.read { db in
-                try SearchIndex.pendingRows(after: after, limit: Self.fillBatchSize, db)
+            let cursor = after
+            let rows = try await reader.read { db in
+                try SearchIndex.pendingRows(after: cursor, limit: Self.fillBatchSize, db)
             }
             if let last = rows.last {
-                try writer.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
+                try await writer.write { db in try SearchIndex.writeIfStillMissing(rows, db) }
                 after = last.rowID
                 continue
             }
-            if try writer.write(SearchIndex.finishFillIfDone) { return }
+            if try await writer.write(SearchIndex.finishFillIfDone) { return }
             // A message below the cursor still lacks a row, which only a write that skipped `SearchIndex` leaves:
             // one more pass from the start, and no more, so such a write can't keep the fill going for ever.
             guard after != Int64.min else { return }
