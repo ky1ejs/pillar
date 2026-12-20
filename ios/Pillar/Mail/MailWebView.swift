@@ -69,12 +69,13 @@ enum MailHTML {
         """
 
     /// The app's script, run in its own world once the mail's markup is parsed, which holds each image's declared box
-    /// whether or not the image has loaded (decision 0068). A width and height in pixels, from the image's inline
-    /// style or its attributes, become its `aspect-ratio`, with no `auto`, so the image's real shape can't replace
-    /// the declared one when it loads; an inline height in pixels gives way to `height:auto`, so the box keeps that
-    /// shape when it is scaled down to the page. The image fills its box, as Safari draws it. An image that declares
-    /// a height but no width is drawn at its own shape inside its box (`object-fit:contain`), since the page's width
-    /// caps the box's width. A mail's own `aspect-ratio` or `object-fit` stays. It reaches the DOM through the
+    /// whether or not the image has loaded (decision 0068). A width and height in pixels, each from the image's
+    /// inline style or its attributes in any mix, become its `aspect-ratio`, with no `auto`, so the image's real shape
+    /// can't replace the declared one when it loads; the declared height gives way to `height:auto`, unless a rule
+    /// of the mail's sets another, so the box keeps that shape when it is scaled down to the page. The image fills
+    /// its box, as Safari draws it. An image that declares a height but no width, and gets none from the mail's
+    /// rules, is drawn at its own shape inside its box (`object-fit:contain`), since the page's width caps the box's
+    /// width. A mail's own `aspect-ratio` or `object-fit` stays. It reaches the DOM through the
     /// prototypes, so a mail's `id` or `name` can't stand in for anything it uses.
     static let heldImages = """
         (() => {
@@ -86,6 +87,13 @@ enum MailHTML {
             const number = match ? parseFloat(match[1]) : 0;
             return number > 0 ? number : null;
           };
+          // Whether no rule of the mail's sets the image's width: a width attribute, which every rule beats, stays.
+          const autoWidth = (image) => {
+            Element.prototype.setAttribute.call(image, 'width', '1');
+            const auto = getComputedStyle(image).width === '1px';
+            Element.prototype.removeAttribute.call(image, 'width');
+            return auto;
+          };
           for (const image of Array.from(images)) {
             const style = Reflect.get(HTMLElement.prototype, 'style', image);
             const computed = getComputedStyle(image);
@@ -95,10 +103,12 @@ enum MailHTML {
             if (width && height) {
               if (inlineHeight && !pixels(inlineHeight) && inlineHeight !== 'auto') { continue; }
               if (!computed.aspectRatio.startsWith('auto')) { continue; }
+              // Still the declared height, so no rule of the mail's sets another: it gives way to the ratio.
+              const declared = Math.abs(parseFloat(computed.height) - height) < 0.5;
               style.setProperty('aspect-ratio', width + ' / ' + height);
-              if (pixels(inlineHeight)) { style.setProperty('height', 'auto'); }
+              if (declared) { style.setProperty('height', 'auto'); }
             } else if (height && !style.getPropertyValue('width') && attribute(image, 'width') === null
-                       && computed.objectFit === 'fill') {
+                       && computed.objectFit === 'fill' && autoWidth(image)) {
               style.setProperty('object-fit', 'contain');
             }
           }
@@ -242,9 +252,17 @@ enum MailHeight {
           // The node before the marker, past whitespace and comments. Only a block's bottom margin can collapse with
           // the body's: after text or an inline element, the gap above the marker is the line itself.
           let previous = Reflect.get(Node.prototype, 'previousSibling', end);
-          while (previous && (Reflect.get(Node.prototype, 'nodeType', previous) === 8
-                 || (Reflect.get(Node.prototype, 'nodeType', previous) === 3
-                     && !/\\S/.test(Reflect.get(CharacterData.prototype, 'data', previous))))) {
+          // An element that makes no box in the flow (`display:none`, such as a `<style>`, floated or positioned)
+          // ends no collapse, so it is passed over too.
+          const passed = (node) => {
+            const type = Reflect.get(Node.prototype, 'nodeType', node);
+            if (type === 8) { return true; }
+            if (type === 3) { return !/\\S/.test(Reflect.get(CharacterData.prototype, 'data', node)); }
+            if (type !== 1) { return false; }
+            const style = getComputedStyle(node);
+            return style.display === 'none' || style.float !== 'none' || ['absolute', 'fixed'].includes(style.position);
+          };
+          while (previous && passed(previous)) {
             previous = Reflect.get(Node.prototype, 'previousSibling', previous);
           }
           const flow = previous && Reflect.get(Node.prototype, 'nodeType', previous) === 1

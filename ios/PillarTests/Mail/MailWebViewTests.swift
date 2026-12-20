@@ -483,9 +483,10 @@ struct MailWebPageTests {
     }
 
     /// The view is as tall as the page however the mail ends: in text after a block, in a line break, in an inline
-    /// element, or in a block whose margin collapses with the body's.
+    /// element, in a block whose margin collapses with the body's, or in an element that makes no box after one.
     @Test(arguments: ["<p>One</p>Trailing text", "Hi<br>there", "<p>One</p><span>Inline</span>",
-                      "<p>One</p><p>Two</p>", "<p>One</p>Trailing text<!-- end -->\n"])
+                      "<p>One</p><p>Two</p>", "<p>One</p>Trailing text<!-- end -->\n",
+                      #"<p>One</p><div style="display:none">x</div>"#, "<p>One</p><style>p{color:#333}</style>"])
     func theWebViewIsAsTallAsAMailEndingIn(html: String) async throws {
         let host = try Host()
         defer { host.close() }
@@ -938,14 +939,16 @@ extension MailWebPageTests {
     /// when it arrives. The image's part (a 160 by 48 logo) is held until the test releases it, as a slow host holds
     /// a response; the mail's first paragraph and the page's height are the same before and after. A width and
     /// height in pixels, from attributes or an inline style, keep their declared shape, scaled down to the cell, 334
-    /// wide (560 by 168 becomes 334 by 100.2), also when the logo's own shape differs (300 by 300 stays 300 by 300,
-    /// 560 by 300 becomes 334 by 178.9). A percent width keeps the height the mail declared, and a height alone
-    /// keeps it with the logo drawn at its own shape inside the box.
+    /// wide (560 by 168 becomes 334 by 100.2), in any mix of the two, also when the logo's own shape differs (300 by
+    /// 300 stays 300 by 300, 560 by 300 becomes 334 by 178.9): the same shape an ordinary web view gives the markup.
+    /// A percent width keeps the height the mail declared, and a height alone keeps it with the logo drawn at its
+    /// own shape inside the box.
     @Test(arguments: zip([
         #"width="560" height="168""#, #"width="100%" height="168""#, #"height="168""#, #"style="height:168px""#,
         #"style="width:560px;height:168px""#, #"width="560" height="168" style="display:block;width:100%""#,
         #"width="300" height="300""#, #"width="560" height="300""#, #"style="width:300px;height:300px""#,
-    ], [100.2, 168, 168, 168, 100.2, 100.2, 300, 178.9, 300]))
+        #"style="width:560px" height="168""#, #"width="560" style="height:168px""#,
+    ], [100.2, 168, 168, 168, 100.2, 100.2, 300, 178.9, 300, 100.2, 100.2]))
     func anImagesSpaceIsHeldBeforeItLoads(banner: String, height: Double) async throws {
         let host = try Host()
         defer { host.close() }
@@ -980,6 +983,34 @@ extension MailWebPageTests {
         #expect(abs(before.box("first").top - after.box("first").top) < 0.5,
                 "The text moved from \(before.box("first").top) to \(after.box("first").top)")
         #expect(abs(heightBefore - heights.last) < 1, "Height \(heightBefore), then \(heights.last)")
+        // A width and height in pixels keep the shape an ordinary web view draws, which doesn't cap the width.
+        if !banner.contains("%"), banner.contains("width"), banner.contains("height") {
+            let safari = try await Self.reference(Self.notification(banner: banner), in: host).box("banner")
+            for (when, app) in [("before", before.box("banner")), ("after", after.box("banner"))] {
+                #expect(abs(app.width / app.height - safari.width / safari.height) < 0.01,
+                        "Banner \(when) it loaded: \(app), Safari \(safari)")
+            }
+        }
+    }
+
+    /// FR-27: an image that declares a height alone but gets its width from the mail's own `<style>` fills that
+    /// box, as an ordinary web view draws it: the width isn't the page's to cap, so the logo isn't drawn inside it.
+    @Test func anImageSizedByTheMailsStyleFillsItsBox() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let cache = CountingCache(remote: ["2": logoPNG])
+        let page = MailWebPage(
+            open: { _ in },
+            images: MailImages(messageID: InlineFixture.messageID, parts: InlineFixture.parts, cache: cache))
+        host.show(page.webView)
+        let html = Self.notification(banner: #"height="168""#)
+            .replacingOccurrences(of: "</style>", with: "#banner { width: 200px; }\n</style>")
+        try await page.load(html)
+        let app = try await Self.layout(of: page.webView)
+        let safari = try await Self.reference(html, in: host)
+        #expect(app.fit == "fill" && safari.fit == "fill", "object-fit \(app.fit ?? "none")")
+        #expect(abs(app.box("banner").width - 200) < 0.5 && abs(app.box("banner").height - 168) < 0.5,
+                "Banner \(app.box("banner")), Safari \(safari.box("banner"))")
     }
 
     /// FR-27: a mail that sets no font shows in the system font, and one that sets its own keeps it: mail 18 as it
