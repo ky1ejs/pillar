@@ -115,6 +115,7 @@ struct PillarApp: App {
                         if uiTestScenarios != nil {
                             StubReportLabel(stub: .shared)
                             FakeGmailSentLabel()
+                            FakeGmailAttachmentsLabel()
                         }
                     }
                 }

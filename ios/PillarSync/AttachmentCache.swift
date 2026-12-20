@@ -19,6 +19,15 @@ public protocol AttachmentCaching: Sendable {
     /// beside the cache's file, while the cache still protects that file from eviction.
     func file(messageID: String, partID: String, filename: String?, mimeType: String) async throws -> URL
 
+    /// Of `parts`, those with no file on disk yet, in their order. For sync's fetch ahead of inline images
+    /// (`InlineImageFetch`). Reads the disk only; a fetch under way isn't on disk yet.
+    func partsNotOnDisk(_ parts: [PartKey]) async -> [PartKey]
+
+    /// Puts the part's bytes on disk if they aren't there yet, as `file(messageID:partID:)` would, joining a fetch
+    /// of the part already under way. Unlike a request, it doesn't count as opening the part: a file already on
+    /// disk is left as it is. Throws what `file(messageID:partID:)` throws.
+    func prefetch(messageID: String, partID: String) async throws
+
     /// Removes the files of every message the store no longer holds.
     func removeFilesOfDeletedMessages() async throws
 
@@ -26,6 +35,19 @@ public protocol AttachmentCaching: Sendable {
     /// file. A request that was waiting on such a fetch throws `CancellationError`, whatever the transport threw.
     func removeAllFiles() async throws
 }
+
+#if DEBUG
+/// Debug builds only, where the fakes are: the live cache has its own, and Release has no other cache.
+extension AttachmentCaching {
+    /// For caches that don't keep files on disk between requests, such as the fake: every part.
+    public func partsNotOnDisk(_ parts: [PartKey]) async -> [PartKey] { parts }
+
+    /// For caches that don't keep files on disk between requests, such as the fake: a request.
+    public func prefetch(messageID: String, partID: String) async throws {
+        _ = try await file(messageID: messageID, partID: partID)
+    }
+}
+#endif
 
 /// Internal until a caller outside PillarSync tells these errors apart, such as PILLAR-125's attachment list.
 enum AttachmentError: Error, Sendable, Equatable {
@@ -153,6 +175,22 @@ actor AttachmentCache: AttachmentCaching {
         lastHandedOut = key
         // Nothing suspends between the fetch's result and the link, and the part is pinned throughout.
         return try AttachmentFileName.link(url, filename: filename, mimeType: mimeType)
+    }
+
+    func partsNotOnDisk(_ parts: [PartKey]) -> [PartKey] {
+        parts.filter { part in
+            !FileManager.default.fileExists(
+                atPath: fileURL(Key(messageID: part.messageID, partID: part.partID)).path(percentEncoded: false))
+        }
+    }
+
+    func prefetch(messageID: String, partID: String) async throws {
+        let key = Key(messageID: messageID, partID: partID)
+        // Not an open: a file on disk keeps its last-opened date, which eviction goes by (decision 0058).
+        if FileManager.default.fileExists(atPath: fileURL(key).path(percentEncoded: false)) { return }
+        // Unpinned once written: the file is an inline image of inbox mail, which eviction keeps while its thread
+        // is in the inbox, and may evict like any other once it has left.
+        _ = try await fetchedFile(key)
     }
 
     /// `fetchedFile`, then (Debug, for tests) the `afterFetch` hook, which stands in for whatever could run between a

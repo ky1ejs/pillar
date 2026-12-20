@@ -149,6 +149,17 @@ public struct SendAsAddress: Sendable, Hashable, Identifiable {
     }
 }
 
+/// A stored message's part, named by the message's id and Gmail's `partId`.
+public struct PartKey: Sendable, Hashable {
+    public var messageID: String
+    public var partID: String
+
+    public init(messageID: String, partID: String) {
+        self.messageID = messageID
+        self.partID = partID
+    }
+}
+
 /// One MIME part of a fetched message body. Bodies are fetched after headers, so a message may have none yet.
 public struct MessagePart: Sendable, Hashable {
     /// Gmail's `partId`, such as `0` or `1.2`.

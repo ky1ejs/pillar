@@ -144,8 +144,11 @@ enum AppEnvironment {
         // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system
         // empties the temporary one.
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
+        // The sync fetches inbox mail's inline images ahead into the same cache the thread view reads, so a message
+        // opened while its image is on the way joins that fetch (decision 0071).
         return MailModel(
-            store: store, syncer: SyncEngine(client: client, store: store), attachments: attachments,
+            store: store, syncer: SyncEngine(client: client, store: store, attachments: attachments),
+            attachments: attachments,
             sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draftURL),
             gmailSearch: GmailThreadSearch(client: client, store: store),
             threadFetcher: ThreadFetcher(client: client, store: store))

@@ -28,6 +28,13 @@ import PillarStore
 ///   Until then each page stores its progress instead (start history id, next page token, listed thread ids), and
 ///   the next sync continues that full sync from its next page. The end-of-listing reconcile counts every page the
 ///   full sync committed, in any run, and the replay from the start history id covers changes made between runs.
+///
+/// **What the inbox promise covers** (FR-34, PILLAR-D46 B, decision 0071). An inbox thread reads whole offline: its
+/// messages' text, and each inline image its HTML shows of at most 5 MB (`InlineImageFetch.maxSize`), not its
+/// attachments, which are fetched on a tap, nor a larger image, fetched when its message opens. The text is stored by
+/// the sync itself. The images come after: once the sync has stored its mail and answered, a background fetch puts
+/// each one not yet on disk into the attachment cache, through the cache the app opens messages with, so the
+/// threads show before their images are in. A failed image doesn't fail the sync; the next sync tries it again.
 public actor SyncEngine {
     public enum Outcome: Sendable, Equatable {
         case full
@@ -64,6 +71,24 @@ public actor SyncEngine {
     private var lastRedecode: Task<Void, Never>?
     #endif
     private let redecodeBatchSize: Int
+    /// Where the inline images of inbox mail go once fetched ahead (`InlineImageFetch`); nil fetches none.
+    private let attachments: (any AttachmentCaching)?
+    /// The fetch ahead of inline images the last sync started, while it runs.
+    private var inlineImages: (id: Int, task: Task<Void, Never>)?
+    private var inlineImagesCount = 0
+    /// Set when a sync ends while a fetch ahead runs: that fetch runs once more when it ends, for what the sync stored.
+    private var inlineImagesOwed = false
+    #if DEBUG
+    /// For tests: the last fetch ahead started, kept after it ends or `cancel()` drops it.
+    private var lastInlineImages: Task<Void, Never>?
+    /// For tests: told what each run of the fetch ahead did.
+    private var onInlineImagesRun: (@Sendable (InlineImageFetch.Result) -> Void)?
+
+    /// For tests, which build Debug: sets what `onInlineImagesRun` describes.
+    func setObserver(inlineImagesRun: (@Sendable (InlineImageFetch.Result) -> Void)?) {
+        onInlineImagesRun = inlineImagesRun
+    }
+    #endif
     /// Bumped by `cancel()`, so a cancelled worker that is still unwinding leaves the next one's state alone.
     private var generation = 0
     /// For tests: told how many callers wait, for this pass and the next, each time one more asks. Nothing in the
@@ -85,14 +110,17 @@ public actor SyncEngine {
     ///     store transaction.
     ///   - fetchConcurrency: how many thread or message fetches run at once.
     ///   - redecodeBatchSize: messages per batch of `redecodeStoredText`, each one store transaction.
+    ///   - attachments: the cache the inline images of inbox mail are fetched into after each sync, the one the app
+    ///     opens messages through; nil fetches none.
     ///   - labelRefreshInterval: an incremental sync lists the labels again every this many incremental syncs, and
     ///     on the first one this engine runs, so a renamed or deleted label shows within that bound. A label id the
     ///     last listing lacked, named in history, lists them at the end of that sync. A sync lists at most once,
     ///     with one `labels.list` call, always after its history replay (see `refreshLabels`).
     public init(
         client: GmailClient, store: MailStore, pageSize: Int = 100, fetchConcurrency: Int = 4,
-        labelRefreshInterval: Int = 10, redecodeBatchSize: Int = 50
+        labelRefreshInterval: Int = 10, redecodeBatchSize: Int = 50, attachments: (any AttachmentCaching)? = nil
     ) {
+        self.attachments = attachments
         self.redecodeBatchSize = max(1, redecodeBatchSize)
         self.labelRefreshInterval = max(1, labelRefreshInterval)
         self.client = client
@@ -121,11 +149,15 @@ public actor SyncEngine {
     /// Stops the running sync before its next store write, and fails every call waiting on it with
     /// `CancellationError`. The store keeps the pages already applied, with the history id or full sync progress
     /// they stored. A `sync()` made after this starts a new pass, which continues from what the store holds. It also
-    /// stops the pass that decodes stored mail again, which keeps the batches it stored (decision 0064).
+    /// stops the pass that decodes stored mail again, which keeps the batches it stored (decision 0064), and the fetch
+    /// ahead of inline images, which starts no more fetches (decision 0071).
     public func cancel() {
         sendAsRefresh?.task.cancel()
         redecode?.task.cancel()
         redecode = nil
+        inlineImages?.task.cancel()
+        inlineImages = nil
+        inlineImagesOwed = false
         guard let worker else { return }
         worker.cancel()
         self.worker = nil
@@ -162,6 +194,7 @@ public actor SyncEngine {
             try await fullSync(resuming: progress)
             startSendAsRefresh()
             startRedecode()
+            startInlineImageFetch()
             return .full
         }
         if let historyID = try store.historyID() {
@@ -174,6 +207,7 @@ public actor SyncEngine {
                 if knownLabelIDs == nil || labelsOwed || syncsSinceLabels >= labelRefreshInterval { try await refreshLabels(bestEffort: true) }
                 startSendAsRefresh()
                 startRedecode()
+                startInlineImageFetch()
                 return .incremental
             } catch GmailError.notFound {
                 // FR-32: Gmail no longer has history from this id. Only history.list throws notFound here:
@@ -183,6 +217,7 @@ public actor SyncEngine {
         try await fullSync(resuming: nil)
         startSendAsRefresh()
         startRedecode()
+        startInlineImageFetch()
         return .full
     }
 
@@ -555,6 +590,58 @@ public actor SyncEngine {
     /// For tests: waits for the last pass `startRedecode` started to end, cancelled or not.
     func waitForRedecode() async {
         await lastRedecode?.value
+    }
+    #endif
+
+    /// FR-27, FR-34: starts fetching ahead the inline images of inbox mail (`InlineImageFetch`, decision 0071) beside
+    /// the sync's result, which never waits for it. One that is still running runs once more when it ends instead,
+    /// so the mail this sync stored is covered. A failed fetch never fails the sync: it is counted, logged without
+    /// naming the mail, and tried again after the next sync. A sync that `cancel()` cut off starts none.
+    private func startInlineImageFetch() {
+        guard let attachments, !Task.isCancelled else { return }
+        if inlineImages != nil {
+            inlineImagesOwed = true
+            return
+        }
+        inlineImagesCount += 1
+        let id = inlineImagesCount
+        let fetch = InlineImageFetch(store: store, cache: attachments)
+        // At GRDB's own priority, as the redecode pass runs (decision 0065).
+        let task = Task(priority: .userInitiated) { await self.runInlineImageFetch(fetch, id) }
+        inlineImages = (id, task)
+        #if DEBUG
+        lastInlineImages = task
+        #endif
+    }
+
+    private func runInlineImageFetch(_ fetch: InlineImageFetch, _ id: Int) async {
+        defer { if inlineImages?.id == id { inlineImages = nil } }
+        let log = Logger(subsystem: "pillar.sync", category: "inlineImages")
+        repeat {
+            inlineImagesOwed = false
+            do {
+                let result = try await fetch.run()
+                // Counts only: no message id, address, subject or filename.
+                if result.failed > 0 {
+                    log.error("\(result.failed, privacy: .public) inline image fetches failed; the next sync tries again")
+                } else if result.fetched > 0 {
+                    log.info("Fetched \(result.fetched, privacy: .public) inline images ahead")
+                }
+                #if DEBUG
+                onInlineImagesRun?(result)
+                #endif
+            } catch is CancellationError {
+                return
+            } catch {
+                log.error("Fetching inline images ahead stopped; the next sync tries again")
+            }
+        } while inlineImagesOwed && inlineImages?.id == id && !Task.isCancelled
+    }
+
+    #if DEBUG
+    /// For tests: waits for the last fetch ahead `startInlineImageFetch` started to end, cancelled or not.
+    func waitForInlineImages() async {
+        await lastInlineImages?.value
     }
     #endif
 
