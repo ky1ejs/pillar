@@ -36,14 +36,45 @@ enum MailHTML {
         """
 
     /// The document the web view loads for a mail's HTML: `head` first, so the policy is in force before any of
-    /// the mail's own markup is parsed. A doctype stays first, so the mail keeps the mode it asked for.
+    /// the mail's own markup is parsed. A doctype stays first, so the mail keeps the mode it asked for. The mail's
+    /// own viewport tags are taken out, so the app's wins and the page is always as wide as the view (decision 0060).
     static func document(_ html: String) -> String {
+        let html = withoutViewport(html)
         let start = html.drop { $0.isWhitespace }
         if start.prefix(9).lowercased() == "<!doctype", let end = start.firstIndex(of: ">") {
             let after = start.index(after: end)
             return String(start[..<after]) + head + String(start[after...])
         }
         return head + html
+    }
+
+    /// A `<meta>` tag named `viewport`, in any case, quoted or not. Quoted attribute values are skipped whole, so a
+    /// `>` or a `name=viewport` inside one neither ends the tag nor counts. It runs on one tag at a time, anchored.
+    private static let viewportTag = try? NSRegularExpression(
+        pattern: #"<meta\b(?:[^>"']|"[^"]*"|'[^']*')*?\bname\s*=\s*"#
+            + #"(?:"\s*viewport\s*"|'\s*viewport\s*'|viewport(?=[\s/>]))(?:[^>"']|"[^"]*"|'[^']*')*>"#,
+        options: [.caseInsensitive])
+
+    /// `html` without its own viewport tags. WebKit takes the last viewport tag in a page, so a mail's
+    /// `width=600` would win over the app's `width=device-width`. One forward pass, so the time is linear in the
+    /// mail's size: each `<meta` is read to its `>` outside quotes, and a tag with no such `>` ends the search.
+    static func withoutViewport(_ html: String) -> String {
+        guard let viewportTag, html.range(of: "viewport", options: .caseInsensitive) != nil else { return html }
+        var kept = "", rest = html[...]
+        while let open = rest.range(of: "<meta", options: .caseInsensitive) {
+            var quote: Character?
+            guard let close = rest[open.upperBound...].firstIndex(where: { character in
+                if character == quote { quote = nil } else if quote == nil, character == "\"" || character == "'" {
+                    quote = character
+                }
+                return quote == nil && character == ">"
+            }) else { break }
+            let tag = String(rest[open.lowerBound...close])
+            let match = viewportTag.firstMatch(in: tag, options: .anchored, range: NSRange(tag.startIndex..., in: tag))
+            kept += rest[..<(match == nil ? rest.index(after: close) : open.lowerBound)]
+            rest = rest[rest.index(after: close)...]
+        }
+        return kept + rest
     }
 }
 
@@ -127,7 +158,41 @@ enum MailHeight {
     }
 }
 
-/// One web view showing one mail's HTML, sized to its content (`MailHeight`). If WebKit's content process ends,
+/// How a mail wider than its view is fitted to it (decision 0060): the page is zoomed out, as a browser's zoom
+/// does, until the mail's widest content is as wide as the view, so nothing is off screen and the page never
+/// scrolls sideways. The view's scroll view doesn't scroll, so content past the right edge could never be seen.
+enum MailWidth {
+    /// The furthest a mail is zoomed out: a quarter of its size. A mail wider than four screens is cut off at the
+    /// right rather than shown too small to read.
+    static let minimumZoom: CGFloat = 0.25
+
+    /// The app's script, run in its own world: the page's content width and its layout viewport's width, in CSS
+    /// pixels, as `[content, viewport]`.
+    static let script = """
+        (() => {
+          const root = Reflect.get(Document.prototype, 'documentElement', document);
+          if (!root) { return [0, 0]; }
+          return [Reflect.get(Element.prototype, 'scrollWidth', root), window.innerWidth];
+        })()
+        """
+
+    /// The zoom that fits content `content` CSS pixels wide into a viewport `viewport` CSS pixels wide, laid out at
+    /// `zoom`: `zoom` itself when it fits already, or a smaller one that fits it, but never below `minimumZoom`.
+    static func zoom(content: Double, viewport: Double, at zoom: CGFloat) -> CGFloat {
+        guard content.isFinite, viewport.isFinite, viewport > 0, content > viewport + 0.5 else { return zoom }
+        return max(minimumZoom, zoom * CGFloat(viewport / content))
+    }
+
+    /// Whether a layout viewport `viewport` CSS pixels wide, at `zoom`, is the view's `width` in points. While the
+    /// view is resized, WebKit can lay the content out at the new width before the viewport catches up, and a zoom
+    /// worked out from that read would shrink a mail that fits.
+    static func viewportMatches(_ viewport: Double, at zoom: CGFloat, width: CGFloat) -> Bool {
+        viewport.isFinite && abs(CGFloat(viewport) * zoom - width) < 1
+    }
+}
+
+/// One web view showing one mail's HTML, sized to its content (`MailHeight`) and zoomed out to fit its width
+/// (`MailWidth`). If WebKit's content process ends,
 /// as iOS does under memory pressure, it loads the mail again, up to three times for each `load(_:)`; after that it
 /// reports `onGiveUp`. The count is not forgotten over time, only by loading again.
 @MainActor
@@ -149,6 +214,14 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// The view's width at the last measurement, nil until the page has loaded.
     private var measuredWidth: CGFloat?
     private var measurement = 0
+    /// The last measurement never saw a viewport as wide as the view, so it left the zoom alone: fit it again on
+    /// the next content change, whatever the width.
+    private var fitsAgain = false
+    /// A measurement at this width has already set `fitsAgain`, so a viewport that never matches can't keep the
+    /// page measuring: it is fitted again once per width, not on every content change.
+    private var refitted = false
+    /// Reads of a viewport that doesn't match the view, waited out before a measurement gives up fitting.
+    private static let staleReads = 10
     #if DEBUG
     /// For tests: each time the content process ends, whether the page loads the mail again. It reports the
     /// decision itself, so a test can wait on it rather than on time.
@@ -200,6 +273,9 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         let rules = try await Self.blockingRules()
         self.html = html
         measuredWidth = nil
+        fitsAgain = false
+        refitted = false
+        webView.pageZoom = 1
         webView.configuration.userContentController.removeAllContentRuleLists()
         webView.configuration.userContentController.add(rules)
         await withCheckedContinuation { continuation in
@@ -244,18 +320,52 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     }
 
     private func contentChanged() {
-        if MailHeight.measuresAgain(measuredAt: measuredWidth, width: webView.bounds.width) { measure() }
+        let newWidth = MailHeight.measuresAgain(measuredAt: measuredWidth, width: webView.bounds.width)
+        guard fitsAgain || newWidth else { return }
+        if newWidth { refitted = false }
+        // At a new width the mail may fit at a larger zoom, or need a smaller one: fit it again from full size.
+        webView.pageZoom = 1
+        measure()
     }
 
-    /// Measures the mail's content and reports the view's height. Only the newest measurement reports.
+    /// Fits the mail's width (`MailWidth`), then measures its content and reports the view's height, in points: the
+    /// content's CSS height at the page's zoom. Only the newest measurement reports.
     private func measure() {
         measuredWidth = webView.bounds.width
+        fitsAgain = false
         measurement += 1
         let this = measurement
         Task {
+            // A zoomed-out page lays out wider, which can widen the content again, so zoom up to three times. A
+            // read whose viewport isn't yet the view's width is from mid-resize: wait for the next frame and read
+            // again, and if it never matches, keep the zoom and fit again on the next content change,
+            // once for each width.
+            var zooms = 0
+            var stale = 0
+            while zooms < 3 {
+                let value = try? await webView.evaluateJavaScript(MailWidth.script, in: nil, contentWorld: .defaultClient)
+                guard this == measurement else { return }
+                guard let widths = value as? [NSNumber], widths.count == 2 else { break }
+                let viewport = widths[1].doubleValue
+                guard MailWidth.viewportMatches(viewport, at: webView.pageZoom, width: webView.bounds.width) else {
+                    stale += 1
+                    if stale >= Self.staleReads {
+                        fitsAgain = !refitted
+                        refitted = true
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(20))
+                    guard this == measurement else { return }
+                    continue
+                }
+                let zoom = MailWidth.zoom(content: widths[0].doubleValue, viewport: viewport, at: webView.pageZoom)
+                if zoom == webView.pageZoom { break }
+                webView.pageZoom = zoom
+                zooms += 1
+            }
             let value = try? await webView.evaluateJavaScript(MailHeight.script, in: nil, contentWorld: .defaultClient)
             guard this == measurement, let measured = (value as? NSNumber)?.doubleValue else { return }
-            onHeight?(MailHeight.height(measured: measured))
+            onHeight?(MailHeight.height(measured: measured * webView.pageZoom))
         }
     }
 

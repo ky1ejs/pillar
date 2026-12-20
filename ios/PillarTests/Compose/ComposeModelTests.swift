@@ -11,9 +11,11 @@ import Testing
 struct ComposeModelTests {
     private func model(
         store: MailStore? = nil, sender: any MailSender = FakeMailSender(), drafts: DraftStore = .temporary(),
-        draft: Draft? = nil
+        draft: Draft? = nil, prefilled: Draft? = nil
     ) throws -> ComposeModel {
-        ComposeModel(store: try store ?? ComposeFixture.store(), sender: sender, drafts: drafts, draft: draft)
+        ComposeModel(
+            store: try store ?? ComposeFixture.store(), sender: sender, drafts: drafts, draft: draft,
+            prefilled: prefilled)
     }
 
     /// Fills in a mail that can be sent.
@@ -355,5 +357,190 @@ struct ComposeModelTests {
         #expect(drafts.load() != nil)
         await mail.eraseAll()
         #expect(drafts.load() == nil)
+    }
+
+    // MARK: Replies and forwards
+
+    /// A reply to the alias, as `ReplyRules` fills it in.
+    private func aliasReply(_ kind: Draft.Kind = .reply) -> Draft {
+        let original = Message(
+            id: "m1", threadID: "t1", internalDate: .now, labelIDs: ["INBOX"], snippet: "",
+            headers: MessageHeaders(
+                subject: "Spring fair", from: EmailAddress(name: "Ada Fernsby", address: "ada@example.com"),
+                to: [EmailAddress(address: "sam.alias@example.com")], rfc822MessageID: "<m1@mail.example.com>"))
+        let text = "Are we on?"
+        return ReplyRules.draft(
+            kind, to: original, parts: [MessagePart(partID: "0", mimeType: "text/plain", text: text, size: 10)],
+            addresses: [ComposeFixture.primary, ComposeFixture.alias])
+    }
+
+    /// FR-22: a reply opens with the From its rules picked, the cursor in the body, and the sheet titled for it.
+    @Test func fr22AReplyOpensFromTheAliasWithTheCursorInItsBody() throws {
+        let model = try model(prefilled: aliasReply())
+        #expect(model.from == "sam.alias@example.com")
+        #expect(model.title == "Reply")
+        #expect(model.openingField == .body)
+        #expect(model.canSend)
+        #expect(try self.model(prefilled: aliasReply(.replyAll)).title == "Reply All")
+        let forward = try self.model(prefilled: aliasReply(.forward))
+        #expect(forward.title == "Forward")
+        #expect(forward.openingField == .to)
+        #expect(!forward.canSend, "A forward with no recipient can be sent")
+        #expect(try self.model().title == "New Mail")
+        #expect(try self.model().openingField == nil)
+    }
+
+    /// FR-22: a reply opened before the first send-as listing still goes from the alias once the listing lands.
+    @Test func fr22AReplyOpenedBeforeTheListingGoesFromTheAliasOnceItLands() async throws {
+        let store = try MailStore.inMemory()
+        let original = Message(
+            id: "m1", threadID: "t1", internalDate: .now, labelIDs: ["INBOX"], snippet: "",
+            headers: MessageHeaders(
+                subject: "Spring fair", from: EmailAddress(address: "ada@example.com"),
+                to: [EmailAddress(address: "sam.alias@example.com")]))
+        let draft = ReplyRules.draft(.reply, to: original, parts: [], addresses: [])
+        #expect(draft.from == nil)
+        let drafts = DraftStore.temporary()
+        let model = ComposeModel(
+            store: store, sender: FakeMailSender(), drafts: drafts, prefilled: draft,
+            pickFrom: { ReplyRules.from(original, addresses: $0) })
+        try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
+        for _ in 0..<50 where model.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(model.from == "sam.alias@example.com")
+        // The rule's pick is no change of Kyle's: the reply is still as it opened, so it isn't kept or asked about.
+        #expect(!model.hasContent, "The late From pick reads as an edit")
+        #expect(drafts.load() == nil, "The late From pick kept an untouched reply")
+        model.body = "Yes."
+        #expect(model.hasContent)
+    }
+
+    /// Another mail's kept draft: a reply's late From pick finds nothing worth keeping of its own, and deletes only
+    /// its own draft, never the one kept beside it (decision 0062).
+    @Test func aReplyNeverDeletesAnotherMailsKeptDraft() async throws {
+        let store = try MailStore.inMemory()
+        let drafts = DraftStore.temporary()
+        var kept = Draft(id: UUID())
+        kept.to = "dev@example.com"
+        drafts.save(kept)
+        let original = lateListingOriginal()
+        let model = ComposeModel(
+            store: store, sender: FakeMailSender(), drafts: drafts,
+            prefilled: ReplyRules.draft(.reply, to: original, parts: [], addresses: []),
+            pickFrom: { ReplyRules.from(original, addresses: $0) })
+        #expect(drafts.load()?.to == "dev@example.com")
+        try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
+        for _ in 0..<50 where model.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(model.from == "sam.alias@example.com")
+        #expect(drafts.load()?.to == "dev@example.com", "The reply deleted the kept draft")
+        model.discard()
+        #expect(drafts.load()?.to == "dev@example.com", "Discard deleted another mail's draft")
+    }
+
+    /// Decision 0062: a reply waiting behind "Carry on with your unsent mail?", or left by the dialog dismissed with
+    /// no choice, builds no compose sheet, so a send-as listing landing meanwhile leaves the kept draft alone.
+    /// Continue Draft then opens it, and Discard Draft opens the reply.
+    @Test func aReplyWaitingOnTheDraftOfferLeavesTheKeptDraftAlone() async throws {
+        let store = try MailStore.inMemory()
+        let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        var kept = Draft(id: UUID())
+        kept.to = "dev@example.com"
+        mail.drafts.save(kept)
+        let offer = DraftOffer(reply: (.reply, ThreadMessage(message: lateListingOriginal(), bodyParts: [])))
+        try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(mail.drafts.load()?.to == "dev@example.com", "A waiting reply deleted the kept draft")
+        // Dismissed with no choice: a later listing without the alias finds no reply to change either.
+        try store.replaceSendAs([ComposeFixture.primary])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(mail.drafts.load()?.to == "dev@example.com", "A dismissed reply deleted the kept draft")
+
+        try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
+        try await Task.sleep(for: .milliseconds(200))
+        let continued = offer.continueDraft(in: mail)
+        #expect(continued.id == kept.id)
+        #expect(continued.to == "dev@example.com")
+        let reply = offer.discardDraft(in: mail)
+        #expect(reply.title == "Reply")
+        #expect(reply.to == "ada@example.com")
+        #expect(reply.from == "sam.alias@example.com")
+        #expect(mail.drafts.load() == nil)
+    }
+
+    /// A mail to the alias, opened as a reply before any send-as listing.
+    private func lateListingOriginal() -> Message {
+        Message(
+            id: "m1", threadID: "t1", internalDate: .now, labelIDs: ["INBOX"], snippet: "",
+            headers: MessageHeaders(
+                subject: "Spring fair", from: EmailAddress(address: "ada@example.com"),
+                to: [EmailAddress(address: "sam.alias@example.com")]))
+    }
+
+    /// A reply as it opened isn't kept or asked about; once changed it is, and changed back it isn't again.
+    @Test func anUntouchedReplyIsNotKept() throws {
+        let drafts = DraftStore.temporary()
+        let model = try model(drafts: drafts, prefilled: aliasReply())
+        #expect(!model.hasContent)
+        #expect(drafts.load() == nil)
+        let opened = model.body
+        model.body = "Yes." + opened
+        #expect(model.hasContent)
+        #expect(drafts.load()?.threading?.threadID == "t1")
+        model.body = opened
+        #expect(!model.hasContent)
+        #expect(drafts.load() == nil)
+    }
+
+    /// FR-24: a reply goes into its thread with its threading headers; a forward into none, with none.
+    @Test func fr24AReplySendsIntoItsThreadAndAForwardIntoNone() async throws {
+        let sender = FakeMailSender()
+        let reply = try model(sender: sender, prefilled: aliasReply())
+        await reply.send()
+        let forward = try model(sender: sender, prefilled: aliasReply(.forward))
+        forward.to = "dev@example.com"
+        await forward.send()
+
+        #expect(sender.sent.map(\.threadID) == ["t1", nil])
+        #expect(sender.sent[0].mail.inReplyTo == "<m1@mail.example.com>")
+        #expect(sender.sent[0].mail.references == ["<m1@mail.example.com>"])
+        #expect(sender.sent[0].mail.from.address == "sam.alias@example.com")
+        #expect(sender.sent[1].mail.inReplyTo == nil)
+        #expect(sender.sent[1].mail.references.isEmpty)
+        #expect(sender.sent[1].mail.subject == "Fwd: Spring fair")
+    }
+
+    /// PILLAR-D45, A: offline a reply is refused and kept with its thread, and the kept draft sends into it later.
+    /// A reply sent as it opened counts as written once the send is refused: Cancel asks before it drops the draft,
+    /// and the sheet can't be swiped away.
+    @Test func anOfflineReplyIsKeptWithItsThreadAndSentIntoItLater() async throws {
+        let sender = FakeMailSender()
+        sender.answer([.failure(.noConnection)])
+        let drafts = DraftStore.temporary()
+        let reply = try model(sender: sender, drafts: drafts, prefilled: aliasReply())
+        #expect(!reply.hasContent)
+        await reply.send()
+        #expect(reply.status == .failed(ComposeModel.message(for: .noConnection)))
+        #expect(reply.hasContent, "An unchanged reply refused offline reads as empty, so Cancel drops its draft")
+        let kept = try #require(drafts.load())
+        #expect(kept.kind == .reply)
+        #expect(kept.threading?.threadID == "t1")
+
+        let again = try model(sender: sender, drafts: drafts, draft: kept)
+        #expect(again.hasContent, "A kept reply closes without asking")
+        await again.send()
+        #expect(again.status == .sent)
+        #expect(sender.sent.map(\.threadID) == ["t1"])
+        #expect(sender.sent[0].mail.inReplyTo == "<m1@mail.example.com>")
+    }
+
+    /// A draft file written before replies existed has no kind or threading, and still reads, as a new mail.
+    @Test func aDraftFromBeforeRepliesStillReads() throws {
+        let drafts = DraftStore.temporary()
+        let id = UUID()
+        try Data("""
+            {"id":"\(id.uuidString)","to":"ada@example.com","cc":"","bcc":"","subject":"Hi","body":"","unconfirmed":false}
+            """.utf8).write(to: drafts.url)
+        let draft = try #require(drafts.load())
+        #expect(draft == Draft(id: id, to: "ada@example.com", subject: "Hi"))
+        #expect(draft.kind == nil && draft.threading == nil)
     }
 }

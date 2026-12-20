@@ -32,6 +32,53 @@ struct MessageTextTests {
         #expect(MessageText.body([MessagePart(partID: "1", mimeType: "image/png", attachmentID: "a1", size: 9)]) == nil)
     }
 
+    /// FR-27 (odd mail 9): an HTML part with nothing to show gives way to a plain part that has words, and plain
+    /// parts of white space are skipped (odd mail 8), so neither leaves the body blank.
+    @Test func anEmptyPartNeverWinsOverAFullOne() {
+        let words = part("text/plain", "The plain part has the words.")
+        for empty in ["<html><body>\r\n</body></html>\r\n", "", "  \n", "<div><br></div>", "<style>p{}</style>"] {
+            #expect(MessageText.body([words, part("text/html", empty)]) == .plain("The plain part has the words."),
+                    "\(empty.debugDescription)")
+        }
+        let html = part("text/html", "<p>The HTML part has the words.</p>")
+        #expect(MessageText.body([part("text/plain", ""), html]) == .html("<p>The HTML part has the words.</p>"))
+        #expect(MessageText.body([part("text/plain", " \r\n"), part("text/plain", "Two.")]) == .plain("Two."))
+    }
+
+    /// HTML with only an image, or a `cid:` image in CSS, shows something and stays the body; HTML with nothing at
+    /// all is still the body when there is nothing better.
+    @Test func htmlWithOnlyAnImageIsStillTheBody() {
+        let plain = part("text/plain", "Words.")
+        for markup in [#"<img src="cid:photo@example.com" alt="">"#, #"<div style="background:url(cid:a@example.com)"></div>"#,
+                       "<svg width='9' height='9'></svg>"] {
+            #expect(MessageText.body([plain, part("text/html", markup)]) == .html(markup), "\(markup)")
+        }
+        #expect(MessageText.body([part("text/html", "<html><body></body></html>")]) == .html("<html><body></body></html>"))
+        #expect(MessageText.body([part("text/plain", "  ")]) == nil)
+    }
+
+    /// FR-27: what the thread shows for a message is never nothing: a body, the attachment list (odd mail 10), or the
+    /// placeholder.
+    @Test func aMessageAlwaysHasSomethingToShow() {
+        func item(_ parts: [MessagePart], snippet: String = "") -> ThreadMessage {
+            ThreadMessage(
+                message: Message(id: "m1", threadID: "t1", internalDate: .now, labelIDs: [], snippet: snippet,
+                                 headers: MessageHeaders(subject: "", from: EmailAddress(address: "ada@example.com"))),
+                bodyParts: parts)
+        }
+        let pdf = MessagePart(partID: "", mimeType: "application/pdf", filename: "statement.pdf", attachmentID: "a1",
+                              size: 4096)
+        let attachmentOnly = MessageContent(item([pdf]))
+        #expect(attachmentOnly.body == nil)
+        #expect(attachmentOnly.attachments.map(\.filename) == ["statement.pdf"])
+        #expect(attachmentOnly.placeholder == nil)
+
+        #expect(MessageContent(item([], snippet: "Fish &amp; chips")).placeholder == "Fish & chips")
+        #expect(MessageContent(item([], snippet: " ")).placeholder == "This message has no text.")
+        let plain = MessageContent(item([part("text/plain", "Hi.")]))
+        #expect(plain.body == .plain("Hi.") && plain.attachments.isEmpty && plain.placeholder == nil)
+    }
+
     @Test func listDatesShowTheTimeTodayTheDayThisYearAndTheDateBefore() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!

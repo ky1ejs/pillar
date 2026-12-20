@@ -55,7 +55,7 @@ extension GmailMessage {
             partID: part.partId ?? "",
             mimeType: mimeType,
             filename: filename,
-            text: isText ? data.map { decodeText($0, charset: charset(of: part)) } : nil,
+            text: isText ? data.map { decodeText($0, charset: charset(of: part), isHTML: mimeType == "text/html") } : nil,
             attachmentID: part.body?.attachmentId,
             size: part.body?.size ?? data?.count ?? 0,
             contentID: contentID(of: part),
@@ -98,18 +98,44 @@ extension GmailMessage {
         return nil
     }
 
-    /// Gmail has undone the transfer encoding; the bytes are in the part's charset. UTF-8 when it names none or
-    /// one Foundation doesn't know, and Latin-1 as a last resort, which decodes any bytes.
-    private static func decodeText(_ data: Data, charset: String?) -> String {
-        if let charset {
-            let cfEncoding = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
-            if cfEncoding != kCFStringEncodingInvalidId {
-                let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEncoding))
-                if let text = String(data: data, encoding: encoding) { return text }
-            }
+    /// Gmail has undone the transfer encoding, not the charset, so the bytes are in whatever charset the sender
+    /// used, which the label doesn't always name (PILLAR-126, decision 0060). In order, the first that decodes:
+    /// 1. UTF-8, when the bytes hold anything past ASCII and are valid UTF-8, whatever the label says: other
+    ///    charsets' text is almost never valid UTF-8 by chance, and mail labelled Latin-1 that is UTF-8 is common.
+    /// 2. The part's charset, with Latin-1 and ASCII read as Windows-1252, as browsers read them (WHATWG Encoding),
+    ///    since senders label Windows-1252's curly quotes and dashes as Latin-1.
+    /// 3. For HTML, the charset its own `<meta>` names, for a part whose header names none, or one its bytes don't decode in; a label that decodes them, even wrongly, wins.
+    /// 4. UTF-8, then Windows-1252, then Latin-1, which decodes any bytes.
+    private static func decodeText(_ data: Data, charset: String?, isHTML: Bool) -> String {
+        if data.contains(where: { $0 >= 0x80 }), let text = String(data: data, encoding: .utf8) { return text }
+        let named = [charset, isHTML ? metaCharset(in: data) : nil].compactMap { $0 }.compactMap(encoding(named:))
+        for encoding in named + [.utf8, .windowsCP1252, .isoLatin1] {
+            if let text = String(data: data, encoding: encoding) { return text }
         }
-        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+        return ""
     }
+
+    /// The encoding an IANA charset name stands for, as `decodeText` reads it; nil for a name Foundation doesn't know.
+    private static func encoding(named charset: String) -> String.Encoding? {
+        let name = charset.trimmingCharacters(in: .whitespaces).lowercased()
+        let windows1252 = ["iso-8859-1", "iso8859-1", "latin1", "l1", "iso_8859-1", "us-ascii", "ascii", "cp819"]
+        if windows1252.contains(name) { return .windowsCP1252 }
+        let cfEncoding = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+        guard cfEncoding != kCFStringEncodingInvalidId else { return nil }
+        return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEncoding))
+    }
+
+    /// The charset an HTML document's `<meta charset>` or `<meta http-equiv="Content-Type">` names in its first
+    /// 1024 bytes, read as ASCII, as a browser looks for it.
+    private static func metaCharset(in data: Data) -> String? {
+        let head = String(decoding: data.prefix(1024).map { $0 < 0x80 ? $0 : 0x20 }, as: UTF8.self)
+        guard let match = metaCharsetPattern.firstMatch(in: head, range: NSRange(head.startIndex..., in: head)),
+              let range = Range(match.range(at: 1), in: head) else { return nil }
+        return String(head[range])
+    }
+
+    private static let metaCharsetPattern = try! NSRegularExpression(
+        pattern: #"<meta\b[^>]*?\bcharset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)"#, options: [.caseInsensitive])
 }
 
 extension GmailLabel {

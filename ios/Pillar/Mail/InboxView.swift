@@ -16,6 +16,8 @@ struct InboxView: View {
     /// Asks Google again for access to Gmail, then syncs. The inbox offers it when the last sync failed for want
     /// of that access (`MailModel.offersGmailAccess`).
     var onGrantAccess: (() async -> Void)?
+    /// Opens the compose sheet on a Reply, Reply All or Forward of a message in an open thread.
+    var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
     @State private var launchToInbox = ""
 
     /// Accessibility identifiers the UI tests find these by.
@@ -44,7 +46,9 @@ struct InboxView: View {
         .safeAreaInset(edge: .top, spacing: 0) { SearchField(search: mail.search) }
         .navigationTitle("Inbox")
         .navigationDestination(for: ThreadRoute.self) { route in
-            ThreadView(model: ThreadModel(threadID: route.threadID, store: mail.store, attachments: mail.attachments))
+            ThreadView(
+                model: ThreadModel(threadID: route.threadID, store: mail.store, attachments: mail.attachments),
+                onReply: onReply)
         }
     }
 

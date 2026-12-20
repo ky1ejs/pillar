@@ -7,8 +7,8 @@ import Synchronization
 /// screenshots and the fake-data mode. Nothing leaves the process. Every person in it is made up, on example.com.
 ///
 /// Modes (`--pillar-fake-gmail=<mode>`):
-/// - `fixture`: four inbox threads, one of them a conversation with a reply and one an HTML newsletter. The receipt
-///   has two attachments, a text file and a PNG image, and the newsletter an inline logo it shows by `cid:`, whose
+/// - `fixture`: five inbox threads, one of them a conversation with a reply, one an HTML newsletter and one a mail
+///   sent to the account's alias, for a reply's From (FR-22). The receipt has two attachments, a text file and a PNG image, and the newsletter an inline logo it shows by `cid:`, whose
 ///   bytes `messages.attachments.get` serves.
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
 /// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
@@ -20,6 +20,7 @@ import Synchronization
 ///   would be (FR-28, FR-29).
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
+/// - `odd-mail`: the odd mails of `OddMail`, one inbox thread each, with their attachments' made-up bytes.
 /// - `offline`: every call fails as with no network.
 /// - `api-disabled`: every call is refused as Gmail refuses a project without the Gmail API enabled: 403
 ///   `accessNotConfigured`, `PERMISSION_DENIED`, `SERVICE_DISABLED`.
@@ -35,6 +36,7 @@ import Synchronization
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable, CaseIterable {
         case fixture, arriving, archived, held, empty, offline
+        case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
         case apiDisabled = "api-disabled"
         case scopeInsufficient = "scope-insufficient"
@@ -91,6 +93,12 @@ final class FakeGmailServer: Sendable {
         current.withLock { $0 }?.sent.withLock { $0.map(\.raw) } ?? []
     }
 
+    /// The thread the current server put its last sent mail in, with that mail's raw bytes: the thread the send named,
+    /// or a new `t-sent-<n>` when it named none.
+    static var lastSent: (thread: String, raw: Data)? {
+        current.withLock { $0 }?.sent.withLock { $0.last.map { ($0.mail.thread, $0.raw) } }
+    }
+
     /// The message ids of the current server's `messages.attachments.get` requests, in order, each counted when it
     /// arrives, whether or not the mode answers it.
     static var attachmentRequests: [String] {
@@ -130,6 +138,8 @@ final class FakeGmailServer: Sendable {
         var attachments: [Attachment] = []
         /// The `Message-ID` header's value; nil for `<id@mail.example.com>`.
         var messageID: String?
+        /// The `References` header's value, if it has one.
+        var references: String?
 
         /// Gmail's snippets are text, with entities escaped.
         var snippet: String {
@@ -188,6 +198,13 @@ final class FakeGmailServer: Sendable {
              attachments: [Attachment(
                 partID: "2", id: "att-news-logo", mimeType: "image/png", filename: "logo.png", bytes: logo,
                 contentID: "logo.hollow-lane@example.com")]),
+        // Sent to the alias, with a thread before it: a reply goes from the alias (FR-22) and carries this mail's
+        // `References` with its `Message-ID` after them.
+        Mail(id: "m-alias-1", thread: "t-alias", minutesAgo: 60 * 3, from: "Ada Fernsby <ada@example.com>",
+             to: "Sam at Work <sam.alias@example.com>", cc: "Bruno Quill <bruno@example.com>",
+             subject: "Plans for the spring fair", labels: ["INBOX"],
+             plain: "Could you send me the stall list by Thursday?\nThe hall needs it a week ahead.\n\nAda",
+             references: "<plans-0@mail.example.com>"),
         Mail(id: "m-garden-1", thread: "t-garden", minutesAgo: 60 * 26, from: "Cleo Marsh <cleo@example.com>",
              to: "Garden Club <garden@example.com>", subject: "Garden club minutes",
              labels: ["INBOX"],
@@ -227,7 +244,7 @@ final class FakeGmailServer: Sendable {
     private var mail: [Mail] {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
-        case .empty, .offline, .apiDisabled, .scopeInsufficient: return sentMail
+        case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
         case .fixture, .held: return Self.mailbox + sentMail
         case .archived:
             var trip = Self.trip
@@ -306,7 +323,8 @@ final class FakeGmailServer: Sendable {
                  "verificationStatus": "pending"],
             ] as [[String: Any]]]
         case "threads":
-            var ids: [String] = []
+            // The odd mails, newest first, as the fixture numbers count up in time.
+            var ids = mode == .oddMail ? OddMail.fixtures.reversed().map(\.threadID) : []
             for item in mail.sorted(by: { $0.minutesAgo < $1.minutesAgo })
             where item.labels.contains("INBOX") && !ids.contains(item.thread) {
                 ids.append(item.thread)
@@ -340,11 +358,19 @@ final class FakeGmailServer: Sendable {
         default:
             let parts = path.split(separator: "/").map(String.init)
             if parts.count == 4, parts[0] == "messages", parts[2] == "attachments" {
+                if mode == .oddMail, let bytes = OddMail.attachment(parts[3]) {
+                    return ["size": bytes.count, "data": base64URL(bytes)]
+                }
                 return mail.first { $0.id == parts[1] }?.attachments.first { $0.id == parts[3] }.map {
                     ["size": $0.bytes.count, "data": base64URL($0.bytes)]
                 }
             }
             guard parts.count == 2 else { return nil }
+            if mode == .oddMail, let fixture = OddMail.fixtures.first(where: {
+                [$0.threadID, $0.messageID].contains(parts[1])
+            }), let message = try? OddMail.message(fixture) {
+                return parts[0] == "threads" ? ["id": fixture.threadID, "messages": [message]] : message
+            }
             if parts[0] == "threads" {
                 let messages = mail.filter { $0.thread == parts[1] }
                 return messages.isEmpty ? nil : ["id": parts[1], "messages": messages.map(json)]
@@ -391,6 +417,7 @@ final class FakeGmailServer: Sendable {
                        ["name": "Subject", "value": mail.subject],
                        ["name": "Message-ID", "value": messageIDHeader(mail)]]
         if let cc = mail.cc { headers.append(["name": "Cc", "value": cc]) }
+        if let references = mail.references { headers.append(["name": "References", "value": references]) }
         func part(_ id: String, _ type: String, _ text: String) -> [String: Any] {
             ["partId": id, "mimeType": type, "body": ["size": text.utf8.count, "data": base64URL(Data(text.utf8))]]
         }
@@ -483,7 +510,7 @@ private struct SentMessage {
 }
 
 /// Base64url without padding, as Gmail sends bytes.
-private func base64URL(_ data: Data) -> String {
+func base64URL(_ data: Data) -> String {
     data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
         .replacingOccurrences(of: "=", with: "")
 }

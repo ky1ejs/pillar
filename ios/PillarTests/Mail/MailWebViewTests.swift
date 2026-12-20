@@ -59,6 +59,28 @@ struct MailHTMLTests {
         #expect(document.hasSuffix("<html><body>Hi</body></html>"))
     }
 
+    /// The mail's own viewport tags are taken out, so the app's `width=device-width` wins (decision 0060).
+    @Test func theMailsOwnViewportIsTakenOut() {
+        let tags = [
+            #"<meta name="viewport" content="width=600">"#, #"<META NAME='Viewport' CONTENT='width=900'>"#,
+            #"<meta content="width=600" name=viewport />"#, #"<meta content="a>b" name=" viewport ">"#,
+        ]
+        for tag in tags {
+            #expect(MailHTML.withoutViewport("<head>\(tag)</head><p>Hi</p>") == "<head></head><p>Hi</p>", "\(tag)")
+            let document = MailHTML.document("<head>\(tag)</head><p>Hi</p>")
+            #expect(document.components(separatedBy: "name=\"viewport\"").count == 2, "\(document)")
+        }
+        let kept = #"<meta name="viewportish"><meta content="name=viewport" name="author"><p>viewport</p>"#
+        #expect(MailHTML.withoutViewport(kept) == kept)
+    }
+
+    /// A crafted mail can't freeze the app on open: 128 KB of `<meta` with no `>` is stripped in linear time.
+    @Test func craftedMetaTagsTakeLinearTime() {
+        let crafted = String(repeating: "<meta a ", count: 16_000) + "viewport"
+        let time = ContinuousClock().measure { #expect(MailHTML.document(crafted).hasSuffix(crafted)) }
+        #expect(time < .milliseconds(500), "\(time)")
+    }
+
     @Test func thePolicyAllowsNoScriptAndNothingRemote() {
         let policy = MailHTML.contentSecurityPolicy
         #expect(policy.hasPrefix("default-src 'none'"))
@@ -85,6 +107,33 @@ struct MailHeightTests {
         #expect(!MailHeight.measuresAgain(measuredAt: 390, width: 390.2))
         #expect(MailHeight.measuresAgain(measuredAt: 200, width: 700))
         #expect(MailHeight.measuresAgain(measuredAt: 700, width: 200))
+    }
+}
+
+/// FR-27 (odd mail 16): a mail wider than its view is zoomed out to fit it, never past `minimumZoom`.
+struct MailWidthTests {
+    @Test func aWideMailIsZoomedOutToFit() {
+        #expect(abs(MailWidth.zoom(content: 900, viewport: 390, at: 1) - 390.0 / 900.0) < 1e-9)
+        // Measured again after a zoom: the viewport is wider in CSS pixels, and the zoom is a share of the old one.
+        #expect(abs(MailWidth.zoom(content: 1000, viewport: 900, at: 0.5) - 0.45) < 1e-9)
+        #expect(MailWidth.zoom(content: 10_000, viewport: 390, at: 1) == MailWidth.minimumZoom)
+    }
+
+    @Test func aMailThatFitsKeepsItsZoom() {
+        #expect(MailWidth.zoom(content: 390, viewport: 390, at: 1) == 1)
+        #expect(MailWidth.zoom(content: 390.4, viewport: 390, at: 1) == 1)
+        #expect(MailWidth.zoom(content: 200, viewport: 390, at: 0.5) == 0.5)
+        #expect(MailWidth.zoom(content: .infinity, viewport: 390, at: 1) == 1)
+        #expect(MailWidth.zoom(content: 900, viewport: 0, at: 1) == 1)
+    }
+
+    /// A viewport read mid-resize, still at the old width, is told apart from one that matches the view.
+    @Test func aViewportFromBeforeAResizeDoesntMatch() {
+        #expect(MailWidth.viewportMatches(390, at: 1, width: 390))
+        #expect(MailWidth.viewportMatches(900, at: 390.0 / 900.0, width: 390))
+        #expect(MailWidth.viewportMatches(391, at: 1, width: 390.5))
+        #expect(!MailWidth.viewportMatches(200, at: 1, width: 700))
+        #expect(!MailWidth.viewportMatches(.nan, at: 1, width: 700))
     }
 }
 
@@ -252,6 +301,72 @@ struct MailWebPageTests {
         let content = try await page.evaluate("String(\(MailHeight.script))")
         #expect(Double(content).map { abs($0 - heights.last) < 2 } == true,
                 "Content \(content), view \(heights.last)")
+    }
+
+    /// A mail that fits a narrow view still fits once the view gets wider: it stays at full size, and its height is
+    /// its content's, even when WebKit lays the content out at the new width before its viewport catches up.
+    @Test func aMailThatFitsStaysAtFullSizeWhenTheViewGetsWider() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { height in
+            heights.all.append(height)
+            page.webView.frame.size.height = height
+        }
+        host.show(page.webView)
+        page.webView.frame.size.width = 200
+        let paragraphs = (1...20).map { "<p>Paragraph \($0) of a mail that fits any width.</p>" }.joined()
+        try await page.load(paragraphs)
+        #expect(await eventually { heights.last > 0 })
+        try await Task.sleep(for: .seconds(1))
+        #expect(page.webView.pageZoom == 1)
+        let narrow = heights.last
+
+        page.webView.frame.size.width = 700
+        #expect(await eventually { heights.last < narrow * 0.75 }, "Narrow \(narrow), wide \(heights.last)")
+        try await Task.sleep(for: .seconds(1))
+        #expect(page.webView.pageZoom == 1, "Zoom \(page.webView.pageZoom)")
+        let content = try await page.evaluate("String(\(MailHeight.script))")
+        #expect(Double(content).map { abs($0 - heights.last) < 2 } == true,
+                "Content \(content), view \(heights.last)")
+        #expect(try await page.evaluate("String(window.innerWidth)") == "700")
+    }
+
+    /// FR-27: a mail that sets its own fixed-width viewport is still fitted to the view, and is measured only a few
+    /// times. The app's viewport wins over the mail's (decision 0060), so the layout viewport is the view's width.
+    @Test(arguments: [
+        ("width=600", true), ("width=900", true), ("width=600", false), ("width=320, initial-scale=2", false),
+    ])
+    func aMailWithItsOwnViewportFitsAndSettles(viewport: String, wide: Bool) async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { height in
+            heights.all.append(height)
+            page.webView.frame.size.height = height
+        }
+        host.show(page.webView)
+        let paragraphs = (1...10).map { "<p>Paragraph \($0) of a newsletter.</p>" }.joined()
+        let table = #"<table width="900"><tr><td>A</td><td align="right">Last column</td></tr></table>"#
+        let html = #"<html><head><meta name="viewport" content="\#(viewport)"></head><body>"#
+            + (wide ? table : "") + paragraphs + "</body></html>"
+        try await page.load(html)
+        #expect(await eventually { !heights.all.isEmpty })
+        try await Task.sleep(for: .seconds(2))
+        let settled = heights.all.count
+        try await Task.sleep(for: .seconds(2))
+        #expect(heights.all.count == settled, "Still measuring: \(heights.all.count) heights")
+        #expect(heights.all.count <= 4, "Heights: \(heights.all.count)")
+        let view = page.webView.bounds.width
+        let zoom = page.webView.pageZoom
+        #expect(abs(zoom - (wide ? view / 900 : 1)) < 0.02, "Zoom \(zoom)")
+        let innerWidth = try #require(Double(try await page.evaluate("String(window.innerWidth)")))
+        #expect(abs(CGFloat(innerWidth) * zoom - view) < 1, "Viewport \(innerWidth) at zoom \(zoom)")
+        let scrollWidth = try #require(Double(try await page.evaluate(
+            "String(document.documentElement.scrollWidth)")))
+        #expect(CGFloat(scrollWidth) * zoom <= view + 1, "Content \(scrollWidth) at zoom \(zoom), view \(view)")
     }
 
     /// The mail can't steer the app's script or hide from it: an `id` or `name` that names what the script uses
