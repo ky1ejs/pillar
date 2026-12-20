@@ -8,6 +8,16 @@ final class ComposeTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// A failed test stops where it failed, often with the sheet up and text in it, which the next test's scenario
+    /// switch doesn't take down: on CI run 50584090246 every compose test after one failure then found the sheet
+    /// wouldn't open, the retries too. End the launch, so the next test, or the retry, starts from a fresh one.
+    override func tearDown() {
+        if let run = testRun, !run.hasSucceeded {
+            MainActor.assumeIsolated { SharedApp.endLaunch() }
+        }
+        super.tearDown()
+    }
+
     @MainActor
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         app.descendants(matching: .any)[id]
@@ -84,7 +94,9 @@ final class ComposeTests: XCTestCase {
         let picker = fromPicker(app)
         XCTAssertTrue(picker.holds(NSPredicate(format: "label CONTAINS %@", "sam@example.com"), within: 10),
                       "The default address isn't chosen: \(picker.label)")
-        XCTAssertFalse(app.buttons["compose-send"].isEnabled, "Send is on with no recipient")
+        let send = app.buttons["compose-send"]
+        XCTAssertTrue(send.appears(within: 5), "No Send button")
+        XCTAssertFalse(send.isEnabled, "Send is on with no recipient")
         screenshot(app, "compose-empty")
 
         picker.tap()
@@ -112,8 +124,11 @@ final class ComposeTests: XCTestCase {
         fill(app)
         screenshot(app, "compose-filled")
 
+        // Wait for Send rather than read it at once: on CI run 50584090246 the snapshot after the typing caught the
+        // sheet's navigation bar with nothing in it, not even its title, which never changes, so the bar was still
+        // being laid out. A property read doesn't wait the way a tap does.
         let send = app.buttons["compose-send"]
-        XCTAssertTrue(send.isEnabled, "Send is off for a complete mail")
+        XCTAssertTrue(send.holds(NSPredicate(format: "isEnabled == true"), within: 10), "Send is off for a complete mail")
         send.tap()
         XCTAssertTrue(element(app, "compose-view").disappears(within: 15), "The sheet didn't close after the send")
         XCTAssertTrue(sends(app, are: 1), "The fake Gmail didn't take exactly one mail")

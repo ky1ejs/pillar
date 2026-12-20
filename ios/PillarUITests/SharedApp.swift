@@ -68,6 +68,13 @@ enum SharedApp {
         if !eventually(within: 5, { app.state == .notRunning }) { app.terminate() }
     }
 
+    /// Ends the shared launch, if one is running, so the next test launches afresh. For a test that failed part
+    /// way: a sheet it left up isn't cleared by a scenario switch, and the next test's sheet then never opens.
+    static func endLaunch() {
+        if let app, app.state != .notRunning { quit(app) }
+        app = nil
+    }
+
     private static func post(_ name: String) {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(name as CFString), nil, nil, true
