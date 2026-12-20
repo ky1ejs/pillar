@@ -8,7 +8,8 @@
 #
 # Each comment says what its source ties the host to: "opens" when the page names the host for the open-tracking
 # image (with clicks or not), "clicks" when the page names it only for tracked links. 9 hosts are sourced for opens
-# and 10 for clicks only; Kyle settled that the list ships so (PILLAR-D56, answer A). A clicks host still serves nothing a reader wants to see, so blocking images from it costs nothing.
+# and 10 for clicks only; Kyle settled that the list ships so (PILLAR-D56, answer A). A clicks host still serves
+# nothing a reader wants to see, so blocking images from it costs nothing.
 #
 # Written for Pillar from each service's public documentation, read on 2026-12-20; not copied from any list.
 # One host a line, lower case, no scheme, port or path. `#` starts a comment. The app reads this file at launch and
