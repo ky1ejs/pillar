@@ -1,4 +1,5 @@
 import Foundation
+import PillarStore
 import UniformTypeIdentifiers
 
 /// The name an attachment's file gets on the phone, from the filename a mail gave it (FR-27, PILLAR-125).
@@ -104,5 +105,13 @@ extension AttachmentCaching {
     public func file(messageID: String, partID: String, filename: String?, mimeType: String) async throws -> URL {
         try AttachmentFileName.link(
             try await file(messageID: messageID, partID: partID), filename: filename, mimeType: mimeType)
+    }
+
+    /// For caches that don't keep files on disk between requests, such as the fake: every part.
+    public func partsNotOnDisk(_ parts: [PartKey]) async -> [PartKey] { parts }
+
+    /// For caches that don't keep files on disk between requests, such as the fake: a request.
+    public func prefetch(messageID: String, partID: String) async throws {
+        _ = try await file(messageID: messageID, partID: partID)
     }
 }

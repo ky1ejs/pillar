@@ -432,6 +432,40 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// The parts that may be inline images of inbox mail, for sync's fetch ahead (PILLAR-140, decision 0071): every
+    /// `image/*` part with a Content-ID, of at most `maxSize` bytes by the size the store holds, with bytes to fetch
+    /// (an attachment id, or bytes Gmail sent inside the message), of a message the thread shows, in a thread in the
+    /// inbox. Newest message first. Whether the HTML names the part is the caller's to check
+    /// (`InlineImages.shownInline(in:)`). Through GRDB's async `read`, so call it at `.userInitiated` (decision 0065).
+    public func inboxInlineImageCandidates(maxSize: Int) async throws -> [PartKey] {
+        try await reader.read { db in
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT p.messageId, p.partId FROM \(Schema.Table.thread) t
+                JOIN \(Schema.Table.message) m ON m.threadId = t.id
+                JOIN \(Schema.Table.messagePart) p ON p.messageId = m.id
+                WHERE t.isInInbox = 1 AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+                  AND p.contentId IS NOT NULL AND lower(p.mimeType) LIKE 'image/%' AND p.size <= ?
+                  AND (p.attachmentId IS NOT NULL OR p.inlineData IS NOT NULL)
+                ORDER BY m.internalDate DESC, m.id, p.position
+                """, arguments: StatementArguments(ThreadSummary.hiddenLabelIDs) + [maxSize])
+            var keys: [PartKey] = []
+            while let row = try rows.next() { keys.append(PartKey(messageID: row["messageId"], partID: row["partId"])) }
+            return keys
+        }
+    }
+
+    /// The stored body parts of each of `messageIDs` that has any, in order, in one read through GRDB's async `read`.
+    public func bodyParts(messageIDs: [String]) async throws -> [String: [MessagePart]] {
+        try await reader.read { db in
+            var parts: [String: [MessagePart]] = [:]
+            for messageID in messageIDs {
+                let messageParts = try Self.fetchBodyParts(messageID, db)
+                if !messageParts.isEmpty { parts[messageID] = messageParts }
+            }
+            return parts
+        }
+    }
+
     /// The ones of `messageIDs` whose thread is in the inbox.
     public func inboxMessageIDs(among messageIDs: some Collection<String>) throws -> Set<String> {
         let ids = Array(messageIDs)
