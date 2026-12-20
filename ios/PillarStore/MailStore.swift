@@ -363,6 +363,28 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// The ones of `messageIDs` whose thread is in the inbox.
+    public func inboxMessageIDs(among messageIDs: some Collection<String>) throws -> Set<String> {
+        let ids = Array(messageIDs)
+        return try reader.read { db in
+            var inbox = Set<String>()
+            for start in stride(from: 0, to: ids.count, by: 500) {
+                let chunk = Array(ids[start..<min(start + 500, ids.count)])
+                inbox.formUnion(try String.fetchAll(db, sql: """
+                    SELECT m.id FROM \(Schema.Table.message) m
+                    JOIN \(Schema.Table.thread) t ON t.id = m.threadId
+                    WHERE t.isInInbox = 1 AND m.id IN (\(placeholders(chunk.count)))
+                    """, arguments: StatementArguments(chunk)))
+            }
+            return inbox
+        }
+    }
+
+    /// The stored body parts of message `messageID`, in order. Empty when the message or its body isn't stored.
+    public func bodyParts(messageID: String) throws -> [MessagePart] {
+        try reader.read { db in try Self.fetchBodyParts(messageID, db) }
+    }
+
     /// Searches the stored mail for `text` and returns the matching threads as inbox rows, newest message first,
     /// each thread once however many of its messages match, at most `limit` of them. Every word of `text` must
     /// match, each as the start of a word in a message's subject, sender, To or Cc names and addresses, or body,
