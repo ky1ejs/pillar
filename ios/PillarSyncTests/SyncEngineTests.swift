@@ -1228,6 +1228,7 @@ extension SyncEngineTests {
     @Test func aFullSyncStoresTheSendAsListAndTheStoreOffersTheVerifiedAddresses() async throws {
         let (gmail, store, engine) = setUp()
         #expect(try await engine.sync() == .full)
+        await engine.sendAsRefreshEnded()
 
         #expect(gmail.settingsCalls.map(\.path) == ["settings/sendAs"])
         #expect(try sendable(store) == ["sam@example.com", "sam.alias@example.com"])
@@ -1238,6 +1239,7 @@ extension SyncEngineTests {
     @Test func anIncrementalSyncRefreshesTheList() async throws {
         let (gmail, store, engine) = setUp()
         try await engine.sync()
+        await engine.sendAsRefreshEnded()
         // The pending alias is verified, and the default moves to it.
         gmail.setSendAs([
             ["sendAsEmail": "sam@example.com", "displayName": "Sam Tester", "isPrimary": true],
@@ -1245,6 +1247,7 @@ extension SyncEngineTests {
              "verificationStatus": "accepted"],
         ])
         #expect(try await engine.sync() == .incremental)
+        await engine.sendAsRefreshEnded()
 
         #expect(gmail.settingsCalls.count == 2)
         #expect(try sendable(store) == ["sam@example.com", "sam.pending@example.com"])
@@ -1255,12 +1258,14 @@ extension SyncEngineTests {
     @Test func aRefusedSendAsCallLeavesTheStoredListAndTheSyncsOutcomeAlone() async throws {
         let (gmail, store, engine) = setUp()
         try await engine.sync()
+        await engine.sendAsRefreshEnded()
         let before = try store.sendableAddresses()
 
         gmail.add("m6", thread: "t6", minutes: 60)
         gmail.setSendAs([["sendAsEmail": "other@example.com", "isPrimary": true]])
         gmail.refuse("settings/sendAs", status: 403, reason: "insufficientPermissions")
         #expect(try await engine.sync() == .incremental)
+        await engine.sendAsRefreshEnded()
 
         #expect(try store.sendableAddresses() == before)
         #expect(try inbox(store).contains("t6"))
@@ -1272,6 +1277,7 @@ extension SyncEngineTests {
         gmail.refuse("settings/sendAs", status: 403, reason: "insufficientPermissions")
 
         #expect(try await engine.sync() == .full)
+        await engine.sendAsRefreshEnded()
         #expect(try inbox(store).count == 5)
         #expect(try store.sendableAddresses().isEmpty)
     }
@@ -1280,11 +1286,13 @@ extension SyncEngineTests {
     @Test func aSendAsCallThatFindsNoNetworkLeavesTheStoredListAndTheSyncsOutcomeAlone() async throws {
         let (gmail, store, engine) = setUp()
         try await engine.sync()
+        await engine.sendAsRefreshEnded()
         let before = try store.sendableAddresses()
 
         gmail.add("m6", thread: "t6", minutes: 60)
         gmail.goOffline(paths: ["settings/sendAs"])
         #expect(try await engine.sync() == .incremental)
+        await engine.sendAsRefreshEnded()
 
         #expect(try store.sendableAddresses() == before)
         #expect(try inbox(store).contains("t6"))
@@ -1294,6 +1302,7 @@ extension SyncEngineTests {
     @Test func afterTheFirstSyncTheListReadsFromTheStoreWithNoNetwork() async throws {
         let (gmail, store, engine) = setUp()
         try await engine.sync()
+        await engine.sendAsRefreshEnded()
         gmail.clearCalls()
         gmail.goOffline()
 
@@ -1305,11 +1314,41 @@ extension SyncEngineTests {
     }
 
     /// FR-21
-    @Test func aSendAsListingIsNotStoredAfterTheSyncWasCancelled() async throws {
+    @Test func aSendAsListingIsNotStoredAfterTheEngineWasCancelled() async throws {
         let (gmail, store, engine) = setUp()
         gmail.onCall("settings/sendAs", cancelling(engine))
-        await #expect(throws: CancellationError.self) { try await engine.sync() }
+        _ = try? await engine.sync()
+        await engine.sendAsRefreshEnded()
         #expect(try store.sendableAddresses().isEmpty)
+    }
+
+    /// FR-21: the client retries a 429 for up to two minutes, and a silent push has 25 seconds, so the sync's
+    /// result must not wait on the send-as call. The test's sleep never returns until cancelled.
+    @Test func aSendAsCallAnswering429WithALongRetryAfterDoesNotHoldUpTheSyncOrChangeItsOutcome() async throws {
+        let (gmail, store, _) = setUp()
+        let waits = AsyncStream<Void>.makeStream()
+        let client = gmail.client(sleep: { _ in
+            waits.continuation.yield()
+            try await Task.sleep(for: .seconds(3600))
+        })
+        let engine = SyncEngine(client: client, store: store, pageSize: 2)
+        try await engine.sync()
+        await engine.sendAsRefreshEnded()
+        let before = try store.sendableAddresses()
+
+        gmail.add("m6", thread: "t6", minutes: 60)
+        gmail.setSendAs([["sendAsEmail": "other@example.com", "isPrimary": true]])
+        gmail.fail("settings/sendAs", with: [429, 429, 429, 429, 429], retryAfter: "3600")
+        #expect(try await engine.sync() == .incremental)
+        #expect(try inbox(store).contains("t6"))
+
+        // The send-as call is now waiting out its Retry-After, and the sync has already returned.
+        for await _ in waits.stream { break }
+        #expect(try store.sendableAddresses() == before)
+
+        await engine.cancel()
+        await engine.sendAsRefreshEnded()
+        #expect(try store.sendableAddresses() == before)
     }
 }
 

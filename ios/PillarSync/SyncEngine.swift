@@ -53,6 +53,9 @@ public actor SyncEngine {
     private var currentWaiters: [Waiter] = []
     private var nextWaiters: [Waiter] = []
     private var worker: Task<Void, Never>?
+    /// The send-as refresh the last sync started, which runs beside the sync's result rather than inside it.
+    private var sendAsRefresh: (id: Int, task: Task<Void, Never>)?
+    private var refreshCount = 0
     /// Bumped by `cancel()`, so a cancelled worker that is still unwinding leaves the next one's state alone.
     private var generation = 0
     /// For tests: told how many callers wait, for this pass and the next, each time one more asks. Nothing in the
@@ -109,6 +112,7 @@ public actor SyncEngine {
     /// `CancellationError`. The store keeps the pages already applied, with the history id or full sync progress
     /// they stored. A `sync()` made after this starts a new pass, which continues from what the store holds.
     public func cancel() {
+        sendAsRefresh?.task.cancel()
         guard let worker else { return }
         worker.cancel()
         self.worker = nil
@@ -143,7 +147,7 @@ public actor SyncEngine {
         // Gmail has already refused.
         if let progress = try store.fullSyncProgress() {
             try await fullSync(resuming: progress)
-            await refreshSendAs()
+            startSendAsRefresh()
             return .full
         }
         if let historyID = try store.historyID() {
@@ -154,7 +158,7 @@ public actor SyncEngine {
                 syncsSinceLabels += 1
                 try await incrementalSync(from: historyID)
                 if knownLabelIDs == nil || labelsOwed || syncsSinceLabels >= labelRefreshInterval { try await refreshLabels(bestEffort: true) }
-                await refreshSendAs()
+                startSendAsRefresh()
                 return .incremental
             } catch GmailError.notFound {
                 // FR-32: Gmail no longer has history from this id. Only history.list throws notFound here:
@@ -162,14 +166,25 @@ public actor SyncEngine {
             }
         }
         try await fullSync(resuming: nil)
-        await refreshSendAs()
+        startSendAsRefresh()
         return .full
     }
 
-    /// FR-21: lists the account's send-as addresses and replaces the stored ones, after the mail has synced. It
-    /// never fails the sync: a failed call (a 403, no network, a body that doesn't decode) is logged and leaves the
-    /// stored addresses as they were. Only a cancellation stops it, and then it writes nothing.
-    private func refreshSendAs() async {
+    /// FR-21: starts listing the account's send-as addresses and replacing the stored ones, off the sync's own
+    /// path: the sync's result doesn't wait for it, because the client retries a 429 or 5xx for up to two minutes
+    /// and a silent push has 25 seconds. A refresh still running from an earlier sync is cancelled and replaced.
+    /// It never fails the sync: a failed call (a 403, no network, a body that doesn't decode) is logged and leaves
+    /// the stored addresses as they were. `cancel()` stops it, and then it writes nothing.
+    private func startSendAsRefresh() {
+        sendAsRefresh?.task.cancel()
+        refreshCount += 1
+        let id = refreshCount
+        let task = Task { await self.refreshSendAs(id) }
+        sendAsRefresh = (id, task)
+    }
+
+    private func refreshSendAs(_ id: Int) async {
+        defer { if sendAsRefresh?.id == id { sendAsRefresh = nil } }
         let addresses: [SendAsAddress]
         do {
             addresses = try await client.sendAs().map(\.storeAddress)
@@ -178,12 +193,20 @@ public actor SyncEngine {
             Logger(subsystem: "pillar.sync", category: "sendAs").error("Send-as listing failed; keeping the stored addresses")
             return
         }
+        // No suspension from the cancellation check to the write, so a cancel() that follows can't be overtaken.
         do {
             try store.replaceSendAs(addresses)
         } catch {
             Logger(subsystem: "pillar.sync", category: "sendAs").error("Storing the send-as addresses failed")
         }
     }
+
+    #if DEBUG
+    /// For tests, which build Debug: returns once the send-as refresh a sync started has ended.
+    func sendAsRefreshEnded() async {
+        await sendAsRefresh?.task.value
+    }
+    #endif
 
     // MARK: Full sync
 

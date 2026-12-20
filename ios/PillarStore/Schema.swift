@@ -19,7 +19,7 @@ enum Schema {
     static let v1 = "v1: threads, messages, labels, sync state"
     static let v2 = "v2: full sync progress"
     static let v3 = "v3: message part content id, disposition and inline bytes"
-    /// The name of the fourth migration, for tests that build a database as it was before the send-as table.
+    /// The name of the fourth migration, which adds the send-as table.
     static let v4 = "v4: send-as addresses"
 
     static var migrator: DatabaseMigrator {
