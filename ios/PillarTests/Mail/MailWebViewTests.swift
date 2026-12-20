@@ -380,6 +380,45 @@ struct MailWebPageTests {
         _ = await loading.result
     }
 
+    /// FR-25, FR-27: the fit to width (decision 0060) is worked out again once the mail's images have loaded, as
+    /// after any load. The mail is shown at full size while its one image is held; the image, 900 pixels wide with
+    /// its `max-width` lifted, then arrives and the page is zoomed out to fit it. A `cid:` image stands in for a
+    /// remote one, whose listener can't answer over TLS: both end the same load, which is what measures again.
+    @Test func theFitIsWorkedOutAgainOnceImagesLoad() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let wide = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 60), format: format).pngData { context in
+            UIColor.gray.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 900, height: 60))
+        }
+        let cache = CountingCache(remote: ["2": wide], network: .held)
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(
+            open: { _ in },
+            images: MailImages(messageID: InlineFixture.messageID, parts: InlineFixture.parts, cache: cache))
+        let heights = Heights()
+        page.onHeight = { height in
+            heights.all.append(height)
+            page.webView.frame.size.height = height
+        }
+        host.show(page.webView)
+        let paragraphs = (1...10).map { "<p>Paragraph \($0) of a mail with a wide banner.</p>" }.joined()
+        let loading = Task {
+            try await page.load("<p id='t'>Hello</p><img src='cid:\(InlineFixture.contentID)' alt='' "
+                + "style='max-width:none'>" + paragraphs)
+        }
+        #expect(await page.shows("Hello"), "The text waited for the image")
+        #expect(await eventually { !heights.all.isEmpty }, "The mail was never measured")
+        try await Task.sleep(for: .seconds(1))
+        #expect(page.webView.pageZoom == 1, "Zoomed before the image arrived: \(page.webView.pageZoom)")
+        await cache.release()
+        _ = await loading.result
+        let view = page.webView.bounds.width
+        #expect(await eventually { abs(page.webView.pageZoom - view / 900) < 0.02 },
+                "Zoom \(page.webView.pageZoom) after the image loaded, view \(view)")
+    }
+
     /// FR-25: the web view keeps nothing between mails, and runs none of a mail's script.
     @Test func theWebViewKeepsNothingAndRunsNoScript() {
         let page = MailWebPage(open: { _ in })
