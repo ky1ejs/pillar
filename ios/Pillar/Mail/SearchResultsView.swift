@@ -11,6 +11,8 @@ enum SearchID {
     static let searching = "search-searching"
     static let noResults = "search-no-results"
     static let failed = "search-failed"
+    static let askingGmail = "search-asking-gmail"
+    static let phoneOnly = "search-phone-only"
     static func row(_ threadID: String) -> String { "search-row-\(threadID)" }
 }
 
@@ -63,16 +65,38 @@ struct SearchField: View {
     }
 }
 
-/// The threads a search found, as inbox rows, newest first, under the All Mail switch.
+/// The threads a search found, as inbox rows, newest first, under the All Mail switch. With All Mail on, a small
+/// spinner beside the switch shows while Gmail is asked, and a line under it says when the results are from this
+/// iPhone only (decision 0070).
 struct SearchResultsView: View {
     @Bindable var search: SearchModel
 
     var body: some View {
         VStack(spacing: 0) {
-            Toggle("All Mail", isOn: $search.allMail)
-                .accessibilityIdentifier(SearchID.allMail)
-                .padding(.horizontal)
-                .padding(.vertical, 8)
+            Toggle(isOn: $search.allMail) {
+                HStack(spacing: 8) {
+                    Text("All Mail")
+                    if search.gmailState == .asking, !search.results.isEmpty {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Searching Gmail")
+                            .accessibilityIdentifier(SearchID.askingGmail)
+                    }
+                }
+            }
+            .accessibilityIdentifier(SearchID.allMail)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            if search.gmailState == .unavailable {
+                Label("Gmail can't be searched right now. These results are from this iPhone only.",
+                      systemImage: "iphone")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                    .accessibilityIdentifier(SearchID.phoneOnly)
+            }
             Divider()
             results
         }
@@ -82,7 +106,8 @@ struct SearchResultsView: View {
     private var results: some View {
         List {
             ForEach(search.results) { thread in
-                NavigationLink(value: ThreadRoute(threadID: thread.id)) {
+                // Opened from search: a thread out of the inbox is fetched or refreshed from Gmail (decision 0070).
+                NavigationLink(value: ThreadRoute(threadID: thread.id, fromSearch: true)) {
                     // Black in a bug report's screenshot: senders, subject and snippet are mail.
                     InboxRow(thread: thread).redactedMail()
                 }
@@ -107,7 +132,8 @@ struct SearchResultsView: View {
             ContentUnavailableView(
                 "No Results", systemImage: "magnifyingglass",
                 description: Text(search.allMail
-                    ? "Nothing in the mail on this iPhone matches."
+                    ? (search.gmailState == .answered ? "Nothing in your mail matches."
+                        : "Nothing in the mail on this iPhone matches.")
                     : "Nothing in the inbox matches. Turn on All Mail to look through archived mail too."))
                 .accessibilityIdentifier(SearchID.noResults)
         case .failed:

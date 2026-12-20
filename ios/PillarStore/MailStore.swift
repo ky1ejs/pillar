@@ -397,6 +397,20 @@ public final class MailStore: Sendable {
         try reader.read { db in try SearchIndex.search(text, scope: scope, limit: limit, db) }
     }
 
+    /// The inbox rows of the ones of `threadIDs` the store holds and that show a message, in the order given. A
+    /// thread out of the inbox gets its row too, summarised from what the store holds of it.
+    public func threadRows(ids threadIDs: [String]) throws -> [InboxThread] {
+        guard !threadIDs.isEmpty else { return [] }
+        let rows = try reader.read { db in
+            try InboxThread.fetchAll(db, sql: """
+                SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread
+                FROM \(Schema.Table.thread) WHERE messageCount > 0 AND id IN (\(placeholders(threadIDs.count)))
+                """, arguments: StatementArguments(threadIDs))
+        }
+        let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return threadIDs.compactMap { byID[$0] }
+    }
+
     // MARK: Observations
 
     /// The inbox: every thread with a message labelled `INBOX`, newest message first. Start it on `reader`, for

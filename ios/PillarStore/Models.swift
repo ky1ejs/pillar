@@ -279,6 +279,37 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
     public var messageCount: Int
     /// True when any message in the thread is unread.
     public var isUnread: Bool
+
+    public init(
+        id: String, subject: String, snippet: String, senderNames: [String], lastMessageDate: Date,
+        messageCount: Int, isUnread: Bool
+    ) {
+        self.id = id
+        self.subject = subject
+        self.snippet = snippet
+        self.senderNames = senderNames
+        self.lastMessageDate = lastMessageDate
+        self.messageCount = messageCount
+        self.isUnread = isUnread
+    }
+
+    /// The row for a thread of `messages` the store doesn't hold, such as one Gmail's search found (decision 0070),
+    /// summarised as `ThreadSummary` summarises a stored thread: from the messages it shows, oldest first. Nil when
+    /// it shows none.
+    public init?(id: String, messages: [Message]) {
+        let hidden = Set(ThreadSummary.hiddenLabelIDs)
+        let shown = messages.filter { $0.labelIDs.isDisjoint(with: hidden) }
+            .sorted { ($0.internalDate, $0.id) < ($1.internalDate, $1.id) }
+        guard let first = shown.first, let last = shown.last else { return nil }
+        var senderNames: [String] = []
+        for message in shown where !senderNames.contains(message.headers.from.displayName) {
+            senderNames.append(message.headers.from.displayName)
+        }
+        self.init(
+            id: id, subject: first.headers.subject, snippet: last.snippet, senderNames: senderNames,
+            lastMessageDate: last.internalDate, messageCount: shown.count,
+            isUnread: shown.contains { $0.labelIDs.contains(Label.unreadID) })
+    }
 }
 
 /// A message as the thread view shows it: the message and its stored body parts, empty until its body is fetched.

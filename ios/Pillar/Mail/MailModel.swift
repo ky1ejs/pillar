@@ -14,6 +14,15 @@ protocol MailSyncing: Sendable {
 
 extension SyncEngine: MailSyncing {}
 
+/// Fetches one thread whole from Gmail and stores it: a search result out of the inbox, as it opens (decision
+/// 0070). `ThreadFetcher` in the app; tests pass one that fails or waits.
+protocol ThreadFetching: Sendable {
+    /// Throws `GmailError.notFound` when Gmail no longer has the thread, after deleting the stored copy.
+    func fetch(threadID: String) async throws
+}
+
+extension ThreadFetcher: ThreadFetching {}
+
 /// The signed-in mail: the inbox as the store's observation gives it, and the syncs that fill the store.
 ///
 /// The inbox renders from the store alone (NFR-2). A sync only writes the store, and the observation passes the
@@ -40,8 +49,10 @@ final class MailModel {
     let sender: any MailSender
     /// Compose's one local draft, deleted with the rest of the account's mail.
     let drafts: DraftStore
-    /// The inbox's search over the stored mail.
+    /// The inbox's search over the stored mail, and over Gmail with All Mail on.
     let search: SearchModel
+    /// Fetches a search result out of the inbox as it opens; nil where the app can't reach Gmail.
+    let threadFetcher: (any ThreadFetching)?
 
     /// The inbox, newest first, as the store last delivered it.
     private(set) var threads: [InboxThread] = []
@@ -58,14 +69,15 @@ final class MailModel {
 
     init(
         store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching, sender: any MailSender,
-        drafts: DraftStore
+        drafts: DraftStore, gmailSearch: (any GmailSearching)? = nil, threadFetcher: (any ThreadFetching)? = nil
     ) {
         self.store = store
         self.syncer = syncer
         self.attachments = attachments
         self.sender = sender
         self.drafts = drafts
-        search = SearchModel(searcher: StoredMailSearch(store: store))
+        self.threadFetcher = threadFetcher
+        search = SearchModel(searcher: StoredMailSearch(store: store), gmail: gmailSearch)
         hasSynced = (try? store.hasSynced()) ?? false
         // Immediate: the first value is read here, so a launch with cached mail shows it on its first frame.
         observation = MailStore.inbox.start(
@@ -324,19 +336,40 @@ final class MailModel {
 
 /// One thread's messages as the store's observation gives them, for the thread view. Reads only the store, so a
 /// cached thread opens with no network (FR-34).
+///
+/// Opened from search results with a `fetcher`, a thread the store doesn't show in the inbox is fetched whole from
+/// Gmail and stored as it opens, since sync doesn't keep such a thread current (decision 0070). The stored copy,
+/// if any, shows meanwhile; with no connection it stays as it is. A thread the store doesn't hold at all shows a
+/// message with a retry when the fetch fails.
 @Observable @MainActor
 final class ThreadModel {
+    /// Fetching the thread from Gmail as it opens.
+    enum Fetch: Equatable {
+        /// No fetch is owed or running: an inbox thread, one opened from the inbox, or one fetched already.
+        case idle
+        case fetching
+        /// The fetch failed and the store has nothing of the thread to show. The message says why.
+        case failed(String)
+    }
+
     let threadID: String
     /// Where the thread's inline images and attachments come from.
     let attachments: any AttachmentCaching
     /// Opens the thread's attachments, fetching each on its first tap.
     let opener: AttachmentOpener
     private(set) var messages: [ThreadMessage] = []
+    private(set) var fetchState = Fetch.idle
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
+    @ObservationIgnored private let store: MailStore
+    @ObservationIgnored private let fetcher: (any ThreadFetching)?
+    @ObservationIgnored private var fetched = false
 
-    init(threadID: String, store: MailStore, attachments: any AttachmentCaching) {
+    /// - Parameter fetcher: given for a thread opened from search results, which `fetchIfOutOfInbox()` fetches.
+    init(threadID: String, store: MailStore, attachments: any AttachmentCaching, fetcher: (any ThreadFetching)? = nil) {
         self.threadID = threadID
         self.attachments = attachments
+        self.store = store
+        self.fetcher = fetcher
         opener = AttachmentOpener(cache: attachments)
         observation = MailStore.threadMessages(id: threadID).start(
             in: store.reader, scheduling: .immediate,
@@ -349,4 +382,44 @@ final class ThreadModel {
 
     /// The subject of the thread's first message.
     var subject: String { messages.first?.message.headers.subject ?? "" }
+
+    /// As the thread view appears: with a fetcher, fetches the thread from Gmail and stores it, unless the store
+    /// shows it in the inbox, which sync keeps current. Once per model; `retry()` tries again after a failure.
+    func fetchIfOutOfInbox() async {
+        guard let fetcher, !fetched, fetchState == .idle else { return }
+        let threadID = threadID
+        if (try? store.inboxStates(threadIDs: [threadID]))?[threadID] == true { return }
+        fetchState = .fetching
+        do {
+            // Off the main actor: the fetch writes the store.
+            try await Task.detached(priority: .userInitiated) { try await fetcher.fetch(threadID: threadID) }.value
+            fetched = true
+            fetchState = .idle
+        } catch {
+            Logger(subsystem: "dev.kylejs.pillar", category: "mail")
+                .error("thread fetch failed: \(MailModel.diagnostic(for: error), privacy: .public)")
+            // A stored copy opens as it is (no connection, say); with nothing stored, say why, with a retry.
+            fetchState = messages.isEmpty ? .failed(Self.message(for: error)) : .idle
+            if !messages.isEmpty { fetched = true }
+        }
+    }
+
+    /// Tries the failed fetch again.
+    func retry() async {
+        guard case .failed = fetchState else { return }
+        fetchState = .idle
+        await fetchIfOutOfInbox()
+    }
+
+    /// What the thread view says when a thread the store doesn't hold couldn't be fetched.
+    static func message(for error: any Error) -> String {
+        switch error {
+        case GmailError.notFound:
+            "This conversation is no longer in Gmail."
+        case is URLError, AccessTokenError.refreshUnavailable:
+            "This conversation isn't on this iPhone, and Gmail can't be reached. Check your connection and try again."
+        default:
+            "This conversation couldn't be loaded from Gmail. " + MailModel.message(for: error, hasMailToRead: false)
+        }
+    }
 }

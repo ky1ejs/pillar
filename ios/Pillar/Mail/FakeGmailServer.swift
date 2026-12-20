@@ -8,7 +8,8 @@ import Synchronization
 ///
 /// Modes (`--pillar-fake-gmail=<mode>`):
 /// - `fixture`: five inbox threads, one of them a conversation with a reply, one an HTML newsletter and one a mail
-///   sent to the account's alias, for a reply's From (FR-22). The receipt has two attachments, a text file and a PNG image, and the newsletter an inline logo it shows by `cid:`, whose
+///   sent to the account's alias, for a reply's From (FR-22), and an archived thread about a pottery class that was
+///   never in the inbox, so no sync stores it: only Gmail's search finds it (FR-29, decision 0070). The receipt has two attachments, a text file and a PNG image, and the newsletter an inline logo it shows by `cid:`, whose
 ///   bytes `messages.attachments.get` serves.
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
 /// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
@@ -26,6 +27,10 @@ import Synchronization
 ///   `accessNotConfigured`, `PERMISSION_DENIED`, `SERVICE_DISABLED`.
 /// - `scope-insufficient`: every call is refused as Gmail refuses a token without the Gmail scope: 403
 ///   `insufficientPermissions`, `PERMISSION_DENIED`, `ACCESS_TOKEN_SCOPE_INSUFFICIENT`.
+///
+/// In every mode that answers, `threads.list` with a `q` is a search, matched simply: every word of it in a mail's
+/// subject, sender or text, ignoring case, over all mail but Trash and Spam, newest first. `threads.get` in metadata
+/// format leaves out the body parts.
 ///
 /// In every mode that answers, `messages.send` takes a raw message: the server keeps its bytes (`received`) and
 /// serves it from then on as a sent mail, in the thread the send named or a new one, with a history record, so the
@@ -221,6 +226,10 @@ final class FakeGmailServer: Sendable {
                 Attachment(
                     partID: "2", id: "att-receipt-2", mimeType: "image/png", filename: "voucher.png", bytes: logo),
              ]),
+        // Archived before the app was installed: never in the inbox, so no sync stores it (FR-29).
+        Mail(id: "m-pottery-1", thread: "t-pottery", minutesAgo: 60 * 24 * 40, from: "Mara Lind <mara@example.com>",
+             to: "Sam Tester <sam@example.com>", subject: "Pottery class moves to Thursday", labels: [],
+             plain: "The pottery class moves to Thursday at six. Bring an apron; the clay is provided."),
     ]
 
     private static let arrival = Mail(
@@ -322,6 +331,18 @@ final class FakeGmailServer: Sendable {
                 ["sendAsEmail": "sam.pending@example.com", "displayName": "Sam Pending", "isDefault": false,
                  "verificationStatus": "pending"],
             ] as [[String: Any]]]
+        case "threads" where query["q"] != nil:
+            let words = (query["q"] ?? "").lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+            var ids: [String] = []
+            for item in mail.sorted(by: { $0.minutesAgo < $1.minutesAgo })
+            where !item.labels.contains("TRASH") && !item.labels.contains("SPAM") && !ids.contains(item.thread)
+                && !words.isEmpty && words.allSatisfy({ word in
+                    [item.subject, item.from, item.plain ?? item.html ?? ""].joined(separator: " ").lowercased()
+                        .contains(word)
+                }) {
+                ids.append(item.thread)
+            }
+            return ["threads": ids.map { ["id": $0] }]
         case "threads":
             // The odd mails, newest first, as the fixture numbers count up in time.
             var ids = mode == .oddMail ? OddMail.fixtures.reversed().map(\.threadID) : []
@@ -372,8 +393,16 @@ final class FakeGmailServer: Sendable {
                 return parts[0] == "threads" ? ["id": fixture.threadID, "messages": [message]] : message
             }
             if parts[0] == "threads" {
-                let messages = mail.filter { $0.thread == parts[1] }
-                return messages.isEmpty ? nil : ["id": parts[1], "messages": messages.map(json)]
+                let messages = mail.filter { $0.thread == parts[1] }.map(json).map { message in
+                    guard query["format"] == "metadata", var payload = message["payload"] as? [String: Any] else {
+                        return message
+                    }
+                    payload["parts"] = nil
+                    var message = message
+                    message["payload"] = payload
+                    return message
+                }
+                return messages.isEmpty ? nil : ["id": parts[1], "messages": messages]
             }
             if parts[0] == "messages" {
                 return mail.first { $0.id == parts[1] }.map(json)

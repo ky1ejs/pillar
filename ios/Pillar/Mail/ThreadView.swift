@@ -7,7 +7,8 @@ import SwiftUI
 /// (FR-27), plain text as text, and its attachments under it, each opened in Quick Look on a tap (FR-27). Each
 /// message offers Reply, Reply All and Forward, which open the compose sheet filled in (FR-22, FR-24).
 /// Reads only the store, so a cached thread opens and reads offline (FR-34); an attachment's bytes are fetched only
-/// when its row is tapped.
+/// when its row is tapped. Opened from search, a thread out of the inbox is first fetched from Gmail when it can
+/// be (`ThreadModel.fetchIfOutOfInbox()`, decision 0070).
 struct ThreadView: View {
     @State var model: ThreadModel
     /// Opens the compose sheet on a Reply, Reply All or Forward of a message (`MainView`). Nil hides the actions.
@@ -20,6 +21,9 @@ struct ThreadView: View {
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
         static let subject = "thread-subject"
+        static let fetching = "thread-fetching"
+        static let fetchFailed = "thread-fetch-failed"
+        static let retry = "thread-retry"
         static func view(_ threadID: String) -> String { "thread-\(threadID)" }
         static func body(_ messageID: String) -> String { "message-body-\(messageID)" }
         static func reply(_ messageID: String) -> String { "message-reply-\(messageID)" }
@@ -30,8 +34,25 @@ struct ThreadView: View {
     var body: some View {
         ScrollView {
             if model.messages.isEmpty {
-                ContentUnavailableView("No Messages", systemImage: "envelope",
-                                       description: Text("This conversation isn't on this iPhone."))
+                switch model.fetchState {
+                case .fetching:
+                    ProgressView("Getting this conversation from Gmail…")
+                        .padding(.top, 80)
+                        .accessibilityIdentifier(ID.fetching)
+                case .failed(let message):
+                    ContentUnavailableView {
+                        Label("Conversation Couldn't Load", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text(message)
+                    } actions: {
+                        Button("Try Again") { Task { await model.retry() } }
+                            .accessibilityIdentifier(ID.retry)
+                    }
+                    .accessibilityIdentifier(ID.fetchFailed)
+                case .idle:
+                    ContentUnavailableView("No Messages", systemImage: "envelope",
+                                           description: Text("This conversation isn't on this iPhone."))
+                }
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     Text(model.subject.isEmpty ? "(no subject)" : model.subject)
@@ -52,6 +73,8 @@ struct ThreadView: View {
         .environment(\.mailIsCovered, coveredFromAbove || previewCoversMail)
         .accessibilityIdentifier(ID.view(model.threadID))
         .navigationBarTitleDisplayMode(.inline)
+        // Opened from search, a thread out of the inbox is fetched from Gmail as it opens (decision 0070).
+        .task { await model.fetchIfOutOfInbox() }
         .sheet(item: Bindable(model.opener).preview) { preview in
             // Black in a bug report's screenshot: the attachment is mail. The sheet sees the thread's own
             // `mailIsCovered`, not `previewCoversMail`, so this mark stays on while the preview is up.

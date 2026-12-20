@@ -144,4 +144,57 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(body.appears(within: 10), "The cached thread didn't open")
         XCTAssertTrue(body.label.contains("the tulip bulbs arrive next week"), "Got: \(body.label)")
     }
+
+    /// FR-29 for mail the phone never held (decision 0070): with All Mail on, the search also asks the fake Gmail,
+    /// which finds an archived thread no sync stored; its row opens the thread, fetched whole, and it never enters
+    /// the inbox. With All Mail off, it isn't found.
+    @MainActor
+    func testAllMailFindsAndOpensArchivedMailOnlyGmailHolds() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15), "The fixture inbox didn't sync")
+        XCTAssertFalse(element(app, "inbox-row-t-pottery").exists, "The archived thread is in the inbox")
+
+        search(app, for: "pottery")
+        XCTAssertTrue(element(app, "search-no-results").appears(within: 10), "No no-results state")
+        XCTAssertFalse(element(app, "search-row-t-pottery").exists, "Found with All Mail off")
+
+        turnOnAllMail(app)
+        let row = element(app, "search-row-t-pottery")
+        XCTAssertTrue(row.appears(within: 10), "All Mail didn't find the thread only Gmail holds")
+        XCTAssertTrue(row.label.contains("Pottery class moves to Thursday"), "Got: \(row.label)")
+        XCTAssertTrue(row.label.contains("Mara Lind"), "Got: \(row.label)")
+        screenshot(app, "search-all-mail-gmail")
+
+        row.tap()
+        let body = element(app, "message-body-m-pottery-1")
+        XCTAssertTrue(body.appears(within: 10), "The thread wasn't fetched and shown")
+        XCTAssertTrue(body.label.contains("Bring an apron"), "Got: \(body.label)")
+        screenshot(app, "search-gmail-thread")
+        back(app)
+        XCTAssertTrue(row.appears(within: 10), "Back didn't return to the results")
+
+        app.buttons["search-cancel"].tap()
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "Cancel didn't show the inbox again")
+        XCTAssertFalse(element(app, "inbox-row-t-pottery").exists, "The fetched thread entered the inbox")
+    }
+
+    /// FR-29 and FR-30 with the fake Gmail offline: All Mail keeps the stored results, says they are from this
+    /// iPhone only, and shows no error.
+    @MainActor
+    func testAllMailOfflineKeepsStoredResults() {
+        let first = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-garden").appears(within: 15))
+
+        let app = SharedApp.start(auth: "offline", gmail: "offline", keepStore: true)
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "The cached inbox didn't show")
+        search(app, for: "tulip")
+        let row = element(app, "search-row-t-garden")
+        XCTAssertTrue(row.appears(within: 10), "Offline search didn't find the cached thread")
+        turnOnAllMail(app)
+        XCTAssertTrue(element(app, "search-phone-only").appears(within: 10), "No line saying the results are local")
+        XCTAssertTrue(row.exists, "The stored result went")
+        XCTAssertFalse(element(app, "search-failed").exists, "The search showed as failed")
+        XCTAssertEqual(app.alerts.count, 0, "An error was shown as an alert")
+        screenshot(app, "search-all-mail-offline")
+    }
 }
