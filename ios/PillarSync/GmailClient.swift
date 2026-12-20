@@ -96,6 +96,16 @@ public struct GmailClient: Sendable {
         ] + pageQuery(pageToken))
     }
 
+    /// `threads.list` with Gmail search query `query`, the user's text as typed, one page, newest first (decision
+    /// 0070). No label filter, so it looks through all of the mail but Trash and Spam, which Gmail leaves out of a
+    /// search by default. Paged like `inboxThreads`.
+    public func searchThreads(query: String, pageToken: String?, maxResults: Int) async throws -> GmailThreadList {
+        try await get("threads", [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "maxResults", value: String(maxResults)),
+        ] + pageQuery(pageToken))
+    }
+
     /// `threads.get`: every message of the thread, with headers and labels, and with body parts in `.full`.
     public func thread(id: String, format: MessageFormat = .full) async throws -> GmailThread {
         try await get("threads/\(id)", [URLQueryItem(name: "format", value: format.rawValue)])

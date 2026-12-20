@@ -146,7 +146,9 @@ enum AppEnvironment {
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
         return MailModel(
             store: store, syncer: SyncEngine(client: client, store: store), attachments: attachments,
-            sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draftURL))
+            sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draftURL),
+            gmailSearch: GmailThreadSearch(client: client, store: store),
+            threadFetcher: ThreadFetcher(client: client, store: store))
     }
 
     #if DEBUG

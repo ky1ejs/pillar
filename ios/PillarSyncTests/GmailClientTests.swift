@@ -24,6 +24,33 @@ struct GmailClientTests {
         #expect(calls[1].query["pageToken"] == first.nextPageToken)
     }
 
+    /// FR-29 (decision 0070): the thread search is `threads.list` with `q` the text as typed and no label filter, so
+    /// it finds archived mail, leaves out Trash and Spam as Gmail does by default, and pages like `inboxThreads`.
+    @Test func searchThreadsSendsTheTextAsTypedWithNoLabelFilterAndPages() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 1, subject: "Coast trip", labels: [Label.inboxID])
+        gmail.add("m2", thread: "t2", minutes: 2, subject: "Coast trip plans", labels: [])
+        gmail.add("m3", thread: "t3", minutes: 3, subject: "Coast trip receipt", labels: ["SENT"])
+        gmail.add("m4", thread: "t4", minutes: 4, subject: "Coast trip, binned", labels: [Label.trashID])
+        gmail.add("m5", thread: "t5", minutes: 5, subject: "Coast trip offer", labels: [Label.spamID])
+        gmail.add("m6", thread: "t6", minutes: 6, subject: "Garden club", labels: [])
+        let client = gmail.client()
+
+        let first = try await client.searchThreads(query: "Coast  TRIP", pageToken: nil, maxResults: 2)
+        let second = try await client.searchThreads(query: "Coast  TRIP", pageToken: first.nextPageToken, maxResults: 2)
+
+        #expect(first.threads?.map(\.id) == ["t3", "t2"])
+        #expect(second.threads?.map(\.id) == ["t1"])
+        #expect(second.nextPageToken == nil)
+        let calls = gmail.calls
+        #expect(calls.map(\.path) == ["threads", "threads"])
+        #expect(calls.allSatisfy {
+            $0.query["q"] == "Coast  TRIP" && $0.query["labelIds"] == nil && $0.query["maxResults"] == "2"
+                && $0.authorization == "Bearer test-token"
+        })
+        #expect(calls[0].query["pageToken"] == nil && calls[1].query["pageToken"] == first.nextPageToken)
+    }
+
     /// A raw message the fake can parse, in base64url.
     static func raw(subject: String = "Lunch on Friday") -> String {
         let text = "From: Sam Tester <sam@example.com>\r\nTo: ada@example.com\r\nSubject: \(subject)\r\n"

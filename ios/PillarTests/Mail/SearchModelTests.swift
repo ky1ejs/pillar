@@ -1,5 +1,6 @@
 import Foundation
 import PillarStore
+import PillarSync
 import Synchronization
 import Testing
 @testable import Pillar
@@ -53,6 +54,48 @@ private final class HeldSearcher: MailSearching {
     /// Answers every search still held.
     func releaseAll() {
         for index in 0..<count { release(index) }
+    }
+}
+
+/// Gmail's search, as a test drives it: every call is counted and held until the test answers or fails it.
+private final class HeldGmail: GmailSearching {
+    private struct Call {
+        var text: String
+        var pageToken: String?
+        var continuation: CheckedContinuation<GmailSearchPage, any Error>?
+    }
+
+    private let calls = Mutex<[Call]>([])
+
+    func search(_ text: String, pageToken: String?) async throws -> GmailSearchPage {
+        try await withCheckedThrowingContinuation { continuation in
+            calls.withLock { $0.append(Call(text: text, pageToken: pageToken, continuation: continuation)) }
+        }
+    }
+
+    var count: Int { calls.withLock { $0.count } }
+
+    func text(_ index: Int) -> String { calls.withLock { $0[index].text } }
+
+    func pageToken(_ index: Int) -> String? { calls.withLock { $0[index].pageToken } }
+
+    /// Answers the `index`th search with `threads` and `nextPage`, or fails it with `error`.
+    func answer(
+        _ index: Int, _ threads: [InboxThread] = [], nextPage: String? = nil, failing error: (any Error)? = nil
+    ) {
+        let continuation = calls.withLock { calls in
+            defer { calls[index].continuation = nil }
+            return calls[index].continuation
+        }
+        if let error {
+            continuation?.resume(throwing: error)
+        } else {
+            continuation?.resume(returning: GmailSearchPage(threads: threads, nextPageToken: nextPage))
+        }
+    }
+
+    func answerAll() {
+        for index in 0..<count { answer(index) }
     }
 }
 
@@ -315,5 +358,229 @@ struct SearchModelTests {
         mail.search.text = "tulip"
         await mail.eraseAll()
         #expect(mail.search.text.isEmpty && !mail.search.allMail && mail.search.phase == .inbox)
+    }
+
+    // MARK: Gmail's search with All Mail on (FR-29, decision 0070)
+
+    /// A row Gmail found for a thread the store doesn't hold, `minutes` after the fixture's base time.
+    private static func gmailRow(_ id: String, minutes: Double, subject: String = "From Gmail") -> InboxThread {
+        InboxThread(
+            id: id, subject: subject, snippet: "Snippet of \(id)", senderNames: ["Ines Varga"],
+            lastMessageDate: Date(timeIntervalSince1970: 1_797_000_000 + minutes * 60), messageCount: 1,
+            isUnread: false)
+    }
+
+    /// FR-29: with All Mail on, the stored results show at once, with the quiet mark while Gmail is asked; Gmail's
+    /// threads are merged in when they come, each thread once (the stored row wins), newest first.
+    @Test func allMailShowsStoredResultsFirstAndMergesGmailsIn() async throws {
+        let gmail = HeldGmail()
+        let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "tulip"
+        await waitUntil { search.phase == .results }
+        #expect(search.results.map(\.id) == ["t-trip", "t-tulips", "t-garden"])
+        await waitUntil { gmail.count == 1 }
+        #expect(gmail.text(0) == "tulip")
+        #expect(search.gmailState == .asking)
+
+        // Gmail finds a newer archived thread, an older one, and one the store holds, with its own row.
+        gmail.answer(0, [Self.gmailRow("t-new", minutes: 40), Self.gmailRow("t-tulips", minutes: 99, subject: "Gmail's"),
+                         Self.gmailRow("t-old", minutes: 5)])
+        await waitUntil { search.gmailState == .answered }
+        #expect(search.results.map(\.id) == ["t-new", "t-trip", "t-tulips", "t-garden", "t-old"])
+        #expect(search.results.first { $0.id == "t-tulips" }?.subject == "Tulip order")
+        #expect(search.phase == .results)
+    }
+
+    /// FR-29: Gmail's answer for text the user has since changed is never shown.
+    @Test func aGmailAnswerForEarlierTextIsDropped() async throws {
+        let gmail = HeldGmail()
+        let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "coast"
+        await waitUntil { gmail.count == 1 }
+        search.text = "garden"
+        await waitUntil { gmail.count == 2 && search.phase == .results }
+
+        gmail.answer(0, [Self.gmailRow("t-coast", minutes: 50)])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(search.results.map(\.id) == ["t-garden"], "Gmail's answer for the earlier text was shown")
+        #expect(search.gmailState == .asking)
+
+        gmail.answer(1, [Self.gmailRow("t-shed", minutes: 1)])
+        await waitUntil { search.gmailState == .answered }
+        #expect(search.results.map(\.id) == ["t-garden", "t-shed"])
+    }
+
+    /// FR-28: with All Mail off, Gmail is never asked, however the text changes.
+    @Test func withAllMailOffGmailIsNeverAsked() async throws {
+        let gmail = HeldGmail()
+        let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
+        for text in ["t", "tu", "tulip"] { search.text = text }
+        await waitUntil { search.phase == .results }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(gmail.count == 0)
+        #expect(search.gmailState == .notAsked)
+
+        // Turned on, it asks; turned off again, it drops that answer and asks no more.
+        search.allMail = true
+        await waitUntil { gmail.count == 1 }
+        search.allMail = false
+        gmail.answer(0, [Self.gmailRow("t-new", minutes: 40)])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(gmail.count == 1 && search.gmailState == .notAsked)
+        #expect(!search.results.contains { $0.id == "t-new" })
+    }
+
+    /// Keystrokes closer together than the delay ask Gmail once, for the last text.
+    @Test func aBurstOfKeystrokesAsksGmailOnce() async throws {
+        let gmail = HeldGmail()
+        let search = SearchModel(
+            searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .milliseconds(300))
+        search.allMail = true
+        for text in ["t", "tu", "tul", "tulip"] { search.text = text }
+        await waitUntil { gmail.count == 1 }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(gmail.count == 1 && gmail.text(0) == "tulip")
+        gmail.answerAll()
+    }
+
+    /// FR-30 with All Mail on: no connection, or a failed Gmail search, keeps the stored results and says they are
+    /// from this iPhone only; it is never the failed state.
+    @Test func whenGmailFailsTheStoredResultsStay() async throws {
+        let gmail = HeldGmail()
+        let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "tulip"
+        await waitUntil { gmail.count == 1 && search.phase == .results }
+        gmail.answer(0, failing: URLError(.notConnectedToInternet))
+        await waitUntil { search.gmailState == .unavailable }
+        #expect(search.results.map(\.id) == ["t-trip", "t-tulips", "t-garden"])
+        #expect(search.phase == .results)
+
+        search.text = "zeppelin"
+        await waitUntil { gmail.count == 2 }
+        gmail.answer(1, failing: GmailError.http(status: 500))
+        await waitUntil { search.gmailState == .unavailable }
+        #expect(search.phase == .noResults)
+    }
+
+    /// Nothing on the phone matches: the search waits for Gmail before saying there is nothing, and shows what
+    /// Gmail finds.
+    @Test func noStoredMatchWaitsForGmail() async throws {
+        let gmail = HeldGmail()
+        let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "pottery"
+        await waitUntil { gmail.count == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(search.phase == .searching)
+        gmail.answer(0, [Self.gmailRow("t-pottery", minutes: 1)])
+        await waitUntil { search.phase == .results }
+        #expect(search.results.map(\.id) == ["t-pottery"])
+
+        search.text = "zeppelin"
+        await waitUntil { gmail.count == 2 }
+        gmail.answer(1)
+        await waitUntil { search.gmailState == .answered }
+        #expect(search.phase == .noResults)
+    }
+
+    /// Ending the session drops Gmail's answer.
+    @Test func endingTheSessionDropsGmailsAnswer() async throws {
+        let gmail = HeldGmail()
+        let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "tulip"
+        await waitUntil { gmail.count == 1 }
+        search.end()
+        gmail.answer(0, [Self.gmailRow("t-new", minutes: 40)])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(search.results.isEmpty && search.gmailState == .notAsked && search.phase == .inbox)
+    }
+
+    /// Gmail's rows stay while the next keystroke's search runs, so the list doesn't blank to the spinner, and are
+    /// replaced when that search's Gmail answer arrives.
+    @Test func gmailsRowsStayBetweenKeystrokes() async throws {
+        let gmail = HeldGmail()
+        let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "pottery"
+        await waitUntil { gmail.count == 1 }
+        gmail.answer(0, [Self.gmailRow("t-pottery", minutes: 1)])
+        await waitUntil { search.phase == .results }
+
+        search.text = "pottery class"
+        #expect(search.phase == .results && search.results.map(\.id) == ["t-pottery"])
+        await waitUntil { gmail.count == 2 }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(search.phase == .results, "The list blanked while Gmail was asked again")
+        #expect(search.results.map(\.id) == ["t-pottery"])
+        #expect(search.gmailState == .asking)
+
+        gmail.answer(1, [Self.gmailRow("t-class", minutes: 2)])
+        await waitUntil { search.gmailState == .answered }
+        #expect(search.results.map(\.id) == ["t-class"])
+
+        // Turning All Mail off drops them at once.
+        search.allMail = false
+        #expect(!search.results.contains { $0.id == "t-class" })
+    }
+
+    /// FR-29: when Gmail has more, the results offer its next page; asking for it sends the token and merges the
+    /// page in as the first was, each thread once, newest first. A failure keeps the rows and the offer.
+    @Test func loadMoreMergesGmailsNextPage() async throws {
+        let gmail = HeldGmail()
+        let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "tulip"
+        await waitUntil { gmail.count == 1 }
+        #expect(!search.offersMoreFromGmail)
+        gmail.answer(0, [Self.gmailRow("t-new", minutes: 40)], nextPage: "page-2")
+        await waitUntil { search.gmailState == .answered }
+        #expect(search.offersMoreFromGmail)
+
+        search.loadMoreFromGmail()
+        await waitUntil { gmail.count == 2 }
+        #expect(gmail.text(1) == "tulip" && gmail.pageToken(1) == "page-2")
+        #expect(search.isLoadingMore)
+        gmail.answer(1, failing: URLError(.notConnectedToInternet))
+        await waitUntil { !search.isLoadingMore }
+        #expect(search.loadingMoreFailed && search.offersMoreFromGmail)
+        #expect(search.results.map(\.id) == ["t-new", "t-trip", "t-tulips", "t-garden"])
+
+        search.loadMoreFromGmail()
+        await waitUntil { gmail.count == 3 }
+        #expect(gmail.pageToken(2) == "page-2")
+        // The next page repeats a thread, has one the store holds and an older one.
+        gmail.answer(2, [Self.gmailRow("t-new", minutes: 40), Self.gmailRow("t-tulips", minutes: 99),
+                         Self.gmailRow("t-old", minutes: 5)])
+        await waitUntil { !search.isLoadingMore }
+        #expect(search.results.map(\.id) == ["t-new", "t-trip", "t-tulips", "t-garden", "t-old"])
+        #expect(search.results.first { $0.id == "t-tulips" }?.subject == "Tulip order")
+        #expect(!search.offersMoreFromGmail && !search.loadingMoreFailed)
+    }
+
+    /// A next page that arrives after the text changed is dropped, and the new search offers no more until Gmail
+    /// answers it.
+    @Test func aNextPageForEarlierTextIsDropped() async throws {
+        let gmail = HeldGmail()
+        let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "tulip"
+        await waitUntil { gmail.count == 1 }
+        gmail.answer(0, [Self.gmailRow("t-new", minutes: 40)], nextPage: "page-2")
+        await waitUntil { search.offersMoreFromGmail }
+        search.loadMoreFromGmail()
+        await waitUntil { gmail.count == 2 }
+
+        search.text = "garden"
+        #expect(!search.offersMoreFromGmail && !search.isLoadingMore)
+        await waitUntil { gmail.count == 3 }
+        gmail.answer(1, [Self.gmailRow("t-late", minutes: 50)])
+        gmail.answer(2, [Self.gmailRow("t-shed", minutes: 1)])
+        await waitUntil { search.gmailState == .answered }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(search.results.map(\.id) == ["t-garden", "t-shed"])
     }
 }

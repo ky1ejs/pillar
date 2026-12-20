@@ -624,7 +624,8 @@ public actor SyncEngine {
 private let hiddenLabelIDs: Set<String> = [Label.trashID, Label.spamID, Label.draftID]
 
 extension GmailMessage {
-    fileprivate var isHidden: Bool { !Set(labelIds ?? []).isDisjoint(with: hiddenLabelIDs) }
+    /// Whether the store hides the message from its thread: in Trash or Spam, or a draft.
+    var isHidden: Bool { !Set(labelIds ?? []).isDisjoint(with: hiddenLabelIDs) }
 }
 
 extension GmailThread {

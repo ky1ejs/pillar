@@ -416,6 +416,21 @@ final class FakeGmail: @unchecked Sendable {
             return ok(["labels": system + user])
         case ("settings", 2) where parts[1] == "sendAs":
             return ok(["sendAs": sendAsEntries])
+        case ("threads", 1) where query["q"] != nil:
+            // A search: Gmail's `q`, matched simply. Every word must be in a message's subject, sender or text,
+            // ignoring case, and messages in Trash or Spam are left out, as Gmail leaves them out by default. No
+            // label filter. Threads newest first, as Gmail lists them.
+            let words = query["q"]!.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+            let matching = mail.values.filter { message in
+                message.labels.isDisjoint(with: [Label.trashID, Label.spamID]) && !words.isEmpty && words.allSatisfy {
+                    [message.subject, message.from.name, message.from.address, message.text, message.html ?? ""]
+                        .joined(separator: " ").lowercased().contains($0)
+                }
+            }
+            let newest = Dictionary(matching.map { ($0.threadID, $0.minutes) }, uniquingKeysWith: max)
+            let ids = newest.keys.sorted { (newest[$0]!, $0) > (newest[$1]!, $1) }
+            let (page, next) = paginate(ids, query)
+            return ok(["threads": page.map { ["id": $0] }], nextPageToken: next)
         case ("threads", 1):
             let ids = Set(mail.values.filter { $0.labels.contains(Label.inboxID) }.map(\.threadID))
                 .subtracting(unlisted).sorted()
