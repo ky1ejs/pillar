@@ -190,6 +190,25 @@ struct SearchTests {
         #expect(try ids(store, "turnip", scope: .everythingStored).isEmpty)
     }
 
+    @Test(arguments: [
+        (SearchScope.inbox, "thread_on_isInInbox_lastMessageDate_id (isInInbox=?)"),
+        (.everythingStored, "thread_on_lastMessageDate_id"),
+    ])
+    func theSearchWalksThreadsByTheirDateIndexWithoutASort(scope: SearchScope, index: String) throws {
+        let store = try MailStore.inMemory()
+        let plan = try store.reader.read { db in
+            try Row.fetchAll(
+                db, sql: "EXPLAIN QUERY PLAN " + SearchIndex.searchSQL(scope),
+                arguments: StatementArguments(["\"x\"*"]) + StatementArguments(ThreadSummary.hiddenLabelIDs)
+                    + StatementArguments([50])
+            ).map { $0["detail"] as String }
+        }
+        #expect(plan.contains { $0.contains("USING COVERING INDEX \(index)") }, "plan: \(plan)")
+        #expect(plan.contains { $0.contains("SEARCH m EXISTS USING INDEX") && $0.hasSuffix("(threadId=?)") }, "plan: \(plan)")
+        #expect(!plan.contains { $0.contains("TEMP B-TREE") }, "plan: \(plan)")
+        #expect(!plan.contains { $0.contains("rowid=?") }, "plan: \(plan)")
+    }
+
     // MARK: Scope
 
     /// The scopes over one store: an inbox thread, an archived one and threads whose every message is in Trash or

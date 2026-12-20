@@ -39,6 +39,8 @@ enum SearchIndex {
               DELETE FROM \(table) WHERE rowid = old.rowid;
             END
             """)
+        // Serves the search over everything stored (`searchSQL`) with no sort, as the inbox index does the inbox's.
+        try db.create(index: "thread_on_lastMessageDate_id", on: Schema.Table.thread, columns: ["lastMessageDate", "id"])
     }
 
     /// Indexes every stored message afresh, as migration v6 does for mail stored before it.
@@ -133,21 +135,38 @@ enum SearchIndex {
     /// in Trash or Spam, and not a draft, as `ThreadSummary.hiddenLabelIDs` says) matches every word.
     static func search(_ text: String, scope: SearchScope, limit: Int, _ db: Database) throws -> [InboxThread] {
         guard let query = matchQuery(text), limit > 0 else { return [] }
+        return try InboxThread.fetchAll(
+            db, sql: searchSQL(scope),
+            arguments: StatementArguments([query]) + StatementArguments(ThreadSummary.hiddenLabelIDs)
+                + StatementArguments([limit]))
+    }
+
+    /// The search query for `scope`. Bind the match query, `ThreadSummary.hiddenLabelIDs` and the limit.
+    ///
+    /// It walks the threads newest first, by `thread_on_isInInbox_lastMessageDate_id` for the inbox or
+    /// `thread_on_lastMessageDate_id` for everything stored, and stops at `limit` matches, so it never sorts. Each
+    /// thread's messages are checked against the matching rowids, which SQLite reads from the index once and keeps,
+    /// with a Bloom filter. The `+` keeps SQLite from looking each thread's messages up by those rowids instead,
+    /// one lookup per matching message for every thread walked: 276 ms, in a copy of the performance fixture on the
+    /// mac studio's own SQLite, for a word in all its 55,000 messages. On the simulator this way takes about 7 ms for
+    /// that word and about 10 ms for a rare one, which walks all 50,000 threads (`SearchPerformanceTests`). A test
+    /// asserts the plan.
+    static func searchSQL(_ scope: SearchScope) -> String {
         let scopeCondition = switch scope {
         case .inbox: "t.isInInbox = 1 AND "
         case .everythingStored: ""
         }
-        return try InboxThread.fetchAll(db, sql: """
+        return """
             SELECT t.id, t.subject, t.snippet, t.senderNames, t.lastMessageDate, t.messageCount, t.isUnread
             FROM \(Schema.Table.thread) t
-            WHERE \(scopeCondition)t.id IN (
-              SELECT m.threadId FROM \(Schema.Table.message) m
-              WHERE m.rowid IN (SELECT rowid FROM \(table) WHERE \(table) MATCH ?)
+            WHERE \(scopeCondition)EXISTS (
+              SELECT 1 FROM \(Schema.Table.message) m
+              WHERE m.threadId = t.id
+                AND +m.rowid IN (SELECT rowid FROM \(table) WHERE \(table) MATCH ?)
                 AND \(ThreadSummary.shownMessageCondition(alias: "m"))
             )
             ORDER BY t.lastMessageDate DESC, t.id DESC
             LIMIT ?
-            """, arguments: StatementArguments([query]) + StatementArguments(ThreadSummary.hiddenLabelIDs)
-                + StatementArguments([limit]))
+            """
     }
 }
