@@ -99,7 +99,7 @@ extension GmailMessage {
     }
 
     /// Gmail has undone the transfer encoding, not the charset, so the bytes are in whatever charset the sender
-    /// used, which the label doesn't always name (PILLAR-126). In order, the first that decodes:
+    /// used, which the label doesn't always name (PILLAR-126, decision 0060). In order, the first that decodes:
     /// 1. UTF-8, when the bytes hold anything past ASCII and are valid UTF-8, whatever the label says: other
     ///    charsets' text is almost never valid UTF-8 by chance, and mail labelled Latin-1 that is UTF-8 is common.
     /// 2. The part's charset, with Latin-1 and ASCII read as Windows-1252, as browsers read them (WHATWG Encoding),
