@@ -36,14 +36,31 @@ enum MailHTML {
         """
 
     /// The document the web view loads for a mail's HTML: `head` first, so the policy is in force before any of
-    /// the mail's own markup is parsed. A doctype stays first, so the mail keeps the mode it asked for.
+    /// the mail's own markup is parsed. A doctype stays first, so the mail keeps the mode it asked for. The mail's
+    /// own viewport tags are taken out, so the app's wins and the page is always as wide as the view (decision 0060).
     static func document(_ html: String) -> String {
+        let html = withoutViewport(html)
         let start = html.drop { $0.isWhitespace }
         if start.prefix(9).lowercased() == "<!doctype", let end = start.firstIndex(of: ">") {
             let after = start.index(after: end)
             return String(start[..<after]) + head + String(start[after...])
         }
         return head + html
+    }
+
+    /// A `<meta>` tag named `viewport`, in any case, quoted or not. Quoted attribute values are skipped whole, so a
+    /// `>` or a `name=viewport` inside one neither ends the tag nor counts.
+    private static let viewportTag = try? NSRegularExpression(
+        pattern: #"<meta\b(?:[^>"']|"[^"]*"|'[^']*')*?\bname\s*=\s*"#
+            + #"(?:"\s*viewport\s*"|'\s*viewport\s*'|viewport(?=[\s/>]))(?:[^>"']|"[^"]*"|'[^']*')*>"#,
+        options: [.caseInsensitive])
+
+    /// `html` without its own viewport tags. WebKit takes the last viewport tag in a page, so a mail's
+    /// `width=600` would win over the app's `width=device-width`.
+    static func withoutViewport(_ html: String) -> String {
+        guard let viewportTag, html.range(of: "viewport", options: .caseInsensitive) != nil else { return html }
+        return viewportTag.stringByReplacingMatches(
+            in: html, range: NSRange(html.startIndex..., in: html), withTemplate: "")
     }
 }
 
@@ -186,6 +203,9 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// The last measurement never saw a viewport as wide as the view, so it left the zoom alone: fit it again on
     /// the next content change, whatever the width.
     private var fitsAgain = false
+    /// A measurement at this width has already set `fitsAgain`, so a viewport that never matches can't keep the
+    /// page measuring: it is fitted again once per width, not on every content change.
+    private var refitted = false
     /// Reads of a viewport that doesn't match the view, waited out before a measurement gives up fitting.
     private static let staleReads = 10
     #if DEBUG
@@ -240,6 +260,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         self.html = html
         measuredWidth = nil
         fitsAgain = false
+        refitted = false
         webView.pageZoom = 1
         webView.configuration.userContentController.removeAllContentRuleLists()
         webView.configuration.userContentController.add(rules)
@@ -285,9 +306,9 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     }
 
     private func contentChanged() {
-        guard fitsAgain || MailHeight.measuresAgain(measuredAt: measuredWidth, width: webView.bounds.width) else {
-            return
-        }
+        let newWidth = MailHeight.measuresAgain(measuredAt: measuredWidth, width: webView.bounds.width)
+        guard fitsAgain || newWidth else { return }
+        if newWidth { refitted = false }
         // At a new width the mail may fit at a larger zoom, or need a smaller one: fit it again from full size.
         webView.pageZoom = 1
         measure()
@@ -303,7 +324,8 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         Task {
             // A zoomed-out page lays out wider, which can widen the content again, so zoom up to three times. A
             // read whose viewport isn't yet the view's width is from mid-resize: wait for the next frame and read
-            // again, and if it never matches, keep the zoom and fit again on the next content change.
+            // again, and if it never matches, keep the zoom and fit again on the next content change,
+            // once for each width.
             var zooms = 0
             var stale = 0
             while zooms < 3 {
@@ -314,7 +336,8 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
                 guard MailWidth.viewportMatches(viewport, at: webView.pageZoom, width: webView.bounds.width) else {
                     stale += 1
                     if stale >= Self.staleReads {
-                        fitsAgain = true
+                        fitsAgain = !refitted
+                        refitted = true
                         break
                     }
                     try? await Task.sleep(for: .milliseconds(20))
