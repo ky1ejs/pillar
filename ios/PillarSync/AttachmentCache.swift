@@ -69,8 +69,8 @@ actor AttachmentCache: AttachmentCaching {
     /// Requests that have not finished with a part's file, by part: a part in here is never evicted, so a request
     /// that waits on a fetch, then reads or links the file, finds it where the fetch wrote it.
     private var pins: [Key: Int] = [:]
-    /// The part handed out last. It stays out of eviction until another part is handed out, so the file a caller
-    /// was just given, such as the one Quick Look shows, survives the next fetch.
+    /// The part handed out last as a file, not as bytes. It stays out of eviction until another file is handed out,
+    /// so the file Quick Look shows survives the fetches that image loads make.
     private var lastHandedOut: Key?
     /// Counts the times `removeAllFiles()` ran. A fetch writes its file only if no such call ran since it began.
     private var generation = 0
@@ -85,6 +85,14 @@ actor AttachmentCache: AttachmentCaching {
     #endif
 
     #if DEBUG
+    /// For tests: awaited by each request once it has its file, before it reads or links it.
+    private var afterFetch: (@Sendable () async -> Void)?
+
+    /// For tests, which build Debug: sets the hook `afterFetch` describes.
+    func setObserver(afterFetch: (@Sendable () async -> Void)?) {
+        self.afterFetch = afterFetch
+    }
+
     /// For tests, which build Debug: sets what `onJoinedRunningFetch` describes.
     func setObserver(joinedRunningFetch: (@Sendable () -> Void)?) {
         onJoinedRunningFetch = joinedRunningFetch
@@ -122,7 +130,7 @@ actor AttachmentCache: AttachmentCaching {
         let key = Key(messageID: messageID, partID: partID)
         pins[key, default: 0] += 1
         defer { unpin(key) }
-        let url = try await fetchedFile(key)
+        let url = try await fetchedFileForUse(key)
         lastHandedOut = key
         return url
     }
@@ -131,9 +139,9 @@ actor AttachmentCache: AttachmentCaching {
         let key = Key(messageID: messageID, partID: partID)
         pins[key, default: 0] += 1
         defer { unpin(key) }
-        let url = try await fetchedFile(key)
-        lastHandedOut = key
-        // On the actor with the part pinned, so no eviction runs during the read.
+        let url = try await fetchedFileForUse(key)
+        // Not `lastHandedOut`: the caller gets bytes, not a file, so an image load must not take the slot of the
+        // file Quick Look shows. On the actor with the part pinned, so no eviction runs during the read.
         return try Data(contentsOf: url)
     }
 
@@ -141,10 +149,20 @@ actor AttachmentCache: AttachmentCaching {
         let key = Key(messageID: messageID, partID: partID)
         pins[key, default: 0] += 1
         defer { unpin(key) }
-        let url = try await fetchedFile(key)
+        let url = try await fetchedFileForUse(key)
         lastHandedOut = key
         // Nothing suspends between the fetch's result and the link, and the part is pinned throughout.
         return try AttachmentFileName.link(url, filename: filename, mimeType: mimeType)
+    }
+
+    /// `fetchedFile`, then (Debug, for tests) the `afterFetch` hook, which stands in for whatever could run between a
+    /// request getting its file and using it.
+    private func fetchedFileForUse(_ key: Key) async throws -> URL {
+        let url = try await fetchedFile(key)
+        #if DEBUG
+        await afterFetch?()
+        #endif
+        return url
     }
 
     private func unpin(_ key: Key) {
