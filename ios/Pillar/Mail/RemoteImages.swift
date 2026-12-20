@@ -18,9 +18,12 @@ struct TrackerHosts: Equatable, Sendable {
         }
     }
 
+    #if DEBUG
+    /// Tests: a list of these hosts, read as the file is.
     init(_ hosts: [String]) {
         self.init(text: hosts.joined(separator: "\n"))
     }
+    #endif
 
     enum Failure: Error {
         /// The app has no `TrackerHosts.txt`, or it can't be read.
