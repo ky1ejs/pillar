@@ -112,7 +112,10 @@ struct PillarApp: App {
                 .overlay(alignment: .topLeading) {
                     VStack(alignment: .leading, spacing: 0) {
                         if let uiTestScenarios { UITestScenarioLabel(scenarios: uiTestScenarios) }
-                        if uiTestScenarios != nil { StubReportLabel(stub: .shared) }
+                        if uiTestScenarios != nil {
+                            StubReportLabel(stub: .shared)
+                            FakeGmailSentLabel()
+                        }
                     }
                 }
                 #endif

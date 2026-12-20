@@ -51,6 +51,31 @@ struct MailScreenshotTests {
         #expect(going.longestBlackRun > 0.5, "The rows aren't black while the sheet goes")
     }
 
+    /// The compose sheet covers the inbox, so the rows under it are unmarked once it is up, and shows mail of its
+    /// own: its fields are black in the shot.
+    @Test func theComposeSheetCoversTheInboxAndItsFieldsAreBlack() async throws {
+        let store = try Fixture.store()
+        try store.replaceSendAs([SendAsAddress(address: "sam@example.com", displayName: "Sam Tester", isPrimary: true,
+                                               isDefault: true)])
+        let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        let compose = mail.compose(nil)
+        compose.to = "ada@example.com"
+        compose.subject = "Lunch on Friday"
+        compose.body = "Are we still on for Friday?"
+        let cover = Cover()
+        let screen = try Screen(ComposeHost(mail: mail, compose: compose, cover: cover))
+        defer { screen.close() }
+        #expect(try await screen.capture(until: { $0.longestBlackRun > 0.5 }).longestBlackRun > 0.5, "The inbox rows aren't black")
+
+        cover.showsSheet = true
+        _ = try await screen.capture(until: { _ in cover.isCovered })
+        #expect(cover.isCovered, "The compose sheet doesn't set mailIsCovered once it is up")
+        let fields = try await screen.capture(until: { $0.longestBlackRun > 0.5 && $0.blackRows > 0.05 })
+        Attachment.record(fields.data, named: "compose-capture.png")
+        #expect(fields.longestBlackRun > 0.5, "The compose fields aren't black")
+        #expect(fields.blackRows > 0.05, "Too little of the compose sheet is black")
+    }
+
     @Test func theThreadIsBlack() async throws {
         let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store(), attachments: FakeAttachmentCache())
         #expect(thread.messages.count == 2)
@@ -135,6 +160,21 @@ private struct SheetHost: View {
         NavigationStack { InboxView(mail: mail) }
             .environment(\.mailIsCovered, cover.isCovered)
             .sheet(isPresented: $cover.showsSheet) { Text("Sheet").onSheetCovering { cover.isCovered = $0 } }
+    }
+}
+
+/// `MainView`'s compose wiring: the inbox under a compose sheet that reports when it covers it.
+private struct ComposeHost: View {
+    let mail: MailModel
+    let compose: ComposeModel
+    @Bindable var cover: Cover
+
+    var body: some View {
+        NavigationStack { InboxView(mail: mail) }
+            .environment(\.mailIsCovered, cover.isCovered)
+            .sheet(isPresented: $cover.showsSheet) {
+                ComposeView(model: compose) {}.onSheetCovering { cover.isCovered = $0 }
+            }
     }
 }
 

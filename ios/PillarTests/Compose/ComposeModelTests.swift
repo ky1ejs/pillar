@@ -1,0 +1,332 @@
+import Foundation
+import PillarStore
+import PillarSync
+import Testing
+@testable import Pillar
+
+/// The compose sheet's logic (`ComposeModel`) on the fake sender, and its draft (`DraftStore`). Made-up people on
+/// example.com.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct ComposeModelTests {
+    private func model(
+        store: MailStore? = nil, sender: any MailSender = FakeMailSender(), drafts: DraftStore = .temporary(),
+        draft: Draft? = nil
+    ) throws -> ComposeModel {
+        ComposeModel(store: try store ?? ComposeFixture.store(), sender: sender, drafts: drafts, draft: draft)
+    }
+
+    /// Fills in a mail that can be sent.
+    private func fill(_ model: ComposeModel) {
+        model.to = "ada@example.com, bruno@example.com"
+        model.cc = "cleo@example.com"
+        model.bcc = "dev@example.com"
+        model.subject = "Lunch on Friday"
+        model.body = "Are we still on?\nSam"
+    }
+
+    // MARK: From (FR-21)
+
+    /// FR-21: the picker lists exactly the store's sendable addresses, the primary and the accepted alias but not the
+    /// pending one, with the default chosen. There is no way to type another: `from` only counts when it is listed.
+    @Test func fr21ThePickerListsTheSendableAddressesWithTheDefaultChosen() throws {
+        let model = try model()
+        #expect(model.addresses == [ComposeFixture.primary, ComposeFixture.alias])
+        #expect(model.fromChoice == .menu([ComposeFixture.primary, ComposeFixture.alias]))
+        #expect(model.from == "sam@example.com")
+        #expect(ComposeModel.label(ComposeFixture.alias) == "Sam at Work <sam.alias@example.com>")
+
+        fill(model)
+        model.from = "sam.pending@example.com"
+        #expect(!model.canSend, "An address outside the list can be sent from")
+        model.from = "sam.alias@example.com"
+        #expect(model.canSend)
+    }
+
+    /// FR-21: with one address it shows that address, with no menu.
+    @Test func fr21OneAddressShowsWithoutAMenu() throws {
+        let model = try model(store: ComposeFixture.store([ComposeFixture.primary, ComposeFixture.pending]))
+        #expect(model.fromChoice == .single(ComposeFixture.primary))
+        #expect(model.from == "sam@example.com")
+    }
+
+    /// A default alias is chosen over the primary address.
+    @Test func theDefaultAddressIsChosenWhereverItIsListed() throws {
+        var alias = ComposeFixture.alias
+        alias.isDefault = true
+        var primary = ComposeFixture.primary
+        primary.isDefault = false
+        #expect(try model(store: ComposeFixture.store([primary, alias])).from == "sam.alias@example.com")
+    }
+
+    /// Before the first send-as listing there is nothing to send from; the picker fills in once a sync stores it.
+    @Test func thePickerFillsInWhenTheListingLands() async throws {
+        let store = try MailStore.inMemory()
+        let model = try model(store: store)
+        fill(model)
+        #expect(model.fromChoice == .none)
+        #expect(!model.canSend)
+
+        try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
+        for _ in 0..<50 where model.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(model.addresses == [ComposeFixture.primary, ComposeFixture.alias])
+        #expect(model.from == "sam@example.com")
+        #expect(model.canSend)
+    }
+
+    // MARK: Recipients
+
+    @Test func eachRecipientFieldTakesSeveralAddresses() {
+        #expect(ComposeModel.entries("ada@example.com, bruno@example.com;cleo@example.com\ndev@example.com ")
+            == ["ada@example.com", "bruno@example.com", "cleo@example.com", "dev@example.com"])
+        #expect(ComposeModel.entries(" , ").isEmpty)
+    }
+
+    @Test func anEntryThatIsNotAnAddressIsMarkedAndBlocksSend() throws {
+        let model = try model()
+        fill(model)
+        #expect(model.canSend)
+
+        model.cc = "cleo@example.com, cleo, bruno@example"
+        #expect(ComposeModel.invalidEntries(model.cc) == ["cleo", "bruno@example"])
+        #expect(!model.canSend)
+        model.cc = ""
+        model.bcc = "Dev <dev@example.com>"
+        #expect(ComposeModel.invalidEntries(model.bcc) == ["Dev", "<dev@example.com>"])
+        #expect(!model.canSend)
+    }
+
+    @Test func sendIsOffWithNoRecipient() throws {
+        let model = try model()
+        model.subject = "Lunch on Friday"
+        model.body = "Are we still on?"
+        #expect(!model.canSend)
+        model.bcc = "ada@example.com"
+        #expect(model.canSend, "A Bcc alone is a recipient")
+    }
+
+    // MARK: Send (FR-24)
+
+    /// FR-24: Send hands the send service one mail from the picked address, with each field as typed, and closes
+    /// the sheet (`.sent`) once it has gone. The draft goes with it.
+    @Test func fr24SendHandsTheServiceTheMailAsWritten() async throws {
+        let sender = FakeMailSender()
+        let drafts = DraftStore.temporary()
+        let model = try model(sender: sender, drafts: drafts)
+        fill(model)
+        model.from = "sam.alias@example.com"
+        #expect(drafts.load() != nil)
+
+        await model.send()
+
+        #expect(model.status == .sent)
+        let sent = try #require(sender.sent.first)
+        #expect(sender.sent.count == 1)
+        #expect(sent.threadID == nil)
+        #expect(sent.mail.draftID == model.id)
+        #expect(sent.mail.from == EmailAddress(name: "Sam at Work", address: "sam.alias@example.com"))
+        #expect(sent.mail.to.map(\.address) == ["ada@example.com", "bruno@example.com"])
+        #expect(sent.mail.cc.map(\.address) == ["cleo@example.com"])
+        #expect(sent.mail.bcc.map(\.address) == ["dev@example.com"])
+        #expect(sent.mail.subject == "Lunch on Friday")
+        #expect(sent.mail.body == "Are we still on?\nSam")
+        #expect(drafts.load() == nil, "The sent mail's draft is still kept")
+    }
+
+    /// While a send is out the sheet shows progress, and a second tap sends nothing.
+    @Test func aSendUnderWayCannotSendTwice() async throws {
+        let sender = HeldSender()
+        let model = try model(sender: sender)
+        fill(model)
+
+        let first = Task { await model.send() }
+        for _ in 0..<100 where sender.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.status == .sending)
+        #expect(model.isSending && !model.canSend && !model.isEditable)
+        await model.send()
+        #expect(sender.calls == 1)
+
+        sender.release()
+        await first.value
+        #expect(model.status == .sent)
+        #expect(sender.calls == 1)
+    }
+
+    /// Each failure has its own plain message, and keeps the sheet, its text and the draft.
+    @Test(arguments: [
+        SendError.refusedAddress, .gmailRefused(status: 400, reason: nil), .needsSignIn, .noConnection, .tooLarge,
+    ])
+    func aFailureKeepsTheTextAndSaysWhy(_ error: SendError) async throws {
+        let sender = FakeMailSender()
+        sender.answer([.failure(error)])
+        let drafts = DraftStore.temporary()
+        let model = try model(sender: sender, drafts: drafts)
+        fill(model)
+
+        await model.send()
+
+        #expect(model.status == .failed(ComposeModel.message(for: error)))
+        #expect(model.statusMessage == ComposeModel.message(for: error))
+        #expect(model.to == "ada@example.com, bruno@example.com" && model.body == "Are we still on?\nSam")
+        #expect(model.isEditable && model.canSend, "Send doesn't work again after a failure")
+        #expect(drafts.load()?.body == "Are we still on?\nSam")
+        #expect(sender.sent.isEmpty)
+    }
+
+    @Test func eachFailureHasItsOwnMessage() {
+        let errors: [SendError] = [
+            .noConnection, .needsSignIn, .refusedAddress, .gmailRefused(status: 400, reason: nil), .tooLarge,
+            .invalidMail(.noRecipients), .invalidMail(.invalidAddress(field: "To")), .unconfirmed,
+        ]
+        let messages = errors.map(ComposeModel.message(for:))
+        #expect(Set(messages).count == errors.count)
+        #expect(ComposeModel.message(for: .refusedAddress).contains("Pick another From address"))
+        #expect(ComposeModel.message(for: .needsSignIn).contains("sign in again"))
+        #expect(ComposeModel.message(for: .gmailRefused(status: 400, reason: nil)).contains("Gmail refused"))
+        #expect(ComposeModel.message(for: .invalidMail(.invalidAddress(field: "Cc"))).contains("in Cc"))
+    }
+
+    /// FR-23 in compose: Gmail sent the mail from another address. It has gone, so the draft goes, and the sheet
+    /// stays to say which address Gmail used.
+    @Test func aFromMismatchAfterTheSendIsShown() async throws {
+        let sender = FakeMailSender()
+        sender.answer([.success(SentMail(
+            messageID: "m-sent", threadID: "t-sent", fromCheck: .differs(sentFrom: "sam@example.com")))])
+        let drafts = DraftStore.temporary()
+        let model = try model(sender: sender, drafts: drafts)
+        fill(model)
+        model.from = "sam.alias@example.com"
+
+        await model.send()
+
+        let message = ComposeModel.fromMismatchMessage(picked: "sam.alias@example.com", sentFrom: "sam@example.com")
+        #expect(model.status == .sentFromAnother(message))
+        #expect(model.statusMessage == "Sent, but Gmail sent it from sam@example.com, not sam.alias@example.com.")
+        #expect(!model.canSend)
+        #expect(drafts.load() == nil)
+    }
+
+    // MARK: No connection (PILLAR-D45, A)
+
+    /// The send service's "no connection" says the mail needs a connection, sends nothing, keeps the draft, and
+    /// queues nothing: only a new tap sends, and then exactly once.
+    @Test func noConnectionRefusesAndKeepsTheDraftUntilANewTap() async throws {
+        #expect(ComposeModel.message(for: .noConnection).contains("needs a connection"))
+        let sender = FakeMailSender()
+        sender.answer([.failure(.noConnection)])
+        let drafts = DraftStore.temporary()
+        let model = try model(sender: sender, drafts: drafts)
+        fill(model)
+
+        await model.send()
+        #expect(model.statusMessage == ComposeModel.message(for: .noConnection))
+        #expect(sender.sent.isEmpty)
+        #expect(drafts.load()?.subject == "Lunch on Friday")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(sender.sent.isEmpty, "Something sent the mail on its own")
+
+        // Back online: the next send the fake takes goes through.
+        await model.send()
+        #expect(model.status == .sent)
+        #expect(sender.sent.count == 1)
+        #expect(drafts.load() == nil)
+    }
+
+    /// A send whose outcome is unknown (the connection dropped once Gmail may have it) shows the service's result and
+    /// never sends the draft again: not from this sheet, and not from the draft carried on after a relaunch.
+    @Test func aLostResponseNeverSendsTheDraftTwice() async throws {
+        let sender = FakeMailSender()
+        sender.answer([.failure(.unconfirmed)])
+        let drafts = DraftStore.temporary()
+        let model = try model(sender: sender, drafts: drafts)
+        fill(model)
+
+        await model.send()
+        #expect(model.status == .unconfirmed)
+        #expect(model.statusMessage == ComposeModel.message(for: .unconfirmed))
+        #expect(!model.canSend)
+        await model.send()
+        #expect(sender.sent.isEmpty, "The draft was sent again")
+
+        let kept = try #require(drafts.load())
+        #expect(kept.unconfirmed && kept.id == model.id)
+        let reopened = try self.model(sender: sender, drafts: drafts, draft: kept)
+        #expect(reopened.status == .unconfirmed && !reopened.canSend)
+        await reopened.send()
+        #expect(sender.sent.isEmpty)
+    }
+
+    // MARK: The draft
+
+    @Test func everyChangeIsKeptInTheDraftAtOnce() throws {
+        let drafts = DraftStore.temporary()
+        let model = try model(drafts: drafts)
+        #expect(drafts.load() == nil, "An empty mail was kept")
+
+        model.to = "ada@example.com"
+        #expect(drafts.load()?.to == "ada@example.com")
+        model.from = "sam.alias@example.com"
+        model.body = "Hello"
+        #expect(drafts.load() == Draft(
+            id: model.id, from: "sam.alias@example.com", to: "ada@example.com", body: "Hello"))
+        model.to = ""
+        model.body = " \n"
+        #expect(drafts.load() == nil, "A mail emptied again is still kept")
+    }
+
+    /// A kept draft opens as it was left, with its id, so its `Message-ID` stays the same.
+    @Test func aKeptDraftOpensAsItWasLeft() throws {
+        let drafts = DraftStore.temporary()
+        let kept = Draft(
+            id: UUID(), from: "sam.alias@example.com", to: "ada@example.com, ada", cc: "cleo@example.com",
+            subject: "Lunch on Friday", body: "Are we still on?")
+        drafts.save(kept)
+
+        let model = try model(drafts: drafts, draft: drafts.load())
+        #expect(model.id == kept.id && model.from == "sam.alias@example.com")
+        #expect(model.to == "ada@example.com, ada" && model.cc == "cleo@example.com")
+        #expect(model.subject == "Lunch on Friday" && model.body == "Are we still on?")
+        #expect(model.status == .editing && !model.canSend)
+    }
+
+    /// A draft's From that the account may no longer send from gives way to the default.
+    @Test func aDraftFromThatIsNoLongerSendableFallsBackToTheDefault() throws {
+        let draft = Draft(id: UUID(), from: "sam.pending@example.com", to: "ada@example.com")
+        #expect(try model(draft: draft).from == "sam@example.com")
+    }
+
+    @Test func theDraftStoreKeepsOneDraftUntilDeleted() {
+        let drafts = DraftStore.temporary()
+        #expect(drafts.load() == nil)
+        let first = Draft(id: UUID(), to: "ada@example.com")
+        let second = Draft(id: UUID(), subject: "Garden club minutes", unconfirmed: true)
+        drafts.save(first)
+        #expect(drafts.load() == first)
+        drafts.save(second)
+        #expect(drafts.load() == second)
+        drafts.delete()
+        #expect(drafts.load() == nil)
+        drafts.delete()
+        drafts.save(Draft(id: UUID(), from: "sam@example.com"))
+        #expect(drafts.load() == nil, "A draft with only a From was kept")
+    }
+
+    /// A file that isn't a draft reads as none, rather than failing compose.
+    @Test func anUnreadableDraftReadsAsNone() throws {
+        let drafts = DraftStore.temporary()
+        try Data("not json".utf8).write(to: drafts.url)
+        #expect(drafts.load() == nil)
+    }
+
+    /// Sign-out deletes the draft with the rest of the account's mail.
+    @Test func signOutDeletesTheDraft() async throws {
+        let drafts = DraftStore.temporary()
+        let mail = MailModel(
+            store: try ComposeFixture.store(), syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
+            sender: FakeMailSender(), drafts: drafts)
+        mail.compose(nil).to = "ada@example.com"
+        #expect(drafts.load() != nil)
+        await mail.eraseAll()
+        #expect(drafts.load() == nil)
+    }
+}

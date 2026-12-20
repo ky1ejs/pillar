@@ -10,8 +10,6 @@ import Synchronization
 ///
 /// The live sender (`MailSenders.gmail`) sends through Gmail's `messages.send`; tests and the compose screen's
 /// previews use `FakeMailSender`.
-// periphery:ignore - PILLAR-130 (compose with the From picker) is the first caller; this PR builds it for compose,
-// reply and forward, and its tests exercise it.
 public protocol MailSender: Sendable {
     /// Sends `mail`, into the Gmail thread `threadID` for a reply or a forward, or as a new thread when nil.
     ///
@@ -22,7 +20,6 @@ public protocol MailSender: Sendable {
 }
 
 /// A mail Gmail has taken.
-// periphery:ignore - read by PILLAR-130 (compose), which says whether the From Gmail used is the one picked.
 public struct SentMail: Sendable, Equatable {
     /// Gmail's id of the sent message.
     public var messageID: String
@@ -49,7 +46,6 @@ public struct SentMail: Sendable, Equatable {
 
 /// Why a send didn't go. Every case but `unconfirmed` means Gmail doesn't have the mail. The cases carry no mail
 /// content, so they can be logged and reported.
-// periphery:ignore - PILLAR-130 (compose) words each case; until then only the tests tell them apart.
 public enum SendError: Error, Sendable, Equatable {
     /// Gmail couldn't be reached.
     case noConnection
@@ -69,7 +65,6 @@ public enum SendError: Error, Sendable, Equatable {
     case unconfirmed
 }
 
-// periphery:ignore - PILLAR-130 (compose) creates the sender; until then only the tests do.
 public enum MailSenders {
     /// The sender the app uses: Gmail through `client`, From checked against `store`'s sendable addresses.
     public static func gmail(client: GmailClient, store: MailStore) -> any MailSender {
@@ -88,7 +83,6 @@ public enum MailSenders {
 ///    `Message-ID` (`messages.list`, `rfc822msgid:`) and sends again only when Gmail doesn't have it, up to
 ///    `maxSends` tries in all.
 /// 4. `messages.get` in metadata format reads back the `From` Gmail used and compares its address with the draft's.
-// periphery:ignore - created by `MailSenders.gmail`, which PILLAR-130 calls.
 struct GmailMailSender: MailSender {
     /// Gmail's limit on a sent message, attachments and encoding included: 25 MB.
     static let maxMessageBytes = 25 * 1024 * 1024

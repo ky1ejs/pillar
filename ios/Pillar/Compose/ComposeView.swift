@@ -1,0 +1,148 @@
+import PillarStore
+import SwiftUI
+
+/// The compose sheet: From, To, Cc, Bcc, subject and a plain text body, with Send and Cancel. Its logic is in
+/// `ComposeModel`. The sheet covers the mail under it, and the mail written in it is mail too: each field is black
+/// in a bug report's screenshot (`redactedMail()`).
+struct ComposeView: View {
+    @Bindable var model: ComposeModel
+    /// Closes the sheet. The draft is already kept, or deleted, by then.
+    let onClose: () -> Void
+    @State private var asksToKeep = false
+
+    /// Accessibility identifiers the UI tests find these by.
+    enum ID {
+        static let view = "compose-view"
+        static let from = "compose-from"
+        static let to = "compose-to"
+        static let cc = "compose-cc"
+        static let bcc = "compose-bcc"
+        static let subject = "compose-subject"
+        static let body = "compose-body"
+        static let send = "compose-send"
+        static let sending = "compose-sending"
+        static let cancel = "compose-cancel"
+        static let status = "compose-status"
+        static func invalid(_ field: String) -> String { "compose-invalid-\(field)" }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    fromRow
+                    recipients("To", text: $model.to, id: ID.to)
+                    recipients("Cc", text: $model.cc, id: ID.cc)
+                    recipients("Bcc", text: $model.bcc, id: ID.bcc)
+                    TextField("Subject", text: $model.subject)
+                        .accessibilityIdentifier(ID.subject)
+                        .redactedMail()
+                }
+                Section {
+                    TextField("Message", text: $model.body, axis: .vertical)
+                        .lineLimit(8...)
+                        .accessibilityIdentifier(ID.body)
+                        .redactedMail()
+                }
+                if let message = model.statusMessage {
+                    Section {
+                        Label(message, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(Theme.error)
+                            .accessibilityIdentifier(ID.status)
+                    }
+                }
+            }
+            .disabled(!model.isEditable)
+            .accessibilityIdentifier(ID.view)
+            .navigationTitle("New Mail")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbar }
+            .confirmationDialog("Keep this mail as a draft?", isPresented: $asksToKeep, titleVisibility: .visible) {
+                Button("Keep Draft") { onClose() }
+                Button("Discard Draft", role: .destructive) {
+                    model.discard()
+                    onClose()
+                }
+            }
+        }
+        // The sheet's own fields are mail: mark them, whatever covers the inbox under it.
+        .environment(\.mailIsCovered, false)
+        .interactiveDismissDisabled(model.hasContent || model.isSending)
+        .onChange(of: model.status) { if model.status == .sent { onClose() } }
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            if case .sentFromAnother = model.status {
+                Button("Done", action: onClose)
+                    .accessibilityIdentifier(ID.cancel)
+            } else {
+                Button("Cancel", action: cancel)
+                    .accessibilityIdentifier(ID.cancel)
+                    .disabled(model.isSending)
+            }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            if model.isSending {
+                ProgressView()
+                    .accessibilityLabel("Sending")
+                    .accessibilityIdentifier(ID.sending)
+            } else {
+                Button("Send") { Task { await model.send() } }
+                    .disabled(!model.canSend)
+                    .accessibilityIdentifier(ID.send)
+            }
+        }
+    }
+
+    /// An empty mail closes at once; one with text asks whether to keep it.
+    private func cancel() {
+        if model.hasContent {
+            asksToKeep = true
+        } else {
+            model.discard()
+            onClose()
+        }
+    }
+
+    /// FR-21: only the account's sendable addresses, and no field to type another.
+    @ViewBuilder private var fromRow: some View {
+        Group {
+            switch model.fromChoice {
+            case .none:
+                LabeledContent("From", value: "No address yet")
+            case .single(let address):
+                LabeledContent("From", value: ComposeModel.label(address))
+            case .menu(let addresses):
+                Picker("From", selection: $model.from) {
+                    ForEach(addresses) { address in
+                        Text(ComposeModel.label(address)).tag(Optional(address.address))
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        .accessibilityIdentifier(ID.from)
+        .redactedMail()
+    }
+
+    private func recipients(_ label: String, text: Binding<String>, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TextField(label, text: text)
+                .keyboardType(.emailAddress)
+                .textContentType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier(id)
+                .redactedMail()
+            let invalid = ComposeModel.invalidEntries(text.wrappedValue)
+            if !invalid.isEmpty {
+                Text("Not an address: " + invalid.joined(separator: ", "))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.error)
+                    .accessibilityIdentifier(ID.invalid(label.lowercased()))
+                    .redactedMail()
+            }
+        }
+    }
+}

@@ -25,7 +25,6 @@ public struct OutgoingMail: Sendable, Hashable {
     /// `Message-ID`.
     public var references: [String]
 
-    // periphery:ignore - PILLAR-130 (compose) is the first to make a draft; until then only the tests do.
     public init(
         draftID: UUID,
         from: EmailAddress,
@@ -48,6 +47,14 @@ public struct OutgoingMail: Sendable, Hashable {
         self.attachments = attachments
         self.inReplyTo = inReplyTo
         self.references = references
+    }
+}
+
+extension OutgoingMail {
+    /// Whether `address` is one plain `local@domain` address, as `MIMEBuilder` takes it: the compose screen marks
+    /// an entry that isn't, so Send never meets `MIMEBuildError.invalidAddress`.
+    public static func isValidAddress(_ address: String) -> Bool {
+        MIMEBuilder.isValidAddress(address)
     }
 }
 
