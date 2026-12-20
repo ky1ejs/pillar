@@ -87,16 +87,22 @@ enum AppEnvironment {
             let client = GmailClient(tokens: tokens, baseURL: FakeGmailServer.baseURL, session: session)
             if isTestHost(environment) {
                 let store = try! MailStore.inMemory()
+                let draft = FileManager.default.temporaryDirectory.appending(path: "PillarTestHost-\(UUID()).json")
                 return MailModel(store: store, syncer: SyncEngine(client: client, store: store),
-                                 attachments: FakeAttachmentCache())
+                                 attachments: FakeAttachmentCache(),
+                                 sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draft))
             }
+            // The draft is kept and emptied with the fake store: a relaunch with `--pillar-keep-store` finds it too.
             let folder = fakeFolder(keep: arguments.contains(keepStoreArgument))
             let store = folder.flatMap { try? MailStore(url: $0.appending(path: "Mail.sqlite")) }
             return mail(store: store, client: client,
-                        attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory))
+                        attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory),
+                        draftURL: folder?.appending(path: "Draft.json"))
         }
         #endif
-        return mail(store: try? MailStore(url: MailStore.defaultURL()), client: GmailClient(tokens: tokens))
+        return mail(
+            store: try? MailStore(url: MailStore.defaultURL()), client: GmailClient(tokens: tokens),
+            draftURL: try? DraftStore.defaultURL())
     }
 
     /// The mail service the app registers its push token with: the real one for a configured build, a fake on fakes,
@@ -114,7 +120,9 @@ enum AppEnvironment {
     }
 
     /// `attachmentsFolder`: where the part bytes go, or nil for `Application Support/Pillar/Attachments`.
-    private static func mail(store: MailStore?, client: GmailClient, attachmentsFolder: URL? = nil) -> MailModel {
+    private static func mail(
+        store: MailStore?, client: GmailClient, attachmentsFolder: URL? = nil, draftURL: URL?
+    ) -> MailModel {
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
         // A store that can't be opened leaves the app working from memory until the next launch.
         let store = store ?? {
@@ -133,7 +141,12 @@ enum AppEnvironment {
         Task.detached(priority: .utility) {
             do { try await store.fillSearchIndex() } catch { log.error("couldn't fill the search index: \(error)") }
         }
-        return MailModel(store: store, syncer: SyncEngine(client: client, store: store), attachments: attachments)
+        // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system
+        // empties the temporary one.
+        let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
+        return MailModel(
+            store: store, syncer: SyncEngine(client: client, store: store), attachments: attachments,
+            sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draftURL))
     }
 
     #if DEBUG
@@ -142,7 +155,7 @@ enum AppEnvironment {
         value(of: fakeGmailArgument, in: arguments).flatMap(FakeGmailServer.Mode.init(rawValue:)) ?? .fixture
     }
 
-    /// The fake-data mode's folder for its store and part bytes, emptied unless `keep`.
+    /// The fake-data mode's folder for its store, part bytes and draft, emptied unless `keep`.
     private static func fakeFolder(keep: Bool) -> URL? {
         guard let folder = try? FileManager.default
             .url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)

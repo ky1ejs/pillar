@@ -273,14 +273,7 @@ public final class MailStore: Sendable {
     /// verification status is `accepted`. A pending or unverified alias is never in it. The default address is the
     /// one with `isDefault` set. Reads the store only, so it answers offline.
     public func sendableAddresses() throws -> [SendAsAddress] {
-        try reader.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT address, displayName, isPrimary, isDefault, verificationStatus
-                FROM \(Schema.Table.sendAs)
-                WHERE isPrimary = 1 OR verificationStatus = ?
-                ORDER BY position
-                """, arguments: [SendAsAddress.acceptedStatus]).map(SendAsAddress.init(row:))
-        }
+        try reader.read(Self.fetchSendableAddresses)
     }
 
     /// The ids of the threads in the inbox that the unfinished full sync hasn't listed on any committed page.
@@ -413,7 +406,22 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// The addresses the user may send from, as `sendableAddresses()` reads them, again each time a sync replaces
+    /// them: the compose screen's From picker (FR-21) fills in when the listing lands after it opened.
+    public static var sendableAddressList: ValueObservation<ValueReducers.Fetch<[SendAsAddress]>> {
+        ValueObservation.tracking(fetchSendableAddresses)
+    }
+
     // MARK: Helpers
+
+    static func fetchSendableAddresses(_ db: Database) throws -> [SendAsAddress] {
+        try Row.fetchAll(db, sql: """
+            SELECT address, displayName, isPrimary, isDefault, verificationStatus
+            FROM \(Schema.Table.sendAs)
+            WHERE isPrimary = 1 OR verificationStatus = ?
+            ORDER BY position
+            """, arguments: [SendAsAddress.acceptedStatus]).map(SendAsAddress.init(row:))
+    }
 
     /// The messages a thread shows, oldest first. Like the thread's inbox row, this leaves out messages labelled
     /// `TRASH`, `SPAM` or `DRAFT` (`ThreadSummary.hiddenLabelIDs` says why).

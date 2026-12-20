@@ -68,15 +68,22 @@ struct RootView: View {
     }
 }
 
-/// The signed-in screen: the inbox, with Settings in its toolbar.
+/// The signed-in screen: the inbox, with Settings and New Mail in its toolbar.
 struct MainView: View {
     let auth: AuthModel
     let mail: MailModel
     @State private var showsSettings = false
     /// True only while Settings fully covers the mail, so a bug report's screenshot shows Settings unmarked.
     @State private var settingsCoversMail = false
+    /// The compose sheet, while it is up.
+    @State private var compose: ComposeModel?
+    /// True only while the compose sheet fully covers the mail, as `settingsCoversMail` for Settings.
+    @State private var composeCoversMail = false
+    /// Asks whether to carry on with the kept draft.
+    @State private var offersDraft = false
 
     static let settingsButton = "settings-button"
+    static let composeButton = "compose-button"
 
     var body: some View {
         NavigationStack {
@@ -86,9 +93,25 @@ struct MainView: View {
                         Button("Settings", systemImage: "gearshape") { showsSettings = true }
                             .accessibilityIdentifier(Self.settingsButton)
                     }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("New Mail", systemImage: "square.and.pencil", action: startCompose)
+                            .accessibilityIdentifier(Self.composeButton)
+                    }
                 }
         }
-        .environment(\.mailIsCovered, settingsCoversMail)
+        .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
+        .confirmationDialog("Carry on with your unsent mail?", isPresented: $offersDraft, titleVisibility: .visible) {
+            Button("Continue Draft") { compose = mail.compose(mail.drafts.load()) }
+            Button("Discard Draft", role: .destructive) {
+                mail.drafts.delete()
+                compose = mail.compose(nil)
+            }
+        }
+        .sheet(item: $compose) { model in
+            ComposeView(model: model) { compose = nil }
+                .onSheetCovering { composeCoversMail = $0 }
+        }
+        .onChange(of: compose == nil) { if compose == nil { composeCoversMail = false } }
         // Once per sign-in, once the launch restore has answered: until then no token can be had. The stack
         // stays while threads are pushed on it.
         .task(id: auth.state == .starting) {
@@ -99,6 +122,15 @@ struct MainView: View {
                 .onSheetCovering { settingsCoversMail = $0 }
         }
         .onChange(of: showsSettings) { if !showsSettings { settingsCoversMail = false } }
+    }
+
+    /// New Mail: offers the kept draft when there is one, else opens a new mail.
+    private func startCompose() {
+        if mail.drafts.load() != nil {
+            offersDraft = true
+        } else {
+            compose = mail.compose(nil)
+        }
     }
 
     /// Pull to refresh. While the launch restore is out no token can be had, so the pull ends without a sync

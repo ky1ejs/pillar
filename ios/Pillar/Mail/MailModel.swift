@@ -36,6 +36,10 @@ final class MailModel {
     let syncer: any MailSyncing
     /// The bytes of stored messages' parts, such as inline images (decision 0053). Emptied with the store.
     let attachments: any AttachmentCaching
+    /// Sends what compose writes.
+    let sender: any MailSender
+    /// Compose's one local draft, deleted with the rest of the account's mail.
+    let drafts: DraftStore
 
     /// The inbox, newest first, as the store last delivered it.
     private(set) var threads: [InboxThread] = []
@@ -48,10 +52,15 @@ final class MailModel {
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
 
-    init(store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching) {
+    init(
+        store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching, sender: any MailSender,
+        drafts: DraftStore
+    ) {
         self.store = store
         self.syncer = syncer
         self.attachments = attachments
+        self.sender = sender
+        self.drafts = drafts
         hasSynced = (try? store.hasSynced()) ?? false
         // Immediate: the first value is read here, so a launch with cached mail shows it on its first frame.
         observation = MailStore.inbox.start(
@@ -61,9 +70,15 @@ final class MailModel {
     }
 
     #if DEBUG
-    /// For tests and previews: a model whose part bytes come from an empty `FakeAttachmentCache`.
+    /// For tests and previews: a model whose part bytes come from an empty `FakeAttachmentCache`, sends to a
+    /// `FakeMailSender` and a draft file of its own.
     convenience init(store: MailStore, syncer: any MailSyncing) {
         self.init(store: store, syncer: syncer, attachments: FakeAttachmentCache())
+    }
+
+    /// For tests and previews: a model whose sends go to a `FakeMailSender`, with a draft file of its own.
+    convenience init(store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching) {
+        self.init(store: store, syncer: syncer, attachments: attachments, sender: FakeMailSender(), drafts: .temporary())
     }
     #endif
 
@@ -161,9 +176,16 @@ final class MailModel {
         }
     }
 
-    /// The sign-out hook: stops any sync and deletes the account's mail. Safe to run more than once.
+    /// A compose sheet: on the kept draft, or a new mail when `draft` is nil.
+    func compose(_ draft: Draft?) -> ComposeModel {
+        ComposeModel(store: store, sender: sender, drafts: drafts, draft: draft)
+    }
+
+    /// The sign-out hook: stops any sync and deletes the account's mail, the draft with it. Safe to run more than
+    /// once.
     func eraseAll() async {
         await syncer.cancel()
+        drafts.delete()
         do {
             try store.eraseAll()
         } catch {
@@ -200,6 +222,7 @@ final class MailModel {
     func startOver(keepingStore: Bool) async {
         await syncer.cancel()
         if !keepingStore {
+            drafts.delete()
             do {
                 try store.eraseAll()
             } catch {

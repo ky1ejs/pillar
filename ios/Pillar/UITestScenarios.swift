@@ -159,4 +159,19 @@ struct UITestScenarioLabel: View {
             .accessibilityIdentifier(UITestScenarios.labelID)
     }
 }
+/// The element the UI tests read the fake Gmail's sends from: `sent=<count>`, the mails `messages.send` took since
+/// the scenario began (`FakeGmailServer.received`). Read every quarter second, since the server isn't observable.
+struct FakeGmailSentLabel: View {
+    static let id = "fake-gmail-sent"
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            Text("sent=\(FakeGmailServer.received.count)")
+                .font(.system(size: 1))
+                .foregroundStyle(.clear)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier(Self.id)
+        }
+    }
+}
 #endif
