@@ -210,10 +210,33 @@ struct MailWebPageTests {
         page.webView.frame.size.width = 700
         #expect(await eventually { heights.last < narrow * 0.75 }, "Narrow \(narrow), wide \(heights.last)")
         try await Task.sleep(for: .seconds(1))
-        let scrollHeight = try await page.evaluate(
-            "String(window.pillarEnd.getBoundingClientRect().bottom)")
-        #expect(Double(scrollHeight).map { abs($0 - heights.last) < 2 } == true,
-                "Content \(scrollHeight), view \(heights.last)")
+        let content = try await page.evaluate("String(\(MailHeight.script))")
+        #expect(Double(content).map { abs($0 - heights.last) < 2 } == true,
+                "Content \(content), view \(heights.last)")
+    }
+
+    /// The mail can't steer the app's script or hide from it: an `id` or `name` that names what the script uses
+    /// (one such element, two, a `document.body`, a form's field), a scrolling wrapper as tall as the view, and a
+    /// body laid out bottom to top. Each is as tall as its 20 paragraphs, and no element of the mail is restyled.
+    @Test(arguments: [
+        "<p id='pillarEnd'>Account 12345.</p>%@",
+        "<p id='pillarEnd'>a</p><p id='pillarEnd'>b</p>%@",
+        "<img name='body' src='data:,'><img name='createElement' src='data:,'>%@",
+        "<form><input name='scrollHeight'><input name='getBoundingClientRect'></form>%@",
+        "<!DOCTYPE html><style>html,body{height:100%}.w{height:100%;overflow:auto}</style><div class=w>%@</div>",
+        "<style>body{display:flex;flex-direction:column-reverse}</style>%@",
+    ])
+    func aMailCantHideFromTheHeight(html: String) async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { heights.last = $0 }
+        host.show(page.webView)
+        let paragraphs = (1...20).map { "<p>Paragraph \($0) of a mail.</p>" }.joined()
+        try await page.load(html.replacingOccurrences(of: "%@", with: paragraphs))
+        #expect(await eventually { heights.last > 600 }, "Height: \(heights.last)")
+        #expect(try await page.evaluate("String(document.querySelector('[style]'))") == "null")
     }
 
     /// When WebKit's content process ends, as iOS does under memory pressure, the mail loads again rather than
@@ -231,18 +254,31 @@ struct MailWebPageTests {
         let kill = NSSelectorFromString("_killWebContentProcess")
         try #require(page.webView.responds(to: kill))
         page.webView.perform(kill)
-        var text = ""
-        for _ in 0..<100 {
-            text = (try? await page.evaluate(Self.text)) ?? ""
-            if text == "Hello" { break }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        #expect(text == "Hello", "The mail stayed blank")
+        #expect(await page.shows("Hello"), "The mail stayed blank")
         try await Task.sleep(for: .seconds(1))
         #expect(listener.connections == 0, "The reloaded mail made \(listener.connections) connection(s)")
     }
 
-    private static let text = "String(document.getElementById('t') && document.getElementById('t').textContent)"
+    /// A mail that ends the content process after every finished load is loaded again three times, then left.
+    @Test func aMailThatKeepsEndingTheProcessStopsLoadingAgain() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        host.show(page.webView)
+        try await page.load("<p id='t'>Hello</p>")
+        let kill = NSSelectorFromString("_killWebContentProcess")
+        try #require(page.webView.responds(to: kill))
+        for time in 1...3 {
+            page.webView.perform(kill)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(await page.shows("Hello"), "Reload \(time) didn't happen")
+        }
+        page.webView.perform(kill)
+        try await Task.sleep(for: .seconds(2))
+        #expect(await !page.shows("Hello", tries: 10), "A fourth reload happened")
+    }
+
+    fileprivate static let text = "String(document.getElementById('t') && document.getElementById('t').textContent)"
 
     /// Every way a mail can name a remote resource, each over http and https, at the listener.
     private static func remoteMail(port: UInt16) -> String {
@@ -356,6 +392,16 @@ extension MailWebPage {
     fileprivate func evaluate(_ script: String) async throws -> String {
         let value = try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
         return value as? String ?? String(describing: value)
+    }
+
+    /// Whether the fixture's `t` paragraph reads `text` within `tries` tenths of a second.
+    fileprivate func shows(_ text: String, tries: Int = 100) async -> Bool {
+        for _ in 0..<tries {
+            let shown = try? await evaluate(MailWebPageTests.text)
+            if shown == text { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
     }
 }
 

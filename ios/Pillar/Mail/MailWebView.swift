@@ -74,26 +74,30 @@ enum MailHeight {
     /// The tallest a mail's view gets, so a mail that still depends on the view's height can't grow without end.
     static let maximum: CGFloat = 40_000
 
-    /// The app's script, run in its own world: keeps a 1-point marker at the end of the body (1 point, so no
-    /// margin collapses past it), and returns the marker's bottom plus what the body has below it. Content
-    /// JavaScript being off doesn't stop it.
+    /// The app's script, run in its own world: adds a 1-point marker at the end of the body (1 point, so no margin
+    /// collapses past it), and returns the lowest bottom of the marker and the body's children, counting what a
+    /// child scrolls, plus what the body has below. It keeps nothing, and reaches the DOM through the prototypes, so
+    /// a mail's `id` or `name` can't stand in for anything it uses. Content JavaScript being off doesn't stop it.
     static let script = """
         (() => {
-          const body = document.body;
+          const body = Reflect.get(Document.prototype, 'body', document);
           if (!body) { return 0; }
-          let end = window.pillarEnd;
-          if (!end || end.parentNode !== body || end !== body.lastElementChild) {
-            end = end || document.createElement('div');
-            end.style.cssText = 'display:block!important;clear:both!important;height:1px!important;'
-              + 'margin:0!important;padding:0!important;border:0!important;position:static!important;'
-              + 'float:none!important;overflow:hidden!important';
-            body.appendChild(end);
-            window.pillarEnd = end;
+          const box = (node) => Element.prototype.getBoundingClientRect.call(node);
+          const end = Document.prototype.createElement.call(document, 'div');
+          end.style.cssText = 'display:block!important;clear:both!important;height:1px!important;'
+            + 'margin:0!important;padding:0!important;border:0!important;position:static!important;'
+            + 'float:none!important;overflow:hidden!important';
+          body.appendChild(end);
+          let bottom = box(end).bottom;
+          for (const child of body.children) {
+            const scrolled = box(child).top + Reflect.get(Element.prototype, 'scrollHeight', child);
+            bottom = Math.max(bottom, box(child).bottom, scrolled);
           }
+          end.remove();
           const style = getComputedStyle(body);
           const below = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
             .reduce((sum, key) => sum + (parseFloat(style[key]) || 0), 0);
-          return end.getBoundingClientRect().bottom + window.scrollY + below;
+          return bottom + window.scrollY + below;
         })()
         """
 
@@ -123,7 +127,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
     private var loading: [CheckedContinuation<Void, Never>] = []
     /// The mail as last loaded, to load again after the content process ends.
     private var html: String?
-    /// Loads again since the last finished load: a mail that ends the process each time is tried only so often.
+    /// Loads again since the caller's last load: a mail that keeps ending the process is tried only so often.
     private var reloads = 0
     private static let maximumReloads = 3
     /// The view's width at the last measurement, nil until the page has loaded.
@@ -160,6 +164,11 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
     /// Loads `html` with remote content blocked, and returns once the page has loaded. Throws, loading nothing,
     /// if the content rule list can't be compiled: a mail is never shown without it.
     func load(_ html: String) async throws {
+        reloads = 0
+        try await show(html)
+    }
+
+    private func show(_ html: String) async throws {
         let rules = try await Self.blockingRules()
         self.html = html
         measuredWidth = nil
@@ -223,7 +232,6 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        reloads = 0
         measure()
         finishLoading()
     }
@@ -233,7 +241,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
         finishLoading()
         guard let html, reloads < Self.maximumReloads else { return }
         reloads += 1
-        Task { try? await load(html) }
+        Task { try? await show(html) }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
