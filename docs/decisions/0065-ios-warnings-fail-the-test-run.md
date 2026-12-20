@@ -1,4 +1,4 @@
-# 0063. Warnings from the app's build and tests fail `scripts/test-ios`, after every test has run
+# 0065. Warnings from the app's build and tests fail `scripts/test-ios`, after every test has run
 
 - **Date:** 2026-12-20
 - **Source:** Kyle, 2026-12-20: CI's `test-ios` job printed a page of warnings on a passing run, and "these should error the test action run after it's finished, forcing the agent to resolve it", by default.

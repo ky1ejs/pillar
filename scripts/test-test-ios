@@ -208,7 +208,7 @@ for arg in "--log $repo/ios/build/build-for-testing.log" "--log $repo/ios/build/
 done
 pass "a passing run checks the tests' build, the Release build and both result bundles for warnings, after the launch"
 
-# Warnings fail a run whose tests passed, once every test and the launch have run (decision 0063).
+# Warnings fail a run whose tests passed, once every test and the launch have run (decision 0065).
 WARNINGS=warn start pass
 status=0 && wait "$pid" || status=$?
 [ "$status" = 1 ] || fail "a passing run with warnings exited $status, not 1: $(cat "$tmp/out")"

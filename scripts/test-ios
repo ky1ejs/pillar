@@ -35,7 +35,7 @@
 #
 # Warnings: after the tests and the launch check, scripts/check-ios-warnings fails the run on any compiler warning in
 # the repo's own code, from the tests' build and the Release build, and on any runtime warning the tests recorded
-# (decision 0063). Every test still runs first, so one run lists all of them. An incremental build doesn't repeat
+# (decision 0065). Every test still runs first, so one run lists all of them. An incremental build doesn't repeat
 # the warnings of a file it doesn't compile again, so the files that had one are touched before the next run's build.
 #
 # Derived data, test results and the fetched XcodeGen go in ios/build/, which git ignores.
@@ -293,7 +293,7 @@ run_tests() {
   # the last one ("Failure collecting diagnostics from simulator: Timed out after 600.0 seconds") for a sysdiagnose that
   # never came. It starts whenever the host app's tests record an issue, even a warning: SwiftUI's "Accessing State
   # outside of being installed on a View", from tests that read a view's body directly, counts (and since decision
-  # 0063 fails the run). It also timed out on a simulator with every service on, so the slimmed simulators aren't the cause.
+  # 0065 fails the run). It also timed out on a simulator with every service on, so the slimmed simulators aren't the cause.
   # What is lost: on a failing test, xcodebuild no longer tries to gather that sysdiagnose and simulator log archive,
   # which on this Mac only ever timed out. The failure itself, its message, the result bundle and the .txt
   # attachments printed below stay. UI tests keep the default, and didn't wait.
@@ -390,5 +390,5 @@ TEST_PID=$!
 wait "$TEST_PID"
 TEST_PID=""
 # Last, once every test and the launch have run, and the launch check has built the Release app if it had to.
-check_warnings || die "the tests passed, but the build or the tests gave warnings (listed above); fix them (decision 0063)."
+check_warnings || die "the tests passed, but the build or the tests gave warnings (listed above); fix them (decision 0065)."
 log "passed"

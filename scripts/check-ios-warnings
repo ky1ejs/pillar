@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fails when the app's build or its tests gave a warning (decision 0063). scripts/test-ios runs it after the tests,
+# Fails when the app's build or its tests gave a warning (decision 0065). scripts/test-ios runs it after the tests,
 # so a run with warnings tests everything first and then fails with one list of what to fix.
 #
 # Usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--touched FILE]
@@ -108,5 +108,5 @@ if [ -n "$runtime" ]; then
     annotate "Runtime warning" "$line"
   done <<<"$runtime"
 fi
-log "fix each warning, or the run fails. Decision 0063 says how, and when one may be turned off."
+log "fix each warning, or the run fails. Decision 0065 says how, and when one may be turned off."
 exit 1

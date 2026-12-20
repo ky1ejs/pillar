@@ -94,7 +94,7 @@ Each requirement states an observable check. Source is the decision record's mus
 
 | ID | Requirement and check | Source |
 | --- | --- | --- |
-| FR-25 | HTML mail renders in a `WKWebView` with remote content blocked until a tap. Check: a mail with a tracking pixel causes no network request until the tap. | MH-5 |
+| FR-25 | HTML mail renders in a `WKWebView`. Remote images load over https without a tap; likely tracking pixels (an image declared 1 by 1 or smaller or hidden, or from a tracker host on the repo's list) and all other remote content stay blocked. Check: a mail with a tracking pixel and a real image loads the image and makes no request for the pixel. | MH-5; Kyle, 2026-12-20 (PILLAR-D55) |
 | FR-26 | Scripts in mail never run. Check: a test mail with a script changes nothing on screen. | Inferred from "renders safely" |
 | FR-27 | Attachments open and inline images show. Check: a fixture set of odd mails renders without a blank body. | MH-5, DR "long tail" |
 
