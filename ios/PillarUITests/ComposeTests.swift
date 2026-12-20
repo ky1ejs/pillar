@@ -85,6 +85,32 @@ final class ComposeTests: XCTestCase {
         type(app, "Are we still on for Friday?", into: "compose-body")
     }
 
+    /// The sheet's Send button, scrolled into view. With the body focused and the form scrolled under the keyboard,
+    /// iOS can hide the sheet's whole navigation bar, Cancel and Send with it, until the form is scrolled back to its
+    /// top. CI's runner shows it (runs 50584090246 and 50588686456): its simulator's languages give text taller
+    /// lines, so the form scrolls further, and a simulator with Thai among its languages does the same here. Kyle
+    /// would scroll up to find Send, and so does the test. If Send still isn't there, the test attaches what the
+    /// sheet holds, so a failure says why.
+    @MainActor
+    private func sendButton(_ app: XCUIApplication) -> XCUIElement {
+        let send = app.buttons["compose-send"]
+        for _ in 0..<3 where !send.waitForExistence(timeout: 2) {
+            element(app, "compose-view").swipeDown()
+        }
+        if !send.exists {
+            let fields = ["compose-to", "compose-cc", "compose-bcc", "compose-subject", "compose-body"].map { id in
+                let field = app.textFields[id].exists ? app.textFields[id] : app.textViews[id]
+                return "\(id): exists \(field.exists), value \(String(describing: field.value))"
+            }
+            let state = XCTAttachment(string: (fields + ["", app.debugDescription]).joined(separator: "\n"))
+            state.name = "compose-without-send"
+            state.lifetime = .keepAlways
+            add(state)
+            screenshot(app, "compose-without-send")
+        }
+        return send
+    }
+
     /// FR-21: the picker lists the fake's primary address and accepted alias, and not its pending alias, with the
     /// primary (the default) chosen.
     @MainActor
@@ -124,10 +150,8 @@ final class ComposeTests: XCTestCase {
         fill(app)
         screenshot(app, "compose-filled")
 
-        // Wait for Send rather than read it at once: on CI run 50584090246 the snapshot after the typing caught the
-        // sheet's navigation bar with nothing in it, not even its title, which never changes, so the bar was still
-        // being laid out. A property read doesn't wait the way a tap does.
-        let send = app.buttons["compose-send"]
+        let send = sendButton(app)
+        XCTAssertTrue(send.exists, "No Send button for a complete mail")
         XCTAssertTrue(send.holds(NSPredicate(format: "isEnabled == true"), within: 10), "Send is off for a complete mail")
         send.tap()
         XCTAssertTrue(element(app, "compose-view").disappears(within: 15), "The sheet didn't close after the send")
@@ -145,7 +169,7 @@ final class ComposeTests: XCTestCase {
         openCompose(app)
         type(app, "ada@example.com", into: "compose-to")
         type(app, "Lunch on Friday", into: "compose-subject")
-        app.buttons["compose-send"].tap()
+        sendButton(app).tap()
 
         let status = app.staticTexts["compose-status"]
         XCTAssertTrue(status.appears(within: 15), "No message after the refusal")
@@ -165,7 +189,7 @@ final class ComposeTests: XCTestCase {
         openCompose(app)
         XCTAssertTrue(fromPicker(app).holds(NSPredicate(format: "label CONTAINS %@", "sam@example.com"), within: 10))
         fill(app)
-        app.buttons["compose-send"].tap()
+        sendButton(app).tap()
 
         let status = app.staticTexts["compose-status"]
         XCTAssertTrue(status.appears(within: 15), "No message after the offline send")
