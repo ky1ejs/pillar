@@ -143,7 +143,19 @@ struct MailSenderTests {
 
         #expect(gmail.received.count == 1)
         #expect(sent.messageID == "sent-1")
-        #expect(gmail.calls.map(\.path) == ["messages/send", "messages", "messages/send", "messages/sent-1"])
+        #expect(gmail.calls.map(\.path).filter { $0 != "messages" } == ["messages/send", "messages/send", "messages/sent-1"])
+    }
+
+    /// Gmail took the mail but its search lags: the first look-ups miss, a later one finds it, and one mail is sent.
+    @Test func aLookUpBeforeGmailsSearchSeesTheMailStillSendsOnce() async throws {
+        let gmail = FakeGmail()
+        gmail.dropAnswer("messages/send")
+        gmail.lagSearch(times: GmailMailSender.lookUpWaits.count)
+
+        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+
+        #expect(gmail.received.count == 1 && sent.messageID == "sent-1")
+        #expect(gmail.calls.filter { $0.path == "messages/send" }.count == 1)
     }
 
     @Test func serverErrorsOnEveryTryEndAsGmailsRefusal() async throws {
@@ -187,6 +199,8 @@ struct MailSenderTests {
             try await Self.sender(gmail, tokens: FailingToken(error: .needsSignIn)).send(Self.mail(), threadID: nil)
         }
         gmail.fail("messages/send", with: [401])
+        await #expect(throws: SendError.needsSignIn) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        gmail.refuse("messages/send", reason: "insufficientPermissions", details: ["ACCESS_TOKEN_SCOPE_INSUFFICIENT"])
         await #expect(throws: SendError.needsSignIn) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
         #expect(gmail.received.isEmpty)
     }

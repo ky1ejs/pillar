@@ -54,7 +54,7 @@ public struct GmailClient: Sendable {
     private let baseURL: URL
     private let session: URLSession
     private let tokens: any AccessTokenProvider
-    private let retry: RetryPolicy
+    let retry: RetryPolicy
 
     /// - Parameter baseURL: the mailbox's API root, ending in `/`. Tests point it at a fake.
     public init(

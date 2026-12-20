@@ -92,6 +92,7 @@ final class FakeGmail: @unchecked Sendable {
     /// When set, `messages/send` sends from this address whatever the raw message's `From` says, as Gmail does
     /// for an alias the account can no longer send from.
     private var sendFromOverride: EmailAddress?
+    private var searchLag = 0
     /// When set, `history.list` names messages without their thread id.
     var historyOmitsThreadIDs: Bool {
         get { locked { omitsThreadIDs } }
@@ -160,6 +161,8 @@ final class FakeGmail: @unchecked Sendable {
 
     /// The next `times` calls to `path` are acted on, then answered with a lost connection instead of the answer.
     func dropAnswer(_ path: String, times: Int = 1) { locked { dropped[path, default: 0] += times } }
+    /// The next `times` searches find nothing, whatever the fake holds.
+    func lagSearch(times: Int) { locked { searchLag += times } }
 
     /// Makes `messages/send` send from `address`, whatever the raw message's `From` says.
     func sendFrom(_ address: EmailAddress?) { locked { sendFromOverride = address } }
@@ -416,6 +419,7 @@ final class FakeGmail: @unchecked Sendable {
             return ok(["id": parts[1], "messages": messages.map { format($0, query) }])
         case ("messages", 1):
             // Only the one search the send service makes: `rfc822msgid:<id>`.
+            if searchLag > 0 { searchLag -= 1; return ok([:]) }
             let wanted = (query["q"] ?? "").replacingOccurrences(of: "rfc822msgid:", with: "")
                 .trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
             let matches = mail.values.filter { $0.messageIDValue == "<\(wanted)>" }.sorted { $0.id < $1.id }

@@ -94,6 +94,8 @@ struct GmailMailSender: MailSender {
     static let maxMessageBytes = 25 * 1024 * 1024
     /// Tries of `messages.send` for one mail, the first included.
     static let maxSends = 3
+    /// Waits before each further look-up after a miss, while Gmail's search may not yet see a mail it took.
+    static let lookUpWaits: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
 
     let client: GmailClient
     let store: MailStore
@@ -127,7 +129,7 @@ struct GmailMailSender: MailSender {
             // The outcome is unknown: send again only if Gmail doesn't have the mail.
             let found: GmailRef?
             do {
-                found = try await client.messages(matching: "rfc822msgid:\(Self.bare(built.messageID))").first
+                found = try await lookUp(built.messageID)
             } catch {
                 throw .unconfirmed
             }
@@ -137,6 +139,17 @@ struct GmailMailSender: MailSender {
             if attempt == Self.maxSends { throw failure }
         }
         throw .unconfirmed
+    }
+
+    /// The sent mail, looked up by its `Message-ID`. Gmail's search can lag a mail it has just taken, so a miss is
+    /// looked up again after each of `lookUpWaits` before it counts.
+    private func lookUp(_ messageID: String) async throws -> GmailRef? {
+        for wait in [Duration.zero] + Self.lookUpWaits {
+            try await client.retry.sleep(wait)
+            let found = try await client.messages(matching: "rfc822msgid:\(Self.bare(messageID))").first
+            if found != nil { return found }
+        }
+        return nil
     }
 
     private func checkFrom(_ from: EmailAddress) throws(SendError) {
@@ -191,6 +204,8 @@ struct GmailMailSender: MailSender {
                 return .notSent(.gmailRefused(status: 404, reason: nil))
             case .http(413, _):
                 return .notSent(.tooLarge)
+            case .http(403, let reason?) where reason.kind == .missingScope:
+                return .notSent(.needsSignIn)
             case .http(let status, let reason) where (500..<600).contains(status):
                 return .unknown(.gmailRefused(status: status, reason: reason))
             case .http(let status, let reason):
