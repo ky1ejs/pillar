@@ -80,12 +80,9 @@ struct MainView: View {
     @State private var compose: ComposeModel?
     /// True only while the compose sheet fully covers the mail, as `settingsCoversMail` for Settings.
     @State private var composeCoversMail = false
-    /// Asks whether to carry on with the kept draft.
-    @State private var offersDraft = false
-    /// The reply or forward to open if Kyle discards the kept draft, while `offersDraft` asks; nil for a new mail.
-    /// Set only by `startReply` and cleared by `startCompose` and the dialog's buttons, so the buttons never depend
-    /// on SwiftUI running their action before the dialog's close is seen.
-    @State private var waitingReply: ComposeModel?
+    /// While the dialog asks whether to carry on with the kept draft: what each choice opens. Cleared when the
+    /// dialog closes, with or without a choice; the buttons read the offer the dialog was presented with.
+    @State private var draftOffer: DraftOffer?
 
     static let settingsButton = "settings-button"
     static let composeButton = "compose-button"
@@ -105,16 +102,13 @@ struct MainView: View {
                 }
         }
         .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
-        .confirmationDialog("Carry on with your unsent mail?", isPresented: $offersDraft, titleVisibility: .visible) {
-            Button("Continue Draft") {
-                compose = mail.compose(mail.drafts.load())
-                waitingReply = nil
-            }
-            Button("Discard Draft", role: .destructive) {
-                mail.drafts.delete()
-                compose = waitingReply ?? mail.compose(nil)
-                waitingReply = nil
-            }
+        .confirmationDialog(
+            "Carry on with your unsent mail?",
+            isPresented: Binding(get: { draftOffer != nil }, set: { if !$0 { draftOffer = nil } }),
+            titleVisibility: .visible, presenting: draftOffer
+        ) { offer in
+            Button("Continue Draft") { compose = offer.continueDraft(in: mail) }
+            Button("Discard Draft", role: .destructive) { compose = offer.discardDraft(in: mail) }
         }
         .sheet(item: $compose) { model in
             ComposeView(model: model) { compose = nil }
@@ -135,9 +129,8 @@ struct MainView: View {
 
     /// New Mail: offers the kept draft when there is one, else opens a new mail.
     private func startCompose() {
-        waitingReply = nil
         if mail.drafts.load() != nil {
-            offersDraft = true
+            draftOffer = DraftOffer(reply: nil)
         } else {
             compose = mail.compose(nil)
         }
@@ -146,12 +139,10 @@ struct MainView: View {
     /// Reply, Reply All or Forward from a thread: as New Mail, the kept draft is offered first, since compose keeps
     /// one draft.
     private func startReply(_ kind: Draft.Kind, _ item: ThreadMessage) {
-        let reply = mail.reply(kind, to: item)
         if mail.drafts.load() != nil {
-            waitingReply = reply
-            offersDraft = true
+            draftOffer = DraftOffer(reply: (kind, item))
         } else {
-            compose = reply
+            compose = mail.reply(kind, to: item)
         }
     }
 

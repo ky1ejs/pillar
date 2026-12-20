@@ -83,6 +83,13 @@ struct DraftStore: Sendable {
     func delete() {
         try? FileManager.default.removeItem(at: url)
     }
+
+    /// Deletes the kept draft only when it is the one `id` names, so a compose sheet clears its own draft and never
+    /// another mail kept beside it.
+    func delete(id: UUID) {
+        guard load()?.id == id else { return }
+        delete()
+    }
 }
 
 #if DEBUG

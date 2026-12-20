@@ -414,6 +414,67 @@ struct ComposeModelTests {
         #expect(model.hasContent)
     }
 
+    /// Another mail's kept draft: a reply's late From pick finds nothing worth keeping of its own, and deletes only
+    /// its own draft, never the one kept beside it (decision 0062).
+    @Test func aReplyNeverDeletesAnotherMailsKeptDraft() async throws {
+        let store = try MailStore.inMemory()
+        let drafts = DraftStore.temporary()
+        var kept = Draft(id: UUID())
+        kept.to = "dev@example.com"
+        drafts.save(kept)
+        let original = lateListingOriginal()
+        let model = ComposeModel(
+            store: store, sender: FakeMailSender(), drafts: drafts,
+            prefilled: ReplyRules.draft(.reply, to: original, parts: [], addresses: []),
+            pickFrom: { ReplyRules.from(original, addresses: $0) })
+        #expect(drafts.load()?.to == "dev@example.com")
+        try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
+        for _ in 0..<50 where model.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(model.from == "sam.alias@example.com")
+        #expect(drafts.load()?.to == "dev@example.com", "The reply deleted the kept draft")
+        model.discard()
+        #expect(drafts.load()?.to == "dev@example.com", "Discard deleted another mail's draft")
+    }
+
+    /// Decision 0062: a reply waiting behind "Carry on with your unsent mail?", or left by the dialog dismissed with
+    /// no choice, builds no compose sheet, so a send-as listing landing meanwhile leaves the kept draft alone.
+    /// Continue Draft then opens it, and Discard Draft opens the reply.
+    @Test func aReplyWaitingOnTheDraftOfferLeavesTheKeptDraftAlone() async throws {
+        let store = try MailStore.inMemory()
+        let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        var kept = Draft(id: UUID())
+        kept.to = "dev@example.com"
+        mail.drafts.save(kept)
+        let offer = DraftOffer(reply: (.reply, ThreadMessage(message: lateListingOriginal(), bodyParts: [])))
+        try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(mail.drafts.load()?.to == "dev@example.com", "A waiting reply deleted the kept draft")
+        // Dismissed with no choice: a later listing without the alias finds no reply to change either.
+        try store.replaceSendAs([ComposeFixture.primary])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(mail.drafts.load()?.to == "dev@example.com", "A dismissed reply deleted the kept draft")
+
+        try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
+        try await Task.sleep(for: .milliseconds(200))
+        let continued = offer.continueDraft(in: mail)
+        #expect(continued.id == kept.id)
+        #expect(continued.to == "dev@example.com")
+        let reply = offer.discardDraft(in: mail)
+        #expect(reply.title == "Reply")
+        #expect(reply.to == "ada@example.com")
+        #expect(reply.from == "sam.alias@example.com")
+        #expect(mail.drafts.load() == nil)
+    }
+
+    /// A mail to the alias, opened as a reply before any send-as listing.
+    private func lateListingOriginal() -> Message {
+        Message(
+            id: "m1", threadID: "t1", internalDate: .now, labelIDs: ["INBOX"], snippet: "",
+            headers: MessageHeaders(
+                subject: "Spring fair", from: EmailAddress(address: "ada@example.com"),
+                to: [EmailAddress(address: "sam.alias@example.com")]))
+    }
+
     /// A reply as it opened isn't kept or asked about; once changed it is, and changed back it isn't again.
     @Test func anUntouchedReplyIsNotKept() throws {
         let drafts = DraftStore.temporary()

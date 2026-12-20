@@ -220,9 +220,9 @@ final class ComposeModel: Identifiable {
         }
     }
 
-    /// Deletes the kept draft, for Cancel's "Discard Draft".
+    /// Deletes this mail's kept draft, for Cancel's "Discard Draft".
     func discard() {
-        drafts.delete()
+        drafts.delete(id: id)
     }
 
     /// What the sheet says when a send fails. Plain words; a refusal from Gmail names its status and reason codes,
@@ -279,9 +279,10 @@ final class ComposeModel: Identifiable {
         }
     }
 
-    /// Keeps the draft as it now is, while it can still be sent.
+    /// Keeps the draft as it now is, while it can still be sent. With nothing worth keeping it deletes only its own
+    /// kept draft, never another mail kept beside it.
     private func keep() {
         guard isEditable, !isOpening else { return }
-        if hasContent { drafts.save(currentDraft) } else { drafts.delete() }
+        if hasContent { drafts.save(currentDraft) } else { drafts.delete(id: id) }
     }
 }
