@@ -17,7 +17,7 @@ public protocol AttachmentCaching: Sendable {
     func removeFilesOfDeletedMessages() async throws
 
     /// For sign-out, after the store is erased: stops every fetch under way so it writes nothing, and removes every
-    /// file. A request that was waiting on such a fetch throws `CancellationError`.
+    /// file. A request that was waiting on such a fetch throws `CancellationError`, whatever the transport threw.
     func removeAllFiles() async throws
 }
 
@@ -99,10 +99,11 @@ actor AttachmentCache: AttachmentCaching {
     func file(messageID: String, partID: String) async throws -> URL {
         let key = Key(messageID: messageID, partID: partID)
         let url = fileURL(key)
+        let requestedIn = generation
         if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) { return url }
         if let running = inFlight[key] {
             onJoinedRunningFetch?()
-            return try await running.value
+            return try await wait(for: running, since: requestedIn)
         }
 
         guard let part = try store.bodyPart(messageID: messageID, partID: partID) else {
@@ -132,7 +133,18 @@ actor AttachmentCache: AttachmentCaching {
         }
         inFlight[key] = task
         defer { if inFlight[key] == task { inFlight[key] = nil } }
-        return try await task.value
+        return try await wait(for: task, since: requestedIn)
+    }
+
+    /// The fetch's file. When `removeAllFiles()` ran since `generation` was read, whatever the fetch threw, such
+    /// as the `URLError` a cancelled network call throws, becomes `CancellationError`.
+    private func wait(for fetch: Task<URL, any Error>, since requestedIn: Int) async throws -> URL {
+        do {
+            return try await fetch.value
+        } catch {
+            if generation != requestedIn { throw CancellationError() }
+            throw error
+        }
     }
 
     func removeAllFiles() throws {
