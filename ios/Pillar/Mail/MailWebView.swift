@@ -116,12 +116,16 @@ enum MailHeight {
 }
 
 /// One web view showing one mail's HTML, sized to its content (`MailHeight`). If WebKit's content process ends,
-/// as iOS does under memory pressure, it loads the mail again.
+/// as iOS does under memory pressure, it loads the mail again, up to three times for each `load(_:)`; after that it
+/// reports `onGiveUp`. The count is not forgotten over time, only by loading again.
 @MainActor
 final class MailWebPage: NSObject, WKNavigationDelegate {
     let webView: WKWebView
     /// The page's height, each time it changes.
     var onHeight: ((CGFloat) -> Void)?
+    /// Called when the content process ends and the page won't load the mail again, so the caller can show the
+    /// mail another way instead of leaving a blank view.
+    var onGiveUp: (() -> Void)?
     private let open: @MainActor (URL) -> Void
     private var sizeObservation: NSKeyValueObservation?
     private var loading: [CheckedContinuation<Void, Never>] = []
@@ -248,7 +252,10 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
         #if DEBUG
         onContentProcessEnd?(reloading)
         #endif
-        guard reloading, let html else { return }
+        guard reloading, let html else {
+            if html != nil { onGiveUp?() }
+            return
+        }
         reloads += 1
         Task { try? await show(html) }
     }
@@ -264,18 +271,28 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
 }
 
 /// A message's HTML body in the thread: a web view with scripts off and remote content blocked, as tall as the
-/// mail. Shows the mail as plain text instead if the web view can't be made safe.
+/// mail. Shows the mail as plain text instead if the web view can't be made safe, or has stopped loading the mail
+/// after its content process ended too often.
 struct MailWebView: View {
     let html: String
     let accessibilityID: String
     @State private var height: CGFloat = 1
     @State private var failed = false
+    #if DEBUG
+    /// Tests: told the text the fallback shows when it appears. SwiftUI's `Text` has no view or accessibility
+    /// element a hosted test can read while no assistive technology runs.
+    var onFallbackShown: ((String) -> Void)?
+    #endif
 
     var body: some View {
         if failed {
-            Text(MessageText.plainText(fromHTML: html))
+            let text = MessageText.plainText(fromHTML: html)
+            Text(text)
                 .textSelection(.enabled)
                 .accessibilityIdentifier(accessibilityID)
+                #if DEBUG
+                .onAppear { onFallbackShown?(text) }
+                #endif
         } else {
             MailWebRepresentable(html: html, accessibilityID: accessibilityID, height: $height, failed: $failed)
                 .frame(height: height)
@@ -296,6 +313,7 @@ private struct MailWebRepresentable: UIViewRepresentable {
         page.webView.accessibilityIdentifier = accessibilityID
         page.onHeight = { height = $0 }
         let html = html, failed = $failed
+        page.onGiveUp = { failed.wrappedValue = true }
         Task {
             do { try await page.load(html) } catch { failed.wrappedValue = true }
         }

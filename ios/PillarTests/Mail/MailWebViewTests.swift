@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -268,6 +269,10 @@ struct MailWebPageTests {
         let page = MailWebPage(open: { _ in })
         let (ends, ended) = AsyncStream<Bool>.makeStream()
         page.onContentProcessEnd = { ended.yield($0) }
+        let (giveUps, gaveUp) = AsyncStream<Void>.makeStream()
+        let reported = Counter()
+        page.onGiveUp = { reported.count += 1; gaveUp.yield() }
+        var nextGiveUp = giveUps.makeAsyncIterator()
         var nextEnd = ends.makeAsyncIterator()
         host.show(page.webView)
         try await page.load("<p id='t'>Hello</p>")
@@ -275,12 +280,79 @@ struct MailWebPageTests {
             try page.endContentProcess()
             #expect(await nextEnd.next() == true, "Reload \(time) wasn't started")
             #expect(await page.shows("Hello"), "Reload \(time) didn't show the mail")
+            #expect(reported.count == 0, "A give-up was reported after end \(time)")
         }
         try page.endContentProcess()
         #expect(await nextEnd.next() == false, "A fourth reload was started")
+        // The give-up is reported to the view, once, after the fourth end and not before.
+        #expect(await nextGiveUp.next() != nil, "The give-up wasn't reported")
+        #expect(reported.count == 1, "The give-up was reported \(reported.count) times")
         // Past the cap the page loads nothing: no navigation is under way, and the mail never comes back.
         #expect(!page.webView.isLoading)
         #expect(await !page.shows("Hello", tries: 20), "The mail loaded again after the cap")
+    }
+
+    /// FR-27: once the reload cap is reached, the thread shows the mail's text, not a blank web view.
+    @Test func aMailThatKeepsEndingTheProcessShowsAsText() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let html = "<p id='t'>Hello</p><p>Second line</p>"
+        let shownText = Counter()
+        var view = MailWebView(html: html, accessibilityID: "mail-body")
+        view.onFallbackShown = { shownText.texts.append($0) }
+        let controller = UIHostingController(rootView: view)
+        host.show(controller.view)
+        controller.view.frame.size = CGSize(width: 390, height: 600)
+        let webView = try #require(await Self.webView(in: controller.view))
+        for time in 1...3 {
+            #expect(await webView.shows("Hello"), "Reload \(time) didn't show the mail")
+            let old = webView.processID
+            try webView.endContentProcess()
+            #expect(await eventually { webView.processID != old && webView.processID > 0 }, "No reload \(time)")
+        }
+        #expect(await webView.shows("Hello"), "The last reload didn't show the mail")
+        try webView.endContentProcess()
+        #expect(await eventually { Self.webViewIfAny(in: controller.view) == nil }, "The web view stayed")
+        // The view is in its fallback state: it showed `MessageText`'s text of the mail, once.
+        #expect(await eventually { !shownText.texts.isEmpty }, "The fallback never appeared")
+        #expect(shownText.texts == [MessageText.plainText(fromHTML: html)], "The fallback showed \(shownText.texts)")
+        #expect(shownText.texts.first?.contains("Hello") == true && shownText.texts.first?.contains("Second line") == true)
+    }
+
+    /// Reopening the thread loads the mail again with a fresh count: a page that used up its reloads loads and
+    /// reloads again after `load(_:)`, where the old count would have stopped it.
+    @Test func reopeningTheThreadResetsTheReloadCount() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let (ends, ended) = AsyncStream<Bool>.makeStream()
+        page.onContentProcessEnd = { ended.yield($0) }
+        var nextEnd = ends.makeAsyncIterator()
+        host.show(page.webView)
+        try await page.load("<p id='t'>Hello</p>")
+        for _ in 1...3 {
+            try page.endContentProcess()
+            #expect(await nextEnd.next() == true)
+            #expect(await page.shows("Hello"))
+        }
+        try page.endContentProcess()
+        #expect(await nextEnd.next() == false)
+
+        try await page.load("<p id='t'>Hello again</p>")
+        try page.endContentProcess()
+        #expect(await nextEnd.next() == true, "The count wasn't reset")
+        #expect(await page.shows("Hello again"), "The mail didn't come back after the reset")
+    }
+
+    @MainActor private static func webViewIfAny(in view: UIView) -> WKWebView? {
+        if let web = view as? WKWebView { return web }
+        for sub in view.subviews { if let found = webViewIfAny(in: sub) { return found } }
+        return nil
+    }
+
+    @MainActor private static func webView(in view: UIView) async throws -> WKWebView? {
+        _ = await eventually { webViewIfAny(in: view) != nil }
+        return webViewIfAny(in: view)
     }
 
     fileprivate static let text = "String(document.getElementById('t') && document.getElementById('t').textContent)"
@@ -325,6 +397,11 @@ private final class Heights {
 
 /// A window of its own in the test host's scene, as wide as a phone, for web views to load in.
 @MainActor
+private final class Counter {
+    var count = 0
+    var texts: [String] = []
+}
+
 private final class Host {
     let window: UIWindow
 
@@ -391,6 +468,29 @@ private final class PixelListener: Sendable {
     func stop() { listener.cancel() }
 }
 
+extension WKWebView {
+    fileprivate var processID: pid_t { value(forKey: "_webProcessIdentifier") as? pid_t ?? 0 }
+
+    /// Ends WebKit's content process for this page, as iOS does under memory pressure: SIGKILL to the process by
+    /// its ID. WebKit's own `_killWebContentProcess` asks ExtensionKit to end it, which on the simulator sometimes
+    /// fails ("Failed to terminate process") and leaves the process running, so a test could read the old page.
+    fileprivate func endContentProcess() throws {
+        let pid = processID
+        try #require(pid > 0, "The page has no content process")
+        try #require(kill(pid, SIGKILL) == 0, "kill: \(String(cString: strerror(errno)))")
+    }
+
+    /// Whether the fixture's `t` paragraph reads `text` within `tries` tenths of a second.
+    fileprivate func shows(_ text: String, tries: Int = 100) async -> Bool {
+        for _ in 0..<tries {
+            let value = try? await evaluateJavaScript(MailWebPageTests.text, in: nil, contentWorld: .defaultClient)
+            if value as? String == text { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
+    }
+}
+
 extension MailWebPage {
     /// Runs the app's own JavaScript in its own world and returns the result as text.
     @discardableResult
@@ -399,23 +499,10 @@ extension MailWebPage {
         return value as? String ?? String(describing: value)
     }
 
-    /// Ends WebKit's content process for this page, as iOS does under memory pressure: SIGKILL to the process by
-    /// its ID. WebKit's own `_killWebContentProcess` asks ExtensionKit to end it, which on the simulator sometimes
-    /// fails ("Failed to terminate process") and leaves the process running, so a test could read the old page.
-    fileprivate func endContentProcess() throws {
-        let pid = try #require(webView.value(forKey: "_webProcessIdentifier") as? pid_t)
-        try #require(pid > 0, "The page has no content process")
-        try #require(kill(pid, SIGKILL) == 0, "kill: \(String(cString: strerror(errno)))")
-    }
+    fileprivate func endContentProcess() throws { try webView.endContentProcess() }
 
-    /// Whether the fixture's `t` paragraph reads `text` within `tries` tenths of a second.
     fileprivate func shows(_ text: String, tries: Int = 100) async -> Bool {
-        for _ in 0..<tries {
-            let shown = try? await evaluate(MailWebPageTests.text)
-            if shown == text { return true }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        return false
+        await webView.shows(text, tries: tries)
     }
 }
 
