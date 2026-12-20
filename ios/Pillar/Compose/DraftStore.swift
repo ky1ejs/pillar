@@ -14,8 +14,9 @@ struct Draft: Codable, Equatable, Sendable {
     var bcc = ""
     var subject = ""
     var body = ""
-    /// A send of this draft ended with its outcome unknown (`SendError.unconfirmed`): Gmail may have it, so compose
-    /// never sends this draft again.
+    /// A send of this draft may have reached Gmail: one is out, or was when the app was killed, or it ended with its
+    /// outcome unknown (`SendError.unconfirmed`). Compose never sends this draft again. A send that fails for certain
+    /// clears it.
     var unconfirmed = false
 
     /// Whether nothing has been written in it. A From picked alone isn't worth keeping.

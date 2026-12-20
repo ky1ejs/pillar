@@ -20,7 +20,8 @@ final class ComposeModel: Identifiable {
         case sending
         /// The last send didn't go; the text is kept and Send works again.
         case failed(String)
-        /// A send's outcome is unknown: Gmail may have the mail, so this draft is never sent again.
+        /// A send's outcome is unknown, or the app was killed while one was out: Gmail may have the mail, so this draft
+        /// is never sent again.
         case unconfirmed
         /// Sent, but Gmail used another From than the one picked (FR-23). The sheet stays to say so.
         case sentFromAnother(String)
@@ -135,6 +136,9 @@ final class ComposeModel: Identifiable {
     func send() async {
         guard canSend, let picked = pickedAddress else { return }
         status = .sending
+        // Kept as unconfirmed before the send goes out: if the app is killed meanwhile, Gmail may have the mail, so
+        // the draft a relaunch finds can't be sent again.
+        drafts.save(currentDraft)
         let mail = OutgoingMail(
             draftID: id, from: EmailAddress(name: picked.displayName, address: picked.address),
             to: Self.entries(to).map { EmailAddress(address: $0) },
@@ -152,11 +156,11 @@ final class ComposeModel: Identifiable {
             }
         } catch .unconfirmed {
             status = .unconfirmed
-            var draft = currentDraft
-            draft.unconfirmed = true
-            drafts.save(draft)
+            drafts.save(currentDraft)
         } catch {
+            // Every other error means Gmail doesn't have the mail, so the kept draft can be sent again.
             status = .failed(Self.message(for: error))
+            drafts.save(currentDraft)
         }
     }
 
@@ -187,7 +191,7 @@ final class ComposeModel: Identifiable {
         case .invalidMail:
             "This mail can't be sent as it's written."
         case .unconfirmed:
-            "The connection dropped before Gmail answered, so this mail may have been sent. Check Sent in Gmail: "
+            "Pillar couldn't tell whether Gmail got this mail, so it may have been sent. Check Sent in Gmail: "
                 + "Pillar won't send it again."
         }
     }
@@ -205,7 +209,7 @@ final class ComposeModel: Identifiable {
 
     private var currentDraft: Draft {
         Draft(id: id, from: from, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
-              unconfirmed: status == .unconfirmed)
+              unconfirmed: status == .sending || status == .unconfirmed)
     }
 
     private func addressesChanged(_ addresses: [SendAsAddress]) {

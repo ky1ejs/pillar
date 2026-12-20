@@ -152,7 +152,7 @@ struct ComposeModelTests {
         #expect(sender.calls == 1)
     }
 
-    /// Each failure has its own plain message, and keeps the sheet, its text and the draft.
+    /// Each failure has its own plain message, and keeps the sheet, its text and a draft that can still be sent.
     @Test(arguments: [
         SendError.refusedAddress, .gmailRefused(status: 400, reason: nil), .needsSignIn, .noConnection, .tooLarge,
     ])
@@ -169,7 +169,9 @@ struct ComposeModelTests {
         #expect(model.statusMessage == ComposeModel.message(for: error))
         #expect(model.to == "ada@example.com, bruno@example.com" && model.body == "Are we still on?\nSam")
         #expect(model.isEditable && model.canSend, "Send doesn't work again after a failure")
-        #expect(drafts.load()?.body == "Are we still on?\nSam")
+        // A definite failure means Gmail doesn't have the mail, so the kept draft can be sent again after a relaunch.
+        let kept = try #require(drafts.load())
+        #expect(kept.body == "Are we still on?\nSam" && !kept.unconfirmed)
         #expect(sender.sent.isEmpty)
     }
 
@@ -254,6 +256,31 @@ struct ComposeModelTests {
         #expect(reopened.status == .unconfirmed && !reopened.canSend)
         await reopened.send()
         #expect(sender.sent.isEmpty)
+    }
+
+    /// The app killed while a send is out: Gmail may already have the mail, so the draft kept on disk opens after a
+    /// relaunch as unconfirmed and can't send again.
+    @Test func aDraftKeptWhileASendIsOutNeverSendsAgain() async throws {
+        let held = HeldSender()
+        let drafts = DraftStore.temporary()
+        let model = try model(sender: held, drafts: drafts)
+        fill(model)
+
+        let first = Task { await model.send() }
+        for _ in 0..<100 where held.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.status == .sending)
+        // The kill happens here: what a relaunch finds is the file as it is now.
+        let kept = try #require(drafts.load())
+        #expect(kept.unconfirmed && kept.id == model.id)
+
+        let second = FakeMailSender()
+        let reopened = try self.model(sender: second, drafts: drafts, draft: kept)
+        #expect(reopened.status == .unconfirmed && !reopened.canSend)
+        await reopened.send()
+        #expect(second.sent.isEmpty, "The draft was sent a second time")
+
+        held.release()
+        await first.value
     }
 
     // MARK: The draft
