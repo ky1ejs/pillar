@@ -14,26 +14,45 @@ const realProject = path.join(__dirname, '..', 'ios', 'project.yml');
 const realResolved = path.join(__dirname, '..', 'ios', 'Package.resolved');
 
 // What `xcresulttool get test-results tests` prints for the one run of every test, in which the UI test testFlaky
-// failed and the rest passed (FIRST_UI_FAILED), or in which a unit test failed too (FIRST_UNIT_FAILED); and, with no
-// unit result, for the second run of testFlaky alone.
-function results(unitResult, flakyResult) {
+// failed and the rest passed (FIRST.ui), or in which a unit test failed too (FIRST.unit); and, with no
+// unit result, for the second run of testFlaky alone. unitResult null leaves the unit bundles out; the options shape
+// the first run's tree for the cases that must not retry.
+const UNIT_BUNDLES = ['PillarTests', 'PillarStoreTests', 'PillarSyncTests'];
+function results(unitResult, flakyResult, { unitBundles = UNIT_BUNDLES, flakyId = 'InboxTests/testFlaky()', suiteFailure = false } = {}) {
   const bundles = [];
   if (unitResult !== null) {
-    bundles.push({ nodeType: 'Unit test bundle', name: 'PillarTests', result: unitResult, children: [
-      { nodeType: 'Test Suite', name: 'AppConfigTests', result: unitResult, children: [
-        { nodeType: 'Test Case', name: 'validSettingsLoad()', nodeIdentifier: 'AppConfigTests/validSettingsLoad()', result: unitResult },
-      ] },
-    ] });
+    for (const name of unitBundles) {
+      // Only PillarTests fails when the unit tests fail; the others pass.
+      const result = name === 'PillarTests' ? unitResult : 'Passed';
+      bundles.push({ nodeType: 'Unit test bundle', name, result, children: [
+        { nodeType: 'Test Suite', name: 'AppConfigTests', result, children: [
+          { nodeType: 'Test Case', name: 'validSettingsLoad()', nodeIdentifier: 'AppConfigTests/validSettingsLoad()', result },
+        ] },
+      ] });
+    }
   }
   const cases = unitResult === null ? [] : [{ nodeType: 'Test Case', name: 'testSteady()', nodeIdentifier: 'InboxTests/testSteady()', result: 'Passed' }];
-  cases.push({ nodeType: 'Test Case', name: 'testFlaky()', nodeIdentifier: 'InboxTests/testFlaky()', result: flakyResult });
+  cases.push({ nodeType: 'Test Case', name: 'testFlaky()', nodeIdentifier: flakyId, result: flakyResult });
+  // A failure the bundle pins on the suite rather than a test case, as a class-level setUp's is.
+  if (suiteFailure) cases.push({ nodeType: 'Failure Message', name: 'setUp failed', result: 'Failed' });
   bundles.push({ nodeType: 'UI test bundle', name: 'PillarUITests', result: flakyResult, children: [
     { nodeType: 'Test Suite', name: 'InboxTests', result: flakyResult, children: cases },
   ] });
   return JSON.stringify({ testNodes: [{ nodeType: 'Test Plan', name: 'Pillar', children: bundles }] });
 }
-const FIRST_UI_FAILED = results('Passed', 'Failed');
-const FIRST_UNIT_FAILED = results('Failed', 'Failed');
+const FIRST = {
+  pass: '{}',
+  ui: results('Passed', 'Failed'),
+  unit: results('Failed', 'Failed'),
+  // The first runs below must not retry: each fails the run with the first run's status, after one xcodebuild.
+  unitOnly: results('Failed', 'Passed'),
+  unreadable: '',
+  noTests: '{"testNodes":[]}',
+  oddId: results('Passed', 'Failed', { flakyId: 'testFlaky()' }),
+  unitMissing: results('Passed', 'Failed', { unitBundles: ['PillarTests', 'PillarStoreTests'] }),
+  unitUnknown: results('unknown', 'Failed'),
+  suiteFailure: results('Passed', 'Failed', { suiteFailure: true }),
+};
 
 // Every executable under the real scripts/, other than test-ios itself, as paths relative to scripts/.
 function otherScripts(dir = realScripts, rel = '') {
@@ -45,9 +64,10 @@ function otherScripts(dir = realScripts, rel = '') {
   });
 }
 
-// first: 'pass', 'ui' (only the UI test testFlaky fails) or 'unit' (a unit test fails too); retryFails: testFlaky fails
-// its second run as well.
-function run({ first = 'pass', retryFails = false, withAttachment = false } = {}) {
+// first: a key of FIRST: 'pass', 'ui' (only the UI test testFlaky fails), 'unit' (a unit test fails too) or one of the
+// shapes that must not retry; retryFails: testFlaky fails its second run as well; retryRan: how many tests the second
+// run's bundle says ran (an -only-testing ID that matches no test runs none, and xcodebuild still exits 0).
+function run({ first = 'pass', retryFails = false, retryRan = 1, withAttachment = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
   fs.mkdirSync(path.join(dir, 'root', 'scripts'), { recursive: true });
@@ -57,9 +77,15 @@ function run({ first = 'pass', retryFails = false, withAttachment = false } = {}
   fs.copyFileSync(realProject, path.join(dir, 'root', 'ios', 'project.yml'));
   fs.copyFileSync(realResolved, path.join(dir, 'root', 'ios', 'Package.resolved'));
   const firstResults = path.join(dir, 'first.json');
-  fs.writeFileSync(firstResults, { pass: '{}', ui: FIRST_UI_FAILED, unit: FIRST_UNIT_FAILED }[first]);
+  fs.writeFileSync(firstResults, FIRST[first]);
   const retryResults = path.join(dir, 'retry.json');
   fs.writeFileSync(retryResults, results(null, retryFails ? 'Failed' : 'Passed'));
+  const retrySummary = path.join(dir, 'retry-summary.json');
+  fs.writeFileSync(retrySummary, JSON.stringify({
+    result: retryRan === 0 ? 'unknown' : retryFails ? 'Failed' : 'Passed',
+    totalTestCount: retryRan,
+    passedTests: retryFails ? 0 : retryRan,
+  }));
   const calls = path.join(dir, 'calls.log');
   fs.writeFileSync(calls, '');
   // Every other script test-ios can call (the project generator, the generated API check, the Release launch
@@ -89,6 +115,7 @@ case "$*" in
   "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone"}]}]}' ;;
   "simctl create"*) echo FAKE-UDID ;;
   "xcresulttool get test-results tests"*UITestRetryResults.xcresult*) cat "${retryResults}" ;;
+  "xcresulttool get test-results summary"*UITestRetryResults.xcresult*) cat "${retrySummary}" ;;
   "xcresulttool get test-results tests"*TestResults.xcresult*) cat "${firstResults}" ;;
   "xcresulttool export attachments"*)
     # Only the first run's bundle has an attachment, as the cold launch time's is.
@@ -154,6 +181,27 @@ test('unit tests run once, without a retry, and UI tests get one retry', () => {
   ({ result, log } = run({ first: 'unit' }));
   assert.strictEqual(result.status, 65, result.stderr);
   assert.strictEqual(testRuns(log).length, 1, 'a failed unit test must not be retried');
+});
+
+test('a failed run that the result bundle doesn\'t pin on UI test cases alone runs nothing again', () => {
+  // A unit test alone failed; the bundle couldn't be read or has no test; a failed UI test's ID isn't
+  // bundle/class/test; a unit bundle is missing, or didn't report a result (a crashed test host); or a UI failure sits
+  // on the suite, outside any test case. Each fails with the first run's status, after one xcodebuild.
+  for (const first of ['unitOnly', 'unreadable', 'noTests', 'oddId', 'unitMissing', 'unitUnknown', 'suiteFailure']) {
+    const { result, log } = run({ first });
+    assert.strictEqual(result.status, 65, `${first}: ${result.stderr}`);
+    assert.strictEqual(testRuns(log).length, 1, `${first} ran tests again:\n${log.join('\n')}`);
+    assert.ok(!result.stderr.includes('ran again after a failure'), `${first}: ${result.stderr}`);
+  }
+});
+
+test('a second run that ran none of the failed UI tests doesn\'t pass the run', () => {
+  // xcodebuild exits 0 when an -only-testing ID matches no test, having run nothing.
+  const { result, log } = run({ first: 'ui', retryRan: 0 });
+  assert.strictEqual(result.status, 65, result.stderr);
+  assert.strictEqual(testRuns(log).length, 2, log.join('\n'));
+  assert.ok(!result.stderr.includes('ran again after a failure'), 'a second run that ran nothing was named as a run');
+  assert.ok(result.stderr.includes('the second run ran 0 of the 1 UI tests that failed'), result.stderr);
 });
 
 test('builds the Release launch check in the background from before the Debug build, and launches it after the tests', () => {

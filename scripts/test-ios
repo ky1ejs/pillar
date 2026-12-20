@@ -201,6 +201,8 @@ fi
 # Every test's first run, and the second run of the UI tests that failed in it, if any did.
 TEST_RESULT="$BUILD/TestResults.xcresult"
 RETRY_RESULT="$BUILD/UITestRetryResults.xcresult"
+# The unit test bundles, which run once: a failed run retries its failed UI tests only once each of these passed.
+UNIT_BUNDLES='["PillarTests", "PillarStoreTests", "PillarSyncTests"]'
 rm -rf "$TEST_RESULT" "$RETRY_RESULT"
 
 # Runs one xcodebuild action with the project's arguments. The pins are on every call, so none re-resolves.
@@ -297,30 +299,58 @@ run_tests() {
     log "warning: xcodebuild tried to collect diagnostics in the tests despite -collect-test-diagnostics never"
   fi
 
-  # On a failed run, read from the result bundle what failed. Only when UI test cases failed, and nothing else did (no
-  # unit test, no unit bundle, nothing outside a UI test case), do those UI tests run once more. A bundle that can't be
-  # read, or a failure the bundle doesn't pin on a UI test case, fails the run as it is.
+  # On a failed run, read from the result bundle what failed. Only when the three unit bundles are there and passed,
+  # and every failure in the UI bundle is a failed UI test case or inside one, do those UI tests run once more. A
+  # bundle that can't be read, a unit bundle that is missing or didn't pass (a crashed test host leaves one "unknown"),
+  # or a failure the bundle doesn't pin on a UI test case (a class-level setUp, say) fails the run as it is.
   if [ "$test_status" -ne 0 ]; then
-    local failed retry_ids retried
+    local first_status=$test_status failed retry_ids retried
     failed=$(xcrun xcresulttool get test-results tests --path "$TEST_RESULT" 2>/dev/null | jq -c '
+        # A failure outside every test case: a failed node, or a failure message, with no failed test case at or
+        # under it. A suite whose only failures are its failed test cases is not one.
+        def stray: if .nodeType? == "Test Case" then empty
+          else (select(.result? == "Failed" or .nodeType? == "Failure Message")
+                | select([.. | objects | select(.nodeType? == "Test Case" and .result? == "Failed")] | length == 0)
+                | 1),
+               ((.children // [])[] | stray) end;
         [.. | objects | select(.nodeType? == "Unit test bundle" or .nodeType? == "UI test bundle")] as $bundles
-        | { other: ([$bundles[] | select(.nodeType == "Unit test bundle")
-                     | select(.result == "Failed" or ([.. | objects | select(.result? == "Failed")] | length) > 0)] | length),
-            ui: [$bundles[] | select(.nodeType == "UI test bundle") | .name as $bundle | .. | objects
+        | [$bundles[] | select(.nodeType == "UI test bundle")] as $uiBundles
+        | { unitPassed: ([$bundles[] | select(.nodeType == "Unit test bundle" and .result == "Passed")
+                          | select([.. | objects | select(.result? == "Failed")] | length == 0) | .name] | sort),
+            unitBundles: ([$bundles[] | select(.nodeType == "Unit test bundle")] | length),
+            uiBundles: ($uiBundles | length),
+            stray: ([$uiBundles[] | stray] | length),
+            ui: [$uiBundles[] | .name as $bundle | .. | objects
                  | select(.nodeType? == "Test Case" and .result? == "Failed")
-                 | { id: "\($bundle)/\(.nodeIdentifier // "" | sub("\\(\\)$"; ""))", name }],
-            bundles: ($bundles | length) }' 2>/dev/null || true)
-    retry_ids=$(jq -r 'select(.bundles > 0 and .other == 0) | .ui[] | select(.id | test("^[^/]+/[^/]+/[^/]+$")) | .id' <<<"${failed:-null}" 2>/dev/null || true)
+                 | { id: "\($bundle)/\(.nodeIdentifier // "" | sub("\\(\\)$"; ""))", name }] }' 2>/dev/null || true)
+    retry_ids=$(jq -r --argjson unit "$UNIT_BUNDLES" '
+        select(.unitBundles == ($unit | length) and .unitPassed == ($unit | sort) and .uiBundles == 1 and .stray == 0)
+        | .ui[] | select(.id | test("^[^/]+/[^/]+/[^/]+$")) | .id' <<<"${failed:-null}" 2>/dev/null || true)
     if [ -n "$retry_ids" ] && [ "$(wc -l <<<"$retry_ids")" -eq "$(jq '.ui | length' <<<"$failed")" ]; then
       retried=$(jq -r '[.ui[].name] | join(", ")' <<<"$failed")
-      local only=()
+      local only=() count ran
       while IFS= read -r id; do only+=("-only-testing:$id"); done <<<"$retry_ids"
+      count=${#only[@]}
       log "running the UI tests that failed once more"
       test_status=0
       run_xcodebuild test-without-building -resultBundlePath "$RETRY_RESULT" -collect-test-diagnostics never \
         "${only[@]}" || test_status=$?
-      # A test the second run passed counts as passed; one that failed both runs still fails the run.
-      log "UI tests that ran again after a failure: $retried"
+      # xcodebuild exits 0 having run nothing when an -only-testing ID matches no test, so the second run passes the
+      # run only if its bundle shows it ran each of those tests, and each passed. Otherwise the first run's status
+      # stands. A test the second run passed counts as passed; one that failed both runs still fails the run.
+      ran=$(xcrun xcresulttool get test-results summary --path "$RETRY_RESULT" 2>/dev/null \
+        | jq -r '"\(.totalTestCount // 0) \(.passedTests // 0) \(.result // "unknown")"' 2>/dev/null || true)
+      ran=${ran:-"0 0 unreadable"}
+      if [ "${ran%% *}" = "$count" ]; then
+        log "UI tests that ran again after a failure: $retried"
+        if [ "$test_status" -eq 0 ] && [ "$ran" != "$count $count Passed" ]; then
+          log "the second run of the failed UI tests exited 0, but its result bundle says: $ran (tests, passed, result)"
+          test_status=$first_status
+        fi
+      else
+        log "the second run ran ${ran%% *} of the $count UI tests that failed ($ran: tests, passed, result), so the first run's failure stands"
+        test_status=$first_status
+      fi
     fi
   fi
 
