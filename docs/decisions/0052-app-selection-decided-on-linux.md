@@ -2,7 +2,10 @@
 
 - **Date:** 2026-12-19
 - **Source:** Kyle, in the agent loop's session on 2026-12-19, about run 50550288332, job 155977689321 (PR 99, a change to `.loop/settings.md` only): "I noticed that this job ran on the Mac Studio even though there was no diff and it skipped. Maybe we should avoid using the Mac Studio all together in this scenario by running the diff on GH hosted linux". Asked how: "You can see how I do this on cut/cut-watch, or anything that uses check-diff-paths-action that I own", choosing both `test-ios` and `dead-code-ios`. His yes is Orca decision PILLAR-D47, option A, "Yes, as you said in the session", answered 2026-12-19 23:20 UTC with no note. Task PILLAR-142.
-- **Changes:** where decision 0038's selection runs for the app's two jobs, and how they report when the app isn't selected; decision 0050's `test-ios` and `dead-code-ios` jobs gain a second `needs`. The rest of 0038, 0042 and 0050 holds, and they stay as written.
+- **Supersedes, in part:**
+  - 0038's "still start on every run and report under the same names, ... and skip their expensive steps with a notice when their target isn't selected", for `test-ios` only. `test-ios` is now skipped as a whole job when the app isn't selected, and the selection runs in the `app-changed` job on Linux rather than in `test-ios`'s first step. It still holds for `test-service` and `build-image`.
+  - 0046's "It selects its target with `scripts/ci-changed` as the other jobs do (decision 0038) and skips with a notice when the app isn't selected", for `dead-code-ios`. The selection now runs in `app-changed`, and `dead-code-ios` is skipped as a whole job.
+- **Changes:** decision 0050's `test-ios` and `dead-code-ios` jobs gain a second `needs`, `app-changed`, and a job-level condition. 0050's choice of runner is unchanged, so its line in the index needs no mark. The rest of 0038, 0042, 0046 and 0050 holds, and they stay as written.
 
 **Context.** `test-ios` and `dead-code-ios` ran `scripts/ci-changed` as their first step, on the runner `mac-runner.yml` had already chosen (0050). A change that didn't touch the app still took a macOS runner, only to skip every step: PR 99's `test-ios` held a Mac Studio VM for 8 s. Pillar's Studio entry has one slot, so that needless job also holds up a real one.
 
