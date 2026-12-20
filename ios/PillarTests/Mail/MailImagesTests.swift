@@ -48,7 +48,7 @@ actor CountingCache: AttachmentCaching {
     var heldFetches: Int { held.count }
 
     func file(messageID: String, partID: String) async throws -> URL {
-        guard messageID == InlineFixture.messageID else { throw AttachmentError.partNotFound }
+        guard messageID == InlineFixture.messageID else { throw GmailError.notFound }
         if let data = onDisk[partID] { return try write(data, partID) }
         fetches += 1
         switch network {

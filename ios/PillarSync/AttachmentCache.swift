@@ -19,8 +19,8 @@ public protocol AttachmentCaching: Sendable {
     func removeAllFiles() async throws
 }
 
-// periphery:ignore - public for the app's callers in PILLAR-124 and PILLAR-125, which tell these errors apart.
-public enum AttachmentError: Error, Sendable, Equatable {
+/// Internal until a caller outside PillarSync tells these errors apart, such as PILLAR-125's attachment list.
+enum AttachmentError: Error, Sendable, Equatable {
     /// The store has no such part: the message is gone, its body isn't stored, or it has no part by that id.
     case partNotFound
     /// The part has neither an attachment id nor bytes of its own, such as a text body part.
