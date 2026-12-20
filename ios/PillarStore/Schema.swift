@@ -27,6 +27,7 @@ enum Schema {
     static let v5 = "v5: a finished sync survives migration v3"
     static let v6 = "v6: full-text search index"
     static let v7 = "v7: search index filled after launch"
+    static let v8 = "v8: mail decoded before the charset fixes is fetched again"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -208,6 +209,23 @@ enum Schema {
             try db.execute(sql: """
                 INSERT INTO \(Table.searchIndexFill) (id) SELECT 1 WHERE EXISTS (SELECT 1 FROM \(Table.message))
                 """)
+        }
+
+        migrator.registerMigration(v8) { db in
+            // Text parts keep only their decoded text, so mail stored before the charset fixes (decision 0060) can't
+            // be decoded again from the store. Dropping the history id, and any unfinished full sync, makes the
+            // next sync a full one, which stores every inbox thread whole again with its text decoded afresh, as
+            // v3 did for the part fields (decision 0064). The mail stays on screen meanwhile and nothing is
+            // deleted, so the attachment cache is untouched. A finished sync is recorded first (decision 0055), so
+            // an empty synced inbox doesn't read as a first sync; a store with no history id never finished one.
+            try createFinishedSync(db)
+            try db.execute(sql: """
+                INSERT OR IGNORE INTO \(Table.finishedSync) (id)
+                SELECT 1 WHERE EXISTS (SELECT 1 FROM \(Table.syncState))
+                """)
+            try db.execute(sql: "DELETE FROM \(Table.syncState)")
+            try db.execute(sql: "DELETE FROM \(Table.fullSyncProgress)")
+            try db.execute(sql: "DELETE FROM \(Table.fullSyncListedThread)")
         }
 
         return migrator

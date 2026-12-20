@@ -20,6 +20,46 @@ struct SyncEngineTests {
         return (gmail, store, SyncEngine(client: gmail.client(), store: store, pageSize: pageSize))
     }
 
+    /// FR-27 (PILLAR-151, decision 0064): a store that holds a body decoded before the charset fixes ("RÃ©sumÃ©", as
+    /// UTF-8 labelled ISO-8859-1 was read) shows the right text after the next sync, a full one that migration v8
+    /// owes, with no sign-out. The sync stores every message's text afresh from Gmail's bytes.
+    @Test func mailDecodedBeforeTheCharsetFixesIsDecodedAgainBySyncAfterMigration() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: Schema.v7)
+            try await queue.write { db in
+                try db.execute(sql: "INSERT INTO thread (id, subject, isInInbox, messageCount) VALUES ('t1', 'Lunch', 1, 1)")
+                try db.execute(sql: """
+                    INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                      toAddresses, ccAddresses, replyToAddresses)
+                    VALUES ('m1', 't1', 0, '', 'Lunch', 'Ada Fernsby', 'ada@example.com', '[]', '[]', '[]')
+                    """)
+                try db.execute(sql: "INSERT INTO messageLabel (messageId, labelId) VALUES ('m1', 'INBOX')")
+                try db.execute(sql: """
+                    INSERT INTO messagePart (messageId, partId, position, mimeType, filename, text, attachmentId, size)
+                    VALUES ('m1', '0', 0, 'text/plain', NULL, 'R\u{C3}\u{A9}sum\u{C3}\u{A9} attached', NULL, 20)
+                    """)
+                try db.execute(sql: "INSERT INTO syncState (id, historyId) VALUES (1, '1')")
+            }
+            try queue.close()
+        }
+        let store = try MailStore(url: url)
+        #expect(try store.bodyParts(messageID: "m1").first?.text == "R\u{C3}\u{A9}sum\u{C3}\u{A9} attached")
+
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 1, text: "R\u{E9}sum\u{E9} attached")
+        let engine = SyncEngine(client: gmail.client(), store: store)
+        #expect(try await engine.sync() == .full)
+        #expect(try store.bodyParts(messageID: "m1").first?.text == "R\u{E9}sum\u{E9} attached")
+        #expect(try store.historyID() != nil)
+        // Done once: the next sync is incremental.
+        #expect(try await engine.sync() == .incremental)
+    }
+
     /// The invariant, checked against the fake's mailbox after a finished sync: the store shows in the inbox exactly
     /// the threads Gmail does, and each has every message Gmail has in it, with Gmail's labels, and a body for every
     /// message it shows.

@@ -480,7 +480,7 @@ struct SearchFillTests {
             #expect(try store.search("pennick", scope: .everythingStored).map(\.id) == ["t2"])
             #expect(try store.search("secateurs", scope: .everythingStored).isEmpty)
             // The rest of the store is as it was, the fill is no longer owed, and the index has one row per message.
-            #expect(try store.historyID() == "42")
+            #expect(try store.historyID() == nil && store.hasSynced())  // v8 owes a full sync (decision 0064)
             let after = try counts(store.reader)
             #expect(after.index == 3 && after.distinct == 3 && after.messages == 3 && !after.owed)
             // A second fill does nothing, and the index keeps in step from here.
