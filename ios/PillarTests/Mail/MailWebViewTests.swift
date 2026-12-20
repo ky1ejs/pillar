@@ -64,6 +64,26 @@ struct MailHTMLTests {
     }
 }
 
+struct MailHeightTests {
+    @Test func theHeightIsWholePointsAndCapped() {
+        #expect(MailHeight.height(measured: 120.2) == 121)
+        #expect(MailHeight.height(measured: 0) == 1)
+        #expect(MailHeight.height(measured: -5) == 1)
+        #expect(MailHeight.height(measured: .infinity) == 1)
+        #expect(MailHeight.height(measured: 1_000_000) == MailHeight.maximum)
+    }
+
+    /// Setting the height changes the content size at the same width, which must not measure again: that is the
+    /// loop a `100vh` mail grew without end in.
+    @Test func onlyANewWidthMeasuresAgain() {
+        #expect(!MailHeight.measuresAgain(measuredAt: nil, width: 390))
+        #expect(!MailHeight.measuresAgain(measuredAt: 390, width: 390))
+        #expect(!MailHeight.measuresAgain(measuredAt: 390, width: 390.2))
+        #expect(MailHeight.measuresAgain(measuredAt: 200, width: 700))
+        #expect(MailHeight.measuresAgain(measuredAt: 700, width: 200))
+    }
+}
+
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct MailWebPageTests {
@@ -143,6 +163,87 @@ struct MailWebPageTests {
                 "Page \(scrollHeight), view \(heights.last)")
     }
 
+    /// A mail laid out by the view's height doesn't grow without end when the height is fed back into the view's
+    /// frame, as `MailWebView` does: a `100vh` element, and a `height="100%"` table in a mail with no doctype.
+    @Test(arguments: [
+        #"<div style="height:100vh">A</div><p>B</p>"#,
+        #"<table width="100%" height="100%"><tr><td>A</td></tr></table><p>B</p>"#,
+    ])
+    func aMailLaidOutByTheViewsHeightSettles(html: String) async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { height in
+            heights.all.append(height)
+            page.webView.frame.size.height = height
+        }
+        host.show(page.webView)
+        try await page.load(html)
+        #expect(await eventually { !heights.all.isEmpty })
+        try await Task.sleep(for: .seconds(2))
+        let settled = heights.all.count
+        try await Task.sleep(for: .seconds(2))
+        #expect(heights.all.count == settled, "Still changing: \(heights.all)")
+        #expect(heights.all.count <= 3, "Heights: \(heights.all)")
+        #expect(heights.last < 500, "Heights: \(heights.all)")
+    }
+
+    /// A view that gets wider gets shorter: the mail's lines wrap less, and the height follows them down.
+    @Test func theHeightShrinksWhenTheViewGetsWider() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { height in
+            heights.all.append(height)
+            page.webView.frame.size.height = height
+        }
+        host.show(page.webView)
+        page.webView.frame.size.width = 200
+        let paragraphs = (1...20).map { "<p>Paragraph \($0) of a mail that wraps on a narrow view.</p>" }.joined()
+        try await page.load(paragraphs)
+        #expect(await eventually { heights.last > 0 })
+        try await Task.sleep(for: .seconds(1))
+        let narrow = heights.last
+
+        page.webView.frame.size.width = 700
+        #expect(await eventually { heights.last < narrow * 0.75 }, "Narrow \(narrow), wide \(heights.last)")
+        try await Task.sleep(for: .seconds(1))
+        let scrollHeight = try await page.evaluate(
+            "String(window.pillarEnd.getBoundingClientRect().bottom)")
+        #expect(Double(scrollHeight).map { abs($0 - heights.last) < 2 } == true,
+                "Content \(scrollHeight), view \(heights.last)")
+    }
+
+    /// When WebKit's content process ends, as iOS does under memory pressure, the mail loads again rather than
+    /// staying blank, with remote content still blocked (FR-25).
+    @Test func theMailLoadsAgainWhenTheContentProcessEnds() async throws {
+        let listener = try await PixelListener()
+        defer { listener.stop() }
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        host.show(page.webView)
+        try await page.load("<p id='t'>Hello</p><img src='http://127.0.0.1:\(listener.port)/pixel.png'>")
+        #expect(try await page.evaluate(Self.text) == "Hello")
+
+        let kill = NSSelectorFromString("_killWebContentProcess")
+        try #require(page.webView.responds(to: kill))
+        page.webView.perform(kill)
+        var text = ""
+        for _ in 0..<100 {
+            text = (try? await page.evaluate(Self.text)) ?? ""
+            if text == "Hello" { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(text == "Hello", "The mail stayed blank")
+        try await Task.sleep(for: .seconds(1))
+        #expect(listener.connections == 0, "The reloaded mail made \(listener.connections) connection(s)")
+    }
+
+    private static let text = "String(document.getElementById('t') && document.getElementById('t').textContent)"
+
     /// Every way a mail can name a remote resource, each over http and https, at the listener.
     private static func remoteMail(port: UInt16) -> String {
         ["http", "https"].map { scheme in
@@ -174,7 +275,11 @@ struct MailWebPageTests {
 
 @MainActor
 private final class Heights {
-    var last: CGFloat = 0
+    var all: [CGFloat] = []
+    var last: CGFloat {
+        get { all.last ?? 0 }
+        set { all.append(newValue) }
+    }
 }
 
 /// A window of its own in the test host's scene, as wide as a phone, for web views to load in.
