@@ -86,10 +86,10 @@ esac
 EOF
 
 # Starts a child of its own, as the real one starts its build service, records both, then runs until stopped,
-# fails or passes as $FAKE/mode says. In hang-ui mode it passes the build and unit tests and runs until stopped in the
-# UI tests, while the Release build runs in the background; fail-build, fail-unit and fail-ui fail only the tests'
-# build or those tests, once the Release build is under way. In record mode it records when each action begins and ends, makes a Pillar.app for the
-# Release build (build), and keeps the unit tests running until that build has ended, so every step of the background
+# fails or passes as $FAKE/mode says. In hang-tests mode it passes the build and runs until stopped in the tests, while
+# the Release build runs in the background; fail-build and fail-tests fail only the tests' build or the tests, once the
+# Release build is under way. In record mode it records when each action begins and ends, makes a Pillar.app for the
+# Release build (build), and keeps the tests running until that build has ended, so every step of the background
 # build falls while the tests run.
 cat >"$fake/xcodebuild" <<'EOF'
 #!/usr/bin/env bash
@@ -97,8 +97,8 @@ echo "xcodebuild $1" >>"$CALLS"
 case "$(cat "$FAKE/mode")" in
   pass) exit 0 ;;
   diag)
-    # The unit tests' xcodebuild, with its raw output saying it tried to collect diagnostics, as in PILLAR-110.
-    [[ "$*" == *-skip-testing:PillarUITests* ]] && echo "IDETestOperationsObserverDebug: Failure collecting diagnostics from simulator: Timed out" || true
+    # The tests' xcodebuild, with its raw output saying it tried to collect diagnostics, as in PILLAR-110.
+    [ "$1" = test-without-building ] && echo "IDETestOperationsObserverDebug: Failure collecting diagnostics from simulator: Timed out" || true
     exit 0 ;;
   record)
     echo "xcodebuild begin $1" >>"$CALLS"
@@ -108,20 +108,19 @@ case "$(cat "$FAKE/mode")" in
       app="$dd/Build/Products/Release-iphonesimulator/Pillar.app"
       mkdir -p "$app/Frameworks"
       printf 'Pillar:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n' >"$app/Pillar"
-    elif [[ "$*" == *-skip-testing:PillarUITests* ]]; then
+    elif [ "$1" = test-without-building ]; then
       for _ in $(seq 100); do grep -qxF 'xcodebuild end build' "$CALLS" && break; sleep 0.1; done
     fi
     echo "xcodebuild end $1" >>"$CALLS"
     exit 0 ;;
   fail) exit 65 ;;
-  hang-ui) [[ "$*" == *-only-testing:PillarUITests* ]] || exit 0 ;;
-  fail-build|fail-unit|fail-ui)
+  hang-tests) [ "$1" = test-without-building ] || exit 0 ;;
+  fail-build|fail-tests)
     case "$(cat "$FAKE/mode")" in
       fail-build) want=build-for-testing ;;
-      fail-unit) want=-skip-testing:PillarUITests ;;
-      fail-ui) want=-only-testing:PillarUITests ;;
+      fail-tests) want=test-without-building ;;
     esac
-    [[ "$*" == *"$want"* ]] || exit 0
+    [ "$1" = "$want" ] || exit 0
     # Fail only once the background Release build is under way, so the check sees it stopped, not unstarted.
     for _ in $(seq 100); do [ -s "$FAKE/release-child.pid" ] && break; sleep 0.1; done
     exit 65 ;;
@@ -190,7 +189,10 @@ pass "a passing run hashes the inputs, generates, builds the Release build in th
 order=$(grep -E '^(xcodebuild (build-for-testing|test-without-building)|simctl bootstatus)$' "$CALLS" | uniq | paste -sd, -)
 [ "$order" = "xcodebuild build-for-testing,simctl bootstatus,xcodebuild test-without-building" ] \
   || fail "a passing run built, booted and tested in the order $order"
-pass "a passing run builds, then boots the simulator and waits for it, then tests"
+# One xcodebuild runs the unit and UI tests together (decision 0053).
+[ "$(grep -cxF 'xcodebuild test-without-building' "$CALLS")" = 1 ] \
+  || fail "a passing run called test-without-building $(grep -cxF 'xcodebuild test-without-building' "$CALLS") times, not once"
+pass "a passing run builds, then boots the simulator and waits for it, then tests in one xcodebuild"
 
 # A Release build that fails in the background (a compile error, or a framework the app loads but doesn't embed:
 # check-ios-launch --build exits 1 for both) fails the run, and nothing is launched.
@@ -211,17 +213,17 @@ grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a failing run left its simu
 grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a failing run still launched the Release build"
 pass "a failing run exits with xcodebuild's status and deletes its simulator"
 
-# xcbeautify holds lines back, so test-ios says itself, from xcodebuild's raw log, when the unit tests tried to collect
+# xcbeautify holds lines back, so test-ios says itself, from xcodebuild's raw log, when the tests tried to collect
 # diagnostics, and how long they took.
 start diag
 status=0 && wait "$pid" || status=$?
-[ "$status" = 0 ] || fail "a run whose unit tests collected diagnostics exited $status: $(cat "$tmp/out")"
-grep -qF 'unit tests took' "$tmp/out" || fail "the unit tests' time wasn't logged: $(cat "$tmp/out")"
+[ "$status" = 0 ] || fail "a run whose tests collected diagnostics exited $status: $(cat "$tmp/out")"
+grep -qF 'tests took' "$tmp/out" || fail "the tests' time wasn't logged: $(cat "$tmp/out")"
 grep -qF 'tried to collect diagnostics' "$tmp/out" || fail "a diagnostics collection in the raw log wasn't reported: $(cat "$tmp/out")"
 start pass
 status=0 && wait "$pid" || status=$?
 grep -qF 'tried to collect diagnostics' "$tmp/out" && fail "a run without a diagnostics collection reported one: $(cat "$tmp/out")"
-pass "the unit tests' time is logged, and a diagnostics collection in xcodebuild's raw log is reported"
+pass "the tests' time is logged, and a diagnostics collection in xcodebuild's raw log is reported"
 
 # Waits up to 10 seconds for each named file in $FAKE to have a process ID in it.
 await_pids() {
@@ -268,22 +270,20 @@ grep -qxF 'xcodebuild test-without-building' "$CALLS" && fail "a run whose tests
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose tests' build failed left its simulator"
 pass "a failed tests' build stops the background Release build, boots nothing and fails the run with its status"
 
-# Unit or UI tests that fail while the Release build is still going: the run fails with their status at once, and
-# stops the build rather than wait for it.
-for tests in unit ui; do
-  start "fail-$tests" hang
-  status=0 && wait "$pid" || status=$?
-  [ "$status" = 65 ] || fail "a run whose $tests tests failed exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
-  await_pids release.pid release-child.pid
-  release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
-  if alive "$release" || alive "$release_child"; then
-    left=$(states "$release" "$release_child")
-    kill -KILL "$release" "$release_child" 2>/dev/null || true
-    fail "a run whose $tests tests failed left the background Release build running: $left"
-  fi
-  grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a run whose $tests tests failed still launched the Release build"
-  pass "failed $tests tests stop the background Release build and fail the run with their status"
-done
+# Tests that fail while the Release build is still going: the run fails with their status at once, and stops the build
+# rather than wait for it. (The stand-in xcrun can't read a result bundle, so no UI test runs again.)
+start fail-tests hang
+status=0 && wait "$pid" || status=$?
+[ "$status" = 65 ] || fail "a run whose tests failed exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
+await_pids release.pid release-child.pid
+release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
+if alive "$release" || alive "$release_child"; then
+  left=$(states "$release" "$release_child")
+  kill -KILL "$release" "$release_child" 2>/dev/null || true
+  fail "a run whose tests failed left the background Release build running: $left"
+fi
+grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a run whose tests failed still launched the Release build"
+pass "failed tests stop the background Release build and fail the run with their status"
 
 # --- the package state --------------------------------------------------------------------------------------
 
@@ -357,9 +357,9 @@ for signal in TERM INT; do
   pass "SIG$signal during both builds stops xcodebuild, its child, xcbeautify and the background Release build with its child within 5 seconds, boots nothing and deletes the simulator"
 done
 
-# Cancelled during the UI tests, while the Release build runs in the background: both stop.
+# Cancelled during the tests, while the Release build runs in the background: both stop.
 for signal in TERM INT; do
-  start hang-ui hang
+  start hang-tests hang
   await_pids xcodebuild.pid child.pid release.pid release-child.pid
   xcodebuild=$(cat "$FAKE/xcodebuild.pid") child=$(cat "$FAKE/child.pid")
   release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
@@ -372,29 +372,29 @@ for signal in TERM INT; do
   done
   if alive "$pid"; then
     kill -KILL "$pid" "${everything[@]}" 2>/dev/null || true
-    fail "test-ios was still running 5 seconds after SIG$signal during the UI tests"
+    fail "test-ios was still running 5 seconds after SIG$signal during the tests"
   fi
   status=0 && wait "$pid" || status=$?
   want=$([ "$signal" = TERM ] && echo 143 || echo 130)
-  [ "$status" = "$want" ] || fail "test-ios exited $status after SIG$signal during the UI tests, not $want"
+  [ "$status" = "$want" ] || fail "test-ios exited $status after SIG$signal during the tests, not $want"
 
   sleep 0.2
   for name in xcodebuild child release release_child; do
     if alive "${!name}"; then
       kill -KILL "${everything[@]}" 2>/dev/null || true
-      fail "SIG$signal during the UI tests left $name running"
+      fail "SIG$signal during the tests left $name running"
     fi
   done
-  grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "SIG$signal during the UI tests still launched the Release build"
-  grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "SIG$signal during the UI tests left the simulator"
-  pass "SIG$signal during the UI tests stops them and the background Release build, with its child, and deletes the simulator"
+  grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "SIG$signal during the tests still launched the Release build"
+  grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "SIG$signal during the tests left the simulator"
+  pass "SIG$signal during the tests stops them and the background Release build, with its child, and deletes the simulator"
 done
 
 # --- no regeneration during the tests -----------------------------------------------------------------------------
 
 # With the real check-ios-launch for --inputs and --build. XcodeGen deletes and rewrites the project, and a test
 # xcodebuild that opens it meanwhile fails with no test failed (review of PR #86), so from the Debug build's start to
-# the UI tests' end nothing generates the project. The launch after the tests is a stand-in that records its call.
+# the tests' end nothing generates the project. The launch after the tests is a stand-in that records its call.
 race="$tmp/race"
 mkdir -p "$race/scripts" "$race/ios"
 cp "$repo/scripts/test-ios" "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api" "$race/scripts/"
