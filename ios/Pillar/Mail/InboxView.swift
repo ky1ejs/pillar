@@ -6,7 +6,9 @@ struct ThreadRoute: Hashable {
     let threadID: String
 }
 
-/// The inbox list. It renders from the store's observation only (`MailModel.threads`); syncs run beside it.
+/// The inbox list, under the search field. It renders from the store's observation only (`MailModel.threads`);
+/// syncs run beside it. While the search has a word to look for, its results stand in for the list
+/// (`SearchResultsView`).
 struct InboxView: View {
     let mail: MailModel
     /// What a pull to refresh runs, when not a plain sync.
@@ -30,6 +32,23 @@ struct InboxView: View {
     }
 
     var body: some View {
+        // A container rather than a Group, whose modifiers would go to each branch: one field for both, so it keeps
+        // its focus as the results replace the inbox.
+        ZStack {
+            if mail.search.showsResults {
+                SearchResultsView(search: mail.search)
+            } else {
+                inbox
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { SearchField(search: mail.search) }
+        .navigationTitle("Inbox")
+        .navigationDestination(for: ThreadRoute.self) { route in
+            ThreadView(model: ThreadModel(threadID: route.threadID, store: mail.store, attachments: mail.attachments))
+        }
+    }
+
+    private var inbox: some View {
         List {
             if let error = mail.syncNote {
                 Label(error, systemImage: "exclamationmark.triangle")
@@ -57,10 +76,6 @@ struct InboxView: View {
         .onChange(of: mail.threads.isEmpty) { markLaunch() }
         .overlay { placeholder }
         .refreshable { await (onRefresh ?? mail.refresh)() }
-        .navigationTitle("Inbox")
-        .navigationDestination(for: ThreadRoute.self) { route in
-            ThreadView(model: ThreadModel(threadID: route.threadID, store: mail.store, attachments: mail.attachments))
-        }
     }
 
     /// NFR-1: the first time threads show, time the launch.

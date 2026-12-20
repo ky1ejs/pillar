@@ -14,6 +14,10 @@ import Synchronization
 /// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
 ///   it (`releaseHeldAnswers()`), so the test taps before the new thread lands however slow its runner. For a
 ///   launch on a store an earlier launch filled.
+/// - `archived`: as `fixture`, plus a thread about train tickets that is in the inbox when the first sync lists it
+///   and archived by the time that sync replays history: the history's one record takes `INBOX` off it. So the
+///   store holds it whole, with its body, out of the inbox, as a thread archived on another device after a sync
+///   would be (FR-28, FR-29).
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `offline`: every call fails as with no network.
@@ -30,7 +34,7 @@ import Synchronization
 /// for. `UITestScenarios` passes the release on, so they are for launches with `--pillar-ui-tests`.
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable, CaseIterable {
-        case fixture, arriving, held, empty, offline
+        case fixture, arriving, archived, held, empty, offline
         case arrivingHeld = "arriving-held"
         case apiDisabled = "api-disabled"
         case scopeInsufficient = "scope-insufficient"
@@ -44,6 +48,8 @@ final class FakeGmailServer: Sendable {
 
     let mode: Mode
     private let historyCalls = Mutex(0)
+    /// In `archived` mode: whether the train tickets thread is archived, which it is from the first history answer.
+    private let tripArchived = Mutex(false)
     private let now = Date.now
     /// Each mail `messages.send` took, with the raw bytes it came as, in order.
     private let sent = Mutex<[(raw: Data, mail: Mail)]>([])
@@ -205,6 +211,15 @@ final class FakeGmailServer: Sendable {
         to: "Sam Tester <sam@example.com>", subject: "Just arrived", labels: ["INBOX", "UNREAD"],
         plain: "This one came in while the inbox was open.")
 
+    /// The thread `archived` mode archives: in the inbox until the first history answer, out of it after.
+    private static let trip = Mail(
+        id: "m-trip-1", thread: "t-trip", minutesAgo: 60 * 24 * 3, from: "Ines Varga <ines@example.com>",
+        to: "Sam Tester <sam@example.com>", subject: "Train tickets for the coast", labels: ["INBOX"],
+        plain: "The train tickets for the coast are booked: we leave at 8:40 from platform 3.")
+
+    /// The history id of the record that archives the train tickets thread.
+    private static let tripArchivedHistoryID = 2001
+
     private var hasArrived: Bool {
         mode == .arrivingHeld || (mode == .arriving && historyCalls.withLock { $0 } > 1)
     }
@@ -214,6 +229,10 @@ final class FakeGmailServer: Sendable {
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient: return sentMail
         case .fixture, .held: return Self.mailbox + sentMail
+        case .archived:
+            var trip = Self.trip
+            if tripArchived.withLock({ $0 }) { trip.labels = [] }
+            return Self.mailbox + [trip] + sentMail
         case .arriving, .arrivingHeld: return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
         }
     }
@@ -264,8 +283,12 @@ final class FakeGmailServer: Sendable {
 
     /// The JSON body for a GET of `path` under the mailbox root, or nil for a 404.
     fileprivate func answer(_ path: String, query: [String: String]) -> Any? {
+        // The archive is recorded once the first sync lists the inbox and replays history, so it lists the thread
+        // in the inbox and the replay takes it out.
+        if mode == .archived, path == "history" { tripArchived.withLock { $0 = true } }
         let sentCount = sent.withLock { $0.count }
-        let historyID = sentCount > 0 ? String(Self.sentHistoryID(sentCount)) : hasArrived ? "2001" : "2000"
+        let historyID = sentCount > 0 ? String(Self.sentHistoryID(sentCount))
+            : hasArrived || tripArchived.withLock({ $0 }) ? "2001" : "2000"
         switch path {
         case "profile":
             return ["emailAddress": "sam@example.com", "historyId": historyID]
@@ -296,6 +319,12 @@ final class FakeGmailServer: Sendable {
                 records.append(["id": "2001", "messagesAdded": [["message": ref]]])
             }
             let start = Int(query["startHistoryId"] ?? "") ?? 0
+            if mode == .archived, Self.tripArchivedHistoryID > start {
+                let ref: [String: Any] = ["id": Self.trip.id, "threadId": Self.trip.thread, "labelIds": [String]()]
+                records.append([
+                    "id": String(Self.tripArchivedHistoryID), "labelsRemoved": [["message": ref, "labelIds": ["INBOX"]]],
+                ])
+            }
             for (index, item) in sent.withLock({ $0.map(\.mail) }).enumerated()
             where Self.sentHistoryID(index + 1) > start {
                 let ref: [String: Any] = ["id": item.id, "threadId": item.thread, "labelIds": item.labels]

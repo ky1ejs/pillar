@@ -383,7 +383,6 @@ public final class MailStore: Sendable {
     /// match, each as the start of a word in a message's subject, sender, To or Cc names and addresses, or body,
     /// ignoring case and accents; punctuation and search syntax are never read as syntax (`SearchIndex.matchQuery`).
     /// Text with no word finds nothing. Reads the store only, so it answers offline (FR-30).
-    // periphery:ignore - the search screen (PILLAR-136) calls it; until then only the tests do
     public func search(_ text: String, scope: SearchScope = .inbox, limit: Int = 100) throws -> [InboxThread] {
         try reader.read { db in try SearchIndex.search(text, scope: scope, limit: limit, db) }
     }

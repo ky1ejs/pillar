@@ -40,6 +40,8 @@ final class MailModel {
     let sender: any MailSender
     /// Compose's one local draft, deleted with the rest of the account's mail.
     let drafts: DraftStore
+    /// The inbox's search over the stored mail.
+    let search: SearchModel
 
     /// The inbox, newest first, as the store last delivered it.
     private(set) var threads: [InboxThread] = []
@@ -61,6 +63,7 @@ final class MailModel {
         self.attachments = attachments
         self.sender = sender
         self.drafts = drafts
+        search = SearchModel(searcher: StoredMailSearch(store: store))
         hasSynced = (try? store.hasSynced()) ?? false
         // Immediate: the first value is read here, so a launch with cached mail shows it on its first frame.
         observation = MailStore.inbox.start(
@@ -184,6 +187,7 @@ final class MailModel {
     /// The sign-out hook: stops any sync and deletes the account's mail, the draft with it. Safe to run more than
     /// once.
     func eraseAll() async {
+        search.end()
         await syncer.cancel()
         drafts.delete()
         do {
@@ -220,6 +224,7 @@ final class MailModel {
     /// A UI test's scenario switch (`UITestScenarios`): stops any sync and starts over as a launch would, on the
     /// store emptied or, as with `--pillar-keep-store`, as the last scenario left it.
     func startOver(keepingStore: Bool) async {
+        search.end()
         await syncer.cancel()
         if !keepingStore {
             drafts.delete()

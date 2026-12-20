@@ -88,6 +88,28 @@ struct MailScreenshotTests {
         #expect(shown.blackRows > 0.3, "Less than a third of the thread's screen is black")
     }
 
+    /// The search text is mail-adjacent: the field is black while the inbox is in view, here over a search that
+    /// found nothing, so the field is the only mail on screen; under a sheet it is unmarked like the rest.
+    @Test func theSearchTextIsBlackUntilASheetCoversIt() async throws {
+        let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer())
+        mail.search.text = "zeppelin"
+        let cover = Cover()
+        let screen = try Screen(InboxHost(mail: mail, cover: cover))
+        defer { screen.close() }
+
+        // The field's text runs between the magnifying glass and the clear button, with Cancel beside it: about
+        // 0.47 of the width on the test's iPhone.
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.4 && mail.search.phase == .noResults })
+        Attachment.record(shown.data, named: "search-capture.png")
+        #expect(mail.search.phase == .noResults, "The search didn't finish")
+        #expect(shown.longestBlackRun > 0.4, "The search text isn't black")
+        #expect(shown.blackRows < 0.1, "More than the search field is black: \(shown.blackRows) of the rows are")
+
+        cover.isCovered = true
+        let covered = try await screen.capture(until: { $0.longestBlackRun < 0.25 })
+        #expect(covered.longestBlackRun < 0.25, "The search text stays black under a sheet")
+    }
+
     /// An HTML mail's web view is black like any mail view, and shows once a sheet covers it.
     @Test func theHTMLMailIsBlackUntilASheetCoversIt() async throws {
         let thread = ThreadModel(threadID: "t-news", store: try Fixture.store(), attachments: FakeAttachmentCache())
