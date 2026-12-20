@@ -151,6 +151,13 @@ enum MailWidth {
         guard content.isFinite, viewport.isFinite, viewport > 0, content > viewport + 0.5 else { return zoom }
         return max(minimumZoom, zoom * CGFloat(viewport / content))
     }
+
+    /// Whether a layout viewport `viewport` CSS pixels wide, at `zoom`, is the view's `width` in points. While the
+    /// view is resized, WebKit can lay the content out at the new width before the viewport catches up, and a zoom
+    /// worked out from that read would shrink a mail that fits.
+    static func viewportMatches(_ viewport: Double, at zoom: CGFloat, width: CGFloat) -> Bool {
+        viewport.isFinite && abs(CGFloat(viewport) * zoom - width) < 1
+    }
 }
 
 /// One web view showing one mail's HTML, sized to its content (`MailHeight`) and zoomed out to fit its width
@@ -176,6 +183,11 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// The view's width at the last measurement, nil until the page has loaded.
     private var measuredWidth: CGFloat?
     private var measurement = 0
+    /// The last measurement never saw a viewport as wide as the view, so it left the zoom alone: fit it again on
+    /// the next content change, whatever the width.
+    private var fitsAgain = false
+    /// Reads of a viewport that doesn't match the view, waited out before a measurement gives up fitting.
+    private static let staleReads = 10
     #if DEBUG
     /// For tests: each time the content process ends, whether the page loads the mail again. It reports the
     /// decision itself, so a test can wait on it rather than on time.
@@ -227,6 +239,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         let rules = try await Self.blockingRules()
         self.html = html
         measuredWidth = nil
+        fitsAgain = false
         webView.pageZoom = 1
         webView.configuration.userContentController.removeAllContentRuleLists()
         webView.configuration.userContentController.add(rules)
@@ -272,7 +285,9 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     }
 
     private func contentChanged() {
-        guard MailHeight.measuresAgain(measuredAt: measuredWidth, width: webView.bounds.width) else { return }
+        guard fitsAgain || MailHeight.measuresAgain(measuredAt: measuredWidth, width: webView.bounds.width) else {
+            return
+        }
         // At a new width the mail may fit at a larger zoom, or need a smaller one: fit it again from full size.
         webView.pageZoom = 1
         measure()
@@ -282,18 +297,34 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// content's CSS height at the page's zoom. Only the newest measurement reports.
     private func measure() {
         measuredWidth = webView.bounds.width
+        fitsAgain = false
         measurement += 1
         let this = measurement
         Task {
-            // A zoomed-out page lays out wider, which can widen the content again, so check up to three times.
-            for _ in 0..<3 {
+            // A zoomed-out page lays out wider, which can widen the content again, so zoom up to three times. A
+            // read whose viewport isn't yet the view's width is from mid-resize: wait for the next frame and read
+            // again, and if it never matches, keep the zoom and fit again on the next content change.
+            var zooms = 0
+            var stale = 0
+            while zooms < 3 {
                 let value = try? await webView.evaluateJavaScript(MailWidth.script, in: nil, contentWorld: .defaultClient)
                 guard this == measurement else { return }
                 guard let widths = value as? [NSNumber], widths.count == 2 else { break }
-                let zoom = MailWidth.zoom(
-                    content: widths[0].doubleValue, viewport: widths[1].doubleValue, at: webView.pageZoom)
+                let viewport = widths[1].doubleValue
+                guard MailWidth.viewportMatches(viewport, at: webView.pageZoom, width: webView.bounds.width) else {
+                    stale += 1
+                    if stale >= Self.staleReads {
+                        fitsAgain = true
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(20))
+                    guard this == measurement else { return }
+                    continue
+                }
+                let zoom = MailWidth.zoom(content: widths[0].doubleValue, viewport: viewport, at: webView.pageZoom)
                 if zoom == webView.pageZoom { break }
                 webView.pageZoom = zoom
+                zooms += 1
             }
             let value = try? await webView.evaluateJavaScript(MailHeight.script, in: nil, contentWorld: .defaultClient)
             guard this == measurement, let measured = (value as? NSNumber)?.doubleValue else { return }

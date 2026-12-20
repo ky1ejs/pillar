@@ -104,6 +104,15 @@ struct MailWidthTests {
         #expect(MailWidth.zoom(content: .infinity, viewport: 390, at: 1) == 1)
         #expect(MailWidth.zoom(content: 900, viewport: 0, at: 1) == 1)
     }
+
+    /// A viewport read mid-resize, still at the old width, is told apart from one that matches the view.
+    @Test func aViewportFromBeforeAResizeDoesntMatch() {
+        #expect(MailWidth.viewportMatches(390, at: 1, width: 390))
+        #expect(MailWidth.viewportMatches(900, at: 390.0 / 900.0, width: 390))
+        #expect(MailWidth.viewportMatches(391, at: 1, width: 390.5))
+        #expect(!MailWidth.viewportMatches(200, at: 1, width: 700))
+        #expect(!MailWidth.viewportMatches(.nan, at: 1, width: 700))
+    }
 }
 
 @MainActor
@@ -270,6 +279,36 @@ struct MailWebPageTests {
         let content = try await page.evaluate("String(\(MailHeight.script))")
         #expect(Double(content).map { abs($0 - heights.last) < 2 } == true,
                 "Content \(content), view \(heights.last)")
+    }
+
+    /// A mail that fits a narrow view still fits once the view gets wider: it stays at full size, and its height is
+    /// its content's, even when WebKit lays the content out at the new width before its viewport catches up.
+    @Test func aMailThatFitsStaysAtFullSizeWhenTheViewGetsWider() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { height in
+            heights.all.append(height)
+            page.webView.frame.size.height = height
+        }
+        host.show(page.webView)
+        page.webView.frame.size.width = 200
+        let paragraphs = (1...20).map { "<p>Paragraph \($0) of a mail that fits any width.</p>" }.joined()
+        try await page.load(paragraphs)
+        #expect(await eventually { heights.last > 0 })
+        try await Task.sleep(for: .seconds(1))
+        #expect(page.webView.pageZoom == 1)
+        let narrow = heights.last
+
+        page.webView.frame.size.width = 700
+        #expect(await eventually { heights.last < narrow * 0.75 }, "Narrow \(narrow), wide \(heights.last)")
+        try await Task.sleep(for: .seconds(1))
+        #expect(page.webView.pageZoom == 1, "Zoom \(page.webView.pageZoom)")
+        let content = try await page.evaluate("String(\(MailHeight.script))")
+        #expect(Double(content).map { abs($0 - heights.last) < 2 } == true,
+                "Content \(content), view \(heights.last)")
+        #expect(try await page.evaluate("String(window.innerWidth)") == "700")
     }
 
     /// The mail can't steer the app's script or hide from it: an `id` or `name` that names what the script uses
