@@ -144,6 +144,60 @@ struct RemoteImagesTests {
         #expect(RemoteImages.filter(html, trackers: trackers) == html)
     }
 
+    /// FR-25: markup an HTML parser reads as a tag is read as one here too. Comments end where HTML ends them
+    /// (`<!-->`, `<!--->`, `--!>`), a combining mark after `<`, `"` or `>` hides nothing (HTML reads code points, not
+    /// grapheme clusters), and U+00A0 doesn't separate attributes.
+    @Test(arguments: [
+        "<!--><PIXEL><!-- -->",
+        "<!---><PIXEL>",
+        "<!-- x --!><PIXEL>",
+        "<p title=\"a\"\u{301}><PIXEL><p title=\"b\">",
+        "<p>\u{301}<PIXEL>",
+        "<p>a</p><\u{301}<PIXEL>",
+    ])
+    func tagsAnHTMLParserReadsAreRead(markup: String) {
+        let pixel = #"<img src="https://www.example.com/p.gif" width="1" height="1">"#
+        let filtered = RemoteImages.filter(markup.replacingOccurrences(of: "<PIXEL>", with: pixel), trackers: trackers)
+        #expect(filtered.contains(#"data-pillar-src="https://www.example.com/p.gif""#), "\(filtered)")
+        #expect(!filtered.contains(" src="), "\(filtered)")
+    }
+
+    @Test func aCombiningMarkIsKeptWhereItWas() {
+        let html = "<p title=\"a\"\u{301}>e\u{301}<img src=\"https://www.example.com/p.gif\" width=\"1\" height=\"1\">\u{301}x"
+        #expect(RemoteImages.filter(html, trackers: trackers)
+            == "<p title=\"a\"\u{301}>e\u{301}<img data-pillar-src=\"https://www.example.com/p.gif\" width=\"1\" "
+            + "height=\"1\" alt=\"\">\u{301}x")
+    }
+
+    @Test func aNoBreakSpaceIsPartOfAnUnquotedValue() throws {
+        #expect(try isPixel("<img title=a\u{a0}width=600 width=1 height=1 src=https://www.example.com/p.gif>"))
+    }
+
+    @Test func aLinkAfterAnAbruptCommentStillNeverLoads() {
+        let html = #"<!--><link rel="preload" as="image" href="https://www.example.com/p.png"><!-- -->"#
+        #expect(RemoteImages.filter(html, trackers: trackers).contains("data-pillar-href="))
+    }
+
+    /// An `<svg>` `<image>`, an `<image>` outside SVG (which HTML's parser makes an `<img>`) and an
+    /// `<input type="image">` are read as `<img>` is; real ones are left alone.
+    @Test func otherImageElementsAreReadToo() {
+        let svg = #"<svg><image href="https://www.example.com/p.gif" width="1" height="1"/></svg>"#
+        #expect(RemoteImages.filter(svg, trackers: trackers)
+            == #"<svg><image data-pillar-href="https://www.example.com/p.gif" width="1" height="1" alt=""/></svg>"#)
+        let xlink = #"<svg><image xlink:href="https://www.example.com/p.gif" style="display:none"/></svg>"#
+        #expect(RemoteImages.filter(xlink, trackers: trackers).contains("data-pillar-xlink:href="))
+        let image = #"<image src="https://www.example.com/p.gif" width=1 height=1>"#
+        #expect(RemoteImages.filter(image, trackers: trackers).contains("data-pillar-src="))
+        let input = #"<input type="IMAGE" src="https://www.example.com/p.gif" width="1" height="1" alt="Go">"#
+        #expect(RemoteImages.filter(input, trackers: trackers)
+            == #"<input type="IMAGE" data-pillar-src="https://www.example.com/p.gif" width="1" height="1" "#
+            + #"data-pillar-alt="Go" alt="">"#)
+        let real = #"<svg><image href="https://www.example.com/a.png" width="40" height="40"/></svg>"#
+            + #"<input type="image" src="https://www.example.com/go.png" width="80" height="30">"#
+            + #"<input type="text" width="1" height="1">"#
+        #expect(RemoteImages.filter(real, trackers: trackers) == real)
+    }
+
     @Test func entitiesInAttributesAreDecoded() {
         #expect(Entities.decode("a&amp;b&#46;c&#x2F;d&quot;&unknown;") == "a&b.c/d\"&unknown;")
         #expect(Entities.decode("1&#49") == "11")

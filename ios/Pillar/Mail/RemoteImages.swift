@@ -61,28 +61,30 @@ struct TrackerHosts: Equatable, Sendable {
 /// Which of a mail's remote images are likely tracking pixels, decided from the markup alone before anything
 /// loads (FR-25, decision 0063), and the mail's markup with those images taken out of loading.
 ///
-/// An `<img>` is a likely tracking pixel when it is declared tiny (width and height both 0 or 1 pixels, or one of
-/// them 0 or 1 and the other not declared), hidden (`hidden`, or `display:none`, `visibility:hidden` or `opacity:0`
-/// in its own `style`), or at a tracker host. Only the image's own attributes and inline style count, never an
+/// An `<img>`, an `<svg>` `<image>` or an `<input type="image">` is a likely tracking pixel when it is declared
+/// tiny (width and height both 0 or 1 pixels, or one of them 0 or 1 and the other not declared), hidden (`hidden`,
+/// or `display:none`, `visibility:hidden` or `opacity:0` in its own `style`), or at a tracker host. Only the image's own attributes and inline style count, never an
 /// ancestor's or a stylesheet's. An image at a tracker host named any other way (CSS `url()`, `background`) is
 /// blocked by the web view's content rule list instead, which `MailHTML.rules(trackers:)` makes from the same list.
 enum RemoteImages {
-    /// The markup with every likely tracking pixel unable to load and showing nothing: its `src` and `srcset` are
-    /// renamed, and its alt text is emptied, so there's no broken-image mark and no alt text box; its declared size
+    /// The markup with every likely tracking pixel unable to load and showing nothing: its `src`, `srcset` and
+    /// `href` are renamed, and its alt text is emptied, so there's no broken-image mark and no alt text box; its declared size
     /// stays, so the layout doesn't move. A `<picture>` whose `<img>` is a pixel loses its `<source>`s' `srcset`
     /// too, and so does a `<source>` at a tracker host. Every `<link>` loses its `href` and `imagesrcset` (WebKit
     /// loads `<link rel="preload" as="image">` and `rel="icon"` as images), and every `<video>` its `poster`.
     static func filter(_ html: String, trackers: TrackerHosts) -> String {
         var scanner = TagScanner(html)
+        // Tags' ranges are on scalar boundaries, so the markup is cut through its scalars.
+        let scalars = html.unicodeScalars
         // The output in pieces: the markup between changed tags, and each tag as it goes out.
-        var pieces: [Substring] = []
+        var pieces: [String] = []
         // Inside a `<picture>`: which pieces are its `<source>` tags, to neutralise if its `<img>` is a pixel.
         // Pictures don't nest.
         var pictureSources: [(piece: Int, tag: Tag)]?
         var copied = html.startIndex
         func emit(_ tag: Tag, as text: String) {
-            pieces.append(html[copied..<tag.range.lowerBound])
-            pieces.append(Substring(text))
+            pieces.append(String(scalars[copied..<tag.range.lowerBound]))
+            pieces.append(text)
             copied = tag.range.upperBound
         }
         while let tag = scanner.next() {
@@ -98,16 +100,21 @@ enum RemoteImages {
                 if atTracker == true {
                     emit(tag, as: tag.renaming(["srcset"]))
                 } else if pictureSources != nil {
-                    emit(tag, as: String(html[tag.range]))
+                    emit(tag, as: String(scalars[tag.range]))
                     pictureSources?.append((pieces.count - 1, tag))
                 }
-            case "img":
+            case "img", "image":
+                // `<image>` is an `<img>` to HTML's parser, and an image with an `href` inside `<svg>`.
                 guard isLikelyPixel(tag.attributes, trackers: trackers) else { continue }
                 for source in pictureSources ?? [] {
-                    pieces[source.piece] = Substring(source.tag.renaming(["srcset"]))
+                    pieces[source.piece] = source.tag.renaming(["srcset"])
                 }
                 if pictureSources != nil { pictureSources = [] }
-                emit(tag, as: tag.renaming(["src", "srcset", "alt"], adding: #" alt="""#))
+                emit(tag, as: tag.renaming(["src", "srcset", "href", "xlink:href", "alt"], adding: #" alt="""#))
+            case "input":
+                guard tag.value("type")?.trimmingCharacters(in: .whitespaces).lowercased() == "image",
+                      isLikelyPixel(tag.attributes, trackers: trackers) else { continue }
+                emit(tag, as: tag.renaming(["src", "alt"], adding: #" alt="""#))
             case "link":
                 emit(tag, as: tag.renaming(["href", "imagesrcset"]))
             case "video":
@@ -116,11 +123,11 @@ enum RemoteImages {
                 continue
             }
         }
-        pieces.append(html[copied...])
+        pieces.append(String(scalars[copied...]))
         return pieces.joined()
     }
 
-    /// Whether an `<img>` with these attributes (names in lower case, values decoded) is a likely tracking pixel.
+    /// Whether an `<img>`, an `<svg>` `<image>` or an `<input type="image">` with these attributes (names in lower case, values decoded) is a likely tracking pixel.
     static func isLikelyPixel(_ attributes: [String: String], trackers: TrackerHosts) -> Bool {
         let style = inlineStyle(attributes["style"] ?? "")
         if attributes["hidden"] != nil { return true }
@@ -131,7 +138,8 @@ enum RemoteImages {
         let tiny: (Double?) -> Bool = { $0.map { $0 <= 1 } ?? false }
         if tiny(width) && (tiny(height) || height == nil) { return true }
         if tiny(height) && width == nil { return true }
-        let urls = [attributes["src"]].compactMap { $0 } + srcsetURLs(attributes["srcset"] ?? "")
+        let urls = [attributes["src"], attributes["href"], attributes["xlink:href"]].compactMap { $0 }
+            + srcsetURLs(attributes["srcset"] ?? "")
         return urls.contains(where: trackers.contains(url:))
     }
 
@@ -184,7 +192,8 @@ enum RemoteImages {
     }
 }
 
-/// A start or end tag found in a mail's markup, with its attributes.
+/// A start or end tag found in a mail's markup, with its attributes. Its ranges are on Unicode scalar boundaries,
+/// which needn't be `Character` boundaries: read the markup through `unicodeScalars` with them.
 struct Tag {
     let range: Range<String.Index>
     /// The tag's name in lower case.
@@ -206,43 +215,51 @@ struct Tag {
     /// The tag's markup with each attribute named in `names` renamed to `data-pillar-<name>`, so it no longer does
     /// anything, and `adding` put before the tag's end.
     func renaming(_ names: Set<String>, adding: String = "") -> String {
+        let scalars = source.unicodeScalars
         var text = ""
         var copied = range.lowerBound
         for attribute in attributeList where names.contains(attribute.name) {
-            text += source[copied..<attribute.nameRange.lowerBound]
+            text += String(scalars[copied..<attribute.nameRange.lowerBound])
             text += "data-pillar-" + attribute.name
             copied = attribute.nameRange.upperBound
         }
-        var rest = source[copied..<range.upperBound]
+        var rest = scalars[copied..<range.upperBound]
         // The tag's end: `>` or `/>`.
         rest.removeLast()
-        let selfClosing = rest.hasSuffix("/")
+        let selfClosing = rest.last == "/"
         if selfClosing { rest.removeLast() }
-        return text + rest + adding + (selfClosing ? "/>" : ">")
+        return text + String(rest) + adding + (selfClosing ? "/>" : ">")
     }
 }
 
 /// Finds the tags in a mail's markup as an HTML parser would for the elements `RemoteImages` reads: skipping
 /// comments, and the contents of `<script>`, `<style>`, `<textarea>`, `<title>`, `<xmp>` and `<iframe>`, which are
-/// text, not markup.
+/// text, not markup. It reads Unicode scalars, as HTML's tokenizer reads code points, so a combining mark after a
+/// `<`, `"` or `>` doesn't hide it, and only HTML's five whitespace characters separate attributes.
 struct TagScanner {
-    private let html: String
+    private let source: String
+    private let html: String.UnicodeScalarView
     private var position: String.Index
 
     init(_ html: String) {
-        self.html = html
-        position = html.startIndex
+        source = html
+        self.html = html.unicodeScalars
+        position = self.html.startIndex
     }
 
     private static let rawText: Set<String> = ["script", "style", "textarea", "title", "xmp", "iframe", "noembed"]
+
+    /// HTML's whitespace: tab, line feed, form feed, carriage return and space. Not U+00A0.
+    static func isSpace(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\u{0C}" || scalar == "\r"
+    }
 
     mutating func next() -> Tag? {
         while let open = html[position...].firstIndex(of: "<") {
             let after = html.index(after: open)
             guard after < html.endIndex else { return nil }
-            if html[after...].hasPrefix("!--") {
-                let body = html.index(after, offsetBy: 3, limitedBy: html.endIndex) ?? html.endIndex
-                position = html[body...].range(of: "-->")?.upperBound ?? html.endIndex
+            if starts(with: "!--", at: after) {
+                position = commentEnd(from: html.index(after, offsetBy: 3))
                 continue
             }
             if html[after] == "!" || html[after] == "?" {
@@ -251,15 +268,14 @@ struct TagScanner {
             }
             let isEnd = html[after] == "/"
             let nameStart = isEnd ? html.index(after: after) : after
-            guard nameStart < html.endIndex, html[nameStart].isASCII, html[nameStart].isLetter else {
+            guard nameStart < html.endIndex, isASCIILetter(html[nameStart]) else {
                 position = after
                 continue
             }
             let tag = parse(from: open, nameStart: nameStart, isEnd: isEnd)
             position = tag.range.upperBound
             if !isEnd, Self.rawText.contains(tag.name) {
-                position = html[position...].range(of: "</" + tag.name, options: .caseInsensitive)?.lowerBound
-                    ?? html.endIndex
+                position = find("</" + tag.name, from: position) ?? html.endIndex
             }
             return tag
         }
@@ -267,31 +283,67 @@ struct TagScanner {
         return nil
     }
 
-    private func parse(from open: String.Index, nameStart: String.Index, isEnd: Bool) -> Tag {
-        var index = nameStart
-        while index < html.endIndex, !html[index].isWhitespace, html[index] != "/", html[index] != ">" {
+    /// Where a comment whose text starts at `body` ends, as HTML ends it: `<!-->` and `<!--->` are whole comments,
+    /// and otherwise the first `-->` or `--!>` ends it.
+    private func commentEnd(from body: String.Index) -> String.Index {
+        if starts(with: ">", at: body) { return html.index(after: body) }
+        if starts(with: "->", at: body) { return html.index(body, offsetBy: 2) }
+        var index = body
+        while index < html.endIndex {
+            if starts(with: "-->", at: index) { return html.index(index, offsetBy: 3) }
+            if starts(with: "--!>", at: index) { return html.index(index, offsetBy: 4) }
             index = html.index(after: index)
         }
-        let name = html[nameStart..<index].lowercased()
+        return html.endIndex
+    }
+
+    private func isASCIILetter(_ scalar: Unicode.Scalar) -> Bool {
+        ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar)
+    }
+
+    private func starts(with text: String, at index: String.Index) -> Bool {
+        html[index...].starts(with: text.unicodeScalars)
+    }
+
+    /// Where `text`, in lower case, next starts from `start`, ignoring ASCII case.
+    private func find(_ text: String, from start: String.Index) -> String.Index? {
+        let needle = Array(text.unicodeScalars)
+        var index = start
+        while index < html.endIndex {
+            let lowered = html[index...].prefix(needle.count).map { scalar in
+                ("A"..."Z").contains(scalar) ? Unicode.Scalar(scalar.value | 0x20)! : scalar
+            }
+            if lowered.elementsEqual(needle) { return index }
+            index = html.index(after: index)
+        }
+        return nil
+    }
+
+    private func parse(from open: String.Index, nameStart: String.Index, isEnd: Bool) -> Tag {
+        var index = nameStart
+        while index < html.endIndex, !Self.isSpace(html[index]), html[index] != "/", html[index] != ">" {
+            index = html.index(after: index)
+        }
+        let name = String(html[nameStart..<index]).lowercased()
         var attributes: [(name: String, nameRange: Range<String.Index>, value: String)] = []
         while index < html.endIndex {
-            let character = html[index]
-            if character == ">" { break }
-            if character.isWhitespace || character == "/" {
+            let scalar = html[index]
+            if scalar == ">" { break }
+            if Self.isSpace(scalar) || scalar == "/" {
                 index = html.index(after: index)
                 continue
             }
             let attributeStart = index
-            while index < html.endIndex, !html[index].isWhitespace, !"/>=".contains(html[index]) {
+            while index < html.endIndex, !Self.isSpace(html[index]), !"/>=".unicodeScalars.contains(html[index]) {
                 index = html.index(after: index)
             }
             // A name may start with `=`, as a parser reads `<img =a>`; take it whole.
             if index == attributeStart { index = html.index(after: index) }
             let nameRange = attributeStart..<index
-            index = skipWhitespace(from: index)
+            index = skipSpace(from: index)
             var value = ""
             if index < html.endIndex, html[index] == "=" {
-                index = skipWhitespace(from: html.index(after: index))
+                index = skipSpace(from: html.index(after: index))
                 if index < html.endIndex, html[index] == "\"" || html[index] == "'" {
                     let quote = html[index]
                     let valueStart = html.index(after: index)
@@ -300,21 +352,21 @@ struct TagScanner {
                     index = valueEnd < html.endIndex ? html.index(after: valueEnd) : valueEnd
                 } else {
                     let valueStart = index
-                    while index < html.endIndex, !html[index].isWhitespace, html[index] != ">" {
+                    while index < html.endIndex, !Self.isSpace(html[index]), html[index] != ">" {
                         index = html.index(after: index)
                     }
                     value = String(html[valueStart..<index])
                 }
             }
-            attributes.append((html[nameRange].lowercased(), nameRange, Entities.decode(value)))
+            attributes.append((String(html[nameRange]).lowercased(), nameRange, Entities.decode(value)))
         }
         let end = index < html.endIndex ? html.index(after: index) : html.endIndex
-        return Tag(range: open..<end, name: name, isEnd: isEnd, attributeList: attributes, source: html)
+        return Tag(range: open..<end, name: name, isEnd: isEnd, attributeList: attributes, source: source)
     }
 
-    private func skipWhitespace(from start: String.Index) -> String.Index {
+    private func skipSpace(from start: String.Index) -> String.Index {
         var index = start
-        while index < html.endIndex, html[index].isWhitespace { index = html.index(after: index) }
+        while index < html.endIndex, Self.isSpace(html[index]) { index = html.index(after: index) }
         return index
     }
 }
