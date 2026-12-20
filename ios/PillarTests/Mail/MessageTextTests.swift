@@ -32,30 +32,6 @@ struct MessageTextTests {
         #expect(MessageText.body([MessagePart(partID: "1", mimeType: "image/png", attachmentID: "a1", size: 9)]) == nil)
     }
 
-    @Test func htmlDropsScriptsStylesAndCommentsAndKeepsLines() {
-        let html = """
-            <html><head><title>T</title><style>p { color: red }</style></head>
-            <body><!-- hidden --><script>alert(1)</script>
-            <h1>Minutes</h1>Line one<br>Line   two<br/>
-            <ul><li>Bulbs</li><li>Shed &amp; key</li></ul>
-            <p>&lt;tag&gt; &quot;quoted&quot; caf&#xE9;&nbsp;open</p></body></html>
-            """
-        #expect(MessageText.plainText(fromHTML: html) == """
-            Minutes
-            Line one
-            Line two
-
-            • Bulbs
-            • Shed & key
-
-            <tag> "quoted" café open
-            """)
-    }
-
-    @Test func unknownEntitiesAndBareAmpersandsStay() {
-        #expect(MessageText.decodeEntities("Fish & chips &bogus; &#;") == "Fish & chips &bogus; &#;")
-    }
-
     @Test func listDatesShowTheTimeTodayTheDayThisYearAndTheDateBefore() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!

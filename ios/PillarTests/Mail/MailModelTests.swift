@@ -158,6 +158,8 @@ struct MailModelTests {
             ALTER TABLE messagePart DROP COLUMN contentId;
             ALTER TABLE messagePart DROP COLUMN isInline;
             ALTER TABLE messagePart DROP COLUMN inlineData;
+            DROP TRIGGER message_search_delete;
+            DROP TABLE messageSearch;
             DROP TABLE finishedSync;
             DROP TABLE sendAs;
             DELETE FROM grdb_migrations WHERE identifier NOT LIKE 'v1%' AND identifier NOT LIKE 'v2%';

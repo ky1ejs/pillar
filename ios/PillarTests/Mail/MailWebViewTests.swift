@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import PillarStore
 import PillarSync
 import SwiftUI
 import Synchronization
@@ -324,7 +325,7 @@ struct MailWebPageTests {
         #expect(await eventually { Self.webViewIfAny(in: controller.view) == nil }, "The web view stayed")
         // The view is in its fallback state: it showed `MessageText`'s text of the mail, once.
         #expect(await eventually { !shownText.texts.isEmpty }, "The fallback never appeared")
-        #expect(shownText.texts == [MessageText.plainText(fromHTML: html)], "The fallback showed \(shownText.texts)")
+        #expect(shownText.texts == [HTMLText.plainText(fromHTML: html)], "The fallback showed \(shownText.texts)")
         #expect(shownText.texts.first?.contains("Hello") == true && shownText.texts.first?.contains("Second line") == true)
     }
 

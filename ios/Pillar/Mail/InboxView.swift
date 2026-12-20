@@ -133,7 +133,7 @@ struct InboxRow: View {
                     .font(.subheadline)
                     .fontWeight(thread.isUnread ? .semibold : .regular)
                     .lineLimit(1)
-                Text(MessageText.decodeEntities(thread.snippet))
+                Text(HTMLText.decodeEntities(thread.snippet))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)

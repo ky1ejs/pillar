@@ -1,3 +1,4 @@
+import PillarStore
 import PillarSync
 import SwiftUI
 import UIKit
@@ -326,7 +327,7 @@ struct MailWebView: View {
 
     var body: some View {
         if failed {
-            let text = MessageText.plainText(fromHTML: html)
+            let text = HTMLText.plainText(fromHTML: html)
             Text(text)
                 .textSelection(.enabled)
                 .accessibilityIdentifier(accessibilityID)

@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import PillarStore
 import Synchronization
 
 /// Debug builds only: a fixed Gmail mailbox served to `GmailClient` through a `URLProtocol`, for UI tests,
@@ -110,7 +111,7 @@ final class FakeGmailServer: Sendable {
 
         /// Gmail's snippets are text, with entities escaped.
         var snippet: String {
-            String((plain ?? html.map(MessageText.plainText(fromHTML:)) ?? "").replacingOccurrences(of: "\n", with: " ")
+            String((plain ?? html.map(HTMLText.plainText(fromHTML:)) ?? "").replacingOccurrences(of: "\n", with: " ")
                 .prefix(90)).replacingOccurrences(of: "'", with: "&#39;")
         }
     }
