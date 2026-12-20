@@ -108,6 +108,44 @@ struct MailModelTests {
         }
     }
 
+    /// FR-27 with the fake Gmail offline: the newsletter's inline logo isn't on disk and can't be fetched, so it
+    /// stays empty while the rest of the mail renders. The next time the message opens with a connection, the
+    /// cache fetches it and it shows.
+    @Test func anInlineImageShowsTheNextTimeItsMessageOpensOnline() async throws {
+        let client = GmailClient(
+            tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
+        defer { FakeGmailServer.serve(.offline) }
+        let store = try MailStore.inMemory()
+        try await SyncEngine(client: client, store: store).sync()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "InlineImage-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = try AttachmentCaches.live(store: store, client: client, folder: folder)
+        let thread = ThreadModel(threadID: "t-news", store: store, attachments: cache)
+        let item = try #require(thread.messages.first)
+        guard case .html(let html) = MessageText.body(item.bodyParts) else {
+            Issue.record("The newsletter has no HTML body")
+            return
+        }
+        let host = try ImageHost()
+        defer { host.close() }
+        func open() async throws -> MailWebPage {
+            let page = MailWebPage(
+                open: { _ in }, images: MailImages(messageID: item.id, parts: item.bodyParts, cache: cache))
+            host.show(page.webView)
+            try await page.load(html)
+            return page
+        }
+
+        FakeGmailServer.serve(.offline)
+        let offline = try await open()
+        #expect(try await offline.run("document.getElementById('scripted').textContent") == "Scripts in mail never run.")
+        #expect(try await offline.logoSize() == "0x0")
+
+        FakeGmailServer.serve(.fixture)
+        let online = try await open()
+        #expect(try await online.logoSize() == "160x48")
+    }
+
     /// A store file as migration v2 left it, after a sync of an empty inbox finished: a current store with v3's part
     /// columns and the later migrations taken back out. The test then opens it as the app does after an update.
     private func emptySyncedV2StoreFile(in folder: URL) throws -> URL {
@@ -242,12 +280,12 @@ struct MailModelTests {
         #expect(mail.threads.map(\.id) == ["t-lunch", "t-garden"])
         _ = InboxView(mail: mail).body
 
-        let thread = ThreadModel(threadID: "t-lunch", store: store)
+        let thread = ThreadModel(threadID: "t-lunch", store: store, attachments: FakeAttachmentCache())
         #expect(thread.subject == "Lunch on Friday")
         #expect(thread.messages.map(\.id) == ["m1", "m2"])
         #expect(thread.messages.map { MessageText.body($0.bodyParts) } == [.plain("Are we still on for Friday?"), .html("<p>Count me <b>in</b>.</p>")])
         _ = ThreadView(model: thread).body
-        _ = MessageView(item: thread.messages[1]).body
+        _ = MessageView(item: thread.messages[1], attachments: thread.attachments).body
     }
 
     /// FR-20: a reply is one more message in its thread's view, not a row of its own.
@@ -255,7 +293,7 @@ struct MailModelTests {
         let store = try Cached.store()
         let mail = MailModel(store: store, syncer: ScriptedSyncer())
         #expect(mail.threads.count == 2)
-        let thread = ThreadModel(threadID: "t-lunch", store: store)
+        let thread = ThreadModel(threadID: "t-lunch", store: store, attachments: FakeAttachmentCache())
         #expect(thread.messages.map(\.message.headers.from) == [Cached.ada, Cached.bruno])
         #expect(thread.messages[0].message.headers.to == [Cached.me])
         #expect(thread.messages[0].message.headers.cc == [Cached.ada])
@@ -274,6 +312,26 @@ struct MailModelTests {
         #expect(!mail.hasSynced)
         #expect(mail.syncError == nil)
         #expect(mail.content == .firstSync)
+        #expect(try mail.store.historyID() == nil)
+    }
+
+    /// Decision 0053: each sync that succeeds drops the files of messages the store no longer holds, and sign-out
+    /// removes every file right after the store is erased. A failed sync leaves the files alone.
+    @Test func syncsAndSignOutTidyTheAttachmentFiles() async throws {
+        let cache = FakeAttachmentCache()
+        let mail = MailModel(store: try Cached.store(), syncer: ScriptedSyncer(), attachments: cache)
+        await mail.refresh()
+        #expect(await cache.cleanups == 1)
+        #expect(await cache.signOutCleanups == 0)
+
+        let failing = MailModel(
+            store: try Cached.store(), syncer: ScriptedSyncer { throw URLError(.notConnectedToInternet) },
+            attachments: cache)
+        await failing.refresh()
+        #expect(await cache.cleanups == 1)
+
+        await mail.eraseAll()
+        #expect(await cache.signOutCleanups == 1)
         #expect(try mail.store.historyID() == nil)
     }
 
@@ -326,7 +384,7 @@ struct MailModelTests {
     }
 
     @Test func aThreadTheStoreLacksShowsNoMessages() throws {
-        let thread = ThreadModel(threadID: "t-gone", store: try MailStore.inMemory())
+        let thread = ThreadModel(threadID: "t-gone", store: try MailStore.inMemory(), attachments: FakeAttachmentCache())
         #expect(thread.messages.isEmpty)
         _ = ThreadView(model: thread).body
     }

@@ -1,3 +1,4 @@
+import PillarSync
 import SwiftUI
 import UIKit
 import WebKit
@@ -8,15 +9,18 @@ import WebKit
 /// https, ws, ftp, file) before it starts, and a content security policy put in front of the mail allows nothing
 /// but inline styles and `data:` URLs. FR-26: content JavaScript is off for the web view, and the policy allows no
 /// script either. A later task that loads remote content on a tap (PILLAR-122) swaps both for that one message.
+/// FR-27: inline images load from `cid:` URLs, which the app answers from the message's own parts
+/// (`MailImageSchemeHandler`), never from the network.
 enum MailHTML {
-    /// The policy every mail is loaded under: no script, no frame, no form, no remote anything.
+    /// The policy every mail is loaded under: no script, no frame, no form, no remote anything. Images may also come
+    /// from `cid:`, the message's own parts.
     static let contentSecurityPolicy = [
-        "default-src 'none'", "style-src 'unsafe-inline'", "img-src data:", "font-src data:", "media-src data:",
+        "default-src 'none'", "style-src 'unsafe-inline'", "img-src data: cid:", "font-src data:", "media-src data:",
         "form-action 'none'", "base-uri 'none'",
     ].joined(separator: "; ")
 
     /// The content rule list: block every load whose URL has an authority (`scheme://`). The mail itself is
-    /// `about:blank`, and `data:` URLs have none, so both still load.
+    /// `about:blank`, and `data:` and `cid:` URLs have none, so they still load.
     static let blockingRules = #"[{"trigger":{"url-filter":"^[a-z0-9+.-]+://"},"action":{"type":"block"}}]"#
 
     /// What goes in front of a mail's own markup: the policy, no DNS prefetch, a page as wide as the screen, light
@@ -101,6 +105,13 @@ enum MailHeight {
         })()
         """
 
+    /// The name of the message the app's own script posts once the mail's markup is parsed, before its images have
+    /// loaded, so the mail's text is measured and shown while an inline image is still being fetched.
+    static let parsedMessage = "pillarParsed"
+
+    /// That script, run at the end of the document in the app's own world, which the mail can't reach.
+    static let parsedScript = "window.webkit.messageHandlers.\(parsedMessage).postMessage(0)"
+
     /// The view's height for a measured content height: whole points, at least 1, at most `maximum`.
     static func height(measured: Double) -> CGFloat {
         guard measured.isFinite else { return 1 }
@@ -119,7 +130,7 @@ enum MailHeight {
 /// as iOS does under memory pressure, it loads the mail again, up to three times for each `load(_:)`; after that it
 /// reports `onGiveUp`. The count is not forgotten over time, only by loading again.
 @MainActor
-final class MailWebPage: NSObject, WKNavigationDelegate {
+final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     let webView: WKWebView
     /// The page's height, each time it changes.
     var onHeight: ((CGFloat) -> Void)?
@@ -143,9 +154,13 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
     var onContentProcessEnd: ((_ reloading: Bool) -> Void)?
     #endif
 
-    init(open: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0) }) {
+    /// `images`: where the mail's `cid:` images come from, or nil to show none.
+    init(open: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0) }, images: MailImages? = nil) {
         self.open = open
         let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(MailImageSchemeHandler(images: images), forURLScheme: InlineImages.scheme)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: MailHeight.parsedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         // No cookies, cache or storage kept between mails, or with anything else.
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -155,6 +170,9 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 1), configuration: configuration)
         super.init()
         webView.navigationDelegate = self
+        // Held weakly, as the controller holds its handlers for as long as the web view lives.
+        configuration.userContentController.add(
+            WeakScriptMessageHandler(self), contentWorld: .defaultClient, name: MailHeight.parsedMessage)
         // The thread's scroll view scrolls; the mail is as tall as its content and never scrolls inside.
         webView.scrollView.isScrollEnabled = false
         webView.scrollView.bounces = false
@@ -240,6 +258,12 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
         }
     }
 
+    /// The mail's markup is parsed: measure it now, before its images have loaded. The finished load measures again.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == MailHeight.parsedMessage, message.frameInfo.isMainFrame else { return }
+        measure()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         measure()
         finishLoading()
@@ -270,12 +294,28 @@ final class MailWebPage: NSObject, WKNavigationDelegate {
     }
 }
 
+/// Passes script messages on to a handler it holds weakly, so the web view's configuration doesn't keep its page.
+@MainActor
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: (any WKScriptMessageHandler)?
+
+    init(_ target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(controller, didReceive: message)
+    }
+}
+
 /// A message's HTML body in the thread: a web view with scripts off and remote content blocked, as tall as the
 /// mail. Shows the mail as plain text instead if the web view can't be made safe, or has stopped loading the mail
 /// after its content process ended too often.
 struct MailWebView: View {
     let html: String
     let accessibilityID: String
+    /// Where its `cid:` images come from (FR-27), or nil to show none.
+    var images: MailImages?
     @State private var height: CGFloat = 1
     @State private var failed = false
     #if DEBUG
@@ -294,7 +334,8 @@ struct MailWebView: View {
                 .onAppear { onFallbackShown?(text) }
                 #endif
         } else {
-            MailWebRepresentable(html: html, accessibilityID: accessibilityID, height: $height, failed: $failed)
+            MailWebRepresentable(
+                html: html, accessibilityID: accessibilityID, images: images, height: $height, failed: $failed)
                 .frame(height: height)
         }
     }
@@ -303,10 +344,11 @@ struct MailWebView: View {
 private struct MailWebRepresentable: UIViewRepresentable {
     let html: String
     let accessibilityID: String
+    let images: MailImages?
     @Binding var height: CGFloat
     @Binding var failed: Bool
 
-    func makeCoordinator() -> MailWebPage { MailWebPage() }
+    func makeCoordinator() -> MailWebPage { MailWebPage(images: images) }
 
     func makeUIView(context: Context) -> WKWebView {
         let page = context.coordinator

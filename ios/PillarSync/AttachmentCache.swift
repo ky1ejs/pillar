@@ -5,8 +5,6 @@ import PillarStore
 ///
 /// The live cache (`AttachmentCaches.live`) fetches a part's bytes once and keeps them on disk; tests and previews
 /// use `FakeAttachmentCache`.
-// periphery:ignore - the cache's API is used by PILLAR-124 (inline images), PILLAR-125 (the attachment list) and
-// PILLAR-132 (attachments in compose and forward); this PR builds it for them and its tests exercise it.
 public protocol AttachmentCaching: Sendable {
     /// A file holding the bytes of part `partID` of message `messageID`, fetched from Gmail the first time and read
     /// from disk after that. Throws `AttachmentError` when the store has no such part or no way to its bytes, and
@@ -29,18 +27,21 @@ public enum AttachmentError: Error, Sendable, Equatable {
     case noBytes
 }
 
-// periphery:ignore - the app creates the cache in PILLAR-124 and PILLAR-125; until then only the tests do.
 public enum AttachmentCaches {
-    /// The cache the app uses: files in `Application Support/Pillar/Attachments`, bytes from `client`.
-    public static func live(store: MailStore, client: GmailClient) throws -> any AttachmentCaching {
-        AttachmentCache(folder: try AttachmentCache.defaultFolder(), store: store, client: client)
+    /// The cache the app uses: files in `folder`, created if needed, or in `Application Support/Pillar/Attachments`
+    /// when it is nil; bytes from `client`.
+    public static func live(store: MailStore, client: GmailClient, folder: URL? = nil) throws -> any AttachmentCaching {
+        let folder = try folder.map {
+            try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: true)
+            return $0
+        } ?? AttachmentCache.defaultFolder()
+        return AttachmentCache(folder: folder, store: store, client: client)
     }
 }
 
 /// Keeps each part's bytes in a file at `<folder>/<message id>/<part id>`, both percent-encoded. A part is looked
 /// up in the store: its bytes come from the store when Gmail sent them inside the message, and otherwise from
 /// Gmail by its attachment id. Concurrent requests for one part share one fetch.
-// periphery:ignore - created by `AttachmentCaches.live`, which PILLAR-124 and PILLAR-125 call.
 actor AttachmentCache: AttachmentCaching {
     private struct Key: Hashable {
         var messageID: String

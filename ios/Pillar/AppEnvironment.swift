@@ -85,10 +85,15 @@ enum AppEnvironment {
         if fakeMode != nil {
             let session = FakeGmailServer.start(isTestHost(environment) ? .offline : fakeGmailMode(in: arguments))
             let client = GmailClient(tokens: tokens, baseURL: FakeGmailServer.baseURL, session: session)
-            let store = isTestHost(environment)
-                ? try? MailStore.inMemory()
-                : openFakeStore(keep: arguments.contains(keepStoreArgument))
-            return mail(store: store, client: client)
+            if isTestHost(environment) {
+                let store = try! MailStore.inMemory()
+                return MailModel(store: store, syncer: SyncEngine(client: client, store: store),
+                                 attachments: FakeAttachmentCache())
+            }
+            let folder = fakeFolder(keep: arguments.contains(keepStoreArgument))
+            let store = folder.flatMap { try? MailStore(url: $0.appending(path: "Mail.sqlite")) }
+            return mail(store: store, client: client,
+                        attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory))
         }
         #endif
         return mail(store: try? MailStore(url: MailStore.defaultURL()), client: GmailClient(tokens: tokens))
@@ -108,13 +113,22 @@ enum AppEnvironment {
         return HTTPMailServiceClient(baseURL: config.serviceBaseURL)
     }
 
-    private static func mail(store: MailStore?, client: GmailClient) -> MailModel {
+    /// `attachmentsFolder`: where the part bytes go, or nil for `Application Support/Pillar/Attachments`.
+    private static func mail(store: MailStore?, client: GmailClient, attachmentsFolder: URL? = nil) -> MailModel {
+        let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
         // A store that can't be opened leaves the app working from memory until the next launch.
         let store = store ?? {
-            Logger(subsystem: "dev.kylejs.pillar", category: "mail").error("couldn't open the store; using memory")
+            log.error("couldn't open the store; using memory")
             return try! MailStore.inMemory()
         }()
-        return MailModel(store: store, syncer: SyncEngine(client: client, store: store))
+        // A folder that can't be made leaves the part bytes in a temporary one until the next launch.
+        let attachments = (try? AttachmentCaches.live(store: store, client: client, folder: attachmentsFolder)) ?? {
+            log.error("couldn't make the attachments folder; using a temporary one")
+            return try! AttachmentCaches.live(
+                store: store, client: client,
+                folder: FileManager.default.temporaryDirectory.appending(path: "PillarAttachments-\(UUID())"))
+        }()
+        return MailModel(store: store, syncer: SyncEngine(client: client, store: store), attachments: attachments)
     }
 
     #if DEBUG
@@ -123,13 +137,14 @@ enum AppEnvironment {
         value(of: fakeGmailArgument, in: arguments).flatMap(FakeGmailServer.Mode.init(rawValue:)) ?? .fixture
     }
 
-    private static func openFakeStore(keep: Bool) -> MailStore? {
+    /// The fake-data mode's folder for its store and part bytes, emptied unless `keep`.
+    private static func fakeFolder(keep: Bool) -> URL? {
         guard let folder = try? FileManager.default
             .url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appending(path: "PillarFake", directoryHint: .isDirectory) else { return nil }
         if !keep { try? FileManager.default.removeItem(at: folder) }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return try? MailStore(url: folder.appending(path: "Mail.sqlite"))
+        return folder
     }
 
     /// The value of the last argument with this prefix.
