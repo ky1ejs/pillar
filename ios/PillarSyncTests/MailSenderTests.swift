@@ -239,6 +239,45 @@ struct MailSenderTests {
         #expect(gmail.calls.map(\.path) == ["messages/send"])
     }
 
+    /// FR-24: a built message of exactly Gmail's limit (`OutgoingMail.maxMessageBytes`, 25 MiB of the raw message,
+    /// attachments in base64) is sent; one byte more is refused as too large before any request. The minimum the
+    /// compose screen checks before fetching anything is never more than the built size.
+    @Test func FR24_aMessageAtTheLimitIsSentAndOneByteOverIsRefused() async throws {
+        let date = Date(timeIntervalSince1970: 1_766_241_600)
+        func mail(attachment size: Int, padding: Int) -> OutgoingMail {
+            var mail = Self.mail(attachments: [OutgoingAttachment(
+                filename: "big.bin", mimeType: "application/octet-stream", data: Data(count: size))])
+            // A body of one short line: each character adds one byte to the message.
+            mail.body = String(repeating: "a", count: padding)
+            return mail
+        }
+        func built(_ mail: OutgoingMail) throws -> Int { try MIMEBuilder.build(mail, date: date).data.count }
+
+        // The message with an empty attachment, and what n bytes of attachment add: their base64, in lines of 76
+        // characters each ending CRLF. The largest n, in steps of 3 bytes, whose message is within the limit.
+        let overhead = try built(mail(attachment: 0, padding: 0))
+        func encoded(_ size: Int) -> Int {
+            let characters = (size + 2) / 3 * 4
+            return characters + 2 * ((characters + 75) / 76)
+        }
+        var size = (OutgoingMail.maxMessageBytes - overhead) / 78 * 57
+        while overhead + encoded(size + 3) <= OutgoingMail.maxMessageBytes { size += 3 }
+        let padding = OutgoingMail.maxMessageBytes - overhead - encoded(size)
+        #expect(padding < 60)
+        let atLimit = mail(attachment: size, padding: padding)
+        #expect(try built(atLimit) == OutgoingMail.maxMessageBytes)
+        #expect(OutgoingMail.minimumEncodedSize(attachmentSizes: [size], text: atLimit.body) <= OutgoingMail.maxMessageBytes)
+
+        let gmail = FakeGmail()
+        let sender = GmailMailSender(client: gmail.client(tokens: FixedToken()), store: try Self.store(), now: { date })
+        let over = mail(attachment: size, padding: padding + 1)
+        await #expect(throws: SendError.tooLarge) { try await sender.send(over, threadID: nil) }
+        #expect(gmail.calls.isEmpty)
+
+        _ = try await sender.send(atLimit, threadID: nil)
+        #expect(gmail.received.count == 1)
+    }
+
     @Test func aMailTheBuilderRefusesIsNeverSent() async throws {
         let gmail = FakeGmail()
 

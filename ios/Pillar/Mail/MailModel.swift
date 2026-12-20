@@ -53,6 +53,8 @@ final class MailModel {
 
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
+    /// The compose sheet's model made last, which sign-out closes so a photo still loading in it keeps nothing.
+    @ObservationIgnored private weak var openCompose: ComposeModel?
 
     init(
         store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching, sender: any MailSender,
@@ -181,21 +183,27 @@ final class MailModel {
 
     /// A compose sheet: on the kept draft, or a new mail when `draft` is nil.
     func compose(_ draft: Draft?) -> ComposeModel {
-        ComposeModel(store: store, sender: sender, drafts: drafts, draft: draft)
+        opened(ComposeModel(store: store, sender: sender, drafts: drafts, cache: attachments, draft: draft))
     }
 
     /// A Reply, Reply All or Forward of `item`, filled in by `ReplyRules` from the store alone, so it opens offline.
     func reply(_ kind: Draft.Kind, to item: ThreadMessage) -> ComposeModel {
         let addresses = (try? store.sendableAddresses()) ?? []
         let draft = ReplyRules.draft(kind, to: item.message, parts: item.bodyParts, addresses: addresses)
-        return ComposeModel(
-            store: store, sender: sender, drafts: drafts, prefilled: draft,
-            pickFrom: { ReplyRules.from(item.message, addresses: $0) })
+        return opened(ComposeModel(
+            store: store, sender: sender, drafts: drafts, cache: attachments, prefilled: draft,
+            pickFrom: { ReplyRules.from(item.message, addresses: $0) }))
     }
 
-    /// The sign-out hook: stops any sync and deletes the account's mail, the draft with it. Safe to run more than
-    /// once.
+    private func opened(_ compose: ComposeModel) -> ComposeModel {
+        openCompose = compose
+        return compose
+    }
+
+    /// The sign-out hook: closes the open compose model, stops any sync and deletes the account's mail, the draft
+    /// with it. Safe to run more than once.
     func eraseAll() async {
+        openCompose?.close()
         search.end()
         await syncer.cancel()
         drafts.delete()

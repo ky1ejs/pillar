@@ -18,8 +18,9 @@ import PillarStore
 ///   wrote:", and a forward holds as it is under its From, Date, Subject and To. An HTML-only original is quoted
 ///   as its text (`MessageText.plainText`).
 ///
-/// A forward's attachments are PILLAR-132's: it adds the original's attachment parts to the draft beside the text
-/// `forward` writes here.
+/// - **Attachments:** a forward carries every attachment of the original that its body doesn't show inline, the
+///   ones its attachment list shows (`AttachmentRow.rows`), as parts of the stored message: their bytes are fetched
+///   when Send is tapped (`ComposeModel`). A reply carries none.
 enum ReplyRules {
     /// The draft for `kind`, answering `original`, whose stored parts are `parts`. `addresses` are the account's
     /// sendable addresses (`MailStore.sendableAddresses()`); dates are written in `locale` and `timeZone`.
@@ -54,6 +55,11 @@ enum ReplyRules {
             ]
             if !headers.cc.isEmpty { lines.append("Cc: \(headers.cc.map(label).joined(separator: ", "))") }
             draft.body = "\n\n" + lines.joined(separator: "\n") + "\n\n" + text
+            draft.attachments = AttachmentRow.rows(messageID: original.id, parts: parts).map { row in
+                DraftAttachment(
+                    id: UUID(), filename: row.filename, mimeType: sendableType(row.mimeType), size: row.size,
+                    source: .original(messageID: row.messageID, partID: row.partID))
+            }
         }
         return draft
     }
@@ -110,6 +116,13 @@ enum ReplyRules {
 
     private static func same(_ one: String, _ other: String) -> Bool {
         one.caseInsensitiveCompare(other) == .orderedSame
+    }
+
+    /// `type` when it is one `type/subtype` the message can carry, else `application/octet-stream`, so an odd type
+    /// on the original can't make the send fail (`MIMEBuildError.invalidMIMEType`).
+    static func sendableType(_ type: String) -> String {
+        type.wholeMatch(of: /[A-Za-z0-9!#$&^_.+\-]+\/[A-Za-z0-9!#$&^_.+\-]+/) != nil
+            ? type.lowercased() : "application/octet-stream"
     }
 
     /// `list` with each address once, ignoring case, first appearance kept.

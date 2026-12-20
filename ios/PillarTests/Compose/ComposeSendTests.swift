@@ -56,7 +56,8 @@ extension MailModelTests {
             tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
         let store = try ComposeFixture.store()
         let compose = ComposeModel(
-            store: store, sender: MailSenders.gmail(client: client, store: store), drafts: .temporary())
+            store: store, sender: MailSenders.gmail(client: client, store: store), drafts: .temporary(),
+            cache: FakeAttachmentCache())
         compose.to = "ada@example.com"
         compose.subject = "Lunch on Friday"
 
@@ -64,6 +65,39 @@ extension MailModelTests {
 
         #expect(compose.status == .failed(ComposeModel.message(for: .noConnection)))
         #expect(FakeGmailServer.received.isEmpty)
+    }
+
+    /// FR-24, PILLAR-D45 A: with the fake Gmail offline, Send refuses a new mail with an attachment, the fake takes
+    /// nothing, and the draft keeps its attachment: its file stays beside it and a relaunch's draft store reads both.
+    @Test func fr24OfflineTheDraftKeepsItsAttachmentFilesAcrossARelaunch() async throws {
+        let client = GmailClient(
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
+        let store = try ComposeFixture.store()
+        let drafts = DraftStore.temporary()
+        let compose = ComposeModel(
+            store: store, sender: MailSenders.gmail(client: client, store: store), drafts: drafts,
+            cache: FakeAttachmentCache())
+        compose.to = "ada@example.com"
+        compose.subject = "Spring fair"
+        let notes = Data("Made-up notes.\nStalls open at ten.\n".utf8)
+        #expect(compose.attach(notes, filename: "Café notes.txt", mimeType: "text/plain"))
+
+        await compose.send()
+
+        #expect(compose.status == .failed(ComposeModel.message(for: .noConnection)))
+        #expect(FakeGmailServer.received.isEmpty)
+        let relaunched = DraftStore(url: drafts.url)
+        let kept = try #require(relaunched.load())
+        #expect(!kept.unconfirmed)
+        let attachment = try #require(kept.attachments.first)
+        #expect(kept.attachments.count == 1)
+        #expect(attachment.filename == "Café notes.txt")
+        #expect(attachment.mimeType == "text/plain")
+        #expect(try relaunched.fileData(of: attachment.id, draft: kept.id) == notes)
+        let again = ComposeModel(
+            store: store, sender: MailSenders.gmail(client: client, store: store), drafts: relaunched,
+            cache: FakeAttachmentCache(), draft: kept)
+        #expect(again.attachments == kept.attachments)
     }
 
     /// A synced fixture mailbox on the fake Gmail, served in `mode` from then on, and the app's mail model on it.
@@ -177,28 +211,95 @@ extension MailModelTests {
         #expect(parsed.header("Cc") == "bruno@example.com")
         #expect(parsed.body.hasPrefix("Tonight.\r\n"))
     }
-}
 
-/// A raw RFC 5322 message's unfolded headers and its body as sent.
-private struct RawMessage {
-    private let headers: [(name: String, value: String)]
-    let body: String
+    /// FR-24: a new mail with an attachment whose name isn't ASCII reaches the fake Gmail through the live send
+    /// service with the attachment's bytes, type and filename as attached.
+    @Test func fr24ANewMailsAttachmentReachesTheFakeGmailWithItsBytesTypeAndName() async throws {
+        let mail = try await syncedMail()
+        let compose = mail.compose(nil)
+        compose.to = "ada@example.com"
+        compose.subject = "Hall plan"
+        compose.body = "The plan for the hall, and the notes."
+        let notes = Data("Stalls open at ten.\nCafé by the door.\n".utf8)
+        compose.attach(notes, filename: "Café notes – spring fair.txt", mimeType: "text/plain")
+        compose.attach(FakeGmailServer.logo, filename: "Hall plan.png", mimeType: "image/png")
 
-    init?(_ raw: String) {
-        guard let split = raw.range(of: "\r\n\r\n") else { return nil }
-        var headers: [(name: String, value: String)] = []
-        for line in raw[..<split.lowerBound].components(separatedBy: "\r\n") {
-            if line.hasPrefix(" ") || line.hasPrefix("\t"), !headers.isEmpty {
-                headers[headers.count - 1].value += line
-            } else if let colon = line.firstIndex(of: ":") {
-                headers.append((String(line[..<colon]), String(line[line.index(after: colon)...])))
-            }
-        }
-        self.headers = headers.map { ($0.name, $0.value.trimmingCharacters(in: .whitespaces)) }
-        body = String(raw[split.upperBound...]).trimmingCharacters(in: .newlines)
+        await compose.send()
+
+        #expect(compose.status == .sent)
+        let parsed = try parse(try #require(FakeGmailServer.received.last))
+        #expect(parsed.attachments == [
+            RawMessage.Attachment(filename: "Café notes – spring fair.txt", mimeType: "text/plain", data: notes),
+            RawMessage.Attachment(filename: "Hall plan.png", mimeType: "image/png", data: FakeGmailServer.logo),
+        ])
+        #expect(parsed.body.contains("The plan for the hall"))
+        #expect(!FileManager.default.fileExists(atPath: mail.drafts.attachmentsRoot.path),
+                "The sent mail's attachment files stayed")
     }
 
-    func header(_ name: String) -> String? {
-        headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+    /// FR-24: a forward of the fixture receipt starts with its two attachments, fetches them through the live
+    /// attachment cache from the fake Gmail at Send, and the fake receives each with exactly the original's bytes.
+    @Test func fr24AForwardCarriesTheOriginalsAttachmentsByteForByte() async throws {
+        let client = GmailClient(
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
+        let store = try MailStore.inMemory()
+        let engine = SyncEngine(client: client, store: store)
+        try await engine.sync()
+        for _ in 0..<100 where try store.sendableAddresses().isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "ForwardCache-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let mail = MailModel(
+            store: store, syncer: engine, attachments: try AttachmentCaches.live(store: store, client: client, folder: folder),
+            sender: MailSenders.gmail(client: client, store: store), drafts: .temporary())
+        let original = try message("m-receipt-1", in: "t-receipt", of: mail)
+
+        let forward = mail.reply(.forward, to: original)
+        #expect(forward.attachments.map(\.filename) == ["receipt.txt", "voucher.png"])
+        #expect(FakeGmailServer.attachmentRequests.isEmpty, "An attachment was fetched before Send")
+        forward.to = "dev@example.com"
+        await forward.send()
+
+        #expect(forward.status == .sent)
+        let parsed = try parse(try #require(FakeGmailServer.lastSent?.raw))
+        let expected = [
+            RawMessage.Attachment(
+                filename: "receipt.txt", mimeType: "text/plain",
+                data: try await client.attachment(messageID: "m-receipt-1", attachmentID: "att-receipt-1")),
+            RawMessage.Attachment(
+                filename: "voucher.png", mimeType: "image/png",
+                data: try await client.attachment(messageID: "m-receipt-1", attachmentID: "att-receipt-2")),
+        ]
+        #expect(parsed.attachments == expected)
+        #expect(expected[1].data == FakeGmailServer.logo)
+        #expect(parsed.header("Subject") == "Fwd: Your receipt for December")
+    }
+
+    /// PILLAR-D45, A: with the fake Gmail offline, a forward whose attachments aren't on the phone is refused
+    /// before any send, with nothing taken, and the draft keeps the forward with its attachments.
+    @Test func fr24OfflineAForwardWhoseAttachmentsArentHereSendsNothing() async throws {
+        let client = GmailClient(
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
+        let store = try MailStore.inMemory()
+        let engine = SyncEngine(client: client, store: store)
+        try await engine.sync()
+        for _ in 0..<100 where try store.sendableAddresses().isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "ForwardCache-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let mail = MailModel(
+            store: store, syncer: engine, attachments: try AttachmentCaches.live(store: store, client: client, folder: folder),
+            sender: MailSenders.gmail(client: client, store: store), drafts: .temporary())
+        let forward = mail.reply(.forward, to: try message("m-receipt-1", in: "t-receipt", of: mail))
+        forward.to = "dev@example.com"
+        FakeGmailServer.serve(.offline)
+
+        await forward.send()
+
+        #expect(forward.status == .failed(ComposeModel.message(for: ComposeModel.AttachmentFetchError.needsConnection)))
+        #expect(FakeGmailServer.received.isEmpty)
+        #expect(forward.attachmentStates.count == 2)
+        #expect(forward.attachmentStates.values.allSatisfy { $0 == .needsConnection })
+        let kept = try #require(mail.drafts.load())
+        #expect(kept.kind == .forward)
+        #expect(kept.attachments.map(\.filename) == ["receipt.txt", "voucher.png"])
     }
 }

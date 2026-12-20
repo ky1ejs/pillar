@@ -4,11 +4,16 @@ import Observation
 import PillarStore
 import PillarSync
 import os
+import UniformTypeIdentifiers
 
 /// A mail being written, new or a reply or forward (`ReplyRules` fills those in): the From picker (FR-21), the
-/// recipients, subject and plain text body, and its send (FR-24) through `MailSender`, into the replied thread for a
-/// reply. Every change is kept in the local draft (`DraftStore`) at once, so it survives the
-/// app being killed.
+/// recipients, subject, plain text body and attachments, and its send (FR-24) through `MailSender`, into the replied
+/// thread for a reply. Every change is kept in the local draft (`DraftStore`) at once, so it survives the
+/// app being killed; an attached file's bytes are kept beside the draft as soon as it is added.
+///
+/// A forward starts with the original's attachments, as parts of the stored message. Their bytes are fetched
+/// through the attachment cache when Send is tapped, each row showing its progress, and kept beside the draft from
+/// then on (decision 0067).
 ///
 /// A send needs a connection (decision 0057, Kyle's answer A to PILLAR-D45): with none it is refused, the draft and
 /// the sheet stay, and nothing is queued or sent later on its own.
@@ -42,6 +47,17 @@ final class ComposeModel: Identifiable {
         case to, cc, bcc, subject, body
     }
 
+    /// Where a forward's attachment is while a send fetches it. One with no state has its bytes, or hasn't been
+    /// fetched yet.
+    enum AttachmentState: Equatable {
+        /// Its bytes are being fetched.
+        case fetching
+        /// Its bytes aren't on the phone and Gmail can't be reached.
+        case needsConnection
+        /// The fetch failed for another reason, such as Gmail no longer having it, or its file is gone.
+        case failed
+    }
+
     /// The draft's id: the mail's `Message-ID` is made from it.
     let id: UUID
     /// A reply or a forward, or nil for a new mail.
@@ -58,10 +74,19 @@ final class ComposeModel: Identifiable {
     var bcc: String { didSet { keep() } }
     var subject: String { didSet { keep() } }
     var body: String { didSet { keep() } }
+    /// The files attached, in the order they were added; a forward's original attachments first.
+    private(set) var attachments: [DraftAttachment] { didSet { keep() } }
+    /// The fetch state of each attachment a send is fetching or failed to fetch, by its id.
+    private(set) var attachmentStates: [UUID: AttachmentState] = [:]
+    /// The photos picked whose bytes are still loading, in the order picked, one row each. Send is off until every
+    /// one is attached or has failed.
+    private(set) var loadingPhotos: [UUID] = []
     private(set) var status: Status
 
     @ObservationIgnored private let sender: any MailSender
     @ObservationIgnored private let drafts: DraftStore
+    /// Where a forward's original attachments are fetched from.
+    @ObservationIgnored private let cache: any AttachmentCaching
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     /// A reply or forward as `ReplyRules` filled it in, before any change: it isn't worth keeping or asking about.
     /// Nil for a new mail and a kept draft, and from the first send on: a draft a send was tried with is kept, and
@@ -73,14 +98,20 @@ final class ComposeModel: Identifiable {
     @ObservationIgnored private let pickFrom: ([SendAsAddress]) -> String?
     /// True until `init` is done: the picker's first fill there is no change of Kyle's to keep.
     @ObservationIgnored private var isOpening = true
+    /// Set once the sheet is gone, by Discard, a close or sign-out: from then on nothing changes the mail or its
+    /// kept draft, so a photo that finishes loading later attaches nothing.
+    @ObservationIgnored private(set) var isClosed = false
+    /// The photo loads still out, one task per pick, by an id of the pick's own.
+    @ObservationIgnored private var photoLoads: [UUID: Task<Void, Never>] = [:]
 
     /// - Parameters:
     ///   - draft: the kept draft to carry on with, or nil for a new mail.
     ///   - prefilled: with no kept draft, a reply or forward as `ReplyRules` filled it in.
     ///   - pickFrom: for `prefilled`, its From rule; nil for the default address.
+    ///   - cache: fetches the bytes of a forward's original attachments.
     init(
-        store: MailStore, sender: any MailSender, drafts: DraftStore, draft: Draft? = nil, prefilled: Draft? = nil,
-        pickFrom: (([SendAsAddress]) -> String?)? = nil
+        store: MailStore, sender: any MailSender, drafts: DraftStore, cache: any AttachmentCaching,
+        draft: Draft? = nil, prefilled: Draft? = nil, pickFrom: (([SendAsAddress]) -> String?)? = nil
     ) {
         let isPrefilled = draft == nil && prefilled != nil
         let draft = draft ?? prefilled ?? Draft(id: UUID())
@@ -93,9 +124,11 @@ final class ComposeModel: Identifiable {
         bcc = draft.bcc
         subject = draft.subject
         body = draft.body
+        attachments = draft.attachments
         status = draft.unconfirmed ? .unconfirmed : .editing
         self.sender = sender
         self.drafts = drafts
+        self.cache = cache
         self.pickFrom = pickFrom ?? { addresses in (addresses.first(where: \.isDefault) ?? addresses.first)?.address }
         // Immediate: the picker is filled on the sheet's first frame, and again when a sync replaces the list.
         observation = MailStore.sendableAddressList.start(
@@ -159,18 +192,25 @@ final class ComposeModel: Identifiable {
     /// Whether the mail has anything written in it worth keeping: a reply or forward as it opened has not.
     var hasContent: Bool { !currentDraft.isEmpty && currentDraft != untouched }
 
+    /// Whether Cancel asks before closing: a photo still loading counts, so it is never dropped without a word.
+    var asksBeforeClosing: Bool { hasContent || !loadingPhotos.isEmpty }
+
+    /// What the keep-or-discard dialog says while a photo loads, as Keep Draft stops the load.
+    var keepDraftNote: String? { loadingPhotos.isEmpty ? nil : "A photo is still loading and won't be kept." }
+
     var isSending: Bool { status == .sending }
 
     /// Whether the fields can still change: not while sending, and not once the mail has gone or may have.
     var isEditable: Bool {
-        switch status {
+        guard !isClosed else { return false }
+        return switch status {
         case .editing, .failed: true
         case .sending, .unconfirmed, .sentFromAnother, .sent: false
         }
     }
 
     var canSend: Bool {
-        guard isEditable, pickedAddress != nil else { return false }
+        guard isEditable, pickedAddress != nil, loadingPhotos.isEmpty else { return false }
         let fields = [to, cc, bcc]
         return fields.contains { !Self.entries($0).isEmpty } && fields.allSatisfy { Self.invalidEntries($0).isEmpty }
     }
@@ -185,11 +225,177 @@ final class ComposeModel: Identifiable {
         }
     }
 
+    // MARK: Attachments
+
+    /// Attaches the file at `url`, such as one the file importer picked, by copying it beside the draft. A file
+    /// from outside the app's container is read under its security scope. Returns false, attaching nothing, when it
+    /// can't be read or the mail can't change.
+    @discardableResult
+    func attachFile(at url: URL) -> Bool {
+        guard isEditable else { return false }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let attachmentID = UUID()
+        do {
+            let size = try drafts.copyFile(at: url, as: attachmentID, draft: id)
+            let filename = url.lastPathComponent
+            attachments.append(DraftAttachment(
+                id: attachmentID, filename: filename, mimeType: Self.mimeType(forFilename: filename), size: size,
+                source: .file))
+            return true
+        } catch {
+            drafts.removeFile(of: attachmentID, draft: id)
+            Logger(subsystem: "dev.kylejs.pillar", category: "compose")
+                .error("couldn't attach a file: \(String(describing: error), privacy: .public)")
+            attachFailed()
+            return false
+        }
+    }
+
+    /// Attaches `data`, such as a photo the photo picker loaded, as `filename` of type `mimeType`, kept beside the
+    /// draft. Returns false, attaching nothing, when it can't be kept or the mail can't change.
+    @discardableResult
+    func attach(_ data: Data, filename: String, mimeType: String) -> Bool {
+        guard isEditable else { return false }
+        let attachmentID = UUID()
+        do {
+            try drafts.keepFile(data, as: attachmentID, draft: id)
+        } catch {
+            Logger(subsystem: "dev.kylejs.pillar", category: "compose")
+                .error("couldn't keep an attachment: \(String(describing: error), privacy: .public)")
+            attachFailed()
+            return false
+        }
+        attachments.append(DraftAttachment(
+            id: attachmentID, filename: filename, mimeType: mimeType, size: data.count, source: .file))
+        return true
+    }
+
+    /// A photo the photo picker returned: its type, and a load of its bytes, which can take seconds (a HEIC photo is
+    /// converted, and one kept in iCloud is downloaded first). Nil from `load` means it couldn't be loaded.
+    struct PickedPhoto: Sendable {
+        let type: UTType
+        let load: @Sendable () async -> Data?
+    }
+
+    /// Attaches the photos the photo picker returned, in order, each as its own row that shows it loading until its
+    /// bytes are kept beside the draft. Send is off while any is loading. A close or Discard stops the loads, and a
+    /// load that ends after one attaches nothing.
+    func attachPhotos(_ photos: [PickedPhoto]) {
+        guard isEditable, !photos.isEmpty else { return }
+        let ids = photos.map { _ in UUID() }
+        loadingPhotos += ids
+        let pick = UUID()
+        photoLoads[pick] = Task {
+            for (photoID, photo) in zip(ids, photos) {
+                let data = await photo.load()
+                // Closed meanwhile: `close()` has cleared the rows, and nothing may change the draft now.
+                guard !Task.isCancelled, !isClosed else { return }
+                loadingPhotos.removeAll { $0 == photoID }
+                if let data {
+                    let name = Self.photoFilename(type: photo.type, taken: attachments.map(\.filename))
+                    attach(data, filename: name, mimeType: photo.type.preferredMIMEType ?? "image/jpeg")
+                } else {
+                    attachFailed()
+                }
+            }
+            photoLoads[pick] = nil
+        }
+    }
+
+    /// Says that a picked file or photo couldn't be read, so nothing was attached.
+    func attachFailed() {
+        guard isEditable else { return }
+        status = .failed(Self.attachFailedMessage)
+    }
+
+    /// Removes an attachment, and the bytes kept for it. A forward sends without it.
+    func removeAttachment(_ attachmentID: UUID) {
+        guard isEditable, let index = attachments.firstIndex(where: { $0.id == attachmentID }) else { return }
+        let removed = attachments.remove(at: index)
+        let couldNotFetch = attachmentStates.removeValue(forKey: attachmentID) != nil
+        if removed.source == .file { drafts.removeFile(of: attachmentID, draft: id) }
+        // The send's message was about the attachments that couldn't be fetched: with the last of them gone, so is it.
+        if couldNotFetch, attachmentStates.isEmpty, case .failed = status {
+            status = .editing
+        }
+    }
+
+    #if DEBUG
+    /// Debug builds only, for UI tests and captures in the fake-data mode, which can't drive the system pickers:
+    /// attaches the next of two made-up files, a text file with a non-ASCII name and a PNG, in turn.
+    func attachTestFile() {
+        let fixtures: [(name: String, type: String, data: Data)] = [
+            ("Café notes.txt", "text/plain", Data("Made-up notes for the spring fair.\nStalls open at ten.\n".utf8)),
+            ("Hall plan.png", "image/png", FakeGmailServer.logo),
+        ]
+        let fixture = fixtures[attachments.count % fixtures.count]
+        attach(fixture.data, filename: fixture.name, mimeType: fixture.type)
+    }
+    #endif
+
+    /// What a photo's row says while its bytes load.
+    static let loadingPhotoDetail = "Loading…"
+
+    /// What the sheet says when a picked file or photo couldn't be read or kept. Nothing was attached.
+    static let attachFailedMessage = "That file couldn't be attached. Try picking it again."
+
+    /// What an attachment's row says under its name: its size, or how its fetch is going.
+    func detail(of attachment: DraftAttachment) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file)
+        return switch attachmentStates[attachment.id] {
+        case nil: size
+        case .fetching: "\(size), downloading…"
+        case .needsConnection: "Needs a connection to download"
+        case .failed: "Couldn't be downloaded"
+        }
+    }
+
+    /// The name a photo from the photo picker is attached as: `Photo.<extension>` for its type, numbered after the
+    /// first so no two attachments share a name.
+    static func photoFilename(type: UTType, taken: [String]) -> String {
+        let pathExtension = type.preferredFilenameExtension ?? "jpg"
+        var number = 1
+        while true {
+            let name = number == 1 ? "Photo.\(pathExtension)" : "Photo \(number).\(pathExtension)"
+            if !taken.contains(name) { return name }
+            number += 1
+        }
+    }
+
+    /// The MIME type a file is sent as, from its name's extension: `application/octet-stream` when the extension
+    /// names no known type.
+    static func mimeType(forFilename filename: String) -> String {
+        let pathExtension = (filename as NSString).pathExtension
+        guard !pathExtension.isEmpty, let type = UTType(filenameExtension: pathExtension) else {
+            return "application/octet-stream"
+        }
+        return type.preferredMIMEType ?? "application/octet-stream"
+    }
+
     /// Sends the mail once. Does nothing unless `canSend`, so a second tap while one send is out sends nothing.
+    ///
+    /// Before any request it refuses a mail certainly over Gmail's limit (`OutgoingMail.maxMessageBytes`). It then
+    /// fetches a forward's attachments not yet fetched, and refuses, sending nothing, when one can't be.
     func send() async {
         guard canSend, let picked = pickedAddress else { return }
         untouched = nil
+        let minimum = OutgoingMail.minimumEncodedSize(attachmentSizes: attachments.map(\.size), text: body)
+        guard minimum <= OutgoingMail.maxMessageBytes else {
+            status = .failed(Self.message(for: .tooLarge))
+            drafts.save(currentDraft)
+            return
+        }
         status = .sending
+        let files: [OutgoingAttachment]
+        do {
+            files = try await attachmentFiles()
+        } catch {
+            // Nothing has been sent, so the draft isn't marked unconfirmed.
+            status = .failed(Self.message(for: error))
+            drafts.save(currentDraft)
+            return
+        }
         // Kept as unconfirmed before the send goes out: if the app is killed meanwhile, Gmail may have the mail, so
         // the draft a relaunch finds can't be sent again.
         drafts.save(currentDraft)
@@ -198,8 +404,7 @@ final class ComposeModel: Identifiable {
             to: Self.entries(to).map { EmailAddress(address: $0) },
             cc: Self.entries(cc).map { EmailAddress(address: $0) },
             bcc: Self.entries(bcc).map { EmailAddress(address: $0) },
-            subject: subject, body: body,
-            // A forward's attachments go here once PILLAR-132 carries them.
+            subject: subject, body: body, attachments: files,
             inReplyTo: threading?.inReplyTo, references: threading?.references ?? [])
         do {
             let sent = try await sender.send(mail, threadID: threading?.threadID)
@@ -220,9 +425,19 @@ final class ComposeModel: Identifiable {
         }
     }
 
-    /// Deletes this mail's kept draft, for Cancel's "Discard Draft".
+    /// Deletes this mail's kept draft, for Cancel's "Discard Draft", and closes the mail.
     func discard() {
+        close()
         drafts.delete(id: id)
+    }
+
+    /// Closes the mail as its sheet goes, or at sign-out: stops the photo loads still out, and from then on nothing
+    /// changes the mail or its kept draft. A draft already kept stays as it is.
+    func close() {
+        isClosed = true
+        for load in photoLoads.values { load.cancel() }
+        photoLoads = [:]
+        loadingPhotos = []
     }
 
     /// What the sheet says when a send fails. Plain words; a refusal from Gmail names its status and reason codes,
@@ -252,6 +467,25 @@ final class ComposeModel: Identifiable {
         }
     }
 
+    /// Why a send's attachments couldn't all be fetched or read. Names no attachment: its row says which.
+    enum AttachmentFetchError: Error, Equatable {
+        /// One isn't on the phone and Gmail can't be reached.
+        case needsConnection
+        /// One couldn't be fetched or read for another reason.
+        case failed
+    }
+
+    /// What the sheet says when a send's attachments couldn't all be fetched or read. Nothing was sent.
+    static func message(for error: AttachmentFetchError) -> String {
+        switch error {
+        case .needsConnection:
+            "An attachment isn't on this iPhone yet, and there's no connection to download it, so nothing was sent. "
+                + "Tap Send again once you're online, or remove it to send without it."
+        case .failed:
+            "An attachment couldn't be downloaded from Gmail, so nothing was sent. Remove it to send without it."
+        }
+    }
+
     /// What the sheet says when Gmail sent the mail from another address than the one picked (FR-23).
     static func fromMismatchMessage(picked: String, sentFrom: String) -> String {
         "Sent, but Gmail sent it from \(sentFrom), not \(picked)."
@@ -265,7 +499,45 @@ final class ComposeModel: Identifiable {
 
     private var currentDraft: Draft {
         Draft(id: id, from: from, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
-              unconfirmed: status == .sending || status == .unconfirmed, kind: kind, threading: threading)
+              unconfirmed: status == .sending || status == .unconfirmed, kind: kind, threading: threading,
+              attachments: attachments)
+    }
+
+    /// The bytes of every attachment, in order, for the send. A forward's original attachment is fetched through
+    /// the cache, one at a time with its row showing it, and kept beside the draft from then on, so a send that
+    /// fails later doesn't need it fetched again. Every fetch is tried, so each row says how it went.
+    private func attachmentFiles() async throws(AttachmentFetchError) -> [OutgoingAttachment] {
+        var failure: AttachmentFetchError?
+        for attachment in attachments {
+            guard case .original(let messageID, let partID) = attachment.source else { continue }
+            attachmentStates[attachment.id] = .fetching
+            do {
+                let data = try await cache.contents(messageID: messageID, partID: partID)
+                try drafts.keepFile(data, as: attachment.id, draft: id)
+                if let index = attachments.firstIndex(where: { $0.id == attachment.id }) {
+                    attachments[index].source = .file
+                    attachments[index].size = data.count
+                }
+                attachmentStates[attachment.id] = nil
+            } catch is URLError, AccessTokenError.refreshUnavailable {
+                // As the thread's attachment list reads it (`AttachmentOpener`): Gmail can't be reached.
+                attachmentStates[attachment.id] = .needsConnection
+                failure = failure ?? .needsConnection
+            } catch {
+                attachmentStates[attachment.id] = .failed
+                failure = .failed
+            }
+        }
+        if let failure { throw failure }
+        var files: [OutgoingAttachment] = []
+        for attachment in attachments {
+            guard let data = try? drafts.fileData(of: attachment.id, draft: id) else {
+                attachmentStates[attachment.id] = .failed
+                throw .failed
+            }
+            files.append(OutgoingAttachment(filename: attachment.filename, mimeType: attachment.mimeType, data: data))
+        }
+        return files
     }
 
     private func addressesChanged(_ addresses: [SendAsAddress]) {
