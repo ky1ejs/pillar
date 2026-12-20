@@ -308,6 +308,106 @@ struct AttachmentCacheTests {
         #expect(FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
     }
 
+    /// The folder's message folders, which sign-out must leave none of.
+    private func messageFolders(in folder: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
+    }
+
+    /// FR-24, FR-27: a fetch whose bytes arrive after sign-out's cleanup (store erased, then `removeAllFiles()`)
+    /// writes nothing, so the previous account's bytes don't stay on the phone.
+    @Test func aFetchFinishingAfterSignOutLeavesNoFile() async throws {
+        let (gmail, store) = try await syncedMailbox()
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        gmail.clearCalls()
+        let cache = makeCache(gmail, store, folder)
+        let hold = gmail.hold("messages/m1/attachments/att-3")
+
+        let fetch = Task { try await cache.file(messageID: "m1", partID: "3") }
+        await hold.arrived()
+        try store.eraseAll()
+        try await cache.removeFilesOfDeletedMessages()
+        try await cache.removeAllFiles()
+        hold.open()
+
+        // The cancelled network fetch throws a URLError, which the cache reports as `CancellationError`.
+        await #expect(throws: CancellationError.self) { try await fetch.value }
+        #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "m1/3").path(percentEncoded: false)))
+        #expect(try messageFolders(in: folder).isEmpty)
+    }
+
+    /// FR-24, FR-27: a request joined to a network fetch that sign-out cancelled also throws `CancellationError`.
+    @Test func aRequestJoinedToACancelledNetworkFetchThrowsCancellationError() async throws {
+        let (gmail, store) = try await syncedMailbox()
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = makeCache(gmail, store, folder)
+        let joined = AsyncStream<Void>.makeStream()
+        await cache.setObserver(joinedRunningFetch: { joined.continuation.yield() })
+        let hold = gmail.hold("messages/m1/attachments/att-3")
+
+        let first = Task { try await cache.file(messageID: "m1", partID: "3") }
+        await hold.arrived()
+        let second = Task { try await cache.file(messageID: "m1", partID: "3") }
+        for await _ in joined.stream { break }
+        try await cache.removeAllFiles()
+        hold.open()
+
+        await #expect(throws: CancellationError.self) { try await first.value }
+        await #expect(throws: CancellationError.self) { try await second.value }
+    }
+
+    /// The same for a part served from the store's bytes, which needs no network: the cleanup runs after the fetch
+    /// has its bytes and before it writes.
+    @Test func anInlineFetchFinishingAfterSignOutLeavesNoFile() async throws {
+        let (gmail, store) = try await syncedMailbox()
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = makeCache(gmail, store, folder)
+        let arrived = AsyncStream<Void>.makeStream()
+        let proceed = AsyncStream<Void>.makeStream()
+        await cache.setObserver(beforeWrite: {
+            arrived.continuation.yield()
+            for await _ in proceed.stream { break }
+        })
+
+        let fetch = Task { try await cache.file(messageID: "m1", partID: "4") }
+        for await _ in arrived.stream { break }
+        try store.eraseAll()
+        try await cache.removeAllFiles()
+        proceed.continuation.yield()
+
+        await #expect(throws: CancellationError.self) { try await fetch.value }
+        #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "m1/4").path(percentEncoded: false)))
+        #expect(try messageFolders(in: folder).isEmpty)
+    }
+
+    /// A fetch that finishes after an ordinary cleanup, for a message the store still holds, writes its file and is
+    /// answered from disk next time. After sign-out the cache fetches again.
+    @Test func aFetchFinishingAfterAnOrdinaryCleanupStillWritesItsFile() async throws {
+        let (gmail, store) = try await syncedMailbox()
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        gmail.clearCalls()
+        let cache = makeCache(gmail, store, folder)
+        let hold = gmail.hold("messages/m1/attachments/att-3")
+
+        let fetch = Task { try await cache.file(messageID: "m1", partID: "3") }
+        await hold.arrived()
+        try await cache.removeFilesOfDeletedMessages()
+        hold.open()
+
+        let file = try await fetch.value
+        #expect(try Data(contentsOf: file) == pdfBytes)
+        #expect(try await cache.file(messageID: "m1", partID: "3") == file)
+        #expect(attachmentCalls(gmail).count == 1)
+
+        try await cache.removeAllFiles()
+        #expect(try messageFolders(in: folder).isEmpty)
+        #expect(try Data(contentsOf: try await cache.file(messageID: "m1", partID: "3")) == pdfBytes)
+        #expect(attachmentCalls(gmail).count == 2)
+    }
+
     @Test func theFakeServesTheBytesItIsGivenAndRecordsRequests() async throws {
         let fake = FakeAttachmentCache(bytes: ["m1": ["2": pngBytes]])
         #expect(try Data(contentsOf: try await fake.file(messageID: "m1", partID: "2")) == pngBytes)
@@ -315,5 +415,8 @@ struct AttachmentCacheTests {
         try await fake.removeFilesOfDeletedMessages()
         #expect(await fake.requests.map(\.partID) == ["2", "3"])
         #expect(await fake.cleanups == 1)
+        try await fake.removeAllFiles()
+        #expect(await fake.signOutCleanups == 1)
+        await #expect(throws: AttachmentError.partNotFound) { try await fake.file(messageID: "m1", partID: "2") }
     }
 }
