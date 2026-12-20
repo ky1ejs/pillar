@@ -7,14 +7,15 @@ import UniformTypeIdentifiers
 /// folder, hide itself, or show one type while being another.
 public enum AttachmentFileName {
     /// The name of an attachment whose filename is empty, or nothing but characters that are stripped.
-    public static let fallback = "Attachment"
+    static let fallback = "Attachment"
 
     /// The longest name, in UTF-8 bytes. File systems allow 255; this leaves room under it.
     static let maxBytes = 200
 
     /// `filename` as one safe path component:
     /// - path separators (`/`, `\`, `:`), control characters and invisible format characters (such as the
-    ///   right-to-left override that makes `exe.pdf` read `fdp.exe`) are stripped, then surrounding spaces and
+    ///   right-to-left override that makes `exe.pdf` read `fdp.exe`) are stripped, but not the joiners (U+200C,
+    ///   U+200D) that emoji and Persian or Indic names need, then surrounding spaces and
     ///   every leading dot, so the name is never `.`, `..`, a hidden file or a path;
     /// - an empty result is `fallback`;
     /// - when the part's MIME type is a known type and the name's extension isn't of that type (or it has none),
@@ -24,8 +25,8 @@ public enum AttachmentFileName {
     /// - a name longer than `maxBytes` is cut short before its extension.
     public static func safe(_ filename: String?, mimeType: String) -> String {
         let kept = (filename ?? "").unicodeScalars.filter { scalar in
-            !separators.contains(scalar) && ![.control, .format, .lineSeparator, .paragraphSeparator]
-                .contains(scalar.properties.generalCategory)
+            joiners.contains(scalar) || !separators.contains(scalar)
+                && ![.control, .format, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
         }
         var name = String(String.UnicodeScalarView(kept))
         repeat {
@@ -37,6 +38,7 @@ public enum AttachmentFileName {
     }
 
     private static let separators: Set<Unicode.Scalar> = ["/", "\\", ":"]
+    private static let joiners: Set<Unicode.Scalar> = ["\u{200C}", "\u{200D}"]
 
     private static func withTypeExtension(_ name: String, mimeType: String) -> String {
         guard let declared = UTType(mimeType: mimeType.lowercased()), !declared.isDynamic, declared != .data,

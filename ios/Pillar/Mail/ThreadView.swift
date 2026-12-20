@@ -9,8 +9,8 @@ import SwiftUI
 /// when its row is tapped.
 struct ThreadView: View {
     @State var model: ThreadModel
-    /// True only while an attachment's preview fully covers the thread, so a bug report's screenshot shows the
-    /// preview unmarked, as `MainView` does for Settings.
+    /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
+    /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
     @State private var previewCoversMail = false
     @Environment(\.mailIsCovered) private var coveredFromAbove
 
@@ -47,8 +47,11 @@ struct ThreadView: View {
         .accessibilityIdentifier(ID.view(model.threadID))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: Bindable(model.opener).preview) { preview in
+            // Black in a bug report's screenshot: the attachment is mail. The sheet sees the thread's own
+            // `mailIsCovered`, not `previewCoversMail`, so this mark stays on while the preview is up.
             QuickLookPreview(url: preview.url) { model.opener.preview = nil }
                 .ignoresSafeArea()
+                .redactedMail()
                 .onSheetCovering { previewCoversMail = $0 }
         }
         .onChange(of: model.opener.preview) { if model.opener.preview == nil { previewCoversMail = false } }

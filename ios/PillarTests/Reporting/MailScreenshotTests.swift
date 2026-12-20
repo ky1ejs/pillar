@@ -83,9 +83,9 @@ struct MailScreenshotTests {
         #expect(covered.longestBlackRun < 0.25, "The HTML thread stays black under a sheet")
     }
 
-    /// FR-27: an attachment's Quick Look preview covers the thread, so the thread sets `mailIsCovered` while it is
-    /// up and the shot shows the preview unmarked; once it goes, the thread is black again.
-    @Test func theThreadIsUnmarkedWhileAnAttachmentsPreviewCoversIt() async throws {
+    /// FR-27: an attachment's Quick Look preview is mail, so the shot is black over it while it is up, with the
+    /// thread under it unmarked (`mailIsCovered`) so its marks don't stand in; once it goes, the thread is black.
+    @Test func anAttachmentsPreviewIsBlackWhileItCoversTheThread() async throws {
         let cache = FakeAttachmentCache(bytes: ["m3": ["1": FakeGmailServer.logo]])
         let thread = ThreadModel(threadID: "t-garden", store: try Fixture.store(), attachments: cache)
         let item = try #require(thread.messages.first)
@@ -94,12 +94,14 @@ struct MailScreenshotTests {
         defer { screen.close() }
         let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
         #expect(shown.longestBlackRun > 0.5, "The thread isn't black")
+        #expect(shown.blackRows < 0.5, "The thread alone is black over half the screen, so can't tell the preview")
 
         await thread.opener.open(row)
         #expect(thread.opener.preview != nil)
-        let covered = try await screen.capture(until: { $0.longestBlackRun < 0.25 })
+        let covered = try await screen.capture(until: { $0.blackRows > 0.75 })
         Attachment.record(covered.data, named: "attachment-preview-capture.png")
-        #expect(covered.longestBlackRun < 0.25, "The thread stays black under the preview")
+        #expect(screen.window.rootViewController?.presentedViewController != nil, "The preview isn't up")
+        #expect(covered.blackRows > 0.75, "The preview isn't black: \(covered.blackRows) of its rows are")
 
         thread.opener.preview = nil
         let uncovered = try await screen.capture(until: { $0.longestBlackRun > 0.5 })

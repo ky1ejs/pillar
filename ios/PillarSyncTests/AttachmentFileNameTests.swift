@@ -47,6 +47,8 @@ struct AttachmentFileNameTests {
         #expect(AttachmentFileName.safe("agenda.pdf", mimeType: "application/pdf") == "agenda.pdf")
         #expect(AttachmentFileName.safe("archive.zip", mimeType: "application/octet-stream") == "archive.zip")
         #expect(AttachmentFileName.safe("tab\tname.txt", mimeType: "text/plain") == "tabname.txt")
+        #expect(AttachmentFileName.safe("👨\u{200D}👩.pdf", mimeType: "application/pdf") == "👨\u{200D}👩.pdf")
+        #expect(AttachmentFileName.safe("می\u{200C}خواهم.pdf", mimeType: "application/pdf") == "می\u{200C}خواهم.pdf")
     }
 
     /// A very long name is cut short before its extension, below the file system's 255-byte limit.
