@@ -6,8 +6,8 @@ import Foundation
 /// mode. Every person in them is made up, on example.com.
 ///
 /// Each is a file in `Mail/OddMail/`, copied into the Debug app only (`project.yml`), except the long mail, which
-/// is built here so no 1 MB file is in git. The files' bodies are base64url, as Gmail sends them; each one's
-/// subject repeats its note.
+/// is built here so no 1 MB file is in git, and the two layout mails (17 and 18), built here so their markup reads
+/// as it is. The files' bodies are base64url, as Gmail sends them; each one's subject repeats its note.
 enum OddMail {
     struct Fixture: Sendable, Hashable, CustomStringConvertible {
         let number: Int
@@ -44,11 +44,22 @@ enum OddMail {
         Fixture(number: 14, file: "odd-mail-14-no-html-tags", note: "HTML with no html, head or body tag"),
         Fixture(number: 15, file: "odd-mail-15-inline-image-only", note: "the only body is an inline image"),
         Fixture(number: 16, file: "odd-mail-16-wide-table", note: "a table 900 pixels wide, wider than the screen"),
+        Fixture(number: 17, file: nil,
+                note: "a notification laid out in tables, styled from its head, with a comment before its doctype"),
+        Fixture(number: 18, file: nil, note: "plain HTML with links, and no font, colour or style of its own"),
     ]
 
     /// The fixture's `messages.get` JSON.
     static func message(_ fixture: Fixture) throws -> [String: Any] {
-        guard let file = fixture.file else { return longMail(fixture) }
+        guard let file = fixture.file else {
+            switch fixture.number {
+            case 17: return built(fixture, html: notification, from: "Example Builds <builds@example.com>",
+                                  date: "1796148000000", image: notificationImage)
+            case 18: return built(fixture, html: plainNotification, from: "Ada Fernsby <notify@example.com>",
+                                  date: "1796155200000")
+            default: return longMail(fixture)
+            }
+        }
         guard let url = Bundle.main.url(forResource: file, withExtension: "json") else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: file])
         }
@@ -63,6 +74,99 @@ enum OddMail {
         guard id.hasPrefix("att-odd-") else { return nil }
         return id.hasSuffix("-badge") || id.hasSuffix("-photo")
             ? FakeGmailServer.logo : Data("Made-up attachment \(id).\n".utf8)
+    }
+
+    /// Mail 17's banner: a `cid:` image, declared 560 by 168 (the fake's logo's shape), so its box can be held at
+    /// that shape, scaled to the cell, before it loads.
+    static let notificationImage = "badge.odd-17@example.com"
+
+    /// Mail 17: shaped like a typical notification mail. A centred table layout no wider than 600 pixels, styled by
+    /// a `<style>` block in its head: padding on the content cell, margins on the heading and the paragraphs, a
+    /// banner with a declared width and height. Its footer's paragraphs keep WebKit's own margins. A comment comes
+    /// before its doctype, as a mail template leaves one, which HTML's parser allows: the mail is in standards mode.
+    static let notification = """
+        <!-- Made-up notification template, version 3 -->
+        <!DOCTYPE html>
+        <html lang="en"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Build 12 is ready</title>
+        <style>
+        body { margin: 0; padding: 0; background: #f2f2f5; }
+        .content { padding: 24px 28px; background: #ffffff; }
+        .content h1 { margin: 20px 0 12px; font: bold 22px/28px Helvetica, Arial, sans-serif; color: #1d1d1f; }
+        .content p { margin: 0 0 14px; font: 15px/22px Helvetica, Arial, sans-serif; color: #1d1d1f; }
+        .footer { padding: 4px 28px 24px; font: 12px/16px Helvetica, Arial, sans-serif; color: #6e6e73; }
+        </style></head>
+        <body>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center">
+        <table role="presentation" width="100%" style="max-width:600px" cellpadding="0" cellspacing="0" border="0">
+        <tr><td class="content" id="content">
+        <img id="banner" src="cid:\(notificationImage)" width="560" height="168" alt="Example Builds">
+        <h1 id="heading">Build 12 of Hollow Lane is ready to test</h1>
+        <p id="first">Build 12 of the Hollow Lane app is ready for you to install and test.</p>
+        <p id="second">Open the Example Builds app on your phone to install it. It stays available for 90 days.</p>
+        <p id="third">Thanks for testing, the Hollow Lane team</p>
+        </td></tr>
+        <tr><td class="footer">
+        <p id="footer-first">You're getting this because you test Hollow Lane builds.</p>
+        <p id="footer-second">Example Builds, 1 Example Way, Exampletown</p>
+        </td></tr></table>
+        </td></tr></table>
+        </body></html>
+        """
+
+    /// Mail 18: shaped like a code host's notification mail. Plain HTML with no doctype, no font, no colour and no
+    /// style block, a few links, and one link its sender coloured.
+    static let plainNotification = """
+        <p id="first">Ada Fernsby commented on issue 7, "The map tiles load slowly".</p>
+        <p id="second">I see it on the first load only. After that the tiles come from the cache.</p>
+        <p style="font-size:small;color:#666666">&mdash;<br>
+        <a id="link" href="https://code.example.com/hollow-lane/app/issues/7">View it on Example Code</a>, or
+        <a id="coloured" style="color:#666666" href="https://code.example.com/settings/notifications">unsubscribe</a>.
+        </p>
+        """
+
+    /// A fixture built here: `html` as its one HTML part, and with `image`, a `cid:` image part beside it, as
+    /// multipart/related. The image's bytes are the fake's logo (`attachment(_:)`).
+    private static func built(_ fixture: Fixture, html: String, from: String, date: String, image: String? = nil)
+        -> [String: Any] {
+        let data = Data(html.utf8)
+        let subject = "Odd mail: " + fixture.note
+        let text: [String: Any] = [
+            "partId": image == nil ? "" : "0", "mimeType": "text/html", "filename": "",
+            "headers": [["name": "Content-Type", "value": "text/html; charset=UTF-8"]],
+            "body": ["size": data.count, "data": base64URL(data)],
+        ]
+        var headers = [
+            ["name": "From", "value": from],
+            ["name": "To", "value": "Sam Tester <sam@example.com>"],
+            ["name": "Subject", "value": subject],
+            ["name": "Message-ID", "value": "<\(fixture.messageID)@mail.example.com>"],
+        ]
+        var payload = text
+        if let image {
+            headers.append(["name": "Content-Type", "value": "multipart/related; boundary=\"rel-\(fixture.number)\""])
+            payload = [
+                "partId": "", "mimeType": "multipart/related", "filename": "", "headers": headers,
+                "body": ["size": 0],
+                "parts": [text, [
+                    "partId": "1", "mimeType": "image/png", "filename": "badge.png",
+                    "headers": [
+                        ["name": "Content-Type", "value": "image/png; name=\"badge.png\""],
+                        ["name": "Content-Disposition", "value": "inline; filename=\"badge.png\""],
+                        ["name": "Content-ID", "value": "<\(image)>"],
+                    ],
+                    "body": ["size": FakeGmailServer.logo.count, "attachmentId": "att-odd-\(fixture.number)-badge"],
+                ] as [String: Any]],
+            ]
+        } else {
+            payload["headers"] = headers + [["name": "Content-Type", "value": "text/html; charset=UTF-8"]]
+        }
+        return [
+            "id": fixture.messageID, "threadId": fixture.threadID, "labelIds": ["INBOX"],
+            "snippet": fixture.note, "sizeEstimate": data.count, "historyId": "2000", "internalDate": date,
+            "payload": payload,
+        ]
     }
 
     /// Mail 13: a newsletter of about 1 MB of HTML, most of it inline styles as such mail carries, with an element
