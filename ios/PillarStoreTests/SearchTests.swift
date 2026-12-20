@@ -385,7 +385,7 @@ struct SearchFillTests {
     }
 
     /// A store written at v5 with `count` inbox messages, one per thread, each with a newsletter-style HTML body of
-    /// about 12 KB: a style sheet, nested layout tables, links, images and entities, as most bulk mail is. Message
+    /// about 10 KB: a style sheet, nested layout tables, links, images and entities, as most bulk mail is. Message
     /// `n` is `m<n>` in thread `t<n>`, and its body holds the word `issue<n>`.
     private func writeLargeV5Store(at url: URL, count: Int) throws {
         let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
@@ -431,8 +431,8 @@ struct SearchFillTests {
     }
 
     /// Opening a store that owes the index for 5,000 HTML mails parses no HTML and indexes no message: the
-    /// migration only records the fill as owed, so it finishes within the bound. Measured on the mac studio's
-    /// simulator: see the PR. Indexing these in the migration, as v6 did, took several seconds.
+    /// migration only records the fill as owed, so it finishes within the bound. It took about 9 ms on the mac
+    /// studio's simulator (PILLAR-149).
     @Test func migratingAStoreOf5000HTMLMailsIndexesNothingAndFinishesWithin500ms() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
