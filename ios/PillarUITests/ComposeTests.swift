@@ -85,19 +85,14 @@ final class ComposeTests: XCTestCase {
         type(app, "Are we still on for Friday?", into: "compose-body")
     }
 
-    /// The sheet's Send button, scrolled into view. With the body focused and the form scrolled under the keyboard,
-    /// iOS can hide the sheet's whole navigation bar, Cancel and Send with it, until the form is scrolled back to its
-    /// top. CI's runner shows it (runs 50584090246 and 50588686456): its simulator's languages give text taller
-    /// lines, so the form scrolls further, and a simulator with Thai among its languages does the same here. Kyle
-    /// would scroll up to find Send, and so does the test. If Send still isn't there, the test attaches what the
-    /// sheet holds, so a failure says why.
+    /// The sheet's Send button, which must be on screen as it is, with no scrolling: the sheet's bar never scrolls
+    /// away (`ComposeView.header`), and a test that scrolled to find Send would hide that bug if it came back. If
+    /// Send isn't there, the test attaches what the sheet holds, so a failure says why.
     @MainActor
-    private func sendButton(_ app: XCUIApplication) -> XCUIElement {
+    private func sendButton(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let send = app.buttons["compose-send"]
-        for _ in 0..<3 where !send.waitForExistence(timeout: 2) {
-            element(app, "compose-view").swipeDown()
-        }
-        if !send.exists {
+        let onScreen = send.appears(within: 2) && send.isHittable
+        if !onScreen {
             let fields = ["compose-to", "compose-cc", "compose-bcc", "compose-subject", "compose-body"].map { id in
                 let field = app.textFields[id].exists ? app.textFields[id] : app.textViews[id]
                 return "\(id): exists \(field.exists), value \(String(describing: field.value))"
@@ -108,6 +103,7 @@ final class ComposeTests: XCTestCase {
             add(state)
             screenshot(app, "compose-without-send")
         }
+        XCTAssertTrue(onScreen, "Send isn't on screen", file: file, line: line)
         return send
     }
 
@@ -151,7 +147,6 @@ final class ComposeTests: XCTestCase {
         screenshot(app, "compose-filled")
 
         let send = sendButton(app)
-        XCTAssertTrue(send.exists, "No Send button for a complete mail")
         XCTAssertTrue(send.holds(NSPredicate(format: "isEnabled == true"), within: 10), "Send is off for a complete mail")
         send.tap()
         XCTAssertTrue(element(app, "compose-view").disappears(within: 15), "The sheet didn't close after the send")
@@ -160,6 +155,34 @@ final class ComposeTests: XCTestCase {
         openCompose(app)
         XCTAssertFalse(app.buttons["Continue Draft"].exists, "The sent mail is offered as a draft")
         app.buttons["compose-cancel"].tap()
+    }
+
+    /// FR-24: Send and Cancel stay on screen, with no scrolling, while the body is typed at larger text sizes:
+    /// Extra Extra Large, the slider's second step above the default, and an accessibility size. Each size is its own
+    /// launch, since UIKit reads the size from the launch arguments; the last is ended so later tests start at the
+    /// default size.
+    @MainActor
+    func testFR24SendAndCancelStayWhileTypingAtLargeTextSizes() {
+        defer { SharedApp.endLaunch() }
+        for size in ["UICTContentSizeCategoryXXL", "UICTContentSizeCategoryAccessibilityL"] {
+            SharedApp.endLaunch()
+            let app = SharedApp.launch(auth: "signed-in", gmail: "fixture",
+                                       arguments: ["-UIPreferredContentSizeCategoryName", size])
+            XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The inbox didn't show at \(size)")
+            XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed at \(size)")
+            openCompose(app)
+            fill(app)
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "The keyboard went at \(size)")
+            screenshot(app, "compose-typing-\(size)")
+            let cancel = app.buttons["compose-cancel"]
+            XCTAssertTrue(sendButton(app).isHittable, "Send isn't on screen while typing at \(size)")
+            XCTAssertTrue(cancel.exists && cancel.isHittable, "Cancel isn't on screen while typing at \(size)")
+            cancel.tap()
+            let discard = app.buttons["Discard Draft"]
+            XCTAssertTrue(discard.appears(within: 5), "Cancel didn't offer to discard the draft at \(size)")
+            discard.tap()
+            XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
+        }
     }
 
     /// Gmail's refusal keeps the sheet and its text, and says so.

@@ -10,6 +10,8 @@ struct ComposeView: View {
     let onClose: () -> Void
     @State private var asksToKeep = false
     @FocusState private var isTyping: Bool
+    /// The field names' column, which grows with the text size so "Subject" never wraps.
+    @ScaledMetric(relativeTo: .body) private var labelWidth = 64
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -28,7 +30,15 @@ struct ComposeView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            // The sheet's own bar, outside the form, rather than a navigation bar: with the body focused and text
+            // larger than the default (an English iPhone at Extra Extra Large), iOS hid a navigation bar's title and
+            // buttons once the form scrolled under the keyboard, and swiping the sheet away is off once it has text,
+            // so the reader was left with no Send and no way out. Only the form scrolls; this bar stays.
+            header
+                .background(Color(uiColor: .systemGroupedBackground))
+                .zIndex(1) // over the form, whose rows can scroll up under the bar's edge
+            Divider()
             Form {
                 // At the top, so the keyboard never hides it.
                 if let message = model.statusMessage {
@@ -60,9 +70,6 @@ struct ComposeView: View {
             }
             .disabled(!model.isEditable)
             .accessibilityIdentifier(ID.view)
-            .navigationTitle("New Mail")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbar }
             .confirmationDialog("Keep this mail as a draft?", isPresented: $asksToKeep, titleVisibility: .visible) {
                 Button("Keep Draft") { onClose() }
                 Button("Discard Draft", role: .destructive) {
@@ -71,37 +78,54 @@ struct ComposeView: View {
                 }
             }
         }
+        .background(Color(uiColor: .systemGroupedBackground))
         // The sheet's own fields are mail: mark them, whatever covers the inbox under it.
         .environment(\.mailIsCovered, false)
         .interactiveDismissDisabled(model.hasContent || model.isSending)
         .onChange(of: model.status) { if model.status == .sent { onClose() } }
     }
 
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            if case .sentFromAnother = model.status {
-                Button("Done", action: onClose)
-                    .accessibilityIdentifier(ID.cancel)
-            } else {
-                Button("Cancel", action: cancel)
-                    .accessibilityIdentifier(ID.cancel)
-                    .disabled(model.isSending)
-            }
+    /// Cancel, the title and Send, in a bar that never scrolls.
+    private var header: some View {
+        HStack {
+            leadingButton.fixedSize()
+            Text("New Mail")
+                .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .frame(maxWidth: .infinity)
+                .accessibilityAddTraits(.isHeader)
+            trailingButton.fixedSize()
         }
-        ToolbarItem(placement: .confirmationAction) {
-            if model.isSending {
-                ProgressView()
-                    .accessibilityLabel("Sending")
-                    .accessibilityIdentifier(ID.sending)
-            } else {
-                Button("Send") {
-                    // The keyboard goes, so the sheet's message and toolbar show whatever the send answers.
-                    isTyping = false
-                    Task { await model.send() }
-                }
-                    .disabled(!model.canSend)
-                    .accessibilityIdentifier(ID.send)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+    }
+
+    @ViewBuilder private var leadingButton: some View {
+        if case .sentFromAnother = model.status {
+            Button("Done", action: onClose)
+                .accessibilityIdentifier(ID.cancel)
+        } else {
+            Button("Cancel", action: cancel)
+                .accessibilityIdentifier(ID.cancel)
+                .disabled(model.isSending)
+        }
+    }
+
+    @ViewBuilder private var trailingButton: some View {
+        if model.isSending {
+            ProgressView()
+                .accessibilityLabel("Sending")
+                .accessibilityIdentifier(ID.sending)
+        } else {
+            Button("Send") {
+                // The keyboard goes, so the sheet's message shows whatever the send answers.
+                isTyping = false
+                Task { await model.send() }
             }
+            .bold()
+            .disabled(!model.canSend)
+            .accessibilityIdentifier(ID.send)
         }
     }
 
@@ -164,7 +188,7 @@ struct ComposeView: View {
         HStack(alignment: .firstTextBaseline) {
             Text(label)
                 .foregroundStyle(.secondary)
-                .frame(width: 64, alignment: .leading)
+                .frame(width: labelWidth, alignment: .leading)
                 .accessibilityHidden(true)
             field()
         }

@@ -20,14 +20,16 @@ enum SharedApp {
 
     /// Launches the app afresh on these fakes; later tests share the launch. `gmail` is a fake Gmail mode
     /// (`FakeGmailServer`), nil for the app's own choice (`fixture`); `keepStore` keeps the store an earlier launch or
-    /// scenario left.
+    /// scenario left; `arguments` go after the app's own, such as a text size for UIKit. A launch with arguments
+    /// should be ended (`endLaunch()`) when its test is done, so the next test doesn't share it.
     @discardableResult
-    static func launch(auth: String, service: String = "ok", gmail: String? = nil, keepStore: Bool = false)
-        -> XCUIApplication {
+    static func launch(auth: String, service: String = "ok", gmail: String? = nil, keepStore: Bool = false,
+                       arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [uiTestsArgument, "--pillar-fake-auth=\(auth)", "--pillar-fake-service=\(service)"]
             + (gmail.map { ["--pillar-fake-gmail=\($0)"] } ?? [])
             + (keepStore ? ["--pillar-keep-store"] : [])
+            + arguments
         app.launch()
         self.app = app
         switches = 0
