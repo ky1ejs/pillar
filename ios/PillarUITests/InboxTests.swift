@@ -102,9 +102,14 @@ final class InboxTests: XCTestCase {
         image.tap()
         let preview = element(app, "attachment-preview")
         XCTAssertTrue(preview.appears(within: 10), "Quick Look didn't open")
-        XCTAssertTrue(app.navigationBars.staticTexts["voucher.png"].appears(within: 10),
-                      "Quick Look isn't titled with the file's name")
+        let title = preview.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "voucher")).firstMatch
+        let titled = title.appears(within: 10)
+        // The image itself, which Quick Look shows once it has read the file.
+        let shown = preview.images.firstMatch.appears(within: 10)
         screenshot(app, "attachment-preview")
+        XCTAssertTrue(titled, "Quick Look isn't titled with the file's name: \(preview.debugDescription)")
+        XCTAssertTrue(shown, "Quick Look shows no image: \(preview.debugDescription)")
         app.buttons["Done"].tap()
         XCTAssertTrue(image.appears(within: 10), "The thread isn't back once the preview closed")
     }

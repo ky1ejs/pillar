@@ -7,11 +7,6 @@ import UniformTypeIdentifiers
 /// One attachment of a message as its list shows it (FR-27): its safe filename, a readable size and an icon for
 /// its type.
 struct AttachmentRow: Identifiable, Hashable, Sendable {
-    struct ID: Hashable, Sendable {
-        var messageID: String
-        var partID: String
-    }
-
     let messageID: String
     let partID: String
     /// The name the mail gave it, made safe (`AttachmentFileName.safe`): what the row and Quick Look show.
@@ -22,7 +17,8 @@ struct AttachmentRow: Identifiable, Hashable, Sendable {
     /// In bytes, as Gmail reports it.
     let size: Int
 
-    var id: ID { ID(messageID: messageID, partID: partID) }
+    /// Message id and part id: a part id is unique only within its message.
+    var id: [String] { [messageID, partID] }
 
     /// The size as the Files app writes it, such as "12 KB".
     var sizeText: String { ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file) }
