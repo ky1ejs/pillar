@@ -1,5 +1,7 @@
 import PillarStore
 import SwiftUI
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// Where a tapped inbox row leads: the thread with this id (FR-18).
 struct ThreadRoute: Hashable {
@@ -23,11 +25,13 @@ struct InboxView: View {
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
     @State private var launchToInbox = ""
     @FocusState private var searchFieldFocused: Bool
-    @State private var pressedThreads: [InboxThread]?
-    @GestureState private var isPressingRow = false
-    @State private var pressedThreadID: String?
-    @State private var touchMoved = false
+    @State private var pressedRow: PressedRow?
     @State private var selectedRoute: ThreadRoute?
+
+    private struct PressedRow {
+        let route: ThreadRoute
+        let threads: [InboxThread]
+    }
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -91,8 +95,9 @@ struct InboxView: View {
             }
             // Keep the hit target in place until the finger lifts. Stable IDs keep the route correct, but a
             // live reorder can move the native list cell out from under a touch and cancel its selection.
-            ForEach(pressedThreads ?? mail.threads) { thread in
-                Button { selectedRoute = ThreadRoute(threadID: thread.id) } label: {
+            ForEach(pressedRow?.threads ?? mail.threads) { thread in
+                let route = ThreadRoute(threadID: thread.id)
+                Button { selectedRoute = route } label: {
                     HStack(spacing: 8) {
                         // Black in a bug report's screenshot: senders, subject and snippet are mail.
                         InboxRow(thread: thread).redactedMail()
@@ -105,7 +110,18 @@ struct InboxView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier(ID.row(thread.id))
-                .simultaneousGesture(rowTouch(thread.id))
+                .overlay {
+                    InboxRowTouch {
+                        guard pressedRow == nil else { return false }
+                        pressedRow = PressedRow(route: route, threads: mail.threads)
+                        return true
+                    } onFinish: { tapped in
+                        guard pressedRow?.route == route else { return }
+                        if tapped { selectedRoute = route }
+                        pressedRow = nil
+                    }
+                    .accessibilityHidden(true)
+                }
             }
         }
         .listStyle(.plain)
@@ -114,13 +130,6 @@ struct InboxView: View {
         // For the UI test that reports the launch time.
         .accessibilityValue(launchToInbox)
         #endif
-        .onChange(of: isPressingRow) {
-            guard !isPressingRow else { return }
-            // GestureState resets on cancellation too, so a scroll or interrupted touch releases the snapshot.
-            DispatchQueue.main.async {
-                if !isPressingRow { releaseTouch() }
-            }
-        }
         .onAppear(perform: markLaunch)
         .onChange(of: mail.threads.isEmpty) { markLaunch() }
         .overlay { placeholder }
@@ -133,31 +142,6 @@ struct InboxView: View {
                 threadID: route.threadID, store: mail.store, attachments: mail.attachments,
                 fetcher: route.fromSearch ? mail.threadFetcher : nil),
             remoteImageCache: mail.remoteImageCache, onReply: onReply)
-    }
-
-    /// Capture identity when the finger goes down, and activate only that ID when it lifts. The list's native
-    /// cell-selection callback can be cancelled by an observed store update while a touch is in flight.
-    private func rowTouch(_ threadID: String) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($isPressingRow) { _, pressing, _ in pressing = true }
-            .onChanged { value in
-                if pressedThreadID == nil {
-                    pressedThreadID = threadID
-                    pressedThreads = mail.threads
-                    touchMoved = false
-                }
-                if abs(value.translation.width) > 10 || abs(value.translation.height) > 10 { touchMoved = true }
-            }
-            .onEnded { _ in
-                if !touchMoved, let pressedThreadID { selectedRoute = ThreadRoute(threadID: pressedThreadID) }
-                releaseTouch()
-            }
-    }
-
-    private func releaseTouch() {
-        pressedThreads = nil
-        pressedThreadID = nil
-        touchMoved = false
     }
 
     /// NFR-1: the first time threads show, time the launch.
@@ -197,6 +181,86 @@ struct InboxView: View {
             Button("Give Pillar Access to Gmail") { Task { await onGrantAccess() } }
                 .accessibilityIdentifier(ID.grantAccess)
         }
+    }
+}
+
+/// The row's Button handles accessibility and keyboard activation. Direct touches are observed on its
+/// overlay so the pressed row survives an observation without taking the scroll view's pan gesture.
+private struct InboxRowTouch: UIViewRepresentable {
+    let onBegin: () -> Bool
+    let onFinish: (Bool) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let touch = RowTouchRecognizer()
+        touch.cancelsTouchesInView = false
+        touch.delaysTouchesBegan = false
+        touch.delaysTouchesEnded = false
+        view.addGestureRecognizer(touch)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        guard let touch = view.gestureRecognizers?.first as? RowTouchRecognizer else { return }
+        touch.onBegin = onBegin
+        touch.onFinish = onFinish
+    }
+}
+
+private final class RowTouchRecognizer: UIGestureRecognizer {
+    var onBegin: (() -> Bool)?
+    var onFinish: ((Bool) -> Void)?
+    private var activeTouch: UITouch?
+    private var origin = CGPoint.zero
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard activeTouch == nil, touches.count == 1, let touch = touches.first,
+              onBegin?() == true else {
+            finish(tapped: false)
+            return
+        }
+        activeTouch = touch
+        origin = touch.location(in: nil)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let activeTouch, touches.contains(activeTouch), !isNearOrigin(activeTouch) else { return }
+        finish(tapped: false)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        let inside = view.map { $0.bounds.contains(activeTouch.location(in: $0)) } ?? false
+        finish(tapped: inside && isNearOrigin(activeTouch))
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        finish(tapped: false)
+    }
+
+    override func reset() {
+        if activeTouch != nil {
+            activeTouch = nil
+            onFinish?(false)
+        }
+        super.reset()
+    }
+
+    private func isNearOrigin(_ touch: UITouch) -> Bool {
+        // Window coordinates keep scrolling from masking the distance the finger has travelled.
+        let point = touch.location(in: nil)
+        return hypot(point.x - origin.x, point.y - origin.y) <= 10
+    }
+
+    private func finish(tapped: Bool) {
+        if activeTouch != nil {
+            activeTouch = nil
+            onFinish?(tapped)
+        }
+        state = tapped ? .recognized : .failed
     }
 }
 
