@@ -64,8 +64,8 @@ enum MailHTML {
     /// prototypes, so a mail's `id` or `name` can't stand in for anything it uses.
     static let heldImages = """
         (() => {
-          const images = Reflect.get(Document.prototype, 'images', document);
-          if (!images) { return; }
+          const images = Array.from(Reflect.get(Document.prototype, 'images', document));
+          if (!images.length) { return; }
           const attribute = (node, name) => Element.prototype.getAttribute.call(node, name);
           const pixels = (value) => {
             const match = /^\\s*(\\d+(?:\\.\\d+)?)(?:px)?\\s*$/i.exec(value || '');
@@ -79,9 +79,21 @@ enum MailHTML {
             Element.prototype.removeAttribute.call(image, 'width');
             return auto;
           };
-          // Box writes can change which sender rules match the next image (for example, img[style] + img).
-          // Batch only when the sender's sheets can affect paint alone. Skip the app's own first sheet.
+          // Only plain, explicitly sized images in the body flow share a measurement pass. A nested
+          // image can depend on a table or another containing block whose size changes after a write.
+          // Inline styles or sender layout rules can also make an earlier write change the next box.
           const canBatch = () => {
+            const body = Reflect.get(Document.prototype, 'body', document);
+            if (Document.prototype.querySelector.call(document, '[style]')) { return false; }
+            // With no inline styles, images without a height attribute get no writes, including the load hold.
+            if (!images.filter(image => attribute(image, 'height') !== null).every(image =>
+              Reflect.get(Node.prototype, 'parentNode', image) === body
+              && attribute(image, 'align') === null && attribute(image, 'hidden') === null
+              && /^[1-9][0-9]*$/.test(attribute(image, 'width'))
+              && /^[1-9][0-9]*$/.test(attribute(image, 'height'))
+            )) { return false; }
+            // A write can change selector matches (img[style] + img). Allow only paint declarations.
+            // Skip the app's own first sheet.
             const sheets = Reflect.get(Document.prototype, 'styleSheets', document);
             const paint = new Set([
               'color', 'background-image', 'background-color', 'background-position', 'background-size',
@@ -102,7 +114,7 @@ enum MailHTML {
           const write = (change) => {
             if (batch) { apply.push(change); } else { change(); }
           };
-          for (const image of Array.from(images)) {
+          for (const image of images) {
             const style = Reflect.get(HTMLElement.prototype, 'style', image);
             const computed = getComputedStyle(image);
             const inlineHeight = style.getPropertyValue('height');

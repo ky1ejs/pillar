@@ -1277,6 +1277,24 @@ extension MailWebPageTests {
         #expect(try await page.evaluate("document.images[1].style.height") == "")
     }
 
+    /// Decision 0068: measure a positioned image after sizing the image that sets its containing block's height.
+    @Test func sizingAnImageKeepsTheHeightOfAPositionedImage() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        host.show(page.webView)
+        try await page.load("""
+            <div style="position:relative;width:400px">
+              <img style="display:block;width:800px;height:150px">
+              <img style="position:absolute;top:0;left:0;width:800px;height:100px;max-height:100%">
+            </div>
+            """)
+        let height = "index => parseFloat(getComputedStyle(document.images[index]).height).toFixed(1)"
+        #expect(try await page.evaluate("(\(height))(0)") == "75.0")
+        #expect(try await page.evaluate("(\(height))(1)") == "75.0")
+        #expect(try await page.evaluate("document.images[1].style.height") == "100px")
+    }
+
     /// FR-27: a mail that sets no font shows in the system font, and one that sets its own keeps it: mail 18 as it
     /// is and with a `<style>` setting Georgia on its body, and mail 17's Helvetica on its paragraphs.
     @Test func aMailWithNoFontShowsInTheSystemFont() async throws {
