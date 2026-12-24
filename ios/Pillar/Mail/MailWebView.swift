@@ -482,11 +482,13 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         // never reach it.
         controller.addUserScript(WKUserScript(
             source: MailHTML.heldImages, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        #if DEBUG
         if !checks {
             controller.addUserScript(WKUserScript(
                 source: MailHeight.parsedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true,
                 in: .defaultClient))
         }
+        #endif
         await withCheckedContinuation { continuation in
             loading.append(continuation)
             webView.loadHTMLString(MailHTML.document(html), baseURL: nil)
