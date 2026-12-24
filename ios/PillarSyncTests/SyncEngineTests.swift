@@ -343,6 +343,35 @@ struct SyncEngineTests {
         #expect(calls(gmail, "messages/batchModify") == 0)
     }
 
+    @Test(arguments: [400, 404])
+    func deletedLabelReplaySettlesTheEditAndContinuesSync(status: Int) async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        gmail.createLabel("Label_1", name: "Deleted")
+        gmail.createLabel("Label_2", name: "Kept")
+        try await engine.sync()
+        _ = try store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_1", add: true)
+        _ = try store.setLabel(threadID: "t2", accountID: "fixture", labelID: "Label_2", add: true)
+        gmail.fail("messages/batchModify", with: [400])
+        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        #expect(try store.pendingArchives(accountID: "fixture").count == 2)
+
+        gmail.deleteLabel("Label_1")
+        gmail.fail("messages/batchModify", with: [status])
+        gmail.add("m-new", thread: "t3", minutes: 30)
+
+        #expect(try await engine.sync() == .incremental)
+        await engine.waitForArchiveDelivery()
+        #expect(calls(gmail, "messages/batchModify") == 3)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.userLabels().map(\.id) == ["Label_2"])
+        let remote = try await gmail.client().thread(id: "t2")
+        #expect(remote.messages?.first?.labelIds?.contains("Label_2") == true)
+        let messages = try await store.reader.read { db in try MailStore.fetchThreadMessages("t3", db) }
+        #expect(messages.contains { $0.id == "m-new" })
+    }
+
     @Test func latestLabelIntentSurvivesAnEarlierRequestWithLostResponse() async throws {
         let (gmail, store, _) = setUp()
         let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })

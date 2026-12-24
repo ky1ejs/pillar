@@ -272,7 +272,15 @@ public actor SyncEngine {
         let removed = add ? [] : [labelID]
         do {
             try await client.batchModify(messageIDs: edits.flatMap(\.messageIDs), addLabelIDs: added, removeLabelIDs: removed)
-        } catch GmailError.notFound where labelID != Label.inboxID || add {
+        } catch let error as GmailError {
+            if !Label.isSystemID(labelID), error.status == 400 || error == .notFound,
+               !(try await client.labels()).contains(where: { $0.id == labelID }) {
+                try Task.checkCancellation()
+                // Settle the overlay through a fresh thread read and refresh the catalog after history.
+                labelsOwed = true
+                return
+            }
+            guard error == .notFound, labelID != Label.inboxID || add else { throw error }
             // A removed message can make the batch fail. Check each target thread and apply to the survivors.
             for edit in edits {
                 let threads = try await fetchThreads([edit.threadID], format: .metadata)
