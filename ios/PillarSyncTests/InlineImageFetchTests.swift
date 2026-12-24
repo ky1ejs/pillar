@@ -85,13 +85,16 @@ struct InlineImageFetchTests {
         }
     }
 
-    @Test func syncFetchesNamedGenericImagesOnlyFromValidReferences() async throws {
+    @Test func syncFetchesDirectGenericImagesAndLeavesResponsiveCandidatesOnDemand() async throws {
         try await atUserInitiatedPriority {
             let folder = try temporaryFolder()
             defer { try? FileManager.default.removeItem(at: folder) }
             let gmail = FakeGmail()
             gmail.add("m1", thread: "t1", minutes: 1, html: """
-                <picture><source srcset="cid:logo@mail.example.com 1x"><img></picture>
+                <img src="cid:logo@mail.example.com">
+                <template><img srcset="cid:template@mail.example.com 1x"></template>
+                <picture><source srcset="cid:first@mail.example.com 1x"><source srcset="cid:shadowed@mail.example.com 1x"><img></picture>
+                <img srcset="cid:first@mail.example.com 1x, cid:duplicate@mail.example.com 1x">
                 <img data-src="cid:hidden@mail.example.com">
                 <img src="cid:agenda@mail.example.com">
                 <img srcset="cid:bad-descriptor@mail.example.com garbage">
@@ -108,6 +111,7 @@ struct InlineImageFetchTests {
                 image("5", "bad-descriptor"),
                 image("6", "video-source"),
                 image("7", "media"), image("8", "type"), image("9", "text"),
+                image("10", "template"), image("11", "first"), image("12", "shadowed"), image("13", "duplicate"),
             ])
             let store = try MailStore.inMemory()
             let (engine, _) = engine(gmail, store, folder)

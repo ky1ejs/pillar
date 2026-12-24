@@ -10,11 +10,12 @@ public enum InlineImages {
     /// The parts the message's HTML body can show inline: each image candidate with a Content-ID that a `cid:` image
     /// reference in a `text/html` body part names, in the message's order. Any other part, such as a PDF an
     /// `<a href="cid:">` links, is listed as an attachment, whatever its `Content-Disposition` says. A message with
-    /// no HTML body shows none. The web view includes conditional sources so it can serve the one WebKit selects.
-    public static func shownInline(in parts: [MessagePart], includingConditionalSources: Bool = false) -> [MessagePart] {
+    /// no HTML body shows none. Only the web view includes responsive candidates. WebKit selects which to request,
+    /// so candidate-only parts keep their attachment rows and sync does not fetch or pin them ahead of time.
+    public static func shownInline(in parts: [MessagePart], includingResponsiveCandidates: Bool = false) -> [MessagePart] {
         let bodies = parts.filter(isHTMLBody)
         let named = Set(bodies.compactMap(\.text).flatMap {
-            referencedContentIDs($0, includingConditionalSources: includingConditionalSources)
+            referencedContentIDs($0, includingResponsiveCandidates: includingResponsiveCandidates)
         }.map(normalized))
         guard !named.isEmpty else { return [] }
         return parts.filter { part in
@@ -83,7 +84,7 @@ public enum InlineImages {
         pattern: #"\A-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z"#)
 
     /// The Content-IDs named by actual attributes or CSS URLs in body markup.
-    private static func referencedContentIDs(_ markup: String, includingConditionalSources: Bool) -> [String] {
+    private static func referencedContentIDs(_ markup: String, includingResponsiveCandidates: Bool) -> [String] {
         let html = textMarkup.stringByReplacingMatches(
             in: markup, range: NSRange(markup.startIndex..., in: markup), withTemplate: "$2$4 ")
         let range = NSRange(html.startIndex..., in: html)
@@ -105,12 +106,13 @@ public enum InlineImages {
 
             let attributes = imageAttributes(in: markup)
             references += attributes.direct
+            guard includingResponsiveCandidates else { continue }
             if name == "img" {
                 references += sourceURLs(attributes.sourceSet)
             }
             // Sources participate only for a later sibling img with the same picture parent.
             if let parent = picture.indices.last, picture[parent].name == "picture" {
-                if name == "source", includingConditionalSources || !attributes.isConditional {
+                if name == "source" {
                     picture[parent].sources += sourceURLs(attributes.sourceSet)
                 } else if name == "img" {
                     references += picture[parent].sources
@@ -124,7 +126,7 @@ public enum InlineImages {
         return (references + styles).compactMap(contentID(fromReference:))
     }
 
-    private static func imageAttributes(in markup: String) -> (direct: [String], sourceSet: String, isConditional: Bool) {
+    private static func imageAttributes(in markup: String) -> (direct: [String], sourceSet: String) {
         var seen: Set<String> = []
         var direct: [String] = []
         var sourceSet = ""
@@ -139,7 +141,7 @@ public enum InlineImages {
                 direct.append(decoded.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }
-        return (direct, sourceSet, seen.contains("media") || seen.contains("type"))
+        return (direct, sourceSet)
     }
 
     private static func value(at group: Int, in match: NSTextCheckingResult, text: String) -> String? {

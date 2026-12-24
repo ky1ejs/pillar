@@ -52,7 +52,8 @@ struct InlineImagesTests {
         #"<img src="cid:LOGO.1@Mail.Example.com">"#,
     ])
     func everyWayMarkupNamesAPart(markup: String) {
-        #expect(shown([Self.html(markup), Self.logo, Self.photo]) == ["2"])
+        #expect(InlineImages.shownInline(in: [Self.html(markup), Self.logo, Self.photo],
+                                        includingResponsiveCandidates: true).map(\.partID) == ["2"])
     }
 
     /// A part with a Content-ID that no `cid:` link names, even one marked inline, is an attachment; so is a part
@@ -93,7 +94,8 @@ struct InlineImagesTests {
     func onlyImageReferencesToImagePartsShowInline(markup: String) {
         let linkedPDF = MessagePart(partID: "4", mimeType: "application/pdf", filename: "agenda.pdf",
                                     attachmentID: "att-4", size: 10, contentID: "agenda@mail.example.com")
-        #expect(shown([Self.html(markup), Self.logo, linkedPDF]).isEmpty)
+        #expect(InlineImages.shownInline(in: [Self.html(markup), Self.logo, linkedPDF],
+                                        includingResponsiveCandidates: true).isEmpty)
     }
 
     /// Several parts, named in any order and more than once, come back once each in the message's order; a part

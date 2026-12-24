@@ -100,15 +100,18 @@ struct MailImagesTests {
 
     @Test(arguments: [
         ("<img id='logo'src='CID_URL'>", true, false),
-        ("<img id='logo'srcset='CID_URL 1x'>", true, false),
-        ("<picture><source srcset='CID_URL 1x'><img id='logo'></picture>", true, false),
+        ("<img id='logo'srcset='CID_URL 1x'>", true, true),
+        ("<picture><source srcset='CID_URL 1x'><img id='logo'></picture>", true, true),
         ("<video><source srcset='CID_URL 1x'></video><img id='logo'>", false, true),
         ("<picture><source media='not all' srcset='CID_URL 1x'><img id='logo'></picture>", false, true),
         ("<picture><source type='text/plain' srcset='CID_URL 1x'><img id='logo'></picture>", false, true),
         ("<textarea><img srcset='CID_URL 1x'></textarea><img id='logo'>", false, true),
         ("<picture><source type='image/png' srcset='CID_URL 1x'><img id='logo'></picture>", true, true),
+        ("<template><img srcset='CID_URL 1x'></template><img id='logo'>", false, true),
+        ("<picture><source srcset='cid:first@example.com 1x'><source srcset='CID_URL 1x'><img id='logo'></picture>", false, true),
+        ("<img id='logo' srcset='cid:first@example.com 1x, CID_URL 1x'>", false, true),
     ])
-    func webKitLoadsCIDImagesAndKeepsConditionalAttachments(markup: String, shows: Bool, keepsRow: Bool) async throws {
+    func webKitLoadsSelectedCIDImagesAndKeepsResponsiveAttachments(markup: String, shows: Bool, keepsRow: Bool) async throws {
         let url = "cid:\(InlineFixture.contentID)"
         let html = markup.replacingOccurrences(of: "CID_URL", with: url)
         var parts = InlineFixture.parts
@@ -120,15 +123,17 @@ struct MailImagesTests {
         host.show(page.webView)
         try await page.load(html)
 
-        #expect(try await page.run("document.getElementById('logo').currentSrc") == (shows ? url : ""))
+        let current = markup.contains("cid:first@example.com") ? "cid:first@example.com" : ""
+        #expect(try await page.run("document.getElementById('logo').currentSrc") == (shows ? url : current))
         #expect(try await page.logoSize() == (shows ? "160x48" : "0x0"))
         #expect(await cache.fetches == (shows ? 1 : 0))
         #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID)
             == (keepsRow ? ["2", "3"] : ["3"]))
     }
 
-    @Test func aGenericPartNamedBySrcsetShowsOnlyIfItsBytesMatchTheImageType() async throws {
-        let html = "<p id='t'>Hello</p><img id='logo' srcset='cid:\(InlineFixture.contentID) 1x'>"
+    @Test(arguments: ["src", "srcset"])
+    func aGenericPartShowsOnlyIfItsBytesMatchTheImageType(attribute: String) async throws {
+        let html = "<p id='t'>Hello</p><img id='logo' \(attribute)='cid:\(InlineFixture.contentID)'>"
         var parts = InlineFixture.parts
         parts[0].text = html
         parts[1].mimeType = "application/octet-stream"
@@ -141,7 +146,7 @@ struct MailImagesTests {
         host.show(page.webView)
         try await page.load(html)
         #expect(try await page.logoSize() == "160x48")
-        #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID) == ["3"])
+        #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID) == (attribute == "src" ? ["3"] : ["2", "3"]))
 
         let invalidBytes = Data("<html>Not an image</html>".utf8)
         parts[1].inlineData = invalidBytes

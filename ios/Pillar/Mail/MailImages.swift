@@ -16,7 +16,7 @@ struct MailImages: Sendable {
 
     init(messageID: String, parts: [MessagePart], cache: any AttachmentCaching) {
         self.messageID = messageID
-        self.parts = InlineImages.shownInline(in: parts, includingConditionalSources: true)
+        self.parts = InlineImages.shownInline(in: parts, includingResponsiveCandidates: true)
         self.cache = cache
     }
 
