@@ -54,7 +54,8 @@ struct InboxView: View {
 
         var title: String { self == .archive ? "Archive" : "Move to Trash" }
         var icon: String { self == .archive ? "archivebox" : "trash" }
-        var tint: Color { self == .archive ? .accentColor : .red }
+        var tint: Color { self == .archive ? Theme.tintFill : Theme.error }
+        var foreground: Color { self == .archive ? Theme.onTint : .white }
     }
 
     /// Accessibility identifiers the UI tests find these by.
@@ -124,7 +125,7 @@ struct InboxView: View {
                 // Over cached mail the note stands in for the placeholder, so it carries the placeholder's action.
                 if offersGmailAccess { grantAccessButton }
             }
-            // A reorder or a banner can move the touched row. Hold the source layout until the push covers it.
+            // A reorder or banner can move the touched row. Hold its layout through the swipe or the thread push.
             ForEach(threads) { thread in
                 let route = ThreadRoute(threadID: thread.id)
                 let offset = pressedRow?.route == route ? swipeOffset : 0
@@ -137,18 +138,20 @@ struct InboxView: View {
                             .foregroundStyle(.tertiary)
                             .accessibilityHidden(true)
                     }
-                    .background(Theme.background)
+                    .background(offset == 0 ? .clear : Theme.background)
                     .offset(x: offset)
-                    .background(alignment: offset > 0 ? .leading : .trailing) {
+                    .background {
                         if offset != 0 {
                             let action = RowAction(offset: offset)
                             SwiftUI.Label(action.title, systemImage: action.icon)
                                 .labelStyle(.iconOnly)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(action.foreground)
                                 .frame(width: min(abs(offset), 76))
                                 .frame(maxHeight: .infinity)
                                 .frame(maxWidth: .infinity, alignment: offset > 0 ? .leading : .trailing)
                                 .background(action.tint)
+                                // Swipe directions are physical, including with a right-to-left interface.
+                                .environment(\.layoutDirection, .leftToRight)
                                 .accessibilityHidden(true)
                         }
                     }
@@ -178,11 +181,9 @@ struct InboxView: View {
                         guard pressedRow?.route == route else { return }
                         swipeOffset = 0
                         #if DEBUG
-                        if result.isActivation {
-                            if FakeGmailServer.holdsHistoryUntilInboxTouch {
-                                let order = mail.threads.map(\.id).joined(separator: ",")
-                                inboxTouchRelease = ";release-order=\(order);release-sync-error=\(mail.syncNote != nil)"
-                            }
+                        if result.isActivation, FakeGmailServer.holdsHistoryUntilInboxTouch {
+                            let order = mail.threads.map(\.id).joined(separator: ",")
+                            inboxTouchRelease = ";release-order=\(order);release-sync-error=\(mail.syncNote != nil)"
                         }
                         #endif
                         switch result {
@@ -417,12 +418,11 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let activeTouch, touches.contains(activeTouch) else { return }
         let movement = displacement(activeTouch)
-        if isSwiping {
-            let completesSwipe = abs(movement.dx) >= 76 && abs(movement.dx) > 2 * abs(movement.dy)
-            finish(completesSwipe ? .swipe(movement.dx) : .cancelled)
+        if abs(movement.dx) >= 76, abs(movement.dx) > 2 * abs(movement.dy) {
+            finish(.swipe(movement.dx))
         } else {
             let inside = view.map { $0.bounds.contains(activeTouch.location(in: $0)) } ?? false
-            finish(inside && hypot(movement.dx, movement.dy) <= 10 ? .tap : .cancelled)
+            finish(!isSwiping && inside && hypot(movement.dx, movement.dy) <= 10 ? .tap : .cancelled)
         }
     }
 
