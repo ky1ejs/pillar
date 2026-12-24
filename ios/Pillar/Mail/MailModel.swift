@@ -9,6 +9,8 @@ import os
 protocol MailSyncing: Sendable {
     @discardableResult func sync() async throws -> SyncEngine.Outcome
     /// Stops a running sync before its next store write.
+    func cancelSync() async
+    /// Stops sync and archive delivery for account teardown.
     func cancel() async
     func archive(threadID: String, accountID: String) async throws
 }

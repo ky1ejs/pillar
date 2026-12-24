@@ -44,6 +44,32 @@ struct SyncEngineTests {
         #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
     }
 
+    @Test func cancellingSyncLeavesBothArchiveDeliveriesRunning() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        let first = gmail.hold("messages/batchModify")
+        let history = gmail.hold("history")
+        defer {
+            first.open()
+            history.open()
+        }
+
+        let sync = Task { try await engine.sync() }
+        await history.arrived()
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await first.arrived()
+        try await engine.archive(threadID: "t2", accountID: "fixture")
+
+        await engine.cancelSync()
+        history.open()
+        await #expect(throws: CancellationError.self) { try await sync.value }
+        first.open()
+        await engine.waitForArchiveDelivery()
+
+        #expect(calls(gmail, "messages/batchModify") == 2)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
     @Test func anOfflineArchiveStaysQueuedAndADownstreamWriteKeepsItOutOfTheInbox() async throws {
         let (gmail, store, engine) = setUp()
         _ = try await engine.sync()

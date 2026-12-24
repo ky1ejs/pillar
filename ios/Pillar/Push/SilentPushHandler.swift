@@ -36,7 +36,7 @@ struct SilentPushHandler {
                 Self.log.error("silent push ran out of time (sync started: \(answer.syncStarted, privacy: .public))")
                 // A sync that is running is stopped, so its pass doesn't go on past the answer. A sync that failed or
                 // finished on its own never reaches here: the engine is shared, and a pass someone else asked may follow.
-                if answer.syncStarted { await syncer.cancel() }
+                if answer.syncStarted { await syncer.cancelSync() }
                 answer.resume(.failed)
             }
             answer.timer = timer

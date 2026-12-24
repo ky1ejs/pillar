@@ -185,15 +185,20 @@ public actor SyncEngine {
     }
     #endif
 
+    /// Stops work for account teardown, leaving unacknowledged archives in the store until it is erased.
+    public func cancel() {
+        archiveWorker?.cancel()
+        archiveWorker = nil
+        immediateArchives.removeAll()
+        cancelSync()
+    }
+
     /// Stops the running sync before its next store write, and fails every call waiting on it with
     /// `CancellationError`. The store keeps the pages already applied, with the history id or full sync progress
     /// they stored. A `sync()` made after this starts a new pass, which continues from what the store holds. It also
     /// stops the pass that decodes stored mail again, which keeps the batches it stored (decision 0064), and the fetch
     /// ahead of inline images, which starts no more fetches (decision 0071).
-    public func cancel() {
-        archiveWorker?.cancel()
-        archiveWorker = nil
-        immediateArchives.removeAll()
+    public func cancelSync() {
         sendAsRefresh?.task.cancel()
         redecode?.task.cancel()
         redecode = nil

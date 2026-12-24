@@ -13,6 +13,7 @@ struct ThreadArchiveAction: Equatable, Sendable {
     @MainActor func callAsFunction(_ threadID: String) async throws {
         guard let accountID = auth.mailAccountID else { throw CancellationError() }
         try await mail.syncer.archive(threadID: threadID, accountID: accountID)
+        await mail.search.refreshInboxResults()
     }
 }
 
