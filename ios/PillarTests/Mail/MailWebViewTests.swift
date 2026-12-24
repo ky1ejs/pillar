@@ -544,6 +544,39 @@ struct MailWebPageTests {
         #expect(fetcher.asked == [URL(string: "https://www.example.com/logo.png")!])
     }
 
+    /// FR-25: re-opening a page reads the image from disk, even when the fetcher is offline.
+    @Test func remoteImagesAreCachedAcrossPages() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "RemoteImages-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fetcher = ServedImages(logoPNG)
+        let host = try Host()
+        defer { host.close() }
+        let html = """
+            <img id="pixel" src="https://www.example.com/open.gif" width="1" height="1">
+            <img id="logo" src="https://www.example.com/logo.png">
+            """
+        let url = URL(string: "https://www.example.com/logo.png")!
+        let pixel = URL(string: "https://www.example.com/open.gif")!
+        let cache = RemoteImageCache(folder: folder)
+        let first = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: fetcher, remoteImageCache: cache)
+        host.show(first.webView)
+        try await first.load(html)
+        #expect(fetcher.asked == [url])
+        #expect(await cache.image(at: pixel, generation: cache.generation) == nil)
+        let offline = ServedImages(logoPNG, offline: true)
+        // Open a new cache instance too, proving that the bytes really are on disk.
+        let restarted = RemoteImageCache(folder: folder)
+        let second = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: offline,
+                                 remoteImageCache: restarted)
+        host.show(second.webView)
+        try await second.load(html)
+        #expect(offline.asked.isEmpty)
+        #expect(try await second.evaluate("""
+            (() => { const i = document.getElementById('logo'); const box = i.getBoundingClientRect();
+              return box.width + 'x' + box.height; })()
+            """) == "160x48")
+    }
+
     /// FR-25: after the content process ends, the mail loads again and is checked again, with new tokens; the last
     /// load's tokens no longer work.
     @Test func aReloadIssuesNewTokens() async throws {
@@ -1438,15 +1471,18 @@ private final class PixelListener: Sendable {
 private final class ServedImages: RemoteImageFetching {
     private let bytes: Data
     private let log = Mutex<[URL]>([])
+    private let offline: Bool
 
-    init(_ bytes: Data) {
+    init(_ bytes: Data, offline: Bool = false) {
         self.bytes = bytes
+        self.offline = offline
     }
 
     var asked: [URL] { log.withLock { $0 } }
 
     func image(at url: URL, trackers: TrackerHosts) async throws -> (data: Data, mimeType: String) {
         log.withLock { $0.append(url) }
+        if offline { throw URLError(.notConnectedToInternet) }
         return (bytes, "image/png")
     }
 }
