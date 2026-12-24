@@ -320,8 +320,13 @@ final class FakeGmail: @unchecked Sendable {
         }
     }
 
+    /// Holds the next call to `path`.
+    func hold(_ path: String) -> Hold {
+        hold(path, skipping: 0)
+    }
+
     /// Holds a call to `path` after `skipping` earlier ones. It is recorded, then waits unanswered until `open()`.
-    func hold(_ path: String, skipping: Int = 0) -> Hold {
+    func hold(_ path: String, skipping: Int) -> Hold {
         let hold = Hold()
         locked { holds[path] = (skipping, hold) }
         return hold
