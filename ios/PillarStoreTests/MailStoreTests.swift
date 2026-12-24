@@ -757,32 +757,112 @@ struct ArchiveOutboxTests {
         #expect(try store.pendingArchives(accountID: accountID) == [queued])
     }
 
+    @Test func upgradingV8PreservesCachedMailAndMakesItArchivable() throws {
+        let url = try makeStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try Schema.migrator.migrate(queue, upTo: Schema.v8)
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO thread (id, subject, isInInbox, messageCount) VALUES ('t1', 'Lunch', 1, 1);
+                INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                    toAddresses, ccAddresses, replyToAddresses)
+                VALUES ('m1', 't1', 0, 'Lunch plans', 'Lunch', 'Ada Fernsby', 'ada@example.com', '[]', '[]', '[]');
+                INSERT INTO messageLabel (messageId, labelId) VALUES ('m1', 'INBOX');
+                INSERT INTO messagePart (messageId, partId, position, mimeType, text, size)
+                VALUES ('m1', '0', 0, 'text/plain', 'Lunch plans', 11);
+                INSERT INTO syncState (id, historyId) VALUES (1, '42');
+                """)
+        }
+        try queue.close()
+
+        let accountID = "fixture-account"
+        let archiveID: String
+        do {
+            let upgraded = try MailStore(url: url)
+            #expect(try upgraded.inboxThreadIDs() == ["t1"])
+            #expect(try upgraded.threadRows(ids: ["t1"]).map(\.subject) == ["Lunch"])
+            #expect(try upgraded.pendingArchives(accountID: accountID).isEmpty)
+            archiveID = try #require(try upgraded.archive(threadID: "t1", accountID: accountID))
+        }
+
+        let reopened = try MailStore(url: url)
+        #expect(try reopened.inboxThreadIDs().isEmpty)
+        #expect(try reopened.threadRows(ids: ["t1"]).map(\.subject) == ["Lunch"])
+        #expect(try reopened.bodyParts(messageID: "m1").map(\.text) == ["Lunch plans"])
+        #expect(try reopened.historyID() == "42")
+        let queued = try reopened.pendingArchives(accountID: accountID)
+        #expect(queued.map(\.id) == [archiveID])
+        #expect(queued.map(\.messageIDs) == [["m1"]])
+    }
+
     @Test func archiveRollsBackAfterTheOutboxInsertAndLabelRemoval() throws {
         let url = try makeStoreURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try MailStore(url: url)
-        try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))
-        let injector = try DatabaseQueue(path: url.path(percentEncoded: false))
-        try injector.write { db in
-            try db.execute(sql: """
-                CREATE TRIGGER rejectArchive BEFORE UPDATE OF isInInbox ON thread WHEN NEW.isInInbox = 0
-                BEGIN SELECT RAISE(ABORT, 'injected archive failure'); END
-                """)
+        let accountID = "fixture-account"
+        do {
+            let store = try MailStore(url: url)
+            try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))
+            let injector = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try injector.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER rejectArchive BEFORE UPDATE OF isInInbox ON thread WHEN NEW.isInInbox = 0
+                    BEGIN SELECT RAISE(ABORT, 'injected archive failure'); END
+                    """)
+            }
+
+            #expect(throws: DatabaseError.self) {
+                try store.archive(threadID: "t1", accountID: accountID)
+            }
+            try injector.write { try $0.execute(sql: "DROP TRIGGER rejectArchive") }
+            try injector.close()
         }
 
-        #expect(throws: DatabaseError.self) {
-            try store.archive(threadID: "t1", accountID: "fixture-account")
-        }
-
-        #expect(try store.pendingArchives(accountID: "fixture-account").isEmpty)
-        #expect(try store.inboxThreadIDs() == ["t1"])
-        let label = try store.reader.read { db in
-            try String.fetchOne(db, sql: "SELECT labelId FROM messageLabel WHERE messageId = 'm1'")
-        }
-        #expect(label == Label.inboxID)
+        let reopened = try MailStore(url: url)
+        #expect(try reopened.pendingArchives(accountID: accountID).isEmpty)
+        #expect(try reopened.inboxThreadIDs() == ["t1"])
+        #expect(try reopened.inboxMessageIDs(among: ["m1"]) == ["m1"])
+        let archiveID = try #require(try reopened.archive(threadID: "t1", accountID: accountID))
+        #expect(try reopened.pendingArchives(accountID: accountID).map(\.id) == [archiveID])
+        #expect(try reopened.inboxThreadIDs().isEmpty)
     }
 
-    @Test func archiveTargetsAndOrderSurviveReopenAndEraseClearsTheAccount() throws {
+    @Test func competingArchiveAndSyncKeepLocalIntentAfterReopen() async throws {
+        let url = try makeStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let accountID = "fixture-account"
+        let original = Fixtures.message("m1", thread: "t1", minutes: 0)
+        let snapshot = SyncBatch(messages: [original], historyID: "42")
+        let archiveID: String
+        do {
+            let store = try MailStore(url: url)
+            try store.apply(SyncBatch(messages: [original], historyID: "41"))
+
+            // Whichever transaction reaches SQLite first, sync must preserve both the archive and the cursor.
+            async let archive = store.archive(threadID: "t1", accountID: accountID)
+            async let sync: Void = store.apply(snapshot)
+            let (id, _) = try await (archive, sync)
+            archiveID = try #require(id)
+            #expect(try store.inboxThreadIDs().isEmpty)
+            #expect(try store.historyID() == "42")
+
+            // Force both forms of stale INBOX write after the archive, independent of the scheduling above.
+            try store.apply(SyncBatch(messages: [original], labelChanges: [
+                LabelChange(messageID: "m1", added: [Label.inboxID, Label.unreadID]),
+            ], historyID: "43"))
+        }
+
+        let reopened = try MailStore(url: url)
+        #expect(try reopened.inboxThreadIDs().isEmpty)
+        #expect(try reopened.inboxMessageIDs(among: ["m1"]).isEmpty)
+        #expect(try reopened.threadRows(ids: ["t1"]).first?.isUnread == true)
+        #expect(try reopened.historyID() == "43")
+        let queued = try reopened.pendingArchives(accountID: accountID)
+        #expect(queued.map(\.id) == [archiveID])
+        #expect(queued.map(\.messageIDs) == [["m1"]])
+    }
+
+    @Test func archiveTargetsAndOrderSurviveReopen() throws {
         let url = try makeStoreURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let accountID = "fixture-account"
@@ -817,10 +897,44 @@ struct ArchiveOutboxTests {
         #expect(Set(archives.map(\.id)).count == 3)
         #expect(try reopened.pendingArchives(accountID: otherAccountID).map(\.messageIDs) == [["m3"]])
         #expect(try reopened.inboxThreadIDs().isEmpty)
+    }
 
-        try reopened.eraseAll()
+    @Test func erasingMailClearsQueuedAndDeliveredArchivesAfterReopen() throws {
+        let url = try makeStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let accountID = "fixture-account"
+        let nextAccountID = "other-fixture-account"
+        let reusedMessage = Fixtures.message("m1", thread: "t1", minutes: 0)
+        let deliveredID: String
+        do {
+            let store = try MailStore(url: url)
+            try store.apply(SyncBatch(messages: [
+                reusedMessage, Fixtures.message("m2", thread: "t2", minutes: 1),
+            ], historyID: "42", fullSync: .listed(
+                FullSyncProgress(startHistoryID: "42", pageToken: "page-2"), threadIDs: ["t1"]
+            )))
+            deliveredID = try #require(try store.archive(threadID: "t1", accountID: accountID))
+            try store.markArchiveDelivered(id: deliveredID, accountID: accountID)
+            try store.archive(threadID: "t2", accountID: accountID)
+            #expect(try store.deliveredArchives().map(\.id) == [deliveredID])
+            #expect(try store.pendingArchives(accountID: accountID).map(\.messageIDs) == [["m2"]])
+            #expect(try store.pendingArchives(accountID: nextAccountID).isEmpty)
+            try store.eraseAll()
+        }
+
+        let reopened = try MailStore(url: url)
         #expect(try reopened.pendingArchives(accountID: accountID).isEmpty)
-        #expect(try reopened.pendingArchives(accountID: otherAccountID).isEmpty)
+        #expect(try reopened.deliveredArchives().isEmpty)
+        #expect(try reopened.threadRows(ids: ["t1", "t2"]).isEmpty)
+        #expect(try reopened.historyID() == nil)
+        #expect(try reopened.fullSyncProgress() == nil)
+        #expect(try !reopened.hasSynced())
+
+        try reopened.apply(SyncBatch(messages: [reusedMessage]))
+        #expect(try reopened.inboxThreadIDs() == ["t1"])
+        let nextArchiveID = try #require(try reopened.archive(threadID: "t1", accountID: nextAccountID))
+        #expect(try reopened.pendingArchives(accountID: nextAccountID).map(\.id) == [nextArchiveID])
+        #expect(try reopened.pendingArchives(accountID: accountID).isEmpty)
     }
 
     private func makeStoreURL() throws -> URL {
