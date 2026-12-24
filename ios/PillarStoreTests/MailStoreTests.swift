@@ -727,7 +727,10 @@ struct ArchiveOutboxTests {
 
         #expect(try await inbox.next()?.map(\.id) == ["t2"])
         let queued = try #require(store.pendingArchives(accountID: accountID).first)
-        #expect(queued.threadID == "t1")
+        let archivedThreadID = try await store.reader.read { db in
+            try String.fetchOne(db, sql: "SELECT threadId FROM outbox WHERE id = ?", arguments: [queued.id])
+        }
+        #expect(archivedThreadID == "t1")
         #expect(queued.messageIDs == ["first", "later"])
         #expect(try store.threadRows(ids: ["t1"]).first?.messageCount == 3)
         var thread = MailStore.threadMessages(id: "t1").values(in: store.reader).makeAsyncIterator()
@@ -792,7 +795,11 @@ struct ArchiveOutboxTests {
         let reopened = try MailStore(url: url)
         let archives = try reopened.pendingArchives(accountID: accountID)
         #expect(archives == beforeReopen)
-        #expect(archives.map(\.threadID) == ["t2", "t1", "t2"])
+        let archivedThreadIDs = try reopened.reader.read { db in
+            try String.fetchAll(db, sql: "SELECT threadId FROM outbox WHERE accountId = ? ORDER BY sequence",
+                                arguments: [accountID])
+        }
+        #expect(archivedThreadIDs == ["t2", "t1", "t2"])
         #expect(archives.map(\.messageIDs) == [["m2"], ["m1"], ["new"]])
         #expect(Set(archives.map(\.id)).count == 3)
         #expect(try reopened.pendingArchives(accountID: otherAccountID).map(\.messageIDs) == [["m3"]])
