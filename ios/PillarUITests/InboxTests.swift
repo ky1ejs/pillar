@@ -230,6 +230,7 @@ final class InboxTests: XCTestCase {
         SharedApp.releaseGmail(after: 1)
         garden.press(forDuration: 5)
         XCTAssertTrue(element(app, "thread-t-garden").appears(within: 10), "The row under the finger changed identity")
+        screenshot(app, "touched-garden-opened-during-sync")
         let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
         XCTAssertTrue(back.appears(within: 5))
         back.tap()
@@ -246,6 +247,25 @@ final class InboxTests: XCTestCase {
             XCTAssertTrue(element(app, "thread-\(id)").appears(within: 10), "Wrong thread for \(id)")
             back.tap()
         }
+    }
+
+    /// A cancelled row touch must release pending observations, and a later tap gets its own identity.
+    @MainActor
+    func testDraggingARowDoesNotOpenItOrKeepTheInboxFrozen() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-garden").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let garden = element(app, "inbox-row-t-garden")
+        XCTAssertTrue(garden.appears(within: 10))
+        let point = garden.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        SharedApp.releaseGmail(after: 0.1)
+        point.press(forDuration: 0.1, thenDragTo: point.withOffset(CGVector(dx: 60, dy: 20)))
+        XCTAssertTrue(element(app, "inbox-row-t-new").appears(within: 15), "The cancelled touch kept the snapshot")
+        XCTAssertFalse(element(app, "thread-t-garden").exists, "A drag opened a thread")
+        let receipt = element(app, "inbox-row-t-receipt")
+        receipt.tap()
+        XCTAssertTrue(element(app, "thread-t-receipt").appears(within: 10), "The next touch retained the cancelled ID")
     }
 
     /// A return from the background starts a sync, which lands a new thread.

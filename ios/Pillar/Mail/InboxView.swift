@@ -23,6 +23,11 @@ struct InboxView: View {
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
     @State private var launchToInbox = ""
     @FocusState private var searchFieldFocused: Bool
+    @State private var pressedThreads: [InboxThread]?
+    @GestureState private var isPressingRow = false
+    @State private var pressedThreadID: String?
+    @State private var touchMoved = false
+    @State private var selectedRoute: ThreadRoute?
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -70,13 +75,8 @@ struct InboxView: View {
         .autocorrectionDisabled()
         .redactNativeSearch(inProgress: search.isActive)
         .navigationTitle("Inbox")
-        .navigationDestination(for: ThreadRoute.self) { route in
-            ThreadView(
-                model: ThreadModel(
-                    threadID: route.threadID, store: mail.store, attachments: mail.attachments,
-                    fetcher: route.fromSearch ? mail.threadFetcher : nil),
-                remoteImageCache: mail.remoteImageCache, onReply: onReply)
-        }
+        .navigationDestination(for: ThreadRoute.self, destination: destination)
+        .navigationDestination(item: $selectedRoute, destination: destination)
     }
 
     private var inbox: some View {
@@ -89,13 +89,23 @@ struct InboxView: View {
                 // Over cached mail the note stands in for the placeholder, so it carries the placeholder's action.
                 if mail.offersGmailAccess { grantAccessButton }
             }
-            // Both the row and its route use the store ID: insertions/replies may change its index mid-touch.
-            ForEach(mail.threads) { thread in
-                NavigationLink(value: ThreadRoute(threadID: thread.id)) {
-                    // Black in a bug report's screenshot: senders, subject and snippet are mail.
-                    InboxRow(thread: thread).redactedMail()
+            // Keep the hit target in place until the finger lifts. Stable IDs keep the route correct, but a
+            // live reorder can move the native list cell out from under a touch and cancel its selection.
+            ForEach(pressedThreads ?? mail.threads) { thread in
+                Button { selectedRoute = ThreadRoute(threadID: thread.id) } label: {
+                    HStack(spacing: 8) {
+                        // Black in a bug report's screenshot: senders, subject and snippet are mail.
+                        InboxRow(thread: thread).redactedMail()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier(ID.row(thread.id))
+                .simultaneousGesture(rowTouch(thread.id))
             }
         }
         .listStyle(.plain)
@@ -104,10 +114,50 @@ struct InboxView: View {
         // For the UI test that reports the launch time.
         .accessibilityValue(launchToInbox)
         #endif
+        .onChange(of: isPressingRow) {
+            guard !isPressingRow else { return }
+            // GestureState resets on cancellation too, so a scroll or interrupted touch releases the snapshot.
+            DispatchQueue.main.async {
+                if !isPressingRow { releaseTouch() }
+            }
+        }
         .onAppear(perform: markLaunch)
         .onChange(of: mail.threads.isEmpty) { markLaunch() }
         .overlay { placeholder }
         .refreshable { await (onRefresh ?? mail.refresh)() }
+    }
+
+    private func destination(_ route: ThreadRoute) -> some View {
+        ThreadView(
+            model: ThreadModel(
+                threadID: route.threadID, store: mail.store, attachments: mail.attachments,
+                fetcher: route.fromSearch ? mail.threadFetcher : nil),
+            remoteImageCache: mail.remoteImageCache, onReply: onReply)
+    }
+
+    /// Capture identity when the finger goes down, and activate only that ID when it lifts. The list's native
+    /// cell-selection callback can be cancelled by an observed store update while a touch is in flight.
+    private func rowTouch(_ threadID: String) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($isPressingRow) { _, pressing, _ in pressing = true }
+            .onChanged { value in
+                if pressedThreadID == nil {
+                    pressedThreadID = threadID
+                    pressedThreads = mail.threads
+                    touchMoved = false
+                }
+                if abs(value.translation.width) > 10 || abs(value.translation.height) > 10 { touchMoved = true }
+            }
+            .onEnded { _ in
+                if !touchMoved, let pressedThreadID { selectedRoute = ThreadRoute(threadID: pressedThreadID) }
+                releaseTouch()
+            }
+    }
+
+    private func releaseTouch() {
+        pressedThreads = nil
+        pressedThreadID = nil
+        touchMoved = false
     }
 
     /// NFR-1: the first time threads show, time the launch.
