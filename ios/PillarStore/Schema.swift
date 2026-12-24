@@ -17,6 +17,7 @@ enum Schema {
         static let searchIndexFill = "searchIndexFill"
         static let textRedecode = "textRedecode"
         static let outbox = "outbox"
+        static let outgoingSend = "outgoingSend"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -32,6 +33,7 @@ enum Schema {
     static let v8 = "v8: mail decoded before the charset fixes is fetched again"
 
     static let v9 = "v9: durable archive outbox"
+    static let v10 = "v10: durable outgoing mail"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -256,6 +258,17 @@ enum Schema {
             }
             try db.create(index: "outbox_on_accountId_kind_sequence", on: Table.outbox,
                           columns: ["accountId", "kind", "sequence"])
+        }
+
+        migrator.registerMigration(v10) { db in
+            try db.create(table: Table.outgoingSend) { t in
+                t.autoIncrementedPrimaryKey("sequence")
+                t.column("draftId", .text).notNull().unique()
+                t.column("messageId", .text).notNull().unique()
+                // Gmail thread IDs are independent of the cached conversation's lifetime.
+                t.column("threadId", .text)
+                t.column("mime", .blob).notNull()
+            }
         }
 
         return migrator

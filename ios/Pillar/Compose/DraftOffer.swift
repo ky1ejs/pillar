@@ -20,7 +20,7 @@ struct DraftOffer {
 
     /// Discard Draft: deletes the kept draft, then opens the reply, or a new mail.
     func discardDraft(in mail: MailModel) -> ComposeModel {
-        mail.drafts.delete()
+        if let id = mail.drafts.load()?.id { mail.drafts.discard(id: id, in: mail.store) }
         guard let reply else { return mail.compose(nil) }
         return mail.reply(reply.kind, to: reply.item)
     }

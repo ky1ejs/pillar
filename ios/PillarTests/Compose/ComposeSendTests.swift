@@ -132,6 +132,67 @@ extension MailModelTests {
         #expect(again.attachments == kept.attachments)
     }
 
+    @Test func aMissingDraftFilePreventsPersistingOrSendingAnIncompleteMessage() async throws {
+        let client = GmailClient(
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
+        let store = try ComposeFixture.store()
+        let drafts = DraftStore.temporary()
+        defer { drafts.delete() }
+        let compose = ComposeModel(
+            store: store, sender: MailSenders.gmail(client: client, store: store), drafts: drafts,
+            cache: FakeAttachmentCache())
+        compose.to = "ada@example.com"
+        #expect(compose.attach(Data("Notes".utf8), filename: "notes.txt", mimeType: "text/plain"))
+        let attachment = try #require(compose.attachments.first)
+        drafts.removeFile(of: attachment.id, draft: compose.id)
+
+        await compose.send()
+
+        #expect(compose.attachmentStates[attachment.id] == .failed)
+        #expect(FakeGmailServer.received.isEmpty)
+        #expect(drafts.load()?.unconfirmed == false)
+        // A snapshot for this draft ID would reject an insert, even with a different Message-ID.
+        #expect(try store.insertOutgoingSend(
+            draftID: compose.id, messageID: "<probe@example.com>", threadID: nil,
+            mime: Data("Fixture message".utf8), session: store.outgoingSessionMark()))
+    }
+
+    @Test func draftEditsAndAttachmentCleanupLeaveTheSnapshotUntilDiscardOrSignOut() async throws {
+        let store = try ComposeFixture.store()
+        let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        defer { mail.drafts.delete() }
+        let mime = Data("Fixture message".utf8)
+        let old = mail.compose(nil)
+        old.to = "ada@example.com"
+        #expect(old.attach(Data("Notes".utf8), filename: "notes.txt", mimeType: "text/plain"))
+        let attachment = try #require(old.attachments.first)
+        let session = store.outgoingSessionMark()
+        #expect(try store.insertOutgoingSend(
+            draftID: old.id, messageID: "<first@example.com>", threadID: nil, mime: mime, session: session))
+
+        let new = mail.compose(nil)
+        new.to = "bruno@example.com"
+        new.subject = "Another message"
+        #expect(mail.drafts.load()?.id == new.id)
+        #expect(!FileManager.default.fileExists(atPath: mail.drafts.fileURL(of: attachment.id, draft: old.id).path))
+        #expect(try !store.insertOutgoingSend(
+            draftID: old.id, messageID: "<first@example.com>", threadID: nil, mime: mime, session: session))
+
+        old.discard()
+        #expect(mail.drafts.load()?.id == new.id)
+        #expect(try store.insertOutgoingSend(
+            draftID: old.id, messageID: "<first@example.com>", threadID: nil, mime: mime, session: session))
+
+        await mail.eraseAll()
+
+        #expect(mail.drafts.load() == nil)
+        #expect(try !store.insertOutgoingSend(
+            draftID: new.id, messageID: "<second@example.com>", threadID: nil, mime: mime, session: session))
+        #expect(try store.insertOutgoingSend(
+            draftID: old.id, messageID: "<first@example.com>", threadID: nil,
+            mime: mime, session: store.outgoingSessionMark()))
+    }
+
     /// A synced fixture mailbox on the fake Gmail, served in `mode` from then on, and the app's mail model on it.
     private func syncedMail(then mode: FakeGmailServer.Mode = .fixture) async throws -> MailModel {
         let client = GmailClient(

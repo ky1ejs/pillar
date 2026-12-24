@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import PillarStore
 import Testing
 @testable import PillarSync
@@ -67,8 +68,10 @@ struct MailSenderTests {
         let bytes = Data((0..<500).map { UInt8($0 % 256) })
         let mail = Self.mail(attachments: [OutgoingAttachment(filename: "plan.pdf", mimeType: "application/pdf", data: bytes)])
 
-        let sent = try await Self.sender(gmail).send(mail, threadID: nil)
+        let store = try Self.store()
+        let sent = try await Self.sender(gmail, store: store).send(mail, threadID: nil)
 
+        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
         #expect(sent == SentMail(messageID: "sent-1", threadID: "t-sent-1", fromCheck: .matches))
         #expect(gmail.calls.map(\.path) == ["messages/send", "messages/sent-1"])
         #expect(gmail.calls[0].method == "POST")
@@ -169,24 +172,60 @@ struct MailSenderTests {
         #expect(gmail.calls.filter { $0.path == "messages/send" }.count == GmailMailSender.maxSends)
     }
 
-    /// The outcome is unknown and the look-up fails too: the sender doesn't guess, and doesn't send again.
-    @Test func aFailedLookUpAfterAnUnknownOutcomeIsUnconfirmed() async throws {
+    /// A response and its lookup are both lost. The exact submitted bytes survive reopening and a changed retry
+    /// cannot replace the unresolved row or reach Gmail.
+    @Test func anUnconfirmedSendSurvivesReopenWithItsAttachmentAndIdentity() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
         let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 0)
         gmail.dropAnswer("messages/send")
         gmail.goOffline(paths: ["messages"])
+        let attachment = OutgoingAttachment(filename: "notes.txt", mimeType: "text/plain", data: Data("Notes".utf8))
+        var mail = Self.mail(attachments: [attachment], inReplyTo: "<m1@mail.example.com>")
+        do {
+            let store = try MailStore(url: url)
+            try store.replaceSendAs(Self.store().sendableAddresses())
+            await #expect(throws: SendError.unconfirmed) {
+                try await Self.sender(gmail, store: store).send(mail, threadID: "t1")
+            }
+        }
 
-        await #expect(throws: SendError.unconfirmed) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        let reopened = try MailStore(url: url)
+        let snapshot = try await reopened.reader.read { db -> (Data, String, String)? in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM outgoingSend") else { return nil }
+            return (row["mime"], row["messageId"], row["threadId"])
+        }
+        let (raw, messageID, threadID) = try #require(snapshot)
+        #expect(raw == gmail.received.first?.raw)
+        #expect(messageID == "<\(Self.draftID.uuidString.lowercased())@example.com>")
+        #expect(threadID == "t1")
+        let parts = try ParsedEntity(raw).parts()
+        #expect(try parts[1].decodedBody() == attachment.data)
+
+        mail.subject = "Changed subject"
+        await #expect(throws: SendError.unconfirmed) {
+            try await Self.sender(gmail, store: reopened).send(mail, threadID: "t1")
+        }
         #expect(gmail.received.count == 1)
         #expect(gmail.calls.map(\.path) == ["messages/send"])
+        #expect(try await reopened.reader.read {
+            try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend")
+        } == raw)
     }
 
-    /// PILLAR-D45: offline, the send fails at once with no look-up and nothing queued.
+    /// Before reconnect replay lands, an offline failure releases the snapshot and compose keeps an editable draft.
     @Test func offlineTheSendFailsWithNoConnection() async throws {
         let gmail = FakeGmail()
         gmail.goOffline()
+        let store = try Self.store()
+        let sender = try Self.sender(gmail, store: store)
 
-        await #expect(throws: SendError.noConnection) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        await #expect(throws: SendError.noConnection) { try await sender.send(Self.mail(), threadID: nil) }
         #expect(gmail.calls.isEmpty && gmail.received.isEmpty)
+        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
     }
 
     /// A failed TLS handshake, as behind a captive portal, never sent the mail: no connection, and no look-up.

@@ -1,7 +1,8 @@
 import Foundation
+import PillarStore
 import os
 
-/// The one mail being written, as compose keeps it on this iPhone: never in Gmail's Drafts (decision 0057). The
+/// The one mail being written, as compose keeps it on this iPhone: never in Gmail's Drafts (decision 0081). The
 /// recipient fields are kept as typed, so a draft comes back exactly as it was left, invalid entries included.
 struct Draft: Codable, Equatable, Sendable {
     /// What a draft started as, other than a new mail (`ReplyRules`).
@@ -10,7 +11,7 @@ struct Draft: Codable, Equatable, Sendable {
     }
 
     /// How a reply joins the thread it answers. Kept in the draft, so a reply refused for want of a connection still
-    /// lands in its thread when it is sent later (decision 0057).
+    /// lands in its thread when it is sent later (decision 0081).
     struct Threading: Codable, Equatable, Sendable {
         /// Gmail's id of the thread the reply is sent into.
         var threadID: String
@@ -193,6 +194,16 @@ struct DraftStore: Sendable {
         try? FileManager.default.removeItem(at: attachmentsFolder(draft: id))
         guard load()?.id == id else { return }
         try? FileManager.default.removeItem(at: url)
+    }
+
+    /// An explicit discard also forgets any unresolved send for this draft.
+    func discard(id: UUID, in store: MailStore) {
+        do {
+            try store.deleteOutgoingSend(draftID: id)
+        } catch {
+            Logger(subsystem: "dev.kylejs.pillar", category: "compose").error("couldn't discard the outgoing message")
+        }
+        delete(id: id)
     }
 
     private func makeFolder(draft draftID: UUID) throws {

@@ -13,6 +13,7 @@ public final class MailStore: Sendable {
     /// How many mail-changing transactions this store has run, bumped inside each one. Read by
     /// `writeMark()`, and checked by `apply(_:ifNothingWrittenSince:)` inside its own transaction.
     private let mailWrites = Mutex(0)
+    private let outgoingSession = Mutex(0)
 
     /// Read-only access, for starting observations and one-off reads.
     public var reader: any DatabaseReader { writer }
@@ -385,16 +386,44 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// Identifies the current lifetime of this store's outgoing mail. Sign-out invalidates it before a
+    /// prepared send can write into a cleared store.
+    public func outgoingSessionMark() -> Int { outgoingSession.withLock { $0 } }
+
+    /// Stores the immutable RFC 5322 message, with any attachment bytes, in the same transaction as its identity.
+    /// Every row may have been dispatched. A second attempt using that draft's identity cannot replace it.
+    public func insertOutgoingSend(
+        draftID: UUID, messageID: String, threadID: String?, mime: Data, session: Int
+    ) throws -> Bool {
+        try writer.write { db in
+            guard outgoingSession.withLock({ $0 }) == session else { return false }
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.outgoingSend) (draftId, messageId, threadId, mime)
+                VALUES (?, ?, ?, ?) ON CONFLICT (draftId) DO NOTHING
+                """, arguments: [draftID.uuidString, messageID, threadID, mime])
+            return db.changesCount == 1
+        }
+    }
+
+    /// Removes an outgoing snapshot after the send settles or the user explicitly discards it.
+    public func deleteOutgoingSend(draftID: UUID) throws {
+        try writer.write { db in
+            try db.execute(sql: "DELETE FROM \(Schema.Table.outgoingSend) WHERE draftId = ?",
+                           arguments: [draftID.uuidString])
+        }
+    }
+
     /// Deletes the account's mail, outbox, history id and unfinished full sync progress, as on sign-out.
     /// The next sync is a full one from the start. Safe to run more than once.
     public func eraseAll() throws {
         try writer.write { db in
             defer { mailWrites.withLock { $0 += 1 } }
+            outgoingSession.withLock { $0 += 1 }
             // Messages cascade to their labels and body parts.
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
-                Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox,
+                Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox, Schema.Table.outgoingSend,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
