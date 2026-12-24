@@ -577,6 +577,67 @@ struct MailWebPageTests {
             """) == "160x48")
     }
 
+    /// FR-25: the scheme task receives bytes before EOF, and only a complete response reaches disk.
+    @Test(arguments: [200, 206, 204, 226])
+    func remoteImageChunksReachTheSchemeBeforeCaching(status: Int) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "RemoteImages-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = RemoteImageCache(folder: folder)
+        let url = URL(string: "https://www.example.com/logo.png")!
+        let webView = WKWebView()
+        let complete = Data([1, 2, 3, 4, 5, 6])
+        let first = Data(complete.prefix(3))
+        let cases = status == 200 ? [true, false] : [false]
+        for shouldComplete in cases {
+            var headers = ["Content-Type": "image/png", "Content-Length": status == 200 ? "6" : "3"]
+            if status == 206 { headers["Content-Range"] = "bytes 0-2/6" }
+            let response = try #require(HTTPURLResponse(url: url, statusCode: status,
+                                                         httpVersion: "HTTP/1.1", headerFields: headers))
+            let (body, sender) = AsyncThrowingStream<Data, any Error>.makeStream()
+            defer { sender.finish() }
+            let fetcher = RemoteImageFetcher(transport: ControlledImageBody(response: response, body: body))
+            let handler = RemoteImageSchemeHandler(fetcher: fetcher, slots: RemoteImageFetchSlots(limit: 1),
+                                                   cache: cache)
+            _ = handler.begin(trackers: TrackerHosts([]))
+            let token = handler.token(for: url)
+            let task = RecordingImageSchemeTask(url: URL(string: "pillar-image:\(token)")!)
+            handler.webView(webView, start: task)
+
+            sender.yield(first)
+            if status == 200 {
+                try #require(await eventually { task.data == first })
+                #expect(task.response?.mimeType == "image/png")
+                #expect(task.response?.expectedContentLength == 6)
+                #expect(!task.finished)
+                #expect(task.error == nil)
+                #expect(await cache.image(at: url, generation: cache.generation) == nil)
+                if shouldComplete { sender.yield(Data(complete.suffix(3))) }
+            }
+            sender.finish()
+            try #require(await eventually { task.finished || task.error != nil })
+
+            let stored = await cache.image(at: url, generation: cache.generation)
+            if shouldComplete {
+                #expect(task.data == complete)
+                #expect(task.finished)
+                #expect(stored?.data == complete)
+                #expect(stored?.mimeType == "image/png")
+                try await cache.removeAllFiles()
+            } else {
+                #expect(!task.finished)
+                #expect(stored == nil)
+                #expect(!FileManager.default.fileExists(atPath: folder.path))
+                if status == 200 {
+                    #expect(task.error as? URLError == URLError(.networkConnectionLost))
+                } else {
+                    #expect(task.error as? RemoteImageFetcher.Failure == .status(status))
+                    #expect(task.response == nil)
+                    #expect(task.data.isEmpty)
+                }
+            }
+        }
+    }
+
     /// FR-25: a failed fetch leaves nothing on disk, and sign-out erases cached images and prevents a
     /// request already under way from writing its bytes when it eventually finishes.
     @Test func signOutErasesRemoteImagesEvenWithAFetchUnderWay() async throws {
@@ -1503,6 +1564,32 @@ private final class PixelListener: Sendable {
     }
 }
 
+/// Leaves the body open until the test supplies more bytes or ends it.
+private struct ControlledImageBody: RemoteImageTransport {
+    let response: HTTPURLResponse
+    let body: AsyncThrowingStream<Data, any Error>
+
+    func open(_ request: URLRequest, trackers: TrackerHosts) async throws
+        -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
+        (response, body)
+    }
+}
+
+private final class RecordingImageSchemeTask: NSObject, WKURLSchemeTask {
+    let request: URLRequest
+    private(set) var response: URLResponse?
+    private(set) var data = Data()
+    private(set) var error: (any Error)?
+    private(set) var finished = false
+
+    init(url: URL) { request = URLRequest(url: url) }
+
+    func didReceive(_ response: URLResponse) { self.response = response }
+    func didReceive(_ data: Data) { self.data.append(data) }
+    func didFinish() { finished = true }
+    func didFailWithError(_ error: any Error) { self.error = error }
+}
+
 /// Serves the same image for every approved URL, in place of the network, and keeps the URLs it was asked for.
 private final class ServedImages: RemoteImageFetching {
     private let bytes: Data
@@ -1516,9 +1603,13 @@ private final class ServedImages: RemoteImageFetching {
 
     var asked: [URL] { log.withLock { $0 } }
 
-    func image(at url: URL, trackers: TrackerHosts) async throws -> (data: Data, mimeType: String) {
+    func image(at url: URL, trackers: TrackerHosts,
+               receive: @MainActor @Sendable (RemoteImagePart) throws -> Void) async throws
+        -> (data: Data, mimeType: String) {
         log.withLock { $0.append(url) }
         if offline { throw URLError(.notConnectedToInternet) }
+        try await receive(.response(mimeType: "image/png", expectedLength: bytes.count))
+        try await receive(.data(bytes))
         return (bytes, "image/png")
     }
 }
@@ -1546,7 +1637,9 @@ private final class HeldImages: RemoteImageFetching {
         waiting.forEach { $0.resume() }
     }
 
-    func image(at url: URL, trackers: TrackerHosts) async throws -> (data: Data, mimeType: String) {
+    func image(at url: URL, trackers: TrackerHosts,
+               receive: @MainActor @Sendable (RemoteImagePart) throws -> Void) async throws
+        -> (data: Data, mimeType: String) {
         await withCheckedContinuation { (wait: CheckedContinuation<Void, Never>) in
             let answered = state.withLock { state in
                 state.started += 1
@@ -1558,6 +1651,8 @@ private final class HeldImages: RemoteImageFetching {
             if answered { wait.resume() }
         }
         state.withLock { $0.open -= 1 }
+        try await receive(.response(mimeType: "image/png", expectedLength: bytes.count))
+        try await receive(.data(bytes))
         return (bytes, "image/png")
     }
 }
