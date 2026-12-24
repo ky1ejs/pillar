@@ -63,6 +63,103 @@ struct SyncEngineTests {
         #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
     }
 
+    @Test func bulkActionsBatchOneThousandMessagesAndArchiveReachesSecondClient() async throws {
+        let gmail = FakeGmail()
+        let threadIDs = Set((0..<250).map { "bulk-\($0)" })
+        let messageIDs = Set((0..<250).flatMap { thread in
+            (0..<4).map { message in "bulk-\(thread)-\(message)" }
+        })
+        for thread in 0..<250 {
+            for message in 0..<4 {
+                gmail.add("bulk-\(thread)-\(message)", thread: "bulk-\(thread)", minutes: thread * 4 + message)
+            }
+        }
+        let store = try MailStore.inMemory()
+        let secondStore = try MailStore.inMemory()
+        let first = SyncEngine(client: gmail.client(), store: store, fetchConcurrency: 12)
+        let second = SyncEngine(client: gmail.client(), store: secondStore, fetchConcurrency: 12)
+        try await first.sync()
+        try await second.sync()
+        #expect(try store.inboxThreadIDs() == threadIDs)
+        #expect(try secondStore.inboxThreadIDs() == threadIDs)
+        let path = "messages/batchModify"
+
+        for add in [true, false] {
+            gmail.clearCalls()
+            try await first.bulkEdit(threadIDs: threadIDs, accountID: "fixture", edit: .label(id: "Label_1", add: add))
+            await first.waitForArchiveDelivery()
+            try expectBatch(gmail, ids: messageIDs, adding: add ? ["Label_1"] : [], removing: add ? [] : ["Label_1"])
+        }
+
+        gmail.clearCalls()
+        let hold = gmail.hold(path)
+        defer { hold.open() }
+        let clock = ContinuousClock()
+        let started = clock.now
+        try await first.bulkEdit(threadIDs: threadIDs, accountID: "fixture", edit: .archive)
+        await hold.arrived()
+        #expect(try store.inboxThreadIDs().isEmpty)
+        #expect(try secondStore.inboxThreadIDs() == threadIDs)
+        #expect(try store.pendingArchives(accountID: "fixture").count == 250)
+        hold.open()
+        await first.waitForArchiveDelivery()
+        #expect(try secondStore.inboxThreadIDs() == threadIDs)
+        #expect(try await second.sync() == .incremental)
+        #expect(try secondStore.inboxThreadIDs().isEmpty)
+        #expect(started.duration(to: clock.now) < .seconds(60))
+        try expectBatch(gmail, ids: messageIDs, adding: [], removing: [Label.inboxID])
+
+        gmail.clearCalls()
+        try await first.bulkEdit(threadIDs: threadIDs, accountID: "fixture", edit: .trash)
+        await first.waitForArchiveDelivery()
+        try expectBatch(gmail, ids: messageIDs, adding: [Label.trashID], removing: [Label.inboxID])
+        #expect(!gmail.calls.contains { $0.path.hasSuffix("/trash") })
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
+    @Test func bulkTrashReplayPreservesNewerRepliesAndSettlesOnlySuccessfulReceipts() async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        try await engine.sync()
+        gmail.goOffline()
+        try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: .trash)
+        await engine.waitForArchiveDelivery()
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
+        #expect(try store.pendingArchives(accountID: "fixture").count == 2)
+
+        gmail.add("new-reply", thread: "t1", minutes: 60)
+        gmail.goOnline()
+        gmail.clearCalls()
+        let firstBatch = gmail.hold("messages/batchModify")
+        defer { firstBatch.open() }
+        let replay = Task { try await engine.sync() }
+        await firstBatch.arrived()
+        gmail.fail("messages/batchModify", with: [400])
+        firstBatch.open()
+        await #expect(throws: GmailError.self) { try await replay.value }
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.threadID) == ["t1"])
+        #expect(gmail.labels(inThread: "t2")["m2"]?.contains(Label.trashID) == true)
+
+        gmail.clearCalls()
+        try await engine.sync()
+        try expectBatch(gmail, ids: ["m1", "m1b"], adding: [], removing: [Label.inboxID])
+        #expect(gmail.labels(inThread: "t1")["new-reply"] == [Label.inboxID, Label.unreadID])
+        #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.trashID) == false)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
+    private func expectBatch(_ gmail: FakeGmail, ids: Set<String>, adding: [String], removing: [String]) throws {
+        let calls = gmail.calls.filter { $0.path == "messages/batchModify" }
+        try #require(calls.count == 1)
+        let data = try #require(calls.first?.body)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let sent = try #require(body["ids"] as? [String])
+        #expect(sent.count == ids.count)
+        #expect(Set(sent) == ids)
+        #expect(body["addLabelIds"] as? [String] == adding)
+        #expect(body["removeLabelIds"] as? [String] == removing)
+    }
+
     @Test func moveBackToInboxDuringFullSyncSurvivesArchiveAcknowledgement() async throws {
         let (gmail, store, engine) = setUp()
         _ = try await engine.sync()

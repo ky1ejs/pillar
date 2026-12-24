@@ -339,62 +339,89 @@ public final class MailStore: Sendable {
         return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add)
     }
 
-    private func queueLabelEdit(
-        threadID: String, accountID: String, labelID: String, add: Bool, visibleMessageIDs: Set<String>? = nil
-    ) throws -> String? {
-        try writer.write { db in
-            var targets = try String.fetchAll(db, sql: """
-                SELECT m.id FROM \(Schema.Table.message) m
-                WHERE m.threadId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
-                  AND EXISTS (
-                    SELECT 1 FROM \(Schema.Table.messageLabel) ml WHERE ml.labelId = ? AND ml.messageId = m.id
-                  ) != ?
-                ORDER BY m.internalDate, m.id
-                """, arguments: StatementArguments([threadID]) + StatementArguments(ThreadSummary.hiddenLabelIDs)
-                    + [labelID, add])
-            // An inbox action may be committed after the displayed summary has changed. Keep only its shown IDs.
-            if let visibleMessageIDs { targets = targets.filter { visibleMessageIDs.contains($0) } }
-            guard !targets.isEmpty else { return nil }
-
-            if labelID == Label.inboxID, add {
-                let archived = try Set(String.fetchAll(db, sql: """
-                    SELECT json_each.value FROM \(Schema.Table.outbox), json_each(messageIds)
-                    WHERE accountId = ? AND threadId = ? AND kind IN ('archive', 'deliveredArchive', 'retiredArchive')
-                      AND triageLabel = ? AND triageAdd = 0
-                    """, arguments: [accountID, threadID, labelID]))
-                let restoring = targets.filter { archived.contains($0) }
-                // Undo an outstanding archive on its original targets. Other messages, such as sent
-                // replies that never carried INBOX, keep their labels.
-                if !restoring.isEmpty { targets = restoring }
-            }
-
-            let cancelled = try cancelInverseEdits(
-                targets, accountID: accountID, threadID: threadID, labelID: labelID, add: add, db)
-            let pending = targets.filter { !cancelled.contains($0) }
-            let id: String? = pending.isEmpty ? nil : UUID().uuidString
-            if let id {
-                // Trash targets are all the shown messages, ordered by date.
-                let trashSnapshotDate: Int64?
-                if labelID == Label.trashID, let newest = targets.last {
-                    trashSnapshotDate = try Int64.fetchOne(db, sql: """
-                        SELECT internalDate FROM \(Schema.Table.message) WHERE id = ?
-                        """, arguments: [newest])
-                } else {
-                    trashSnapshotDate = nil
-                }
-                try db.execute(sql: """
-                    INSERT INTO \(Schema.Table.outbox)
-                        (id, accountId, kind, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate)
-                    VALUES (?, ?, 'archive', ?, ?, ?, ?, ?)
-                    """, arguments: [id, accountID, threadID, try Self.encodeTargets(pending), labelID, add, trashSnapshotDate])
-            }
-            for messageID in targets {
-                try editLabel(labelID, messageID: messageID, add: add, db)
-            }
-            try ThreadSummary.refresh(threadID, db)
-            mailWrites.withLock { $0 += 1 }
-            return id
+    /// Applies one bulk action atomically. Each thread keeps its own outbox row and verification receipt.
+    public func queueBulkEdit(threadIDs: Set<String>, accountID: String, edit: BulkMailboxEdit) throws -> [String] {
+        guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
+        let labelID: String
+        let add: Bool
+        switch edit {
+        case .archive:
+            (labelID, add) = (Label.inboxID, false)
+        case .trash:
+            (labelID, add) = (Label.trashID, true)
+        case .label(let id, let addsLabel):
+            guard !id.isEmpty, !Label.isSystemID(id) else { return [] }
+            (labelID, add) = (id, addsLabel)
         }
+        let bulkActionID = UUID().uuidString
+        return try writer.write { db in
+            try threadIDs.sorted().compactMap { threadID in
+                try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add,
+                                   bulkActionID: bulkActionID, db)
+            }
+        }
+    }
+
+    private func queueLabelEdit(threadID: String, accountID: String, labelID: String, add: Bool, visibleMessageIDs: Set<String>? = nil) throws -> String? {
+        try writer.write { db in
+            try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add, visibleMessageIDs: visibleMessageIDs, bulkActionID: nil, db)
+        }
+    }
+
+    private func queueLabelEdit(
+        threadID: String, accountID: String, labelID: String, add: Bool, visibleMessageIDs: Set<String>? = nil, bulkActionID: String?, _ db: Database
+    ) throws -> String? {
+        var targets = try String.fetchAll(db, sql: """
+            SELECT m.id FROM \(Schema.Table.message) m
+            WHERE m.threadId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+              AND EXISTS (
+                SELECT 1 FROM \(Schema.Table.messageLabel) ml WHERE ml.labelId = ? AND ml.messageId = m.id
+              ) != ?
+            ORDER BY m.internalDate, m.id
+            """, arguments: StatementArguments([threadID]) + StatementArguments(ThreadSummary.hiddenLabelIDs)
+                + [labelID, add])
+        // Keep the shown targets when an inbox swipe finishes after its summary has changed.
+        if let visibleMessageIDs { targets = targets.filter { visibleMessageIDs.contains($0) } }
+        guard !targets.isEmpty else { return nil }
+
+        if labelID == Label.inboxID, add {
+            let archived = try Set(String.fetchAll(db, sql: """
+                SELECT json_each.value FROM \(Schema.Table.outbox), json_each(messageIds)
+                WHERE accountId = ? AND threadId = ? AND kind IN ('archive', 'deliveredArchive', 'retiredArchive')
+                  AND triageLabel = ? AND triageAdd = 0
+                """, arguments: [accountID, threadID, labelID]))
+            let restoring = targets.filter { archived.contains($0) }
+            // Undo an outstanding archive on its original targets. Other messages, such as sent
+            // replies that never carried INBOX, keep their labels.
+            if !restoring.isEmpty { targets = restoring }
+        }
+
+        let cancelled = try cancelInverseEdits(
+            targets, accountID: accountID, threadID: threadID, labelID: labelID, add: add, db)
+        let pending = targets.filter { !cancelled.contains($0) }
+        let id: String? = pending.isEmpty ? nil : UUID().uuidString
+        if let id {
+            // Trash targets are all the shown messages, ordered by date.
+            let trashSnapshotDate: Int64?
+            if labelID == Label.trashID, let newest = targets.last {
+                trashSnapshotDate = try Int64.fetchOne(db, sql: """
+                    SELECT internalDate FROM \(Schema.Table.message) WHERE id = ?
+                    """, arguments: [newest])
+            } else {
+                trashSnapshotDate = nil
+            }
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.outbox)
+                    (id, accountId, kind, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate, bulkActionID)
+                VALUES (?, ?, 'archive', ?, ?, ?, ?, ?, ?)
+                """, arguments: [id, accountID, threadID, try Self.encodeTargets(pending), labelID, add, trashSnapshotDate, bulkActionID])
+        }
+        for messageID in targets {
+            try editLabel(labelID, messageID: messageID, add: add, db)
+        }
+        try ThreadSummary.refresh(threadID, db)
+        mailWrites.withLock { $0 += 1 }
+        return id
     }
 
     /// Cancel only the overlapping messages of an inverse that has never been claimed. Claimed edits may
@@ -443,7 +470,8 @@ public final class MailStore: Sendable {
     private static func queuedArchive(_ row: Row) throws -> QueuedArchive {
         QueuedArchive(id: row["id"], threadID: row["threadId"], messageIDs: try decodeTargets(row),
                       labelID: row["triageLabel"], addsLabel: row["triageAdd"],
-                      trashSnapshotDate: row["trashSnapshotDate"], attempts: row["archiveAttempts"],
+                      trashSnapshotDate: row["trashSnapshotDate"], bulkActionID: row["bulkActionID"],
+                      attempts: row["archiveAttempts"],
                       retryAt: (row["archiveRetryAt"] as Double?).map(Date.init(timeIntervalSince1970:)),
                       isParked: row["archiveParked"])
     }
@@ -453,7 +481,7 @@ public final class MailStore: Sendable {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT id, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate,
-                       archiveAttempts, archiveRetryAt, archiveParked
+                       bulkActionID, archiveAttempts, archiveRetryAt, archiveParked
                 FROM \(Schema.Table.outbox)
                 WHERE accountId = ? AND kind = 'archive' ORDER BY sequence
                 """, arguments: [accountID]).map(Self.queuedArchive)
@@ -468,7 +496,7 @@ public final class MailStore: Sendable {
                     UPDATE \(Schema.Table.outbox) SET triageStarted = 1
                     WHERE id = ? AND accountId = ? AND kind = 'archive'
                     RETURNING id, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate,
-                              archiveAttempts, archiveRetryAt, archiveParked
+                              bulkActionID, archiveAttempts, archiveRetryAt, archiveParked
                     """, arguments: [id, accountID])
                 return try row.map(Self.queuedArchive)
             }

@@ -38,6 +38,11 @@ struct InboxView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var triageFailed = false
     @State private var selectedRoute: ThreadRoute?
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var labels: [PillarStore.Label] = []
+    @State private var isApplyingEdit = false
+    @State private var editFailed = false
     #if DEBUG
     @State private var inboxTouchRelease = ""
     @State private var swipeTestTransitions: [String] = []
@@ -124,6 +129,43 @@ struct InboxView: View {
         .autocorrectionDisabled()
         .redactNativeSearch(inProgress: search.isActive)
         .navigationTitle("Inbox")
+        .toolbar {
+            if triage != nil, !search.isActive, isSelecting || !mail.threads.isEmpty {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(isSelecting ? "Done" : "Select") {
+                        if isSelecting {
+                            endSelection()
+                        } else {
+                            labels = (try? mail.store.userLabels()) ?? []
+                            isSelecting = true
+                        }
+                    }
+                    .accessibilityIdentifier("inbox-select")
+                    .disabled(isApplyingEdit)
+                }
+            }
+            if isSelecting {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button("Archive", systemImage: "archivebox") { apply(.archive) }
+                        .disabled(selectedIDs.isEmpty || isApplyingEdit)
+                        .accessibilityIdentifier("inbox-bulk-archive")
+                    Spacer()
+                    labelMenu
+                    Spacer()
+                    Button("Trash", systemImage: "trash", role: .destructive) { apply(.trash) }
+                        .disabled(selectedIDs.isEmpty || isApplyingEdit)
+                        .accessibilityIdentifier("inbox-bulk-trash")
+                }
+            }
+        }
+        .onChange(of: search.isActive) { if search.isActive { endSelection() } }
+        .onChange(of: mail.threads) {
+            guard isSelecting else { return }
+            selectedIDs.formIntersection(mail.threads.map(\.id))
+        }
+        .alert("Conversations Couldn't Be Updated", isPresented: $editFailed) {
+            Button("OK", role: .cancel) {}
+        }
         // Keep the same title height as the thread so iOS can't expand a collapsed large title during the push.
         .navigationBarTitleDisplayMode(.inline)
         // A minimized bar expands during the thread push, shifting the list beneath the transition.
@@ -168,14 +210,22 @@ struct InboxView: View {
                 let offset = departing?.offset ?? (pressed ? swipeOffset : 0)
                 let armed = departing != nil || (pressed && swipeArmed)
                 let reachedEdge = departing.map { abs($0.offset) >= $0.width } ?? false
-                Button { selectedRoute = route } label: {
+                Button { activate(route) } label: {
                     HStack(spacing: 8) {
                         // Black in a bug report's screenshot: senders, subject and snippet are mail.
                         InboxRow(thread: thread).redactedMail()
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
+                        if isSelecting {
+                            let selected = selectedIDs.contains(thread.id)
+                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                                .accessibilityHidden(true)
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 8)
@@ -195,8 +245,9 @@ struct InboxView: View {
                 .listRowInsets(EdgeInsets())
                 .accessibilityHidden(departing != nil)
                 .accessibilityIdentifier(ID.row(thread.id))
+                .accessibilityAddTraits(isSelecting && selectedIDs.contains(thread.id) ? .isSelected : [])
                 .accessibilityActions {
-                    if let triage {
+                    if let triage, !isSelecting {
                         Button(RowAction.archive.title) { apply(.archive, to: thread, using: triage) }
                         Button(RowAction.trash.title) { apply(.trash, to: thread, using: triage) }
                     }
@@ -213,7 +264,7 @@ struct InboxView: View {
                         #endif
                         return true
                     } onSwipe: { offset, armed in
-                        if let pressedRow, let triage = pressedRow.triage, triage == self.triage,
+                        if !isSelecting, let pressedRow, let triage = pressedRow.triage, triage == self.triage,
                            pressedRow.route == route {
                             swipeOffset = offset
                             swipeArmed = armed
@@ -228,9 +279,9 @@ struct InboxView: View {
                         #endif
                         switch result {
                         case .tap:
-                            selectedRoute = route
+                            activate(route)
                         case .swipe(let offset, let width):
-                            if let triage = pressed.triage, triage == self.triage {
+                            if !isSelecting, let triage = pressed.triage, triage == self.triage {
                                 let departureID = beginDeparture(pressed, offset: offset, width: width, rows: threads)
                                 apply(RowAction(offset: offset), to: pressed.thread, using: triage, departureID: departureID)
                                 if departureID != nil {
@@ -439,6 +490,59 @@ struct InboxView: View {
             } catch {
                 departures.removeAll { $0.id == departureID }
                 if !(error is CancellationError) { triageFailed = true }
+            }
+        }
+    }
+
+    private var labelMenu: some View {
+        Menu("Labels", systemImage: "tag") {
+            Menu("Add Label", systemImage: "plus") { labelButtons(add: true) }
+            Menu("Remove Label", systemImage: "minus") { labelButtons(add: false) }
+        }
+        .accessibilityIdentifier("inbox-bulk-labels")
+        .disabled(labels.isEmpty || selectedIDs.isEmpty || isApplyingEdit)
+    }
+
+    private func labelButtons(add: Bool) -> some View {
+        ForEach(labels) { label in
+            Button(label.name) { apply(.label(id: label.id, add: add)) }
+        }
+    }
+
+    private func activate(_ route: ThreadRoute) {
+        if isSelecting {
+            pressedRow = nil
+            guard !isApplyingEdit, mail.threads.contains(where: { $0.id == route.threadID }) else { return }
+            if selectedIDs.remove(route.threadID) == nil { selectedIDs.insert(route.threadID) }
+        } else {
+            selectedRoute = route
+        }
+    }
+
+    private func endSelection() {
+        isSelecting = false
+        selectedIDs.removeAll()
+        pressedRow = nil
+    }
+
+    private func apply(_ edit: BulkMailboxEdit) {
+        guard let accountID = triage?.auth.mailAccountID, !selectedIDs.isEmpty, !isApplyingEdit else { return }
+        let ids = selectedIDs
+        isApplyingEdit = true
+        Task {
+            defer { isApplyingEdit = false }
+            do {
+                try await mail.syncer.bulkEdit(threadIDs: ids, accountID: accountID, edit: edit)
+                endSelection()
+                switch edit {
+                case .archive: await mail.search.refreshInboxResults()
+                case .trash: await mail.search.refreshAfterTrash(threadIDs: ids)
+                case .label: break
+                }
+            } catch is CancellationError {
+                endSelection()
+            } catch {
+                editFailed = true
             }
         }
     }

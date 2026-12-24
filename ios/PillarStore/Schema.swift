@@ -327,6 +327,11 @@ enum Schema {
             }
         }
 
+        migrator.registerMigration("v20: group receipts from one bulk action") { db in
+            try db.alter(table: Table.outbox) { t in
+                t.add(column: "bulkActionID", .text)
+            }
+        }
         return migrator
     }
 }

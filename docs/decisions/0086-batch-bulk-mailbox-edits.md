@@ -1,0 +1,8 @@
+# 0086. Batch bulk mailbox edits
+
+- **Date:** 2026-12-24
+- **Source:** PILLAR-165 under M3 (FR-19)
+
+The inbox selects conversations by thread ID. A bulk edit saves one durable action ID across the selected threads' individual outbox rows in the same transaction that updates the inbox. The delivery lane groups rows from the action into Gmail `messages.batchModify` requests of up to 1,000 message IDs. Receipts and verification still belong to each thread.
+
+For bulk Trash, fetch current metadata and apply TRASH while removing INBOX on the eligible original messages. Gmail lists TRASH as a manually applicable label. If a fresh reply makes Trash unsafe under decision 0083, archive that thread's original messages in a separate batch because the two requests apply different labels. Settle the receipts for each successful request before sending the next. Single-thread Trash still uses the dedicated Trash endpoint. [Gmail labels](https://developers.google.com/workspace/gmail/api/guides/labels) · [Batch modify](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/batchModify)
