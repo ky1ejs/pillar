@@ -89,28 +89,6 @@ struct MailHTMLTests {
         }
     }
 
-    /// The mail's own viewport tags are taken out, so the app's `width=device-width` wins (decision 0060).
-    @Test func theMailsOwnViewportIsTakenOut() {
-        let tags = [
-            #"<meta name="viewport" content="width=600">"#, #"<META NAME='Viewport' CONTENT='width=900'>"#,
-            #"<meta content="width=600" name=viewport />"#, #"<meta content="a>b" name=" viewport ">"#,
-        ]
-        for tag in tags {
-            #expect(MailHTML.withoutViewport("<head>\(tag)</head><p>Hi</p>") == "<head></head><p>Hi</p>", "\(tag)")
-            let document = MailHTML.document("<head>\(tag)</head><p>Hi</p>")
-            #expect(document.components(separatedBy: "name=\"viewport\"").count == 2, "\(document)")
-        }
-        let kept = #"<meta name="viewportish"><meta content="name=viewport" name="author"><p>viewport</p>"#
-        #expect(MailHTML.withoutViewport(kept) == kept)
-    }
-
-    /// A crafted mail can't freeze the app on open: 128 KB of `<meta` with no `>` is stripped in linear time.
-    @Test func craftedMetaTagsTakeLinearTime() {
-        let crafted = String(repeating: "<meta a ", count: 16_000) + "viewport"
-        let time = ContinuousClock().measure { #expect(MailHTML.document(crafted).hasSuffix(crafted)) }
-        #expect(time < .milliseconds(500), "\(time)")
-    }
-
     /// FR-25, FR-26: the one policy every mail gets. No script, frame, form or base URL, and nothing remote:
     /// images only from the mail's own parts and the app's scheme (decision 0069).
     @Test func thePolicyAllowsNoScriptAndNoRemoteImages() {
@@ -819,6 +797,39 @@ struct MailWebPageTests {
         #expect(Double(content).map { abs($0 - heights.last) < 2 } == true,
                 "Content \(content), view \(heights.last)")
         #expect(try await page.evaluate("String(window.innerWidth)") == "700")
+    }
+
+    /// FR-27: the app restores its viewport from WebKit's parsed DOM, including a viewport the former Swift
+    /// strip missed. These are the form and two formatting-element shapes from review 6431561890, a comment
+    /// with an unclosed quote, combining marks after a quote and a closing angle, and the end of a long mail.
+    @Test(arguments: [
+        "<html><head>VIEWPORT</head><body><p>Hello</p></body></html>",
+        "<html><body>VIEWPORT<p>Hello</p></body></html>",
+        "<!-- <meta content=' -->VIEWPORT<p>Hello</p>",
+        "<meta content='x'\u{301}>\u{301}VIEWPORT<p>Hello</p>",
+        "<form><svg></form><style>VIEWPORT</style>",
+        "<p><b></p><svg></b><style><!--</style>VIEWPORT-->",
+        "<b><b><b><b></b></b></b><div><svg></b><style>VIEWPORT</style>",
+        String(repeating: "<p>A paragraph of a long mail.</p>", count: 4_000) + "VIEWPORT",
+        "<form id='head' name='getElementsByTagName'><input name='removeChild'></form>"
+            + "<img name='createElement'><img name='appendChild'>VIEWPORT<p>Hello</p>",
+    ])
+    func theParsedMailsViewportIsRestored(shape: String) async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { heights.all.append($0) }
+        host.show(page.webView)
+        let viewport = #"<meta name="viewport" content="width=600">"#
+        try await page.load(shape.replacingOccurrences(of: "VIEWPORT", with: viewport))
+        #expect(await eventually { !heights.all.isEmpty })
+        #expect(page.webView.pageZoom == 1)
+        let width = try #require(Double(try await page.evaluate("String((\(MailWidth.script))[1])")))
+        #expect(abs(width - page.webView.bounds.width) < 1, "Layout viewport \(width)")
+        #expect(try await page.evaluate("String(document.querySelectorAll('meta[name=viewport]').length)") == "1")
+        #expect(try await page.evaluate("document.querySelector('meta[name=viewport]').content")
+            == "width=device-width, initial-scale=1")
     }
 
     /// FR-27: a mail that sets its own fixed-width viewport is still fitted to the view, and is measured only a few

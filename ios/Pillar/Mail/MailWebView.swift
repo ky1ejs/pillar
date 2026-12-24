@@ -110,13 +110,31 @@ enum MailHTML {
         return String(format: "#%02x%02x%02x", byte(red), byte(green), byte(blue))
     }()
 
-    /// The document the web view loads for a mail's HTML: its markup as it is, but for the mail's own viewport
-    /// tags, with `head` first, so the policy is in force before any of the mail's own markup is parsed. A doctype
-    /// stays first, also behind a byte order mark or comments (`prolog`), so the mail keeps the
-    /// mode it asked for. The mail's own viewport tags are taken out, so the app's wins and the page is always as
-    /// wide as the view (decision 0060).
+    /// Restores the app's viewport after WebKit has parsed the whole mail, before any measurement (decision 0073).
+    /// WebKit processes a newly appended viewport even after a mail's own viewport has set its layout width.
+    /// Read only WebKit's DOM, through prototypes so named elements cannot replace the operations we use.
+    static let viewport = """
+        (() => {
+          const head = Reflect.get(Document.prototype, 'head', document);
+          if (!head) { return; }
+          const metas = Document.prototype.getElementsByTagName.call(document, 'meta');
+          for (const meta of Array.from(metas)) {
+            const name = Element.prototype.getAttribute.call(meta, 'name');
+            if ((name || '').trim().toLowerCase() !== 'viewport') { continue; }
+            const parent = Reflect.get(Node.prototype, 'parentNode', meta);
+            Node.prototype.removeChild.call(parent, meta);
+          }
+          const viewport = Document.prototype.createElement.call(document, 'meta');
+          Element.prototype.setAttribute.call(viewport, 'name', 'viewport');
+          Element.prototype.setAttribute.call(viewport, 'content', 'width=device-width, initial-scale=1');
+          Node.prototype.appendChild.call(head, viewport);
+        })()
+        """
+
+    /// The mail's markup as it is, with `head` first so the policy precedes the mail. A doctype stays first,
+    /// also behind a byte order mark or comments (`prolog`), so the mail keeps the mode it asked for.
+    /// The app's viewport is restored from WebKit's DOM after parsing, rather than stripping markup in Swift.
     static func document(_ html: String) -> String {
-        let html = withoutViewport(html)
         guard let prolog = prolog(html) else { return head + html }
         let scalars = html.unicodeScalars
         return String(scalars[prolog]) + head + String(scalars[prolog.upperBound...])
@@ -152,35 +170,6 @@ enum MailHTML {
             start = start ?? index
             index = scalars.index(after: close)
         }
-    }
-
-    /// A `<meta>` tag named `viewport`, in any case, quoted or not. Quoted attribute values are skipped whole, so a
-    /// `>` or a `name=viewport` inside one neither ends the tag nor counts. It runs on one tag at a time, anchored.
-    private static let viewportTag = try? NSRegularExpression(
-        pattern: #"<meta\b(?:[^>"']|"[^"]*"|'[^']*')*?\bname\s*=\s*"#
-            + #"(?:"\s*viewport\s*"|'\s*viewport\s*'|viewport(?=[\s/>]))(?:[^>"']|"[^"]*"|'[^']*')*>"#,
-        options: [.caseInsensitive])
-
-    /// `html` without its own viewport tags. WebKit takes the last viewport tag in a page, so a mail's
-    /// `width=600` would win over the app's `width=device-width`. One forward pass, so the time is linear in the
-    /// mail's size: each `<meta` is read to its `>` outside quotes, and a tag with no such `>` ends the search.
-    static func withoutViewport(_ html: String) -> String {
-        guard let viewportTag, html.range(of: "viewport", options: .caseInsensitive) != nil else { return html }
-        var kept = "", rest = html[...]
-        while let open = rest.range(of: "<meta", options: .caseInsensitive) {
-            var quote: Character?
-            guard let close = rest[open.upperBound...].firstIndex(where: { character in
-                if character == quote { quote = nil } else if quote == nil, character == "\"" || character == "'" {
-                    quote = character
-                }
-                return quote == nil && character == ">"
-            }) else { break }
-            let tag = String(rest[open.lowerBound...close])
-            let match = viewportTag.firstMatch(in: tag, options: .anchored, range: NSRange(tag.startIndex..., in: tag))
-            kept += rest[..<(match == nil ? rest.index(after: close) : open.lowerBound)]
-            rest = rest[rest.index(after: close)...]
-        }
-        return kept + rest
     }
 }
 
@@ -432,6 +421,9 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         // A new token for the hold, and none of the last load's tokens left: each load is checked afresh.
         let hold = remoteImages.begin(trackers: trackers)
         controller.removeAllUserScripts()
+        // Restore the viewport before the image check reads layout, and before the parsed message measures it.
+        controller.addUserScript(WKUserScript(
+            source: MailHTML.viewport, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         var checks = true
         #if DEBUG
         checks = checksRemoteImages
