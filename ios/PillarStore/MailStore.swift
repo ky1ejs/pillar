@@ -336,7 +336,7 @@ public final class MailStore: Sendable {
 
     private func queueLabelEdit(threadID: String, accountID: String, labelID: String, add: Bool) throws -> String? {
         try writer.write { db in
-            let targets = try String.fetchAll(db, sql: """
+            var targets = try String.fetchAll(db, sql: """
                 SELECT m.id FROM \(Schema.Table.message) m
                 WHERE m.threadId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
                   AND EXISTS (
@@ -346,6 +346,18 @@ public final class MailStore: Sendable {
                 """, arguments: StatementArguments([threadID]) + StatementArguments(ThreadSummary.hiddenLabelIDs)
                     + [labelID, add])
             guard !targets.isEmpty else { return nil }
+
+            if labelID == Label.inboxID, add {
+                let archived = try Set(String.fetchAll(db, sql: """
+                    SELECT json_each.value FROM \(Schema.Table.outbox), json_each(messageIds)
+                    WHERE accountId = ? AND threadId = ? AND kind IN ('archive', 'deliveredArchive')
+                      AND triageLabel = ? AND triageAdd = 0
+                    """, arguments: [accountID, threadID, labelID]))
+                let restoring = targets.filter { archived.contains($0) }
+                // Undo an outstanding archive on its original targets. Other messages, such as sent
+                // replies that never carried INBOX, keep their labels.
+                if !restoring.isEmpty { targets = restoring }
+            }
 
             let cancelled = try cancelInverseEdits(
                 targets, accountID: accountID, threadID: threadID, labelID: labelID, add: add, db)

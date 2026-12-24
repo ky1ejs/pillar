@@ -709,6 +709,21 @@ struct FullSyncProgressTests {
 
 @Suite(.timeLimit(.minutes(1)))
 struct ArchiveOutboxTests {
+    @Test func returningAnUnsentArchiveToInboxDoesNotAddItsSentReply() throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("inbox", thread: "t1", minutes: 0),
+            Fixtures.message("sent", thread: "t1", minutes: 1, labels: ["SENT"]),
+        ]))
+        let archived = try store.archive(threadID: "t1", accountID: "fixture")
+        #expect(archived != nil)
+        let inverse = try store.setLabel(threadID: "t1", accountID: "fixture", labelID: Label.inboxID, add: true)
+        #expect(inverse == nil)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        let shown = try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) }
+        #expect(shown.filter { $0.labelIDs.contains(Label.inboxID) }.map(\.id) == ["inbox"])
+    }
+
     @Test func aFreshReadAfterTheLatestDeliverySettlesEarlierAcceptedEditsOnThatThread() throws {
         let store = try MailStore.inMemory()
         let remote = SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)])
