@@ -40,7 +40,6 @@ struct InboxView: View {
     @State private var selectedRoute: ThreadRoute?
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
-    @State private var labels: [PillarStore.Label] = []
     @State private var isApplyingEdit = false
     @State private var editFailed = false
     #if DEBUG
@@ -136,7 +135,6 @@ struct InboxView: View {
                         if isSelecting {
                             endSelection()
                         } else {
-                            labels = (try? mail.store.userLabels()) ?? []
                             isSelecting = true
                         }
                     }
@@ -500,11 +498,11 @@ struct InboxView: View {
             Menu("Remove Label", systemImage: "minus") { labelButtons(add: false) }
         }
         .accessibilityIdentifier("inbox-bulk-labels")
-        .disabled(labels.isEmpty || selectedIDs.isEmpty || isApplyingEdit)
+        .disabled(mail.userLabels.isEmpty || selectedIDs.isEmpty || isApplyingEdit)
     }
 
     private func labelButtons(add: Bool) -> some View {
-        ForEach(labels) { label in
+        ForEach(mail.userLabels) { label in
             Button(label.name) { apply(.label(id: label.id, add: add)) }
         }
     }

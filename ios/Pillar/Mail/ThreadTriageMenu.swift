@@ -8,7 +8,6 @@ struct ThreadTriageMenu: View {
     let messages: [ThreadMessage]
 
     @Environment(\.dismiss) private var dismiss
-    @State private var labels: [PillarStore.Label] = []
     @State private var isEditing = false
     @State private var editFailed = false
 
@@ -28,9 +27,9 @@ struct ThreadTriageMenu: View {
                 }
             }
 
-            if !labels.isEmpty {
+            if !actions.mail.userLabels.isEmpty {
                 Menu("Labels", systemImage: "tag") {
-                    ForEach(labels) { label in
+                    ForEach(actions.mail.userLabels) { label in
                         let applied = messages.allSatisfy { $0.message.labelIDs.contains(label.id) }
                         Button {
                             setLabel(label.id, add: !applied)
@@ -45,7 +44,6 @@ struct ThreadTriageMenu: View {
         }
         .accessibilityIdentifier("thread-more-actions")
         .disabled(isEditing)
-        .task { labels = (try? actions.mail.store.userLabels()) ?? [] }
         .alert("Conversation Couldn't Be Updated", isPresented: $editFailed) {
             Button("OK", role: .cancel) {}
         }

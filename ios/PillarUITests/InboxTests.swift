@@ -559,7 +559,7 @@ final class InboxTests: XCTestCase {
         news.tap()
         let labels = app.buttons["inbox-bulk-labels"]
         XCTAssertTrue(labels.appears(within: 10))
-        XCTAssertTrue(labels.isEnabled)
+        XCTAssertTrue(labels.holds(NSPredicate(format: "enabled == true"), within: 10))
         labels.tap()
         app.buttons["Add Label"].tap()
         app.buttons["Follow Up"].tap()
@@ -571,7 +571,7 @@ final class InboxTests: XCTestCase {
         label.tap()
         let cleared = openFixtureLabel(app)
         XCTAssertEqual(cleared.value as? String, "Not applied")
-        app.tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.8)).tap()
         let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
         XCTAssertTrue(back.appears(within: 10))
         back.tap()

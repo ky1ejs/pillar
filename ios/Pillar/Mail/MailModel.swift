@@ -83,6 +83,7 @@ final class MailModel {
 
     /// The inbox, newest first, as the store last delivered it.
     private(set) var threads: [InboxThread] = []
+    private(set) var userLabels: [Label] = []
     /// Why the last sync failed, until one succeeds.
     private var syncFailure: (any Error)?
     /// Whether the store holds a finished sync, so an empty inbox means no mail rather than mail still to come.
@@ -92,6 +93,7 @@ final class MailModel {
     private var outgoingActivity: [MailStore.OutgoingOutcome] = []
     @ObservationIgnored private var outgoingObservation: AnyDatabaseCancellable?
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
+    @ObservationIgnored private var labelObservation: AnyDatabaseCancellable?
     @ObservationIgnored private let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
     /// The compose sheet's model made last, which sign-out closes so a photo still loading in it keeps nothing.
     @ObservationIgnored private weak var openCompose: ComposeModel?
@@ -120,6 +122,10 @@ final class MailModel {
             in: store.reader, scheduling: .immediate,
             onError: { [log] _ in log.error("outgoing mail observation failed") },
             onChange: { [weak self] activity in self?.outgoingActivity = activity })
+        labelObservation = MailStore.userLabelCatalog.start(
+            in: store.reader, scheduling: .immediate,
+            onError: { [log] error in log.error("label observation failed: \(String(describing: error), privacy: .public)") },
+            onChange: { [weak self] labels in self?.userLabels = labels })
     }
 
     #if DEBUG

@@ -758,13 +758,22 @@ public final class MailStore: Sendable {
 
     // MARK: Reads
 
-    /// Existing user labels for the conversation's label menu.
+    #if DEBUG
+    /// Reads the cached user labels once for sync tests.
     public func userLabels() throws -> [Label] {
-        try reader.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT id, name FROM \(Schema.Table.label) WHERE kind = ? ORDER BY name COLLATE NOCASE, id
-                """, arguments: [Label.Kind.user.rawValue]).map { Label(id: $0["id"], name: $0["name"], kind: .user) }
-        }
+        try reader.read(Self.fetchUserLabels)
+    }
+    #endif
+
+    /// Watches the cached label catalog, including when the first sync populates it.
+    public static var userLabelCatalog: ValueObservation<ValueReducers.Fetch<[Label]>> {
+        ValueObservation.tracking(fetchUserLabels)
+    }
+
+    private static func fetchUserLabels(_ db: Database) throws -> [Label] {
+        try Row.fetchAll(db, sql: """
+            SELECT id, name FROM \(Schema.Table.label) WHERE kind = ? ORDER BY name COLLATE NOCASE, id
+            """, arguments: [Label.Kind.user.rawValue]).map { Label(id: $0["id"], name: $0["name"], kind: .user) }
     }
 
     /// The Gmail history id the next incremental sync starts from, or nil before the first full sync.

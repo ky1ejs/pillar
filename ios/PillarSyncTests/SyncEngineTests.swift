@@ -148,6 +148,26 @@ struct SyncEngineTests {
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
     }
 
+    @Test func replayKeepsSeparateBulkActionsInQueueOrder() async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        try await engine.sync()
+        gmail.goOffline()
+        try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: .archive)
+        try await engine.bulkEdit(threadIDs: ["t3", "t4"], accountID: "fixture", edit: .archive)
+        await engine.waitForArchiveDelivery()
+        gmail.goOnline()
+        gmail.clearCalls()
+
+        try await engine.sync()
+        let batches = try gmail.calls.filter { $0.path == "messages/batchModify" }.map { call -> Set<String> in
+            let data = try #require(call.body)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return Set(try #require(body["ids"] as? [String]))
+        }
+        #expect(batches == [["m1", "m2"], ["m3", "m4"]])
+    }
+
     private func expectBatch(_ gmail: FakeGmail, ids: Set<String>, adding: [String], removing: [String]) throws {
         let calls = gmail.calls.filter { $0.path == "messages/batchModify" }
         try #require(calls.count == 1)
