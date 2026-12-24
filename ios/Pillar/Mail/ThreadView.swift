@@ -15,6 +15,12 @@ struct ThreadArchiveAction: Equatable, Sendable {
         try await mail.syncer.archive(threadID: threadID, accountID: accountID)
         await mail.search.refreshInboxResults()
     }
+
+    @MainActor func moveToTrash(_ threadID: String) async throws {
+        guard let accountID = auth.mailAccountID else { throw CancellationError() }
+        try await mail.syncer.trash(threadID: threadID, accountID: accountID)
+        await mail.search.refreshAfterTrash(threadID: threadID)
+    }
 }
 
 extension EnvironmentValues {

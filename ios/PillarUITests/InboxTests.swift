@@ -119,6 +119,77 @@ final class InboxTests: XCTestCase {
         XCTAssertFalse(row.exists)
     }
 
+    /// Both directions remove the intended row before the fake Gmail server answers any request.
+    @MainActor
+    func testSuccessiveSwipesUpdateTheInboxWithGmailStillHeld() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+
+        for (id, right) in [("t-lunch", true), ("t-news", false), ("t-alias", true), ("t-garden", false)] {
+            let row = element(app, "inbox-row-\(id)")
+            XCTAssertTrue(row.exists, "A previous swipe removed \(id)")
+            swipe(row, right: right)
+            XCTAssertTrue(row.disappears(within: 5), "First swipe did not remove \(id)")
+            XCTAssertFalse(element(app, "thread-\(id)").exists, "The swipe opened \(id)")
+            if id == "t-lunch" || id == "t-news" {
+                screenshot(app, right ? "inbox-after-right-swipe-archive" : "inbox-after-left-swipe-trash")
+            }
+        }
+    }
+
+    @MainActor
+    func testSwipeKeepsItsThreadWhenHistoryInsertsAndReordersRows() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let lunch = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(lunch.appears(within: 10))
+        XCTAssertFalse(element(app, "inbox-row-t-new").exists)
+
+        // Touch-down releases the history. The pause lets the store publish the new order before the drag.
+        swipe(lunch, right: false, pressing: 5)
+        XCTAssertTrue(lunch.disappears(within: 5))
+        XCTAssertFalse(element(app, "thread-t-lunch").exists)
+        XCTAssertTrue(element(app, "inbox-row-t-new").exists)
+        let release = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(release.contains(";release-order=t-alias,t-new,t-lunch,"),
+                      "The updated order wasn't observed before finger-up: \(release)")
+        let fair = element(app, "inbox-row-t-alias")
+        fair.tap()
+        XCTAssertTrue(element(app, "thread-t-alias").appears(within: 5), "The next tap did not open the moved row")
+    }
+
+    @MainActor
+    func testSuccessiveSwipesTargetTheVisibleRowsAfterScrolling() throws {
+        let app = start(auth: "signed-in", gmail: "scrolling")
+        XCTAssertTrue(element(app, "inbox-row-t-scroll-1").appears(within: 15))
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let list = element(app, "root-view")
+        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        lower.press(forDuration: 0, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.2)
+
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'inbox-row-t-scroll-'"))
+        for right in [true, false, true, false] {
+            let center = list.frame.midY
+            let row = try XCTUnwrap(rows.allElementsBoundByIndex.first { abs($0.frame.midY - center) < 40 })
+            let id = row.identifier
+            XCTAssertNotEqual(id, "inbox-row-t-scroll-1")
+            swipe(row, right: right)
+            XCTAssertTrue(element(app, id).disappears(within: 5), "First swipe did not remove \(id)")
+        }
+    }
+
+    @MainActor
+    private func swipe(_ row: XCUIElement, right: Bool, pressing duration: TimeInterval = 0) {
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.2 : 0.8, dy: 0.5))
+        let end = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.8 : 0.2, dy: 0.5))
+        start.press(forDuration: duration, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+    }
+
     /// The first static text in `webView` whose label contains `text`.
     @MainActor
     private func text(in webView: XCUIElement, containing text: String) -> XCUIElement {

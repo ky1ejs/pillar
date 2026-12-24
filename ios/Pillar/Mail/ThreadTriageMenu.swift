@@ -16,9 +16,7 @@ struct ThreadTriageMenu: View {
         Menu("More Actions", systemImage: "ellipsis.circle") {
             Button("Move to Trash", systemImage: "trash", role: .destructive) {
                 edit {
-                    guard let accountID = actions.auth.mailAccountID else { throw CancellationError() }
-                    try await actions.mail.syncer.trash(threadID: threadID, accountID: accountID)
-                    await actions.mail.search.refreshAfterTrash(threadID: threadID)
+                    try await actions.moveToTrash(threadID)
                     dismiss()
                 }
             }
