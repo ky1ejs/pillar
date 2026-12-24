@@ -86,18 +86,26 @@ final class InboxTests: XCTestCase {
         let app = start(auth: "signed-in", gmail: "fixture")
         let row = element(app, "inbox-row-t-news")
         XCTAssertTrue(row.appears(within: 15), "The newsletter didn't reach the inbox")
-        row.tap()
+        for open in 0..<3 {
+            row.tap()
 
-        let body = app.webViews["message-body-m-news-1"]
-        XCTAssertTrue(body.appears(within: 10), "The newsletter isn't in a web view")
-        XCTAssertTrue(text(in: body, containing: "The street fair is on Saturday").appears(within: 10),
-                      "The newsletter's text is missing")
-        XCTAssertTrue(text(in: body, containing: "Scripts in mail never run.").exists, "The script changed the mail")
-        XCTAssertFalse(text(in: body, containing: "A script ran.").exists, "The script ran")
-        // Sized to its content inside the thread's scroll view: the whole mail fits, down to its last line.
-        XCTAssertTrue(text(in: body, containing: "Read the full programme").exists, "The mail is cut short")
+            let body = app.webViews["message-body-m-news-1"]
+            XCTAssertTrue(body.appears(within: 10), "The newsletter isn't in a web view")
+            XCTAssertTrue(text(in: body, containing: "The street fair is on Saturday").appears(within: 10),
+                          "The newsletter's text is missing")
+            XCTAssertTrue(text(in: body, containing: "Scripts in mail never run.").exists, "The script changed the mail")
+            XCTAssertFalse(text(in: body, containing: "A script ran.").exists, "The script ran")
+            // Sized to its content inside the thread's scroll view: the whole mail fits, down to its last line.
+            XCTAssertTrue(text(in: body, containing: "Read the full programme").exists, "The mail is cut short")
 
-        screenshot(app, "html-thread")
+            screenshot(app, open == 0 ? "html-thread" : "html-thread-reopened-\(open)")
+            if open < 2 {
+                let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+                XCTAssertTrue(back.appears(within: 5))
+                back.tap()
+                XCTAssertTrue(row.appears(within: 10))
+            }
+        }
     }
 
     /// FR-27 in the app: the receipt lists its attachments under its body, each with its name and size. A tap on

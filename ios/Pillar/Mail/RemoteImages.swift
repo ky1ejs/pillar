@@ -181,7 +181,7 @@ enum RemoteImages {
     static func script(hold: String) -> String {
         let constants = "const handler = window.webkit.messageHandlers.\(messageName);"
             + "const scheme = '\(scheme):'; const holdToken = '\(hold)';"
-        return "(async () => {" + constants + checkBody + "})()"
+        return "(async () => {" + constants + checkBody + "})().finally(() => { " + MailHeight.parsedScript + " })"
     }
 
     private static let checkBody = #"""
@@ -364,6 +364,16 @@ enum RemoteImages {
                 return;
               }
               const [first, ...rest] = answer.tokens;
+              // The ratio is a fallback until WebKit has the previously cached image's own dimensions.
+              // Leave a sender ratio alone, and let WebKit choose responsive sources and their sizes.
+              if (isImg && !set && (!parent || get(parent, 'localName') !== 'picture') && answer.ratio) {
+                // Use the actual layout here, where sender stylesheets apply. Pixel checks use the shadow probes.
+                const layout = computed(element);
+                if (parseFloat(layout.getPropertyValue('width')) > 1
+                    && layout.getPropertyValue('aspect-ratio') === 'auto') {
+                  get(element, 'style').setProperty('aspect-ratio', 'auto ' + answer.ratio);
+                }
+              }
               if (first) { call(element, 'setAttribute', isSVG ? 'href' : 'src', scheme + first); }
               if (set && rest.some((token) => token)) { call(element, 'setAttribute', 'srcset', srcset(set, rest)); }
             });
@@ -449,6 +459,7 @@ enum RemoteImages {
         }
         if (probeHost) { call(probeHost, 'remove'); }
         try {
+          if (references.length === 0) { return; }
           const answers = await handler.postMessage(references);
           if (Array.isArray(answers)) {
             apply.forEach((step, index) => { if (answers[index]) { step(answers[index]); } });

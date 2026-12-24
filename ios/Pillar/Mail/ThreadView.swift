@@ -176,14 +176,16 @@ struct MessageView: View {
                 MailWebView(
                     html: html, accessibilityID: ThreadView.ID.body(message.id),
                     images: MailImages(messageID: message.id, parts: item.bodyParts, cache: attachments),
-                    remoteImageCache: remoteImageCache)
-                    .clipShape(.rect(cornerRadius: 6))
-                    .padding(.top, 4)
+                    remoteImageCache: remoteImageCache
+                ) {
+                    footer(content)
+                }
             case .plain(let text):
                 Text(text)
                     .textSelection(.enabled)
                     .padding(.top, 4)
                     .accessibilityIdentifier(ThreadView.ID.body(message.id))
+                footer(content)
             case nil:
                 // A body that was never fetched, or a mail with no text part. With attachments, the list is the
                 // body; with none, the placeholder says so, so the space is never blank (FR-27).
@@ -194,10 +196,14 @@ struct MessageView: View {
                         .padding(.top, 4)
                         .accessibilityIdentifier(ThreadView.ID.body(message.id))
                 }
+                footer(content)
             }
-            AttachmentListView(rows: content.attachments, opener: opener)
-            if let onReply { actions(onReply) }
         }
+    }
+
+    @ViewBuilder private func footer(_ content: MessageContent) -> some View {
+        AttachmentListView(rows: content.attachments, opener: opener)
+        if let onReply { actions(onReply) }
     }
 
     /// Reply, Reply All and Forward, side by side, or one above another when the text is too large for a row.

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ImageIO
 import Synchronization
 
 /// Disk bytes and MIME type of an approved, completely fetched remote image (FR-25, decision 0072).
@@ -10,12 +11,56 @@ public actor RemoteImageCache {
         let mimeType: String
     }
 
+    public struct ImageDimensions: Sendable {
+        public let width: Int
+        public let height: Int
+    }
+
+    private struct State {
+        var generation = 0
+        // Only entries read or stored by this cache, keyed by the same digest as their files.
+        var dimensions: [String: ImageDimensions] = [:]
+        private var oldestFirst: [String] = []
+
+        mutating func remember(_ size: ImageDimensions?, for key: String) {
+            forget(key)
+            guard let size else { return }
+            // Limit this in-memory index independently of the disk byte budget.
+            if oldestFirst.count == 512 {
+                dimensions.removeValue(forKey: oldestFirst.removeFirst())
+            }
+            dimensions[key] = size
+            oldestFirst.append(key)
+        }
+
+        mutating func forget(_ key: String) {
+            if dimensions.removeValue(forKey: key) != nil {
+                oldestFirst.removeAll { $0 == key }
+            }
+        }
+
+        mutating func signOut() {
+            generation += 1
+            dimensions.removeAll()
+            oldestFirst.removeAll()
+        }
+    }
+
     private let folder: URL
     private let limit: Int
     // Pages capture the generation when they are made, including requests waiting for a fetch slot.
-    private nonisolated let epoch = Mutex(0)
+    private nonisolated let state = Mutex(State())
 
-    public nonisolated var generation: Int { epoch.withLock { $0 } }
+    public nonisolated var generation: Int { state.withLock { $0.generation } }
+
+    /// The size of a previously opened image, with no file read in the path to first paint.
+    public nonisolated func knownDimensions(at url: URL, generation: Int) -> ImageDimensions? {
+        let key = Self.key(url)
+        return state.withLock { state in
+            guard generation == state.generation else { return nil }
+            return state.dimensions[key]
+        }
+    }
 
     /// 256 MiB, independently of the attachment cache (decision 0072).
     public init(folder: URL, limit: Int = 256 * 1024 * 1024) {
@@ -41,18 +86,37 @@ public actor RemoteImageCache {
         try location.setResourceValues(values)
     }
 
-    private func file(_ url: URL) -> URL {
+    private static func key(_ url: URL) -> String {
         // The complete URL, including its query, but no readable mail URL in a filename.
-        let key = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        return folder.appending(path: key + ".image")
+        SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func file(key: String) -> URL {
+        folder.appending(path: key + ".image")
+    }
+
+    private static func dimensions(of data: Data) -> ImageDimensions? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return nil }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        return (5...8).contains(orientation)
+            ? ImageDimensions(width: height, height: width)
+            : ImageDimensions(width: width, height: height)
     }
 
     public func image(at url: URL, generation: Int) -> (data: Data, mimeType: String)? {
         guard generation == self.generation, url.scheme?.lowercased() == "https" else { return nil }
-        let location = file(url)
+        let key = Self.key(url)
+        let location = file(key: key)
         guard let data = try? Data(contentsOf: location),
               let entry = try? PropertyListDecoder().decode(Entry.self, from: data),
               entry.mimeType.hasPrefix("image/") else { return nil }
+        if state.withLock({ $0.dimensions[key] == nil }) {
+            let dimensions = Self.dimensions(of: entry.data)
+            state.withLock { $0.remember(dimensions, for: key) }
+        }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: location.path)
         return (entry.data, entry.mimeType)
     }
@@ -66,7 +130,10 @@ public actor RemoteImageCache {
         let encoded = try encoder.encode(Entry(data: data, mimeType: mimeType))
         guard encoded.count <= limit else { return }
         try prepareFolder()
-        try encoded.write(to: file(url), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let key = Self.key(url)
+        try encoded.write(to: file(key: key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let dimensions = Self.dimensions(of: data)
+        state.withLock { $0.remember(dimensions, for: key) }
         try evict()
     }
 
@@ -81,13 +148,15 @@ public actor RemoteImageCache {
         var size = entries.reduce(0) { $0 + $1.size }
         for entry in entries.sorted(by: { $0.date < $1.date }) where size > limit {
             try FileManager.default.removeItem(at: entry.file)
+            let key = entry.file.deletingPathExtension().lastPathComponent
+            state.withLock { $0.forget(key) }
             size -= entry.size
         }
     }
 
     /// Invalidate all pages and their pending fetches before deleting the cache. A late answer can never recreate it.
     public func removeAllFiles() throws {
-        epoch.withLock { $0 += 1 }
+        state.withLock { $0.signOut() }
         if FileManager.default.fileExists(atPath: folder.path) {
             try FileManager.default.removeItem(at: folder)
         }

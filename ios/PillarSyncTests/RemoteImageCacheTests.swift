@@ -6,7 +6,10 @@ struct RemoteImageCacheTests {
     private let a = URL(string: "https://images.example.com/image.png?a")!
     private let b = URL(string: "https://images.example.com/image.png?b")!
     private let c = URL(string: "https://images.example.com/image.png?c")!
-    private let bytes = Data(repeating: 42, count: 100)
+    // A synthetic 1-by-1 PNG with an intrinsic size ImageIO can read.
+    private let bytes = Data(base64Encoded: """
+        iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+y9WQAAAAASUVORK5CYII=
+        """)!
     private var folder: URL { FileManager.default.temporaryDirectory.appending(path: "RemoteImageCache-\(UUID())") }
 
     /// FR-25: only the latest two entries fit, including the bytes storing their MIME type.
@@ -20,6 +23,7 @@ struct RemoteImageCacheTests {
         let size = try #require(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
         let cache = RemoteImageCache(folder: folder, limit: size * 2)
         try await cache.store(bytes, mimeType: "image/png", at: b, generation: cache.generation)
+        #expect(cache.knownDimensions(at: b, generation: cache.generation)?.width == 1)
         // Age b so the subsequent read of a makes it unambiguously newer.
         for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
             try FileManager.default.setAttributes(
@@ -28,6 +32,7 @@ struct RemoteImageCacheTests {
         #expect(await cache.image(at: a, generation: cache.generation)?.data == bytes)
         try await cache.store(bytes, mimeType: "image/png", at: c, generation: cache.generation)
         #expect(await cache.image(at: a, generation: cache.generation)?.mimeType == "image/png")
+        #expect(cache.knownDimensions(at: b, generation: cache.generation) == nil)
         #expect(await cache.image(at: b, generation: cache.generation) == nil)
         #expect(await cache.image(at: c, generation: cache.generation)?.data == bytes)
         #expect(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).count == 2)
@@ -54,8 +59,12 @@ struct RemoteImageCacheTests {
         let cache = RemoteImageCache(folder: folder)
         let previous = cache.generation
         try await cache.store(bytes, mimeType: "image/png", at: a, generation: previous)
+        #expect(cache.knownDimensions(at: a, generation: previous)?.height == 1)
         try await cache.removeAllFiles()
         try await cache.store(bytes, mimeType: "image/png", at: b, generation: previous)
+        #expect(cache.knownDimensions(at: a, generation: previous) == nil)
+        #expect(cache.knownDimensions(at: a, generation: cache.generation) == nil)
+        #expect(cache.knownDimensions(at: b, generation: cache.generation) == nil)
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         #expect(await cache.image(at: a, generation: cache.generation) == nil)
         try await cache.store(bytes, mimeType: "image/png", at: c, generation: cache.generation)
