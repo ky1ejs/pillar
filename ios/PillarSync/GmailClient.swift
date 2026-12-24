@@ -21,10 +21,11 @@ public enum GmailError: Error, Sendable, Equatable {
 
 /// A Gmail API client for the calls the sync engine and the send service make, on `URLSession`.
 ///
-/// Every call goes under `baseURL` with the provider's token. A read (a GET) that answers 429, 5xx or a rate-limit 403 is
-/// retried with backoff (or after the response's `Retry-After`, when it gives seconds), up to `RetryPolicy.maxAttempts`
-/// tries in all. `send` is retried only on a 429 or rate-limit 403, where Gmail says it took nothing: after a 5xx or
-/// a network error Gmail may have the mail, and only a look-up can tell (`messages(matching:)`).
+/// Every call goes under `baseURL` with the provider's token. A read or label mutation that answers 429, 5xx or a
+/// rate-limit 403 is retried with backoff (or after the response's `Retry-After`, when it gives seconds), up to
+/// `RetryPolicy.maxAttempts` tries in all. `send` is retried only on a 429 or rate-limit 403, where Gmail says it
+/// took nothing: after a 5xx or a network error Gmail may have the mail, and only a look-up can tell
+/// (`messages(matching:)`).
 public struct GmailClient: Sendable {
     /// The signed-in user's mailbox in the Gmail API.
     public static let defaultBaseURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/")!
@@ -80,6 +81,24 @@ public struct GmailClient: Sendable {
     public func labels() async throws -> [GmailLabel] {
         let list: GmailLabelList = try await get("labels")
         return list.labels ?? []
+    }
+
+    /// `messages.batchModify`: changes the same labels on each distinct message, in batches of at most 1,000.
+    /// If a batch fails, earlier batches may already have succeeded. Reapplying the same label change is safe.
+    func batchModify(messageIDs: [String], addLabelIDs: [String], removeLabelIDs: [String]) async throws {
+        guard !messageIDs.isEmpty, !addLabelIDs.isEmpty || !removeLabelIDs.isEmpty else { return }
+        var seen = Set<String>()
+        let ids = messageIDs.filter { seen.insert($0).inserted }
+        let limit = 1_000
+        for start in stride(from: 0, to: ids.count, by: limit) {
+            let body = GmailBatchModifyRequest(
+                ids: Array(ids[start..<min(start + limit, ids.count)]),
+                addLabelIds: addLabelIDs,
+                removeLabelIds: removeLabelIDs
+            )
+            _ = try await request("messages/batchModify", method: "POST", body: try JSONEncoder().encode(body),
+                                  retrying: .all)
+        }
     }
 
     /// `settings.sendAs.list`: the addresses the account can send from, the primary one included.
@@ -171,7 +190,7 @@ public struct GmailClient: Sendable {
 
     /// Which answers a call retries.
     private enum Retrying {
-        /// 429, 5xx and a rate-limit 403: for reads, which are safe to repeat.
+        /// 429, 5xx and a rate-limit 403: for calls that are safe to repeat.
         case all
         /// 429 and a rate-limit 403 only, where Gmail refused before doing anything: for a send.
         case refusalsOnly
@@ -184,6 +203,17 @@ public struct GmailClient: Sendable {
     private func call<Response: Decodable>(
         _ path: String, _ query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil, retrying: Retrying
     ) async throws -> Response {
+        let data = try await request(path, query, method: method, body: body, retrying: retrying)
+        do {
+            return try JSONDecoder().decode(Response.self, from: data)
+        } catch {
+            throw GmailError.invalidResponse
+        }
+    }
+
+    private func request(
+        _ path: String, _ query: [URLQueryItem] = [], method: String, body: Data?, retrying: Retrying
+    ) async throws -> Data {
         var url = baseURL.appending(path: path)
         if !query.isEmpty { url.append(queryItems: query) }
 
@@ -209,11 +239,7 @@ public struct GmailClient: Sendable {
             guard let http = response as? HTTPURLResponse else { throw GmailError.invalidResponse }
             switch http.statusCode {
             case 200..<300:
-                do {
-                    return try JSONDecoder().decode(Response.self, from: data)
-                } catch {
-                    throw GmailError.invalidResponse
-                }
+                return data
             case 401:
                 throw GmailError.needsSignIn
             case 404:
@@ -228,9 +254,9 @@ public struct GmailClient: Sendable {
         }
     }
 
-    /// 429, 5xx (for reads only), and a 403 whose reason is a rate limit: Gmail reports per-user and per-project rate
-    /// limits as 403 `rateLimitExceeded` or `userRateLimitExceeded`. Other 403s, such as a missing scope, are not
-    /// retried.
+    /// 429, 5xx (for repeatable calls only), and a 403 whose reason is a rate limit: Gmail reports per-user and
+    /// per-project rate limits as 403 `rateLimitExceeded` or `userRateLimitExceeded`. Other 403s, such as a missing
+    /// scope, are not retried.
     private func isRetryable(_ status: Int, _ body: Data, _ retrying: Retrying) -> Bool {
         if status == 429 { return true }
         if (500..<600).contains(status) { return retrying == .all }

@@ -395,9 +395,11 @@ final class FakeGmail: @unchecked Sendable {
         return data
     }
 
-    /// `messages/send`: takes the raw message into the mailbox as a sent mail in the named thread, or a new one,
-    /// and records it in the history, as Gmail does.
     private func post(_ path: String, _ body: Data?) -> (Int, [String: String], Data) {
+        // Client tests inspect the recorded batchModify payload. Gmail returns an empty body on success.
+        if path == "messages/batchModify" { return (204, [:], Data()) }
+
+        // messages/send takes the raw message into the mailbox and records it in history.
         guard path == "messages/send", let body,
               let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let raw = (request["raw"] as? String).flatMap({ Data(base64URLEncoded: $0) }),

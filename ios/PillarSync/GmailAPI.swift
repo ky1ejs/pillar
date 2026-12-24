@@ -121,3 +121,10 @@ struct GmailSentMessage: Decodable, Sendable {
 struct GmailMessageList: Decodable {
     var messages: [GmailRef]?
 }
+
+/// `messages.batchModify` takes message IDs and the label IDs to add and remove.
+struct GmailBatchModifyRequest: Encodable {
+    let ids: [String]
+    let addLabelIds: [String]
+    let removeLabelIds: [String]
+}
