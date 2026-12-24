@@ -547,7 +547,7 @@ public actor SyncEngine {
     /// fetched again once, by the sync or by this pass. Works in batches of `redecodeBatchSize`, each stored in one
     /// transaction that takes its messages off the list, so a pass cut short, or one that fails on the network,
     /// carries on with the messages still listed at the next call. A permanent per-message failure leaves its
-    /// stored body as it is and takes it off the list; transient failures and sign-in errors keep the batch owed.
+    /// stored body as it is and takes it off the list; transient, sign-in and authorization failures keep the batch owed.
     /// The engine starts it in the background after each sync (`startRedecode`); `cancel()` stops it.
     func redecodeStoredText() async throws {
         while true {
@@ -561,9 +561,7 @@ public actor SyncEngine {
                     return nil
                 } catch GmailError.invalidResponse {
                     return nil
-                } catch let GmailError.http(status, reason)
-                    where (400..<500).contains(status) && status != 401 && status != 429
-                        && reason?.kind != .rateLimited {
+                } catch GmailError.http(status: 400, reason: _) {
                     return nil
                 }
             }

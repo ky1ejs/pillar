@@ -172,7 +172,7 @@ struct SyncEngineTests {
     }
 
     /// A malformed body or permanent refusal affects only that message, including across batch boundaries.
-    @Test(arguments: [200, 400, 403])
+    @Test(arguments: [200, 400])
     func aPermanentRedecodeFailureDoesNotBlockLaterMessages(status: Int) async throws {
         try await atUserInitiatedPriority {
             let folder = try temporaryFolder()
@@ -194,18 +194,21 @@ struct SyncEngineTests {
         }
     }
 
-    /// Exhausted transient errors and expired sign-in leave the whole batch owed for the next pass.
-    @Test(arguments: [401, 429, 500, 403])
-    func aTransientRedecodeFailureKeepsItsBatch(status: Int) async throws {
+    /// Transient and account-wide errors leave the whole batch owed for the next pass.
+    @Test(arguments: [
+        (401, nil as String?, 1), (429, nil, 5), (500, nil, 5),
+        (403, "rateLimitExceeded", 5), (403, "userRateLimitExceeded", 5),
+        (403, "dailyLimitExceeded", 1), (403, "insufficientPermissions", 1),
+        (403, "accessNotConfigured", 1), (403, "domainPolicy", 1), (403, nil, 1),
+    ])
+    func aRecoverableRedecodeFailureKeepsItsBatch(status: Int, reason: String?, attempts: Int) async throws {
         try await atUserInitiatedPriority {
             let folder = try temporaryFolder()
             defer { try? FileManager.default.removeItem(at: folder) }
             let store = try await legacyStore([("t1", "m1", false), ("t2", "m2", false)], in: folder)
             let gmail = FakeGmail()
             for id in 1...2 { addLegacy(gmail, "m\(id)", thread: "t\(id)", minutes: id, inInbox: false) }
-            let attempts = status == 401 ? 1 : 5
-            gmail.fail("messages/m1", with: Array(repeating: status, count: attempts),
-                       reason: status == 403 ? "rateLimitExceeded" : nil)
+            gmail.fail("messages/m1", with: Array(repeating: status, count: attempts), reason: reason)
             let engine = SyncEngine(client: gmail.client(), store: store)
             #expect(try await engine.sync() == .full)
             await engine.waitForRedecode()
@@ -259,26 +262,17 @@ struct SyncEngineTests {
         }
     }
 
-    /// An action for `FakeGmail.onCall` that cancels the engine's sync and returns once it is cancelled.
-    private func cancelling(_ engine: SyncEngine) -> @Sendable () -> Void {
-        {
-            let done = DispatchSemaphore(value: 0)
-            // The URL-loading thread can run at user-initiated priority; its cancellation must too.
-            Task(priority: .userInitiated) {
-                await engine.cancel()
-                done.signal()
-            }
-            done.wait()
-        }
-    }
-
-    /// Runs a sync that a `cancelling(_:)` hook stops, and returns once its worker has ended. `cancel()` answers
-    /// the caller at once, while the cancelled pass may still be inside the call the hook ran in, so the fake's
-    /// call record is complete only after the worker has ended.
-    private func syncCancelled(_ engine: SyncEngine, sourceLocation: SourceLocation = #_sourceLocation) async {
+    /// Cancels at the selected response and waits for the sync worker to finish before checking the store.
+    private func syncCancelled(
+        _ engine: SyncEngine, holding response: Hold, sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
         let ended = AsyncStream<Void>.makeStream()
         await engine.setObservers(workerEnded: { ended.continuation.yield() })
-        await #expect(throws: CancellationError.self, sourceLocation: sourceLocation) { try await engine.sync() }
+        let sync = Task { try await engine.sync() }
+        await response.arrived()
+        await engine.cancel()
+        response.open()
+        await #expect(throws: CancellationError.self, sourceLocation: sourceLocation) { try await sync.value }
         for await _ in ended.stream { break }
         await engine.setObservers()
     }
@@ -819,8 +813,7 @@ struct SyncEngineTests {
         gmail.addLabels(["Label_1"], to: "m1")          // page 1
         gmail.addLabels([Label.inboxID], to: "m3")      // page 1: t3 back, but m3 is trashed by fetch time
         gmail.addLabels([Label.trashID], to: "m3")      // page 2
-        gmail.onCall("history", skipping: 1, cancelling(engine))
-        await #expect(throws: CancellationError.self) { try await engine.sync() }
+        await syncCancelled(engine, holding: gmail.hold("history", skipping: 1))
         // Page 1 is applied. The stale t3, missing m3b, isn't in the inbox.
         #expect(try labels(store, message: "m1").contains("Label_1"))
         #expect(try !inbox(store).contains("t3"))
@@ -909,9 +902,7 @@ struct SyncEngineTests {
         let (gmail, store, engine) = setUp()
         // Archiving t1 while page 1 is fetched shifts the offset listing, so page 2 skips t3.
         gmail.onCall("threads/t2") { gmail.archive(thread: "t1") }
-        gmail.onCall(path, skipping: skipping, cancelling(engine))
-
-        await #expect(throws: CancellationError.self) { try await engine.sync() }
+        await syncCancelled(engine, holding: gmail.hold(path, skipping: skipping))
         #expect(try store.historyID() == nil)
 
         #expect(try await engine.sync() == .full)
@@ -941,9 +932,7 @@ struct SyncEngineTests {
         gmail.expireHistory()
         let stale = try store.historyID()
         gmail.onCall("threads/t2") { gmail.archive(thread: "t1") }
-        gmail.onCall(path, skipping: skipping, cancelling(engine))
-
-        await #expect(throws: CancellationError.self) { try await engine.sync() }
+        await syncCancelled(engine, holding: gmail.hold(path, skipping: skipping))
         #expect(try store.historyID() == stale)
 
         #expect(try await engine.sync() == .full)
@@ -968,9 +957,7 @@ struct SyncEngineTests {
         gmail.add("m4b", thread: "t4", minutes: 501)                                        // page 2
         gmail.add("m3b", thread: "t3", minutes: 502, from: FakeGmail.me, labels: ["SENT"])  // page 2
         gmail.addLabels([Label.inboxID], to: "m3")                                          // page 3
-        gmail.onCall(path, skipping: skipping, cancelling(engine))
-
-        await #expect(throws: CancellationError.self) { try await engine.sync() }
+        await syncCancelled(engine, holding: gmail.hold(path, skipping: skipping))
         // Whole pages only: the id is the start or the end of a page.
         let pageEnds = [0, 2, 4].map { String(Int(start)! + $0) }
         #expect(try pageEnds.contains(#require(try store.historyID())))
@@ -1176,8 +1163,7 @@ struct SyncEngineTests {
     /// Progress whose listing is done (no page token): only the replay is owed, so nothing is listed again.
     @Test func aFullSyncInterruptedAfterItsLastPageOnlyReplays() async throws {
         let (gmail, store, engine) = setUp()
-        gmail.onCall("history", cancelling(engine))
-        await syncCancelled(engine)
+        await syncCancelled(engine, holding: gmail.hold("history"))
         #expect(try store.fullSyncProgress() == FullSyncProgress(startHistoryID: "1007", pageToken: nil))
         #expect(try listedThreadIDs(store) == ["t1", "t2", "t3", "t4", "t5"])
         #expect(try store.historyID() == nil)
@@ -1295,22 +1281,8 @@ struct SyncEngineTests {
         await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
         gmail.archive(thread: "t1")
         gmail.clearCalls()
-        // The hook says it ran before it cancels: the call record can't show it, since a cancelled call may be
-        // recorded after the worker has ended.
-        let reached = AsyncStream<Void>.makeStream()
-        let cancel = cancelling(engine)
-        gmail.onCall(path, skipping: skipping) {
-            reached.continuation.yield()
-            cancel()
-        }
-
-        await syncCancelled(engine)
-        reached.continuation.finish()
-        var hooks = 0
-        for await _ in reached.stream { hooks += 1 }
-        // The sync reached the call, and stopped there. Never a cleared progress without the history id that
-        // finishes it.
-        #expect(hooks == 1)
+        await syncCancelled(engine, holding: gmail.hold(path, skipping: skipping))
+        // The selected response was held in flight, so the sync still owes its saved progress.
         #expect(try store.historyID() == nil)
         #expect(try store.fullSyncProgress()?.startHistoryID == "1007")
 
@@ -1536,8 +1508,11 @@ extension SyncEngineTests {
     /// FR-21
     @Test func aSendAsListingIsNotStoredAfterTheEngineWasCancelled() async throws {
         let (gmail, store, engine) = setUp()
-        gmail.onCall("settings/sendAs", cancelling(engine))
-        _ = try? await engine.sync()
+        let response = gmail.hold("settings/sendAs")
+        try await engine.sync()
+        await response.arrived()
+        await engine.cancel()
+        response.open()
         await engine.sendAsRefreshEnded()
         #expect(try store.sendableAddresses().isEmpty)
     }
