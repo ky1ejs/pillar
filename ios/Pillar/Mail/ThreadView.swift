@@ -98,6 +98,11 @@ struct ThreadView: View {
         .accessibilityIdentifier(ID.view(model.threadID))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let archiveThread, !model.messages.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ThreadTriageMenu(actions: archiveThread, threadID: model.threadID, messages: model.messages)
+                }
+            }
             if let archiveThread, model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Archive", systemImage: "archivebox") {

@@ -31,7 +31,7 @@ public struct GmailThreadSearch: Sendable {
         var ids: [String] = []
         for ref in listed.threads ?? [] where !ids.contains(ref.id) { ids.append(ref.id) }
         let stored = try store.threadRows(ids: ids)
-        let storedIDs = Set(stored.map(\.id))
+        let storedIDs = Set(try store.inboxStates(threadIDs: ids).keys)
         let fetched = try await rows(ids.filter { !storedIDs.contains($0) })
         return GmailSearchPage(
             threads: (stored + fetched).sorted { ($0.lastMessageDate, $0.id) > ($1.lastMessageDate, $1.id) },

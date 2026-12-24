@@ -101,6 +101,11 @@ public struct GmailClient: Sendable {
         }
     }
 
+    /// Moves one exact message to Trash using the gmail.modify scope.
+    func trash(messageID: String) async throws {
+        _ = try await request("messages/\(messageID)/trash", method: "POST", body: nil, retrying: .all)
+    }
+
     /// `settings.sendAs.list`: the addresses the account can send from, the primary one included.
     public func sendAs() async throws -> [GmailSendAs] {
         let list: GmailSendAsList = try await get("settings/sendAs")

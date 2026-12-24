@@ -36,6 +36,7 @@ enum Schema {
     static let v10 = "v10: durable outgoing mail"
     static let v11 = "v11: refuse outgoing mail"
     static let v12 = "v12: settle outgoing mail"
+    static let v14 = "v14: trash and label outbox"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -282,6 +283,17 @@ enum Schema {
         migrator.registerMigration(v12) { db in
             try db.execute(sql: "ALTER TABLE \(Table.outgoingSend) RENAME COLUMN refused TO outcome")
             try db.execute(sql: "UPDATE \(Table.outgoingSend) SET mime = X'' WHERE outcome = 1")
+        }
+
+        migrator.registerMigration(v14) { db in
+            try db.alter(table: Table.outbox) { t in
+                t.add(column: "triageLabel", .text).notNull().defaults(to: Label.inboxID)
+                t.add(column: "triageAdd", .boolean).notNull().defaults(to: false)
+                t.add(column: "triageStarted", .boolean).notNull().defaults(to: false)
+            }
+            // Pending archives written by older builds may already have made a Gmail request.
+            try db.execute(sql: "UPDATE \(Table.outbox) SET triageStarted = 1")
+            try db.create(index: "outbox_on_threadId_sequence", on: Table.outbox, columns: ["threadId", "sequence"])
         }
 
         return migrator

@@ -342,9 +342,12 @@ public struct ThreadMessage: Sendable, Hashable, Identifiable {
     }
 }
 
-/// An offline archive addressed to the exact messages that were in the inbox when the user acted.
+/// A mailbox edit addressed to the exact messages affected by the user action.
 public struct QueuedArchive: Equatable, Sendable {
     public let id: String
     public let threadID: String
     public let messageIDs: [String]
+    /// TRASH uses Gmail's per-message trash endpoint. Other edits use batchModify.
+    public let labelID: String
+    public let addsLabel: Bool
 }

@@ -398,14 +398,31 @@ final class FakeGmail: @unchecked Sendable {
     private func post(_ path: String, _ body: Data?) -> (Int, [String: String], Data) {
         if path == "messages/batchModify" {
             let change = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let removals = change?["removeLabelIds"] as? [String] ?? []
+            let additions = Set(change?["addLabelIds"] as? [String] ?? [])
+            let removals = Set(change?["removeLabelIds"] as? [String] ?? [])
             for id in change?["ids"] as? [String] ?? [] {
-                guard var message = mail[id], !message.labels.isDisjoint(with: removals) else { continue }
-                message.labels.subtract(removals)
+                guard var message = mail[id] else { continue }
+                let added = additions.subtracting(message.labels)
+                let removed = message.labels.intersection(removals)
+                message.labels.formUnion(added)
+                message.labels.subtract(removed)
                 mail[id] = message
-                record(["labelsRemoved": [["message": ref(message), "labelIds": removals]]])
+                if !added.isEmpty { record(["labelsAdded": [["message": ref(message), "labelIds": added.sorted()]]]) }
+                if !removed.isEmpty { record(["labelsRemoved": [["message": ref(message), "labelIds": removed.sorted()]]]) }
             }
             return (204, [:], Data())
+        }
+
+        let parts = path.split(separator: "/")
+        if parts.count == 3, parts[0] == "messages", parts[2] == "trash" {
+            let id = String(parts[1])
+            guard var message = mail[id] else { return (404, [:], Data()) }
+            message.labels.remove(Label.inboxID)
+            message.labels.insert(Label.trashID)
+            mail[id] = message
+            record(["labelsAdded": [["message": ref(message), "labelIds": [Label.trashID]]],
+                    "labelsRemoved": [["message": ref(message), "labelIds": [Label.inboxID]]]])
+            return (200, [:], json(ref(message)))
         }
 
         // messages/send takes the raw message into the mailbox and records it in history.

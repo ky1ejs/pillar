@@ -89,6 +89,7 @@ public final class MailStore: Sendable {
     private func write(_ batch: SyncBatch, _ db: Database) throws {
         defer { mailWrites.withLock { $0 += 1 } }
         var touchedThreads = Set<String>()
+        var relabelledMessages = Set<String>()
         // Messages whose search index row is rebuilt at the end of the batch: those written and those whose
         // body parts are replaced. A deleted message's row goes with it, by the trigger `SearchIndex` adds.
         var reindexed = Set<String>()
@@ -109,6 +110,7 @@ public final class MailStore: Sendable {
             }
             touchedThreads.insert(message.threadID)
             reindexed.insert(message.id)
+            relabelledMessages.insert(message.id)
         }
 
         for (messageID, parts) in batch.bodyParts {
@@ -128,6 +130,11 @@ public final class MailStore: Sendable {
                 try insertLabel(labelID, messageID: change.messageID, db)
             }
             touchedThreads.insert(threadID)
+            relabelledMessages.insert(change.messageID)
+        }
+
+        for messageID in relabelledMessages {
+            try applyQueuedLabels(messageID: messageID, db)
         }
 
         for messageID in batch.deletedMessageIDs {
@@ -313,26 +320,45 @@ public final class MailStore: Sendable {
     /// queues nothing.
     @discardableResult
     public func archive(threadID: String, accountID: String) throws -> String? {
+        try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: Label.inboxID, add: false)
+    }
+
+    /// Moves the currently visible messages to Trash locally and queues them for delivery.
+    public func trash(threadID: String, accountID: String) throws -> String? {
+        try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: Label.trashID, add: true)
+    }
+
+    /// Edits a user label on the currently visible messages, or moves them back to Inbox.
+    public func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) throws -> String? {
+        guard !labelID.isEmpty, labelID == Label.inboxID || !Label.isSystemID(labelID) else { return nil }
+        return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add)
+    }
+
+    private func queueLabelEdit(threadID: String, accountID: String, labelID: String, add: Bool) throws -> String? {
         try writer.write { db in
             let targets = try String.fetchAll(db, sql: """
                 SELECT m.id FROM \(Schema.Table.message) m
-                JOIN \(Schema.Table.messageLabel) ml ON ml.messageId = m.id
-                WHERE m.threadId = ? AND ml.labelId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+                WHERE m.threadId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+                  AND EXISTS (
+                    SELECT 1 FROM \(Schema.Table.messageLabel) ml WHERE ml.labelId = ? AND ml.messageId = m.id
+                  ) != ?
                 ORDER BY m.internalDate, m.id
-                """, arguments: StatementArguments([threadID, Label.inboxID])
-                    + StatementArguments(ThreadSummary.hiddenLabelIDs))
+                """, arguments: StatementArguments([threadID]) + StatementArguments(ThreadSummary.hiddenLabelIDs)
+                    + [labelID, add])
             guard !targets.isEmpty else { return nil }
 
-            let id = UUID().uuidString
-            let ids = String(decoding: try JSONEncoder().encode(targets), as: UTF8.self)
-            try db.execute(sql: """
-                INSERT INTO \(Schema.Table.outbox) (id, accountId, kind, threadId, messageIds)
-                VALUES (?, ?, 'archive', ?, ?)
-                """, arguments: [id, accountID, threadID, ids])
-            for messageID in targets {
+            let cancelled = try cancelInverseEdits(
+                targets, accountID: accountID, threadID: threadID, labelID: labelID, add: add, db)
+            let pending = targets.filter { !cancelled.contains($0) }
+            let id: String? = pending.isEmpty ? nil : UUID().uuidString
+            if let id {
                 try db.execute(sql: """
-                    DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ? AND labelId = ?
-                    """, arguments: [messageID, Label.inboxID])
+                    INSERT INTO \(Schema.Table.outbox) (id, accountId, kind, threadId, messageIds, triageLabel, triageAdd)
+                    VALUES (?, ?, 'archive', ?, ?, ?, ?)
+                    """, arguments: [id, accountID, threadID, try Self.encodeTargets(pending), labelID, add])
+            }
+            for messageID in targets {
+                try editLabel(labelID, messageID: messageID, add: add, db)
             }
             try ThreadSummary.refresh(threadID, db)
             mailWrites.withLock { $0 += 1 }
@@ -340,18 +366,75 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// The current account's queued archives in enqueue order, oldest first.
+    /// Cancel only the overlapping messages of an inverse that has never been claimed. Claimed edits may
+    /// already have reached Gmail even if no reply reached the app, so their inverse needs its own delivery.
+    private func cancelInverseEdits(
+        _ targets: [String], accountID: String, threadID: String, labelID: String, add: Bool, _ db: Database
+    ) throws -> Set<String> {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT id, messageIds, triageAdd, triageStarted FROM \(Schema.Table.outbox)
+            WHERE threadId = ? AND accountId = ? AND triageLabel = ? AND kind = 'archive'
+            ORDER BY sequence DESC
+            """, arguments: [threadID, accountID, labelID])
+        var unmatched = Set(targets)
+        var cancelled = Set<String>()
+        for row in rows {
+            let ids = try Self.decodeTargets(row)
+            let overlap = unmatched.intersection(ids)
+            guard !overlap.isEmpty else { continue }
+            unmatched.subtract(overlap)
+            let started: Bool = row["triageStarted"]
+            let previousAdd: Bool = row["triageAdd"]
+            guard !started, add != previousAdd else { continue }
+
+            let remaining = ids.filter { !overlap.contains($0) }
+            let id: String = row["id"]
+            if remaining.isEmpty {
+                try db.execute(sql: "DELETE FROM \(Schema.Table.outbox) WHERE id = ?", arguments: [id])
+            } else {
+                try db.execute(sql: "UPDATE \(Schema.Table.outbox) SET messageIds = ? WHERE id = ?",
+                               arguments: [try Self.encodeTargets(remaining), id])
+            }
+            cancelled.formUnion(overlap)
+        }
+        return cancelled
+    }
+
+    private static func encodeTargets(_ ids: [String]) throws -> String {
+        String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
+    }
+
+    private static func decodeTargets(_ row: Row) throws -> [String] {
+        let ids: String = row["messageIds"]
+        return try JSONDecoder().decode([String].self, from: Data(ids.utf8))
+    }
+
+    private static func queuedArchive(_ row: Row) throws -> QueuedArchive {
+        QueuedArchive(id: row["id"], threadID: row["threadId"], messageIDs: try decodeTargets(row),
+                      labelID: row["triageLabel"], addsLabel: row["triageAdd"])
+    }
+
+    /// The current account's pending mailbox edits in enqueue order, oldest first.
     public func pendingArchives(accountID: String) throws -> [QueuedArchive] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT id, threadId, messageIds FROM \(Schema.Table.outbox)
+                SELECT id, threadId, messageIds, triageLabel, triageAdd FROM \(Schema.Table.outbox)
                 WHERE accountId = ? AND kind = 'archive' ORDER BY sequence
-                """, arguments: [accountID]).map { row in
-                    let ids: String = row["messageIds"]
-                    return QueuedArchive(
-                        id: row["id"], threadID: row["threadId"],
-                        messageIDs: try JSONDecoder().decode([String].self, from: Data(ids.utf8)))
-                }
+                """, arguments: [accountID]).map(Self.queuedArchive)
+        }
+    }
+
+    /// Freezes the targets for dispatch. An inverse may have removed or trimmed a row since the replay snapshot.
+    public func claimArchives(ids: [String], accountID: String) throws -> [QueuedArchive] {
+        try writer.write { db in
+            try ids.compactMap { id in
+                let row = try Row.fetchOne(db, sql: """
+                    UPDATE \(Schema.Table.outbox) SET triageStarted = 1
+                    WHERE id = ? AND accountId = ? AND kind = 'archive'
+                    RETURNING id, threadId, messageIds, triageLabel, triageAdd
+                    """, arguments: [id, accountID])
+                return try row.map(Self.queuedArchive)
+            }
         }
     }
 
@@ -489,6 +572,15 @@ public final class MailStore: Sendable {
     }
 
     // MARK: Reads
+
+    /// Existing user labels for the conversation's label menu.
+    public func userLabels() throws -> [Label] {
+        try reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT id, name FROM \(Schema.Table.label) WHERE kind = ? ORDER BY name COLLATE NOCASE, id
+                """, arguments: [Label.Kind.user.rawValue]).map { Label(id: $0["id"], name: $0["name"], kind: .user) }
+        }
+    }
 
     /// The Gmail history id the next incremental sync starts from, or nil before the first full sync.
     public func historyID() throws -> String? {
@@ -790,19 +882,33 @@ public final class MailStore: Sendable {
         }
     }
 
-    private func insertLabel(_ labelID: String, messageID: String, _ db: Database) throws {
-        if labelID == Label.inboxID,
-           try Bool.fetchOne(db, sql: """
-               SELECT EXISTS (
-                   SELECT 1 FROM \(Schema.Table.outbox), json_each(messageIds)
-                   WHERE kind IN ('archive', 'deliveredArchive') AND json_each.value = ?
-               )
-               """, arguments: [messageID]) == true {
-            return
+    private func applyQueuedLabels(messageID: String, _ db: Database) throws {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT o.triageLabel, o.triageAdd
+            FROM \(Schema.Table.message) m JOIN \(Schema.Table.outbox) o ON o.threadId = m.threadId
+            JOIN json_each(o.messageIds)
+            WHERE m.id = ? AND json_each.value = m.id AND o.kind IN ('archive', 'deliveredArchive')
+            ORDER BY o.sequence
+            """, arguments: [messageID])
+        for row in rows {
+            try editLabel(row["triageLabel"], messageID: messageID, add: row["triageAdd"], db)
         }
+    }
+
+    private func insertLabel(_ labelID: String, messageID: String, _ db: Database) throws {
         try db.execute(sql: """
             INSERT INTO \(Schema.Table.messageLabel) (messageId, labelId) VALUES (?, ?)
             ON CONFLICT DO NOTHING
             """, arguments: [messageID, labelID])
+    }
+
+    private func editLabel(_ labelID: String, messageID: String, add: Bool, _ db: Database) throws {
+        if add {
+            try insertLabel(labelID, messageID: messageID, db)
+        } else {
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ? AND labelId = ?
+                """, arguments: [messageID, labelID])
+        }
     }
 }

@@ -88,3 +88,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0079](0079-inbox-keeps-its-navigation-bar-expanded.md) | The inbox keeps its navigation bar expanded to preserve the scroll position on opening a thread (extends 0074) | 2026-12-24 |
 | [0080](0080-inbox-and-thread-share-inline-navigation-titles.md) | Inbox and thread use inline navigation titles so iOS does not move the visible inbox while it opens a thread (extends 0079) | 2026-12-24 |
 | [0081](0081-store-an-immutable-outgoing-message-before-dispatch.md) | Store the full outgoing message and its identity before dispatch (supersedes 0057) | 2026-12-24 |
+| [0083](0083-replay-trash-and-label-edits-by-message.md) | Target explicit messages for trash and label replay, preserving replies and cancelling unsent inverses (PILLAR-163) | 2026-12-24 |
