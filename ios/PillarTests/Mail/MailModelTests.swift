@@ -336,7 +336,9 @@ struct MailModelTests {
         ], historyID: "2000"))
         let client = GmailClient(
             tokens: session, baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
-        let engine = SyncEngine(client: client, store: store, accountID: { session.auth.mailAccountID })
+        let clock = Mutex(Date())
+        let engine = SyncEngine(client: client, store: store, accountID: { session.auth.mailAccountID },
+                                archiveNow: { clock.withLock { $0 } })
         let mail = MailModel(store: store, syncer: engine)
         var update: NetworkMonitor.PathUpdate?
         let monitor = PillarApp.makeNetworkMonitor(session: session, mail: mail, watchPaths: {
@@ -352,10 +354,14 @@ struct MailModelTests {
         #expect(try store.inboxStates(threadIDs: ["t-lunch"]) == ["t-lunch": false])
         // Once the offline server receives the request, it owns the response even after we switch servers.
         let offlineDeadline = ContinuousClock.now + .seconds(5)
-        while FakeGmailServer.archiveAttemptCount == 0, ContinuousClock.now < offlineDeadline {
+        while try store.pendingArchives(accountID: accountID).first?.retryAt == nil,
+              ContinuousClock.now < offlineDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(FakeGmailServer.archiveAttemptCount == 1)
+        let retryAt = try #require(store.pendingArchives(accountID: accountID).first?.retryAt)
+        #expect(retryAt == clock.withLock { $0.addingTimeInterval(5) })
+        clock.withLock { $0 = retryAt }
 
         FakeGmailServer.serve(.fixture)
         await service.holdNextPost()

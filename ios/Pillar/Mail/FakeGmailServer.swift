@@ -45,6 +45,7 @@ import Synchronization
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable, CaseIterable {
         case fixture, arriving, archived, held, empty, offline
+        case archiveRefusedOnce = "archive-refused-once"
         /// A verified custom address whose empty name inherits the primary send-as name.
         case inheritedSenderName = "inherited-sender-name"
         case scrolling
@@ -317,7 +318,7 @@ final class FakeGmailServer: Sendable {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
-        case .fixture, .inheritedSenderName, .held, .historyFailureHeld: return Self.mailbox + sentMail
+        case .fixture, .archiveRefusedOnce, .inheritedSenderName, .held, .historyFailureHeld: return Self.mailbox + sentMail
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .archived:
             var trip = Self.trip
@@ -483,6 +484,9 @@ final class FakeGmailServer: Sendable {
 
     /// Remembers which fixture messages an accepted archive removed from Inbox.
     fileprivate func batchModify(_ body: Data?) -> (Int, Any) {
+        if mode == .archiveRefusedOnce, archiveAttempts.withLock({ $0 }) == 1 {
+            return (400, ["error": ["code": 400]])
+        }
         guard let body, let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let ids = request["ids"] as? [String],
               let removals = request["removeLabelIds"] as? [String],

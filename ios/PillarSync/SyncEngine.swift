@@ -1,3 +1,4 @@
+import Foundation
 import OSLog
 import PillarStore
 
@@ -63,6 +64,9 @@ public actor SyncEngine {
     private var worker: Task<Void, Never>?
     private var archiveWorker: Task<Void, Never>?
     private var archiveReplay: Task<Void, any Error>?
+    private var archiveWake: Task<Void, Never>?
+    private var archiveAuthPaused = Set<String>()
+    private let archiveNow: @Sendable () -> Date
     private var accountGeneration = 0
     private var immediateArchives: [(id: String, accountID: String)] = []
     private var archiveReconciliation: Task<Void, Never>?
@@ -126,8 +130,10 @@ public actor SyncEngine {
     public init(
         client: GmailClient, store: MailStore, pageSize: Int = 100, fetchConcurrency: Int = 4,
         labelRefreshInterval: Int = 10, redecodeBatchSize: Int = 50, attachments: (any AttachmentCaching)? = nil,
-        accountID: (@MainActor @Sendable () -> String?)? = nil
+        accountID: (@MainActor @Sendable () -> String?)? = nil,
+        archiveNow: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.archiveNow = archiveNow
         self.attachments = attachments
         self.redecodeBatchSize = max(1, redecodeBatchSize)
         self.labelRefreshInterval = max(1, labelRefreshInterval)
@@ -199,6 +205,7 @@ public actor SyncEngine {
         while !Task.isCancelled, archiveReplay == nil, !immediateArchives.isEmpty {
             let (id, account) = immediateArchives.removeFirst()
             do {
+                guard !archiveAuthPaused.contains(account) else { continue }
                 let pending = try store.pendingArchives(accountID: account)
                 // Leave a thread's later intent queued if its first pending archive needs replay.
                 guard let archive = pending.first(where: { $0.id == id }),
@@ -216,6 +223,7 @@ public actor SyncEngine {
     /// store during replay and get their immediate attempt once this snapshot releases the mutation lane.
     private func replayArchives() async throws {
         guard let accountID else { return }
+        let accountGeneration = self.accountGeneration
         // Account recovery can make Gmail usable after this lookup. Let the next pass replay before reading mail.
         let account = await accountID()
         try Task.checkCancellation()
@@ -224,6 +232,9 @@ public actor SyncEngine {
             _ = await previous.result
             try Task.checkCancellation()
         }
+        guard accountGeneration == self.accountGeneration else { throw CancellationError() }
+        archiveWake?.cancel()
+        archiveWake = nil
         let immediate = archiveWorker
         let replay = Task {
             defer {
@@ -232,6 +243,8 @@ public actor SyncEngine {
             }
             await immediate?.value
             try Task.checkCancellation()
+            // An explicit sync after sign-in may resume immediately. Stop again on an auth refusal.
+            archiveAuthPaused.remove(account)
             try await deliverArchives(store.pendingArchives(accountID: account), accountID: account)
         }
         archiveReplay = replay
@@ -239,31 +252,181 @@ public actor SyncEngine {
         try Task.checkCancellation()
     }
 
-    /// The single Gmail mutation path. Coalesce adjacent compatible rows within one request where possible.
-    /// A single large archive can span requests, and is delivered only when all of them succeed.
+    /// Coalesces compatible rows in order, leaving later intents behind a blocked row on the same thread.
     private func deliverArchives(_ archives: [QueuedArchive], accountID: String) async throws {
-        var remaining = archives[...]
-        while let first = remaining.popFirst() {
-            var ids = [first.id]
-            var messageCount = first.messageIDs.count
-            while first.labelID != Label.trashID, let next = remaining.first,
-                  next.labelID == first.labelID, next.addsLabel == first.addsLabel,
-                  messageCount + next.messageIDs.count <= 1_000 {
-                remaining.removeFirst()
-                ids.append(next.id)
-                messageCount += next.messageIDs.count
+        var groups: [[QueuedArchive]] = []
+        var messageCount = 0
+        var blocked = Set<String>()
+        for archive in archives {
+            guard !blocked.contains(archive.threadID) else { continue }
+            if archive.isParked || archive.retryAt.map({ $0 > archiveNow() }) == true {
+                blocked.insert(archive.threadID)
+                continue
             }
-            try Task.checkCancellation()
-            let claimed = try store.claimArchives(ids: ids, accountID: accountID)
-            guard let first = claimed.first else { continue }
-            if first.labelID == Label.trashID {
-                try await deliverTrash(first)
+            if let first = groups.last?.first,
+               first.labelID != Label.trashID, first.labelID == archive.labelID,
+               first.addsLabel == archive.addsLabel, messageCount + archive.messageIDs.count <= 1_000 {
+                groups[groups.count - 1].append(archive)
+                messageCount += archive.messageIDs.count
             } else {
-                try await deliverLabelEdits(claimed, labelID: first.labelID, add: first.addsLabel)
+                groups.append([archive])
+                messageCount = archive.messageIDs.count
             }
+        }
+
+        var failedThreads = Set<String>()
+        for group in groups {
+            let ids = group.filter { !failedThreads.contains($0.threadID) }.map(\.id)
             try Task.checkCancellation()
-            try store.markArchivesDelivered(ids: claimed.map(\.id), accountID: accountID)
+            let ready = try store.claimArchives(ids: ids, accountID: accountID)
+            guard !ready.isEmpty else { continue }
+            do {
+                try await sendArchives(ready, accountID: accountID)
+            } catch {
+                try Task.checkCancellation()
+                if ready.count > 1, error is GmailError, case .permanent = archiveDisposition(error) {
+                    // A refusal names no member of batchModify. Isolate the failing row before parking anything.
+                    for archive in ready where !failedThreads.contains(archive.threadID) {
+                        if try await sendOneArchive(archive, accountID: accountID) {
+                            failedThreads.insert(archive.threadID)
+                        }
+                    }
+                } else if ready.count == 1, error as? GmailError == .notFound, let archive = ready.first,
+                          archive.labelID == Label.inboxID, !archive.addsLabel {
+                    if try await resolveGoneArchive(archive, accountID: accountID) {
+                        failedThreads.insert(archive.threadID)
+                    }
+                } else {
+                    try recordArchiveFailure(error, archives: ready, accountID: accountID)
+                    failedThreads.formUnion(ready.map(\.threadID))
+                }
+            }
+        }
+        try scheduleArchiveWake(accountID: accountID)
+    }
+
+    private func sendArchives(_ archives: [QueuedArchive], accountID: String) async throws {
+        try Task.checkCancellation()
+        guard let first = archives.first else { return }
+        if first.labelID == Label.trashID {
+            try await deliverTrash(first)
+        } else {
+            try await deliverLabelEdits(archives, labelID: first.labelID, add: first.addsLabel)
+        }
+        try Task.checkCancellation()
+        try store.markArchivesDelivered(ids: archives.map(\.id), accountID: accountID)
+        reconcileDeliveredArchives()
+    }
+
+    /// Returns true when the failed intent still blocks later actions on its thread.
+    private func sendOneArchive(_ archive: QueuedArchive, accountID: String) async throws -> Bool {
+        do {
+            try await sendArchives([archive], accountID: accountID)
+            return false
+        } catch GmailError.notFound where archive.labelID == Label.inboxID && !archive.addsLabel {
+            return try await resolveGoneArchive(archive, accountID: accountID)
+        } catch {
+            try recordArchiveFailure(error, archives: [archive], accountID: accountID)
+            return true
+        }
+    }
+
+    private func resolveGoneArchive(_ archive: QueuedArchive, accountID: String) async throws -> Bool {
+        do {
+            let threads = try await fetchThreads([archive.threadID], format: .metadata)
+            try Task.checkCancellation()
+            let live = Set(threads.compactMap(\.1).flatMap { ($0.messages ?? []).map(\.id) })
+            let remaining = archive.messageIDs.filter { live.contains($0) }
+            if remaining.isEmpty {
+                try store.retireArchive(id: archive.id, accountID: accountID)
+            } else {
+                // The thread may have survived a deleted message. The original intent never includes newer mail.
+                guard remaining.count < archive.messageIDs.count else { throw GmailError.notFound }
+                try await client.batchModify(messageIDs: remaining, addLabelIDs: [], removeLabelIDs: [Label.inboxID])
+                try Task.checkCancellation()
+                try store.markArchivesDelivered(ids: [archive.id], accountID: accountID)
+            }
             reconcileDeliveredArchives()
+            return false
+        } catch {
+            try recordArchiveFailure(error, archives: [archive], accountID: accountID)
+            return true
+        }
+    }
+
+    private enum ArchiveDisposition { case retry, pause, permanent }
+
+    private func archiveDisposition(_ error: any Error) -> ArchiveDisposition {
+        switch error {
+        case GmailError.needsSignIn, AccessTokenError.needsSignIn, AccessTokenError.missingGmailAccess:
+            .pause
+        case is URLError, AccessTokenError.refreshUnavailable, GmailError.invalidResponse:
+            .retry
+        case GmailError.http(let status, let reason)
+            where status == 429 || (500..<600).contains(status) || reason?.kind == .rateLimited:
+            .retry
+        default:
+            .permanent
+        }
+    }
+
+    private func recordArchiveFailure(
+        _ error: any Error, archives: [QueuedArchive], accountID: String
+    ) throws {
+        try Task.checkCancellation()
+        if error is CancellationError { throw error }
+        switch archiveDisposition(error) {
+        case .pause:
+            archiveAuthPaused.insert(accountID)
+            archiveWake?.cancel()
+            archiveWake = nil
+            throw error
+        case .retry:
+            let now = archiveNow()
+            for archive in archives {
+                let delay = min(300, 5 * pow(2, Double(min(archive.attempts, 6))))
+                try store.recordArchiveFailure(ids: [archive.id], accountID: accountID,
+                                               retryAt: now.addingTimeInterval(delay))
+            }
+        case .permanent:
+            // An unclassified storage or programming error must not park an otherwise valid intent.
+            guard error is GmailError else { throw error }
+            try store.recordArchiveFailure(ids: archives.map(\.id), accountID: accountID, retryAt: nil)
+        }
+    }
+
+    private func scheduleArchiveWake(accountID: String) throws {
+        guard self.accountID != nil, !archiveAuthPaused.contains(accountID) else { return }
+        var seen = Set<String>()
+        let next = try store.pendingArchives(accountID: accountID)
+            .filter { seen.insert($0.threadID).inserted && !$0.isParked }
+            .compactMap(\.retryAt).min()
+        archiveWake?.cancel()
+        guard let next else {
+            archiveWake = nil
+            return
+        }
+        let delay = max(0, next.timeIntervalSince(archiveNow()))
+        archiveWake = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(delay))
+                try Task.checkCancellation()
+                await self?.wakeArchiveReplay()
+            } catch {
+                // Account changes and new replay passes cancel the old wake.
+            }
+        }
+    }
+
+    private func wakeArchiveReplay() async {
+        archiveWake = nil
+        guard archiveReplay == nil else { return }
+        do {
+            try await replayArchives()
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger(subsystem: "dev.kylejs.pillar", category: "sync").error("scheduled archive replay paused")
         }
     }
 
@@ -341,7 +504,7 @@ public actor SyncEngine {
         while !Task.isCancelled, !syncMayWrite {
             let archives: [(id: String, accountID: String, threadID: String)]
             do {
-                archives = try store.deliveredArchives().filter {
+                archives = try store.archivesAwaitingReconciliation().filter {
                     (activeAccount == nil || $0.accountID == activeAccount) && !attempted.contains($0.id)
                 }
             } catch {
@@ -384,6 +547,10 @@ public actor SyncEngine {
     /// Stops work for account teardown, leaving unacknowledged archives in the store until it is erased.
     public func cancel() {
         accountGeneration += 1
+        archiveWake?.cancel()
+        archiveWake = nil
+        archiveAuthPaused.removeAll()
+        archiveReplay?.cancel()
         archiveWorker?.cancel()
         immediateArchives.removeAll()
         archiveReconciliation?.cancel()

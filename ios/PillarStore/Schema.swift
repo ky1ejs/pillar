@@ -37,6 +37,7 @@ enum Schema {
     static let v11 = "v11: refuse outgoing mail"
     static let v12 = "v12: settle outgoing mail"
     static let v14 = "v14: trash and label outbox"
+    static let archiveRetry = "v13: archive replay recovery"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -299,6 +300,14 @@ enum Schema {
         migrator.registerMigration("v14-trash-snapshot: newest visible message at queue time") { db in
             try db.alter(table: Table.outbox) { t in
                 t.add(column: "trashSnapshotDate", .integer)
+            }
+        }
+
+        migrator.registerMigration(archiveRetry) { db in
+            try db.alter(table: Table.outbox) { t in
+                t.add(column: "archiveAttempts", .integer).notNull().defaults(to: 0)
+                t.add(column: "archiveRetryAt", .double)
+                t.add(column: "archiveParked", .boolean).notNull().defaults(to: false)
             }
         }
 

@@ -93,7 +93,8 @@ struct MainView: View {
 
     var body: some View {
         NavigationStack {
-            InboxView(mail: mail, onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess, onReply: startReply)
+            InboxView(mail: mail, accountID: auth.mailAccountID,
+                      onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess, onReply: startReply)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Settings", systemImage: "gearshape") { showsSettings = true }

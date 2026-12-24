@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import Synchronization
 @testable import PillarStore
 import Testing
 @testable import PillarSync
@@ -54,11 +55,11 @@ struct SyncEngineTests {
 
         #expect(calls(gmail, path) == 2)
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
-        #expect(try store.deliveredArchives().map(\.threadID) == ["t1", "t2"])
+        #expect(try store.archivesAwaitingReconciliation().map(\.threadID) == ["t1", "t2"])
         history.open()
         _ = try await sync.value
         await engine.waitForArchiveDelivery()
-        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.archivesAwaitingReconciliation().isEmpty)
         #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
     }
 
@@ -82,7 +83,7 @@ struct SyncEngineTests {
         await engine.waitForArchiveDelivery()
         #expect(try store.historyID() == String(gmail.historyID))
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
-        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.archivesAwaitingReconciliation().isEmpty)
         #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
     }
 
@@ -141,13 +142,13 @@ struct SyncEngineTests {
         _ = try await sync.value
         await engine.waitForArchiveDelivery()
         #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": true])
-        #expect(try store.deliveredArchives().map(\.threadID) == ["t1"])
+        #expect(try store.archivesAwaitingReconciliation().map(\.threadID) == ["t1"])
 
         // A new engine can verify the accepted archive without ever sending the mutation again.
         let restarted = SyncEngine(client: gmail.client(), store: store)
         try await restarted.sync()
         await restarted.waitForArchiveDelivery()
-        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.archivesAwaitingReconciliation().isEmpty)
         #expect(try store.historyID() == String(gmail.historyID))
         #expect(calls(gmail, "messages/batchModify") == 2)
     }
@@ -187,7 +188,7 @@ struct SyncEngineTests {
         await history.arrived()
         try await engine.archive(threadID: "t1", accountID: "fixture")
         await engine.waitForArchiveDelivery()
-        #expect(try store.deliveredArchives().map(\.threadID) == ["t1"])
+        #expect(try store.archivesAwaitingReconciliation().map(\.threadID) == ["t1"])
         let reads = calls(gmail, "threads/t1")
         await engine.cancel()
         await #expect(throws: CancellationError.self) { try await sync.value }
@@ -224,9 +225,11 @@ struct SyncEngineTests {
             defer { try? FileManager.default.removeItem(at: folder) }
             let database = folder.appending(path: "mail.sqlite")
             let path = "messages/batchModify"
+            let clock = Mutex(Date())
+            let now: @Sendable () -> Date = { clock.withLock { $0 } }
             do {
                 let store = try MailStore(url: database)
-                let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+                let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" }, archiveNow: now)
                 try await engine.sync()
                 gmail.goOffline()
                 try await engine.archive(threadID: "t1", accountID: "fixture")
@@ -243,8 +246,9 @@ struct SyncEngineTests {
             }
 
             gmail.goOnline()
+            clock.withLock { $0.addTimeInterval(5) }
             let store = try MailStore(url: database)
-            let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+            let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" }, archiveNow: now)
             let held = gmail.hold(path)
             defer { held.open() }
             let historyBefore = calls(gmail, "history")
@@ -266,7 +270,7 @@ struct SyncEngineTests {
             #expect(calls(gmail, path) == 1)
             #expect(calls(gmail, "history") == historyBefore + 2)
             #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
-            #expect(try store.deliveredArchives().isEmpty)
+            #expect(try store.archivesAwaitingReconciliation().isEmpty)
             #expect(try store.pendingArchives(accountID: "other").map(\.messageIDs) == [["m3"]])
             #expect(gmail.labels(inThread: "t3")["m3"]?.contains(Label.inboxID) == true)
             #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
@@ -297,14 +301,16 @@ struct SyncEngineTests {
 
     @Test func reconnectRetriesAnUnconfirmedArchiveBeforeLaterIntentOnTheSameThread() async throws {
         let (gmail, store, _) = setUp()
-        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        let clock = Mutex(Date())
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                archiveNow: { clock.withLock { $0 } })
         try await engine.sync()
         let path = "messages/batchModify"
         gmail.dropAnswer(path)
         try await engine.archive(threadID: "t1", accountID: "fixture")
         await engine.waitForArchiveDelivery()
         #expect(try store.pendingArchives(accountID: "fixture").count == 1)
-        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.archivesAwaitingReconciliation().isEmpty)
 
         gmail.add("m-new", thread: "t1", minutes: 12)
         try await ThreadFetcher(client: gmail.client(), store: store).fetch(threadID: "t1")
@@ -315,6 +321,7 @@ struct SyncEngineTests {
 
         let history = gmail.hold("history")
         defer { history.open() }
+        clock.withLock { $0.addTimeInterval(5) }
         let reconnect = Task { try await engine.sync() }
         await history.arrived()
         #expect(calls(gmail, path) == 2)
@@ -326,7 +333,7 @@ struct SyncEngineTests {
         history.open()
         #expect(try await reconnect.value == .incremental)
         await engine.waitForArchiveDelivery()
-        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.archivesAwaitingReconciliation().isEmpty)
     }
 
     @Test func unclaimedInverseLabelEditsCancelBeforeSync() async throws {
@@ -353,18 +360,21 @@ struct SyncEngineTests {
         _ = try store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_1", add: true)
         _ = try store.setLabel(threadID: "t2", accountID: "fixture", labelID: "Label_2", add: true)
         gmail.fail("messages/batchModify", with: [400])
-        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
-        #expect(try store.pendingArchives(accountID: "fixture").count == 2)
+        #expect(try await engine.sync() == .incremental)
+        let pending = try store.pendingArchives(accountID: "fixture")
+        #expect(pending.map(\.threadID) == ["t1"])
+        #expect(pending.first?.isParked == true)
 
         gmail.deleteLabel("Label_1")
         gmail.fail("messages/batchModify", with: [status])
         gmail.add("m-new", thread: "t3", minutes: 30)
+        try store.retryParkedArchives(accountID: "fixture")
 
         #expect(try await engine.sync() == .incremental)
         await engine.waitForArchiveDelivery()
         #expect(calls(gmail, "messages/batchModify") == 3)
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
-        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.archivesAwaitingReconciliation().isEmpty)
         #expect(try store.userLabels().map(\.id) == ["Label_2"])
         let remote = try await gmail.client().thread(id: "t2")
         #expect(remote.messages?.first?.labelIds?.contains("Label_2") == true)
@@ -374,7 +384,9 @@ struct SyncEngineTests {
 
     @Test func latestLabelIntentSurvivesAnEarlierRequestWithLostResponse() async throws {
         let (gmail, store, _) = setUp()
-        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        let clock = Mutex(Date(timeIntervalSince1970: 100))
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                archiveNow: { clock.withLock { $0 } })
         gmail.createLabel("Label_1", name: "Follow Up")
         try await engine.sync()
         gmail.dropAnswer("messages/batchModify")
@@ -386,6 +398,7 @@ struct SyncEngineTests {
         #expect(shown.allSatisfy { !$0.labelIDs.contains("Label_1") })
         #expect(try store.pendingArchives(accountID: "fixture").map(\.addsLabel) == [true, false])
 
+        clock.withLock { $0.addTimeInterval(5) }
         try await engine.sync()
         await engine.waitForArchiveDelivery()
         let remote = try await gmail.client().thread(id: "t1")
@@ -395,7 +408,9 @@ struct SyncEngineTests {
 
     @Test func replayArchivesOldTrashTargetsWhenANewerReplyExists() async throws {
         let (gmail, store, _) = setUp()
-        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        let clock = Mutex(Date(timeIntervalSince1970: 100))
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                archiveNow: { clock.withLock { $0 } })
         try await engine.sync()
         gmail.goOffline()
         try await engine.trash(threadID: "t1", accountID: "fixture")
@@ -405,6 +420,7 @@ struct SyncEngineTests {
 
         gmail.add("m-new", thread: "t1", minutes: 30)
         gmail.goOnline()
+        clock.withLock { $0.addTimeInterval(5) }
         try await engine.sync()
         await engine.waitForArchiveDelivery()
         let shown = try await store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) }
@@ -416,7 +432,9 @@ struct SyncEngineTests {
 
     @Test func replayTrashesOriginalTargetsWhenAnOlderMessageWasRestored() async throws {
         let (gmail, store, _) = setUp()
-        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        let clock = Mutex(Date(timeIntervalSince1970: 100))
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                archiveNow: { clock.withLock { $0 } })
         gmail.add("m-old", thread: "t1", minutes: 0, labels: [Label.trashID])
         try await engine.sync()
         #expect(try store.messageIDs(inThreads: ["t1"])["t1"] == ["m-old", "m1", "m1b"])
@@ -429,6 +447,7 @@ struct SyncEngineTests {
 
         gmail.removeLabels([Label.trashID], from: "m-old")
         gmail.goOnline()
+        clock.withLock { $0.addTimeInterval(5) }
         try await engine.sync()
         await engine.waitForArchiveDelivery()
 
@@ -449,7 +468,7 @@ struct SyncEngineTests {
         #expect(gmail.calls.filter { $0.method == "POST" }.map(\.path) == [
             "messages/m1/trash", "messages/m1b/trash",
         ])
-        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.archivesAwaitingReconciliation().isEmpty)
         #expect(try store.threadRows(ids: ["t1"]).isEmpty)
     }
 
@@ -471,7 +490,120 @@ struct SyncEngineTests {
         #expect(calls(gmail, "history") == historyBefore)
         #expect(try store.threadRows(ids: ["t1"]).isEmpty)
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
-        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.archivesAwaitingReconciliation().isEmpty)
+    }
+
+    @Test(arguments: [429, 503])
+    func transientArchiveFailuresBackOffAcrossRelaunchAndBothSyncKinds(status: Int) async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 1)
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "mail.sqlite")
+        let start = Date(timeIntervalSince1970: 100)
+        let clock = Mutex(start)
+        let now: @Sendable () -> Date = { clock.withLock { $0 } }
+        let path = "messages/batchModify"
+        do {
+            let store = try MailStore(url: url)
+            let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" }, archiveNow: now)
+            try await engine.sync()
+            gmail.fail(path, with: Array(repeating: status, count: 10))
+            try await engine.archive(threadID: "t1", accountID: "fixture")
+            await engine.waitForArchiveDelivery()
+            #expect(try store.pendingArchives(accountID: "fixture").first?.retryAt == start.addingTimeInterval(5))
+            await engine.cancel()
+            await engine.waitForRedecode()
+        }
+
+        let store = try MailStore(url: url)
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" }, archiveNow: now)
+        // A history record that puts the old message back must be overlaid while new mail still syncs.
+        gmail.removeLabels([Label.inboxID], from: "m1")
+        gmail.addLabels([Label.inboxID], to: "m1")
+        gmail.add("m2", thread: "t2", minutes: 2)
+        #expect(try await engine.sync() == .incremental)
+        #expect(calls(gmail, path) == 5)
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": true])
+
+        clock.withLock { $0.addTimeInterval(5) }
+        gmail.expireHistory()
+        #expect(try await engine.sync() == .full)
+        #expect(calls(gmail, path) == 10)
+        #expect(try store.pendingArchives(accountID: "fixture").first?.retryAt == start.addingTimeInterval(15))
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": true])
+
+        clock.withLock { $0.addTimeInterval(10) }
+        try await engine.sync()
+        await engine.waitForArchiveDelivery()
+        #expect(calls(gmail, path) == 11)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == false)
+        await engine.cancel()
+    }
+
+    @Test func authorizationFailurePausesLaterIntentsUntilSyncCanResume() async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        try await engine.sync()
+        let path = "messages/batchModify"
+        gmail.fail(path, with: [401, 401])
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        try await engine.archive(threadID: "t2", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        #expect(calls(gmail, path) == 1)
+
+        await #expect(throws: GmailError.needsSignIn) { try await engine.sync() }
+        #expect(calls(gmail, path) == 2)
+        let pending = try store.pendingArchives(accountID: "fixture")
+        #expect(pending.count == 2)
+        #expect(pending.allSatisfy { $0.attempts == 0 && !$0.isParked && $0.retryAt == nil })
+
+        try await engine.sync()
+        await engine.waitForArchiveDelivery()
+        #expect(calls(gmail, path) == 3)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
+    @Test func batchRefusalIsolatesGoneAndParkedRowsWithoutHoldingBackOtherMail() async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        try await engine.sync()
+        for index in 2...4 {
+            try store.archive(threadID: "t\(index)", accountID: "fixture")
+        }
+        gmail.delete("m2")
+        gmail.add("m-new", thread: "t-new", minutes: 100)
+        let path = "messages/batchModify"
+        // The mixed batch returns 404, followed by a 404 for t2 and a permanent refusal for t3 alone.
+        gmail.fail(path, with: [404, 404, 400])
+        try await engine.sync()
+        await engine.waitForArchiveDelivery()
+
+        #expect(try store.threadRows(ids: ["t2"]).isEmpty)
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.threadID) == ["t3"])
+        #expect(try store.pendingArchives(accountID: "fixture").first?.isParked == true)
+        #expect(try store.inboxStates(threadIDs: ["t-new", "t3", "t4"]) == ["t-new": true, "t3": false, "t4": false])
+        #expect(gmail.labels(inThread: "t4")["m4"]?.contains(Label.inboxID) == false)
+
+        try await engine.sync()
+        #expect(calls(gmail, path) == 4)
+        try store.retryParkedArchives(accountID: "fixture")
+        try await engine.sync()
+        await engine.waitForArchiveDelivery()
+        #expect(calls(gmail, path) == 5)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
+    @Test func archiveRejectsTransientFallbackWithoutChangingTheInbox() async throws {
+        let store = try MailStore.inMemory(isUnavailableFallback: true)
+        let (gmail, _, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store)
+        try await engine.sync()
+        await #expect(throws: CocoaError.self) { try await engine.archive(threadID: "t1", accountID: "fixture") }
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
     }
 
     // MARK: Mail stored before the charset fixes (FR-27, PILLAR-151, decision 0064)

@@ -352,4 +352,7 @@ public struct QueuedArchive: Equatable, Sendable {
     public let addsLabel: Bool
     /// Gmail internal date of the newest shown message when Trash was queued, in milliseconds.
     public let trashSnapshotDate: Int64?
+    public let attempts: Int
+    public let retryAt: Date?
+    public let isParked: Bool
 }
