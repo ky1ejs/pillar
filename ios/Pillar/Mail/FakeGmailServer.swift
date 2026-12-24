@@ -302,7 +302,12 @@ final class FakeGmailServer: Sendable {
     }
 
     private var hasArrived: Bool {
-        (mode == .arrivingHeld || mode == .reorderingHeld) || (mode == .arriving && historyCalls.withLock { $0 } > 1)
+        switch mode {
+        case .archiveRefusedOnce: archivedMessageIDs.withLock { $0.contains("m-lunch-2") }
+        case .arrivingHeld, .reorderingHeld: true
+        case .arriving: historyCalls.withLock { $0 } > 1
+        default: false
+        }
     }
 
     private var mail: [Mail] {
@@ -318,13 +323,13 @@ final class FakeGmailServer: Sendable {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
-        case .fixture, .archiveRefusedOnce, .inheritedSenderName, .held, .historyFailureHeld: return Self.mailbox + sentMail
+        case .fixture, .inheritedSenderName, .held, .historyFailureHeld: return Self.mailbox + sentMail
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }
             return Self.mailbox + [trip] + sentMail
-        case .arriving, .arrivingHeld: return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
+        case .arriving, .arrivingHeld, .archiveRefusedOnce: return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
         case .reorderingHeld: return Self.mailbox + [Self.arrival, Self.reply] + sentMail
         }
     }
@@ -379,6 +384,7 @@ final class FakeGmailServer: Sendable {
         // in the inbox and the replay takes it out.
         if mode == .archived, path == "history" { tripArchived.withLock { $0 = true } }
         let sentCount = sent.withLock { $0.count }
+        let hasArrived = self.hasArrived
         let historyID = sentCount > 0 ? String(Self.sentHistoryID(sentCount))
             : hasArrived || tripArchived.withLock({ $0 }) ? "2001" : "2000"
         switch path {

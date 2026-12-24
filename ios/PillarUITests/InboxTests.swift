@@ -109,8 +109,12 @@ final class InboxTests: XCTestCase {
         XCTAssertFalse(row.exists)
         XCTAssertTrue(element(app, "inbox-row-t-news").exists)
         screenshot(app, "archive-recovery")
+        let arrival = element(app, "inbox-row-t-new")
+        XCTAssertFalse(arrival.exists)
         retry.tap()
 
+        // Gmail exposes this history record only once it has accepted the archive.
+        XCTAssertTrue(arrival.appears(within: 10))
         XCTAssertTrue(retry.disappears(within: 10))
         XCTAssertFalse(row.exists)
     }

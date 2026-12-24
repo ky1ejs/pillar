@@ -546,19 +546,65 @@ struct SyncEngineTests {
         await engine.cancel()
     }
 
-    @Test func authorizationFailurePausesLaterIntentsUntilSyncCanResume() async throws {
+    @Test func cancellingSyncRestoresArchiveWake() async throws {
+        let (gmail, store, _) = setUp()
+        let start = Date(timeIntervalSince1970: 100)
+        let clock = Mutex(start)
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                archiveNow: { clock.withLock { $0 } })
+        try await engine.sync()
+        let delayed = try #require(try store.archive(threadID: "t1", accountID: "fixture"))
+        try store.recordArchiveFailure(ids: [delayed], accountID: "fixture", retryAt: start.addingTimeInterval(60))
+        try await engine.sync() // Install the wake while the delayed archive is still in backoff.
+        try store.archive(threadID: "t2", accountID: "fixture")
+
+        let path = "messages/batchModify"
+        let held = gmail.hold(path)
+        defer { held.open() }
+        let sync = Task { try await engine.sync() }
+        await held.arrived()
+        #expect(calls(gmail, path) == 1)
+        #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == true)
+        clock.withLock { $0.addTimeInterval(60) }
+        await engine.cancelSync()
+        held.open()
+        await #expect(throws: CancellationError.self) { try await sync.value }
+
+        // No caller starts another sync. The replacement wake must deliver the delayed row on its own.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while try store.pendingArchives(accountID: "fixture").contains(where: { $0.id == delayed }),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == false)
+        await engine.cancel()
+    }
+
+    @Test(arguments: [401, 403])
+    func authorizationFailurePausesLaterIntentsUntilSyncCanResume(status: Int) async throws {
         let (gmail, store, _) = setUp()
         let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
         try await engine.sync()
         let path = "messages/batchModify"
-        gmail.fail(path, with: [401, 401])
+        let expected: GmailError
+        if status == 403 {
+            let reason = GmailErrorReason(status: "PERMISSION_DENIED", details: ["ACCESS_TOKEN_SCOPE_INSUFFICIENT"])
+            gmail.refuse(path, times: 2, errorStatus: reason.status, details: reason.details)
+            expected = .http(status: status, reason: reason)
+        } else {
+            gmail.fail(path, with: [401, 401])
+            expected = .needsSignIn
+        }
         try await engine.archive(threadID: "t1", accountID: "fixture")
         await engine.waitForArchiveDelivery()
         try await engine.archive(threadID: "t2", accountID: "fixture")
         await engine.waitForArchiveDelivery()
         #expect(calls(gmail, path) == 1)
 
-        await #expect(throws: GmailError.needsSignIn) { try await engine.sync() }
+        let historyID = try #require(try store.historyID())
+        _ = try await gmail.client().history(startHistoryID: historyID, pageToken: nil, maxResults: 100)
+        await #expect(throws: expected) { try await engine.sync() }
         #expect(calls(gmail, path) == 2)
         let pending = try store.pendingArchives(accountID: "fixture")
         #expect(pending.count == 2)

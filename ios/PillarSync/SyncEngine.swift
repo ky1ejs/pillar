@@ -239,6 +239,14 @@ public actor SyncEngine {
         let replay = Task {
             defer {
                 archiveReplay = nil
+                // A cancelled sync may have replaced the wake before it reached delivery's scheduling step.
+                if Task.isCancelled, accountGeneration == self.accountGeneration {
+                    do {
+                        try scheduleArchiveWake(accountID: account)
+                    } catch {
+                        Logger(subsystem: "dev.kylejs.pillar", category: "sync").error("could not reschedule archive replay")
+                    }
+                }
                 startImmediateArchives()
             }
             await immediate?.value
@@ -359,6 +367,8 @@ public actor SyncEngine {
     private func archiveDisposition(_ error: any Error) -> ArchiveDisposition {
         switch error {
         case GmailError.needsSignIn, AccessTokenError.needsSignIn, AccessTokenError.missingGmailAccess:
+            .pause
+        case GmailError.http(_, let reason) where reason?.kind == .missingScope:
             .pause
         case is URLError, AccessTokenError.refreshUnavailable, GmailError.invalidResponse:
             .retry
