@@ -543,12 +543,24 @@ public final class MailStore: Sendable {
     // MARK: Helpers
 
     static func fetchSendableAddresses(_ db: Database) throws -> [SendAsAddress] {
-        try Row.fetchAll(db, sql: """
+        let addresses = try Row.fetchAll(db, sql: """
             SELECT address, displayName, isPrimary, isDefault, verificationStatus
             FROM \(Schema.Table.sendAs)
             WHERE isPrimary = 1 OR verificationStatus = ?
             ORDER BY position
             """, arguments: [SendAsAddress.acceptedStatus]).map(SendAsAddress.init(row:))
+        // Gmail defines an empty custom send-as name as inheriting the primary address's name. Resolve it
+        // before building raw MIME rather than relying on provider rewriting. Keep the provider's stored values
+        // intact, so a later refresh of the primary name also updates every inheriting alias.
+        // https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.settings.sendAs
+        guard let primary = addresses.first(where: \.isPrimary), !primary.displayName.isEmpty else {
+            return addresses
+        }
+        return addresses.map { entry in
+            var entry = entry
+            if !entry.isPrimary && entry.displayName.isEmpty { entry.displayName = primary.displayName }
+            return entry
+        }
     }
 
     /// The messages a thread shows, oldest first. Like the thread's inbox row, this leaves out messages labelled

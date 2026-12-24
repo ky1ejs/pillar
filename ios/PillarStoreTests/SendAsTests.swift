@@ -13,6 +13,26 @@ struct SendAsTests {
     static let pending = SendAsAddress(
         address: "sam.pending@example.com", displayName: "Sam Pending", verificationStatus: "pending")
 
+    @Test func anEmptyCustomNameInheritsOnlyTheCurrentPrimaryName() throws {
+        let store = try MailStore.inMemory()
+        var alias = Self.accepted
+        alias.displayName = ""
+        try store.replaceSendAs([alias, Self.primary, Self.pending])
+        #expect(try store.sendableAddresses().first?.displayName == "Sam Tester")
+        var primary = Self.primary
+        primary.displayName = "Sam Updated"
+        try store.replaceSendAs([alias, primary])
+        #expect(try store.sendableAddresses().first?.displayName == "Sam Updated")
+        // No previous account's identity survives a replacement, and no name is invented.
+        try store.replaceSendAs([alias])
+        #expect(try store.sendableAddresses() == [alias])
+        primary.displayName = ""
+        try store.replaceSendAs([alias, primary])
+        #expect(try store.sendableAddresses() == [alias, primary])
+        try store.replaceSendAs([Self.accepted, Self.primary])
+        #expect(try store.sendableAddresses() == [Self.accepted, Self.primary])
+    }
+
     /// FR-21
     @Test func theStoreOffersThePrimaryAndAcceptedAddressesAndNeverAPendingOne() throws {
         let store = try MailStore.inMemory()

@@ -11,6 +11,38 @@ extension MailModelTests {
         func accessToken() async throws -> String { "fixture-token" }
     }
 
+    /// PILLAR-184: Gmail's empty alias name means the primary name, including after a draft is reopened.
+    /// Inspect the bytes taken by messages.send, rather than assuming a provider supplies a missing name.
+    @Test(arguments: [FakeGmailServer.Mode.fixture, .inheritedSenderName])
+    func aVerifiedSenderNameReachesGmailInPlainAndAttachmentMail(mode: FakeGmailServer.Mode) async throws {
+        let client = GmailClient(tokens: Token(), baseURL: FakeGmailServer.baseURL,
+                                 session: FakeGmailServer.start(mode))
+        let store = try MailStore.inMemory()
+        let engine = SyncEngine(client: client, store: store)
+        try await engine.sync()
+        for _ in 0..<100 where try store.sendableAddresses().isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        let name = mode == .inheritedSenderName ? "Sam Tester" : "Sam at Work"
+        #expect(try store.sendableAddresses().last?.displayName == name)
+        for attached in [false, true] {
+            let drafts = DraftStore.temporary()
+            let draft = Draft(id: UUID(), from: "sam.alias@example.com", to: "ada@example.com",
+                              subject: "Spring fair", body: "Made-up notes.")
+            drafts.save(draft)
+            let compose = ComposeModel(store: store, sender: MailSenders.gmail(client: client, store: store),
+                                       drafts: drafts, cache: FakeAttachmentCache(), draft: drafts.load())
+            if attached { #expect(compose.attach(Data("Notes".utf8), filename: "notes.txt", mimeType: "text/plain")) }
+            await compose.send()
+            #expect(compose.status == .sent)
+            let raw = try #require(FakeGmailServer.received.last)
+            let parsed = try parse(raw)
+            #expect(parsed.header("From") == "\(name) <sam.alias@example.com>")
+            #expect(parsed.attachments.count == (attached ? 1 : 0))
+            let sent = try await client.message(id: "m-sent-\(FakeGmailServer.received.count)", format: .metadata)
+            #expect(sent.payload?.headers?.first { $0.name == "From" }?.value == "\(name) <sam.alias@example.com>")
+        }
+        #expect(FakeGmailServer.received.count == 2)
+    }
+
     /// FR-24: a new mail written in compose reaches the fake Gmail through the live send service as a raw message
     /// that parses back to the From picked, the recipients, the subject and the body.
     @Test func fr24ANewMailReachesTheFakeGmailAsWritten() async throws {
