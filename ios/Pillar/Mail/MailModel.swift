@@ -45,6 +45,7 @@ final class MailModel {
     let syncer: any MailSyncing
     /// The bytes of stored messages' parts, such as inline images (decision 0053). Emptied with the store.
     let attachments: any AttachmentCaching
+    let remoteImageCache: RemoteImageCache?
     /// Sends what compose writes.
     let sender: any MailSender
     /// Compose's one local draft, deleted with the rest of the account's mail.
@@ -69,11 +70,13 @@ final class MailModel {
 
     init(
         store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching, sender: any MailSender,
-        drafts: DraftStore, gmailSearch: (any GmailSearching)? = nil, threadFetcher: (any ThreadFetching)? = nil
+        drafts: DraftStore, gmailSearch: (any GmailSearching)? = nil, threadFetcher: (any ThreadFetching)? = nil,
+        remoteImageCache: RemoteImageCache? = nil
     ) {
         self.store = store
         self.syncer = syncer
         self.attachments = attachments
+        self.remoteImageCache = remoteImageCache
         self.sender = sender
         self.drafts = drafts
         self.threadFetcher = threadFetcher
@@ -242,6 +245,11 @@ final class MailModel {
     /// With the store erased: stops every fetch of part bytes and removes every file, so none of the account's
     /// bytes outlive it (decision 0053).
     private func removeAllFiles() async {
+        do {
+            try await remoteImageCache?.removeAllFiles()
+        } catch {
+            log.error("couldn't remove the remote image files: \(String(describing: error), privacy: .public)")
+        }
         do {
             try await attachments.removeAllFiles()
         } catch {

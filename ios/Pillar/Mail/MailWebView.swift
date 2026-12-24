@@ -400,11 +400,11 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// nil for the app's one set, which every page shares.
     init(open: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0) }, images: MailImages? = nil,
          trackers: TrackerHosts? = nil, fetcher: (any RemoteImageFetching)? = nil,
-         fetchSlots: RemoteImageFetchSlots? = nil) {
+         fetchSlots: RemoteImageFetchSlots? = nil, remoteImageCache: RemoteImageCache? = nil) {
         self.open = open
         self.trackers = trackers
         remoteImages = RemoteImageSchemeHandler(fetcher: fetcher ?? RemoteImageFetcher.shared,
-                                                slots: fetchSlots ?? .shared)
+                                                slots: fetchSlots ?? .shared, cache: remoteImageCache)
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(MailImageSchemeHandler(images: images), forURLScheme: InlineImages.scheme)
         configuration.setURLSchemeHandler(remoteImages, forURLScheme: RemoteImages.scheme)
@@ -660,6 +660,7 @@ struct MailWebView: View {
     let accessibilityID: String
     /// Where its `cid:` images come from (FR-27), or nil to show none.
     var images: MailImages?
+    var remoteImageCache: RemoteImageCache?
     @State private var height: CGFloat = 1
     @State private var failed = false
     #if DEBUG
@@ -679,7 +680,7 @@ struct MailWebView: View {
                 #endif
         } else {
             MailWebRepresentable(
-                html: html, accessibilityID: accessibilityID, images: images, height: $height, failed: $failed)
+                html: html, accessibilityID: accessibilityID, images: images, remoteImageCache: remoteImageCache, height: $height, failed: $failed)
                 .frame(height: height)
         }
     }
@@ -689,10 +690,11 @@ private struct MailWebRepresentable: UIViewRepresentable {
     let html: String
     let accessibilityID: String
     let images: MailImages?
+    let remoteImageCache: RemoteImageCache?
     @Binding var height: CGFloat
     @Binding var failed: Bool
 
-    func makeCoordinator() -> MailWebPage { MailWebPage(images: images) }
+    func makeCoordinator() -> MailWebPage { MailWebPage(images: images, remoteImageCache: remoteImageCache) }
 
     func makeUIView(context: Context) -> WKWebView {
         let page = context.coordinator

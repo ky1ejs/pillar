@@ -151,7 +151,9 @@ enum AppEnvironment {
             attachments: attachments,
             sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draftURL),
             gmailSearch: GmailThreadSearch(client: client, store: store),
-            threadFetcher: ThreadFetcher(client: client, store: store))
+            threadFetcher: ThreadFetcher(client: client, store: store),
+            remoteImageCache: (attachmentsFolder?.deletingLastPathComponent().appending(path: "RemoteImages")
+                               ?? (try? RemoteImageCache.defaultFolder())).map { RemoteImageCache(folder: $0) })
     }
 
     #if DEBUG

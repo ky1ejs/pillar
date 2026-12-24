@@ -1,11 +1,18 @@
 import Foundation
+import PillarSync
 import Synchronization
 import WebKit
 
+enum RemoteImagePart: Sendable {
+    case response(mimeType: String, expectedLength: Int)
+    case data(Data)
+}
+
 /// Fetches one remote image the mail's check approved (FR-25, decision 0069). Tests serve bytes through it.
 protocol RemoteImageFetching: Sendable {
-    /// The bytes at `url` and their MIME type. Throws for a URL `RemoteImages.allows` refuses, and for any failure.
-    func image(at url: URL, trackers: TrackerHosts) async throws -> (data: Data, mimeType: String)
+    /// Delivers accepted headers and chunks while fetching. Returns the whole image only on completion.
+    func image(at url: URL, trackers: TrackerHosts,
+               receive: @MainActor @Sendable (RemoteImagePart) throws -> Void) async throws -> (data: Data, mimeType: String)
 }
 
 /// Where `RemoteImageFetcher` gets its answers: `URLSession` in the app, served bytes in tests.
@@ -34,7 +41,7 @@ struct RemoteImageFetcher: RemoteImageFetching {
     enum Failure: Error, Equatable {
         /// Not https, or at a tracker host.
         case refused
-        /// The server answered with something other than a 2xx response.
+        /// The server did not answer with a complete representation.
         case status(Int)
         /// The answer's type isn't an image.
         case notAnImage
@@ -81,19 +88,34 @@ struct RemoteImageFetcher: RemoteImageFetching {
         return request
     }
 
-    func image(at url: URL, trackers: TrackerHosts) async throws -> (data: Data, mimeType: String) {
+    func image(at url: URL, trackers: TrackerHosts,
+               receive: @MainActor @Sendable (RemoteImagePart) throws -> Void = { _ in }) async throws
+        -> (data: Data, mimeType: String) {
         guard RemoteImages.allows(url, trackers: trackers) else { throw Failure.refused }
         let (response, body) = try await transport.open(Self.request(for: url), trackers: trackers)
         guard let http = response as? HTTPURLResponse else { throw Failure.status(0) }
-        guard (200..<300).contains(http.statusCode) else { throw Failure.status(http.statusCode) }
+        guard http.statusCode == 200, http.value(forHTTPHeaderField: "Content-Range") == nil else {
+            throw Failure.status(http.statusCode)
+        }
         guard let final = http.url, RemoteImages.allows(final, trackers: trackers) else { throw Failure.refused }
         guard let mimeType = http.mimeType?.lowercased(), mimeType.hasPrefix("image/") else { throw Failure.notAnImage }
         guard !Self.isEncoded(http) else { throw Failure.encoded }
         guard http.expectedContentLength <= Self.byteLimit else { throw Failure.tooLarge }
+        let expectedLength = Int(http.expectedContentLength)
+        try Task.checkCancellation()
+        try await receive(.response(mimeType: mimeType, expectedLength: expectedLength))
         var data = Data()
         for try await chunk in body {
-            guard data.count + chunk.count <= Self.byteLimit else { throw Failure.tooLarge }
+            try Task.checkCancellation()
+            let count = data.count + chunk.count
+            guard count <= Self.byteLimit else { throw Failure.tooLarge }
+            guard expectedLength < 0 || count <= expectedLength else { throw URLError(.badServerResponse) }
             data.append(chunk)
+            try await receive(.data(chunk))
+        }
+        try Task.checkCancellation()
+        guard !data.isEmpty, expectedLength < 0 || data.count == expectedLength else {
+            throw URLError(.networkConnectionLost)
         }
         return (data, mimeType)
     }
@@ -200,6 +222,8 @@ struct RemoteImageFetcher: RemoteImageFetching {
 final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
     private let fetcher: any RemoteImageFetching
     private let slots: RemoteImageFetchSlots
+    private let cache: RemoteImageCache?
+    private let cacheGeneration: Int?
     /// The current load's tracker list, which every fetch is checked against again.
     private(set) var trackers = TrackerHosts(text: "")
     /// The current load's approved URLs by token, and the token issued for each URL.
@@ -213,9 +237,11 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
     /// Each request's place in `slots`, held or waited for, by the task WebKit gave.
     private var places: [ObjectIdentifier: UUID] = [:]
 
-    init(fetcher: any RemoteImageFetching, slots: RemoteImageFetchSlots) {
+    init(fetcher: any RemoteImageFetching, slots: RemoteImageFetchSlots, cache: RemoteImageCache?) {
         self.fetcher = fetcher
         self.slots = slots
+        self.cache = cache
+        cacheGeneration = cache?.generation
     }
 
     /// A new load of the mail: every earlier token stops working, and the new load's hold token is returned.
@@ -260,18 +286,76 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
             held[key] = urlSchemeTask
             return
         }
-        guard let url, let remote = approved[token] else {
+        guard let url, let remote = approved[token], RemoteImages.allows(remote, trackers: trackers) else {
             urlSchemeTask.didFailWithError(URLError(.resourceUnavailable))
             return
         }
+        if let cache, let generation = cacheGeneration {
+            running[key] = Task { [weak self] in
+                let image = await cache.image(at: remote, generation: generation)
+                guard let self, running.removeValue(forKey: key) != nil else { return }
+                guard cache.generation == generation else {
+                    urlSchemeTask.didFailWithError(CancellationError())
+                    return
+                }
+                if let image {
+                    serve(image, at: url, to: urlSchemeTask)
+                } else {
+                    fetch(remote, at: url, to: urlSchemeTask)
+                }
+            }
+        } else {
+            fetch(remote, at: url, to: urlSchemeTask)
+        }
+    }
+
+    private func serve(_ image: (data: Data, mimeType: String), at url: URL, to task: any WKURLSchemeTask) {
+        task.didReceive(URLResponse(
+            url: url, mimeType: image.mimeType, expectedContentLength: image.data.count, textEncodingName: nil))
+        task.didReceive(image.data)
+        task.didFinish()
+    }
+
+    private func fetch(_ remote: URL, at url: URL, to urlSchemeTask: any WKURLSchemeTask) {
+        let key = ObjectIdentifier(urlSchemeTask)
         let fetcher = fetcher, trackers = trackers, slots = slots, place = UUID()
         places[key] = place
         slots.wait(place) { [weak self] in
             guard let self, places[key] == place else { return false }
             running[key] = Task { [weak self] in
-                let result: Result<(data: Data, mimeType: String), any Error>
+                let result: Result<(data: Data, mimeType: String)?, any Error>
                 do {
-                    result = .success(try await fetcher.image(at: remote, trackers: trackers))
+                    let cache = self?.cache
+                    let generation = self?.cacheGeneration
+                    if let cache, let generation, cache.generation != generation { throw CancellationError() }
+                    // Another page may have filled the cache while this request waited for a slot.
+                    if let cache, let generation, let image = await cache.image(at: remote, generation: generation) {
+                        guard cache.generation == generation else { throw CancellationError() }
+                        result = .success(image)
+                    } else {
+                        try Task.checkCancellation()
+                        if let cache, let generation, cache.generation != generation { throw CancellationError() }
+                        let image = try await fetcher.image(at: remote, trackers: trackers) { [weak self] part in
+                            try Task.checkCancellation()
+                            guard self?.places[key] == place, cache?.generation == generation else {
+                                throw CancellationError()
+                            }
+                            switch part {
+                            case .response(let mimeType, let expectedLength):
+                                urlSchemeTask.didReceive(URLResponse(url: url, mimeType: mimeType,
+                                                                     expectedContentLength: expectedLength,
+                                                                     textEncodingName: nil))
+                            case .data(let chunk):
+                                urlSchemeTask.didReceive(chunk)
+                            }
+                        }
+                        try Task.checkCancellation()
+                        if let cache, let generation {
+                            try? await cache.store(image.data, mimeType: image.mimeType, at: remote, generation: generation)
+                            guard cache.generation == generation else { throw CancellationError() }
+                        }
+                        result = .success(nil)
+                    }
                 } catch {
                     result = .failure(error)
                 }
@@ -280,10 +364,11 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
                 places[key] = nil
                 switch result {
                 case .success(let image):
-                    urlSchemeTask.didReceive(URLResponse(
-                        url: url, mimeType: image.mimeType, expectedContentLength: image.data.count, textEncodingName: nil))
-                    urlSchemeTask.didReceive(image.data)
-                    urlSchemeTask.didFinish()
+                    if let image {
+                        serve(image, at: url, to: urlSchemeTask)
+                    } else {
+                        urlSchemeTask.didFinish()
+                    }
                 case .failure(let error):
                     urlSchemeTask.didFailWithError(error)
                 }
