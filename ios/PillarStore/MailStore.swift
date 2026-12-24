@@ -349,13 +349,19 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Forgets a successfully delivered archive for this account.
-    public func acknowledgeArchive(id: String, accountID: String) throws {
+    /// Removes delivered overlays and publishes a fresh copy of their threads in the same transaction.
+    public func reconcileArchives(
+        _ archives: [(id: String, accountID: String)], with batch: SyncBatch, ifNothingWrittenSince mark: WriteMark
+    ) throws -> Bool {
         try writer.write { db in
-            try db.execute(sql: """
-                DELETE FROM \(Schema.Table.outbox) WHERE id = ? AND accountId = ? AND kind = 'archive'
-                """, arguments: [id, accountID])
-            if db.changesCount > 0 { mailWrites.withLock { $0 += 1 } }
+            guard mailWrites.withLock({ $0 }) == mark.count else { return false }
+            for (id, accountID) in archives {
+                try db.execute(sql: """
+                    DELETE FROM \(Schema.Table.outbox) WHERE id = ? AND accountId = ? AND kind = 'archive'
+                    """, arguments: [id, accountID])
+            }
+            try write(batch, db)
+            return true
         }
     }
 

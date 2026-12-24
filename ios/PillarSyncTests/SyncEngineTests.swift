@@ -60,6 +60,28 @@ struct SyncEngineTests {
         #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
     }
 
+    @Test func moveBackToInboxDuringFullSyncSurvivesArchiveAcknowledgement() async throws {
+        let (gmail, store, engine) = setUp()
+        _ = try await engine.sync()
+        gmail.addLabels([Label.unreadID], to: "m2")
+        gmail.expireHistory()
+        let profile = gmail.hold("profile")
+        let sync = Task { try await engine.sync() }
+        defer { profile.open() }
+        await profile.arrived()
+
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == false)
+        gmail.addLabels([Label.inboxID], to: "m1")
+        profile.open()
+
+        #expect(try await sync.value == .full)
+        #expect(try store.historyID() == String(gmail.historyID))
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+    }
+
     @Test func cancellingSyncLeavesBothArchiveDeliveriesRunning() async throws {
         let (gmail, store, engine) = setUp()
         try await engine.sync()
@@ -98,6 +120,7 @@ struct SyncEngineTests {
         #expect(try store.pendingArchives(accountID: "fixture").map(\.messageIDs) == [["m1"]])
 
         // A refresh can still return INBOX while delivery is pending. Its new message stays in the inbox.
+        gmail.addLabels([Label.inboxID], to: "m1")
         gmail.add("m-new", thread: "t1", minutes: 12)
         try await ThreadFetcher(client: gmail.client(), store: store).fetch(threadID: "t1")
         let shown = try await store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) }

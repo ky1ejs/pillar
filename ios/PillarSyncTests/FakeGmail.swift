@@ -396,8 +396,17 @@ final class FakeGmail: @unchecked Sendable {
     }
 
     private func post(_ path: String, _ body: Data?) -> (Int, [String: String], Data) {
-        // Client tests inspect the recorded batchModify payload. Gmail returns an empty body on success.
-        if path == "messages/batchModify" { return (204, [:], Data()) }
+        if path == "messages/batchModify" {
+            let change = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let removals = change?["removeLabelIds"] as? [String] ?? []
+            for id in change?["ids"] as? [String] ?? [] {
+                guard var message = mail[id], !message.labels.isDisjoint(with: removals) else { continue }
+                message.labels.subtract(removals)
+                mail[id] = message
+                record(["labelsRemoved": [["message": ref(message), "labelIds": removals]]])
+            }
+            return (204, [:], Data())
+        }
 
         // messages/send takes the raw message into the mailbox and records it in history.
         guard path == "messages/send", let body,
