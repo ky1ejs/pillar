@@ -1,5 +1,4 @@
 import Bugger
-import PillarSync
 import SwiftUI
 
 @main
