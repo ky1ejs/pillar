@@ -86,6 +86,26 @@ struct SyncEngineTests {
         #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
     }
 
+    @Test func aFailedImmediateArchiveLeavesAnotherThreadsAttemptRunning() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        let path = "messages/batchModify"
+        let first = gmail.hold(path)
+        defer { first.open() }
+
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await first.arrived()
+        try await engine.archive(threadID: "t2", accountID: "fixture")
+        try await engine.archive(threadID: "t3", accountID: "fixture")
+        gmail.fail(path, with: [400])
+        first.open()
+        await engine.waitForArchiveDelivery()
+
+        #expect(calls(gmail, path) == 3)
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.threadID) == ["t2"])
+        #expect(gmail.labels(inThread: "t3")["m3"]?.contains(Label.inboxID) == false)
+    }
+
     @Test func slowFailedArchiveVerificationDoesNotBlockSyncOrOtherAcknowledgements() async throws {
         let (gmail, store, engine) = setUp()
         try await engine.sync()
