@@ -67,6 +67,8 @@ final class FakeGmailServer: Sendable {
     /// In `archived` mode: whether the train tickets thread is archived, which it is from the first history answer.
     private let tripArchived = Mutex(false)
     private let archivedMessageIDs = Mutex<Set<String>>([])
+    private let archiveAttempts = Mutex(0)
+    private let archivesAtFirstHistory = Mutex<Set<String>?>(nil)
     private let now = Date.now
     /// Each mail `messages.send` took, with the raw bytes it came as, in order.
     private let sent = Mutex<[(raw: Data, mail: Mail)]>([])
@@ -133,8 +135,22 @@ final class FakeGmailServer: Sendable {
         current.withLock { $0 }?.attachmentRequests.withLock { $0 } ?? []
     }
 
-    /// Counts a request of `path`, as `attachmentRequests` describes.
+    static var archiveAttemptCount: Int {
+        current.withLock { $0 }?.archiveAttempts.withLock { $0 } ?? 0
+    }
+
+    /// The archives the current server had accepted when its first history request arrived.
+    static var archivesBeforeHistory: Set<String>? {
+        current.withLock { $0 }?.archivesAtFirstHistory.withLock { $0 }
+    }
+
     fileprivate func record(_ path: String) {
+        if path == "messages/batchModify" { archiveAttempts.withLock { $0 += 1 } }
+        if path == "history" {
+            archivesAtFirstHistory.withLock { ids in
+                if ids == nil { ids = archivedMessageIDs.withLock { $0 } }
+            }
+        }
         let parts = path.split(separator: "/")
         if parts.count == 4, parts[0] == "messages", parts[2] == "attachments" {
             attachmentRequests.withLock { $0.append(String(parts[1])) }

@@ -2,29 +2,33 @@ import Foundation
 import Network
 import Synchronization
 
-/// Calls `onReturn` on the main actor each time the network becomes usable again after being down, so sign-in
-/// can retry what waited on it (`AuthModel.resume()`).
+/// Calls `onReturn` on the main actor when the network becomes usable again after being down.
 final class NetworkMonitor: Sendable {
-    private let monitor = NWPathMonitor()
-    private let wasDown = Mutex(false)
+    typealias PathUpdate = @Sendable (Bool) -> Void
+    typealias WatchPaths = (@escaping PathUpdate) -> @Sendable () -> Void
 
-    init(onReturn: @escaping @MainActor @Sendable () async -> Void) {
-        monitor.pathUpdateHandler = { [weak self] path in
-            guard let self, self.networkReturned(path.status == .satisfied) else { return }
-            Task { @MainActor in await onReturn() }
+    private let stopWatching: @Sendable () -> Void
+
+    init(watchPaths: WatchPaths = NetworkMonitor.watchSystemPaths,
+         onReturn: @escaping @MainActor @Sendable () async -> Void) {
+        let wasDown = Mutex(false)
+        stopWatching = watchPaths { up in
+            let returned = wasDown.withLock { down in
+                defer { down = !up }
+                return down && up
+            }
+            if returned { Task { await onReturn() } }
         }
-        monitor.start(queue: DispatchQueue(label: "dev.kylejs.pillar.network"))
     }
 
     deinit {
-        monitor.cancel()
+        stopWatching()
     }
 
-    /// Records the latest status; true when it is up after being down.
-    private func networkReturned(_ up: Bool) -> Bool {
-        wasDown.withLock { down in
-            defer { down = !up }
-            return down && up
-        }
+    static func watchSystemPaths(_ update: @escaping PathUpdate) -> @Sendable () -> Void {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { update($0.status == .satisfied) }
+        monitor.start(queue: DispatchQueue(label: "dev.kylejs.pillar.network"))
+        return { monitor.cancel() }
     }
 }

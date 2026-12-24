@@ -53,12 +53,7 @@ struct PillarApp: App {
         _push = State(initialValue: push)
         _session = State(initialValue: session)
         _mail = State(initialValue: mail)
-        // When the network returns, retry a refresh or a hand-off that waited on it.
-        _network = State(initialValue: NetworkMonitor {
-            await session.auth.resume()
-            push?.retry(isSignedIn: session.auth.isSignedIn)
-            if session.auth.isSignedIn { await mail.refresh() }
-        })
+        _network = State(initialValue: Self.makeNetworkMonitor(session: session, mail: mail, push: push))
         #if DEBUG
         let scenarios = UITestScenarios.listen(arguments: arguments) { arguments in
             // As a launch on the scenario's arguments: its fake Gmail, and the store emptied unless it is kept.
@@ -134,8 +129,9 @@ struct PillarApp: App {
             wasInBackground = false
             Task {
                 let auth = session.auth
-                await auth.resume()
-                if syncs, auth.isSignedIn { await mail.refresh() }
+                await auth.resume {
+                    if syncs, session.auth === auth { await mail.refresh() }
+                }
             }
         }
     }
@@ -164,6 +160,23 @@ private final class SignOutRelay {
 }
 
 extension PillarApp {
+    /// Retry Gmail and the service hand-off when the network comes back.
+    @MainActor
+    static func makeNetworkMonitor(
+        session: AppSession, mail: MailModel, push: PushRegistration? = nil,
+        watchPaths: NetworkMonitor.WatchPaths = NetworkMonitor.watchSystemPaths
+    ) -> NetworkMonitor {
+        NetworkMonitor(watchPaths: watchPaths) {
+            let auth = session.auth
+            await auth.resume {
+                guard session.auth === auth else { return }
+                push?.retry(isSignedIn: true)
+                await mail.refresh()
+            }
+            if session.auth === auth, !auth.isSignedIn { push?.retry(isSignedIn: false) }
+        }
+    }
+
     /// The token hand-off and the silent-push sync, which `PushAppDelegate` reaches through `PushCoordinator`.
     /// Nil where there is no service to register with.
     @MainActor
