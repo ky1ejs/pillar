@@ -566,31 +566,30 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(labels.disappears(within: 10))
 
         lunch.tap()
-        let label = openFixtureLabel(app)
-        XCTAssertEqual(label.value as? String, "Applied")
-        label.tap()
-        let cleared = openFixtureLabel(app)
-        XCTAssertEqual(cleared.value as? String, "Not applied")
+        openFixtureLabels(app)
+        let remove = app.buttons["Remove Follow Up"]
+        XCTAssertTrue(remove.appears(within: 10))
+        remove.tap()
+        openFixtureLabels(app)
+        XCTAssertTrue(app.buttons["Add Follow Up"].appears(within: 10))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.8)).tap()
         let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
         XCTAssertTrue(back.appears(within: 10))
         back.tap()
         XCTAssertTrue(news.appears(within: 10))
         news.tap()
-        XCTAssertEqual(openFixtureLabel(app).value as? String, "Applied")
+        openFixtureLabels(app)
+        XCTAssertTrue(app.buttons["Remove Follow Up"].appears(within: 10))
     }
 
     @MainActor
-    private func openFixtureLabel(_ app: XCUIApplication) -> XCUIElement {
+    private func openFixtureLabels(_ app: XCUIApplication) {
         let more = app.buttons["thread-more-actions"]
         XCTAssertTrue(more.appears(within: 10))
         more.tap()
         let labels = app.buttons["thread-labels"]
         XCTAssertTrue(labels.appears(within: 10))
         labels.tap()
-        let label = app.buttons["Follow Up"]
-        XCTAssertTrue(label.appears(within: 10))
-        return label
     }
 
     @MainActor

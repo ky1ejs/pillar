@@ -34,9 +34,9 @@ struct ThreadTriageMenu: View {
                         Button {
                             setLabel(label.id, add: !applied)
                         } label: {
-                            SwiftUI.Label(label.name, systemImage: applied ? "checkmark" : "tag")
+                            SwiftUI.Label(applied ? "Remove \(label.name)" : "Add \(label.name)",
+                                          systemImage: applied ? "checkmark" : "tag")
                         }
-                        .accessibilityValue(applied ? "Applied" : "Not applied")
                     }
                 }
                 .accessibilityIdentifier("thread-labels")
