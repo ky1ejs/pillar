@@ -66,6 +66,7 @@ final class FakeGmailServer: Sendable {
     private let historyCalls = Mutex(0)
     /// In `archived` mode: whether the train tickets thread is archived, which it is from the first history answer.
     private let tripArchived = Mutex(false)
+    private let archivedMessageIDs = Mutex<Set<String>>([])
     private let now = Date.now
     /// Each mail `messages.send` took, with the raw bytes it came as, in order.
     private let sent = Mutex<[(raw: Data, mail: Mail)]>([])
@@ -287,6 +288,15 @@ final class FakeGmailServer: Sendable {
     }
 
     private var mail: [Mail] {
+        let archived = archivedMessageIDs.withLock { $0 }
+        return fixtureMail.map { item in
+            var item = item
+            if archived.contains(item.id) { item.labels.removeAll { $0 == Label.inboxID } }
+            return item
+        }
+    }
+
+    private var fixtureMail: [Mail] {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
@@ -453,6 +463,16 @@ final class FakeGmailServer: Sendable {
         }
     }
 
+    /// Remembers which fixture messages an accepted archive removed from Inbox.
+    fileprivate func batchModify(_ body: Data?) -> (Int, Any) {
+        guard let body, let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let ids = request["ids"] as? [String],
+              let removals = request["removeLabelIds"] as? [String], removals.contains(Label.inboxID)
+        else { return (400, ["error": ["code": 400, "status": "INVALID_ARGUMENT"]]) }
+        archivedMessageIDs.withLock { $0.formUnion(ids) }
+        return (204, [:] as [String: String])
+    }
+
     /// `messages.send`: takes the raw message in the body's `raw` as a sent mail, in the body's `threadId` or a new
     /// thread. Returns the answer's JSON, or nil for a 400.
     fileprivate func send(_ body: Data?) -> Any? {
@@ -612,7 +632,7 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             let (status, answer): (Int, Any) = if let refusal = server.refusal {
                 (403, refusal)
             } else if isPost, path == "messages/batchModify" {
-                (204, [:] as [String: String])
+                server.batchModify(requestBody)
             } else if isPost {
                 (path == "messages/send" ? server.send(requestBody) : nil).map { (200, $0) }
                     ?? (400, ["error": ["code": 400, "status": "INVALID_ARGUMENT"]])
