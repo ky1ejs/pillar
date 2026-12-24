@@ -102,6 +102,7 @@ struct GmailMailSender: MailSender {
     var now: @Sendable () -> Date = { .now }
 
     func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SentMail {
+        guard !store.isUnavailableFallback else { throw .localStorage }
         let session = store.outgoingSessionMark()
         try checkFrom(mail.from)
         let built: BuiltMessage

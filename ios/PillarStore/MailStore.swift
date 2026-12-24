@@ -10,6 +10,9 @@ import Synchronization
 /// single transaction. The store has no network code and no UI.
 public final class MailStore: Sendable {
     private let writer: any DatabaseWriter
+    /// The app could not open its persistent store. Reads and sync can use memory for this launch,
+    /// but account erasure and durable outgoing actions require access to the real database.
+    public let isUnavailableFallback: Bool
     /// How many mail-changing transactions this store has run, bumped inside each one. Read by
     /// `writeMark()`, and checked by `apply(_:ifNothingWrittenSince:)` inside its own transaction.
     private let mailWrites = Mutex(0)
@@ -18,8 +21,9 @@ public final class MailStore: Sendable {
     /// Read-only access, for starting observations and one-off reads.
     public var reader: any DatabaseReader { writer }
 
-    private init(writer: any DatabaseWriter) throws {
+    private init(writer: any DatabaseWriter, isUnavailableFallback: Bool = false) throws {
         self.writer = writer
+        self.isUnavailableFallback = isUnavailableFallback
         try Schema.migrate(writer)
     }
 
@@ -31,10 +35,11 @@ public final class MailStore: Sendable {
     }
 
     /// A store in memory, for tests and previews. Nothing is written to disk.
-    public static func inMemory() throws -> MailStore {
+    public static func inMemory(isUnavailableFallback: Bool = false) throws -> MailStore {
         var configuration = Configuration()
         configuration.label = "PillarStore (memory)"
-        return try MailStore(writer: DatabaseQueue(configuration: configuration))
+        return try MailStore(writer: DatabaseQueue(configuration: configuration),
+                             isUnavailableFallback: isUnavailableFallback)
     }
 
     /// Where the app keeps its store: `Application Support/Pillar/Mail.sqlite` in the app's container. Creates
@@ -424,11 +429,26 @@ public final class MailStore: Sendable {
 
     /// Commits the outcome and releases the snapshot bytes together. Only a refused attempt can be replaced.
     public func settleOutgoingSend(draftID: UUID, outcome: OutgoingOutcome, session: Int) throws {
-        try writer.write { db in
-            guard outgoingSession.withLock({ $0 }) == session else { return }
-            try db.execute(sql: """
-                UPDATE \(Schema.Table.outgoingSend) SET outcome = ?, mime = X'' WHERE draftId = ? AND outcome = 0
-                """, arguments: [outcome.rawValue, draftID.uuidString])
+        do {
+            try writer.write { db in
+                guard outgoingSession.withLock({ $0 }) == session else { return }
+                try db.execute(sql: """
+                    UPDATE \(Schema.Table.outgoingSend) SET outcome = ?, mime = X'' WHERE draftId = ? AND outcome = 0
+                    """, arguments: [outcome.rawValue, draftID.uuidString])
+            }
+        } catch {
+            guard outcome == .refused else { throw error }
+            // A refused message can be replaced. If its UPDATE failed, try replacing the pending
+            // row with a durable refusal, keeping its identity and releasing the MIME in one write.
+            try writer.write { db in
+                guard outgoingSession.withLock({ $0 }) == session else { return }
+                try db.execute(sql: """
+                    INSERT OR REPLACE INTO \(Schema.Table.outgoingSend)
+                        (sequence, draftId, messageId, threadId, mime, outcome)
+                    SELECT sequence, draftId, messageId, threadId, X'', ?
+                    FROM \(Schema.Table.outgoingSend) WHERE draftId = ? AND outcome = 0
+                    """, arguments: [outcome.rawValue, draftID.uuidString])
+            }
         }
     }
 

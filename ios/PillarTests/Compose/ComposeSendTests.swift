@@ -354,6 +354,73 @@ extension MailModelTests {
         return (folder, url, injector, DraftStore(url: folder.appending(path: "Draft.json")))
     }
 
+    @Test func failedStoreOpenKeepsComposeEditableWithoutDispatch() async throws {
+        let fixture = try recoveryFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.folder) }
+        let client = GmailClient(
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
+        // SQLite cannot open a directory as its database. Exercise the same builder as Release.
+        let mail = AppEnvironment.mail(
+            storeURL: fixture.folder, client: client, attachmentsFolder: fixture.folder.appending(path: "Attachments"),
+            draftURL: fixture.folder.appending(path: "Draft.json"))
+        #expect(mail.store.isUnavailableFallback)
+        try mail.store.replaceSendAs(ComposeFixture.store().sendableAddresses())
+        let compose = mail.compose(nil)
+        compose.to = "ada@example.com"
+        compose.subject = "Spring fair"
+        #expect(compose.canSend)
+
+        await compose.send()
+
+        #expect(FakeGmailServer.received.isEmpty)
+        #expect(compose.status == .failed(ComposeModel.message(for: .localStorage)))
+        #expect(try mail.store.outgoingOutcome(draftID: compose.id) == nil)
+        #expect(mail.drafts.load()?.unconfirmed == false)
+        compose.subject = "Edited after failure"
+        #expect(compose.canSend && mail.drafts.load()?.subject == compose.subject)
+    }
+
+    @Test func refusedSendCanBeRetriedAfterSettlementUpdateFails() async throws {
+        let fixture = try recoveryFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.folder) }
+        // Preserve the separate DELETE-fault cases and isolate this fault to settlement.
+        try await fixture.injector.write { db in
+            try db.execute(sql: "DROP TRIGGER rejectSendCleanup")
+            try db.execute(sql: """
+                CREATE TRIGGER rejectSettlement BEFORE UPDATE ON outgoingSend
+                BEGIN SELECT RAISE(ABORT, 'injected settlement failure'); END
+                """)
+        }
+        let client = GmailClient(
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
+        let store = try MailStore(url: fixture.url)
+        try store.replaceSendAs(ComposeFixture.store().sendableAddresses())
+        let compose = ComposeModel(store: store, sender: MailSenders.gmail(client: client, store: store),
+                                   drafts: fixture.drafts, cache: FakeAttachmentCache())
+        compose.to = "ada@example.com"
+        compose.subject = "Spring fair"
+
+        await compose.send()
+
+        #expect(FakeGmailServer.received.isEmpty)
+        #expect(compose.status == .failed(ComposeModel.message(for: .noConnection)))
+        #expect(try store.outgoingOutcome(draftID: compose.id) == .refused)
+        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == Data())
+
+        try await fixture.injector.write { try $0.execute(sql: "DROP TRIGGER rejectSettlement") }
+        let reopened = try MailStore(url: fixture.url)
+        let mail = MailModel(store: reopened, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
+                             sender: MailSenders.gmail(client: client, store: reopened), drafts: fixture.drafts)
+        let retry = DraftOffer(reply: nil).continueDraft(in: mail)
+        #expect(retry.id == compose.id && retry.status == .editing && retry.canSend)
+        retry.subject = "Edited after refusal"
+        FakeGmailServer.serve(.fixture)
+        await retry.send()
+        #expect(retry.status == .sent)
+        #expect(FakeGmailServer.received.count == 1)
+        #expect(try parse(#require(FakeGmailServer.received.first)).header("Subject") == retry.subject)
+    }
+
     /// A synced fixture mailbox on the fake Gmail, served in `mode` from then on, and the app's mail model on it.
     private func syncedMail(then mode: FakeGmailServer.Mode = .fixture) async throws -> MailModel {
         let client = GmailClient(

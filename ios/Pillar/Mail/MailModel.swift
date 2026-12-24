@@ -234,6 +234,7 @@ final class MailModel {
         openCompose?.close()
         search.end()
         await syncer.cancel()
+        guard !store.isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
         try store.eraseAll()
         drafts.delete()
         await removeAllFiles()

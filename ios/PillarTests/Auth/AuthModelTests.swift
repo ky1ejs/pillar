@@ -1798,7 +1798,8 @@ struct AuthModelTests {
         #expect(try kept() == nil)
     }
 
-    @Test func failedSignOutWipeIsRetriedBeforeTheStoreCanBeReused() async throws {
+    @Test(arguments: [false, true])
+    func failedSignOutWipeIsRetriedBeforeTheStoreCanBeReused(launchFallsBackToMemory: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -1828,6 +1829,19 @@ struct AuthModelTests {
 
         google.simulateRelaunch()
         google.restoreResult = .success(false)
+        if launchFallsBackToMemory {
+            let fallback = AppEnvironment.mail(
+                storeURL: folder, client: GmailClient(tokens: first),
+                attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"))
+            #expect(fallback.store.isUnavailableFallback)
+            let failedLaunch = makeModel(onSignOut: { try await fallback.eraseAll() })
+            #expect(!failedLaunch.canShowCachedMailAtLaunch)
+            await failedLaunch.start()
+            await failedLaunch.signIn()
+            #expect(!failedLaunch.isSignedIn)
+            #expect(try kept()?.cleanupPending == true)
+            #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == mime)
+        }
         let reopened = try MailStore(url: url)
         let reopenedMail = MailModel(store: reopened, syncer: ScriptedSyncer())
         let second = makeModel(onSignOut: { try await reopenedMail.eraseAll() })
