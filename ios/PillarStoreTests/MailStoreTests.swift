@@ -715,7 +715,7 @@ struct ArchiveOutboxTests {
         try store.apply(batch)
         let accountID = "fixture-account"
         let id = try #require(try store.archive(threadID: "t1", accountID: accountID))
-        try store.markArchiveDelivered(id: id, accountID: accountID)
+        try store.markArchivesDelivered(ids: [id], accountID: accountID)
         try store.eraseAll()
         #expect(try store.reconcileArchive(id: id, accountID: accountID,
                                            with: batch, ifNothingWrittenSince: store.writeMark()))
@@ -914,7 +914,7 @@ struct ArchiveOutboxTests {
                 FullSyncProgress(startHistoryID: "42", pageToken: "page-2"), threadIDs: ["t1"]
             )))
             deliveredID = try #require(try store.archive(threadID: "t1", accountID: accountID))
-            try store.markArchiveDelivered(id: deliveredID, accountID: accountID)
+            try store.markArchivesDelivered(ids: [deliveredID], accountID: accountID)
             try store.archive(threadID: "t2", accountID: accountID)
             #expect(try store.deliveredArchives().map(\.id) == [deliveredID])
             #expect(try store.pendingArchives(accountID: accountID).map(\.messageIDs) == [["m2"]])

@@ -44,6 +44,7 @@ public actor SyncEngine {
     private typealias Waiter = CheckedContinuation<Outcome, any Error>
 
     private let client: GmailClient
+    private let accountID: (@MainActor @Sendable () -> String?)?
     private let store: MailStore
     private let pageSize: Int
     private let fetchConcurrency: Int
@@ -61,6 +62,8 @@ public actor SyncEngine {
     private var nextWaiters: [Waiter] = []
     private var worker: Task<Void, Never>?
     private var archiveWorker: Task<Void, Never>?
+    private var archiveReplay: Task<Void, any Error>?
+    private var accountGeneration = 0
     private var immediateArchives: [(id: String, accountID: String)] = []
     private var archiveReconciliation: Task<Void, Never>?
     private var syncMayWrite = false
@@ -122,13 +125,15 @@ public actor SyncEngine {
     ///     with one `labels.list` call, always after its history replay (see `refreshLabels`).
     public init(
         client: GmailClient, store: MailStore, pageSize: Int = 100, fetchConcurrency: Int = 4,
-        labelRefreshInterval: Int = 10, redecodeBatchSize: Int = 50, attachments: (any AttachmentCaching)? = nil
+        labelRefreshInterval: Int = 10, redecodeBatchSize: Int = 50, attachments: (any AttachmentCaching)? = nil,
+        accountID: (@MainActor @Sendable () -> String?)? = nil
     ) {
         self.attachments = attachments
         self.redecodeBatchSize = max(1, redecodeBatchSize)
         self.labelRefreshInterval = max(1, labelRefreshInterval)
         self.client = client
         self.store = store
+        self.accountID = accountID
         self.pageSize = pageSize
         self.fetchConcurrency = fetchConcurrency
     }
@@ -152,32 +157,89 @@ public actor SyncEngine {
 
     /// Commits the local archive immediately and schedules its first delivery. A failed attempt stays queued.
     public func archive(threadID: String, accountID: String) async throws {
+        let generation = accountGeneration
+        if let currentAccount = self.accountID {
+            guard await currentAccount() == accountID else { throw CancellationError() }
+        }
+        try Task.checkCancellation()
+        guard generation == accountGeneration else { throw CancellationError() }
         guard let id = try store.archive(threadID: threadID, accountID: accountID) else { return }
         immediateArchives.append((id, accountID))
-        if archiveWorker == nil {
-            archiveWorker = Task { await deliverNewArchives() }
-        }
+        startImmediateArchives()
+    }
+
+    private func startImmediateArchives() {
+        guard archiveWorker == nil, archiveReplay == nil, !immediateArchives.isEmpty else { return }
+        archiveWorker = Task { await deliverNewArchives() }
     }
 
     private func deliverNewArchives() async {
-        while !Task.isCancelled, !immediateArchives.isEmpty {
-            let (id, accountID) = immediateArchives.removeFirst()
+        defer {
+            archiveWorker = nil
+            startImmediateArchives()
+        }
+        while !Task.isCancelled, archiveReplay == nil, let account = immediateArchives.first?.accountID {
+            let ids = Set(immediateArchives.filter { $0.accountID == account }.map(\.id))
+            immediateArchives.removeAll { $0.accountID == account }
             do {
-                guard let archive = try store.pendingArchives(accountID: accountID).first(where: { $0.id == id })
-                else { continue }
-                try await client.batchModify(messageIDs: archive.messageIDs, addLabelIDs: [],
-                                             removeLabelIDs: [Label.inboxID])
-                try Task.checkCancellation()
-                try store.markArchiveDelivered(id: id, accountID: accountID)
-                reconcileDeliveredArchives()
+                let pending = try store.pendingArchives(accountID: account)
+                // Leave a thread's later intent queued if its first pending archive needs replay.
+                var blocked = Set<String>()
+                let ready = pending.filter { archive in
+                    if !ids.contains(archive.id) { blocked.insert(archive.threadID) }
+                    return !blocked.contains(archive.threadID)
+                }
+                try await deliverArchives(ready, accountID: account)
             } catch {
-                // The outbox keeps the work for replay. Report no mailbox content or IDs.
                 if !Task.isCancelled {
                     Logger(subsystem: "dev.kylejs.pillar", category: "sync").error("archive delivery remains queued")
                 }
             }
         }
-        if !Task.isCancelled { archiveWorker = nil }
+    }
+
+    /// Give each sync pass one finite snapshot of this account's durable queue. New archives can still update the
+    /// store during replay and get their immediate attempt once this snapshot releases the mutation lane.
+    private func replayArchives() async throws {
+        guard let accountID, let account = await accountID() else { return }
+        try Task.checkCancellation()
+        if let previous = archiveReplay {
+            _ = await previous.result
+            try Task.checkCancellation()
+        }
+        let immediate = archiveWorker
+        let replay = Task {
+            defer {
+                archiveReplay = nil
+                startImmediateArchives()
+            }
+            await immediate?.value
+            try Task.checkCancellation()
+            try await deliverArchives(store.pendingArchives(accountID: account), accountID: account)
+        }
+        archiveReplay = replay
+        try await replay.value
+        try Task.checkCancellation()
+    }
+
+    /// The single Gmail mutation path. Coalesce adjacent compatible rows within one request where possible.
+    /// A single large archive can span requests, and is delivered only when all of them succeed.
+    private func deliverArchives(_ archives: [QueuedArchive], accountID: String) async throws {
+        var remaining = archives[...]
+        while let first = remaining.popFirst() {
+            var ids = [first.id]
+            var messages = first.messageIDs
+            while let next = remaining.first, messages.count + next.messageIDs.count <= 1_000 {
+                remaining.removeFirst()
+                ids.append(next.id)
+                messages.append(contentsOf: next.messageIDs)
+            }
+            try Task.checkCancellation()
+            try await client.batchModify(messageIDs: messages, addLabelIDs: [], removeLabelIDs: [Label.inboxID])
+            try Task.checkCancellation()
+            try store.markArchivesDelivered(ids: ids, accountID: accountID)
+            reconcileDeliveredArchives()
+        }
     }
 
     private func reconcileDeliveredArchives() {
@@ -188,11 +250,20 @@ public actor SyncEngine {
     private func finishDeliveredArchives() async {
         defer { if !Task.isCancelled { archiveReconciliation = nil } }
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "sync")
+        let activeAccount: String?
+        if let accountID {
+            guard let account = await accountID() else { return }
+            activeAccount = account
+        } else {
+            activeAccount = nil
+        }
         var attempted = Set<String>()
         while !Task.isCancelled, !syncMayWrite {
             let archives: [(id: String, accountID: String, threadID: String)]
             do {
-                archives = try store.deliveredArchives().filter { !attempted.contains($0.id) }
+                archives = try store.deliveredArchives().filter {
+                    (activeAccount == nil || $0.accountID == activeAccount) && !attempted.contains($0.id)
+                }
             } catch {
                 log.error("could not read delivered archives")
                 return
@@ -224,6 +295,7 @@ public actor SyncEngine {
 
     #if DEBUG
     func waitForArchiveDelivery() async {
+        _ = await archiveReplay?.result
         await archiveWorker?.value
         await archiveReconciliation?.value
     }
@@ -231,8 +303,8 @@ public actor SyncEngine {
 
     /// Stops work for account teardown, leaving unacknowledged archives in the store until it is erased.
     public func cancel() {
+        accountGeneration += 1
         archiveWorker?.cancel()
-        archiveWorker = nil
         immediateArchives.removeAll()
         archiveReconciliation?.cancel()
         archiveReconciliation = nil
@@ -257,6 +329,7 @@ public actor SyncEngine {
         inlineImagesOwed = false
         guard let worker else { return }
         worker.cancel()
+        archiveReplay?.cancel()
         self.worker = nil
         generation += 1
         syncMayWrite = false
@@ -271,8 +344,10 @@ public actor SyncEngine {
         defer { onWorkerEnded?() }
         while self.generation == generation, !currentWaiters.isEmpty {
             let result: Result<Outcome, any Error>
-            syncMayWrite = true
             do {
+                try await replayArchives()
+                try Task.checkCancellation()
+                syncMayWrite = true
                 result = .success(try await run())
             } catch {
                 result = .failure(error)

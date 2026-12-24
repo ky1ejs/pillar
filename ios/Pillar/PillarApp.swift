@@ -37,7 +37,7 @@ struct PillarApp: App {
         }
         let session = AppSession(auth: makeAuth(arguments))
         // The session hands on the current sign-in's tokens, so a UI test's scenario switch reaches the mail too.
-        let mail = AppEnvironment.makeMail(arguments: arguments, environment: environment, tokens: session)
+        let mail = AppEnvironment.makeMail(arguments: arguments, environment: environment, session: session)
         signOut.mail = mail
         // A report names the last sync failure's reason (status and Gmail's codes) and whether Google granted the
         // Gmail scope, so a report from a failing inbox says why it fails.
@@ -58,6 +58,7 @@ struct PillarApp: App {
         _network = State(initialValue: NetworkMonitor {
             await session.auth.resume()
             push?.retry(isSignedIn: session.auth.isSignedIn)
+            if session.auth.isSignedIn { await mail.refresh() }
         })
         #if DEBUG
         let scenarios = UITestScenarios.listen(arguments: arguments) { arguments in
