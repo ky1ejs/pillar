@@ -1,5 +1,6 @@
 import Foundation
 @testable import PillarStore
+import Synchronization
 import Testing
 @testable import PillarSync
 
@@ -116,6 +117,46 @@ struct AttachmentCacheLimitTests {
         gmail.clearCalls()
         #expect(try Data(contentsOf: try await cache.file(messageID: "m1", partID: "3")) == pdfBytes)
         #expect(gmail.calls.map(\.path).filter { $0.contains("/attachments/") } == ["messages/m1/attachments/att-3"])
+    }
+
+    @Test(arguments: [false, true])
+    func prefetchReclaimsSpaceAndRetriesTheSameWriteOnce(storageStaysFull: Bool) async throws {
+        let (gmail, store) = try await mailbox(archiveSecond: false)
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = AttachmentCache(folder: folder, store: store, client: gmail.client())
+        let inboxImage = try await cache.file(messageID: "m1", partID: "2")
+        let oldest = folder.appending(path: "m1/3")
+        let named = try await cache.file(
+            messageID: "m1", partID: "3", filename: "agenda.pdf", mimeType: "application/pdf")
+        let newer = try await cache.file(messageID: "m2", partID: "3")
+        let lastHandedOut = try await cache.file(messageID: "m1", partID: "4")
+        try openedAgo(inboxImage, 400)
+        try openedAgo(lastHandedOut, 300)
+        try openedAgo(oldest, 200)
+        try openedAgo(newer, 100)
+
+        // The cache is below its usual limit. Simulate no room for the write until an eligible file goes.
+        let attempts = Mutex(0)
+        await cache.setObserver(beforeWriteAttempt: {
+            attempts.withLock { $0 += 1 }
+            if storageStaysFull || exists(oldest) { throw CocoaError(.fileWriteOutOfSpace) }
+        })
+        gmail.clearCalls()
+        let destination = folder.appending(path: "m2/2")
+        if storageStaysFull {
+            await #expect(throws: CocoaError(.fileWriteOutOfSpace)) {
+                try await cache.prefetch(messageID: "m2", partID: "2")
+            }
+            #expect(!exists(destination))
+        } else {
+            try await cache.prefetch(messageID: "m2", partID: "2")
+            #expect(try Data(contentsOf: destination) == imageBytes)
+        }
+        #expect(attempts.withLock { $0 } == 2)
+        #expect(gmail.calls.map(\.path) == ["messages/m2/attachments/att-2"])
+        #expect(!exists(oldest) && !exists(named))
+        #expect(exists(inboxImage) && exists(lastHandedOut) && exists(newer))
     }
 
     /// FR-24, FR-27: an inline image of inbox mail stays, even when that leaves the folder over the cap; an

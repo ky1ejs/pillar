@@ -116,6 +116,13 @@ actor AttachmentCache: AttachmentCaching {
     func setObserver(beforeWrite: (@Sendable () async -> Void)?) {
         self.beforeWrite = beforeWrite
     }
+
+    /// For tests: can throw before an individual write attempt, without changing the device's free space.
+    private var beforeWriteAttempt: (@Sendable () throws -> Void)?
+
+    func setObserver(beforeWriteAttempt: (@Sendable () throws -> Void)?) {
+        self.beforeWriteAttempt = beforeWriteAttempt
+    }
     #endif
 
     #if DEBUG
@@ -259,9 +266,16 @@ actor AttachmentCache: AttachmentCaching {
             // This body runs on the actor and nothing below suspends, so `removeAllFiles()` can't run between this
             // check and the write.
             guard generation == startedIn, !Task.isCancelled else { throw CancellationError() }
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            do {
+                try write(data, to: url)
+            } catch let error as CocoaError where error.code == .fileWriteOutOfSpace {
+                try Task.checkCancellation()
+                // Reclaim space for this write even if the cache is below its ordinary eviction threshold.
+                // Retry the same bytes once, including when eviction could only free part of the requested space.
+                try? enforceLimit(reclaiming: max(data.count, 1))
+                try Task.checkCancellation()
+                try write(data, to: url)
+            }
             // This fetch is still in `inFlight` here, so its own file is not a candidate.
             if enforceLimitAfterWrite { try? enforceLimit() }
             return url
@@ -269,6 +283,15 @@ actor AttachmentCache: AttachmentCaching {
         inFlight[key] = task
         defer { if inFlight[key] == task { inFlight[key] = nil } }
         return try await wait(for: task, since: requestedIn)
+    }
+
+    private func write(_ data: Data, to url: URL) throws {
+        #if DEBUG
+        try beforeWriteAttempt?()
+        #endif
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     /// The fetch's file. When `removeAllFiles()` ran since `generation` was read, whatever the fetch threw, such
@@ -316,6 +339,10 @@ actor AttachmentCache: AttachmentCaching {
     /// can leave the folder over the limit. Runs on the actor with no suspension, so no fetch starts between the
     /// listing and the removals.
     func enforceLimit() throws {
+        try enforceLimit(reclaiming: 0)
+    }
+
+    private func enforceLimit(reclaiming bytes: Int) throws {
         let files = FileManager.default
         struct Entry { var url: URL; var messageID: String; var partID: String; var size: Int; var opened: Date }
         var entries: [Entry] = []
@@ -347,7 +374,8 @@ actor AttachmentCache: AttachmentCaching {
         var scanned = 0
         defer { onLimitCheck?(scanned) }
         #endif
-        guard total > limit else { return }
+        let target = bytes > 0 ? max(0, total - bytes) : limit
+        guard total > target else { return }
 
         var running = Set(inFlight.keys).union(pins.keys)
         if let lastHandedOut { running.insert(lastHandedOut) }
@@ -370,7 +398,7 @@ actor AttachmentCache: AttachmentCaching {
                 return !keptInline.contains(key)
             }
             .sorted { $0.opened < $1.opened }
-        for entry in candidates where total > limit {
+        for entry in candidates where total > target {
             let named = entry.url.deletingLastPathComponent()
                 .appending(path: entry.url.lastPathComponent + ".named", directoryHint: .isDirectory)
             try? files.removeItem(at: named)
