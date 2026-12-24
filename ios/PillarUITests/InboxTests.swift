@@ -211,6 +211,43 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(element(app, "thread-t-garden").appears(within: 10), "Another thread opened")
     }
 
+    /// FR-18: insertion and a reply that reorders existing rows both land while the finger is down.
+    @MainActor
+    func testSuccessiveTapsKeepTheirThreadIdentityDuringReordering() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-garden").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let garden = element(app, "inbox-row-t-garden")
+        let receipt = element(app, "inbox-row-t-receipt")
+        XCTAssertTrue(garden.appears(within: 10))
+        XCTAssertTrue(receipt.appears(within: 10))
+        XCTAssertGreaterThan(receipt.frame.minY, garden.frame.minY)
+        XCTAssertFalse(element(app, "inbox-row-t-new").exists)
+
+        // Post from a background queue: press blocks the test actor until the finger lifts. The held history
+        // answer inserts a row AND moves the receipt from below this touch to the top of the inbox.
+        SharedApp.releaseGmail(after: 1)
+        garden.press(forDuration: 5)
+        XCTAssertTrue(element(app, "thread-t-garden").appears(within: 10), "The row under the finger changed identity")
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5))
+        back.tap()
+        XCTAssertTrue(element(app, "inbox-row-t-new").appears(within: 15))
+        XCTAssertLessThan(receipt.frame.minY, garden.frame.minY, "The existing thread did not reorder")
+        screenshot(app, "inbox-after-insertion-and-reorder")
+
+        // Different IDs on successive taps catch a route retained from the first navigation as well as a
+        // route based on the old row index. The moved row itself must open its own thread too.
+        for id in ["t-receipt", "t-garden", "t-new"] {
+            let row = element(app, "inbox-row-\(id)")
+            XCTAssertTrue(row.appears(within: 10))
+            row.tap()
+            XCTAssertTrue(element(app, "thread-\(id)").appears(within: 10), "Wrong thread for \(id)")
+            back.tap()
+        }
+    }
+
     /// A return from the background starts a sync, which lands a new thread.
     @MainActor
     func testReturningToTheForegroundSyncs() throws {

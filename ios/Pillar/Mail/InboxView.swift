@@ -89,6 +89,7 @@ struct InboxView: View {
                 // Over cached mail the note stands in for the placeholder, so it carries the placeholder's action.
                 if mail.offersGmailAccess { grantAccessButton }
             }
+            // Both the row and its route use the store ID: insertions/replies may change its index mid-touch.
             ForEach(mail.threads) { thread in
                 NavigationLink(value: ThreadRoute(threadID: thread.id)) {
                     // Black in a bug report's screenshot: senders, subject and snippet are mail.
