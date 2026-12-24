@@ -62,6 +62,8 @@ public actor SyncEngine {
     private var worker: Task<Void, Never>?
     private var archiveWorker: Task<Void, Never>?
     private var immediateArchives: [(id: String, accountID: String)] = []
+    /// Delivered archives whose overlays a running sync pass still needs.
+    private var deliveredArchives: [(id: String, accountID: String)] = []
     /// The send-as refresh the last sync started, which runs beside the sync's result rather than inside it.
     private var sendAsRefresh: (id: Int, task: Task<Void, Never>)?
     private var refreshCount = 0
@@ -165,10 +167,9 @@ public actor SyncEngine {
                 else { continue }
                 try await client.batchModify(messageIDs: archive.messageIDs, addLabelIDs: [],
                                              removeLabelIDs: [Label.inboxID])
-                // Any running pass may have read pre-archive labels. Keep the local overlay until it finishes.
-                await worker?.value
                 try Task.checkCancellation()
-                try store.acknowledgeArchive(id: id, accountID: accountID)
+                deliveredArchives.append((id, accountID))
+                if worker == nil { acknowledgeDeliveredArchives() }
             } catch {
                 // The outbox keeps the work for replay. Report no mailbox content or IDs.
                 if !Task.isCancelled {
@@ -177,6 +178,17 @@ public actor SyncEngine {
             }
         }
         if !Task.isCancelled { archiveWorker = nil }
+    }
+
+    private func acknowledgeDeliveredArchives() {
+        for (id, accountID) in deliveredArchives {
+            do {
+                try store.acknowledgeArchive(id: id, accountID: accountID)
+            } catch {
+                Logger(subsystem: "dev.kylejs.pillar", category: "sync").error("archive acknowledgement remains queued")
+            }
+        }
+        deliveredArchives.removeAll()
     }
 
     #if DEBUG
@@ -190,6 +202,7 @@ public actor SyncEngine {
         archiveWorker?.cancel()
         archiveWorker = nil
         immediateArchives.removeAll()
+        deliveredArchives.removeAll()
         cancelSync()
     }
 
@@ -209,6 +222,7 @@ public actor SyncEngine {
         worker.cancel()
         self.worker = nil
         generation += 1
+        acknowledgeDeliveredArchives()
         let waiters = currentWaiters + nextWaiters
         currentWaiters = []
         nextWaiters = []
@@ -226,6 +240,8 @@ public actor SyncEngine {
             }
             // cancel() has already answered this pass's callers, and a newer worker may own the state.
             guard self.generation == generation else { return }
+            // This pass may have read pre-archive labels. Keep the overlays until its last write.
+            acknowledgeDeliveredArchives()
             for waiter in currentWaiters { waiter.resume(with: result) }
             currentWaiters = nextWaiters
             nextWaiters = []

@@ -20,12 +20,19 @@ struct SyncEngineTests {
         return (gmail, store, SyncEngine(client: gmail.client(), store: store, pageSize: pageSize))
     }
 
-    @Test func archivesLocallyBeforeDeliveryAndSerializesAcknowledgements() async throws {
+    @Test func archivesLocallyAndDeliversBothWhileHistoryIsHeld() async throws {
         let (gmail, store, engine) = setUp()
         _ = try await engine.sync()
         let path = "messages/batchModify"
         let first = gmail.hold(path)
-        defer { first.open() }
+        gmail.addLabels([Label.inboxID], to: "m1")
+        let history = gmail.hold("history")
+        let sync = Task { try await engine.sync() }
+        defer {
+            history.open()
+            first.open()
+        }
+        await history.arrived()
 
         try await engine.archive(threadID: "t1", accountID: "fixture")
         await first.arrived()
@@ -37,9 +44,18 @@ struct SyncEngineTests {
         #expect(calls(gmail, path) == 1)
 
         first.open()
+        // Unblock history if delivery regresses and waits for it again.
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(10))
+            history.open()
+        }
+        defer { timeout.cancel() }
         await engine.waitForArchiveDelivery()
 
         #expect(calls(gmail, path) == 2)
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.messageIDs) == [["m1"], ["m2"]])
+        history.open()
+        _ = try await sync.value
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
         #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
     }
