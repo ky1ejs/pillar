@@ -1,34 +1,49 @@
 import Foundation
+import ImageIO
 import PillarStore
 import PillarSync
+import UniformTypeIdentifiers
 import WebKit
 
-/// Where a mail's web view gets the bytes of its `cid:` images (FR-27): the message's own parts that its HTML shows
-/// inline (`InlineImages.shownInline(in:)`), from the attachment cache. The cache reads a part from disk, or fetches
+/// Where a mail's web view gets the bytes of its `cid:` images (FR-27): the message's own parts that its HTML
+/// can show inline (`InlineImages.shownInline(in:)`), from the attachment cache. The cache reads a part from disk, or fetches
 /// it from Gmail once and keeps it (decision 0053). The web view itself never reaches the network for them.
 struct MailImages: Sendable {
     let messageID: String
-    /// The parts a `cid:` URL may name: only those the HTML shows inline.
+    /// The parts a `cid:` URL may name: only those the HTML can show inline.
     let parts: [MessagePart]
     let cache: any AttachmentCaching
 
     init(messageID: String, parts: [MessagePart], cache: any AttachmentCaching) {
         self.messageID = messageID
-        self.parts = InlineImages.shownInline(in: parts)
+        self.parts = InlineImages.shownInline(in: parts, includingResponsiveCandidates: true)
         self.cache = cache
     }
 
     enum Failure: Error, Equatable {
         /// No part shown inline has the Content-ID the URL names.
         case noSuchPart
+        case invalidImage
     }
 
     /// The bytes of the part `url` names, and their MIME type. Throws `Failure.noSuchPart` for a URL that names no
     /// part, and passes on the cache's errors, such as a `URLError` when the part isn't on disk and Gmail can't be
     /// reached.
     func image(for url: URL) async throws -> (data: Data, mimeType: String) {
-        guard let part = InlineImages.part(named: url, in: parts) else { throw Failure.noSuchPart }
-        return (try await cache.contents(messageID: messageID, partID: part.partID), part.mimeType)
+        guard let part = InlineImages.part(named: url, in: parts),
+              let mimeType = InlineImages.imageMIMEType(of: part) else { throw Failure.noSuchPart }
+        let data = try await cache.contents(messageID: messageID, partID: part.partID)
+        guard Self.confirmsType(of: part, mimeType: mimeType, bytes: data) else { throw Failure.invalidImage }
+        return (data, mimeType)
+    }
+
+    /// Declared images carry their type in the message. An inferred image type needs matching bytes.
+    static func confirmsType(of part: MessagePart, mimeType: String, bytes: Data?) -> Bool {
+        guard part.mimeType.lowercased() == "application/octet-stream" else { return true }
+        guard let bytes, let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let identifier = CGImageSourceGetType(source) as String?
+        else { return false }
+        return UTType(identifier)?.preferredMIMEType == mimeType
     }
 }
 

@@ -43,15 +43,32 @@ struct AttachmentRow: Identifiable, Hashable, Sendable {
 
     /// The attachments of a message with these parts, in the message's order: every part that has bytes to open
     /// and isn't the body (a plain or HTML text part with no filename and no attachment id, as `MessageText.body`
-    /// reads it) or an image the HTML body shows inline (`InlineImages.shownInline(in:)`, decision 0053). A
+    /// reads it) or an inline image whose type the message establishes (decisions 0053 and 0076). A
     /// message with none has an empty list.
     static func rows(messageID: String, parts: [MessagePart]) -> [AttachmentRow] {
-        let inline = Set(InlineImages.shownInline(in: parts).map(\.partID))
+        let inline = Set(InlineImages.shownInline(in: parts).compactMap { part -> String? in
+            guard let mimeType = InlineImages.imageMIMEType(of: part),
+                  MailImages.confirmsType(of: part, mimeType: mimeType, bytes: part.inlineData)
+            else { return nil }
+            return part.partID
+        })
+        // Compare only bytes Gmail supplied in the message. A separately fetched invite stays a row.
+        let namedInvites = Set(parts.compactMap { part -> Data? in
+            guard let filename = part.filename, !filename.isEmpty else { return nil }
+            switch part.mimeType.lowercased() {
+            case "text/calendar", "application/ics": return part.inlineData
+            case "application/octet-stream" where (filename as NSString).pathExtension.lowercased() == "ics":
+                return part.inlineData
+            default: return nil
+            }
+        })
         return parts.filter { part in
             let isBodyText = ["text/plain", "text/html"].contains(part.mimeType.lowercased())
                 && part.filename == nil && part.attachmentID == nil
             let hasBytes = part.attachmentID != nil || part.inlineData != nil
-            return hasBytes && !isBodyText && !inline.contains(part.partID)
+            let duplicatesNamedInvite = part.mimeType.lowercased() == "text/calendar"
+                && part.filename == nil && part.attachmentID == nil && part.inlineData.map(namedInvites.contains) == true
+            return hasBytes && !isBodyText && !inline.contains(part.partID) && !duplicatesNamedInvite
         }.map { part in
             AttachmentRow(
                 messageID: messageID, partID: part.partID,

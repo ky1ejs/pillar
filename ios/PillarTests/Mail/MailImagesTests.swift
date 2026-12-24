@@ -98,12 +98,82 @@ struct MailImagesTests {
         #expect(try await page.text() == "Hello")
     }
 
-    /// FR-27: an inline image already on disk shows with no fetch.
-    @Test func anImageOnDiskShowsWithNoFetch() async throws {
-        let cache = CountingCache(onDisk: ["2": logoPNG])
+    @Test(arguments: [
+        ("<img id='logo'src='CID_URL'>", true, false),
+        ("<img id='logo'srcset='CID_URL 1x'>", true, true),
+        ("<picture><source srcset='CID_URL 1x'><img id='logo'></picture>", true, true),
+        ("<video><source srcset='CID_URL 1x'></video><img id='logo'>", false, true),
+        ("<picture><source media='not all' srcset='CID_URL 1x'><img id='logo'></picture>", false, true),
+        ("<picture><source type='text/plain' srcset='CID_URL 1x'><img id='logo'></picture>", false, true),
+        ("<textarea><img srcset='CID_URL 1x'></textarea><img id='logo'>", false, true),
+        ("<picture><source type='image/png' srcset='CID_URL 1x'><img id='logo'></picture>", true, true),
+        ("<template><img srcset='CID_URL 1x'></template><img id='logo'>", false, true),
+        ("<picture><source srcset='cid:first@example.com 1x'><source srcset='CID_URL 1x'><img id='logo'></picture>", false, true),
+        ("<img id='logo' srcset='cid:first@example.com 1x, CID_URL 1x'>", false, true),
+    ])
+    func webKitLoadsSelectedCIDImagesAndKeepsResponsiveAttachments(markup: String, shows: Bool, keepsRow: Bool) async throws {
+        let url = "cid:\(InlineFixture.contentID)"
+        let html = markup.replacingOccurrences(of: "CID_URL", with: url)
+        var parts = InlineFixture.parts
+        parts[0].text = html
         let host = try ImageHost()
         defer { host.close() }
-        let page = page(cache)
+        let cache = CountingCache(remote: ["2": logoPNG])
+        let page = page(cache, parts: parts)
+        host.show(page.webView)
+        try await page.load(html)
+
+        let current = markup.contains("cid:first@example.com") ? "cid:first@example.com" : ""
+        #expect(try await page.run("document.getElementById('logo').currentSrc") == (shows ? url : current))
+        #expect(try await page.logoSize() == (shows ? "160x48" : "0x0"))
+        #expect(await cache.fetches == (shows ? 1 : 0))
+        #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID)
+            == (keepsRow ? ["2", "3"] : ["3"]))
+    }
+
+    @Test(arguments: ["src", "srcset"])
+    func aGenericPartShowsOnlyIfItsBytesMatchTheImageType(attribute: String) async throws {
+        let html = "<p id='t'>Hello</p><img id='logo' \(attribute)='cid:\(InlineFixture.contentID)'>"
+        var parts = InlineFixture.parts
+        parts[0].text = html
+        parts[1].mimeType = "application/octet-stream"
+        #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID) == ["2", "3"])
+
+        parts[1].inlineData = logoPNG
+        let host = try ImageHost()
+        defer { host.close() }
+        let page = page(CountingCache(onDisk: ["2": logoPNG]), parts: parts)
+        host.show(page.webView)
+        try await page.load(html)
+        #expect(try await page.logoSize() == "160x48")
+        #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID) == (attribute == "src" ? ["3"] : ["2", "3"]))
+
+        let invalidBytes = Data("<html>Not an image</html>".utf8)
+        parts[1].inlineData = invalidBytes
+        let cache = CountingCache(onDisk: ["2": invalidBytes])
+        let images = MailImages(messageID: InlineFixture.messageID, parts: parts, cache: cache)
+        let url = try #require(URL(string: "cid:\(InlineFixture.contentID)"))
+        await #expect(throws: MailImages.Failure.invalidImage) { try await images.image(for: url) }
+        #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.filename)
+            == ["logo.png", "agenda.pdf"])
+    }
+
+    /// FR-27: an inline image already on disk shows with no fetch.
+    @Test(arguments: [false, true])
+    func anImageOnDiskShowsWithNoFetch(hasGenericAlternative: Bool) async throws {
+        var parts = InlineFixture.parts
+        var onDisk = ["2": logoPNG]
+        if hasGenericAlternative {
+            let invalidBytes = Data("Not a PNG".utf8)
+            parts.insert(MessagePart(
+                partID: "1.1", mimeType: "application/octet-stream", filename: "alt.png",
+                size: invalidBytes.count, contentID: InlineFixture.contentID, inlineData: invalidBytes), at: 1)
+            onDisk["1.1"] = invalidBytes
+        }
+        let cache = CountingCache(onDisk: onDisk)
+        let host = try ImageHost()
+        defer { host.close() }
+        let page = page(cache, parts: parts)
         host.show(page.webView)
         try await page.load(InlineFixture.html)
         #expect(try await page.logoSize() == "160x48")

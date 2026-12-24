@@ -85,6 +85,43 @@ struct InlineImageFetchTests {
         }
     }
 
+    @Test func syncFetchesDirectGenericImagesAndLeavesResponsiveCandidatesOnDemand() async throws {
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let gmail = FakeGmail()
+            gmail.add("m1", thread: "t1", minutes: 1, html: """
+                <img src="cid:logo@mail.example.com">
+                <template><img srcset="cid:template@mail.example.com 1x"></template>
+                <picture><source srcset="cid:first@mail.example.com 1x"><source srcset="cid:shadowed@mail.example.com 1x"><img></picture>
+                <img srcset="cid:first@mail.example.com 1x, cid:duplicate@mail.example.com 1x">
+                <img data-src="cid:hidden@mail.example.com">
+                <img src="cid:agenda@mail.example.com">
+                <img srcset="cid:bad-descriptor@mail.example.com garbage">
+                <video><source srcset="cid:video-source@mail.example.com 1x"></video><img>
+                <picture><source media="not all" srcset="cid:media@mail.example.com 1x"><img></picture>
+                <picture><source type="text/plain" srcset="cid:type@mail.example.com 1x"><img></picture>
+                <textarea><img srcset="cid:text@mail.example.com 1x"></textarea>
+                """, attachments: [
+                FakeGmail.Attachment(partID: "2", mimeType: "application/octet-stream", filename: "logo.png",
+                                     contentID: "<logo@mail.example.com>", disposition: "inline", bytes: logoBytes),
+                image("3", "hidden"),
+                FakeGmail.Attachment(partID: "4", mimeType: "application/pdf", filename: "agenda.png",
+                                     contentID: "<agenda@mail.example.com>", disposition: "attachment", bytes: pdfBytes),
+                image("5", "bad-descriptor"),
+                image("6", "video-source"),
+                image("7", "media"), image("8", "type"), image("9", "text"),
+                image("10", "template"), image("11", "first"), image("12", "shadowed"), image("13", "duplicate"),
+            ])
+            let store = try MailStore.inMemory()
+            let (engine, _) = engine(gmail, store, folder)
+            try await engine.sync()
+            await engine.waitForInlineImages()
+            #expect(attachmentCalls(gmail) == ["messages/m1/attachments/att-2"])
+            #expect(onDisk(folder, "m1", "2") == logoBytes)
+        }
+    }
+
     /// An inline image above 5 MB, an attachment, and an image with a Content-ID the HTML doesn't show are not
     /// fetched at sync; an inline image of exactly 5 MB is.
     @Test func largeImagesAndAttachmentsAreNotFetchedAtSync() async throws {

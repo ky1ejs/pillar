@@ -72,10 +72,16 @@ struct AttachmentFileNameTests {
     static let marks = "a" + String(repeating: "\u{301}", count: 300)
     static let selectors = "a" + String(repeating: "\u{FE0F}", count: 300)
 
+    static let decomposingMarks = [
+        "a" + String(repeating: "\u{0F73}", count: 16),
+        "a" + String(repeating: "\u{0344}", count: 16),
+        "a\u{1E09}" + String(repeating: "\u{0301}", count: 30),
+    ]
+
     /// FR-27: the file a part is opened by is the cache's own file linked under the part's safe name, in a folder
     /// beside it inside the cache's folder, whatever the mail named it. A second request fetches nothing, and
     /// sign-out's cleanup removes it.
-    @Test(arguments: ["../../x", "", "/etc/passwd", ".profile", Self.marks, Self.selectors, ".\u{301}x.pdf"])
+    @Test(arguments: ["../../x", "", "/etc/passwd", ".profile", Self.marks, Self.selectors, ".\u{301}x.pdf"] + Self.decomposingMarks)
     func theNamedFileStaysInsideTheCachesFolder(name: String) async throws {
         let gmail = FakeGmail()
         let pdf = Data("%PDF-1.4 made-up agenda".utf8)
