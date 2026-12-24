@@ -83,15 +83,6 @@ enum SharedApp {
         app = nil
     }
 
-    /// Release while XCTest holds a finger down; this queue must not wait for the main test actor.
-    static func releaseGmail(after delay: TimeInterval) {
-        let name = releaseName
-        DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
-            CFNotificationCenterPostNotification(
-                CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(name as CFString), nil, nil, true)
-        }
-    }
-
     private static func post(_ name: String) {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(name as CFString), nil, nil, true

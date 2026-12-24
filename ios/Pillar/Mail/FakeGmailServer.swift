@@ -12,7 +12,8 @@ import Synchronization
 ///   never in the inbox, so no sync stores it: only Gmail's search finds it (FR-29, decision 0070). The receipt has two attachments, a text file and a PNG image, and the newsletter an inline logo it shows by `cid:`, whose
 ///   bytes `messages.attachments.get` serves.
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
-/// - `reordering-held`: as `arriving-held`, with a new reply moving the receipt above the new thread.
+/// - `reordering-held`: as `arriving-held`, with a reply moving the spring fair above the new thread.
+///   The inbox releases the held history on touch-down.
 /// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
 ///   it (`releaseHeldAnswers()`), so the test taps before the new thread lands however slow its runner. For a
 ///   launch on a store an earlier launch filled.
@@ -93,6 +94,11 @@ final class FakeGmailServer: Sendable {
     /// Lets the current server's held answers go, and every later one at once.
     static func releaseHeldAnswers() {
         current.withLock { $0 }?.releaseHeldAnswers()
+    }
+
+    static func releaseReorderingHistoryOnInboxTouch() {
+        guard let server = current.withLock({ $0 }), server.mode == .reorderingHeld else { return }
+        server.releaseHeldAnswers()
     }
 
     /// The raw messages the current server's `messages.send` took, in order.
@@ -239,11 +245,11 @@ final class FakeGmailServer: Sendable {
         to: "Sam Tester <sam@example.com>", subject: "Just arrived", labels: ["INBOX", "UNREAD"],
         plain: "This one came in while the inbox was open.")
 
-    /// A new reply moves an existing bottom row above the inserted thread during the held sync.
+    /// A new reply moves an existing visible row above the inserted thread during the held sync.
     private static let reply = Mail(
-        id: "m-receipt-2", thread: "t-receipt", minutesAgo: -1, from: "Mira Vale <mira@example.com>",
-        to: "Sam Tester <sam@example.com>", subject: "Re: Your receipt", labels: ["INBOX"],
-        plain: "Here is the updated receipt.")
+        id: "m-alias-2", thread: "t-alias", minutesAgo: -1, from: "Bruno Quill <bruno@example.com>",
+        to: "Sam Tester <sam@example.com>", subject: "Re: Plans for the spring fair", labels: ["INBOX"],
+        plain: "Here is the updated stall list.")
 
     /// The thread `archived` mode archives: in the inbox until the first history answer, out of it after.
     private static let trip = Mail(

@@ -84,7 +84,8 @@ struct InboxView: View {
     }
 
     private var inbox: some View {
-        List {
+        let threads = pressedRow?.threads ?? mail.threads
+        return List {
             if let error = mail.syncNote {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
@@ -95,7 +96,7 @@ struct InboxView: View {
             }
             // Keep the hit target in place until the finger lifts. Stable IDs keep the route correct, but a
             // live reorder can move the native list cell out from under a touch and cancel its selection.
-            ForEach(pressedRow?.threads ?? mail.threads) { thread in
+            ForEach(threads) { thread in
                 let route = ThreadRoute(threadID: thread.id)
                 Button { selectedRoute = route } label: {
                     HStack(spacing: 8) {
@@ -113,7 +114,10 @@ struct InboxView: View {
                 .overlay {
                     InboxRowTouch {
                         guard pressedRow == nil else { return false }
-                        pressedRow = PressedRow(route: route, threads: mail.threads)
+                        pressedRow = PressedRow(route: route, threads: threads)
+                        #if DEBUG
+                        FakeGmailServer.releaseReorderingHistoryOnInboxTouch()
+                        #endif
                         return true
                     } onFinish: { tapped in
                         guard pressedRow?.route == route else { return }

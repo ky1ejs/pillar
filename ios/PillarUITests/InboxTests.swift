@@ -215,32 +215,30 @@ final class InboxTests: XCTestCase {
     @MainActor
     func testSuccessiveTapsKeepTheirThreadIdentityDuringReordering() {
         let first = start(auth: "signed-in", gmail: "fixture")
-        XCTAssertTrue(element(first, "inbox-row-t-garden").appears(within: 15))
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
         let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
-        let garden = element(app, "inbox-row-t-garden")
-        let receipt = element(app, "inbox-row-t-receipt")
-        XCTAssertTrue(garden.appears(within: 10))
-        XCTAssertTrue(receipt.appears(within: 10))
-        XCTAssertGreaterThan(receipt.frame.minY, garden.frame.minY)
+        let lunch = element(app, "inbox-row-t-lunch")
+        let fair = element(app, "inbox-row-t-alias")
+        XCTAssertTrue(lunch.appears(within: 10))
+        XCTAssertTrue(fair.appears(within: 10))
+        XCTAssertGreaterThan(fair.frame.minY, lunch.frame.minY)
         XCTAssertFalse(element(app, "inbox-row-t-new").exists)
 
-        // Post from a background queue: press blocks the test actor until the finger lifts. The held history
-        // answer inserts a row AND moves the receipt from below this touch to the top of the inbox.
-        SharedApp.releaseGmail(after: 1)
-        garden.press(forDuration: 5)
-        XCTAssertTrue(element(app, "thread-t-garden").appears(within: 10), "The row under the finger changed identity")
-        screenshot(app, "touched-garden-opened-during-sync")
+        // Touch-down releases the fake history, which inserts a row and moves the spring fair above lunch.
+        lunch.press(forDuration: 5)
+        XCTAssertTrue(element(app, "thread-t-lunch").appears(within: 10), "The row under the finger changed identity")
+        screenshot(app, "touched-lunch-opened-during-sync")
         let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
         XCTAssertTrue(back.appears(within: 5))
         back.tap()
         XCTAssertTrue(element(app, "inbox-row-t-new").appears(within: 15))
-        XCTAssertLessThan(receipt.frame.minY, garden.frame.minY, "The existing thread did not reorder")
+        XCTAssertLessThan(fair.frame.minY, lunch.frame.minY, "The existing thread did not reorder")
         screenshot(app, "inbox-after-insertion-and-reorder")
 
         // Different IDs on successive taps catch a route retained from the first navigation as well as a
         // route based on the old row index. The moved row itself must open its own thread too.
-        for id in ["t-receipt", "t-garden", "t-new"] {
+        for id in ["t-alias", "t-lunch", "t-new"] {
             let row = element(app, "inbox-row-\(id)")
             XCTAssertTrue(row.appears(within: 10))
             row.tap()
@@ -253,19 +251,19 @@ final class InboxTests: XCTestCase {
     @MainActor
     func testDraggingARowDoesNotOpenItOrKeepTheInboxFrozen() {
         let first = start(auth: "signed-in", gmail: "fixture")
-        XCTAssertTrue(element(first, "inbox-row-t-garden").appears(within: 15))
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
         let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
-        let garden = element(app, "inbox-row-t-garden")
-        XCTAssertTrue(garden.appears(within: 10))
-        let point = garden.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        SharedApp.releaseGmail(after: 0.1)
-        point.press(forDuration: 0.1, thenDragTo: point.withOffset(CGVector(dx: 60, dy: 20)))
+        let lunch = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(lunch.appears(within: 10))
+        let point = lunch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        XCTAssertFalse(element(app, "inbox-row-t-new").exists, "The sync ended before the drag")
+        point.press(forDuration: 1, thenDragTo: point.withOffset(CGVector(dx: 60, dy: 20)))
         XCTAssertTrue(element(app, "inbox-row-t-new").appears(within: 15), "The cancelled touch kept the snapshot")
-        XCTAssertFalse(element(app, "thread-t-garden").exists, "A drag opened a thread")
-        let receipt = element(app, "inbox-row-t-receipt")
-        receipt.tap()
-        XCTAssertTrue(element(app, "thread-t-receipt").appears(within: 10), "The next touch retained the cancelled ID")
+        XCTAssertFalse(element(app, "thread-t-lunch").exists, "A drag opened a thread")
+        let fair = element(app, "inbox-row-t-alias")
+        fair.tap()
+        XCTAssertTrue(element(app, "thread-t-alias").appears(within: 10), "The next touch retained the cancelled ID")
     }
 
     /// A return from the background starts a sync, which lands a new thread.
