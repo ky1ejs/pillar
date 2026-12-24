@@ -12,3 +12,5 @@ Claim the targets durably before sending a request. An inverse cancels only the 
 Read the current thread before replaying trash. If it contains a visible message outside the snapshot, remove the Inbox label only from the original targets still present. Otherwise call Gmail's Trash operation on each original visible message. The targets never expand during replay.
 
 **Reason.** Exact targets protect replies even when they arrive during the requests. The durable claim distinguishes edits that can cancel locally from edits Gmail may already have accepted, and the overlay keeps stale reads from undoing either intent.
+
+**Reopen if.** Gmail adds conditional per-message mutations that can enforce the reply check when it accepts the request, or Pillar changes the order in which it dispatches edits of the same thread.

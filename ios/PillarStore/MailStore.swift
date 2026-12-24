@@ -467,10 +467,18 @@ public final class MailStore: Sendable {
     ) throws -> Bool {
         try writer.write { db in
             guard mailWrites.withLock({ $0 }) == mark.count else { return false }
+            guard let delivery = try Row.fetchOne(db, sql: """
+                SELECT threadId, sequence FROM \(Schema.Table.outbox)
+                WHERE id = ? AND accountId = ? AND kind = 'deliveredArchive'
+                """, arguments: [id, accountID]) else { return true }
+            let threadID: String = delivery["threadId"]
+            let sequence: Int64 = delivery["sequence"]
+            // The mutation lane dispatches this thread in sequence. A read started after this delivery
+            // covers earlier accepted edits too, including any whose separate verification failed.
             try db.execute(sql: """
-                DELETE FROM \(Schema.Table.outbox) WHERE id = ? AND accountId = ? AND kind = 'deliveredArchive'
-                """, arguments: [id, accountID])
-            guard db.changesCount == 1 else { return true }
+                DELETE FROM \(Schema.Table.outbox)
+                WHERE accountId = ? AND threadId = ? AND sequence <= ? AND kind = 'deliveredArchive'
+                """, arguments: [accountID, threadID, sequence])
             try write(batch, db)
             return true
         }

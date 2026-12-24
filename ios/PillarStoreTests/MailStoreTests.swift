@@ -709,6 +709,28 @@ struct FullSyncProgressTests {
 
 @Suite(.timeLimit(.minutes(1)))
 struct ArchiveOutboxTests {
+    @Test func aFreshReadAfterTheLatestDeliverySettlesEarlierAcceptedEditsOnThatThread() throws {
+        let store = try MailStore.inMemory()
+        let remote = SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)])
+        try store.apply(remote)
+        let firstID = try #require(store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_1", add: true))
+        try store.markArchivesDelivered(ids: [firstID], accountID: "fixture")
+        let otherID = try #require(store.setLabel(threadID: "t1", accountID: "other", labelID: "Label_2", add: true))
+        try store.markArchivesDelivered(ids: [otherID], accountID: "other")
+        let pendingID = try #require(store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_3", add: true))
+        let latestID = try #require(store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_1", add: false))
+        try store.markArchivesDelivered(ids: [latestID], accountID: "fixture")
+        let newerID = try #require(store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_4", add: true))
+        try store.markArchivesDelivered(ids: [newerID], accountID: "fixture")
+
+        #expect(try store.reconcileArchive(id: latestID, accountID: "fixture", with: remote,
+                                           ifNothingWrittenSince: store.writeMark()))
+        #expect(try store.deliveredArchives().map(\.id) == [otherID, newerID])
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.id) == [pendingID])
+        let labels = try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db).first?.labelIDs }
+        #expect(labels?.contains("Label_1") == false)
+    }
+
     @Test func archiveVerificationCannotRestoreErasedMail() throws {
         let store = try MailStore.inMemory()
         let batch = SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)])
