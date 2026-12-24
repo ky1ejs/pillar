@@ -35,8 +35,15 @@ struct InlineImagesTests {
     @Test(arguments: [
         #"<img src="cid:logo.1@mail.example.com">"#,
         #"<img src='cid:logo.1@mail.example.com'>"#,
+        #"<img id='logo'src='cid:logo.1@mail.example.com'>"#,
+        #"<img id="logo"srcset='cid:logo.1@mail.example.com 1x'>"#,
         #"<img src=cid:logo.1@mail.example.com>"#,
         #"<img SRC = "CID:logo.1@mail.example.com">"#,
+        #"<img srcset="data:image/png;base64,aaaa 1x, cid:logo.1@mail.example.com 2x">"#,
+        #"<img srcset="cid:photo.2@mail.example.com garbage, cid:logo.1@mail.example.com .5x">"#,
+        #"<img srcset="cid:logo.1@mail.example.com 800w 600h">"#,
+        #"<picture><source srcset='cid:logo.1&#64;mail.example.com 800w'><img></picture>"#,
+        #"<img srcset=cid:logo.1@mail.example.com>"#,
         #"<table background="cid:logo.1@mail.example.com"><tr><td>x</td></tr></table>"#,
         #"<div style="background-image: url('cid:logo.1@mail.example.com')">x</div>"#,
         #"<div style="background: url( cid:logo.1@mail.example.com )">x</div>"#,
@@ -45,7 +52,8 @@ struct InlineImagesTests {
         #"<img src="cid:LOGO.1@Mail.Example.com">"#,
     ])
     func everyWayMarkupNamesAPart(markup: String) {
-        #expect(shown([Self.html(markup), Self.logo, Self.photo]) == ["2"])
+        #expect(InlineImages.shownInline(in: [Self.html(markup), Self.logo, Self.photo],
+                                        includingResponsiveCandidates: true).map(\.partID) == ["2"])
     }
 
     /// A part with a Content-ID that no `cid:` link names, even one marked inline, is an attachment; so is a part
@@ -67,11 +75,27 @@ struct InlineImagesTests {
         #"<!--[if gte vml 1]><v:imagedata src="cid:logo.1@mail.example.com"><![endif]-->"#,
         "<p>x = cid:logo.1@mail.example.com, code = cid:agenda@mail.example.com</p>",
         #"<img src="cid:agenda@mail.example.com">"#,
+        #"<img data-src="cid:logo.1@mail.example.com" data-srcset="cid:logo.1@mail.example.com 2x">"#,
+        #"<img alt='srcset="cid:logo.1@mail.example.com 2x"'>"#,
+        #"<p>srcset="cid:logo.1@mail.example.com 2x"</p>"#,
+        #"<img srcset="https://example.com/a.png cid:logo.1@mail.example.com">"#,
+        #"<img srcset="cid:logo.1@mail.example.com garbage">"#,
+        #"<img srcset="cid:logo.1@mail.example.com 1x 2x">"#,
+        #"<img srcset="cid:logo.1@mail.example.com 1x 800w">"#,
+        #"<img srcset="cid:logo.1@mail.example.com 600h">"#,
+        #"<img srcset="cid:logo.1@mail.example.com 0w">"#,
+        #"<img srcset="cid:logo.1@mail.example.com -1x">"#,
+        #"<img srcset="other.png bad(, cid:logo.1@mail.example.com 2x">"#,
+        #"<video><source srcset='cid:logo.1@mail.example.com 1x'></video><img>"#,
+        #"<picture><source srcset='cid:logo.1@mail.example.com 1x'></picture><img>"#,
+        #"<picture><video><source srcset='cid:logo.1@mail.example.com 1x'></video><img></picture>"#,
+        #"<picture><img><source srcset='cid:logo.1@mail.example.com 1x'></picture>"#,
     ])
     func onlyImageReferencesToImagePartsShowInline(markup: String) {
         let linkedPDF = MessagePart(partID: "4", mimeType: "application/pdf", filename: "agenda.pdf",
                                     attachmentID: "att-4", size: 10, contentID: "agenda@mail.example.com")
-        #expect(shown([Self.html(markup), Self.logo, linkedPDF]).isEmpty)
+        #expect(InlineImages.shownInline(in: [Self.html(markup), Self.logo, linkedPDF],
+                                        includingResponsiveCandidates: true).isEmpty)
     }
 
     /// Several parts, named in any order and more than once, come back once each in the message's order; a part

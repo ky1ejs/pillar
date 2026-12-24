@@ -211,6 +211,88 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(element(app, "thread-t-garden").appears(within: 10), "Another thread opened")
     }
 
+    /// FR-18: insertion and a reply that reorders existing rows both land while the finger is down.
+    @MainActor
+    func testSuccessiveTapsKeepTheirThreadIdentityDuringReordering() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let lunch = element(app, "inbox-row-t-lunch")
+        let fair = element(app, "inbox-row-t-alias")
+        XCTAssertTrue(lunch.appears(within: 10))
+        XCTAssertTrue(fair.appears(within: 10))
+        XCTAssertGreaterThan(fair.frame.minY, lunch.frame.minY)
+        XCTAssertFalse(element(app, "inbox-row-t-new").exists)
+
+        // Touch-down releases the fake history, which inserts a row and moves the spring fair above lunch.
+        lunch.press(forDuration: 5)
+        XCTAssertTrue(element(app, "thread-t-lunch").appears(within: 10), "The row under the finger changed identity")
+        screenshot(app, "touched-lunch-opened-during-sync")
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5))
+        back.tap()
+        XCTAssertTrue(element(app, "inbox-row-t-new").appears(within: 15))
+        let release = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(release.contains(";release-order=t-alias,t-new,t-lunch,"),
+                      "The updated order wasn't observed before finger-up: \(release)")
+        XCTAssertLessThan(fair.frame.minY, lunch.frame.minY, "The existing thread did not reorder")
+        screenshot(app, "inbox-after-insertion-and-reorder")
+
+        // Different IDs on successive taps catch a route retained from the first navigation as well as a
+        // route based on the old row index. The moved row itself must open its own thread too.
+        for id in ["t-alias", "t-lunch", "t-new"] {
+            let row = element(app, "inbox-row-\(id)")
+            XCTAssertTrue(row.appears(within: 10))
+            row.tap()
+            XCTAssertTrue(element(app, "thread-\(id)").appears(within: 10), "Wrong thread for \(id)")
+            back.tap()
+        }
+    }
+
+    /// FR-18: the sync-error banner waits for finger-up before moving the touched row.
+    @MainActor
+    func testASyncFailureDuringATapStillOpensTheTouchedThread() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "history-failure-held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let lunch = element(app, "inbox-row-t-lunch")
+        let error = element(app, "inbox-sync-error")
+        XCTAssertTrue(lunch.appears(within: 10))
+        XCTAssertFalse(error.exists)
+
+        // The upper third would be outside the row if the banner moved it down before release.
+        lunch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).press(forDuration: 5)
+        XCTAssertTrue(element(app, "thread-t-lunch").appears(within: 10), "The sync failure swallowed the tap")
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5))
+        back.tap()
+        XCTAssertTrue(error.appears(within: 10))
+        let release = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(release.contains(";release-sync-error=true"),
+                      "The sync failure wasn't observed before finger-up: \(release)")
+    }
+
+    /// A cancelled row touch must release pending observations, and a later tap gets its own identity.
+    @MainActor
+    func testDraggingARowDoesNotOpenItOrKeepTheInboxFrozen() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let lunch = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(lunch.appears(within: 10))
+        let point = lunch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        XCTAssertFalse(element(app, "inbox-row-t-new").exists, "The sync ended before the drag")
+        point.press(forDuration: 1, thenDragTo: point.withOffset(CGVector(dx: 60, dy: 20)))
+        XCTAssertTrue(element(app, "inbox-row-t-new").appears(within: 15), "The cancelled touch kept the snapshot")
+        XCTAssertFalse(element(app, "thread-t-lunch").exists, "A drag opened a thread")
+        let fair = element(app, "inbox-row-t-alias")
+        fair.tap()
+        XCTAssertTrue(element(app, "thread-t-alias").appears(within: 10), "The next touch retained the cancelled ID")
+    }
+
     /// A return from the background starts a sync, which lands a new thread.
     @MainActor
     func testReturningToTheForegroundSyncs() throws {

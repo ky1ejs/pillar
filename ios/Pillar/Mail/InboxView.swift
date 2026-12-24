@@ -1,5 +1,7 @@
 import PillarStore
 import SwiftUI
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// Where a tapped inbox row leads: the thread with this id (FR-18).
 struct ThreadRoute: Hashable {
@@ -23,6 +25,18 @@ struct InboxView: View {
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
     @State private var launchToInbox = ""
     @FocusState private var searchFieldFocused: Bool
+    @State private var pressedRow: PressedRow?
+    @State private var selectedRoute: ThreadRoute?
+    #if DEBUG
+    @State private var inboxTouchRelease = ""
+    #endif
+
+    private struct PressedRow {
+        let route: ThreadRoute
+        let threads: [InboxThread]
+        let syncNote: String?
+        let offersGmailAccess: Bool
+    }
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -70,43 +84,84 @@ struct InboxView: View {
         .autocorrectionDisabled()
         .redactNativeSearch(inProgress: search.isActive)
         .navigationTitle("Inbox")
-        .navigationDestination(for: ThreadRoute.self) { route in
-            ThreadView(
-                model: ThreadModel(
-                    threadID: route.threadID, store: mail.store, attachments: mail.attachments,
-                    fetcher: route.fromSearch ? mail.threadFetcher : nil),
-                remoteImageCache: mail.remoteImageCache, onReply: onReply)
-        }
+        .navigationDestination(for: ThreadRoute.self, destination: destination)
+        .navigationDestination(item: $selectedRoute, destination: destination)
     }
 
     private var inbox: some View {
-        List {
-            if let error = mail.syncNote {
+        let threads = pressedRow?.threads ?? mail.threads
+        let syncNote = if let pressedRow { pressedRow.syncNote } else { mail.syncNote }
+        let offersGmailAccess = pressedRow?.offersGmailAccess ?? mail.offersGmailAccess
+        return List {
+            if let error = syncNote {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier(ID.syncError)
                 // Over cached mail the note stands in for the placeholder, so it carries the placeholder's action.
-                if mail.offersGmailAccess { grantAccessButton }
+                if offersGmailAccess { grantAccessButton }
             }
-            ForEach(mail.threads) { thread in
-                NavigationLink(value: ThreadRoute(threadID: thread.id)) {
-                    // Black in a bug report's screenshot: senders, subject and snippet are mail.
-                    InboxRow(thread: thread).redactedMail()
+            // Keep the hit target in place until the touch ends. Either a row reorder or a change to the banner
+            // above the rows can move the native cell out from under the finger.
+            ForEach(threads) { thread in
+                let route = ThreadRoute(threadID: thread.id)
+                Button { selectedRoute = route } label: {
+                    HStack(spacing: 8) {
+                        // Black in a bug report's screenshot: senders, subject and snippet are mail.
+                        InboxRow(thread: thread).redactedMail()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier(ID.row(thread.id))
+                .overlay {
+                    InboxRowTouch {
+                        guard pressedRow == nil else { return false }
+                        pressedRow = PressedRow(
+                            route: route, threads: threads, syncNote: syncNote, offersGmailAccess: offersGmailAccess)
+                        #if DEBUG
+                        FakeGmailServer.releaseHeldHistoryOnInboxTouch()
+                        #endif
+                        return true
+                    } onFinish: { tapped in
+                        guard pressedRow?.route == route else { return }
+                        if tapped {
+                            #if DEBUG
+                            if FakeGmailServer.holdsHistoryUntilInboxTouch {
+                                let order = mail.threads.map(\.id).joined(separator: ",")
+                                inboxTouchRelease = ";release-order=\(order);release-sync-error=\(mail.syncNote != nil)"
+                            }
+                            #endif
+                            selectedRoute = route
+                        }
+                        pressedRow = nil
+                    }
+                    .accessibilityHidden(true)
+                }
             }
         }
         .listStyle(.plain)
         .accessibilityIdentifier(ID.list)
         #if DEBUG
-        // For the UI test that reports the launch time.
-        .accessibilityValue(launchToInbox)
+        // The held-history fixtures also record what the model had received at finger-up.
+        .accessibilityValue(launchToInbox + inboxTouchRelease)
         #endif
         .onAppear(perform: markLaunch)
         .onChange(of: mail.threads.isEmpty) { markLaunch() }
-        .overlay { placeholder }
+        .overlay { if pressedRow == nil { placeholder } }
         .refreshable { await (onRefresh ?? mail.refresh)() }
+    }
+
+    private func destination(_ route: ThreadRoute) -> some View {
+        ThreadView(
+            model: ThreadModel(
+                threadID: route.threadID, store: mail.store, attachments: mail.attachments,
+                fetcher: route.fromSearch ? mail.threadFetcher : nil),
+            remoteImageCache: mail.remoteImageCache, onReply: onReply)
     }
 
     /// NFR-1: the first time threads show, time the launch.
@@ -146,6 +201,86 @@ struct InboxView: View {
             Button("Give Pillar Access to Gmail") { Task { await onGrantAccess() } }
                 .accessibilityIdentifier(ID.grantAccess)
         }
+    }
+}
+
+/// The row's Button handles accessibility and keyboard activation. Direct touches are observed on its
+/// overlay so the pressed row survives an observation without taking the scroll view's pan gesture.
+private struct InboxRowTouch: UIViewRepresentable {
+    let onBegin: () -> Bool
+    let onFinish: (Bool) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let touch = RowTouchRecognizer()
+        touch.cancelsTouchesInView = false
+        touch.delaysTouchesBegan = false
+        touch.delaysTouchesEnded = false
+        view.addGestureRecognizer(touch)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        guard let touch = view.gestureRecognizers?.first as? RowTouchRecognizer else { return }
+        touch.onBegin = onBegin
+        touch.onFinish = onFinish
+    }
+}
+
+private final class RowTouchRecognizer: UIGestureRecognizer {
+    var onBegin: (() -> Bool)?
+    var onFinish: ((Bool) -> Void)?
+    private var activeTouch: UITouch?
+    private var origin = CGPoint.zero
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard activeTouch == nil, touches.count == 1, let touch = touches.first,
+              onBegin?() == true else {
+            finish(tapped: false)
+            return
+        }
+        activeTouch = touch
+        origin = touch.location(in: nil)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let activeTouch, touches.contains(activeTouch), !isNearOrigin(activeTouch) else { return }
+        finish(tapped: false)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        let inside = view.map { $0.bounds.contains(activeTouch.location(in: $0)) } ?? false
+        finish(tapped: inside && isNearOrigin(activeTouch))
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        finish(tapped: false)
+    }
+
+    override func reset() {
+        if activeTouch != nil {
+            activeTouch = nil
+            onFinish?(false)
+        }
+        super.reset()
+    }
+
+    private func isNearOrigin(_ touch: UITouch) -> Bool {
+        // Window coordinates keep scrolling from masking the distance the finger has travelled.
+        let point = touch.location(in: nil)
+        return hypot(point.x - origin.x, point.y - origin.y) <= 10
+    }
+
+    private func finish(tapped: Bool) {
+        if activeTouch != nil {
+            activeTouch = nil
+            onFinish?(tapped)
+        }
+        state = tapped ? .recognized : .failed
     }
 }
 
