@@ -188,6 +188,13 @@ final class SearchModel {
             .sorted { ($0.lastMessageDate, $0.id) > ($1.lastMessageDate, $1.id) }
     }
 
+    /// Re-reads the current inbox search after a local archive commits.
+    func refreshInboxResults() async {
+        guard showsResults, !allMail else { return }
+        run()
+        await running?.value
+    }
+
     /// The field gained or lost focus. Losing it with nothing typed ends the session.
     func setEditing(_ editing: Bool) {
         isEditing = editing

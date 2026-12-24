@@ -31,6 +31,10 @@ final class ScriptedSyncer: MailSyncing {
     }
 
     func cancel() async {
+        await cancelSync()
+    }
+
+    func cancelSync() async {
         let held = state.withLock { state in
             state.cancels += 1
             defer { state.held = [] }

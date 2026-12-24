@@ -341,3 +341,9 @@ public struct ThreadMessage: Sendable, Hashable, Identifiable {
         self.bodyParts = bodyParts
     }
 }
+
+/// An offline archive addressed to the exact messages that were in the inbox when the user acted.
+public struct QueuedArchive: Equatable, Sendable {
+    public let id: String
+    public let messageIDs: [String]
+}

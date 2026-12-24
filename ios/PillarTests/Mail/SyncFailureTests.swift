@@ -170,4 +170,5 @@ private final class Failing: MailSyncing, @unchecked Sendable {
     }
 
     func cancel() async {}
+    func cancelSync() async {}
 }

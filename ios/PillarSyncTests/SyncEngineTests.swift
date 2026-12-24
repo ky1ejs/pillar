@@ -20,6 +20,180 @@ struct SyncEngineTests {
         return (gmail, store, SyncEngine(client: gmail.client(), store: store, pageSize: pageSize))
     }
 
+    @Test func archivesLocallyAndDeliversBothWhileHistoryIsHeld() async throws {
+        let (gmail, store, engine) = setUp()
+        _ = try await engine.sync()
+        let path = "messages/batchModify"
+        let first = gmail.hold(path)
+        gmail.addLabels([Label.inboxID], to: "m1")
+        let history = gmail.hold("history")
+        let sync = Task { try await engine.sync() }
+        defer {
+            history.open()
+            first.open()
+        }
+        await history.arrived()
+
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await first.arrived()
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        try await engine.archive(threadID: "t2", accountID: "fixture")
+
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.messageIDs) == [["m1"], ["m2"]])
+        #expect(calls(gmail, path) == 1)
+
+        first.open()
+        // Unblock history if delivery regresses and waits for it again.
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(10))
+            history.open()
+        }
+        defer { timeout.cancel() }
+        await engine.waitForArchiveDelivery()
+
+        #expect(calls(gmail, path) == 2)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        #expect(try store.deliveredArchives().map(\.threadID) == ["t1", "t2"])
+        history.open()
+        _ = try await sync.value
+        await engine.waitForArchiveDelivery()
+        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
+    }
+
+    @Test func moveBackToInboxDuringFullSyncSurvivesArchiveAcknowledgement() async throws {
+        let (gmail, store, engine) = setUp()
+        _ = try await engine.sync()
+        gmail.addLabels([Label.unreadID], to: "m2")
+        gmail.expireHistory()
+        let profile = gmail.hold("profile")
+        let sync = Task { try await engine.sync() }
+        defer { profile.open() }
+        await profile.arrived()
+
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == false)
+        gmail.addLabels([Label.inboxID], to: "m1")
+        profile.open()
+
+        #expect(try await sync.value == .full)
+        await engine.waitForArchiveDelivery()
+        #expect(try store.historyID() == String(gmail.historyID))
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+    }
+
+    @Test func slowFailedArchiveVerificationDoesNotBlockSyncOrOtherAcknowledgements() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        let history = gmail.hold("history")
+        let verification = gmail.hold("threads/t1")
+        gmail.fail("threads/t1", with: [400])
+        let completion = AsyncStream<Bool>.makeStream()
+        let sync = Task {
+            defer { completion.continuation.yield(true) }
+            return try await engine.sync()
+        }
+        defer {
+            history.open()
+            verification.open()
+        }
+        await history.arrived()
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        try await engine.archive(threadID: "t2", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        gmail.addLabels([Label.inboxID], to: "m2")
+        history.open()
+        await verification.arrived()
+
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            _ = completion.continuation.yield(false)
+        }
+        defer { timeout.cancel() }
+        var results = completion.stream.makeAsyncIterator()
+        #expect(await results.next() == true)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        verification.open()
+        _ = try await sync.value
+        await engine.waitForArchiveDelivery()
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": true])
+        #expect(try store.deliveredArchives().map(\.threadID) == ["t1"])
+
+        // A new engine can verify the accepted archive without ever sending the mutation again.
+        let restarted = SyncEngine(client: gmail.client(), store: store)
+        try await restarted.sync()
+        await restarted.waitForArchiveDelivery()
+        #expect(try store.deliveredArchives().isEmpty)
+        #expect(try store.historyID() == String(gmail.historyID))
+        #expect(calls(gmail, "messages/batchModify") == 2)
+    }
+
+    @Test func cancellingSyncLeavesBothArchiveDeliveriesRunning() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        let first = gmail.hold("messages/batchModify")
+        let history = gmail.hold("history")
+        defer {
+            first.open()
+            history.open()
+        }
+
+        let sync = Task { try await engine.sync() }
+        await history.arrived()
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await first.arrived()
+        try await engine.archive(threadID: "t2", accountID: "fixture")
+
+        await engine.cancelSync()
+        history.open()
+        await #expect(throws: CancellationError.self) { try await sync.value }
+        first.open()
+        await engine.waitForArchiveDelivery()
+
+        #expect(calls(gmail, "messages/batchModify") == 2)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
+    @Test func accountCancellationDoesNotStartArchiveVerification() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        let history = gmail.hold("history")
+        let sync = Task { try await engine.sync() }
+        defer { history.open() }
+        await history.arrived()
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        #expect(try store.deliveredArchives().map(\.threadID) == ["t1"])
+        let reads = calls(gmail, "threads/t1")
+        await engine.cancel()
+        await #expect(throws: CancellationError.self) { try await sync.value }
+        await engine.waitForArchiveDelivery()
+        #expect(calls(gmail, "threads/t1") == reads)
+    }
+
+    @Test func anOfflineArchiveStaysQueuedAndADownstreamWriteKeepsItOutOfTheInbox() async throws {
+        let (gmail, store, engine) = setUp()
+        _ = try await engine.sync()
+        let path = "messages/batchModify"
+        gmail.dropAnswer(path)
+
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        #expect(calls(gmail, path) == 1)
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.messageIDs) == [["m1"]])
+
+        // A refresh can still return INBOX while delivery is pending. Its new message stays in the inbox.
+        gmail.addLabels([Label.inboxID], to: "m1")
+        gmail.add("m-new", thread: "t1", minutes: 12)
+        try await ThreadFetcher(client: gmail.client(), store: store).fetch(threadID: "t1")
+        let shown = try await store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) }
+        #expect(shown.filter { $0.labelIDs.contains(Label.inboxID) }.map(\.id) == ["m-new"])
+    }
+
     // MARK: Mail stored before the charset fixes (FR-27, PILLAR-151, decision 0064)
 
     private static let garbled = "R\u{C3}\u{A9}sum\u{C3}\u{A9} attached"

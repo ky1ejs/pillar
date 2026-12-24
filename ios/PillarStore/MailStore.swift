@@ -3,14 +3,14 @@ import GRDB
 import Synchronization
 
 /// The app's local mail store: a SQLite database of threads, messages, labels, the Gmail history id and an
-/// unfinished full sync's progress.
+/// unfinished full sync's progress, and an outbox for offline actions.
 ///
 /// Views read it through GRDB value observations (`MailStore.inbox`, `MailStore.threadMessages(id:)`) started on
 /// `reader`. The sync engine writes it through `apply(_:)` and the other methods here, each one a
 /// single transaction. The store has no network code and no UI.
 public final class MailStore: Sendable {
     private let writer: any DatabaseWriter
-    /// How many `apply`, `replaceLabels` and `eraseAll` transactions this store has run, bumped inside each one. Read by
+    /// How many mail-changing transactions this store has run, bumped inside each one. Read by
     /// `writeMark()`, and checked by `apply(_:ifNothingWrittenSince:)` inside its own transaction.
     private let mailWrites = Mutex(0)
 
@@ -60,7 +60,7 @@ public final class MailStore: Sendable {
         try writer.write { db in try write(batch, db) }
     }
 
-    /// Where the store's mail stands: changed by every later `apply`, `replaceLabels` and `eraseAll`. See
+    /// Where the store's mail stands: changed by every later mail write. See
     /// `apply(_:ifNothingWrittenSince:)`.
     public func writeMark() -> WriteMark {
         WriteMark(count: mailWrites.withLock { $0 })
@@ -302,8 +302,91 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Deletes every thread, message, label, the history id and any unfinished full sync's progress, as on
-    /// sign-out. The next sync is a full one from the start. Safe to run more than once.
+    /// Queues an archive for the current account and takes the thread out of the inbox in the same transaction.
+    /// Targets the shown messages with INBOX at the time of the action. An absent or already archived thread
+    /// queues nothing.
+    @discardableResult
+    public func archive(threadID: String, accountID: String) throws -> String? {
+        try writer.write { db in
+            let targets = try String.fetchAll(db, sql: """
+                SELECT m.id FROM \(Schema.Table.message) m
+                JOIN \(Schema.Table.messageLabel) ml ON ml.messageId = m.id
+                WHERE m.threadId = ? AND ml.labelId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+                ORDER BY m.internalDate, m.id
+                """, arguments: StatementArguments([threadID, Label.inboxID])
+                    + StatementArguments(ThreadSummary.hiddenLabelIDs))
+            guard !targets.isEmpty else { return nil }
+
+            let id = UUID().uuidString
+            let ids = String(decoding: try JSONEncoder().encode(targets), as: UTF8.self)
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.outbox) (id, accountId, kind, threadId, messageIds)
+                VALUES (?, ?, 'archive', ?, ?)
+                """, arguments: [id, accountID, threadID, ids])
+            for messageID in targets {
+                try db.execute(sql: """
+                    DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ? AND labelId = ?
+                    """, arguments: [messageID, Label.inboxID])
+            }
+            try ThreadSummary.refresh(threadID, db)
+            mailWrites.withLock { $0 += 1 }
+            return id
+        }
+    }
+
+    /// The current account's queued archives in enqueue order, oldest first.
+    public func pendingArchives(accountID: String) throws -> [QueuedArchive] {
+        try reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT id, messageIds FROM \(Schema.Table.outbox)
+                WHERE accountId = ? AND kind = 'archive' ORDER BY sequence
+                """, arguments: [accountID]).map { row in
+                    let ids: String = row["messageIds"]
+                    return QueuedArchive(
+                        id: row["id"],
+                        messageIDs: try JSONDecoder().decode([String].self, from: Data(ids.utf8)))
+                }
+        }
+    }
+
+    /// Records Gmail's acceptance before verification. The overlay still guards against stale sync writes.
+    public func markArchiveDelivered(id: String, accountID: String) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.outbox) SET kind = 'deliveredArchive'
+                WHERE id = ? AND accountId = ? AND kind = 'archive'
+                """, arguments: [id, accountID])
+        }
+    }
+
+    /// Archives that need only a fresh thread read. They must never go through mutation replay again.
+    public func deliveredArchives() throws -> [(id: String, accountID: String, threadID: String)] {
+        try reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT id, accountId, threadId FROM \(Schema.Table.outbox)
+                WHERE kind = 'deliveredArchive' ORDER BY sequence
+                """).map { ($0["id"], $0["accountId"], $0["threadId"]) }
+        }
+    }
+
+    /// Removes the delivered overlay and publishes the fresh thread in the same transaction.
+    /// Returns true when the archive is settled or already gone, and false if the read must be retried.
+    public func reconcileArchive(
+        id: String, accountID: String, with batch: SyncBatch, ifNothingWrittenSince mark: WriteMark
+    ) throws -> Bool {
+        try writer.write { db in
+            guard mailWrites.withLock({ $0 }) == mark.count else { return false }
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.outbox) WHERE id = ? AND accountId = ? AND kind = 'deliveredArchive'
+                """, arguments: [id, accountID])
+            guard db.changesCount == 1 else { return true }
+            try write(batch, db)
+            return true
+        }
+    }
+
+    /// Deletes the account's mail, outbox, history id and unfinished full sync progress, as on sign-out.
+    /// The next sync is a full one from the start. Safe to run more than once.
     public func eraseAll() throws {
         try writer.write { db in
             defer { mailWrites.withLock { $0 += 1 } }
@@ -311,7 +394,7 @@ public final class MailStore: Sendable {
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
-                Schema.Table.finishedSync, Schema.Table.textRedecode,
+                Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
@@ -622,6 +705,15 @@ public final class MailStore: Sendable {
     }
 
     private func insertLabel(_ labelID: String, messageID: String, _ db: Database) throws {
+        if labelID == Label.inboxID,
+           try Bool.fetchOne(db, sql: """
+               SELECT EXISTS (
+                   SELECT 1 FROM \(Schema.Table.outbox), json_each(messageIds)
+                   WHERE kind IN ('archive', 'deliveredArchive') AND json_each.value = ?
+               )
+               """, arguments: [messageID]) == true {
+            return
+        }
         try db.execute(sql: """
             INSERT INTO \(Schema.Table.messageLabel) (messageId, labelId) VALUES (?, ?)
             ON CONFLICT DO NOTHING

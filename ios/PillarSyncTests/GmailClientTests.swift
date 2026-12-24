@@ -51,6 +51,55 @@ struct GmailClientTests {
         #expect(calls[0].query["pageToken"] == nil && calls[1].query["pageToken"] == first.nextPageToken)
     }
 
+    @Test(arguments: [0, 1, 1_000, 1_001])
+    func batchModifyPostsOneRequestPerThousandDistinctMessageIDs(count: Int) async throws {
+        let gmail = FakeGmail()
+        let ids = (0..<count).map { "m\($0)" }
+        let duplicated = ids + Array(ids.prefix(1))
+
+        try await gmail.client().batchModify(
+            messageIDs: duplicated, addLabelIDs: ["Label_1"], removeLabelIDs: ["INBOX"])
+
+        let expected = Array(ids.prefix(1_000))
+        let remaining = Array(ids.dropFirst(1_000))
+        let chunks = [expected, remaining].filter { !$0.isEmpty }
+        let calls = gmail.calls
+        #expect(calls.count == chunks.count)
+        for (call, chunk) in zip(calls, chunks) {
+            #expect(call.path == "messages/batchModify")
+            #expect(call.method == "POST")
+            #expect(call.authorization == "Bearer test-token")
+            #expect(call.query.isEmpty)
+            let data = try #require(call.body)
+            let payload = try #require(try JSONSerialization.jsonObject(with: data) as? [String: [String]])
+            #expect(payload == ["ids": chunk, "addLabelIds": ["Label_1"], "removeLabelIds": ["INBOX"]])
+        }
+    }
+
+    @Test(arguments: [403, 429])
+    func batchModifyReportsQuotaErrorsAfterRetrying(status: Int) async throws {
+        let gmail = FakeGmail()
+        let reason = "userRateLimitExceeded"
+        gmail.refuse("messages/batchModify", status: status, times: 5, reason: reason)
+
+        await #expect(throws: GmailError.http(status: status, reason: GmailErrorReason(reason: reason))) {
+            try await gmail.client().batchModify(
+                messageIDs: ["m1"], addLabelIDs: [], removeLabelIDs: ["INBOX"])
+        }
+        #expect(gmail.calls.map(\.path) == Array(repeating: "messages/batchModify", count: 5))
+    }
+
+    @Test func batchModifyStopsBeforeLaterBatchesOnPermanentFailure() async throws {
+        let gmail = FakeGmail()
+        gmail.fail("messages/batchModify", with: [403], reason: "insufficientPermissions")
+
+        await #expect(throws: GmailError.http(status: 403, reason: .init(reason: "insufficientPermissions"))) {
+            try await gmail.client().batchModify(
+                messageIDs: (0...1_000).map { "m\($0)" }, addLabelIDs: ["INBOX"], removeLabelIDs: [])
+        }
+        #expect(gmail.calls.map(\.path) == ["messages/batchModify"])
+    }
+
     /// A raw message the fake can parse, in base64url.
     static func raw(subject: String = "Lunch on Friday") -> String {
         let text = "From: Sam Tester <sam@example.com>\r\nTo: ada@example.com\r\nSubject: \(subject)\r\n"

@@ -121,3 +121,19 @@ struct GmailSentMessage: Decodable, Sendable {
 struct GmailMessageList: Decodable {
     var messages: [GmailRef]?
 }
+
+/// `messages.batchModify` takes message IDs and the label IDs to add and remove.
+struct GmailBatchModifyRequest: Encodable {
+    let ids: [String]
+    let addLabelIds: [String]
+    let removeLabelIds: [String]
+
+    private enum CodingKeys: String, CodingKey { case ids, addLabelIds, removeLabelIds }
+
+    func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(ids, forKey: .ids)
+        try values.encode(addLabelIds, forKey: .addLabelIds)
+        try values.encode(removeLabelIds, forKey: .removeLabelIds)
+    }
+}

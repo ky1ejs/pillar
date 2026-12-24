@@ -93,6 +93,25 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(toggle.holds(on, within: 5), "All Mail didn't turn on: \(toggle.debugDescription)")
     }
 
+    @MainActor
+    func testArchivingFromInboxSearchRefreshesItsResults() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "archived")
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15))
+        search(app, for: "tulip")
+        let garden = element(app, "search-row-t-garden")
+        XCTAssertTrue(garden.appears(within: 10))
+        garden.tap()
+
+        let archive = app.buttons["thread-archive"]
+        XCTAssertTrue(archive.appears(within: 10))
+        archive.tap()
+
+        XCTAssertTrue(element(app, "search-no-results").appears(within: 10))
+        XCTAssertFalse(garden.exists)
+        XCTAssertEqual(allMail(app).value as? String, "0")
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "tulip")
+    }
+
     /// Typing finds an inbox thread, its row opens the thread, and back returns to the same results. By default an
     /// archived thread that matches isn't listed (FR-28); with All Mail on it is (FR-29), and the switch is off
     /// again in the next search session.
