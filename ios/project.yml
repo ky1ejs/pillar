@@ -234,6 +234,10 @@ targets:
       # The tests name PillarSync's AccessTokenError. The app embeds the framework, so the tests only link it.
       - target: PillarSync
         embed: false
+      # Storage failure tests inject SQLite errors. Link the GRDB product the host app already embeds.
+      - package: GRDB
+        product: GRDB-dynamic
+        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.tests

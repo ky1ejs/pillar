@@ -228,16 +228,12 @@ final class MailModel {
 
     /// The sign-out hook: closes the open compose model, stops any sync and deletes the account's mail, the draft
     /// with it. Safe to run more than once.
-    func eraseAll() async {
+    func eraseAll() async throws {
         openCompose?.close()
         search.end()
         await syncer.cancel()
+        try store.eraseAll()
         drafts.delete()
-        do {
-            try store.eraseAll()
-        } catch {
-            log.error("couldn't erase the store: \(String(describing: error), privacy: .public)")
-        }
         await removeAllFiles()
         hasSynced = false
         syncFailure = nil

@@ -666,7 +666,7 @@ struct MailWebPageTests {
         host.show(second.webView)
         let load = Task { try await second.load(html) }
         while held.started == 0 { await Task.yield() }
-        await mail.eraseAll()
+        try await mail.eraseAll()
         held.answer()
         try await load.value
         #expect(!FileManager.default.fileExists(atPath: folder.path))

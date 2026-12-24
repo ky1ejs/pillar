@@ -228,6 +228,41 @@ struct MailSenderTests {
         #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
     }
 
+    @Test func aDefiniteRefusalCanBeRetriedAfterSnapshotDeletionFails() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        let store = try MailStore(url: url)
+        try store.replaceSendAs(Self.store().sendableAddresses())
+        let injector = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try await injector.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER rejectSendDeletion BEFORE DELETE ON outgoingSend
+                BEGIN SELECT RAISE(ABORT, 'injected send deletion failure'); END
+                """)
+        }
+        let offline = FakeGmail()
+        offline.goOffline()
+        await #expect(throws: SendError.noConnection) {
+            try await Self.sender(offline, store: store).send(Self.mail(), threadID: nil)
+        }
+        #expect(offline.calls.isEmpty && offline.received.isEmpty)
+        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT refused FROM outgoingSend") } == 1)
+        try await injector.write { try $0.execute(sql: "DROP TRIGGER rejectSendDeletion") }
+
+        let reopened = try MailStore(url: url)
+        let online = FakeGmail()
+        var edited = Self.mail()
+        edited.subject = "Edited after refusal"
+        _ = try await Self.sender(online, store: reopened).send(edited, threadID: nil)
+
+        #expect(online.calls.map(\.path) == ["messages/send", "messages/sent-1"])
+        let sent = try #require(online.received.first)
+        #expect(try ParsedEntity(sent.raw).header("Subject") == edited.subject)
+        #expect(try await reopened.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
+    }
+
     /// A failed TLS handshake, as behind a captive portal, never sent the mail: no connection, and no look-up.
     @Test func aFailedHandshakeIsNoConnection() async throws {
         let gmail = FakeGmail()

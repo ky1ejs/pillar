@@ -121,22 +121,32 @@ struct GmailMailSender: MailSender {
         }
         guard inserted else { throw .unconfirmed }
 
+        let log = Logger(subsystem: "dev.kylejs.pillar", category: "compose")
+        let sent: SentMail
         do {
-            let sent = try await dispatch(built, threadID: threadID, from: mail.from, session: session)
-            removeSnapshot(draftID: mail.draftID)
-            return sent
-        } catch {
-            if error != .unconfirmed { removeSnapshot(draftID: mail.draftID) }
-            throw error
+            sent = try await dispatch(built, threadID: threadID, from: mail.from, session: session)
+        } catch let failure {
+            guard failure != .unconfirmed else { throw failure }
+            do {
+                try store.deleteOutgoingSend(draftID: mail.draftID, session: session)
+            } catch {
+                do {
+                    try store.markOutgoingSendRefused(draftID: mail.draftID, session: session)
+                } catch {
+                    // The row still has no durable outcome. Keep the duplicate-send guard in force.
+                    log.error("couldn't record the outgoing refusal")
+                    throw .unconfirmed
+                }
+            }
+            throw failure
         }
-    }
 
-    private func removeSnapshot(draftID: UUID) {
         do {
-            try store.deleteOutgoingSend(draftID: draftID)
+            try store.deleteOutgoingSend(draftID: mail.draftID, session: session)
         } catch {
-            Logger(subsystem: "dev.kylejs.pillar", category: "compose").error("couldn't remove the outgoing message")
+            log.error("couldn't remove the outgoing message")
         }
+        return sent
     }
 
     private func dispatch(

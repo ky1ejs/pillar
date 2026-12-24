@@ -356,7 +356,7 @@ struct ComposeModelTests {
             sender: FakeMailSender(), drafts: drafts)
         mail.compose(nil).to = "ada@example.com"
         #expect(drafts.load() != nil)
-        await mail.eraseAll()
+        try await mail.eraseAll()
         #expect(drafts.load() == nil)
     }
 
@@ -433,7 +433,7 @@ struct ComposeModelTests {
         for _ in 0..<50 where model.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(model.from == "sam.alias@example.com")
         #expect(drafts.load()?.to == "dev@example.com", "The reply deleted the kept draft")
-        model.discard()
+        try model.discard()
         #expect(drafts.load()?.to == "dev@example.com", "Discard deleted another mail's draft")
     }
 
@@ -465,7 +465,7 @@ struct ComposeModelTests {
         let continued = offer.continueDraft(in: mail)
         #expect(continued.id == kept.id)
         #expect(continued.to == "dev@example.com")
-        let reply = offer.discardDraft(in: mail)
+        let reply = try offer.discardDraft(in: mail)
         #expect(reply.title == "Reply")
         #expect(reply.to == "ada@example.com")
         #expect(reply.from == "sam.alias@example.com")

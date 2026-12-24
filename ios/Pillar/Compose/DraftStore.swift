@@ -200,12 +200,8 @@ struct DraftStore: Sendable {
     }
 
     /// An explicit discard also forgets any unresolved send for this draft.
-    func discard(id: UUID, in store: MailStore) {
-        do {
-            try store.deleteOutgoingSend(draftID: id)
-        } catch {
-            Logger(subsystem: "dev.kylejs.pillar", category: "compose").error("couldn't discard the outgoing message")
-        }
+    func discard(id: UUID, in store: MailStore) throws {
+        try store.deleteOutgoingSend(draftID: id)
         delete(id: id)
     }
 

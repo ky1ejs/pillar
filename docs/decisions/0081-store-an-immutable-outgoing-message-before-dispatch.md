@@ -8,7 +8,7 @@
 
 **Choice.** Build the RFC 5322 message once, then insert its complete bytes, draft identity, Message-ID and Gmail thread ID in one SQLite transaction before calling Gmail. The message contains the required attachment bytes. Compose resolves a forward's references through the existing cache before this handoff. If a file or reference cannot be read, compose keeps the draft and reports the attachment failure. The outbox row has no dependency on the original message or its cached parts.
 
-Every outgoing row may already have reached Gmail. A row from an interrupted send survives reopen and prevents another send using the same draft ID. A settled send releases its snapshot. An unresolved send keeps it until the user explicitly discards that draft or signs out. Draft changes and automatic draft-file cleanup cannot touch the outgoing bytes.
+An outgoing row without a recorded refusal may already have reached Gmail. A row from an interrupted send survives reopen and prevents another send using the same draft ID. A settled send releases its snapshot. If deletion fails after a definitive refusal, the app records the refusal so a later manual Send can replace that snapshot atomically. An unresolved send keeps its snapshot until the user explicitly discards that draft or signs out. Draft changes and automatic draft-file cleanup cannot touch the outgoing bytes. Discard keeps the draft available until its outgoing row is deleted. Sign-out keeps the session record until the database wipe succeeds, so launch or sign-in can retry the cleanup.
 
 PILLAR-169 owns reconnect replay and the feedback for accepting mail while offline. Until that lands, a send refused for lack of a connection still leaves an editable draft. PILLAR-168 adds no new automatic resend path.
 

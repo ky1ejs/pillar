@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import PillarStore
 import PillarSync
 import Testing
@@ -178,12 +179,12 @@ extension MailModelTests {
         #expect(try !store.insertOutgoingSend(
             draftID: old.id, messageID: "<first@example.com>", threadID: nil, mime: mime, session: session))
 
-        old.discard()
+        try old.discard()
         #expect(mail.drafts.load()?.id == new.id)
         #expect(try store.insertOutgoingSend(
             draftID: old.id, messageID: "<first@example.com>", threadID: nil, mime: mime, session: session))
 
-        await mail.eraseAll()
+        try await mail.eraseAll()
 
         #expect(mail.drafts.load() == nil)
         #expect(try !store.insertOutgoingSend(
@@ -191,6 +192,57 @@ extension MailModelTests {
         #expect(try store.insertOutgoingSend(
             draftID: old.id, messageID: "<first@example.com>", threadID: nil,
             mime: mime, session: store.outgoingSessionMark()))
+    }
+
+    @Test(arguments: [false, true])
+    func failedDiscardKeepsTheDraftAndItsAttachment(canOfferReplacement: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        let store = try MailStore(url: url)
+        let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        defer { mail.drafts.delete() }
+        let draft = mail.compose(nil)
+        draft.to = "ada@example.com"
+        let attachment = Data("Notes".utf8)
+        #expect(draft.attach(attachment, filename: "notes.txt", mimeType: "text/plain"))
+        let part = try #require(draft.attachments.first)
+        let mime = Data("Fixture message".utf8)
+        #expect(try store.insertOutgoingSend(
+            draftID: draft.id, messageID: "<fixture@example.com>", threadID: nil,
+            mime: mime, session: store.outgoingSessionMark()))
+        let injector = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try await injector.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER rejectDiscard BEFORE DELETE ON outgoingSend
+                BEGIN SELECT RAISE(ABORT, 'injected discard failure'); END
+                """)
+        }
+        let offer = DraftOffer(reply: nil)
+
+        #expect(throws: DatabaseError.self) {
+            if canOfferReplacement {
+                _ = try offer.discardDraft(in: mail)
+            } else {
+                try draft.discard()
+            }
+        }
+        #expect(mail.drafts.load()?.id == draft.id)
+        #expect(draft.isEditable)
+        #expect(try mail.drafts.fileData(of: part.id, draft: draft.id) == attachment)
+        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == mime)
+        try await injector.write { try $0.execute(sql: "DROP TRIGGER rejectDiscard") }
+
+        if canOfferReplacement {
+            #expect(try offer.discardDraft(in: mail).id != draft.id)
+        } else {
+            try draft.discard()
+            #expect(!draft.isEditable)
+        }
+        #expect(mail.drafts.load() == nil)
+        #expect(!FileManager.default.fileExists(atPath: mail.drafts.fileURL(of: part.id, draft: draft.id).path))
+        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
     }
 
     /// A synced fixture mailbox on the fake Gmail, served in `mode` from then on, and the app's mail model on it.

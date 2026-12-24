@@ -13,6 +13,7 @@ struct ComposeView: View {
     /// Closes the sheet. The draft is already kept, or deleted, by then, and the model closed (`close()`).
     let onClose: () -> Void
     @State private var asksToKeep = false
+    @State private var showsDiscardError = false
     @FocusState private var focus: ComposeModel.Field?
     /// The body's cursor, which a reply starts at the top, above the quote.
     @State private var bodySelection: TextSelection?
@@ -52,7 +53,12 @@ struct ComposeView: View {
             // buttons once the form scrolled under the keyboard, and swiping the sheet away is off once it has text,
             // so the reader was left with no Send and no way out. Only the form scrolls; this bar stays.
             header
-                .background(Color(uiColor: .systemGroupedBackground))
+                .alert("Couldn’t discard draft", isPresented: $showsDiscardError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The draft is still here. Try discarding it again.")
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
                 .zIndex(1) // over the form, whose rows can scroll up under the bar's edge
             Divider()
             ScrollViewReader { scroller in
@@ -97,13 +103,15 @@ struct ComposeView: View {
             }
             .confirmationDialog("Keep this mail as a draft?", isPresented: $asksToKeep, titleVisibility: .visible) {
                 Button("Keep Draft") { close() }
-                Button("Discard Draft", role: .destructive) {
-                    model.discard()
-                    onClose()
-                }
+                Button("Discard Draft", role: .destructive, action: discard)
             } message: {
                 if let note = model.keepDraftNote { Text(note) }
             }
+        }
+        .alert("Couldn’t discard draft", isPresented: $showsDiscardError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The draft is still here. Try discarding it again.")
         }
         .background(Color(uiColor: .systemGroupedBackground))
         // The sheet's own fields are mail: mark them, whatever covers the inbox under it.
@@ -306,8 +314,16 @@ struct ComposeView: View {
         if model.asksBeforeClosing {
             asksToKeep = true
         } else {
-            model.discard()
+            discard()
+        }
+    }
+
+    private func discard() {
+        do {
+            try model.discard()
             onClose()
+        } catch {
+            showsDiscardError = true
         }
     }
 

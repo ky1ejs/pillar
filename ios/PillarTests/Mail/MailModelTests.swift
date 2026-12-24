@@ -317,7 +317,7 @@ struct MailModelTests {
         let refresh = Task { await mail.refresh() }
         while syncer.heldCount == 0 { await Task.yield() }
 
-        await mail.eraseAll()
+        try await mail.eraseAll()
         await refresh.value
         while !mail.threads.isEmpty { await Task.yield() }
         #expect(syncer.cancels == 1)
@@ -342,7 +342,7 @@ struct MailModelTests {
         await failing.refresh()
         #expect(await cache.cleanups == 1)
 
-        await mail.eraseAll()
+        try await mail.eraseAll()
         #expect(await cache.signOutCleanups == 1)
         #expect(try mail.store.historyID() == nil)
     }

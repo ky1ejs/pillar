@@ -34,6 +34,7 @@ enum Schema {
 
     static let v9 = "v9: durable archive outbox"
     static let v10 = "v10: durable outgoing mail"
+    static let v11 = "v11: refuse outgoing mail"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -268,6 +269,12 @@ enum Schema {
                 // Gmail thread IDs are independent of the cached conversation's lifetime.
                 t.column("threadId", .text)
                 t.column("mime", .blob).notNull()
+            }
+        }
+
+        migrator.registerMigration(v11) { db in
+            try db.alter(table: Table.outgoingSend) { t in
+                t.add(column: "refused", .boolean).notNull().defaults(to: false)
             }
         }
 

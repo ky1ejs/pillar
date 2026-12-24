@@ -391,7 +391,7 @@ public final class MailStore: Sendable {
     public func outgoingSessionMark() -> Int { outgoingSession.withLock { $0 } }
 
     /// Stores the immutable RFC 5322 message, with any attachment bytes, in the same transaction as its identity.
-    /// Every row may have been dispatched. A second attempt using that draft's identity cannot replace it.
+    /// A manual retry can replace a snapshot only after the previous attempt was durably marked refused.
     public func insertOutgoingSend(
         draftID: UUID, messageID: String, threadID: String?, mime: Data, session: Int
     ) throws -> Bool {
@@ -399,16 +399,29 @@ public final class MailStore: Sendable {
             guard outgoingSession.withLock({ $0 }) == session else { return false }
             try db.execute(sql: """
                 INSERT INTO \(Schema.Table.outgoingSend) (draftId, messageId, threadId, mime)
-                VALUES (?, ?, ?, ?) ON CONFLICT (draftId) DO NOTHING
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (draftId) DO UPDATE SET
+                    messageId = excluded.messageId, threadId = excluded.threadId, mime = excluded.mime, refused = 0
+                WHERE refused = 1
                 """, arguments: [draftID.uuidString, messageID, threadID, mime])
             return db.changesCount == 1
         }
     }
 
     /// Removes an outgoing snapshot after the send settles or the user explicitly discards it.
-    public func deleteOutgoingSend(draftID: UUID) throws {
+    public func deleteOutgoingSend(draftID: UUID, session: Int? = nil) throws {
         try writer.write { db in
+            if let session, outgoingSession.withLock({ $0 }) != session { return }
             try db.execute(sql: "DELETE FROM \(Schema.Table.outgoingSend) WHERE draftId = ?",
+                           arguments: [draftID.uuidString])
+        }
+    }
+
+    /// Records a definite refusal when deleting its snapshot failed. A manual retry can replace these bytes.
+    public func markOutgoingSendRefused(draftID: UUID, session: Int) throws {
+        try writer.write { db in
+            guard outgoingSession.withLock({ $0 }) == session else { return }
+            try db.execute(sql: "UPDATE \(Schema.Table.outgoingSend) SET refused = 1 WHERE draftId = ?",
                            arguments: [draftID.uuidString])
         }
     }

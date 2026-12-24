@@ -434,9 +434,9 @@ final class ComposeModel: Identifiable {
     }
 
     /// Deletes this mail's kept draft, for Cancel's "Discard Draft", and closes the mail.
-    func discard() {
+    func discard() throws {
+        try drafts.discard(id: id, in: store)
         close()
-        drafts.discard(id: id, in: store)
     }
 
     /// Closes the mail as its sheet goes, or at sign-out: stops the photo loads still out, and from then on nothing

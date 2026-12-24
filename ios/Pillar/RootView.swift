@@ -27,7 +27,10 @@ struct RootView: View {
         }
     }
 
-    private var screen: Screen { Self.screen(for: auth.state, hasCachedMail: mail.hasCachedMail) }
+    private var screen: Screen {
+        let hasCachedMail = mail.hasCachedMail && (auth.state != .starting || auth.canShowCachedMailAtLaunch)
+        return Self.screen(for: auth.state, hasCachedMail: hasCachedMail)
+    }
 
     var body: some View {
         ZStack {
@@ -83,6 +86,7 @@ struct MainView: View {
     /// While the dialog asks whether to carry on with the kept draft: what each choice opens. Cleared when the
     /// dialog closes, with or without a choice; the buttons read the offer the dialog was presented with.
     @State private var draftOffer: DraftOffer?
+    @State private var showsDiscardError = false
 
     static let settingsButton = "settings-button"
     static let composeButton = "compose-button"
@@ -109,7 +113,18 @@ struct MainView: View {
             titleVisibility: .visible, presenting: draftOffer
         ) { offer in
             Button("Continue Draft") { compose = offer.continueDraft(in: mail) }
-            Button("Discard Draft", role: .destructive) { compose = offer.discardDraft(in: mail) }
+            Button("Discard Draft", role: .destructive) {
+                do {
+                    compose = try offer.discardDraft(in: mail)
+                } catch {
+                    showsDiscardError = true
+                }
+            }
+        }
+        .alert("Couldn’t discard draft", isPresented: $showsDiscardError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The draft is still here. Try discarding it again.")
         }
         .sheet(item: $compose) { model in
             ComposeView(model: model) { compose = nil }
