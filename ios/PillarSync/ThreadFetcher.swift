@@ -58,5 +58,7 @@ public struct ThreadFetcher: Sendable {
     }
 
     /// The store was written by something else, such as a sync, during every fetch, so no copy was stored.
-    public struct StoreKeptChanging: Error, Equatable {}
+    public struct StoreKeptChanging: Error, Equatable {
+        public init() {}
+    }
 }
