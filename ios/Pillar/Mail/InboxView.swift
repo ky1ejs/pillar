@@ -84,6 +84,8 @@ struct InboxView: View {
         .autocorrectionDisabled()
         .redactNativeSearch(inProgress: search.isActive)
         .navigationTitle("Inbox")
+        // A minimized bar expands during the thread push, shifting the list beneath the transition.
+        .toolbarMinimizationBehavior(.never, for: .navigationBar)
         .navigationDestination(for: ThreadRoute.self, destination: destination)
         .navigationDestination(item: $selectedRoute, destination: destination)
     }
@@ -101,8 +103,7 @@ struct InboxView: View {
                 // Over cached mail the note stands in for the placeholder, so it carries the placeholder's action.
                 if offersGmailAccess { grantAccessButton }
             }
-            // Keep the hit target in place until the touch ends. Either a row reorder or a change to the banner
-            // above the rows can move the native cell out from under the finger.
+            // A reorder or a banner can move the touched row. Hold the source layout until the push covers it.
             ForEach(threads) { thread in
                 let route = ThreadRoute(threadID: thread.id)
                 Button { selectedRoute = route } label: {
@@ -120,7 +121,7 @@ struct InboxView: View {
                 .accessibilityIdentifier(ID.row(thread.id))
                 .overlay {
                     InboxRowTouch {
-                        guard pressedRow == nil else { return false }
+                        guard pressedRow == nil, selectedRoute == nil else { return false }
                         pressedRow = PressedRow(
                             route: route, threads: threads, syncNote: syncNote, offersGmailAccess: offersGmailAccess)
                         #if DEBUG
@@ -137,8 +138,9 @@ struct InboxView: View {
                             }
                             #endif
                             selectedRoute = route
+                        } else {
+                            pressedRow = nil
                         }
-                        pressedRow = nil
                     }
                     .accessibilityHidden(true)
                 }
@@ -152,6 +154,7 @@ struct InboxView: View {
         #endif
         .onAppear(perform: markLaunch)
         .onChange(of: mail.threads.isEmpty) { markLaunch() }
+        .onDisappear { pressedRow = nil }
         .overlay { if pressedRow == nil { placeholder } }
         .refreshable { await (onRefresh ?? mail.refresh)() }
     }
@@ -211,7 +214,7 @@ private struct InboxRowTouch: UIViewRepresentable {
     let onFinish: (Bool) -> Void
 
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+        let view = RowTouchView()
         let touch = RowTouchRecognizer()
         touch.cancelsTouchesInView = false
         touch.delaysTouchesBegan = false
@@ -227,6 +230,30 @@ private struct InboxRowTouch: UIViewRepresentable {
     }
 }
 
+private final class RowTouchView: UIView {
+    private var momentumEventTime: TimeInterval?
+
+    private var scrollView: UIScrollView? {
+        sequence(first: self as UIView, next: { $0.superview })
+            .first { $0 is UIScrollView } as? UIScrollView
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let target = super.hitTest(point, with: event)
+        // The scroll view can stop decelerating before the row recognizer receives touchesBegan.
+        if target === self, let event, scrollView?.isDecelerating == true {
+            momentumEventTime = event.timestamp
+        }
+        return target
+    }
+
+    func canBeginRowTouch(_ event: UIEvent) -> Bool {
+        guard momentumEventTime != event.timestamp else { return false }
+        guard let scrollView else { return true }
+        return !scrollView.isDecelerating && !scrollView.isDragging
+    }
+}
+
 private final class RowTouchRecognizer: UIGestureRecognizer {
     var onBegin: (() -> Bool)?
     var onFinish: ((Bool) -> Void)?
@@ -238,7 +265,7 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         guard activeTouch == nil, touches.count == 1, let touch = touches.first,
-              onBegin?() == true else {
+              let row = view as? RowTouchView, row.canBeginRowTouch(event), onBegin?() == true else {
             finish(tapped: false)
             return
         }
