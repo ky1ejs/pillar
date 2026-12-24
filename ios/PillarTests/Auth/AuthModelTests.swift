@@ -1696,6 +1696,38 @@ struct AuthModelTests {
         #expect(hookCalls == 0)
     }
 
+    @Test func networkReturnRetriesDeviceRegistrationWhileKeychainIsUnreadable() async throws {
+        let secrets = try keptSessionOnAFlakyStore(failing: [AuthModel.sessionKey])
+        let service = FakeMailServiceClient()
+        let auth = makeModel(service: service, secrets: secrets)
+        await auth.start()
+        try #require(auth.isSignedIn && auth.isWaitingForKeychain)
+        let suite = "NetworkReturnPush-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let push = PushRegistration(service: service, defaults: defaults, environment: .sandbox,
+                                    startRegistering: {}, stopRegistering: {})
+        await push.signedIn().value
+        await service.failNextDeviceCalls([.unreachable])
+        await push.didReceive(token: Data([0xab])).value
+        let syncer = ScriptedSyncer()
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: syncer)
+        var update: NetworkMonitor.PathUpdate?
+        let monitor = PillarApp.makeNetworkMonitor(session: AppSession(auth: auth), mail: mail, push: push,
+                                                   watchPaths: { update = $0; return {} })
+        defer { withExtendedLifetime(monitor) {} }
+        let emit = try #require(update)
+        emit(false)
+        emit(true)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await service.registered.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await service.registered.map(\.token) == ["ab", "ab"])
+        #expect(auth.isWaitingForKeychain)
+        #expect(syncer.calls == 0)
+    }
+
     @Test func owedCodeReadErrorAtLaunchKeepsTheHandOff() async throws {
         let store = try keptSessionOnAFlakyStore(failing: [AuthModel.owedCodeKey])
         let code = OwedCode(code: "owed-code", issuedAt: time.now.addingTimeInterval(-30))

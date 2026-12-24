@@ -250,6 +250,23 @@ struct MailModelTests {
         try render(InboxView(mail: mail))
     }
 
+    @Test func anUnresolvedAccountShowsTheRetryableFirstSyncFailure() async throws {
+        let store = try MailStore.inMemory()
+        let client = GmailClient(
+            tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
+        let mail = MailModel(store: store, syncer: SyncEngine(client: client, store: store, accountID: { nil }))
+        #expect(mail.content == .firstSync)
+
+        await mail.refresh()
+
+        let message = MailModel.message(for: AccessTokenError.refreshUnavailable, hasMailToRead: false)
+        #expect(!mail.hasCachedMail)
+        #expect(!mail.isSyncing)
+        #expect(mail.content == .failed(message))
+        #expect(!mail.needsGmailAccess)
+        try render(InboxView(mail: mail))
+    }
+
     @Test func aFailedSyncOverAnEmptyCachedInboxSaysWhy() async throws {
         let store = try MailStore.inMemory()
         try store.apply(SyncBatch(historyID: "100"))
@@ -298,6 +315,66 @@ struct MailModelTests {
         #expect(thread.messages.map { MessageText.body($0.bodyParts) } == [.plain("Are we still on for Friday?"), .html("<p>Count me <b>in</b>.</p>")])
         try render(ThreadView(model: thread))
         try render(MessageView(item: thread.messages[1], attachments: thread.attachments, opener: thread.opener))
+    }
+
+    @Test func networkReturnReplaysAnOfflineArchiveWhileServiceHandOffWaits() async throws {
+        let service = FakeMailServiceClient(answers: [.unreachable])
+        let auth = AuthModel(
+            setup: .configured(google: FakeGoogleSignInClient(), service: service),
+            secrets: InMemorySecretStore(), clock: TestScheduler().clock, onSignOut: {})
+        await auth.start()
+        await auth.signIn()
+        #expect(auth.handOff == .owed)
+        let accountID = try #require(auth.mailAccountID)
+        let session = AppSession(auth: auth)
+
+        let store = try MailStore.inMemory()
+        let messageIDs = ["m-lunch-1", "m-lunch-2"]
+        try store.apply(SyncBatch(messages: [
+            Cached.message(messageIDs[0], thread: "t-lunch", minutes: 0, from: Cached.ada, subject: "Lunch on Friday"),
+            Cached.message(messageIDs[1], thread: "t-lunch", minutes: 30, from: Cached.bruno, subject: "Re: Lunch on Friday")
+        ], historyID: "2000"))
+        let client = GmailClient(
+            tokens: session, baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
+        let engine = SyncEngine(client: client, store: store, accountID: { session.auth.mailAccountID })
+        let mail = MailModel(store: store, syncer: engine)
+        var update: NetworkMonitor.PathUpdate?
+        let monitor = PillarApp.makeNetworkMonitor(session: session, mail: mail, watchPaths: {
+            update = $0
+            return {}
+        })
+        let emit = try #require(update)
+        defer { withExtendedLifetime(monitor) {} }
+
+        emit(false)
+        try await engine.archive(threadID: "t-lunch", accountID: accountID)
+        #expect(try store.pendingArchives(accountID: accountID).map(\.messageIDs) == [messageIDs])
+        #expect(try store.inboxStates(threadIDs: ["t-lunch"]) == ["t-lunch": false])
+        // Once the offline server receives the request, it owns the response even after we switch servers.
+        let offlineDeadline = ContinuousClock.now + .seconds(5)
+        while FakeGmailServer.archiveAttemptCount == 0, ContinuousClock.now < offlineDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(FakeGmailServer.archiveAttemptCount == 1)
+
+        FakeGmailServer.serve(.fixture)
+        await service.holdNextPost()
+        emit(true)
+
+        // The assertions require completed replay and history while the hand-off remains suspended.
+        // A deadline lets a regression fail and release the held service call.
+        let reconnectDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < reconnectDeadline {
+            if FakeGmailServer.archivesBeforeHistory != nil, !mail.isSyncing, await service.isHoldingAPost { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await service.isHoldingAPost)
+        #expect(auth.handOff == .sending)
+        #expect(FakeGmailServer.archiveAttemptCount == 1)
+        #expect(FakeGmailServer.archivesBeforeHistory == Set(messageIDs))
+        let pending = Result { try store.pendingArchives(accountID: accountID) }
+        await service.release(answering: nil)
+        #expect(try pending.get().isEmpty)
     }
 
     /// FR-20: a reply is one more message in its thread's view, not a row of its own.

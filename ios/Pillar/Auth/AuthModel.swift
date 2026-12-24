@@ -405,16 +405,16 @@ final class AuthModel {
             state = .notConfigured(problem)
             return
         }
-        await restoreAtLaunch()
+        if await restoreAtLaunch() { await reconcileOwedCode() }
     }
 
     /// The launch restore: asks the SDK for its session, then loads what the app kept, or drops it. Runs from
     /// `start()`, and again from `resume()` while the launch couldn't tell (`launchUndecided`).
-    private func restoreAtLaunch() async {
-        guard case .configured(let google, _) = setup else { return }
+    private func restoreAtLaunch() async -> Bool {
+        guard case .configured(let google, _) = setup else { return false }
         if !canShowCachedMailAtLaunch {
             await endSession(nil)
-            return
+            return false
         }
         let epoch = sessionEpoch
         let restored: Result<Bool, GoogleSignInClientError>
@@ -424,13 +424,13 @@ final class AuthModel {
             restored = .failure(error)
         }
         // A sign-out while the restore was out ends what it would restore.
-        guard epoch == sessionEpoch, state == .starting else { return }
+        guard epoch == sessionEpoch, state == .starting else { return false }
         let restoredState: AuthState
         do throws(GoogleSignInClientError) {
             restoredState = try restored.get() ? .signedIn : .signedOut(nil)
         } catch .needsSignIn {
             await endSession(.sessionEnded)
-            return
+            return false
         } catch .cancelled {
             restoredState = .signedOut(nil)
         } catch {
@@ -441,33 +441,33 @@ final class AuthModel {
         guard restoredState == .signedOut(nil) else {
             state = restoredState
             if restoredState == .signedIn { grantedScopes = google.grantedScopes }
-            guard await loadKeptSession() else { return }
-            await reconcileOwedCode()
-            return
+            return await loadKeptSession()
         }
         await dropWhatIsLeftAtLaunch()
+        return false
     }
 
-    /// Tries again what is waiting: reading the Keychain, refreshing the session, and an owed code (or ends it if
-    /// its deadline passed while the app was suspended). The app calls it on foreground and when the network
-    /// returns.
-    func resume() async {
+    /// Recovers the Google session and retries an owed service code. Once the session is recovered,
+    /// `onSessionReady` can use Gmail while the separate service hand-off runs.
+    func resume(onSessionReady: (@MainActor () async -> Void)? = nil) async {
         guard started else { return }
         if launchUndecided, state == .starting {
             launchUndecided = false
-            await restoreAtLaunch()
-            return
+            guard await restoreAtLaunch() else { return }
+        } else {
+            guard isSignedIn else { return }
+            if isWaitingForKeychain {
+                guard await loadKeptSession() else { return }
+            }
+            // While Link's or the add-scopes sheet is up, a refresh would only wait behind it.
+            if state == .signedInCantRefresh, !googleSheetIsOut {
+                _ = try? await accessToken()
+            }
         }
         guard isSignedIn else { return }
-        if isWaitingForKeychain {
-            guard await loadKeptSession() else { return }
-        }
-        // While Link's or the add-scopes sheet is up, a refresh would only wait behind it.
-        if state == .signedInCantRefresh, !googleSheetIsOut {
-            _ = try? await accessToken()
-        }
-        guard isSignedIn else { return }
-        await reconcileOwedCode()
+        async let handOff: Void = reconcileOwedCode()
+        await onSessionReady?()
+        await handOff
     }
 
     /// Runs Google's sign-in, then hands the server auth code to the service. Sign-in completes even when the

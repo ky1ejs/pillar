@@ -344,24 +344,26 @@ public final class MailStore: Sendable {
     public func pendingArchives(accountID: String) throws -> [QueuedArchive] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT id, messageIds FROM \(Schema.Table.outbox)
+                SELECT id, threadId, messageIds FROM \(Schema.Table.outbox)
                 WHERE accountId = ? AND kind = 'archive' ORDER BY sequence
                 """, arguments: [accountID]).map { row in
                     let ids: String = row["messageIds"]
                     return QueuedArchive(
-                        id: row["id"],
+                        id: row["id"], threadID: row["threadId"],
                         messageIDs: try JSONDecoder().decode([String].self, from: Data(ids.utf8)))
                 }
         }
     }
 
     /// Records Gmail's acceptance before verification. The overlay still guards against stale sync writes.
-    public func markArchiveDelivered(id: String, accountID: String) throws {
+    public func markArchivesDelivered(ids: [String], accountID: String) throws {
         try writer.write { db in
-            try db.execute(sql: """
-                UPDATE \(Schema.Table.outbox) SET kind = 'deliveredArchive'
-                WHERE id = ? AND accountId = ? AND kind = 'archive'
-                """, arguments: [id, accountID])
+            for id in ids {
+                try db.execute(sql: """
+                    UPDATE \(Schema.Table.outbox) SET kind = 'deliveredArchive'
+                    WHERE id = ? AND accountId = ? AND kind = 'archive'
+                    """, arguments: [id, accountID])
+            }
         }
     }
 
