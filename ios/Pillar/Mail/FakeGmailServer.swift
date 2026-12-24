@@ -22,6 +22,8 @@ import Synchronization
 ///   and archived by the time that sync replays history: the history's one record takes `INBOX` off it. So the
 ///   store holds it whole, with its body, out of the inbox, as a thread archived on another device after a sync
 ///   would be (FR-28, FR-29).
+/// - `long-address`: as `fixture`, but the default sending address is a verified alias 49 characters long, for the
+///   compose bar's truncation.
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
@@ -48,6 +50,8 @@ final class FakeGmailServer: Sendable {
         case archiveRefusedOnce = "archive-refused-once"
         /// A verified custom address whose empty name inherits the primary send-as name.
         case inheritedSenderName = "inherited-sender-name"
+        /// The default sending address is a long verified alias.
+        case longAddress = "long-address"
         case scrolling
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
@@ -56,6 +60,9 @@ final class FakeGmailServer: Sendable {
         case apiDisabled = "api-disabled"
         case scopeInsufficient = "scope-insufficient"
     }
+
+    /// `long-address` mode's default sending address: 49 characters, made up on example.com.
+    static let longAddress = "samantha.tester.with.a.very.long.name@example.com"
 
     static let host = "gmail.fake.test"
     static let baseURL = URL(string: "https://\(host)/gmail/v1/users/me/")!
@@ -323,7 +330,7 @@ final class FakeGmailServer: Sendable {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
-        case .fixture, .inheritedSenderName, .held, .historyFailureHeld: return Self.mailbox + sentMail
+        case .fixture, .inheritedSenderName, .longAddress, .held, .historyFailureHeld: return Self.mailbox + sentMail
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .archived:
             var trip = Self.trip
@@ -397,13 +404,19 @@ final class FakeGmailServer: Sendable {
             return ["labels": system + [["id": "Label_1", "name": "Follow Up", "type": "user"]]]
         case "settings/sendAs":
             // A primary address, an accepted alias and a pending one: the picker lists the first two only.
-            return ["sendAs": [
-                ["sendAsEmail": "sam@example.com", "displayName": "Sam Tester", "isPrimary": true, "isDefault": true],
+            var addresses: [[String: Any]] = [
+                ["sendAsEmail": "sam@example.com", "displayName": "Sam Tester", "isPrimary": true,
+                 "isDefault": mode != .longAddress],
                 ["sendAsEmail": "sam.alias@example.com", "displayName": mode == .inheritedSenderName ? "" : "Sam at Work", "isDefault": false,
                  "verificationStatus": "accepted"],
                 ["sendAsEmail": "sam.pending@example.com", "displayName": "Sam Pending", "isDefault": false,
                  "verificationStatus": "pending"],
-            ] as [[String: Any]]]
+            ]
+            if mode == .longAddress {
+                addresses.append(["sendAsEmail": Self.longAddress, "displayName": "Sam Long", "isDefault": true,
+                                  "verificationStatus": "accepted"])
+            }
+            return ["sendAs": addresses]
         case "threads" where query["q"] != nil:
             let words = (query["q"] ?? "").lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
             var ids: [String] = []

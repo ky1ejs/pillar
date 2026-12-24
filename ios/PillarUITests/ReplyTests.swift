@@ -81,7 +81,7 @@ final class ReplyTests: XCTestCase {
         let app = start()
         open(app, thread: "t-alias", action: "message-reply-m-alias-1")
         XCTAssertTrue(app.buttons.matching(identifier: "compose-from").firstMatch
-            .holds(NSPredicate(format: "label CONTAINS %@", "sam.alias@example.com"), within: 10),
+            .holds(NSPredicate(format: "value == %@", "sam.alias@example.com"), within: 10),
                       "The reply isn't from the alias")
         XCTAssertEqual(field(app, "compose-to").value as? String, "ada@example.com")
         XCTAssertEqual(field(app, "compose-subject").value as? String, "Re: Plans for the spring fair")

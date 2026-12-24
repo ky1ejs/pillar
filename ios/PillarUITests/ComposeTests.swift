@@ -44,7 +44,7 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15), "The fixture inbox didn't sync")
         // The send-as listing runs off the sync's path: wait for it, through the picker.
         openCompose(first)
-        XCTAssertTrue(fromPicker(first).holds(NSPredicate(format: "label CONTAINS %@", "sam@example.com"), within: 10),
+        XCTAssertTrue(fromPicker(first).holds(NSPredicate(format: "value CONTAINS %@", "sam@example.com"), within: 10),
                       "The From picker never showed the default address")
         first.buttons["compose-cancel"].tap()
         XCTAssertTrue(element(first, "compose-view").disappears(within: 5))
@@ -114,8 +114,12 @@ final class ComposeTests: XCTestCase {
         let app = start(gmail: "fixture")
         openCompose(app)
         let picker = fromPicker(app)
-        XCTAssertTrue(picker.holds(NSPredicate(format: "label CONTAINS %@", "sam@example.com"), within: 10),
-                      "The default address isn't chosen: \(picker.label)")
+        // The bar holds the address, as a menu: a chevron is drawn, and the form has no From row.
+        XCTAssertEqual(picker.label, "From")
+        XCTAssertFalse(app.staticTexts["From"].exists, "The form still has a From row")
+        XCTAssertFalse(app.staticTexts["New Mail"].exists, "The bar still has a title")
+        XCTAssertTrue(picker.holds(NSPredicate(format: "value CONTAINS %@", "sam@example.com"), within: 10),
+                      "The default address isn't chosen: \(String(describing: picker.value))")
         let send = app.buttons["compose-send"]
         XCTAssertTrue(send.appears(within: 5), "No Send button")
         XCTAssertFalse(send.isEnabled, "Send is on with no recipient")
@@ -130,7 +134,7 @@ final class ComposeTests: XCTestCase {
                        "The pending alias shows")
         screenshot(app, "compose-from-picker")
         alias.tap()
-        XCTAssertTrue(picker.holds(NSPredicate(format: "label CONTAINS %@", "sam.alias@example.com"), within: 5))
+        XCTAssertTrue(picker.holds(NSPredicate(format: "value CONTAINS %@", "sam.alias@example.com"), within: 5))
     }
 
     /// FR-24: a new mail goes to the fake Gmail once, and the sheet closes.
@@ -140,7 +144,7 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(sends(app, are: 0))
         openCompose(app)
         let picker = fromPicker(app)
-        XCTAssertTrue(picker.holds(NSPredicate(format: "label CONTAINS %@", "sam@example.com"), within: 10))
+        XCTAssertTrue(picker.holds(NSPredicate(format: "value CONTAINS %@", "sam@example.com"), within: 10))
         picker.tap()
         app.buttons["Sam at Work <sam.alias@example.com>"].tap()
         fill(app)
@@ -227,25 +231,47 @@ final class ComposeTests: XCTestCase {
     @MainActor
     func testFR24SendAndCancelStayWhileTypingAtLargeTextSizes() {
         defer { SharedApp.endLaunch() }
-        for size in ["UICTContentSizeCategoryXXL", "UICTContentSizeCategoryAccessibilityL"] {
+        // A picked address of 49 characters, at the default size and at two large ones.
+        for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryXXL", "UICTContentSizeCategoryAccessibilityL"] {
             SharedApp.endLaunch()
-            let app = SharedApp.launch(auth: "signed-in", gmail: "fixture",
+            let app = SharedApp.launch(auth: "signed-in", gmail: "long-address",
                                        arguments: ["-UIPreferredContentSizeCategoryName", size])
             XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The inbox didn't show at \(size)")
             XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed at \(size)")
             openCompose(app)
+            let from = fromPicker(app)
+            let long = "samantha.tester.with.a.very.long.name@example.com"
+            XCTAssertTrue(from.holds(NSPredicate(format: "value == %@", long), within: 10),
+                          "The long address isn't picked at \(size): \(String(describing: from.value))")
             fill(app)
             XCTAssertTrue(app.keyboards.firstMatch.exists, "The keyboard went at \(size)")
             screenshot(app, "compose-typing-\(size)")
             let cancel = app.buttons["compose-cancel"]
-            XCTAssertTrue(sendButton(app).isHittable, "Send isn't on screen while typing at \(size)")
+            let send = sendButton(app)
             XCTAssertTrue(cancel.exists && cancel.isHittable, "Cancel isn't on screen while typing at \(size)")
+            // The address sits between them and pushes neither off the bar.
+            XCTAssertTrue(from.isHittable, "The address isn't on screen at \(size)")
+            XCTAssertLessThanOrEqual(cancel.frame.maxX, from.frame.minX + 1, "The address overlaps Cancel at \(size)")
+            XCTAssertLessThanOrEqual(from.frame.maxX, send.frame.minX + 1, "The address overlaps Send at \(size)")
+            XCTAssertLessThanOrEqual(send.frame.maxX, app.windows.firstMatch.frame.maxX, "Send is off the bar at \(size)")
             cancel.tap()
             let discard = app.buttons["Discard Draft"]
             XCTAssertTrue(discard.appears(within: 5), "Cancel didn't offer to discard the draft at \(size)")
             discard.tap()
             XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
         }
+    }
+
+    /// The address is one element: "From" to VoiceOver with the address as its value.
+    @MainActor
+    func testTheFromAddressReadsAsFromWithTheAddressAsItsValue() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let from = fromPicker(app)
+        XCTAssertTrue(from.holds(NSPredicate(format: "value == %@", "sam@example.com"), within: 10),
+                      "Got: \(String(describing: from.value))")
+        XCTAssertEqual(from.label, "From")
+        app.buttons["compose-cancel"].tap()
     }
 
     /// Gmail's refusal keeps the sheet and its text, and says so.

@@ -375,19 +375,15 @@ struct ComposeModelTests {
             addresses: [ComposeFixture.primary, ComposeFixture.alias])
     }
 
-    /// FR-22: a reply opens with the From its rules picked, the cursor in the body, and the sheet titled for it.
+    /// FR-22: a reply opens with the From its rules picked and the cursor in the body.
     @Test func fr22AReplyOpensFromTheAliasWithTheCursorInItsBody() throws {
         let model = try model(prefilled: aliasReply())
         #expect(model.from == "sam.alias@example.com")
-        #expect(model.title == "Reply")
         #expect(model.openingField == .body)
         #expect(model.canSend)
-        #expect(try self.model(prefilled: aliasReply(.replyAll)).title == "Reply All")
         let forward = try self.model(prefilled: aliasReply(.forward))
-        #expect(forward.title == "Forward")
         #expect(forward.openingField == .to)
         #expect(!forward.canSend, "A forward with no recipient can be sent")
-        #expect(try self.model().title == "New Mail")
         #expect(try self.model().openingField == nil)
     }
 
@@ -466,7 +462,6 @@ struct ComposeModelTests {
         #expect(continued.id == kept.id)
         #expect(continued.to == "dev@example.com")
         let reply = try offer.discardDraft(in: mail)
-        #expect(reply.title == "Reply")
         #expect(reply.to == "ada@example.com")
         #expect(reply.from == "sam.alias@example.com")
         #expect(mail.drafts.load() == nil)

@@ -74,7 +74,6 @@ struct ComposeView: View {
                         .id(ID.status)
                     }
                     Section {
-                        fromRow
                         recipients("To", text: $model.to, id: ID.to, field: .to)
                         recipients("Cc", text: $model.cc, id: ID.cc, field: .cc)
                         recipients("Bcc", text: $model.bcc, id: ID.bcc, field: .bcc)
@@ -250,16 +249,13 @@ struct ComposeView: View {
         onClose()
     }
 
-    /// Cancel, the title, Attach and Send, in a bar that never scrolls.
+    /// Cancel, the sending address, Attach and Send, in a bar that never scrolls. The address takes whatever room
+    /// Cancel, Attach and Send leave, and truncates in the middle, so a long one never pushes them off the bar.
     private var header: some View {
         HStack {
             leadingButton.fixedSize()
-            Text(model.title)
-                .font(.headline)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
+            fromControl
                 .frame(maxWidth: .infinity)
-                .accessibilityAddTraits(.isHeader)
             attachMenu.fixedSize()
             trailingButton.fixedSize()
         }
@@ -327,25 +323,53 @@ struct ComposeView: View {
         }
     }
 
-    /// FR-21: only the account's sendable addresses, and no field to type another.
-    @ViewBuilder private var fromRow: some View {
+    /// FR-21: the sending address, in the bar. With two or more sendable addresses it is a menu of them and no field
+    /// to type another; with one it is plain text; with none it says so. The one element reads "From" to VoiceOver
+    /// with the address as its value, and is mail in a bug report's screenshot.
+    @ViewBuilder private var fromControl: some View {
         Group {
             switch model.fromChoice {
             case .none:
-                LabeledContent("From", value: "No address yet")
+                fromText("No address yet")
             case .single(let address):
-                LabeledContent("From", value: ComposeModel.label(address))
+                fromText(address.address)
             case .menu(let addresses):
-                Picker("From", selection: $model.from) {
-                    ForEach(addresses) { address in
-                        Text(ComposeModel.label(address)).tag(Optional(address.address))
+                Menu {
+                    Picker("From", selection: $model.from) {
+                        ForEach(addresses) { address in
+                            Text(ComposeModel.label(address)).tag(Optional(address.address))
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    HStack(spacing: 4) {
+                        fromText(model.from ?? "")
+                        Image(systemName: "chevron.down")
+                            .font(.footnote.weight(.semibold))
                     }
                 }
-                .pickerStyle(.menu)
+                .disabled(!model.isEditable)
             }
         }
+        .accessibilityLabel("From")
+        .accessibilityValue(fromValue)
         .accessibilityIdentifier(ID.from)
         .redactedMail()
+    }
+
+    /// What VoiceOver reads as the address: the picked one, or that there is none.
+    private var fromValue: String {
+        switch model.fromChoice {
+        case .none: "No address yet"
+        case .single(let address): address.address
+        case .menu: model.from ?? ""
+        }
+    }
+
+    private func fromText(_ text: String) -> some View {
+        Text(text)
+            .lineLimit(1)
+            .truncationMode(.middle)
     }
 
     private func recipients(
