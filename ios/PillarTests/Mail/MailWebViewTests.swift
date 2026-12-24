@@ -1262,6 +1262,21 @@ extension MailWebPageTests {
                 "Banner \(app.box("banner")), Safari \(safari.box("banner"))")
     }
 
+    /// Decision 0068: a sender rule that starts matching after the first image is sized still sets the next height.
+    @Test func sizingAnImageKeepsTheSendersHeightOnTheNextImage() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        host.show(page.webView)
+        try await page.load("""
+            <style>img[style] + img { height: 30px }</style>
+            <img width="100" height="100"><img style="width:100px" height="100">
+            """)
+        #expect(try await page.evaluate("document.images[0].style.aspectRatio") == "100 / 100")
+        #expect(try await page.evaluate("getComputedStyle(document.images[1]).height") == "30px")
+        #expect(try await page.evaluate("document.images[1].style.height") == "")
+    }
+
     /// FR-27: a mail that sets no font shows in the system font, and one that sets its own keeps it: mail 18 as it
     /// is and with a `<style>` setting Georgia on its body, and mail 17's Helvetica on its paragraphs.
     @Test func aMailWithNoFontShowsInTheSystemFont() async throws {

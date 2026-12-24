@@ -79,9 +79,29 @@ enum MailHTML {
             Element.prototype.removeAttribute.call(image, 'width');
             return auto;
           };
-          // Read the mail's layout before applying any box styles. Writing a ratio before reading the next
-          // image's height would make WebKit lay the page out again for each image.
+          // Box writes can change which sender rules match the next image (for example, img[style] + img).
+          // Batch only when the sender's sheets can affect paint alone. Skip the app's own first sheet.
+          const canBatch = () => {
+            const sheets = Reflect.get(Document.prototype, 'styleSheets', document);
+            const paint = new Set([
+              'color', 'background-image', 'background-color', 'background-position', 'background-size',
+              'background-repeat', 'background-attachment', 'background-origin', 'background-clip',
+            ]);
+            for (let i = 1; i < sheets.length; i++) {
+              let rules;
+              try { rules = sheets.item(i).cssRules; } catch (error) { return false; }
+              for (const rule of Array.from(rules)) {
+                if (!(rule instanceof CSSStyleRule) || rule.cssRules?.length
+                    || !Array.from(rule.style).every(property => paint.has(property))) { return false; }
+              }
+            }
+            return true;
+          };
+          const batch = canBatch();
           const apply = [];
+          const write = (change) => {
+            if (batch) { apply.push(change); } else { change(); }
+          };
           for (const image of Array.from(images)) {
             const style = Reflect.get(HTMLElement.prototype, 'style', image);
             const computed = getComputedStyle(image);
@@ -93,13 +113,13 @@ enum MailHTML {
               if (!computed.aspectRatio.startsWith('auto')) { continue; }
               // Still the declared height, so no rule of the mail's sets another: it gives way to the ratio.
               const declared = Math.abs(parseFloat(computed.height) - height) < 0.5;
-              apply.push(() => {
+              write(() => {
                 style.setProperty('aspect-ratio', width + ' / ' + height);
                 if (declared) { style.setProperty('height', 'auto'); }
               });
             } else if (height && !style.getPropertyValue('width') && attribute(image, 'width') === null
                        && computed.objectFit === 'fill' && autoWidth(image)) {
-              apply.push(() => style.setProperty('object-fit', 'contain'));
+              write(() => style.setProperty('object-fit', 'contain'));
             }
           }
           for (const change of apply) { change(); }
