@@ -299,6 +299,7 @@ final class ComposeTests: XCTestCase {
         app.buttons["compose-button"].tap()
         let carryOn = app.buttons["Continue Draft"]
         XCTAssertTrue(carryOn.appears(within: 5), "The kept draft wasn't offered after the relaunch")
+        XCTAssertTrue(app.staticTexts["Carry on with your unsent mail?"].exists)
         carryOn.tap()
         XCTAssertTrue(element(app, "compose-view").appears(within: 10))
         XCTAssertEqual(app.textFields["compose-subject"].value as? String, "Lunch on Friday")
