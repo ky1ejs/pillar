@@ -233,6 +233,9 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(back.appears(within: 5))
         back.tap()
         XCTAssertTrue(element(app, "inbox-row-t-new").appears(within: 15))
+        let release = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(release.contains(";release-order=t-alias,t-new,t-lunch,"),
+                      "The updated order wasn't observed before finger-up: \(release)")
         XCTAssertLessThan(fair.frame.minY, lunch.frame.minY, "The existing thread did not reorder")
         screenshot(app, "inbox-after-insertion-and-reorder")
 
@@ -245,6 +248,30 @@ final class InboxTests: XCTestCase {
             XCTAssertTrue(element(app, "thread-\(id)").appears(within: 10), "Wrong thread for \(id)")
             back.tap()
         }
+    }
+
+    /// FR-18: the sync-error banner waits for finger-up before moving the touched row.
+    @MainActor
+    func testASyncFailureDuringATapStillOpensTheTouchedThread() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "history-failure-held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let lunch = element(app, "inbox-row-t-lunch")
+        let error = element(app, "inbox-sync-error")
+        XCTAssertTrue(lunch.appears(within: 10))
+        XCTAssertFalse(error.exists)
+
+        // The upper third would be outside the row if the banner moved it down before release.
+        lunch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).press(forDuration: 5)
+        XCTAssertTrue(element(app, "thread-t-lunch").appears(within: 10), "The sync failure swallowed the tap")
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5))
+        back.tap()
+        XCTAssertTrue(error.appears(within: 10))
+        let release = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(release.contains(";release-sync-error=true"),
+                      "The sync failure wasn't observed before finger-up: \(release)")
     }
 
     /// A cancelled row touch must release pending observations, and a later tap gets its own identity.

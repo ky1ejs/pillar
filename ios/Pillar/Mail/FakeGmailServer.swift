@@ -14,6 +14,7 @@ import Synchronization
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
 /// - `reordering-held`: as `arriving-held`, with a reply moving the spring fair above the new thread.
 ///   The inbox releases the held history on touch-down.
+/// - `history-failure-held`: serves the fixture, but a held history request fails offline when touch-down releases it.
 /// - `arriving-held`: as `arriving`, from the first sync on, and its history answer waits until a UI test releases
 ///   it (`releaseHeldAnswers()`), so the test taps before the new thread lands however slow its runner. For a
 ///   launch on a store an earlier launch filled.
@@ -46,6 +47,7 @@ final class FakeGmailServer: Sendable {
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
         case reorderingHeld = "reordering-held"
+        case historyFailureHeld = "history-failure-held"
         case apiDisabled = "api-disabled"
         case scopeInsufficient = "scope-insufficient"
     }
@@ -96,8 +98,16 @@ final class FakeGmailServer: Sendable {
         current.withLock { $0 }?.releaseHeldAnswers()
     }
 
-    static func releaseReorderingHistoryOnInboxTouch() {
-        guard let server = current.withLock({ $0 }), server.mode == .reorderingHeld else { return }
+    private var releasesHistoryOnInboxTouch: Bool {
+        mode == .reorderingHeld || mode == .historyFailureHeld
+    }
+
+    static var holdsHistoryUntilInboxTouch: Bool {
+        current.withLock { $0 }?.releasesHistoryOnInboxTouch == true
+    }
+
+    static func releaseHeldHistoryOnInboxTouch() {
+        guard let server = current.withLock({ $0 }), server.releasesHistoryOnInboxTouch else { return }
         server.releaseHeldAnswers()
     }
 
@@ -268,7 +278,7 @@ final class FakeGmailServer: Sendable {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
-        case .fixture, .held: return Self.mailbox + sentMail
+        case .fixture, .held, .historyFailureHeld: return Self.mailbox + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }
@@ -312,7 +322,7 @@ final class FakeGmailServer: Sendable {
         if mode == .arriving, path == "history" { historyCalls.withLock { $0 += 1 } }
         let holds = switch mode {
         case .held: true
-        case .arrivingHeld, .reorderingHeld: path == "history"
+        case .arrivingHeld, .reorderingHeld, .historyFailureHeld: path == "history"
         default: false
         }
         let atOnce = !holds || held.withLock { held in
@@ -582,7 +592,7 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
         let requestBody = Self.body(of: request)
         server.record(path)
         server.whenAnswerable(path) { [self] in
-            guard server.mode != .offline else {
+            guard server.mode != .offline, server.mode != .historyFailureHeld || path != "history" else {
                 client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
                 return
             }

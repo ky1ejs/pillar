@@ -27,10 +27,15 @@ struct InboxView: View {
     @FocusState private var searchFieldFocused: Bool
     @State private var pressedRow: PressedRow?
     @State private var selectedRoute: ThreadRoute?
+    #if DEBUG
+    @State private var inboxTouchRelease = ""
+    #endif
 
     private struct PressedRow {
         let route: ThreadRoute
         let threads: [InboxThread]
+        let syncNote: String?
+        let offersGmailAccess: Bool
     }
 
     /// Accessibility identifiers the UI tests find these by.
@@ -85,17 +90,19 @@ struct InboxView: View {
 
     private var inbox: some View {
         let threads = pressedRow?.threads ?? mail.threads
+        let syncNote = if let pressedRow { pressedRow.syncNote } else { mail.syncNote }
+        let offersGmailAccess = pressedRow?.offersGmailAccess ?? mail.offersGmailAccess
         return List {
-            if let error = mail.syncNote {
+            if let error = syncNote {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier(ID.syncError)
                 // Over cached mail the note stands in for the placeholder, so it carries the placeholder's action.
-                if mail.offersGmailAccess { grantAccessButton }
+                if offersGmailAccess { grantAccessButton }
             }
-            // Keep the hit target in place until the finger lifts. Stable IDs keep the route correct, but a
-            // live reorder can move the native list cell out from under a touch and cancel its selection.
+            // Keep the hit target in place until the touch ends. Either a row reorder or a change to the banner
+            // above the rows can move the native cell out from under the finger.
             ForEach(threads) { thread in
                 let route = ThreadRoute(threadID: thread.id)
                 Button { selectedRoute = route } label: {
@@ -114,14 +121,23 @@ struct InboxView: View {
                 .overlay {
                     InboxRowTouch {
                         guard pressedRow == nil else { return false }
-                        pressedRow = PressedRow(route: route, threads: threads)
+                        pressedRow = PressedRow(
+                            route: route, threads: threads, syncNote: syncNote, offersGmailAccess: offersGmailAccess)
                         #if DEBUG
-                        FakeGmailServer.releaseReorderingHistoryOnInboxTouch()
+                        FakeGmailServer.releaseHeldHistoryOnInboxTouch()
                         #endif
                         return true
                     } onFinish: { tapped in
                         guard pressedRow?.route == route else { return }
-                        if tapped { selectedRoute = route }
+                        if tapped {
+                            #if DEBUG
+                            if FakeGmailServer.holdsHistoryUntilInboxTouch {
+                                let order = mail.threads.map(\.id).joined(separator: ",")
+                                inboxTouchRelease = ";release-order=\(order);release-sync-error=\(mail.syncNote != nil)"
+                            }
+                            #endif
+                            selectedRoute = route
+                        }
                         pressedRow = nil
                     }
                     .accessibilityHidden(true)
@@ -131,12 +147,12 @@ struct InboxView: View {
         .listStyle(.plain)
         .accessibilityIdentifier(ID.list)
         #if DEBUG
-        // For the UI test that reports the launch time.
-        .accessibilityValue(launchToInbox)
+        // The held-history fixtures also record what the model had received at finger-up.
+        .accessibilityValue(launchToInbox + inboxTouchRelease)
         #endif
         .onAppear(perform: markLaunch)
         .onChange(of: mail.threads.isEmpty) { markLaunch() }
-        .overlay { placeholder }
+        .overlay { if pressedRow == nil { placeholder } }
         .refreshable { await (onRefresh ?? mail.refresh)() }
     }
 
