@@ -79,6 +79,9 @@ enum MailHTML {
             Element.prototype.removeAttribute.call(image, 'width');
             return auto;
           };
+          // Read the mail's layout before applying any box styles. Writing a ratio before reading the next
+          // image's height would make WebKit lay the page out again for each image.
+          const apply = [];
           for (const image of Array.from(images)) {
             const style = Reflect.get(HTMLElement.prototype, 'style', image);
             const computed = getComputedStyle(image);
@@ -90,13 +93,16 @@ enum MailHTML {
               if (!computed.aspectRatio.startsWith('auto')) { continue; }
               // Still the declared height, so no rule of the mail's sets another: it gives way to the ratio.
               const declared = Math.abs(parseFloat(computed.height) - height) < 0.5;
-              style.setProperty('aspect-ratio', width + ' / ' + height);
-              if (declared) { style.setProperty('height', 'auto'); }
+              apply.push(() => {
+                style.setProperty('aspect-ratio', width + ' / ' + height);
+                if (declared) { style.setProperty('height', 'auto'); }
+              });
             } else if (height && !style.getPropertyValue('width') && attribute(image, 'width') === null
                        && computed.objectFit === 'fill' && autoWidth(image)) {
-              style.setProperty('object-fit', 'contain');
+              apply.push(() => style.setProperty('object-fit', 'contain'));
             }
           }
+          for (const change of apply) { change(); }
         })()
         """
 
