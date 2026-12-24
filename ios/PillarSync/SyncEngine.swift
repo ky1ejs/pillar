@@ -178,18 +178,14 @@ public actor SyncEngine {
             archiveWorker = nil
             startImmediateArchives()
         }
-        while !Task.isCancelled, archiveReplay == nil, let account = immediateArchives.first?.accountID {
-            let ids = Set(immediateArchives.filter { $0.accountID == account }.map(\.id))
-            immediateArchives.removeAll { $0.accountID == account }
+        while !Task.isCancelled, archiveReplay == nil, !immediateArchives.isEmpty {
+            let (id, account) = immediateArchives.removeFirst()
             do {
                 let pending = try store.pendingArchives(accountID: account)
                 // Leave a thread's later intent queued if its first pending archive needs replay.
-                var blocked = Set<String>()
-                let ready = pending.filter { archive in
-                    if !ids.contains(archive.id) { blocked.insert(archive.threadID) }
-                    return !blocked.contains(archive.threadID)
-                }
-                try await deliverArchives(ready, accountID: account)
+                guard let archive = pending.first(where: { $0.id == id }),
+                      pending.first(where: { $0.threadID == archive.threadID })?.id == id else { continue }
+                try await deliverArchives([archive], accountID: account)
             } catch {
                 if !Task.isCancelled {
                     Logger(subsystem: "dev.kylejs.pillar", category: "sync").error("archive delivery remains queued")
