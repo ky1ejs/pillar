@@ -98,6 +98,31 @@ struct MailImagesTests {
         #expect(try await page.text() == "Hello")
     }
 
+    @Test(arguments: [
+        ("<img id='logo'src='CID_URL'>", true),
+        ("<img id='logo'srcset='CID_URL 1x'>", true),
+        ("<picture><source srcset='CID_URL 1x'><img id='logo'></picture>", true),
+        ("<video><source srcset='CID_URL 1x'></video><img id='logo'>", false),
+    ])
+    func webKitAndTheAttachmentListAgreeOnCIDImages(markup: String, shows: Bool) async throws {
+        let url = "cid:\(InlineFixture.contentID)"
+        let html = markup.replacingOccurrences(of: "CID_URL", with: url)
+        var parts = InlineFixture.parts
+        parts[0].text = html
+        let host = try ImageHost()
+        defer { host.close() }
+        let cache = CountingCache(remote: ["2": logoPNG])
+        let page = page(cache, parts: parts)
+        host.show(page.webView)
+        try await page.load(html)
+
+        #expect(try await page.run("document.getElementById('logo').currentSrc") == (shows ? url : ""))
+        #expect(try await page.logoSize() == (shows ? "160x48" : "0x0"))
+        #expect(await cache.fetches == (shows ? 1 : 0))
+        #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID)
+            == (shows ? ["3"] : ["2", "3"]))
+    }
+
     @Test func aGenericPartNamedBySrcsetShowsOnlyIfItsBytesMatchTheImageType() async throws {
         let html = "<p id='t'>Hello</p><img id='logo' srcset='cid:\(InlineFixture.contentID) 1x'>"
         var parts = InlineFixture.parts

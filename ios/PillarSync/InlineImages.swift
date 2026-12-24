@@ -55,9 +55,14 @@ public enum InlineImages {
     }
 
     private static let tag = try! NSRegularExpression(
-        pattern: #"<([a-z][a-z0-9:-]*)((?:[^"'<>]|"[^"]*"|'[^']*')*)>"#, options: .caseInsensitive)
+        pattern: #"</?([a-z][^\x09-\x0D /"'<>]*)((?:[^"'<>]|"[^"]*"|'[^']*')*)>"#,
+        options: .caseInsensitive)
+    // WebKit accepts a new attribute immediately after a quoted value, even when the space is missing.
     private static let attribute = try! NSRegularExpression(
-        pattern: #"\s+([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?"#)
+        pattern: #"(?:\s+|(?<=["']))([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?"#)
+    private static let voidElements: Set<String> = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+    ]
     private static let cssReference = try! NSRegularExpression(
         pattern: #"url\(\s*["']?\s*(cid:[^\s"'<>()]+)"#, options: .caseInsensitive)
     private static let comment = try! NSRegularExpression(pattern: "<!--.*?-->", options: .dotMatchesLineSeparators)
@@ -77,23 +82,56 @@ public enum InlineImages {
         let styles = cssReference.matches(in: html, range: range).compactMap { match in
             value(at: 1, in: match, text: html)
         }
-        let attributes = tag.matches(in: html, range: range).flatMap { match -> [String] in
+        var references: [String] = []
+        var picture: [(name: String, sources: [String])] = []
+        for match in tag.matches(in: html, range: range) {
             guard let name = value(at: 1, in: match, text: html)?.lowercased(),
-                  let markup = value(at: 2, in: match, text: html) else { return [] }
-            var seen: Set<String> = []
-            return attribute.matches(in: markup, range: NSRange(markup.startIndex..., in: markup)).flatMap { match in
-                guard let key = value(at: 1, in: match, text: markup)?.lowercased(), seen.insert(key).inserted,
-                      let raw = (2...4).lazy.compactMap({ value(at: $0, in: match, text: markup) }).first
-                else { return [] as [String] }
-                let decoded = HTMLText.decodeEntities(raw)
-                if key == "srcset", name == "img" || name == "source" { return sourceURLs(decoded) }
-                if ["src", "background", "poster"].contains(key) {
-                    return [decoded.trimmingCharacters(in: .whitespacesAndNewlines)]
+                  let markup = value(at: 2, in: match, text: html),
+                  let token = value(at: 0, in: match, text: html) else { continue }
+            if token.hasPrefix("</") {
+                if let index = picture.lastIndex(where: { $0.name == name }) {
+                    picture.removeSubrange(index...)
                 }
-                return []
+                continue
+            }
+
+            let attributes = imageAttributes(in: markup)
+            references += attributes.direct
+            if name == "img" {
+                references += sourceURLs(attributes.sourceSet)
+            }
+            // Sources participate only for a later sibling img with the same picture parent.
+            if let parent = picture.indices.last, picture[parent].name == "picture" {
+                if name == "source" {
+                    picture[parent].sources += sourceURLs(attributes.sourceSet)
+                } else if name == "img" {
+                    references += picture[parent].sources
+                    picture[parent].sources.removeAll()
+                }
+            }
+            if name == "picture" || (!picture.isEmpty && !voidElements.contains(name)) {
+                picture.append((name, []))
             }
         }
-        return (attributes + styles).compactMap(contentID(fromReference:))
+        return (references + styles).compactMap(contentID(fromReference:))
+    }
+
+    private static func imageAttributes(in markup: String) -> (direct: [String], sourceSet: String) {
+        var seen: Set<String> = []
+        var direct: [String] = []
+        var sourceSet = ""
+        for match in attribute.matches(in: markup, range: NSRange(markup.startIndex..., in: markup)) {
+            guard let key = value(at: 1, in: match, text: markup)?.lowercased(), seen.insert(key).inserted,
+                  let raw = (2...4).lazy.compactMap({ value(at: $0, in: match, text: markup) }).first
+            else { continue }
+            let decoded = HTMLText.decodeEntities(raw)
+            if key == "srcset" {
+                sourceSet = decoded
+            } else if ["src", "background", "poster"].contains(key) {
+                direct.append(decoded.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        return (direct, sourceSet)
     }
 
     private static func value(at group: Int, in match: NSTextCheckingResult, text: String) -> String? {

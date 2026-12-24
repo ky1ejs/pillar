@@ -35,6 +35,8 @@ struct InlineImagesTests {
     @Test(arguments: [
         #"<img src="cid:logo.1@mail.example.com">"#,
         #"<img src='cid:logo.1@mail.example.com'>"#,
+        #"<img id='logo'src='cid:logo.1@mail.example.com'>"#,
+        #"<img id="logo"srcset='cid:logo.1@mail.example.com 1x'>"#,
         #"<img src=cid:logo.1@mail.example.com>"#,
         #"<img SRC = "CID:logo.1@mail.example.com">"#,
         #"<img srcset="data:image/png;base64,aaaa 1x, cid:logo.1@mail.example.com 2x">"#,
@@ -83,6 +85,10 @@ struct InlineImagesTests {
         #"<img srcset="cid:logo.1@mail.example.com 0w">"#,
         #"<img srcset="cid:logo.1@mail.example.com -1x">"#,
         #"<img srcset="other.png bad(, cid:logo.1@mail.example.com 2x">"#,
+        #"<video><source srcset='cid:logo.1@mail.example.com 1x'></video><img>"#,
+        #"<picture><source srcset='cid:logo.1@mail.example.com 1x'></picture><img>"#,
+        #"<picture><video><source srcset='cid:logo.1@mail.example.com 1x'></video><img></picture>"#,
+        #"<picture><img><source srcset='cid:logo.1@mail.example.com 1x'></picture>"#,
     ])
     func onlyImageReferencesToImagePartsShowInline(markup: String) {
         let linkedPDF = MessagePart(partID: "4", mimeType: "application/pdf", filename: "agenda.pdf",
