@@ -572,14 +572,13 @@ final class InboxTests: XCTestCase {
         remove.tap()
         openFixtureLabels(app)
         XCTAssertTrue(app.buttons["Add Follow Up"].appears(within: 10))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.8)).tap()
-        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
-        XCTAssertTrue(back.appears(within: 10))
-        back.tap()
-        XCTAssertTrue(news.appears(within: 10))
-        news.tap()
-        openFixtureLabels(app)
-        XCTAssertTrue(app.buttons["Remove Follow Up"].appears(within: 10))
+
+        let offlineApp = SharedApp.launch(auth: "offline", gmail: "offline", keepStore: true)
+        let cachedNews = element(offlineApp, "inbox-row-t-news")
+        XCTAssertTrue(cachedNews.appears(within: 10))
+        cachedNews.tap()
+        openFixtureLabels(offlineApp)
+        XCTAssertTrue(offlineApp.buttons["Remove Follow Up"].appears(within: 10))
     }
 
     @MainActor
