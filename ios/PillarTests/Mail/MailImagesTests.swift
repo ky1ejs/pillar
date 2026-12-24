@@ -159,11 +159,21 @@ struct MailImagesTests {
     }
 
     /// FR-27: an inline image already on disk shows with no fetch.
-    @Test func anImageOnDiskShowsWithNoFetch() async throws {
-        let cache = CountingCache(onDisk: ["2": logoPNG])
+    @Test(arguments: [false, true])
+    func anImageOnDiskShowsWithNoFetch(hasGenericAlternative: Bool) async throws {
+        var parts = InlineFixture.parts
+        var onDisk = ["2": logoPNG]
+        if hasGenericAlternative {
+            let invalidBytes = Data("Not a PNG".utf8)
+            parts.insert(MessagePart(
+                partID: "1.1", mimeType: "application/octet-stream", filename: "alt.png",
+                size: invalidBytes.count, contentID: InlineFixture.contentID, inlineData: invalidBytes), at: 1)
+            onDisk["1.1"] = invalidBytes
+        }
+        let cache = CountingCache(onDisk: onDisk)
         let host = try ImageHost()
         defer { host.close() }
-        let page = page(cache)
+        let page = page(cache, parts: parts)
         host.show(page.webView)
         try await page.load(InlineFixture.html)
         #expect(try await page.logoSize() == "160x48")

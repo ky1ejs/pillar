@@ -39,13 +39,14 @@ public enum InlineImages {
 
     /// The part a `cid:` URL names among `parts`, or nil when none has its Content-ID. Matches as
     /// `shownInline(in:)` does: the URL's value percent-decoded (RFC 2392), compared with the Content-ID without
-    /// its angle brackets, ignoring case.
+    /// its angle brackets, ignoring case. A declared image takes precedence over an inferred one with the same ID.
     public static func part(named url: URL, in parts: [MessagePart]) -> MessagePart? {
         guard url.scheme?.lowercased() == scheme, let value = contentID(fromReference: url.absoluteString) else {
             return nil
         }
         let wanted = normalized(value)
-        return parts.first { $0.contentID.map(normalized) == wanted }
+        let matches = parts.filter { $0.contentID.map(normalized) == wanted }
+        return matches.first { $0.mimeType.lowercased().hasPrefix("image/") } ?? matches.first
     }
 
     /// The URL scheme an HTML body names an inline part by.
