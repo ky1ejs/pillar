@@ -192,6 +192,9 @@ struct DraftStore: Sendable {
     /// sheet clears its own draft and never another mail kept beside it.
     func delete(id: UUID) {
         try? FileManager.default.removeItem(at: attachmentsFolder(draft: id))
+        if let folders = try? FileManager.default.contentsOfDirectory(atPath: attachmentsRoot.path), folders.isEmpty {
+            try? FileManager.default.removeItem(at: attachmentsRoot)
+        }
         guard load()?.id == id else { return }
         try? FileManager.default.removeItem(at: url)
     }
