@@ -24,22 +24,20 @@ public enum AttachmentFileName {
     ///   own extension;
     /// - a name longer than `maxBytes` is cut short before its extension.
     public static func safe(_ filename: String?, mimeType: String) -> String {
-        var marksInARow = 0
-        let kept = (filename ?? "").unicodeScalars.filter { scalar in
-            guard joiners.contains(scalar) || !separators.contains(scalar)
+        let visible = (filename ?? "").unicodeScalars.filter { scalar in
+            joiners.contains(scalar) || !separators.contains(scalar)
                 && ![.control, .format, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
-            else { return false }
-            // APFS caps consecutive marks after canonical decomposition. Count what this scalar adds
-            // while preserving its original spelling in the name.
-            var nextCount = marksInARow
-            for decomposed in String(scalar).decomposedStringWithCanonicalMapping.unicodeScalars {
-                nextCount = decomposed.properties.canonicalCombiningClass == .notReordered ? 0 : nextCount + 1
-                if nextCount > 30 { return false }
-            }
-            marksInARow = nextCount
-            return true
         }
-        var name = String(String.UnicodeScalarView(kept))
+        let original = String(String.UnicodeScalarView(visible))
+        let decomposed = original.decomposedStringWithCanonicalMapping.unicodeScalars
+        // APFS caps consecutive marks after canonical decomposition. Keep the original spelling
+        // unless a sequence needs trimming, in which case use the canonically ordered marks.
+        var marksInARow = 0
+        let limited = decomposed.filter { scalar in
+            marksInARow = scalar.properties.canonicalCombiningClass == .notReordered ? 0 : marksInARow + 1
+            return marksInARow <= 30
+        }
+        var name = limited.count == decomposed.count ? original : String(String.UnicodeScalarView(limited))
         repeat {
             name = name.trimmingCharacters(in: .whitespaces)
             while name.unicodeScalars.first == "." { name.unicodeScalars.removeFirst() }
