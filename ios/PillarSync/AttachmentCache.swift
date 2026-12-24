@@ -28,6 +28,9 @@ public protocol AttachmentCaching: Sendable {
     /// disk is left as it is. Throws what `file(messageID:partID:)` throws.
     func prefetch(messageID: String, partID: String) async throws
 
+    /// Enforces the disk limit after a batch of fetch-ahead writes.
+    func finishPrefetch() async
+
     /// Removes the files of every message the store no longer holds.
     func removeFilesOfDeletedMessages() async throws
 
@@ -46,6 +49,8 @@ extension AttachmentCaching {
     public func prefetch(messageID: String, partID: String) async throws {
         _ = try await file(messageID: messageID, partID: partID)
     }
+
+    public func finishPrefetch() async {}
 }
 #endif
 
@@ -59,7 +64,7 @@ enum AttachmentError: Error, Sendable, Equatable {
 
 public enum AttachmentCaches {
     /// The cache the app uses: files in `folder`, created if needed, or in `Application Support/Pillar/Attachments`
-    /// when it is nil; bytes from `client`. The folder is capped at 256 MiB (decision 0058).
+    /// when it is nil; bytes from `client`. The eviction limit is 256 MiB, with protected files kept (decision 0058).
     public static func live(
         store: MailStore, client: GmailClient, folder: URL? = nil
     ) throws -> any AttachmentCaching {
@@ -97,6 +102,13 @@ actor AttachmentCache: AttachmentCaching {
     /// Counts the times `removeAllFiles()` ran. A fetch writes its file only if no such call ran since it began.
     private var generation = 0
     #if DEBUG
+    private var onLimitCheck: (@Sendable (Int) -> Void)?
+
+    /// For tests: reports how many stored messages each limit check scans for inline images.
+    func setObserver(limitCheck: (@Sendable (Int) -> Void)?) {
+        onLimitCheck = limitCheck
+    }
+
     /// For tests: awaited by each fetch once it has its bytes and before it checks whether it may write them.
     private var beforeWrite: (@Sendable () async -> Void)?
 
@@ -185,12 +197,17 @@ actor AttachmentCache: AttachmentCaching {
     }
 
     func prefetch(messageID: String, partID: String) async throws {
+        try Task.checkCancellation()
         let key = Key(messageID: messageID, partID: partID)
         // Not an open: a file on disk keeps its last-opened date, which eviction goes by (decision 0058).
         if FileManager.default.fileExists(atPath: fileURL(key).path(percentEncoded: false)) { return }
         // Unpinned once written: the file is an inline image of inbox mail, which eviction keeps while its thread
         // is in the inbox, and may evict like any other once it has left.
-        _ = try await fetchedFile(key)
+        _ = try await fetchedFile(key, enforceLimitAfterWrite: false)
+    }
+
+    func finishPrefetch() async {
+        try? enforceLimit()
     }
 
     /// `fetchedFile`, then (Debug, for tests) the `afterFetch` hook, which stands in for whatever could run between a
@@ -208,7 +225,7 @@ actor AttachmentCache: AttachmentCaching {
         if pins[key] == 0 { pins[key] = nil }
     }
 
-    private func fetchedFile(_ key: Key) async throws -> URL {
+    private func fetchedFile(_ key: Key, enforceLimitAfterWrite: Bool = true) async throws -> URL {
         let (messageID, partID) = (key.messageID, key.partID)
         let url = fileURL(key)
         let requestedIn = generation
@@ -246,7 +263,7 @@ actor AttachmentCache: AttachmentCaching {
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             // This fetch is still in `inFlight` here, so its own file is not a candidate.
-            try? enforceLimit()
+            if enforceLimitAfterWrite { try? enforceLimit() }
             return url
         }
         inFlight[key] = task
@@ -326,21 +343,31 @@ actor AttachmentCache: AttachmentCaching {
                     opened: values.contentModificationDate ?? .distantPast))
             }
         }
+        #if DEBUG
+        var scanned = 0
+        defer { onLimitCheck?(scanned) }
+        #endif
         guard total > limit else { return }
 
         var running = Set(inFlight.keys).union(pins.keys)
         if let lastHandedOut { running.insert(lastHandedOut) }
-        let inboxMessages = try store.inboxMessageIDs(among: Set(entries.map(\.messageID)))
+        let evictable = entries.filter { !running.contains(Key(messageID: $0.messageID, partID: $0.partID)) }
+        guard !evictable.isEmpty else { return }
+
+        let inboxMessages = try store.inboxMessageIDs(among: Set(evictable.map(\.messageID)))
         var keptInline = Set<Key>()
         for messageID in inboxMessages {
+            #if DEBUG
+            scanned += 1
+            #endif
             for part in InlineImages.shownInline(in: try store.bodyParts(messageID: messageID)) {
                 keptInline.insert(Key(messageID: messageID, partID: part.partID))
             }
         }
-        let candidates = entries
+        let candidates = evictable
             .filter { entry in
                 let key = Key(messageID: entry.messageID, partID: entry.partID)
-                return !running.contains(key) && !keptInline.contains(key)
+                return !keptInline.contains(key)
             }
             .sorted { $0.opened < $1.opened }
         for entry in candidates where total > limit {

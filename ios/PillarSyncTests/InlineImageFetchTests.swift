@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 @testable import PillarStore
 import Testing
 @testable import PillarSync
@@ -219,57 +220,111 @@ struct InlineImageFetchTests {
         }
     }
 
-    /// At most `InlineImageFetch.width` (3) parts are fetched at once, each through the cache once.
     @Test func atMostThreeImagesAreFetchedAtOnce() async throws {
         try await atUserInitiatedPriority {
-            #expect(InlineImageFetch.width == 3)
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
             let gmail = FakeGmail()
-            for index in 1...7 {
-                gmail.add("m\(index)", thread: "t\(index)", minutes: index, html: html(showing: ["logo"]),
-                          attachments: [image("2", "logo")])
-            }
+            let paths = addInboxImages(to: gmail, count: 7)
+            let holds = paths.map(gmail.hold)
+            defer { holds.forEach { $0.open() } }
             let store = try MailStore.inMemory()
-            try await SyncEngine(client: gmail.client(), store: store).sync()
-            let cache = GatedCache()
+            let (engine, _) = engine(gmail, store, folder)
 
-            async let run = InlineImageFetch(store: store, cache: cache).run()
-            while await cache.waiting < 3 { await Task.yield() }
-            for _ in 0..<20 { await Task.yield() }
-            #expect(await cache.waiting == 3, "More than three fetches started before one ended")
-            await cache.open()
+            try await engine.sync()
+            // Newest first. Hold the window full, then release one to let each queued image start.
+            for hold in holds.prefix(3) { await hold.arrived() }
+            for index in 3..<holds.count {
+                holds[index - 3].open()
+                await holds[index].arrived()
+            }
+            holds.suffix(3).forEach { $0.open() }
+            await engine.waitForInlineImages()
 
-            #expect(try await run == InlineImageFetch.Result(fetched: 7, failed: 0))
-            #expect(await cache.mostInFlight == 3)
-            #expect(await cache.requests.sorted() == (1...7).map { "m\($0)/2" }.sorted())
+            #expect(InlineImageFetch.width == 3)
+            #expect(gmail.mostAttachmentsInFlight == 3)
+            #expect(attachmentCalls(gmail).sorted() == paths.sorted())
+        }
+    }
+
+    @Test func cancelStopsPrefetchFromStartingMoreGmailRequests() async throws {
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let gmail = FakeGmail()
+            let paths = addInboxImages(to: gmail, count: 7)
+            let holds = paths.prefix(3).map(gmail.hold)
+            defer { holds.forEach { $0.open() } }
+            let store = try MailStore.inMemory()
+            let (engine, _) = engine(gmail, store, folder)
+
+            try await engine.sync()
+            for hold in holds { await hold.arrived() }
+            await engine.cancel()
+            holds.forEach { $0.open() }
+            await engine.waitForInlineImages()
+
+            // Keep the store through the assertion so the queued images would still fetch if cancel missed them.
+            #expect(attachmentCalls(gmail).sorted() == paths.prefix(3).sorted())
+        }
+    }
+
+    @Test func signOutClearsTheCacheEvenWithGmailRequestsInFlight() async throws {
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let gmail = FakeGmail()
+            let paths = addInboxImages(to: gmail, count: 4)
+            let holds = paths.prefix(3).map(gmail.hold)
+            defer { holds.forEach { $0.open() } }
+            let store = try MailStore.inMemory()
+            let (engine, cache) = engine(gmail, store, folder)
+
+            try await engine.sync()
+            for hold in holds { await hold.arrived() }
+            await engine.cancel()
+            try store.eraseAll()
+            try await cache.removeAllFiles()
+            holds.forEach { $0.open() }
+            await engine.waitForInlineImages()
+
+            #expect(attachmentCalls(gmail).sorted() == paths.prefix(3).sorted())
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        }
+    }
+
+    @Test(arguments: [36, 144])
+    func prefetchChecksTheLimitOnceAndKeepsInboxImages(limit: Int) async throws {
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let gmail = FakeGmail()
+            let paths = addInboxImages(to: gmail, count: 12)
+            let store = try MailStore.inMemory()
+            let client = gmail.client()
+            // Keep the measured scope to prefetch, without the app's independent end-of-sync cache cleanup.
+            try await SyncEngine(client: client, store: store).sync()
+            let cache = AttachmentCache(folder: folder, store: store, client: client, limit: limit)
+            let scans = Mutex<[Int]>([])
+            await cache.setObserver(limitCheck: { messages in scans.withLock { $0.append(messages) } })
+
+            let result = try await InlineImageFetch(store: store, cache: cache).run()
+
+            #expect(result == InlineImageFetch.Result(fetched: 12, failed: 0))
+            #expect(attachmentCalls(gmail).sorted() == paths.sorted())
+            let bytes = (1...12).compactMap { onDisk(folder, "m\($0)", "2") }
+            #expect(bytes.count == 12)
+            #expect(bytes.reduce(0) { $0 + $1.count } == 144)
+            #expect(scans.withLock { $0 } == [limit == 36 ? 12 : 0])
         }
     }
 }
 
-/// A cache whose fetches wait until `open()`, counting how many run at once.
-private actor GatedCache: AttachmentCaching {
-    private var isOpen = false
-    private var held: [CheckedContinuation<Void, Never>] = []
-    private var inFlight = 0
-    private(set) var mostInFlight = 0
-    private(set) var requests: [String] = []
-
-    var waiting: Int { held.count }
-
-    func open() {
-        isOpen = true
-        for continuation in held { continuation.resume() }
-        held = []
+/// Adds one inline image per inbox message. Returns the attachment paths newest first, in fetch-ahead order.
+private func addInboxImages(to gmail: FakeGmail, count: Int) -> [String] {
+    (1...count).reversed().map { index in
+        gmail.add("m\(index)", thread: "t\(index)", minutes: index, html: html(showing: ["logo"]),
+                  attachments: [image("2", "logo")])
+        return "messages/m\(index)/attachments/att-2"
     }
-
-    func prefetch(messageID: String, partID: String) async throws {
-        requests.append("\(messageID)/\(partID)")
-        inFlight += 1
-        mostInFlight = max(mostInFlight, inFlight)
-        if !isOpen { await withCheckedContinuation { held.append($0) } }
-        inFlight -= 1
-    }
-
-    func file(messageID: String, partID: String) async throws -> URL { throw AttachmentError.noBytes }
-    func removeFilesOfDeletedMessages() async throws {}
-    func removeAllFiles() async throws {}
 }
