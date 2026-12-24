@@ -25,13 +25,19 @@ public enum AttachmentFileName {
     /// - a name longer than `maxBytes` is cut short before its extension.
     public static func safe(_ filename: String?, mimeType: String) -> String {
         var marksInARow = 0
-        let kept = (filename ?? "").decomposedStringWithCanonicalMapping.unicodeScalars.filter { scalar in
+        let kept = (filename ?? "").unicodeScalars.filter { scalar in
             guard joiners.contains(scalar) || !separators.contains(scalar)
                 && ![.control, .format, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
             else { return false }
-            // APFS refuses a name with more than 31 combining marks in a row (EILSEQ); keep at most 30.
-            marksInARow = scalar.properties.canonicalCombiningClass == .notReordered ? 0 : marksInARow + 1
-            return marksInARow <= 30
+            // APFS caps consecutive marks after canonical decomposition. Count what this scalar adds
+            // while preserving its original spelling in the name.
+            var nextCount = marksInARow
+            for decomposed in String(scalar).decomposedStringWithCanonicalMapping.unicodeScalars {
+                nextCount = decomposed.properties.canonicalCombiningClass == .notReordered ? 0 : nextCount + 1
+                if nextCount > 30 { return false }
+            }
+            marksInARow = nextCount
+            return true
         }
         var name = String(String.UnicodeScalarView(kept))
         repeat {
@@ -39,7 +45,7 @@ public enum AttachmentFileName {
             while name.unicodeScalars.first == "." { name.unicodeScalars.removeFirst() }
         } while name.first?.isWhitespace == true
         if name.isEmpty { name = fallback }
-        return shortened(withTypeExtension(name, mimeType: mimeType)).precomposedStringWithCanonicalMapping
+        return shortened(withTypeExtension(name, mimeType: mimeType))
     }
 
     private static let separators: Set<Unicode.Scalar> = ["/", "\\", ":"]
