@@ -168,12 +168,17 @@ extension PillarApp {
     ) -> NetworkMonitor {
         NetworkMonitor(watchPaths: watchPaths) {
             let auth = session.auth
+            var didRetryPush = false
             await auth.resume {
                 guard session.auth === auth else { return }
                 push?.retry(isSignedIn: true)
+                didRetryPush = true
                 await mail.refresh()
             }
-            if session.auth === auth, !auth.isSignedIn { push?.retry(isSignedIn: false) }
+            // An owed device registration can be retried even while the Keychain is unreadable.
+            if session.auth === auth, !didRetryPush || !auth.isSignedIn {
+                push?.retry(isSignedIn: auth.isSignedIn)
+            }
         }
     }
 
