@@ -2,6 +2,24 @@ import PillarStore
 import PillarSync
 import SwiftUI
 
+struct ThreadArchiveAction: Equatable, Sendable {
+    let auth: AuthModel
+    let mail: MailModel
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.auth === rhs.auth && lhs.mail === rhs.mail
+    }
+
+    @MainActor func callAsFunction(_ threadID: String) async throws {
+        guard let accountID = auth.mailAccountID else { throw CancellationError() }
+        try await mail.syncer.archive(threadID: threadID, accountID: accountID)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var archiveThread: ThreadArchiveAction?
+}
+
 /// One thread: its messages oldest first, each with sender, recipients, date and body (FR-20): HTML in a web view
 /// with scripts off and remote content blocked (FR-25, FR-26) and its inline images shown from the attachment cache
 /// (FR-27), plain text as text, and its attachments under it, each opened in Quick Look on a tap (FR-27). Each
@@ -17,6 +35,10 @@ struct ThreadView: View {
     /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
     /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
     @State private var previewCoversMail = false
+    @Environment(\.archiveThread) private var archiveThread
+    @Environment(\.dismiss) private var dismiss
+    @State private var archiving = false
+    @State private var archiveFailed = false
     @Environment(\.mailIsCovered) private var coveredFromAbove
 
     /// Accessibility identifiers the UI tests find these by.
@@ -74,6 +96,29 @@ struct ThreadView: View {
         .environment(\.mailIsCovered, coveredFromAbove || previewCoversMail)
         .accessibilityIdentifier(ID.view(model.threadID))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let archiveThread, model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Archive", systemImage: "archivebox") {
+                        archiving = true
+                        Task {
+                            defer { archiving = false }
+                            do {
+                                try await archiveThread(model.threadID)
+                                dismiss()
+                            } catch {
+                                archiveFailed = true
+                            }
+                        }
+                    }
+                    .disabled(archiving)
+                    .accessibilityIdentifier("thread-archive")
+                }
+            }
+        }
+        .alert("Conversation Couldn't Be Archived", isPresented: $archiveFailed) {
+            Button("OK", role: .cancel) {}
+        }
         // Opened from search, a thread out of the inbox is fetched from Gmail as it opens (decision 0070).
         .task { await model.fetchIfOutOfInbox() }
         .sheet(item: Bindable(model.opener).preview) { preview in

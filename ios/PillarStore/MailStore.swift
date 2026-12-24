@@ -305,7 +305,8 @@ public final class MailStore: Sendable {
     /// Queues an archive for the current account and takes the thread out of the inbox in the same transaction.
     /// Targets the shown messages with INBOX at the time of the action. An absent or already archived thread
     /// queues nothing.
-    public func archive(threadID: String, accountID: String) throws {
+    @discardableResult
+    public func archive(threadID: String, accountID: String) throws -> String? {
         try writer.write { db in
             let targets = try String.fetchAll(db, sql: """
                 SELECT m.id FROM \(Schema.Table.message) m
@@ -314,13 +315,14 @@ public final class MailStore: Sendable {
                 ORDER BY m.internalDate, m.id
                 """, arguments: StatementArguments([threadID, Label.inboxID])
                     + StatementArguments(ThreadSummary.hiddenLabelIDs))
-            guard !targets.isEmpty else { return }
+            guard !targets.isEmpty else { return nil }
 
+            let id = UUID().uuidString
             let ids = String(decoding: try JSONEncoder().encode(targets), as: UTF8.self)
             try db.execute(sql: """
                 INSERT INTO \(Schema.Table.outbox) (id, accountId, kind, threadId, messageIds)
                 VALUES (?, ?, 'archive', ?, ?)
-                """, arguments: [UUID().uuidString, accountID, threadID, ids])
+                """, arguments: [id, accountID, threadID, ids])
             for messageID in targets {
                 try db.execute(sql: """
                     DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ? AND labelId = ?
@@ -328,6 +330,7 @@ public final class MailStore: Sendable {
             }
             try ThreadSummary.refresh(threadID, db)
             mailWrites.withLock { $0 += 1 }
+            return id
         }
     }
 
@@ -344,6 +347,16 @@ public final class MailStore: Sendable {
                         threadID: row["threadId"],
                         messageIDs: try JSONDecoder().decode([String].self, from: Data(ids.utf8)))
                 }
+        }
+    }
+
+    /// Forgets a successfully delivered archive for this account.
+    public func acknowledgeArchive(id: String, accountID: String) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.outbox) WHERE id = ? AND accountId = ? AND kind = 'archive'
+                """, arguments: [id, accountID])
+            if db.changesCount > 0 { mailWrites.withLock { $0 += 1 } }
         }
     }
 
@@ -667,6 +680,15 @@ public final class MailStore: Sendable {
     }
 
     private func insertLabel(_ labelID: String, messageID: String, _ db: Database) throws {
+        if labelID == Label.inboxID,
+           try Bool.fetchOne(db, sql: """
+               SELECT EXISTS (
+                   SELECT 1 FROM \(Schema.Table.outbox), json_each(messageIds)
+                   WHERE kind = 'archive' AND json_each.value = ?
+               )
+               """, arguments: [messageID]) == true {
+            return
+        }
         try db.execute(sql: """
             INSERT INTO \(Schema.Table.messageLabel) (messageId, labelId) VALUES (?, ?)
             ON CONFLICT DO NOTHING

@@ -10,7 +10,16 @@ protocol MailSyncing: Sendable {
     @discardableResult func sync() async throws -> SyncEngine.Outcome
     /// Stops a running sync before its next store write.
     func cancel() async
+    func archive(threadID: String, accountID: String) async throws
 }
+
+#if DEBUG
+extension MailSyncing {
+    func archive(threadID: String, accountID: String) async throws {
+        throw CancellationError()
+    }
+}
+#endif
 
 extension SyncEngine: MailSyncing {}
 

@@ -60,6 +60,8 @@ public actor SyncEngine {
     private var currentWaiters: [Waiter] = []
     private var nextWaiters: [Waiter] = []
     private var worker: Task<Void, Never>?
+    private var archiveWorker: Task<Void, Never>?
+    private var immediateArchives: [(id: String, accountID: String)] = []
     /// The send-as refresh the last sync started, which runs beside the sync's result rather than inside it.
     private var sendAsRefresh: (id: Int, task: Task<Void, Never>)?
     private var refreshCount = 0
@@ -146,12 +148,52 @@ public actor SyncEngine {
         }
     }
 
+    /// Commits the local archive immediately and schedules its first delivery. A failed attempt stays queued.
+    public func archive(threadID: String, accountID: String) async throws {
+        guard let id = try store.archive(threadID: threadID, accountID: accountID) else { return }
+        immediateArchives.append((id, accountID))
+        if archiveWorker == nil {
+            archiveWorker = Task { await deliverNewArchives() }
+        }
+    }
+
+    private func deliverNewArchives() async {
+        while !Task.isCancelled, !immediateArchives.isEmpty {
+            let (id, accountID) = immediateArchives.removeFirst()
+            do {
+                guard let archive = try store.pendingArchives(accountID: accountID).first(where: { $0.id == id })
+                else { continue }
+                try await client.batchModify(messageIDs: archive.messageIDs, addLabelIDs: [],
+                                             removeLabelIDs: [Label.inboxID])
+                // Any running pass may have read pre-archive labels. Keep the local overlay until it finishes.
+                await worker?.value
+                try Task.checkCancellation()
+                try store.acknowledgeArchive(id: id, accountID: accountID)
+            } catch {
+                // The outbox keeps the work for replay. Report no mailbox content or IDs.
+                if !Task.isCancelled {
+                    Logger(subsystem: "dev.kylejs.pillar", category: "sync").error("archive delivery remains queued")
+                }
+            }
+        }
+        if !Task.isCancelled { archiveWorker = nil }
+    }
+
+    #if DEBUG
+    func waitForArchiveDelivery() async {
+        await archiveWorker?.value
+    }
+    #endif
+
     /// Stops the running sync before its next store write, and fails every call waiting on it with
     /// `CancellationError`. The store keeps the pages already applied, with the history id or full sync progress
     /// they stored. A `sync()` made after this starts a new pass, which continues from what the store holds. It also
     /// stops the pass that decodes stored mail again, which keeps the batches it stored (decision 0064), and the fetch
     /// ahead of inline images, which starts no more fetches (decision 0071).
     public func cancel() {
+        archiveWorker?.cancel()
+        archiveWorker = nil
+        immediateArchives.removeAll()
         sendAsRefresh?.task.cancel()
         redecode?.task.cancel()
         redecode = nil

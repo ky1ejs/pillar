@@ -611,6 +611,8 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             }
             let (status, answer): (Int, Any) = if let refusal = server.refusal {
                 (403, refusal)
+            } else if isPost, path == "messages/batchModify" {
+                (204, [:] as [String: String])
             } else if isPost {
                 (path == "messages/send" ? server.send(requestBody) : nil).map { (200, $0) }
                     ?? (400, ["error": ["code": 400, "status": "INVALID_ARGUMENT"]])

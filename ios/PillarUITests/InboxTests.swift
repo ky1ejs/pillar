@@ -55,6 +55,24 @@ final class InboxTests: XCTestCase {
         screenshot(app, "thread")
     }
 
+    @MainActor
+    func testArchiveFromThreadDetail() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let row = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+
+        let archive = app.buttons["thread-archive"]
+        XCTAssertTrue(archive.appears(within: 10))
+        screenshot(app, "archive-action")
+        archive.tap()
+
+        XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))
+        XCTAssertTrue(row.disappears(within: 10))
+        XCTAssertTrue(element(app, "inbox-row-t-news").exists)
+        screenshot(app, "archive-inbox")
+    }
+
     /// The first static text in `webView` whose label contains `text`.
     @MainActor
     private func text(in webView: XCUIElement, containing text: String) -> XCUIElement {

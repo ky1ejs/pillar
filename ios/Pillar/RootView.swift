@@ -101,6 +101,7 @@ struct MainView: View {
                     }
                 }
         }
+        .environment(\.archiveThread, ThreadArchiveAction(auth: auth, mail: mail))
         .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
         .confirmationDialog(
             DraftOffer.title(unconfirmed: mail.drafts.load()?.unconfirmed == true),

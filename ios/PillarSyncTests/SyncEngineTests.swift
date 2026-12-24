@@ -20,6 +20,48 @@ struct SyncEngineTests {
         return (gmail, store, SyncEngine(client: gmail.client(), store: store, pageSize: pageSize))
     }
 
+    @Test func archivesLocallyBeforeDeliveryAndSerializesAcknowledgements() async throws {
+        let (gmail, store, engine) = setUp()
+        _ = try await engine.sync()
+        let path = "messages/batchModify"
+        let first = gmail.hold(path)
+        defer { first.open() }
+
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await first.arrived()
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        try await engine.archive(threadID: "t2", accountID: "fixture")
+
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.messageIDs) == [["m1"], ["m2"]])
+        #expect(calls(gmail, path) == 1)
+
+        first.open()
+        await engine.waitForArchiveDelivery()
+
+        #expect(calls(gmail, path) == 2)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
+    }
+
+    @Test func anOfflineArchiveStaysQueuedAndADownstreamWriteKeepsItOutOfTheInbox() async throws {
+        let (gmail, store, engine) = setUp()
+        _ = try await engine.sync()
+        let path = "messages/batchModify"
+        gmail.dropAnswer(path)
+
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        #expect(calls(gmail, path) == 1)
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.messageIDs) == [["m1"]])
+
+        // A refresh can still return INBOX while delivery is pending. Its new message stays in the inbox.
+        gmail.add("m-new", thread: "t1", minutes: 12)
+        try await ThreadFetcher(client: gmail.client(), store: store).fetch(threadID: "t1")
+        let shown = try await store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) }
+        #expect(shown.filter { $0.labelIDs.contains(Label.inboxID) }.map(\.id) == ["m-new"])
+    }
+
     // MARK: Mail stored before the charset fixes (FR-27, PILLAR-151, decision 0064)
 
     private static let garbled = "R\u{C3}\u{A9}sum\u{C3}\u{A9} attached"

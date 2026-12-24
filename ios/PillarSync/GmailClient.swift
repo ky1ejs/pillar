@@ -226,6 +226,7 @@ public struct GmailClient: Sendable {
             } catch AccessTokenError.needsSignIn {
                 throw GmailError.needsSignIn
             }
+            try Task.checkCancellation()
             var request = URLRequest(url: url)
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")

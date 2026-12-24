@@ -283,6 +283,8 @@ final class AuthModel {
     /// The account this session is for. From the kept record, or the first account seen.
     @ObservationIgnored private var account: GoogleAccount?
 
+    var mailAccountID: String? { isSignedIn ? account?.userID : nil }
+
     @ObservationIgnored private let setup: AuthSetup
     @ObservationIgnored private let secrets: any SecretStore
     @ObservationIgnored private let onSignOut: SignOutHook
