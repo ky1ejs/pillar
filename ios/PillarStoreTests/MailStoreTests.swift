@@ -760,9 +760,10 @@ struct ArchiveOutboxTests {
 
         #expect(try store.pendingArchives(accountID: "fixture-account").isEmpty)
         #expect(try store.inboxThreadIDs() == ["t1"])
-        try store.reader.read { db in
-            #expect(try String.fetchOne(db, sql: "SELECT labelId FROM messageLabel WHERE messageId = 'm1'") == Label.inboxID)
+        let label = try store.reader.read { db in
+            try String.fetchOne(db, sql: "SELECT labelId FROM messageLabel WHERE messageId = 'm1'")
         }
+        #expect(label == Label.inboxID)
     }
 
     @Test func archiveTargetsAndOrderSurviveReopenAndEraseClearsTheAccount() throws {
