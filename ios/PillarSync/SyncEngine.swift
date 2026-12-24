@@ -61,9 +61,7 @@ public actor SyncEngine {
     private var nextWaiters: [Waiter] = []
     private var worker: Task<Void, Never>?
     private var archiveWorker: Task<Void, Never>?
-    private typealias Archive = (id: String, accountID: String, threadID: String)
-    private var immediateArchives: [Archive] = []
-    private var deliveredArchives: [Archive] = []
+    private var immediateArchives: [(id: String, accountID: String)] = []
     private var archiveReconciliation: Task<Void, Never>?
     private var syncMayWrite = false
     /// The send-as refresh the last sync started, which runs beside the sync's result rather than inside it.
@@ -155,7 +153,7 @@ public actor SyncEngine {
     /// Commits the local archive immediately and schedules its first delivery. A failed attempt stays queued.
     public func archive(threadID: String, accountID: String) async throws {
         guard let id = try store.archive(threadID: threadID, accountID: accountID) else { return }
-        immediateArchives.append((id, accountID, threadID))
+        immediateArchives.append((id, accountID))
         if archiveWorker == nil {
             archiveWorker = Task { await deliverNewArchives() }
         }
@@ -163,16 +161,15 @@ public actor SyncEngine {
 
     private func deliverNewArchives() async {
         while !Task.isCancelled, !immediateArchives.isEmpty {
-            let delivery = immediateArchives.removeFirst()
-            let (id, accountID, _) = delivery
+            let (id, accountID) = immediateArchives.removeFirst()
             do {
                 guard let archive = try store.pendingArchives(accountID: accountID).first(where: { $0.id == id })
                 else { continue }
                 try await client.batchModify(messageIDs: archive.messageIDs, addLabelIDs: [],
                                              removeLabelIDs: [Label.inboxID])
                 try Task.checkCancellation()
-                deliveredArchives.append(delivery)
-                if worker == nil { reconcileDeliveredArchives() }
+                try store.markArchiveDelivered(id: id, accountID: accountID)
+                reconcileDeliveredArchives()
             } catch {
                 // The outbox keeps the work for replay. Report no mailbox content or IDs.
                 if !Task.isCancelled {
@@ -183,37 +180,44 @@ public actor SyncEngine {
         if !Task.isCancelled { archiveWorker = nil }
     }
 
-    @discardableResult
-    private func reconcileDeliveredArchives() -> Task<Void, Never>? {
-        if archiveReconciliation == nil, !deliveredArchives.isEmpty {
-            archiveReconciliation = Task { await finishDeliveredArchives() }
-        }
-        return archiveReconciliation
+    private func reconcileDeliveredArchives() {
+        guard archiveReconciliation == nil, !syncMayWrite else { return }
+        archiveReconciliation = Task { await finishDeliveredArchives() }
     }
 
     private func finishDeliveredArchives() async {
         defer { if !Task.isCancelled { archiveReconciliation = nil } }
-        do {
-            var conflictingWrites = 0
-            while !deliveredArchives.isEmpty, conflictingWrites < 3 {
-                let delivered = deliveredArchives
-                let mark = store.writeMark()
-                let threads = try await fetchThreads(Array(Set(delivered.map(\.threadID))).sorted(), format: .full)
-                try Task.checkCancellation()
-                // A pass started during the fetch can still publish an older snapshot.
-                guard !syncMayWrite else { return }
-                let batch = try replacing(threads)
-                guard try store.reconcileArchives(delivered.map { ($0.id, $0.accountID) }, with: batch,
-                                                  ifNothingWrittenSince: mark) else {
-                    conflictingWrites += 1
-                    continue
-                }
-                conflictingWrites = 0
-                deliveredArchives.removeFirst(delivered.count)
+        let log = Logger(subsystem: "dev.kylejs.pillar", category: "sync")
+        var attempted = Set<String>()
+        while !Task.isCancelled, !syncMayWrite {
+            let archives: [(id: String, accountID: String, threadID: String)]
+            do {
+                archives = try store.deliveredArchives().filter { !attempted.contains($0.id) }
+            } catch {
+                log.error("could not read delivered archives")
+                return
             }
-        } catch {
-            if !Task.isCancelled {
-                Logger(subsystem: "dev.kylejs.pillar", category: "sync").error("archive acknowledgement remains queued")
+            guard !archives.isEmpty else { return }
+            for archive in archives {
+                attempted.insert(archive.id)
+                do {
+                    for _ in 0..<3 {
+                        try Task.checkCancellation()
+                        let mark = store.writeMark()
+                        let threads = try await fetchThreads([archive.threadID], format: .full)
+                        try Task.checkCancellation()
+                        // A pass started during the fetch can still publish an older snapshot.
+                        guard !syncMayWrite else { return }
+                        if try store.reconcileArchive(id: archive.id, accountID: archive.accountID,
+                                                      with: replacing(threads), ifNothingWrittenSince: mark) {
+                            break
+                        }
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    log.error("archive verification remains pending")
+                }
             }
         }
     }
@@ -232,7 +236,6 @@ public actor SyncEngine {
         immediateArchives.removeAll()
         archiveReconciliation?.cancel()
         archiveReconciliation = nil
-        deliveredArchives.removeAll()
         cancelSync()
     }
 
@@ -274,8 +277,7 @@ public actor SyncEngine {
             guard self.generation == generation else { return }
             // This pass may have suppressed either stale labels or a real move back to Inbox.
             syncMayWrite = false
-            await reconcileDeliveredArchives()?.value
-            guard self.generation == generation else { return }
+            reconcileDeliveredArchives()
             for waiter in currentWaiters { waiter.resume(with: result) }
             currentWaiters = nextWaiters
             nextWaiters = []

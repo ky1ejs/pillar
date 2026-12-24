@@ -349,17 +349,35 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Removes delivered overlays and publishes a fresh copy of their threads in the same transaction.
-    public func reconcileArchives(
-        _ archives: [(id: String, accountID: String)], with batch: SyncBatch, ifNothingWrittenSince mark: WriteMark
+    /// Records Gmail's acceptance before verification. The overlay still guards against stale sync writes.
+    public func markArchiveDelivered(id: String, accountID: String) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.outbox) SET kind = 'deliveredArchive'
+                WHERE id = ? AND accountId = ? AND kind = 'archive'
+                """, arguments: [id, accountID])
+        }
+    }
+
+    /// Archives that need only a fresh thread read. They must never go through mutation replay again.
+    public func deliveredArchives() throws -> [(id: String, accountID: String, threadID: String)] {
+        try reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT id, accountId, threadId FROM \(Schema.Table.outbox)
+                WHERE kind = 'deliveredArchive' ORDER BY sequence
+                """).map { ($0["id"], $0["accountId"], $0["threadId"]) }
+        }
+    }
+
+    /// Removes the delivered overlay and publishes the fresh thread in the same transaction.
+    public func reconcileArchive(
+        id: String, accountID: String, with batch: SyncBatch, ifNothingWrittenSince mark: WriteMark
     ) throws -> Bool {
         try writer.write { db in
             guard mailWrites.withLock({ $0 }) == mark.count else { return false }
-            for (id, accountID) in archives {
-                try db.execute(sql: """
-                    DELETE FROM \(Schema.Table.outbox) WHERE id = ? AND accountId = ? AND kind = 'archive'
-                    """, arguments: [id, accountID])
-            }
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.outbox) WHERE id = ? AND accountId = ? AND kind = 'deliveredArchive'
+                """, arguments: [id, accountID])
             try write(batch, db)
             return true
         }
@@ -689,7 +707,7 @@ public final class MailStore: Sendable {
            try Bool.fetchOne(db, sql: """
                SELECT EXISTS (
                    SELECT 1 FROM \(Schema.Table.outbox), json_each(messageIds)
-                   WHERE kind = 'archive' AND json_each.value = ?
+                   WHERE kind IN ('archive', 'deliveredArchive') AND json_each.value = ?
                )
                """, arguments: [messageID]) == true {
             return
