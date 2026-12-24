@@ -103,7 +103,7 @@ struct MainView: View {
         }
         .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
         .confirmationDialog(
-            "Carry on with your unsent mail?",
+            DraftOffer.title(unconfirmed: mail.drafts.load()?.unconfirmed == true),
             isPresented: Binding(get: { draftOffer != nil }, set: { if !$0 { draftOffer = nil } }),
             titleVisibility: .visible, presenting: draftOffer
         ) { offer in

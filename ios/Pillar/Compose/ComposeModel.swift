@@ -281,12 +281,13 @@ final class ComposeModel: Identifiable {
     /// Attaches the photos the photo picker returned, in order, each as its own row that shows it loading until its
     /// bytes are kept beside the draft. Send is off while any is loading. A close or Discard stops the loads, and a
     /// load that ends after one attaches nothing.
-    func attachPhotos(_ photos: [PickedPhoto]) {
-        guard isEditable, !photos.isEmpty else { return }
+    @discardableResult
+    func attachPhotos(_ photos: [PickedPhoto]) -> Task<Void, Never>? {
+        guard isEditable, !photos.isEmpty else { return nil }
         let ids = photos.map { _ in UUID() }
         loadingPhotos += ids
         let pick = UUID()
-        photoLoads[pick] = Task {
+        let task = Task {
             for (photoID, photo) in zip(ids, photos) {
                 let data = await photo.load()
                 // Closed meanwhile: `close()` has cleared the rows, and nothing may change the draft now.
@@ -301,6 +302,8 @@ final class ComposeModel: Identifiable {
             }
             photoLoads[pick] = nil
         }
+        photoLoads[pick] = task
+        return task
     }
 
     /// Says that a picked file or photo couldn't be read, so nothing was attached.

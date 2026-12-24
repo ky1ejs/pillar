@@ -440,6 +440,11 @@ struct ComposeModelTests {
     /// Decision 0062: a reply waiting behind "Carry on with your unsent mail?", or left by the dialog dismissed with
     /// no choice, builds no compose sheet, so a send-as listing landing meanwhile leaves the kept draft alone.
     /// Continue Draft then opens it, and Discard Draft opens the reply.
+    @Test func theDraftOfferDescribesAnUnknownSendOutcome() {
+        #expect(DraftOffer.title(unconfirmed: true) == "This mail may have been sent. Continue draft?")
+        #expect(DraftOffer.title(unconfirmed: false) == "Carry on with your unsent mail?")
+    }
+
     @Test func aReplyWaitingOnTheDraftOfferLeavesTheKeptDraftAlone() async throws {
         let store = try MailStore.inMemory()
         let mail = MailModel(store: store, syncer: ScriptedSyncer())

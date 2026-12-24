@@ -316,13 +316,6 @@ struct ComposeAttachmentTests {
 
     // MARK: Photos still loading
 
-    /// Waits until `photo`'s load has answered, then lets the model's main actor task take the answer.
-    private func settle(_ photo: HeldPhoto) async throws {
-        for _ in 0..<200 where !photo.answered { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(photo.answered, "The photo's load never answered")
-        try await Task.sleep(for: .milliseconds(50))
-    }
-
     /// FR-24: a new mail whose only content is a photo still loading asks before Cancel closes it.
     @Test func fr24ANewMailWithOnlyALoadingPhotoAsksBeforeClosing() throws {
         let model = try model()
@@ -339,11 +332,11 @@ struct ComposeAttachmentTests {
         let drafts = DraftStore.temporary()
         let model = try model(drafts: drafts)
         let photo = HeldPhoto(FakeGmailServer.logo)
-        model.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)])
+        let load = try #require(model.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)]))
 
         #expect(model.keepDraftNote == "A photo is still loading and won't be kept.")
         photo.release()
-        try await settle(photo)
+        await load.value
         #expect(model.keepDraftNote == nil)
         #expect(drafts.load()?.attachments.map(\.filename) == ["Photo.png"])
     }
@@ -357,7 +350,7 @@ struct ComposeAttachmentTests {
         model.to = "ada@example.com"
         let photo = HeldPhoto(FakeGmailServer.logo)
 
-        model.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)])
+        let load = try #require(model.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)]))
 
         #expect(model.loadingPhotos.count == 1)
         #expect(model.attachments.isEmpty)
@@ -367,7 +360,7 @@ struct ComposeAttachmentTests {
         #expect(model.status == .editing)
 
         photo.release()
-        try await settle(photo)
+        await load.value
 
         #expect(model.loadingPhotos.isEmpty)
         #expect(model.attachments.map(\.filename) == ["Photo.png"])
@@ -384,7 +377,7 @@ struct ComposeAttachmentTests {
         let discarded = try model(drafts: drafts)
         discarded.to = "ada@example.com"
         let photo = HeldPhoto(FakeGmailServer.logo)
-        discarded.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)])
+        let load = try #require(discarded.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)]))
 
         discarded.discard()
 
@@ -398,7 +391,7 @@ struct ComposeAttachmentTests {
         let file = try #require(next.attachments.first)
 
         photo.release()
-        try await settle(photo)
+        await load.value
         #expect(!discarded.attach(bytes, filename: "Late.txt", mimeType: "text/plain"),
                 "A discarded mail took an attachment")
 
@@ -418,11 +411,11 @@ struct ComposeAttachmentTests {
         let compose = mail.compose(nil)
         compose.to = "ada@example.com"
         let photo = HeldPhoto(FakeGmailServer.logo)
-        compose.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)])
+        let load = try #require(compose.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)]))
 
         await mail.eraseAll()
         photo.release()
-        try await settle(photo)
+        await load.value
 
         #expect(compose.isClosed)
         #expect(compose.attachments.isEmpty)
@@ -433,9 +426,9 @@ struct ComposeAttachmentTests {
     @Test func aPhotoThatCantBeLoadedSaysSo() async throws {
         let model = try model()
         let photo = HeldPhoto(nil)
-        model.attachPhotos([ComposeModel.PickedPhoto(type: .jpeg, load: photo.load)])
+        let load = try #require(model.attachPhotos([ComposeModel.PickedPhoto(type: .jpeg, load: photo.load)]))
         photo.release()
-        try await settle(photo)
+        await load.value
 
         #expect(model.loadingPhotos.isEmpty)
         #expect(model.attachments.isEmpty)
