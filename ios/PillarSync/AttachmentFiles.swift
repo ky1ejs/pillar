@@ -25,7 +25,7 @@ public enum AttachmentFileName {
     /// - a name longer than `maxBytes` is cut short before its extension.
     public static func safe(_ filename: String?, mimeType: String) -> String {
         var marksInARow = 0
-        let kept = (filename ?? "").unicodeScalars.filter { scalar in
+        let kept = (filename ?? "").decomposedStringWithCanonicalMapping.unicodeScalars.filter { scalar in
             guard joiners.contains(scalar) || !separators.contains(scalar)
                 && ![.control, .format, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
             else { return false }
@@ -39,7 +39,7 @@ public enum AttachmentFileName {
             while name.unicodeScalars.first == "." { name.unicodeScalars.removeFirst() }
         } while name.first?.isWhitespace == true
         if name.isEmpty { name = fallback }
-        return shortened(withTypeExtension(name, mimeType: mimeType))
+        return shortened(withTypeExtension(name, mimeType: mimeType)).precomposedStringWithCanonicalMapping
     }
 
     private static let separators: Set<Unicode.Scalar> = ["/", "\\", ":"]

@@ -85,6 +85,30 @@ struct InlineImageFetchTests {
         }
     }
 
+    @Test func syncFetchesNamedGenericImagesFromSrcsetAndIgnoresDataSrc() async throws {
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let gmail = FakeGmail()
+            gmail.add("m1", thread: "t1", minutes: 1, html: """
+                <img srcset="cid:logo@mail.example.com 1x"><img data-src="cid:hidden@mail.example.com">
+                <img src="cid:agenda@mail.example.com">
+                """, attachments: [
+                FakeGmail.Attachment(partID: "2", mimeType: "application/octet-stream", filename: "logo.png",
+                                     contentID: "<logo@mail.example.com>", disposition: "inline", bytes: logoBytes),
+                image("3", "hidden"),
+                FakeGmail.Attachment(partID: "4", mimeType: "application/pdf", filename: "agenda.png",
+                                     contentID: "<agenda@mail.example.com>", disposition: "attachment", bytes: pdfBytes),
+            ])
+            let store = try MailStore.inMemory()
+            let (engine, _) = engine(gmail, store, folder)
+            try await engine.sync()
+            await engine.waitForInlineImages()
+            #expect(attachmentCalls(gmail) == ["messages/m1/attachments/att-2"])
+            #expect(onDisk(folder, "m1", "2") == logoBytes)
+        }
+    }
+
     /// An inline image above 5 MB, an attachment, and an image with a Content-ID the HTML doesn't show are not
     /// fetched at sync; an inline image of exactly 5 MB is.
     @Test func largeImagesAndAttachmentsAreNotFetchedAtSync() async throws {

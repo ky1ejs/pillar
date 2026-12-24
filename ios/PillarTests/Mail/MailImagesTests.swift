@@ -98,6 +98,26 @@ struct MailImagesTests {
         #expect(try await page.text() == "Hello")
     }
 
+    @Test func aGenericPartNamedBySrcsetShowsOnlyIfItsBytesMatchTheImageType() async throws {
+        let html = "<p id='t'>Hello</p><img id='logo' srcset='cid:\(InlineFixture.contentID) 1x'>"
+        var parts = InlineFixture.parts
+        parts[0].text = html
+        parts[1].mimeType = "application/octet-stream"
+
+        let host = try ImageHost()
+        defer { host.close() }
+        let page = page(CountingCache(onDisk: ["2": logoPNG]), parts: parts)
+        host.show(page.webView)
+        try await page.load(html)
+        #expect(try await page.logoSize() == "160x48")
+        #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID) == ["3"])
+
+        let cache = CountingCache(onDisk: ["2": Data("<html>Not an image</html>".utf8)])
+        let images = MailImages(messageID: InlineFixture.messageID, parts: parts, cache: cache)
+        let url = try #require(URL(string: "cid:\(InlineFixture.contentID)"))
+        await #expect(throws: MailImages.Failure.invalidImage) { try await images.image(for: url) }
+    }
+
     /// FR-27: an inline image already on disk shows with no fetch.
     @Test func anImageOnDiskShowsWithNoFetch() async throws {
         let cache = CountingCache(onDisk: ["2": logoPNG])

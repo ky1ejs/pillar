@@ -436,7 +436,7 @@ public final class MailStore: Sendable {
     }
 
     /// The parts that may be inline images of inbox mail, for sync's fetch ahead (PILLAR-140, decision 0071): every
-    /// `image/*` part with a Content-ID, of at most `maxSize` bytes by the size the store holds, with bytes to fetch
+    /// image or named octet-stream part with a Content-ID, of at most `maxSize` bytes, with bytes to fetch
     /// (an attachment id, or bytes Gmail sent inside the message), of a message the thread shows, in a thread in the
     /// inbox. Newest message first. Whether the HTML names the part is the caller's to check
     /// (`InlineImages.shownInline(in:)`). Through GRDB's async `read`, so call it at `.userInitiated` (decision 0065).
@@ -447,7 +447,9 @@ public final class MailStore: Sendable {
                 JOIN \(Schema.Table.message) m ON m.threadId = t.id
                 JOIN \(Schema.Table.messagePart) p ON p.messageId = m.id
                 WHERE t.isInInbox = 1 AND \(ThreadSummary.shownMessageCondition(alias: "m"))
-                  AND p.contentId IS NOT NULL AND lower(p.mimeType) LIKE 'image/%' AND p.size <= ?
+                  AND p.contentId IS NOT NULL AND p.size <= ?
+                  AND (lower(p.mimeType) LIKE 'image/%'
+                    OR (lower(p.mimeType) = 'application/octet-stream' AND p.filename IS NOT NULL))
                   AND (p.attachmentId IS NOT NULL OR p.inlineData IS NOT NULL)
                 ORDER BY m.internalDate DESC, m.id, p.position
                 """, arguments: StatementArguments(ThreadSummary.hiddenLabelIDs) + [maxSize])

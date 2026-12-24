@@ -1,6 +1,8 @@
 import Foundation
+import ImageIO
 import PillarStore
 import PillarSync
+import UniformTypeIdentifiers
 import WebKit
 
 /// Where a mail's web view gets the bytes of its `cid:` images (FR-27): the message's own parts that its HTML shows
@@ -21,14 +23,23 @@ struct MailImages: Sendable {
     enum Failure: Error, Equatable {
         /// No part shown inline has the Content-ID the URL names.
         case noSuchPart
+        case invalidImage
     }
 
     /// The bytes of the part `url` names, and their MIME type. Throws `Failure.noSuchPart` for a URL that names no
     /// part, and passes on the cache's errors, such as a `URLError` when the part isn't on disk and Gmail can't be
     /// reached.
     func image(for url: URL) async throws -> (data: Data, mimeType: String) {
-        guard let part = InlineImages.part(named: url, in: parts) else { throw Failure.noSuchPart }
-        return (try await cache.contents(messageID: messageID, partID: part.partID), part.mimeType)
+        guard let part = InlineImages.part(named: url, in: parts),
+              let mimeType = InlineImages.imageMIMEType(of: part) else { throw Failure.noSuchPart }
+        let data = try await cache.contents(messageID: messageID, partID: part.partID)
+        if part.mimeType.lowercased() == "application/octet-stream" {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let identifier = CGImageSourceGetType(source) as String?,
+                  UTType(identifier)?.preferredMIMEType == mimeType
+            else { throw Failure.invalidImage }
+        }
+        return (data, mimeType)
     }
 }
 

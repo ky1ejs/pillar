@@ -47,11 +47,20 @@ struct AttachmentRow: Identifiable, Hashable, Sendable {
     /// message with none has an empty list.
     static func rows(messageID: String, parts: [MessagePart]) -> [AttachmentRow] {
         let inline = Set(InlineImages.shownInline(in: parts).map(\.partID))
+        // Compare only bytes Gmail supplied in the message. A separately fetched invite stays a row.
+        let namedInvites = Set(parts.compactMap { part -> Data? in
+            guard let filename = part.filename, (filename as NSString).pathExtension.lowercased() == "ics",
+                  ["text/calendar", "application/ics", "application/octet-stream"].contains(part.mimeType.lowercased())
+            else { return nil }
+            return part.inlineData
+        })
         return parts.filter { part in
             let isBodyText = ["text/plain", "text/html"].contains(part.mimeType.lowercased())
                 && part.filename == nil && part.attachmentID == nil
             let hasBytes = part.attachmentID != nil || part.inlineData != nil
-            return hasBytes && !isBodyText && !inline.contains(part.partID)
+            let duplicatesNamedInvite = part.mimeType.lowercased() == "text/calendar"
+                && part.filename == nil && part.attachmentID == nil && part.inlineData.map(namedInvites.contains) == true
+            return hasBytes && !isBodyText && !inline.contains(part.partID) && !duplicatesNamedInvite
         }.map { part in
             AttachmentRow(
                 messageID: messageID, partID: part.partID,

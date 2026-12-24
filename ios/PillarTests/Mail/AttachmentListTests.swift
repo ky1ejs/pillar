@@ -55,6 +55,18 @@ struct AttachmentRowTests {
         #expect(rows.map(\.systemImage) == ["photo", "doc.text", "calendar", "doc.zipper"])
     }
 
+    @Test func onlyIdenticalCalendarBytesSuppressTheUnnamedCopy() {
+        let bytes = Data("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".utf8)
+        let alternative = part("0.2", "text/calendar", inlineData: bytes)
+        let identical = part("1", "application/ics", filename: "invite.ics", inlineData: bytes)
+        let distinct = part("1", "application/ics", filename: "invite.ics", inlineData: Data(repeating: 0, count: bytes.count))
+        let onDemand = part("1", "application/ics", filename: "invite.ics", attachmentID: "a1", size: bytes.count)
+        #expect(AttachmentRow.rows(messageID: "m1", parts: [alternative, identical]).map(\.partID) == ["1"])
+        #expect(AttachmentRow.rows(messageID: "m1", parts: [alternative, distinct]).map(\.partID) == ["0.2", "1"])
+        #expect(AttachmentRow.rows(messageID: "m1", parts: [alternative, onDemand]).map(\.partID) == ["0.2", "1"])
+        #expect(AttachmentRow.rows(messageID: "m1", parts: [alternative]).map(\.filename) == ["Attachment.ics"])
+    }
+
     /// FR-27: a row names the file safely and reads its size as the Files app does.
     @Test func aRowShowsASafeNameAndAReadableSize() throws {
         let parts = [part("2", "application/octet-stream", filename: "../../report.pdf", attachmentID: "a2",
