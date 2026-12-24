@@ -87,7 +87,7 @@ final class FakeGmail: @unchecked Sendable {
     /// and a pending alias, all made up on example.com.
     private var sendAsEntries: [[String: Any]] = FakeGmail.defaultSendAs
     private var failures: [String: [(status: Int, retryAfter: String?, error: [String: Any])]] = [:]
-    private var holds: [String: Hold] = [:]
+    private var holds: [String: (skip: Int, hold: Hold)] = [:]
     private var unlisted = Set<String>()
     private var hooks: [(path: String, skip: Int, action: @Sendable () -> Void)] = []
     private var receivedMail: [Received] = []
@@ -301,7 +301,7 @@ final class FakeGmail: @unchecked Sendable {
     }
 
     /// Runs `action` once, when a call to `path` arrives after `skipping` earlier ones, before that call is answered.
-    /// The call then answers from the mailbox as `action` left it. Lets a test change the mailbox, or cancel a sync,
+    /// The call then answers from the mailbox as `action` left it. Lets a test change the mailbox
     /// at an exact point in a sync.
     func onCall(_ path: String, skipping: Int = 0, _ action: @escaping @Sendable () -> Void) {
         locked { hooks.append((path, skipping, action)) }
@@ -320,11 +320,15 @@ final class FakeGmail: @unchecked Sendable {
         }
     }
 
-    /// Holds the first call to `path` that arrives from now on: it is recorded, then waits, unanswered, until
-    /// `open()`. Lets a test act while a call is in flight, with no wait on the clock.
+    /// Holds the next call to `path`.
     func hold(_ path: String) -> Hold {
+        hold(path, skipping: 0)
+    }
+
+    /// Holds a call to `path` after `skipping` earlier ones. It is recorded, then waits unanswered until `open()`.
+    func hold(_ path: String, skipping: Int) -> Hold {
         let hold = Hold()
-        locked { holds[path] = hold }
+        locked { holds[path] = (skipping, hold) }
         return hold
     }
 
@@ -354,7 +358,13 @@ final class FakeGmail: @unchecked Sendable {
                 path: path, query: query, authorization: request.value(forHTTPHeaderField: "Authorization"),
                 method: request.httpMethod ?? "GET", body: body)
             if path.hasPrefix("settings/") { recordedSettings.append(call) } else { recorded.append(call) }
-            let hold = holds.removeValue(forKey: path)
+            let hold: Hold?
+            if let pending = holds[path], pending.skip == 0 {
+                hold = holds.removeValue(forKey: path)?.hold
+            } else {
+                holds[path]?.skip -= 1
+                hold = nil
+            }
             if var queued = failures[path], !queued.isEmpty {
                 let failure = queued.removeFirst()
                 failures[path] = queued
@@ -620,25 +630,22 @@ extension Data {
 }
 
 /// A call to the fake that waits, unanswered, until opened. See `FakeGmail.hold(_:)`.
-final class Hold: @unchecked Sendable {
-    private let released = DispatchSemaphore(value: 0)
-    private let arrivals: AsyncStream<Void>
-    private let arrival: AsyncStream<Void>.Continuation
-
-    init() { (arrivals, arrival) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1)) }
+final class Hold: Sendable {
+    private let arrival = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private let release = AsyncStream<Void>.makeStream()
 
     /// Returns once the held call has arrived at the fake.
     func arrived() async {
-        for await _ in arrivals { return }
+        for await _ in arrival.stream { return }
     }
 
     /// Lets the held call be answered. Safe to call more than once, and before the call arrives.
-    func open() { released.signal() }
+    func open() { release.continuation.finish() }
 
-    func pass() {
-        arrival.yield()
-        released.wait()
-        released.signal()
+    func waitForRelease() async {
+        arrival.continuation.yield()
+        // Only open() finishes the stream. There are no elements to consume.
+        for await _ in release.stream {}
     }
 }
 
@@ -692,9 +699,8 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         }
         if let hold {
-            // A held call waits on another thread, so the calls after it are answered meanwhile.
-            DispatchQueue.global().async {
-                hold.pass()
+            Task {
+                await hold.waitForRelease()
                 deliver()
             }
         } else {
