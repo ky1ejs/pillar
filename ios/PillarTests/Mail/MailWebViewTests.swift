@@ -739,6 +739,57 @@ struct MailWebPageTests {
         #expect(fetcher.most == 6, "\(fetcher.most) fetches at once")
     }
 
+    /// A later page gets a turn while the first page still has images waiting in WebKit.
+    @Test func aSecondPageGetsAFetchBeforeTheFirstPageDrains() async throws {
+        let fetcher = HeldImages(logoPNG)
+        defer { fetcher.answer() }
+        let slots = RemoteImageFetchSlots(limit: 1)
+        let host = try Host()
+        defer { host.close() }
+        let first = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: fetcher, fetchSlots: slots)
+        let second = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: fetcher, fetchSlots: slots)
+        host.show(first.webView)
+        let html = (0..<10).map {
+            "<img src='https://www.example.com/first-\($0).png' width='20' height='20'>"
+        }.joined()
+        let firstLoad = Task { try await first.load(html) }
+        try #require(await eventually { fetcher.started == 1 && slots.waitingPages == 1 })
+        host.show(second.webView)
+        let secondLoad = Task {
+            try await second.load("<img src='https://www.example.com/second.png' width='20' height='20'>")
+        }
+        try #require(await eventually { slots.waitingPages == 2 })
+        for started in 2...3 {
+            fetcher.answerNext()
+            try #require(await eventually { fetcher.started == started })
+        }
+        #expect(fetcher.asked.last?.lastPathComponent == "second.png")
+        #expect(fetcher.most == 1)
+        fetcher.answer()
+        try await secondLoad.value
+        try await firstLoad.value
+        #expect(fetcher.started == 11)
+    }
+
+    @Test func cancellingWaitingImagesLeavesTheOtherPageInLine() {
+        let slots = RemoteImageFetchSlots(limit: 1)
+        let first = UUID(), second = UUID()
+        let running = UUID(), cancelled = UUID(), next = UUID()
+        var starts: [UUID] = []
+        for (place, page) in [(running, first), (cancelled, first), (next, second)] {
+            slots.wait(place, on: page) {
+                starts.append(place)
+                return true
+            }
+        }
+        slots.cancelWaiting(cancelled, on: first)
+        #expect(starts == [running])
+        slots.leave(running)
+        slots.leave(running)
+        #expect(starts == [running, next])
+        slots.leave(next)
+    }
+
     /// FR-25: a mail shows before its remote images arrive. An image host that takes the connection and never
     /// answers holds up neither the mail's text nor its height.
     @Test func anImageHostThatNeverAnswersHoldsUpNothing() async throws {
@@ -1052,7 +1103,7 @@ struct MailWebPageTests {
         let (ends, ended) = AsyncStream<Bool>.makeStream()
         page.onContentProcessEnd = { ended.yield($0) }
         let (giveUps, gaveUp) = AsyncStream<Void>.makeStream()
-        let reported = Counter()
+        let reported = Reports()
         page.onGiveUp = { reported.count += 1; gaveUp.yield() }
         var nextGiveUp = giveUps.makeAsyncIterator()
         var nextEnd = ends.makeAsyncIterator()
@@ -1074,12 +1125,33 @@ struct MailWebPageTests {
         #expect(await !page.shows("Hello", tries: 20), "The mail loaded again after the cap")
     }
 
+    @Test func aLongOpenMailRegainsItsReloadBudget() async throws {
+        let host = try Host()
+        defer { host.close() }
+        var now = ContinuousClock.now
+        let page = MailWebPage(open: { _ in }, now: { now })
+        let (ends, ended) = AsyncStream<Bool>.makeStream()
+        page.onContentProcessEnd = { ended.yield($0) }
+        var next = ends.makeAsyncIterator()
+        host.show(page.webView)
+        try await page.load("<p id='t'>Hello</p>")
+        for attempt in 0..<7 {
+            if attempt == 3 { now = now.advanced(by: .seconds(300)) }
+            try page.endContentProcess()
+            try #require(await next.next() == (attempt < 6))
+            if attempt < 6 {
+                try #require(await page.shows("Hello"))
+                try #require(await eventually { !page.webView.isLoading })
+            }
+        }
+    }
+
     /// FR-27: once the reload cap is reached, the thread shows the mail's text, not a blank web view.
     @Test func aMailThatKeepsEndingTheProcessShowsAsText() async throws {
         let host = try Host()
         defer { host.close() }
         let html = "<p id='t'>Hello</p><p>Second line</p>"
-        let shownText = Counter()
+        let shownText = Reports()
         var view = MailWebView(html: html, accessibilityID: "mail-body")
         view.onFallbackShown = { shownText.texts.append($0) }
         let controller = UIHostingController(rootView: view)
@@ -1473,7 +1545,7 @@ private final class Heights {
 }
 
 @MainActor
-private final class Counter {
+private final class Reports {
     var count = 0
     var texts: [String] = []
 }
@@ -1617,15 +1689,21 @@ private final class ServedImages: RemoteImageFetching {
 /// Holds every fetch until `answer()`, then serves the same image for each, and counts how many ran at once.
 private final class HeldImages: RemoteImageFetching {
     private let bytes: Data
-    private let state = Mutex<(started: Int, open: Int, most: Int, answered: Bool,
-                               waiting: [CheckedContinuation<Void, Never>])>((0, 0, 0, false, []))
+    private let state = Mutex<(asked: [URL], open: Int, most: Int, answered: Bool,
+                               waiting: [CheckedContinuation<Void, Never>])>(([], 0, 0, false, []))
 
     init(_ bytes: Data) {
         self.bytes = bytes
     }
 
-    var started: Int { state.withLock { $0.started } }
+    var asked: [URL] { state.withLock { $0.asked } }
+    var started: Int { state.withLock { $0.asked.count } }
     var most: Int { state.withLock { $0.most } }
+
+    func answerNext() {
+        let waiting = state.withLock { $0.waiting.isEmpty ? nil : $0.waiting.removeFirst() }
+        waiting?.resume()
+    }
 
     /// Lets every held fetch, and every later one, answer.
     func answer() {
@@ -1642,7 +1720,7 @@ private final class HeldImages: RemoteImageFetching {
         -> (data: Data, mimeType: String) {
         await withCheckedContinuation { (wait: CheckedContinuation<Void, Never>) in
             let answered = state.withLock { state in
-                state.started += 1
+                state.asked.append(url)
                 state.open += 1
                 state.most = max(state.most, state.open)
                 if !state.answered { state.waiting.append(wait) }
