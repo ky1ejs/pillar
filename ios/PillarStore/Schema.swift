@@ -16,6 +16,7 @@ enum Schema {
         static let finishedSync = "finishedSync"
         static let searchIndexFill = "searchIndexFill"
         static let textRedecode = "textRedecode"
+        static let outbox = "outbox"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -29,6 +30,8 @@ enum Schema {
     static let v6 = "v6: full-text search index"
     static let v7 = "v7: search index filled after launch"
     static let v8 = "v8: mail decoded before the charset fixes is fetched again"
+
+    static let v9 = "v9: durable archive outbox"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -238,6 +241,21 @@ enum Schema {
                 INSERT INTO \(Table.textRedecode) (messageId)
                 SELECT DISTINCT messageId FROM \(Table.messagePart) WHERE text IS NOT NULL
                 """)
+        }
+
+        migrator.registerMigration(v9) { db in
+            try db.create(table: Table.outbox) { t in
+                // SQLite allocates the sequence in the writer transaction, even if calls share a timestamp.
+                t.autoIncrementedPrimaryKey("sequence")
+                t.column("id", .text).notNull().unique()
+                t.column("accountId", .text).notNull().check { length($0) > 0 }
+                t.column("kind", .text).notNull()
+                // Keep the targets even if sync deletes the cached thread or its messages before replay.
+                t.column("threadId", .text).notNull()
+                t.column("messageIds", .jsonText).notNull()
+            }
+            try db.create(index: "outbox_on_accountId_kind_sequence", on: Table.outbox,
+                          columns: ["accountId", "kind", "sequence"])
         }
 
         return migrator

@@ -13,7 +13,7 @@ struct MigrationTests {
 
             for table in [
                 "thread", "message", "messageLabel", "messagePart", "label", "syncState", "fullSyncProgress",
-                "fullSyncListedThread", "sendAs", "finishedSync",
+                "fullSyncListedThread", "sendAs", "finishedSync", "outbox",
             ] {
                 #expect(try db.tableExists(table), "missing table \(table)")
             }
@@ -704,5 +704,107 @@ struct FullSyncProgressTests {
         // The store has no raw write. An in-memory store's reader is its writer, a DatabaseQueue.
         guard let queue = store.reader as? DatabaseQueue else { Issue.record("not a queue"); return }
         try queue.write { db in try db.execute(sql: sql) }
+    }
+}
+
+@Suite(.timeLimit(.minutes(1)))
+struct ArchiveOutboxTests {
+    @Test func archiveImmediatelyLeavesInboxAndKeepsReadableMail() async throws {
+        let store = try MailStore.inMemory()
+        let accountID = "fixture-account"
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("later", thread: "t1", minutes: 5),
+            Fixtures.message("first", thread: "t1", minutes: 0, labels: [Label.inboxID, Label.unreadID]),
+            Fixtures.message("archived", thread: "t1", minutes: 1, labels: []),
+            Fixtures.message("draft", thread: "t1", minutes: 2, labels: [Label.inboxID, Label.draftID]),
+            Fixtures.message("other", thread: "t2", minutes: 3),
+        ]))
+        let mark = store.writeMark()
+        var inbox = MailStore.inbox.values(in: store.reader).makeAsyncIterator()
+        #expect(try await inbox.next()?.map(\.id) == ["t1", "t2"])
+
+        try store.archive(threadID: "t1", accountID: accountID)
+
+        #expect(try await inbox.next()?.map(\.id) == ["t2"])
+        let queued = try #require(store.pendingArchives(accountID: accountID).first)
+        #expect(queued.threadID == "t1")
+        #expect(queued.messageIDs == ["first", "later"])
+        #expect(try store.threadRows(ids: ["t1"]).first?.messageCount == 3)
+        var thread = MailStore.threadMessages(id: "t1").values(in: store.reader).makeAsyncIterator()
+        let messages = try #require(try await thread.next())
+        #expect(messages.map(\.id) == ["first", "archived", "later"])
+        #expect(messages.map { $0.message.labelIDs } == [[Label.unreadID], [], []])
+        #expect(try !store.apply(SyncBatch(), ifNothingWrittenSince: mark))
+
+        try store.archive(threadID: "t1", accountID: accountID)
+        try store.archive(threadID: "missing", accountID: accountID)
+        #expect(try store.pendingArchives(accountID: accountID) == [queued])
+    }
+
+    @Test func archiveRollsBackAfterTheOutboxInsertAndLabelRemoval() throws {
+        let url = try makeStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try MailStore(url: url)
+        try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))
+        let injector = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try injector.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER rejectArchive BEFORE UPDATE OF isInInbox ON thread WHEN NEW.isInInbox = 0
+                BEGIN SELECT RAISE(ABORT, 'injected archive failure'); END
+                """)
+        }
+
+        #expect(throws: DatabaseError.self) {
+            try store.archive(threadID: "t1", accountID: "fixture-account")
+        }
+
+        #expect(try store.pendingArchives(accountID: "fixture-account").isEmpty)
+        #expect(try store.inboxThreadIDs() == ["t1"])
+        try store.reader.read { db in
+            #expect(try String.fetchOne(db, sql: "SELECT labelId FROM messageLabel WHERE messageId = 'm1'") == Label.inboxID)
+        }
+    }
+
+    @Test func archiveTargetsAndOrderSurviveReopenAndEraseClearsTheAccount() throws {
+        let url = try makeStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let accountID = "fixture-account"
+        let otherAccountID = "other-fixture-account"
+        let beforeReopen: [QueuedArchive]
+        do {
+            let store = try MailStore(url: url)
+            try store.apply(SyncBatch(messages: [
+                Fixtures.message("m1", thread: "t1", minutes: 0),
+                Fixtures.message("m2", thread: "t2", minutes: 1),
+                Fixtures.message("m3", thread: "t3", minutes: 2),
+            ]))
+            try store.archive(threadID: "t2", accountID: accountID)
+            try store.archive(threadID: "t3", accountID: otherAccountID)
+            try store.archive(threadID: "t1", accountID: accountID)
+            // A later reply is inbox mail in its own right. The old archive keeps its own targets.
+            try store.apply(SyncBatch(messages: [Fixtures.message("new", thread: "t2", minutes: 5)]))
+            #expect(try store.inboxThreadIDs() == ["t2"])
+            try store.archive(threadID: "t2", accountID: accountID)
+            beforeReopen = try store.pendingArchives(accountID: accountID)
+        }
+
+        let reopened = try MailStore(url: url)
+        let archives = try reopened.pendingArchives(accountID: accountID)
+        #expect(archives == beforeReopen)
+        #expect(archives.map(\.threadID) == ["t2", "t1", "t2"])
+        #expect(archives.map(\.messageIDs) == [["m2"], ["m1"], ["new"]])
+        #expect(Set(archives.map(\.id)).count == 3)
+        #expect(try reopened.pendingArchives(accountID: otherAccountID).map(\.messageIDs) == [["m3"]])
+        #expect(try reopened.inboxThreadIDs().isEmpty)
+
+        try reopened.eraseAll()
+        #expect(try reopened.pendingArchives(accountID: accountID).isEmpty)
+        #expect(try reopened.pendingArchives(accountID: otherAccountID).isEmpty)
+    }
+
+    private func makeStoreURL() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appending(path: "Mail.sqlite")
     }
 }

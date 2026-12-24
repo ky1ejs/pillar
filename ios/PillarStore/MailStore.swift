@@ -3,14 +3,14 @@ import GRDB
 import Synchronization
 
 /// The app's local mail store: a SQLite database of threads, messages, labels, the Gmail history id and an
-/// unfinished full sync's progress.
+/// unfinished full sync's progress, and an outbox for offline actions.
 ///
 /// Views read it through GRDB value observations (`MailStore.inbox`, `MailStore.threadMessages(id:)`) started on
 /// `reader`. The sync engine writes it through `apply(_:)` and the other methods here, each one a
 /// single transaction. The store has no network code and no UI.
 public final class MailStore: Sendable {
     private let writer: any DatabaseWriter
-    /// How many `apply`, `replaceLabels` and `eraseAll` transactions this store has run, bumped inside each one. Read by
+    /// How many mail-changing transactions this store has run, bumped inside each one. Read by
     /// `writeMark()`, and checked by `apply(_:ifNothingWrittenSince:)` inside its own transaction.
     private let mailWrites = Mutex(0)
 
@@ -60,7 +60,7 @@ public final class MailStore: Sendable {
         try writer.write { db in try write(batch, db) }
     }
 
-    /// Where the store's mail stands: changed by every later `apply`, `replaceLabels` and `eraseAll`. See
+    /// Where the store's mail stands: changed by every later mail write. See
     /// `apply(_:ifNothingWrittenSince:)`.
     public func writeMark() -> WriteMark {
         WriteMark(count: mailWrites.withLock { $0 })
@@ -302,8 +302,53 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Deletes every thread, message, label, the history id and any unfinished full sync's progress, as on
-    /// sign-out. The next sync is a full one from the start. Safe to run more than once.
+    /// Queues an archive for the current account and takes the thread out of the inbox in the same transaction.
+    /// Targets the shown messages with INBOX at the time of the action. An absent or already archived thread
+    /// queues nothing.
+    public func archive(threadID: String, accountID: String) throws {
+        try writer.write { db in
+            let targets = try String.fetchAll(db, sql: """
+                SELECT m.id FROM \(Schema.Table.message) m
+                JOIN \(Schema.Table.messageLabel) ml ON ml.messageId = m.id
+                WHERE m.threadId = ? AND ml.labelId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+                ORDER BY m.internalDate, m.id
+                """, arguments: StatementArguments([threadID, Label.inboxID])
+                    + StatementArguments(ThreadSummary.hiddenLabelIDs))
+            guard !targets.isEmpty else { return }
+
+            let ids = String(decoding: try JSONEncoder().encode(targets), as: UTF8.self)
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.outbox) (id, accountId, kind, threadId, messageIds)
+                VALUES (?, ?, 'archive', ?, ?)
+                """, arguments: [UUID().uuidString, accountID, threadID, ids])
+            for messageID in targets {
+                try db.execute(sql: """
+                    DELETE FROM \(Schema.Table.messageLabel) WHERE messageId = ? AND labelId = ?
+                    """, arguments: [messageID, Label.inboxID])
+            }
+            try ThreadSummary.refresh(threadID, db)
+            mailWrites.withLock { $0 += 1 }
+        }
+    }
+
+    /// The current account's queued archives in enqueue order, oldest first.
+    public func pendingArchives(accountID: String) throws -> [QueuedArchive] {
+        try reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT id, threadId, messageIds FROM \(Schema.Table.outbox)
+                WHERE accountId = ? AND kind = 'archive' ORDER BY sequence
+                """, arguments: [accountID]).map { row in
+                    let ids: String = row["messageIds"]
+                    return QueuedArchive(
+                        id: row["id"],
+                        threadID: row["threadId"],
+                        messageIDs: try JSONDecoder().decode([String].self, from: Data(ids.utf8)))
+                }
+        }
+    }
+
+    /// Deletes the account's mail, outbox, history id and unfinished full sync progress, as on sign-out.
+    /// The next sync is a full one from the start. Safe to run more than once.
     public func eraseAll() throws {
         try writer.write { db in
             defer { mailWrites.withLock { $0 += 1 } }
@@ -311,7 +356,7 @@ public final class MailStore: Sendable {
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
-                Schema.Table.finishedSync, Schema.Table.textRedecode,
+                Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
