@@ -456,6 +456,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         self.html = html
         loadedAt = nil
         measuredWidth = nil
+        measurement += 1
         fitsAgain = false
         refitted = false
         webView.pageZoom = 1
@@ -481,8 +482,11 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         // never reach it.
         controller.addUserScript(WKUserScript(
             source: MailHTML.heldImages, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
-        controller.addUserScript(WKUserScript(
-            source: MailHeight.parsedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        if !checks {
+            controller.addUserScript(WKUserScript(
+                source: MailHeight.parsedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true,
+                in: .defaultClient))
+        }
         await withCheckedContinuation { continuation in
             loading.append(continuation)
             webView.loadHTMLString(MailHTML.document(html), baseURL: nil)
@@ -496,10 +500,19 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             remoteImages.release()
             return nil
         }
-        let decisions = RemoteImages.decide(RemoteImages.references(from: message.body), trackers: remoteImages.trackers)
-        return decisions.map { decision -> [String: Any] in
-            ["pixel": decision.isPixel,
-             "tokens": decision.allowed.map { url -> Any in url.map { remoteImages.token(for: $0) } ?? NSNull() }]
+        let references = RemoteImages.references(from: message.body)
+        let decisions = RemoteImages.decide(references, trackers: remoteImages.trackers)
+        return zip(references, decisions).map { reference, decision -> [String: Any] in
+            var answer: [String: Any] = [
+                "pixel": decision.isPixel,
+                "tokens": decision.allowed.map { url -> Any in url.map { remoteImages.token(for: $0) } ?? NSNull() },
+            ]
+            if case .image(_, let width?, nil, let sources) = reference.kind, width > 1, sources.isEmpty,
+               decision.allowed.count == 1, let url = decision.allowed[0],
+               let dimensions = remoteImages.knownDimensions(for: url) {
+                answer["ratio"] = "\(dimensions.width) / \(dimensions.height)"
+            }
+            return answer
         }
     }
 
@@ -621,16 +634,26 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             return
         }
         reloads += 1
-        Task { try? await show(html) }
+        Task {
+            do { try await show(html) } catch { onGiveUp?() }
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        finishLoading()
+        navigationFailed()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: any Error) {
+        navigationFailed()
+    }
+
+    private func navigationFailed() {
         finishLoading()
+        measurement += 1
+        measuredWidth = nil
+        fitsAgain = false
+        onGiveUp?()
     }
 }
 
@@ -666,13 +689,14 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 /// A message's HTML body in the thread: a web view with scripts off, https images that aren't likely tracking
 /// pixels loaded through the app, and all other remote content blocked, as tall as the mail. Shows the mail as plain text instead if the web view
 /// can't be made safe, or has stopped loading the mail after its content process ended too often.
-struct MailWebView: View {
+struct MailWebView<Footer: View>: View {
     let html: String
     let accessibilityID: String
     /// Where its `cid:` images come from (FR-27), or nil to show none.
     var images: MailImages?
     var remoteImageCache: RemoteImageCache?
-    @State private var height: CGFloat = 1
+    @ViewBuilder var footer: () -> Footer
+    @State private var height: CGFloat?
     @State private var failed = false
     #if DEBUG
     /// Tests: told the text the fallback shows when it appears. SwiftUI's `Text` has no view or accessibility
@@ -681,18 +705,37 @@ struct MailWebView: View {
     #endif
 
     var body: some View {
-        if failed {
-            let text = HTMLText.plainText(fromHTML: html)
-            Text(text)
-                .textSelection(.enabled)
-                .accessibilityIdentifier(accessibilityID)
-                #if DEBUG
-                .onAppear { onFallbackShown?(text) }
-                #endif
-        } else {
-            MailWebRepresentable(
-                html: html, accessibilityID: accessibilityID, images: images, remoteImageCache: remoteImageCache, height: $height, failed: $failed)
-                .frame(height: height)
+        VStack(alignment: .leading, spacing: 6) {
+            if failed {
+                let text = HTMLText.plainText(fromHTML: html)
+                Text(text)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier(accessibilityID)
+                    .padding(.top, 4)
+                    #if DEBUG
+                    .onAppear { onFallbackShown?(text) }
+                    #endif
+                footer()
+            } else {
+                // Start the page immediately at its real width. The first measurement sizes the web view and
+                // shows its footer together, even when the mail is still waiting for its images.
+                MailWebRepresentable(
+                    html: html, accessibilityID: accessibilityID, images: images,
+                    remoteImageCache: remoteImageCache, height: $height, failed: $failed)
+                    .frame(height: height ?? 28)
+                    .opacity(height == nil ? 0 : 1)
+                    .accessibilityHidden(height == nil)
+                    .clipShape(.rect(cornerRadius: 6))
+                    .overlay {
+                        if height == nil {
+                            Color.clear
+                                .accessibilityElement()
+                                .accessibilityLabel("Loading message")
+                        }
+                    }
+                    .padding(.top, 4)
+                if height != nil { footer() }
+            }
         }
     }
 }
@@ -702,7 +745,7 @@ private struct MailWebRepresentable: UIViewRepresentable {
     let accessibilityID: String
     let images: MailImages?
     let remoteImageCache: RemoteImageCache?
-    @Binding var height: CGFloat
+    @Binding var height: CGFloat?
     @Binding var failed: Bool
 
     func makeCoordinator() -> MailWebPage { MailWebPage(images: images, remoteImageCache: remoteImageCache) }

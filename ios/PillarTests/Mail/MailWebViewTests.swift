@@ -577,6 +577,52 @@ struct MailWebPageTests {
             """) == "160x48")
     }
 
+    @Test func aCachedWidthOnlyImageReservesItsBoxWhileAnUncachedImageIsStillLoading() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "RemoteImages-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = RemoteImageCache(folder: folder)
+        let logo = URL(string: "https://www.example.com/logo.png")!
+        let silent = try await PixelListener(answers: false)
+        defer { silent.stop() }
+        let host = try Host()
+        defer { host.close() }
+
+        // First open fills the cache through the same path as the app.
+        let first = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: ServedImages(logoPNG),
+                                remoteImageCache: cache)
+        host.show(first.webView)
+        let banner = """
+            <img id="logo" src="\(logo.absoluteString)" width="320" style="height:auto">
+            <p id="t">Next comes the text</p>
+            """
+        try await first.load(banner)
+        first.webView.removeFromSuperview()
+
+        let page = MailWebPage(open: { _ in }, remoteImageCache: cache)
+        let heights = Heights()
+        page.onHeight = { heights.last = $0 }
+        host.show(page.webView)
+        let loading = Task {
+            try await page.load(banner + "<img src='https://127.0.0.1:\(silent.port)/slow.png'>")
+        }
+        defer { loading.cancel() }
+        #expect(await eventually { silent.connections > 0 })
+        #expect(await eventually { heights.last > 96 })
+        #expect(page.webView.isLoading)
+        #expect(await page.shows("Next comes the text"))
+        #expect(try await page.evaluate("document.getElementById('logo').style.aspectRatio") == "auto 160 / 48")
+        #expect(try await page.evaluate("""
+            String(document.getElementById('logo').getBoundingClientRect().height)
+            """) == "96")
+        silent.stop()
+        _ = await loading.result
+
+        let previousGeneration = cache.generation
+        try await cache.removeAllFiles()
+        #expect(cache.knownDimensions(at: logo, generation: previousGeneration) == nil)
+        #expect(cache.knownDimensions(at: logo, generation: cache.generation) == nil)
+    }
+
     /// FR-25: the scheme task receives bytes before EOF, and only a complete response reaches disk.
     @Test(arguments: [200, 206, 204, 226])
     func remoteImageChunksReachTheSchemeBeforeCaching(status: Int) async throws {
@@ -1146,13 +1192,41 @@ struct MailWebPageTests {
         }
     }
 
+    @Test func theFooterAppearsAtTheMeasuredHeightBeforeAStalledImageFinishes() async throws {
+        let silent = try await PixelListener(answers: false)
+        defer { silent.stop() }
+        let host = try Host()
+        defer { host.close() }
+        let html = """
+            <p id="t">This text should appear at once.</p>
+            <img src="https://127.0.0.1:\(silent.port)/slow.png" width="300" height="200">
+            """
+        for _ in 0..<2 {
+            let footer = Reports()
+            let controller = UIHostingController(rootView: MailWebView(html: html, accessibilityID: "mail-body") {
+                Button("Reply") {}
+                    .onAppear { footer.count += 1 }
+            })
+            host.show(controller.view)
+            controller.view.frame.size = CGSize(width: 390, height: 600)
+            controller.view.layoutIfNeeded()
+            #expect(footer.count == 0)
+
+            let webView = try #require(await Self.webView(in: controller.view))
+            #expect(await eventually { footer.count == 1 && webView.bounds.height > 200 })
+            #expect(await webView.shows("This text should appear at once."))
+            #expect(webView.isLoading)
+            controller.view.removeFromSuperview()
+        }
+    }
+
     /// FR-27: once the reload cap is reached, the thread shows the mail's text, not a blank web view.
     @Test func aMailThatKeepsEndingTheProcessShowsAsText() async throws {
         let host = try Host()
         defer { host.close() }
         let html = "<p id='t'>Hello</p><p>Second line</p>"
         let shownText = Reports()
-        var view = MailWebView(html: html, accessibilityID: "mail-body")
+        var view = MailWebView(html: html, accessibilityID: "mail-body") { EmptyView() }
         view.onFallbackShown = { shownText.texts.append($0) }
         let controller = UIHostingController(rootView: view)
         host.show(controller.view)

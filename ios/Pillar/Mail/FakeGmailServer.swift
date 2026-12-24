@@ -212,7 +212,7 @@ final class FakeGmailServer: Sendable {
                  <!DOCTYPE html><html><head><title>Hollow Lane Gazette</title>
                  <link rel="stylesheet" href="https://news.example.com/style.css"></head>
                  <body style="font-family: -apple-system, sans-serif; padding: 12px">
-                 <img id="logo" src="cid:logo.hollow-lane@example.com" width="160" height="48"
+                 <img id="logo" src="cid:logo.hollow-lane@example.com" width="720" height="360"
                   alt="Hollow Lane Gazette">
                  <h2 style="color: #2f5d50">This week on Hollow Lane</h2>
                  <img src="https://news.example.com/pixel.png" width="1" height="1" alt="">
