@@ -84,6 +84,8 @@ struct InboxView: View {
         .autocorrectionDisabled()
         .redactNativeSearch(inProgress: search.isActive)
         .navigationTitle("Inbox")
+        // Keep the same title height as the thread so iOS can't expand a collapsed large title during the push.
+        .navigationBarTitleDisplayMode(.inline)
         // A minimized bar expands during the thread push, shifting the list beneath the transition.
         .toolbarMinimizationBehavior(.never, for: .navigationBar)
         .navigationDestination(for: ThreadRoute.self, destination: destination)

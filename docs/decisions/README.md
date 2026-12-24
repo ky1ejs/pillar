@@ -86,3 +86,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0077](0077-prefetch-checks-the-attachment-limit-once.md) | Fetch ahead checks the attachment cache eviction limit once after a pass (updates the check timing in 0058 and extends 0071) | 2026-12-24 |
 | [0078](0078-redecode-skips-permanent-message-failures.md) | Redecode skips permanent per-message failures while transient failures and cancellation keep the batch owed (partly supersedes 0064) | 2026-12-24 |
 | [0079](0079-inbox-keeps-its-navigation-bar-expanded.md) | The inbox keeps its navigation bar expanded to preserve the scroll position on opening a thread (extends 0074) | 2026-12-24 |
+| [0080](0080-inbox-and-thread-share-inline-navigation-titles.md) | Inbox and thread use inline navigation titles so iOS does not move the visible inbox while it opens a thread (extends 0079) | 2026-12-24 |
