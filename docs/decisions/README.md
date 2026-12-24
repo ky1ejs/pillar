@@ -90,3 +90,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0081](0081-store-an-immutable-outgoing-message-before-dispatch.md) | Store the full outgoing message and its identity before dispatch (supersedes 0057) | 2026-12-24 |
 | [0082](0082-archive-replay-keeps-retry-state-with-the-intent.md) | Archive replay persists backoff and parked state, and the inbox offers a retry after a permanent refusal (PILLAR-162) | 2026-12-24 |
 | [0083](0083-replay-trash-and-label-edits-by-message.md) | Target explicit messages for trash and label replay, preserving replies and cancelling unsent inverses (PILLAR-163) | 2026-12-24 |
+| [0085](0085-inbox-swipes-keep-the-touched-thread.md) | A swipe uses the existing inbox row touch recognizer to keep the thread it started on while sync reorders the inbox (PILLAR-164) | 2026-12-24 |
