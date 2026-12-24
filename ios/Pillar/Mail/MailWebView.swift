@@ -64,8 +64,8 @@ enum MailHTML {
     /// prototypes, so a mail's `id` or `name` can't stand in for anything it uses.
     static let heldImages = """
         (() => {
-          const images = Reflect.get(Document.prototype, 'images', document);
-          if (!images) { return; }
+          const images = Array.from(Reflect.get(Document.prototype, 'images', document));
+          if (!images.length) { return; }
           const attribute = (node, name) => Element.prototype.getAttribute.call(node, name);
           const pixels = (value) => {
             const match = /^\\s*(\\d+(?:\\.\\d+)?)(?:px)?\\s*$/i.exec(value || '');
@@ -79,7 +79,42 @@ enum MailHTML {
             Element.prototype.removeAttribute.call(image, 'width');
             return auto;
           };
-          for (const image of Array.from(images)) {
+          // Only plain, explicitly sized images in the body flow share a measurement pass. A nested
+          // image can depend on a table or another containing block whose size changes after a write.
+          // Inline styles or sender layout rules can also make an earlier write change the next box.
+          const canBatch = () => {
+            const body = Reflect.get(Document.prototype, 'body', document);
+            if (Document.prototype.querySelector.call(document, '[style]')) { return false; }
+            // With no inline styles, images without a height attribute get no writes, including the load hold.
+            if (!images.filter(image => attribute(image, 'height') !== null).every(image =>
+              Reflect.get(Node.prototype, 'parentNode', image) === body
+              && attribute(image, 'align') === null && attribute(image, 'hidden') === null
+              && /^[1-9][0-9]*$/.test(attribute(image, 'width'))
+              && /^[1-9][0-9]*$/.test(attribute(image, 'height'))
+            )) { return false; }
+            // A write can change selector matches (img[style] + img). Allow only paint declarations.
+            // Skip the app's own first sheet.
+            const sheets = Reflect.get(Document.prototype, 'styleSheets', document);
+            const paint = new Set([
+              'color', 'background-image', 'background-color', 'background-position', 'background-size',
+              'background-repeat', 'background-attachment', 'background-origin', 'background-clip',
+            ]);
+            for (let i = 1; i < sheets.length; i++) {
+              let rules;
+              try { rules = sheets.item(i).cssRules; } catch (error) { return false; }
+              for (const rule of Array.from(rules)) {
+                if (!(rule instanceof CSSStyleRule) || rule.cssRules?.length
+                    || !Array.from(rule.style).every(property => paint.has(property))) { return false; }
+              }
+            }
+            return true;
+          };
+          const batch = canBatch();
+          const apply = [];
+          const write = (change) => {
+            if (batch) { apply.push(change); } else { change(); }
+          };
+          for (const image of images) {
             const style = Reflect.get(HTMLElement.prototype, 'style', image);
             const computed = getComputedStyle(image);
             const inlineHeight = style.getPropertyValue('height');
@@ -90,13 +125,16 @@ enum MailHTML {
               if (!computed.aspectRatio.startsWith('auto')) { continue; }
               // Still the declared height, so no rule of the mail's sets another: it gives way to the ratio.
               const declared = Math.abs(parseFloat(computed.height) - height) < 0.5;
-              style.setProperty('aspect-ratio', width + ' / ' + height);
-              if (declared) { style.setProperty('height', 'auto'); }
+              write(() => {
+                style.setProperty('aspect-ratio', width + ' / ' + height);
+                if (declared) { style.setProperty('height', 'auto'); }
+              });
             } else if (height && !style.getPropertyValue('width') && attribute(image, 'width') === null
                        && computed.objectFit === 'fill' && autoWidth(image)) {
-              style.setProperty('object-fit', 'contain');
+              write(() => style.setProperty('object-fit', 'contain'));
             }
           }
+          for (const change of apply) { change(); }
         })()
         """
 
