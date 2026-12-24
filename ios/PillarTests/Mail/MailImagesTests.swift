@@ -99,12 +99,16 @@ struct MailImagesTests {
     }
 
     @Test(arguments: [
-        ("<img id='logo'src='CID_URL'>", true),
-        ("<img id='logo'srcset='CID_URL 1x'>", true),
-        ("<picture><source srcset='CID_URL 1x'><img id='logo'></picture>", true),
-        ("<video><source srcset='CID_URL 1x'></video><img id='logo'>", false),
+        ("<img id='logo'src='CID_URL'>", true, false),
+        ("<img id='logo'srcset='CID_URL 1x'>", true, false),
+        ("<picture><source srcset='CID_URL 1x'><img id='logo'></picture>", true, false),
+        ("<video><source srcset='CID_URL 1x'></video><img id='logo'>", false, true),
+        ("<picture><source media='not all' srcset='CID_URL 1x'><img id='logo'></picture>", false, true),
+        ("<picture><source type='text/plain' srcset='CID_URL 1x'><img id='logo'></picture>", false, true),
+        ("<textarea><img srcset='CID_URL 1x'></textarea><img id='logo'>", false, true),
+        ("<picture><source type='image/png' srcset='CID_URL 1x'><img id='logo'></picture>", true, true),
     ])
-    func webKitAndTheAttachmentListAgreeOnCIDImages(markup: String, shows: Bool) async throws {
+    func webKitLoadsCIDImagesAndKeepsConditionalAttachments(markup: String, shows: Bool, keepsRow: Bool) async throws {
         let url = "cid:\(InlineFixture.contentID)"
         let html = markup.replacingOccurrences(of: "CID_URL", with: url)
         var parts = InlineFixture.parts
@@ -120,7 +124,7 @@ struct MailImagesTests {
         #expect(try await page.logoSize() == (shows ? "160x48" : "0x0"))
         #expect(await cache.fetches == (shows ? 1 : 0))
         #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID)
-            == (shows ? ["3"] : ["2", "3"]))
+            == (keepsRow ? ["2", "3"] : ["3"]))
     }
 
     @Test func aGenericPartNamedBySrcsetShowsOnlyIfItsBytesMatchTheImageType() async throws {

@@ -5,18 +5,18 @@ import PillarSync
 import UniformTypeIdentifiers
 import WebKit
 
-/// Where a mail's web view gets the bytes of its `cid:` images (FR-27): the message's own parts that its HTML shows
-/// inline (`InlineImages.shownInline(in:)`), from the attachment cache. The cache reads a part from disk, or fetches
+/// Where a mail's web view gets the bytes of its `cid:` images (FR-27): the message's own parts that its HTML
+/// can show inline (`InlineImages.shownInline(in:)`), from the attachment cache. The cache reads a part from disk, or fetches
 /// it from Gmail once and keeps it (decision 0053). The web view itself never reaches the network for them.
 struct MailImages: Sendable {
     let messageID: String
-    /// The parts a `cid:` URL may name: only those the HTML shows inline.
+    /// The parts a `cid:` URL may name: only those the HTML can show inline.
     let parts: [MessagePart]
     let cache: any AttachmentCaching
 
     init(messageID: String, parts: [MessagePart], cache: any AttachmentCaching) {
         self.messageID = messageID
-        self.parts = InlineImages.shownInline(in: parts)
+        self.parts = InlineImages.shownInline(in: parts, includingConditionalSources: true)
         self.cache = cache
     }
 

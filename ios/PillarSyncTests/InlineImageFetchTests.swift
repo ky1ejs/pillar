@@ -96,6 +96,9 @@ struct InlineImageFetchTests {
                 <img src="cid:agenda@mail.example.com">
                 <img srcset="cid:bad-descriptor@mail.example.com garbage">
                 <video><source srcset="cid:video-source@mail.example.com 1x"></video><img>
+                <picture><source media="not all" srcset="cid:media@mail.example.com 1x"><img></picture>
+                <picture><source type="text/plain" srcset="cid:type@mail.example.com 1x"><img></picture>
+                <textarea><img srcset="cid:text@mail.example.com 1x"></textarea>
                 """, attachments: [
                 FakeGmail.Attachment(partID: "2", mimeType: "application/octet-stream", filename: "logo.png",
                                      contentID: "<logo@mail.example.com>", disposition: "inline", bytes: logoBytes),
@@ -104,6 +107,7 @@ struct InlineImageFetchTests {
                                      contentID: "<agenda@mail.example.com>", disposition: "attachment", bytes: pdfBytes),
                 image("5", "bad-descriptor"),
                 image("6", "video-source"),
+                image("7", "media"), image("8", "type"), image("9", "text"),
             ])
             let store = try MailStore.inMemory()
             let (engine, _) = engine(gmail, store, folder)

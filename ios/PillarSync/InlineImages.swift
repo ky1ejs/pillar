@@ -10,10 +10,12 @@ public enum InlineImages {
     /// The parts the message's HTML body can show inline: each image candidate with a Content-ID that a `cid:` image
     /// reference in a `text/html` body part names, in the message's order. Any other part, such as a PDF an
     /// `<a href="cid:">` links, is listed as an attachment, whatever its `Content-Disposition` says. A message with
-    /// no HTML body shows none.
-    public static func shownInline(in parts: [MessagePart]) -> [MessagePart] {
+    /// no HTML body shows none. The web view includes conditional sources so it can serve the one WebKit selects.
+    public static func shownInline(in parts: [MessagePart], includingConditionalSources: Bool = false) -> [MessagePart] {
         let bodies = parts.filter(isHTMLBody)
-        let named = Set(bodies.compactMap(\.text).flatMap(referencedContentIDs).map(normalized))
+        let named = Set(bodies.compactMap(\.text).flatMap {
+            referencedContentIDs($0, includingConditionalSources: includingConditionalSources)
+        }.map(normalized))
         guard !named.isEmpty else { return [] }
         return parts.filter { part in
             guard let contentID = part.contentID, imageMIMEType(of: part) != nil else { return false }
@@ -65,7 +67,13 @@ public enum InlineImages {
     ]
     private static let cssReference = try! NSRegularExpression(
         pattern: #"url\(\s*["']?\s*(cid:[^\s"'<>()]+)"#, options: .caseInsensitive)
-    private static let comment = try! NSRegularExpression(pattern: "<!--.*?-->", options: .dotMatchesLineSeparators)
+    // Keep complete tags and script/style blocks together so their text cannot start a text element.
+    private static let textMarkup = try! NSRegularExpression(
+        pattern: #"<!--.*?(?:-->|\z)"#
+            + #"|<(textarea|title)(?=[\x09-\x0D />])(?:[^"'<>]|"[^"]*"|'[^']*')*>.*?(?:</\1(?=[\x09-\x0D />])[^>]*>|\z)"#
+            + #"|(<(script|style)(?=[\x09-\x0D />])(?:[^"'<>]|"[^"]*"|'[^']*')*>.*?(?:</\3(?=[\x09-\x0D />])[^>]*>|\z))"#
+            + #"|(\#(tag.pattern))"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators])
     // Consume a full URL token before its descriptors, so the comma within e.g. a data URL isn't a separator.
     private static let sourceCandidate = try! NSRegularExpression(
         pattern: #"[^\x09-\x0D ,][^\x09-\x0D ]*"#)
@@ -75,9 +83,9 @@ public enum InlineImages {
         pattern: #"\A-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z"#)
 
     /// The Content-IDs named by actual attributes or CSS URLs in body markup.
-    static func referencedContentIDs(_ markup: String) -> [String] {
-        let html = comment.stringByReplacingMatches(
-            in: markup, range: NSRange(markup.startIndex..., in: markup), withTemplate: " ")
+    private static func referencedContentIDs(_ markup: String, includingConditionalSources: Bool) -> [String] {
+        let html = textMarkup.stringByReplacingMatches(
+            in: markup, range: NSRange(markup.startIndex..., in: markup), withTemplate: "$2$4 ")
         let range = NSRange(html.startIndex..., in: html)
         let styles = cssReference.matches(in: html, range: range).compactMap { match in
             value(at: 1, in: match, text: html)
@@ -102,7 +110,7 @@ public enum InlineImages {
             }
             // Sources participate only for a later sibling img with the same picture parent.
             if let parent = picture.indices.last, picture[parent].name == "picture" {
-                if name == "source" {
+                if name == "source", includingConditionalSources || !attributes.isConditional {
                     picture[parent].sources += sourceURLs(attributes.sourceSet)
                 } else if name == "img" {
                     references += picture[parent].sources
@@ -116,7 +124,7 @@ public enum InlineImages {
         return (references + styles).compactMap(contentID(fromReference:))
     }
 
-    private static func imageAttributes(in markup: String) -> (direct: [String], sourceSet: String) {
+    private static func imageAttributes(in markup: String) -> (direct: [String], sourceSet: String, isConditional: Bool) {
         var seen: Set<String> = []
         var direct: [String] = []
         var sourceSet = ""
@@ -131,7 +139,7 @@ public enum InlineImages {
                 direct.append(decoded.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }
-        return (direct, sourceSet)
+        return (direct, sourceSet, seen.contains("media") || seen.contains("type"))
     }
 
     private static func value(at group: Int, in match: NSTextCheckingResult, text: String) -> String? {
