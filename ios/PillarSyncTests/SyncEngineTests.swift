@@ -171,14 +171,61 @@ struct SyncEngineTests {
         }
     }
 
+    /// A malformed body or permanent refusal affects only that message, including across batch boundaries.
+    @Test(arguments: [200, 400, 403])
+    func aPermanentRedecodeFailureDoesNotBlockLaterMessages(status: Int) async throws {
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let store = try await legacyStore([
+                ("t1", "m1", false), ("t2", "m2", false), ("t3", "m3", false),
+            ], in: folder)
+            let gmail = FakeGmail()
+            for id in 1...3 { addLegacy(gmail, "m\(id)", thread: "t\(id)", minutes: id, inInbox: false) }
+            // A 200 error object is not a message and exercises invalidResponse.
+            gmail.fail("messages/m1", with: Array(repeating: status, count: 10))
+            let engine = SyncEngine(client: gmail.client(), store: store, redecodeBatchSize: 2)
+            #expect(try await engine.sync() == .full)
+            await engine.waitForRedecode()
+            #expect(try ["m1", "m2", "m3"].map { try text(store, $0) } == [Self.garbled, Self.fixed, Self.fixed])
+            #expect(try await store.messagesToRedecode(limit: 10).isEmpty)
+            try await engine.redecodeStoredText()
+            #expect(calls(gmail, "messages/m1") == 1)
+        }
+    }
+
+    /// Exhausted transient errors and expired sign-in leave the whole batch owed for the next pass.
+    @Test(arguments: [401, 429, 500, 403])
+    func aTransientRedecodeFailureKeepsItsBatch(status: Int) async throws {
+        try await atUserInitiatedPriority {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let store = try await legacyStore([("t1", "m1", false), ("t2", "m2", false)], in: folder)
+            let gmail = FakeGmail()
+            for id in 1...2 { addLegacy(gmail, "m\(id)", thread: "t\(id)", minutes: id, inInbox: false) }
+            let attempts = status == 401 ? 1 : 5
+            gmail.fail("messages/m1", with: Array(repeating: status, count: attempts),
+                       reason: status == 403 ? "rateLimitExceeded" : nil)
+            let engine = SyncEngine(client: gmail.client(), store: store)
+            #expect(try await engine.sync() == .full)
+            await engine.waitForRedecode()
+            #expect(calls(gmail, "messages/m1") == attempts)
+            #expect(try ["m1", "m2"].map { try text(store, $0) } == [Self.garbled, Self.garbled])
+            #expect(try await store.messagesToRedecode(limit: 10) == ["m1", "m2"])
+            try await engine.redecodeStoredText()
+            #expect(try ["m1", "m2"].map { try text(store, $0) } == [Self.fixed, Self.fixed])
+        }
+    }
+
     /// Sign-out's `cancel()` stops the pass: a batch whose fetch was in flight stores nothing.
     @Test func cancelStopsThePass() async throws {
         try await atUserInitiatedPriority {
             let folder = try temporaryFolder()
             defer { try? FileManager.default.removeItem(at: folder) }
-            let store = try await legacyStore([("t2", "m2", false)], in: folder)
+            let store = try await legacyStore([("t1", "m1", false), ("t2", "m2", false)], in: folder)
             let gmail = FakeGmail()
             addLegacy(gmail, "m2", thread: "t2", minutes: 2, inInbox: false)
+            gmail.fail("messages/m1", with: [400])
             let fetch = gmail.hold("messages/m2")
             let engine = SyncEngine(client: gmail.client(), store: store)
 
@@ -188,6 +235,7 @@ struct SyncEngineTests {
             fetch.open()
             await engine.waitForRedecode()
             #expect(try text(store, "m2") == Self.garbled)
+            #expect(try await store.messagesToRedecode(limit: 10) == ["m1", "m2"])
         }
     }
 
@@ -215,7 +263,8 @@ struct SyncEngineTests {
     private func cancelling(_ engine: SyncEngine) -> @Sendable () -> Void {
         {
             let done = DispatchSemaphore(value: 0)
-            Task {
+            // The URL-loading thread can run at user-initiated priority; its cancellation must too.
+            Task(priority: .userInitiated) {
                 await engine.cancel()
                 done.signal()
             }

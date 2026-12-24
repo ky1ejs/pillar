@@ -546,7 +546,8 @@ public actor SyncEngine {
     /// nothing until the full sync v8 owes has finished: that sync stores the inbox's mail afresh, so each message is
     /// fetched again once, by the sync or by this pass. Works in batches of `redecodeBatchSize`, each stored in one
     /// transaction that takes its messages off the list, so a pass cut short, or one that fails on the network,
-    /// carries on with the messages still listed at the next call. A message Gmail answers 404 for is left as it is.
+    /// carries on with the messages still listed at the next call. A permanent per-message failure leaves its
+    /// stored body as it is and takes it off the list; transient failures and sign-in errors keep the batch owed.
     /// The engine starts it in the background after each sync (`startRedecode`); `cancel()` stops it.
     func redecodeStoredText() async throws {
         while true {
@@ -554,7 +555,17 @@ public actor SyncEngine {
             if ids.isEmpty { return }
             let client = client
             let fetched = try await fetchEach(ids) { id in
-                try await ignoringNotFound { try await client.message(id: id) }
+                do {
+                    return try await client.message(id: id)
+                } catch GmailError.notFound {
+                    return nil
+                } catch GmailError.invalidResponse {
+                    return nil
+                } catch let GmailError.http(status, reason)
+                    where (400..<500).contains(status) && status != 401 && status != 429
+                        && reason?.kind != .rateLimited {
+                    return nil
+                }
             }
             try Task.checkCancellation()
             try await store.applyRedecoded(
