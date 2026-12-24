@@ -44,6 +44,8 @@ import Synchronization
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable, CaseIterable {
         case fixture, arriving, archived, held, empty, offline
+        /// A verified custom address whose empty name inherits the primary send-as name.
+        case inheritedSenderName = "inherited-sender-name"
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
         case reorderingHeld = "reordering-held"
@@ -278,7 +280,7 @@ final class FakeGmailServer: Sendable {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
-        case .fixture, .held, .historyFailureHeld: return Self.mailbox + sentMail
+        case .fixture, .inheritedSenderName, .held, .historyFailureHeld: return Self.mailbox + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }
@@ -351,7 +353,7 @@ final class FakeGmailServer: Sendable {
             // A primary address, an accepted alias and a pending one: the picker lists the first two only.
             return ["sendAs": [
                 ["sendAsEmail": "sam@example.com", "displayName": "Sam Tester", "isPrimary": true, "isDefault": true],
-                ["sendAsEmail": "sam.alias@example.com", "displayName": "Sam at Work", "isDefault": false,
+                ["sendAsEmail": "sam.alias@example.com", "displayName": mode == .inheritedSenderName ? "" : "Sam at Work", "isDefault": false,
                  "verificationStatus": "accepted"],
                 ["sendAsEmail": "sam.pending@example.com", "displayName": "Sam Pending", "isDefault": false,
                  "verificationStatus": "pending"],
