@@ -102,6 +102,11 @@ struct PillarApp: App {
                 // Outside the `id` above, so a report being written survives a UI test's scenario switch. Shake and
                 // screenshot open it behind a "Found a bug?" bar; Settings opens it from a button. No photo library
                 // and no speech engine, so Bugger needs no permission from the reporter.
+                #if DEBUG
+                .background {
+                    if uiTestScenarios != nil { UITestReportTrigger() }
+                }
+                #endif
                 .buggerReporting(
                     bugger ?? .onDevice,
                     isEnabled: bugger != nil,

@@ -1,4 +1,5 @@
 #if DEBUG
+import Bugger
 import CoreFoundation
 import Observation
 import SwiftUI
@@ -30,6 +31,8 @@ final class UITestScenarios {
     static let scenarioPrefix = "dev.kylejs.pillar.ui-tests.scenario."
     static let labelID = "ui-test-scenario"
     static let releaseName = "dev.kylejs.pillar.ui-tests.release-gmail"
+    static let reportName = "dev.kylejs.pillar.ui-tests.report"
+    static let reportRequested = Notification.Name(reportName)
     static let quitName = "dev.kylejs.pillar.ui-tests.quit"
     static let keepStore = "keep-store"
 
@@ -108,6 +111,10 @@ final class UITestScenarios {
             FakeGmailServer.releaseHeldAnswers()
             return
         }
+        if name == Self.reportName {
+            NotificationCenter.default.post(name: Self.reportRequested, object: nil)
+            return
+        }
         if name == Self.quitName { exit(0) }
         guard name.hasPrefix(Self.scenarioPrefix) else { return }
         let scenario = String(name.dropFirst(Self.scenarioPrefix.count))
@@ -128,7 +135,7 @@ final class UITestScenarios {
     private func observe() {
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let observer = Unmanaged.passUnretained(self).toOpaque()
-        for name in Self.scenarios.map({ Self.scenarioPrefix + $0 }) + [Self.releaseName, Self.quitName] {
+        for name in Self.scenarios.map({ Self.scenarioPrefix + $0 }) + [Self.releaseName, Self.quitName, Self.reportName] {
             CFNotificationCenterAddObserver(
                 center,
                 observer,
@@ -142,6 +149,17 @@ final class UITestScenarios {
                 nil,
                 .deliverImmediately
             )
+        }
+    }
+}
+
+/// Opens Bugger in place so the test can capture a focused field without touching it.
+struct UITestReportTrigger: View {
+    @Environment(\.buggerReport) private var report
+
+    var body: some View {
+        Color.clear.onReceive(NotificationCenter.default.publisher(for: UITestScenarios.reportRequested)) { _ in
+            report?()
         }
     }
 }

@@ -14,21 +14,52 @@ final class SearchTests: XCTestCase {
 
     @MainActor
     private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attach(app.screenshot(), named: name)
+    }
+
+    @MainActor
+    private func attach(_ screenshot: XCUIScreenshot, named name: String) {
+        let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
 
-    /// Focuses the search field and types `text` into it, replacing what it held.
+    @MainActor
+    private func openSearch(_ app: XCUIApplication) -> XCUIElement {
+        let field = app.searchFields.firstMatch
+        let keyboard = app.keyboards.firstMatch
+        if !keyboard.exists {
+            let button = app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch
+            if button.exists {
+                button.tap()
+            } else {
+                XCTAssertTrue(field.appears(within: 5), "No native search control")
+                field.tap()
+            }
+        }
+        XCTAssertTrue(field.appears(within: 5), "No native search field")
+        XCTAssertTrue(keyboard.appears(within: 5), "Search didn't open the keyboard")
+        return field
+    }
+
+    /// Focuses the native search field and types `text` into it, replacing what it held.
     @MainActor
     private func search(_ app: XCUIApplication, for text: String) {
-        let field = app.textFields["search-field"]
-        XCTAssertTrue(field.appears(within: 10), "No search field")
-        field.tap()
-        let clear = app.buttons["search-clear"]
+        let field = openSearch(app)
+        let clear = app.buttons["Clear text"]
         if clear.exists { clear.tap() }
         field.typeText(text)
+    }
+
+    @MainActor
+    private func closeSearch(_ app: XCUIApplication) {
+        let close = app.buttons["close"]
+        XCTAssertTrue(close.holds(NSPredicate(format: "hittable == true"), within: 5), "No hittable search close button")
+        close.tap()
+        // The inbox rows return before the native field finishes its dismissal.
+        XCTAssertTrue(close.disappears(within: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 5))
     }
 
     @MainActor
@@ -73,6 +104,9 @@ final class SearchTests: XCTestCase {
         // sync's history replay archives it.
         XCTAssertTrue(element(app, "inbox-row-t-trip").disappears(within: 15), "The thread wasn't archived")
 
+        screenshot(app, "search-idle")
+        _ = openSearch(app)
+        screenshot(app, "search-active")
         search(app, for: "tulip")
         let garden = element(app, "search-row-t-garden")
         XCTAssertTrue(garden.appears(within: 10), "The inbox thread wasn't found")
@@ -84,7 +118,7 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(element(app, "message-body-m-garden-1").appears(within: 10))
         back(app)
         XCTAssertTrue(garden.appears(within: 10), "Back didn't return to the results")
-        XCTAssertEqual(app.textFields["search-field"].value as? String, "tulip", "The search text changed")
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "tulip", "The search text changed")
 
         // FR-28: the archived thread matches, but the default search is over the inbox only.
         search(app, for: "coast")
@@ -106,11 +140,71 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(trip.appears(within: 10), "Back didn't return to the All Mail results")
 
         // A new session starts with the switch off.
-        app.buttons["search-cancel"].tap()
+        closeSearch(app)
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "Cancel didn't show the inbox again")
         search(app, for: "coast")
         XCTAssertTrue(element(app, "search-no-results").appears(within: 10), "The new session kept All Mail on")
         XCTAssertEqual(allMail(app).value as? String, "0", "All Mail was remembered")
+    }
+
+    @MainActor
+    func testReportsRedactFocusedSearchAndItsResult() throws {
+        try checkSearchReport(query: "lunch", contentID: "search-row-t-lunch", captureName: "results", hasResult: true)
+    }
+
+    @MainActor
+    func testReportsRedactFocusedSearchWhenNothingMatches() throws {
+        try checkSearchReport(query: "zeppelin", contentID: "search-no-results", captureName: "no-results", hasResult: false)
+    }
+
+    /// Check the report attachment against the on-screen positions of the native field and, if present, the result.
+    @MainActor
+    private func checkSearchReport(query: String, contentID: String, captureName: String, hasResult: Bool) throws {
+        let app = SharedApp.launch(auth: "signed-in", gmail: "fixture")
+        defer { SharedApp.endLaunch() }
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15))
+        search(app, for: query)
+        let content = element(app, contentID)
+        XCTAssertTrue(content.appears(within: 10))
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.isHittable)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertEqual(field.value as? String, query)
+        let appFrame = app.frame
+        let regions = hasResult ? [("query", field.frame), ("result", content.frame)] : [("query", field.frame)]
+        let source = app.screenshot()
+        attach(source, named: "bugger-source-\(captureName)")
+        let sourceImage = try XCTUnwrap(source.image.cgImage)
+
+        SharedApp.report()
+        XCTAssertTrue(app.textViews.firstMatch.appears(within: 10), "Bugger didn't open")
+        let thumbnail = try XCTUnwrap(app.snapshot().thumbnailFrame(width: 120, height: 180))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: thumbnail.midX, dy: thumbnail.midY)).tap()
+        XCTAssertTrue(app.navigationBars["Annotate"].appears(within: 10))
+        let image = try XCTUnwrap(app.images.allElementsBoundByIndex.first { $0.frame.width > 200 })
+        let shot = image.screenshot()
+        attach(shot, named: "bugger-attachment-\(captureName)")
+        let reportImage = try XCTUnwrap(shot.image.cgImage)
+        XCTAssertEqual(Double(reportImage.width) / Double(reportImage.height),
+                       Double(sourceImage.width) / Double(sourceImage.height), accuracy: 0.01)
+        for (name, region) in regions {
+            XCTAssertLessThan(try blackCoverage(in: sourceImage, of: region, on: appFrame), 0.9,
+                              "The original \(name) region must visibly differ from the redacted one")
+            XCTAssertGreaterThan(try blackCoverage(in: reportImage, of: region, on: appFrame), 0.98,
+                                 "Bugger left the \(name) region visible in the \(captureName) attachment")
+        }
+    }
+
+    /// The annotation view scales the whole scene to fit. Map the original element frame onto its image.
+    private func blackCoverage(in image: CGImage, of region: CGRect, on screen: CGRect) throws -> Double {
+        XCTAssertFalse(region.isEmpty)
+        XCTAssertTrue(screen.contains(region), "The region must be visible when reporting")
+        let x = CGFloat(image.width) / screen.width, y = CGFloat(image.height) / screen.height
+        let rect = CGRect(x: (region.minX - screen.minX) * x, y: (region.minY - screen.minY) * y,
+                          width: region.width * x, height: region.height * y).insetBy(dx: 4, dy: 4)
+        let crop = try XCTUnwrap(image.cropping(to: rect))
+        return try XCTUnwrap(BlackBars.coverage(in: crop))
     }
 
     /// Clearing the text shows the inbox again.
@@ -121,7 +215,7 @@ final class SearchTests: XCTestCase {
         search(app, for: "lunch")
         XCTAssertTrue(element(app, "search-row-t-lunch").appears(within: 10), "The lunch thread wasn't found")
         XCTAssertFalse(element(app, "search-row-t-garden").exists, "A thread that doesn't match is listed")
-        app.buttons["search-clear"].tap()
+        app.buttons["Clear text"].tap()
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "Clearing didn't show the inbox")
         XCTAssertFalse(element(app, "search-results").exists)
     }
@@ -173,7 +267,7 @@ final class SearchTests: XCTestCase {
         back(app)
         XCTAssertTrue(row.appears(within: 10), "Back didn't return to the results")
 
-        app.buttons["search-cancel"].tap()
+        closeSearch(app)
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "Cancel didn't show the inbox again")
         XCTAssertFalse(element(app, "inbox-row-t-pottery").exists, "The fetched thread entered the inbox")
     }

@@ -77,6 +77,15 @@ enum BlackBars {
     /// The longest run of black pixels along one row of `image`, as a share of its width.
     static func longestRun(in image: UIImage) -> Double? {
         guard let cgImage = image.cgImage else { return nil }
+        return measure(cgImage)?.longestRun
+    }
+
+    /// The share of pixels Bugger covered in a crop of its report attachment.
+    static func coverage(in image: CGImage) -> Double? {
+        measure(image)?.coverage
+    }
+
+    private static func measure(_ cgImage: CGImage) -> (longestRun: Double, coverage: Double)? {
         let width = cgImage.width, height = cgImage.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         // Draw inside `withUnsafeMutableBytes`: the pointer is valid for the whole draw, not just the `CGContext` call.
@@ -89,20 +98,21 @@ enum BlackBars {
             return true
         }
         guard drawn else { return nil }
-        var longest = 0
+        var longest = 0, black = 0
         for y in 0..<height {
             var run = 0
             for x in 0..<width {
                 let i = (y * width + x) * 4
                 if pixels[i] < 8, pixels[i + 1] < 8, pixels[i + 2] < 8 {
                     run += 1
+                    black += 1
                     longest = max(longest, run)
                 } else {
                     run = 0
                 }
             }
         }
-        return Double(longest) / Double(width)
+        return (Double(longest) / Double(width), Double(black) / Double(width * height))
     }
 }
 

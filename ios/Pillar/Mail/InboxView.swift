@@ -22,6 +22,7 @@ struct InboxView: View {
     /// Opens the compose sheet on a Reply, Reply All or Forward of a message in an open thread.
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
     @State private var launchToInbox = ""
+    @FocusState private var searchFieldFocused: Bool
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -37,8 +38,9 @@ struct InboxView: View {
     }
 
     var body: some View {
-        // A container rather than a Group, whose modifiers would go to each branch: one field for both, so it keeps
-        // its focus as the results replace the inbox.
+        @Bindable var search = mail.search
+
+        // One search presentation across the list and the results it replaces.
         ZStack {
             if mail.search.showsResults {
                 SearchResultsView(search: mail.search)
@@ -46,7 +48,27 @@ struct InboxView: View {
                 inbox
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { SearchField(search: mail.search) }
+        .searchFocused($searchFieldFocused)
+        .onChange(of: searchFieldFocused) { search.setEditing(searchFieldFocused) }
+        .searchable(
+            text: $search.text,
+            isPresented: Binding(
+                get: { search.isActive },
+                set: { presented in
+                    if presented {
+                        search.setEditing(true)
+                    } else {
+                        searchFieldFocused = false
+                        search.end()
+                    }
+                }
+            ),
+            placement: .automatic,
+            prompt: "Search"
+        )
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .redactNativeSearch(inProgress: search.isActive)
         .navigationTitle("Inbox")
         .navigationDestination(for: ThreadRoute.self) { route in
             ThreadView(

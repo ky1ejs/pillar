@@ -12,6 +12,7 @@ enum SharedApp {
     static let scenarioPrefix = "dev.kylejs.pillar.ui-tests.scenario."
     static let labelID = "ui-test-scenario"
     static let releaseName = "dev.kylejs.pillar.ui-tests.release-gmail"
+    static let reportName = "dev.kylejs.pillar.ui-tests.report"
     static let quitName = "dev.kylejs.pillar.ui-tests.quit"
 
     private static var app: XCUIApplication?
@@ -61,6 +62,11 @@ enum SharedApp {
     /// Lets the fake Gmail's held answers go (its `held` and `arriving-held` modes), and every later one at once.
     static func releaseGmail() {
         post(releaseName)
+    }
+
+    /// Opens Bugger without tapping anything that could change the captured UI.
+    static func report() {
+        post(reportName)
     }
 
     /// Ends the running app: it quits when asked, which is quicker than XCTest's `terminate()`. Falls back to
