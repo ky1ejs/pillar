@@ -71,6 +71,9 @@ struct MailSenderTests {
         let store = try Self.store()
         let sent = try await Self.sender(gmail, store: store).send(mail, threadID: nil)
 
+        #expect(try store.outgoingOutcome(draftID: mail.draftID) == .delivered)
+        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == Data())
+        try store.removeSettledOutgoingSends(keeping: nil)
         #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
         #expect(sent == SentMail(messageID: "sent-1", threadID: "t-sent-1", fromCheck: .matches))
         #expect(gmail.calls.map(\.path) == ["messages/send", "messages/sent-1"])
@@ -225,6 +228,9 @@ struct MailSenderTests {
 
         await #expect(throws: SendError.noConnection) { try await sender.send(Self.mail(), threadID: nil) }
         #expect(gmail.calls.isEmpty && gmail.received.isEmpty)
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .refused)
+        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == Data())
+        try store.removeSettledOutgoingSends(keeping: nil)
         #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
     }
 
@@ -248,7 +254,8 @@ struct MailSenderTests {
             try await Self.sender(offline, store: store).send(Self.mail(), threadID: nil)
         }
         #expect(offline.calls.isEmpty && offline.received.isEmpty)
-        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT refused FROM outgoingSend") } == 1)
+        #expect(throws: DatabaseError.self) { try store.removeSettledOutgoingSends(keeping: nil) }
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .refused)
         try await injector.write { try $0.execute(sql: "DROP TRIGGER rejectSendDeletion") }
 
         let reopened = try MailStore(url: url)
@@ -260,6 +267,8 @@ struct MailSenderTests {
         #expect(online.calls.map(\.path) == ["messages/send", "messages/sent-1"])
         let sent = try #require(online.received.first)
         #expect(try ParsedEntity(sent.raw).header("Subject") == edited.subject)
+        #expect(try reopened.outgoingOutcome(draftID: Self.draftID) == .delivered)
+        try reopened.removeSettledOutgoingSends(keeping: nil)
         #expect(try await reopened.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
     }
 

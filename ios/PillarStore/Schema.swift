@@ -35,6 +35,7 @@ enum Schema {
     static let v9 = "v9: durable archive outbox"
     static let v10 = "v10: durable outgoing mail"
     static let v11 = "v11: refuse outgoing mail"
+    static let v12 = "v12: settle outgoing mail"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -276,6 +277,11 @@ enum Schema {
             try db.alter(table: Table.outgoingSend) { t in
                 t.add(column: "refused", .boolean).notNull().defaults(to: false)
             }
+        }
+
+        migrator.registerMigration(v12) { db in
+            try db.execute(sql: "ALTER TABLE \(Table.outgoingSend) RENAME COLUMN refused TO outcome")
+            try db.execute(sql: "UPDATE \(Table.outgoingSend) SET mime = X'' WHERE outcome = 1")
         }
 
         return migrator

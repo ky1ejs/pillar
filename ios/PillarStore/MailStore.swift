@@ -401,28 +401,51 @@ public final class MailStore: Sendable {
                 INSERT INTO \(Schema.Table.outgoingSend) (draftId, messageId, threadId, mime)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT (draftId) DO UPDATE SET
-                    messageId = excluded.messageId, threadId = excluded.threadId, mime = excluded.mime, refused = 0
-                WHERE refused = 1
+                    messageId = excluded.messageId, threadId = excluded.threadId, mime = excluded.mime, outcome = 0
+                WHERE outcome = 1
                 """, arguments: [draftID.uuidString, messageID, threadID, mime])
             return db.changesCount == 1
         }
     }
 
-    /// Removes an outgoing snapshot after the send settles or the user explicitly discards it.
-    public func deleteOutgoingSend(draftID: UUID, session: Int? = nil) throws {
+    /// Removes an outgoing snapshot when the user explicitly discards its draft.
+    public func deleteOutgoingSend(draftID: UUID) throws {
         try writer.write { db in
-            if let session, outgoingSession.withLock({ $0 }) != session { return }
             try db.execute(sql: "DELETE FROM \(Schema.Table.outgoingSend) WHERE draftId = ?",
                            arguments: [draftID.uuidString])
         }
     }
 
-    /// Records a definite refusal when deleting its snapshot failed. A manual retry can replace these bytes.
-    public func markOutgoingSendRefused(draftID: UUID, session: Int) throws {
+    public enum OutgoingOutcome: Int, Sendable {
+        case pending = 0
+        case refused = 1
+        case delivered = 2
+    }
+
+    /// Commits the outcome and releases the snapshot bytes together. Only a refused attempt can be replaced.
+    public func settleOutgoingSend(draftID: UUID, outcome: OutgoingOutcome, session: Int) throws {
         try writer.write { db in
             guard outgoingSession.withLock({ $0 }) == session else { return }
-            try db.execute(sql: "UPDATE \(Schema.Table.outgoingSend) SET refused = 1 WHERE draftId = ?",
-                           arguments: [draftID.uuidString])
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.outgoingSend) SET outcome = ?, mime = X'' WHERE draftId = ? AND outcome = 0
+                """, arguments: [outcome.rawValue, draftID.uuidString])
+        }
+    }
+
+    /// The durable state of this draft’s send, or nil if it has no snapshot.
+    public func outgoingOutcome(draftID: UUID) throws -> OutgoingOutcome? {
+        try reader.read { db in
+            try Int.fetchOne(db, sql: "SELECT outcome FROM \(Schema.Table.outgoingSend) WHERE draftId = ?",
+                             arguments: [draftID.uuidString]).flatMap(OutgoingOutcome.init(rawValue:))
+        }
+    }
+
+    /// Releases settled records after their draft is gone. Keep the current draft's result for crash recovery.
+    public func removeSettledOutgoingSends(keeping draftID: UUID?) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.outgoingSend) WHERE outcome IN (1, 2) AND draftId IS NOT ?
+                """, arguments: [draftID?.uuidString])
         }
     }
 

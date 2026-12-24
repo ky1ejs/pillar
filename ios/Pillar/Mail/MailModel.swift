@@ -93,6 +93,7 @@ final class MailModel {
         self.threadFetcher = threadFetcher
         search = SearchModel(searcher: StoredMailSearch(store: store), gmail: gmailSearch)
         hasSynced = (try? store.hasSynced()) ?? false
+        drafts.recoverOutgoingSends(in: store)
         // Immediate: the first value is read here, so a launch with cached mail shows it on its first frame.
         observation = MailStore.inbox.start(
             in: store.reader, scheduling: .immediate,
@@ -191,6 +192,7 @@ final class MailModel {
 
     /// Syncs, for pull to refresh, a foreground and the inbox's first appearance. Returns when the sync ends.
     func refresh() async {
+        drafts.recoverOutgoingSends(in: store)
         syncsRunning += 1
         defer { syncsRunning -= 1 }
         do {

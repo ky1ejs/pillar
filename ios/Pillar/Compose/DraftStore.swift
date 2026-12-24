@@ -160,8 +160,40 @@ struct DraftStore: Sendable {
 
     /// The kept draft, or nil when there is none or its file can't be read.
     func load() -> Draft? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(Draft.self, from: data)
+        try? readDraft()
+    }
+
+    /// The draft to offer, taking a durable Gmail result into account if Compose was interrupted.
+    func load(in store: MailStore) -> Draft? {
+        guard var draft = load() else { return nil }
+        switch try? store.outgoingOutcome(draftID: draft.id) {
+        case .delivered: return nil
+        case .refused: draft.unconfirmed = false
+        case .pending: draft.unconfirmed = true
+        case nil: break
+        }
+        return draft
+    }
+
+    /// Retries local cleanup on launch and when a draft goes away. An unreadable draft file may still
+    /// need its result, so only a confirmed missing file permits cleanup without a draft ID.
+    func recoverOutgoingSends(in store: MailStore) {
+        do {
+            if let draft = try readDraft(), try store.outgoingOutcome(draftID: draft.id) == .delivered {
+                delete(id: draft.id)
+            }
+            try store.removeSettledOutgoingSends(keeping: try readDraft()?.id)
+        } catch {
+            Logger(subsystem: "dev.kylejs.pillar", category: "compose").error("couldn't finish outgoing cleanup")
+        }
+    }
+
+    private func readDraft() throws -> Draft? {
+        do {
+            return try JSONDecoder().decode(Draft.self, from: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
     }
 
     /// Replaces the kept draft with `draft`, or deletes it when `draft` is empty. The attachment files of any other

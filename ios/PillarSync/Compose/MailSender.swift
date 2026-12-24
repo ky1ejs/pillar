@@ -122,43 +122,40 @@ struct GmailMailSender: MailSender {
         guard inserted else { throw .unconfirmed }
 
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "compose")
-        let sent: SentMail
+        let sent: (id: String, threadID: String?)
         do {
-            sent = try await dispatch(built, threadID: threadID, from: mail.from, session: session)
+            sent = try await dispatch(built, threadID: threadID, session: session)
         } catch let failure {
             guard failure != .unconfirmed else { throw failure }
             do {
-                try store.deleteOutgoingSend(draftID: mail.draftID, session: session)
+                try store.settleOutgoingSend(draftID: mail.draftID, outcome: .refused, session: session)
             } catch {
-                do {
-                    try store.markOutgoingSendRefused(draftID: mail.draftID, session: session)
-                } catch {
-                    // The row still has no durable outcome. Keep the duplicate-send guard in force.
-                    log.error("couldn't record the outgoing refusal")
-                    throw .unconfirmed
-                }
+                log.error("couldn't record the outgoing refusal")
+                throw .unconfirmed
             }
             throw failure
         }
 
         do {
-            try store.deleteOutgoingSend(draftID: mail.draftID, session: session)
+            try store.settleOutgoingSend(draftID: mail.draftID, outcome: .delivered, session: session)
         } catch {
-            log.error("couldn't remove the outgoing message")
+            // Gmail has the mail. Preserve the unresolved row and keep the draft available for local cleanup.
+            log.error("couldn't record the outgoing delivery")
+            throw .unconfirmed
         }
-        return sent
+        return await readBack(messageID: sent.id, threadID: sent.threadID, from: mail.from)
     }
 
     private func dispatch(
-        _ built: BuiltMessage, threadID: String?, from: EmailAddress, session: Int
-    ) async throws(SendError) -> SentMail {
+        _ built: BuiltMessage, threadID: String?, session: Int
+    ) async throws(SendError) -> (id: String, threadID: String?) {
         let raw = built.base64URL
         for attempt in 1...Self.maxSends {
             guard session == store.outgoingSessionMark() else { throw .unconfirmed }
             let failure: SendError
             do {
                 let sent = try await client.send(raw: raw, threadID: threadID)
-                return await readBack(messageID: sent.id, threadID: sent.threadId, from: from)
+                return (sent.id, sent.threadId)
             } catch {
                 switch Self.outcome(of: error) {
                 case .notSent(let error):
@@ -175,7 +172,7 @@ struct GmailMailSender: MailSender {
                 throw .unconfirmed
             }
             if let found {
-                return await readBack(messageID: found.id, threadID: found.threadId ?? threadID, from: from)
+                return (found.id, found.threadId ?? threadID)
             }
             if attempt == Self.maxSends { throw failure }
         }

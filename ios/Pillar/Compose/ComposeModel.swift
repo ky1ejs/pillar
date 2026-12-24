@@ -125,7 +125,12 @@ final class ComposeModel: Identifiable {
         subject = draft.subject
         body = draft.body
         attachments = draft.attachments
-        status = draft.unconfirmed ? .unconfirmed : .editing
+        switch try? store.outgoingOutcome(draftID: draft.id) {
+        case .delivered: status = .sent
+        case .refused: status = .editing
+        case .pending: status = .unconfirmed
+        case nil: status = draft.unconfirmed ? .unconfirmed : .editing
+        }
         self.store = store
         self.sender = sender
         self.drafts = drafts
@@ -416,6 +421,7 @@ final class ComposeModel: Identifiable {
             let sent = try await sender.send(mail, threadID: threading?.threadID)
             guard !isClosed else { return }
             drafts.delete(id: id)
+            drafts.recoverOutgoingSends(in: store)
             if case .differs(let sentFrom) = sent.fromCheck {
                 status = .sentFromAnother(Self.fromMismatchMessage(picked: picked.address, sentFrom: sentFrom))
             } else {
@@ -568,6 +574,11 @@ final class ComposeModel: Identifiable {
     /// kept draft, never another mail kept beside it.
     private func keep() {
         guard isEditable, !isOpening else { return }
-        if hasContent { drafts.save(currentDraft) } else { drafts.delete(id: id) }
+        if hasContent {
+            drafts.save(currentDraft)
+        } else {
+            drafts.delete(id: id)
+            drafts.recoverOutgoingSends(in: store)
+        }
     }
 }

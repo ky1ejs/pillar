@@ -108,7 +108,7 @@ struct MainView: View {
         .environment(\.archiveThread, ThreadArchiveAction(auth: auth, mail: mail))
         .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
         .confirmationDialog(
-            DraftOffer.title(unconfirmed: mail.drafts.load()?.unconfirmed == true),
+            DraftOffer.title(unconfirmed: mail.drafts.load(in: mail.store)?.unconfirmed == true),
             isPresented: Binding(get: { draftOffer != nil }, set: { if !$0 { draftOffer = nil } }),
             titleVisibility: .visible, presenting: draftOffer
         ) { offer in
@@ -145,7 +145,7 @@ struct MainView: View {
 
     /// New Mail: offers the kept draft when there is one, else opens a new mail.
     private func startCompose() {
-        if mail.drafts.load() != nil {
+        if mail.drafts.load(in: mail.store) != nil {
             draftOffer = DraftOffer(reply: nil)
         } else {
             compose = mail.compose(nil)
@@ -155,7 +155,7 @@ struct MainView: View {
     /// Reply, Reply All or Forward from a thread: as New Mail, the kept draft is offered first, since compose keeps
     /// one draft.
     private func startReply(_ kind: Draft.Kind, _ item: ThreadMessage) {
-        if mail.drafts.load() != nil {
+        if mail.drafts.load(in: mail.store) != nil {
             draftOffer = DraftOffer(reply: (kind, item))
         } else {
             compose = mail.reply(kind, to: item)

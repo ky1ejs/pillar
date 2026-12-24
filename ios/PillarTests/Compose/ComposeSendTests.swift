@@ -245,6 +245,115 @@ extension MailModelTests {
         #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
     }
 
+    @Test(arguments: [false, true])
+    func aRefusedSendReopensForRetryOrCanBeCleared(clearDraft: Bool) async throws {
+        let fixture = try recoveryFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.folder) }
+        let client = GmailClient(
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
+        let store = try MailStore(url: fixture.url)
+        try store.replaceSendAs(ComposeFixture.store().sendableAddresses())
+        let draft = Draft(id: UUID(), to: "ada@example.com", subject: "Spring fair", unconfirmed: true)
+        fixture.drafts.save(draft)
+        let sender = MailSenders.gmail(client: client, store: store)
+        let outgoing = OutgoingMail(draftID: draft.id, from: EmailAddress(address: "sam@example.com"),
+                                    to: [EmailAddress(address: draft.to)], subject: draft.subject, body: "")
+        // Kill boundary: the sender durably refuses, but Compose hasn't caught the error or rewritten its JSON.
+        await #expect(throws: SendError.noConnection) { try await sender.send(outgoing, threadID: nil) }
+        #expect(fixture.drafts.load()?.unconfirmed == true)
+        #expect(FakeGmailServer.received.isEmpty)
+
+        let reopened = try MailStore(url: fixture.url)
+        let mail = MailModel(store: reopened, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
+                             sender: MailSenders.gmail(client: client, store: reopened), drafts: fixture.drafts)
+        #expect(mail.drafts.load(in: reopened)?.unconfirmed == false)
+        let compose = DraftOffer(reply: nil).continueDraft(in: mail)
+        #expect(compose.id == draft.id && compose.status == .editing && compose.canSend)
+        if clearDraft {
+            compose.to = ""
+            compose.subject = ""
+            compose.close()
+            #expect(fixture.drafts.load() == nil)
+            #expect(try reopened.outgoingOutcome(draftID: draft.id) == .refused)
+            try await fixture.injector.write { try $0.execute(sql: "DROP TRIGGER rejectSendCleanup") }
+            await mail.refresh()
+            #expect(FakeGmailServer.received.isEmpty)
+        } else {
+            FakeGmailServer.serve(.fixture)
+            try await fixture.injector.write { try $0.execute(sql: "DROP TRIGGER rejectSendCleanup") }
+            compose.subject = "Edited after reopening"
+            await compose.send()
+            #expect(compose.status == .sent)
+            #expect(FakeGmailServer.received.count == 1)
+            #expect(try parse(#require(FakeGmailServer.received.first)).header("Subject") == compose.subject)
+        }
+        #expect(try reopened.outgoingOutcome(draftID: draft.id) == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func confirmedDeliverySurvivesFailedCleanup(crashBeforeComposeHandlesDelivery: Bool) async throws {
+        let fixture = try recoveryFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.folder) }
+        let client = GmailClient(
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
+        let store = try MailStore(url: fixture.url)
+        try store.replaceSendAs(ComposeFixture.store().sendableAddresses())
+        let sender = MailSenders.gmail(client: client, store: store)
+        let compose = ComposeModel(store: store, sender: sender, drafts: fixture.drafts, cache: FakeAttachmentCache())
+        compose.to = "ada@example.com"
+        compose.subject = "Spring fair"
+        let notes = Data("Stalls open at ten.".utf8)
+        #expect(compose.attach(notes, filename: "notes.txt", mimeType: "text/plain"))
+        if crashBeforeComposeHandlesDelivery {
+            var draft = try #require(fixture.drafts.load())
+            draft.unconfirmed = true
+            fixture.drafts.save(draft)
+            let outgoing = OutgoingMail(
+                draftID: draft.id, from: EmailAddress(address: "sam@example.com"),
+                to: [EmailAddress(address: draft.to)], subject: draft.subject, body: "",
+                attachments: [OutgoingAttachment(filename: "notes.txt", mimeType: "text/plain", data: notes)])
+            _ = try await sender.send(outgoing, threadID: nil)
+            #expect(fixture.drafts.load()?.unconfirmed == true)
+        } else {
+            await compose.send()
+            #expect(compose.status == .sent)
+            #expect(fixture.drafts.load() == nil)
+        }
+        #expect(FakeGmailServer.received.count == 1)
+        #expect(try parse(#require(FakeGmailServer.received.first)).attachments.first?.data == notes)
+        #expect(try store.outgoingOutcome(draftID: compose.id) == .delivered)
+        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == Data())
+
+        let reopened = try MailStore(url: fixture.url)
+        let mail = MailModel(store: reopened, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
+                             sender: MailSenders.gmail(client: client, store: reopened), drafts: fixture.drafts)
+        #expect(mail.drafts.load(in: reopened) == nil && fixture.drafts.load() == nil)
+        #expect(!FileManager.default.fileExists(atPath: fixture.drafts.attachmentsRoot.path))
+        #expect(try reopened.outgoingOutcome(draftID: compose.id) == .delivered)
+        #expect(try !reopened.insertOutgoingSend(
+            draftID: compose.id, messageID: "<duplicate@example.com>", threadID: nil, mime: notes,
+            session: reopened.outgoingSessionMark()))
+        try await fixture.injector.write { try $0.execute(sql: "DROP TRIGGER rejectSendCleanup") }
+        await mail.refresh()
+        #expect(try reopened.outgoingOutcome(draftID: compose.id) == nil)
+        #expect(FakeGmailServer.received.count == 1)
+    }
+
+    private func recoveryFixture() throws -> (folder: URL, url: URL, injector: DatabaseQueue, drafts: DraftStore) {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appending(path: "Mail.sqlite")
+        _ = try MailStore(url: url)
+        let injector = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try injector.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER rejectSendCleanup BEFORE DELETE ON outgoingSend
+                BEGIN SELECT RAISE(ABORT, 'injected send cleanup failure'); END
+                """)
+        }
+        return (folder, url, injector, DraftStore(url: folder.appending(path: "Draft.json")))
+    }
+
     /// A synced fixture mailbox on the fake Gmail, served in `mode` from then on, and the app's mail model on it.
     private func syncedMail(then mode: FakeGmailServer.Mode = .fixture) async throws -> MailModel {
         let client = GmailClient(
