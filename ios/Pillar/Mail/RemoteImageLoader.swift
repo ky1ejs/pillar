@@ -312,6 +312,7 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
                     if let cache, let generation, cache.generation != generation { throw CancellationError() }
                     // Another page may have filled the cache while this request waited for a slot.
                     if let cache, let generation, let image = await cache.image(at: remote, generation: generation) {
+                        guard cache.generation == generation else { throw CancellationError() }
                         result = .success(image)
                     } else {
                         try Task.checkCancellation()
