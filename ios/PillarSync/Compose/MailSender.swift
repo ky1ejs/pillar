@@ -1,12 +1,12 @@
 import Foundation
 import PillarStore
+import os
 #if DEBUG
 import Synchronization
 #endif
 
-/// Sends a composed mail (FR-23, part of FR-24). It needs a connection: nothing is queued for later, and a send that
-/// can't reach Gmail fails with `SendError.noConnection`, leaving the draft to the caller (PILLAR-D45, Kyle's
-/// choice for sending while offline).
+/// Sends a composed mail (FR-23, part of FR-24). The live sender records an immutable snapshot before dispatch.
+/// Until reconnect replay lands (PILLAR-169), a send that cannot reach Gmail still leaves the draft to the caller.
 ///
 /// The live sender (`MailSenders.gmail`) sends through Gmail's `messages.send`; tests and the compose screen's
 /// previews use `FakeMailSender`.
@@ -52,6 +52,8 @@ public struct SentMail: Sendable, Equatable {
 public enum SendError: Error, Sendable, Equatable {
     /// Gmail couldn't be reached.
     case noConnection
+    /// The outgoing message could not be stored before dispatch.
+    case localStorage
     /// The account has to sign in again, or grant the Gmail scope.
     case needsSignIn
     /// The From isn't one of the account's sendable addresses (`MailStore.sendableAddresses()`): refused before any
@@ -80,7 +82,7 @@ public enum MailSenders {
 /// 1. The From must be one of the store's sendable addresses (the primary and every accepted alias), else
 ///    `SendError.refusedAddress` before any request.
 /// 2. `MIMEBuilder` builds the message. Its `Message-ID` comes from the draft, so every try of one draft carries
-///    the same id.
+///    the same id. The message and its attachments are stored together before dispatch.
 /// 3. `messages.send`, sent once. After an answer that leaves the outcome unknown (a network error once the
 ///    request may have left, a 5xx, or a success that didn't decode), the sender looks the mail up by its
 ///    `Message-ID` (`messages.list`, `rfc822msgid:`) and sends again only when Gmail doesn't have it, up to
@@ -100,6 +102,8 @@ struct GmailMailSender: MailSender {
     var now: @Sendable () -> Date = { .now }
 
     func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SentMail {
+        guard !store.isUnavailableFallback else { throw .localStorage }
+        let session = store.outgoingSessionMark()
         try checkFrom(mail.from)
         let built: BuiltMessage
         do {
@@ -109,12 +113,50 @@ struct GmailMailSender: MailSender {
         }
         guard built.data.count <= Self.maxMessageBytes else { throw .tooLarge }
 
+        let inserted: Bool
+        do {
+            inserted = try store.insertOutgoingSend(
+                draftID: mail.draftID, messageID: built.messageID, threadID: threadID, mime: built.data, session: session)
+        } catch {
+            throw .localStorage
+        }
+        guard inserted else { throw .unconfirmed }
+
+        let log = Logger(subsystem: "dev.kylejs.pillar", category: "compose")
+        let sent: (id: String, threadID: String?)
+        do {
+            sent = try await dispatch(built, threadID: threadID, session: session)
+        } catch let failure {
+            guard failure != .unconfirmed else { throw failure }
+            do {
+                try store.settleOutgoingSend(draftID: mail.draftID, outcome: .refused, session: session)
+            } catch {
+                log.error("couldn't record the outgoing refusal")
+                throw .unconfirmed
+            }
+            throw failure
+        }
+
+        do {
+            try store.settleOutgoingSend(draftID: mail.draftID, outcome: .delivered, session: session)
+        } catch {
+            // Gmail has the mail. Preserve the unresolved row and keep the draft available for local cleanup.
+            log.error("couldn't record the outgoing delivery")
+            throw .unconfirmed
+        }
+        return await readBack(messageID: sent.id, threadID: sent.threadID, from: mail.from)
+    }
+
+    private func dispatch(
+        _ built: BuiltMessage, threadID: String?, session: Int
+    ) async throws(SendError) -> (id: String, threadID: String?) {
         let raw = built.base64URL
         for attempt in 1...Self.maxSends {
+            guard session == store.outgoingSessionMark() else { throw .unconfirmed }
             let failure: SendError
             do {
                 let sent = try await client.send(raw: raw, threadID: threadID)
-                return await readBack(messageID: sent.id, threadID: sent.threadId, from: mail.from)
+                return (sent.id, sent.threadId)
             } catch {
                 switch Self.outcome(of: error) {
                 case .notSent(let error):
@@ -131,7 +173,7 @@ struct GmailMailSender: MailSender {
                 throw .unconfirmed
             }
             if let found {
-                return await readBack(messageID: found.id, threadID: found.threadId ?? threadID, from: mail.from)
+                return (found.id, found.threadId ?? threadID)
             }
             if attempt == Self.maxSends { throw failure }
         }

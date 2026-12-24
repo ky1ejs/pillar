@@ -1,4 +1,6 @@
 import Foundation
+import GRDB
+import PillarStore
 import PillarSync
 import Synchronization
 import Testing
@@ -1794,6 +1796,66 @@ struct AuthModelTests {
         gate.open()
         await signOut.value
         #expect(try kept() == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func failedSignOutWipeIsRetriedBeforeTheStoreCanBeReused(launchFallsBackToMemory: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        let store = try MailStore(url: url)
+        let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        let first = makeModel(onSignOut: { try await mail.eraseAll() })
+        await first.start()
+        await first.signIn()
+        let mime = Data("Fixture message".utf8)
+        #expect(try store.insertOutgoingSend(
+            draftID: UUID(), messageID: "<fixture@example.com>", threadID: nil,
+            mime: mime, session: store.outgoingSessionMark()))
+        let injector = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try await injector.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER rejectWipe BEFORE DELETE ON outgoingSend
+                BEGIN SELECT RAISE(ABORT, 'injected sign-out failure'); END
+                """)
+        }
+
+        await first.signOut()
+
+        #expect(!first.isSignedIn)
+        #expect(try kept()?.cleanupPending == true)
+        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == mime)
+
+        google.simulateRelaunch()
+        google.restoreResult = .success(false)
+        if launchFallsBackToMemory {
+            let fallback = AppEnvironment.mail(
+                storeURL: folder, client: GmailClient(tokens: first),
+                attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"))
+            #expect(fallback.store.isUnavailableFallback)
+            let failedLaunch = makeModel(onSignOut: { try await fallback.eraseAll() })
+            #expect(!failedLaunch.canShowCachedMailAtLaunch)
+            await failedLaunch.start()
+            await failedLaunch.signIn()
+            #expect(!failedLaunch.isSignedIn)
+            #expect(try kept()?.cleanupPending == true)
+            #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == mime)
+        }
+        let reopened = try MailStore(url: url)
+        let reopenedMail = MailModel(store: reopened, syncer: ScriptedSyncer())
+        let second = makeModel(onSignOut: { try await reopenedMail.eraseAll() })
+        #expect(!second.canShowCachedMailAtLaunch)
+        await second.start()
+        await second.signIn()
+        #expect(!second.isSignedIn)
+        #expect(try kept()?.cleanupPending == true)
+
+        try await injector.write { try $0.execute(sql: "DROP TRIGGER rejectWipe") }
+        await second.signIn()
+
+        #expect(second.isSignedIn)
+        #expect(try await reopened.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
     }
 
     @Test func appStoppedDuringTheSignOutHookRunsItAgainAtLaunch() async throws {

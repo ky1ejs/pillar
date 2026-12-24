@@ -1,7 +1,8 @@
 import Foundation
+import PillarStore
 import os
 
-/// The one mail being written, as compose keeps it on this iPhone: never in Gmail's Drafts (decision 0057). The
+/// The one mail being written, as compose keeps it on this iPhone: never in Gmail's Drafts (decision 0081). The
 /// recipient fields are kept as typed, so a draft comes back exactly as it was left, invalid entries included.
 struct Draft: Codable, Equatable, Sendable {
     /// What a draft started as, other than a new mail (`ReplyRules`).
@@ -10,7 +11,7 @@ struct Draft: Codable, Equatable, Sendable {
     }
 
     /// How a reply joins the thread it answers. Kept in the draft, so a reply refused for want of a connection still
-    /// lands in its thread when it is sent later (decision 0057).
+    /// lands in its thread when it is sent later (decision 0081).
     struct Threading: Codable, Equatable, Sendable {
         /// Gmail's id of the thread the reply is sent into.
         var threadID: String
@@ -159,8 +160,40 @@ struct DraftStore: Sendable {
 
     /// The kept draft, or nil when there is none or its file can't be read.
     func load() -> Draft? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(Draft.self, from: data)
+        try? readDraft()
+    }
+
+    /// The draft to offer, taking a durable Gmail result into account if Compose was interrupted.
+    func load(in store: MailStore) -> Draft? {
+        guard var draft = load() else { return nil }
+        switch try? store.outgoingOutcome(draftID: draft.id) {
+        case .delivered: return nil
+        case .refused: draft.unconfirmed = false
+        case .pending: draft.unconfirmed = true
+        case nil: break
+        }
+        return draft
+    }
+
+    /// Retries local cleanup on launch and when a draft goes away. An unreadable draft file may still
+    /// need its result, so only a confirmed missing file permits cleanup without a draft ID.
+    func recoverOutgoingSends(in store: MailStore) {
+        do {
+            if let draft = try readDraft(), try store.outgoingOutcome(draftID: draft.id) == .delivered {
+                delete(id: draft.id)
+            }
+            try store.removeSettledOutgoingSends(keeping: try readDraft()?.id)
+        } catch {
+            Logger(subsystem: "dev.kylejs.pillar", category: "compose").error("couldn't finish outgoing cleanup")
+        }
+    }
+
+    private func readDraft() throws -> Draft? {
+        do {
+            return try JSONDecoder().decode(Draft.self, from: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
     }
 
     /// Replaces the kept draft with `draft`, or deletes it when `draft` is empty. The attachment files of any other
@@ -191,8 +224,17 @@ struct DraftStore: Sendable {
     /// sheet clears its own draft and never another mail kept beside it.
     func delete(id: UUID) {
         try? FileManager.default.removeItem(at: attachmentsFolder(draft: id))
+        if let folders = try? FileManager.default.contentsOfDirectory(atPath: attachmentsRoot.path), folders.isEmpty {
+            try? FileManager.default.removeItem(at: attachmentsRoot)
+        }
         guard load()?.id == id else { return }
         try? FileManager.default.removeItem(at: url)
+    }
+
+    /// An explicit discard also forgets any unresolved send for this draft.
+    func discard(id: UUID, in store: MailStore) throws {
+        try store.deleteOutgoingSend(draftID: id)
+        delete(id: id)
     }
 
     private func makeFolder(draft draftID: UUID) throws {

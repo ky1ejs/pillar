@@ -94,14 +94,13 @@ enum AppEnvironment {
             }
             // The draft is kept and emptied with the fake store: a relaunch with `--pillar-keep-store` finds it too.
             let folder = fakeFolder(keep: arguments.contains(keepStoreArgument))
-            let store = folder.flatMap { try? MailStore(url: $0.appending(path: "Mail.sqlite")) }
-            return mail(store: store, client: client,
+            return mail(storeURL: folder?.appending(path: "Mail.sqlite"), client: client,
                         attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory),
                         draftURL: folder?.appending(path: "Draft.json"))
         }
         #endif
         return mail(
-            store: try? MailStore(url: MailStore.defaultURL()), client: GmailClient(tokens: tokens),
+            storeURL: try? MailStore.defaultURL(), client: GmailClient(tokens: tokens),
             draftURL: try? DraftStore.defaultURL())
     }
 
@@ -120,14 +119,14 @@ enum AppEnvironment {
     }
 
     /// `attachmentsFolder`: where the part bytes go, or nil for `Application Support/Pillar/Attachments`.
-    private static func mail(
-        store: MailStore?, client: GmailClient, attachmentsFolder: URL? = nil, draftURL: URL?
+    static func mail(
+        storeURL: URL?, client: GmailClient, attachmentsFolder: URL? = nil, draftURL: URL?
     ) -> MailModel {
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
         // A store that can't be opened leaves the app working from memory until the next launch.
-        let store = store ?? {
+        let store = storeURL.flatMap { try? MailStore(url: $0) } ?? {
             log.error("couldn't open the store; using memory")
-            return try! MailStore.inMemory()
+            return try! MailStore.inMemory(isUnavailableFallback: true)
         }()
         // A folder that can't be made leaves the part bytes in a temporary one until the next launch.
         let attachments = (try? AttachmentCaches.live(store: store, client: client, folder: attachmentsFolder)) ?? {

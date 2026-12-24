@@ -10,15 +10,20 @@ import Synchronization
 /// single transaction. The store has no network code and no UI.
 public final class MailStore: Sendable {
     private let writer: any DatabaseWriter
+    /// The app could not open its persistent store. Reads and sync can use memory for this launch,
+    /// but account erasure and durable outgoing actions require access to the real database.
+    public let isUnavailableFallback: Bool
     /// How many mail-changing transactions this store has run, bumped inside each one. Read by
     /// `writeMark()`, and checked by `apply(_:ifNothingWrittenSince:)` inside its own transaction.
     private let mailWrites = Mutex(0)
+    private let outgoingSession = Mutex(0)
 
     /// Read-only access, for starting observations and one-off reads.
     public var reader: any DatabaseReader { writer }
 
-    private init(writer: any DatabaseWriter) throws {
+    private init(writer: any DatabaseWriter, isUnavailableFallback: Bool = false) throws {
         self.writer = writer
+        self.isUnavailableFallback = isUnavailableFallback
         try Schema.migrate(writer)
     }
 
@@ -30,10 +35,11 @@ public final class MailStore: Sendable {
     }
 
     /// A store in memory, for tests and previews. Nothing is written to disk.
-    public static func inMemory() throws -> MailStore {
+    public static func inMemory(isUnavailableFallback: Bool = false) throws -> MailStore {
         var configuration = Configuration()
         configuration.label = "PillarStore (memory)"
-        return try MailStore(writer: DatabaseQueue(configuration: configuration))
+        return try MailStore(writer: DatabaseQueue(configuration: configuration),
+                             isUnavailableFallback: isUnavailableFallback)
     }
 
     /// Where the app keeps its store: `Application Support/Pillar/Mail.sqlite` in the app's container. Creates
@@ -385,16 +391,94 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// Identifies the current lifetime of this store's outgoing mail. Sign-out invalidates it before a
+    /// prepared send can write into a cleared store.
+    public func outgoingSessionMark() -> Int { outgoingSession.withLock { $0 } }
+
+    /// Stores the immutable RFC 5322 message, with any attachment bytes, in the same transaction as its identity.
+    /// A manual retry can replace a snapshot only after the previous attempt was durably marked refused.
+    public func insertOutgoingSend(
+        draftID: UUID, messageID: String, threadID: String?, mime: Data, session: Int
+    ) throws -> Bool {
+        try writer.write { db in
+            guard outgoingSession.withLock({ $0 }) == session else { return false }
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.outgoingSend) (draftId, messageId, threadId, mime)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (draftId) DO UPDATE SET
+                    messageId = excluded.messageId, threadId = excluded.threadId, mime = excluded.mime, outcome = 0
+                WHERE outcome = 1
+                """, arguments: [draftID.uuidString, messageID, threadID, mime])
+            return db.changesCount == 1
+        }
+    }
+
+    /// Removes an outgoing snapshot when the user explicitly discards its draft.
+    public func deleteOutgoingSend(draftID: UUID) throws {
+        try writer.write { db in
+            try db.execute(sql: "DELETE FROM \(Schema.Table.outgoingSend) WHERE draftId = ?",
+                           arguments: [draftID.uuidString])
+        }
+    }
+
+    public enum OutgoingOutcome: Int, Sendable {
+        case pending = 0
+        case refused = 1
+        case delivered = 2
+    }
+
+    /// Commits the outcome and releases the snapshot bytes together. Only a refused attempt can be replaced.
+    public func settleOutgoingSend(draftID: UUID, outcome: OutgoingOutcome, session: Int) throws {
+        do {
+            try writer.write { db in
+                guard outgoingSession.withLock({ $0 }) == session else { return }
+                try db.execute(sql: """
+                    UPDATE \(Schema.Table.outgoingSend) SET outcome = ?, mime = X'' WHERE draftId = ? AND outcome = 0
+                    """, arguments: [outcome.rawValue, draftID.uuidString])
+            }
+        } catch {
+            // If the UPDATE failed, try replacing the pending row, keeping its identity and
+            // recording the same outcome while releasing the MIME in one write.
+            try writer.write { db in
+                guard outgoingSession.withLock({ $0 }) == session else { return }
+                try db.execute(sql: """
+                    INSERT OR REPLACE INTO \(Schema.Table.outgoingSend)
+                        (sequence, draftId, messageId, threadId, mime, outcome)
+                    SELECT sequence, draftId, messageId, threadId, X'', ?
+                    FROM \(Schema.Table.outgoingSend) WHERE draftId = ? AND outcome = 0
+                    """, arguments: [outcome.rawValue, draftID.uuidString])
+            }
+        }
+    }
+
+    /// The durable state of this draft’s send, or nil if it has no snapshot.
+    public func outgoingOutcome(draftID: UUID) throws -> OutgoingOutcome? {
+        try reader.read { db in
+            try Int.fetchOne(db, sql: "SELECT outcome FROM \(Schema.Table.outgoingSend) WHERE draftId = ?",
+                             arguments: [draftID.uuidString]).flatMap(OutgoingOutcome.init(rawValue:))
+        }
+    }
+
+    /// Releases settled records after their draft is gone. Keep the current draft's result for crash recovery.
+    public func removeSettledOutgoingSends(keeping draftID: UUID?) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.outgoingSend) WHERE outcome IN (1, 2) AND draftId IS NOT ?
+                """, arguments: [draftID?.uuidString])
+        }
+    }
+
     /// Deletes the account's mail, outbox, history id and unfinished full sync progress, as on sign-out.
     /// The next sync is a full one from the start. Safe to run more than once.
     public func eraseAll() throws {
         try writer.write { db in
             defer { mailWrites.withLock { $0 += 1 } }
+            outgoingSession.withLock { $0 += 1 }
             // Messages cascade to their labels and body parts.
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
-                Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox,
+                Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox, Schema.Table.outgoingSend,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }

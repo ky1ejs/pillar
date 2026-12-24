@@ -158,7 +158,7 @@ struct ComposeAttachmentTests {
         let folder = drafts.attachmentsFolder(draft: model.id)
         #expect(exists(folder))
 
-        model.discard()
+        try model.discard()
 
         #expect(!exists(folder))
         #expect(drafts.load() == nil)
@@ -379,7 +379,7 @@ struct ComposeAttachmentTests {
         let photo = HeldPhoto(FakeGmailServer.logo)
         let load = try #require(discarded.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)]))
 
-        discarded.discard()
+        try discarded.discard()
 
         #expect(discarded.loadingPhotos.isEmpty)
         #expect(drafts.load() == nil)
@@ -413,7 +413,7 @@ struct ComposeAttachmentTests {
         let photo = HeldPhoto(FakeGmailServer.logo)
         let load = try #require(compose.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)]))
 
-        await mail.eraseAll()
+        try await mail.eraseAll()
         photo.release()
         await load.value
 

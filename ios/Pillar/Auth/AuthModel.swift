@@ -48,10 +48,10 @@ enum HandOffState: Equatable, Sendable {
 }
 
 /// Called on sign-out after the session is forgotten, to clear what the app keeps for the account. The app's
-/// local store wires its clear here. The session record is deleted only once it returns, so if the app is
-/// stopped during it, the next launch (or sign-in) finds the record and runs it again: it must be safe to run
+/// local store wires its clear here. The session record is deleted only after it succeeds. If it fails or
+/// the app stops during it, the next launch or sign-in finds the record and runs it again: it must be safe to run
 /// more than once. Two runs never overlap.
-typealias SignOutHook = @MainActor () async -> Void
+typealias SignOutHook = @MainActor () async throws -> Void
 
 /// What sign-in runs on: the clients when the build is configured, or why it isn't.
 enum AuthSetup {
@@ -118,6 +118,8 @@ struct KeptSession: Codable, Equatable, Sendable {
 
     var account: GoogleAccount?
     var handOff: HandOff
+    /// Present while the session may still have local data to erase.
+    var cleanupPending: Bool? = nil
 }
 
 /// Sign-in, the hand-off of the server auth code to the mail service, sign-out and the access token.
@@ -305,7 +307,8 @@ final class AuthModel {
     @ObservationIgnored private var deadlineWork: ScheduledWork?
     @ObservationIgnored private var retryWork: ScheduledWork?
     /// The sign-out hook's latest run, while it runs. Sign-in waits for it, and the next run starts after it.
-    @ObservationIgnored private var hookRun: Task<Void, Never>?
+    @ObservationIgnored private var hookRun: Task<Bool, Never>?
+    @ObservationIgnored private var cleanupPending = false
     /// The launch found no SDK session, but couldn't read the record while protected data was unavailable, so
     /// it can't tell whether a session is kept. Stays `.starting`; `resume()` runs the launch restore again.
     @ObservationIgnored private var launchUndecided = false
@@ -337,6 +340,15 @@ final class AuthModel {
     /// Whether there is a session, refreshable right now or not. The main view shows while this holds.
     var isSignedIn: Bool {
         state == .signedIn || state == .signedInCantRefresh
+    }
+
+    /// A cached inbox can appear during a routine restore. A pending wipe keeps it behind the splash.
+    var canShowCachedMailAtLaunch: Bool {
+        guard !cleanupPending else { return false }
+        if case .value(let kept) = read(KeptSession.self, at: Self.sessionKey) {
+            return kept.cleanupPending != true
+        }
+        return true
     }
 
     /// Whether Google says the account didn't grant every scope the app asks for (`AuthScopes.requested`). Google's
@@ -400,6 +412,10 @@ final class AuthModel {
     /// `start()`, and again from `resume()` while the launch couldn't tell (`launchUndecided`).
     private func restoreAtLaunch() async {
         guard case .configured(let google, _) = setup else { return }
+        if !canShowCachedMailAtLaunch {
+            await endSession(nil)
+            return
+        }
         let epoch = sessionEpoch
         let restored: Result<Bool, GoogleSignInClientError>
         do throws(GoogleSignInClientError) {
@@ -470,14 +486,19 @@ final class AuthModel {
         // clear what an older session left.
         await waitForSignOutHook()
         guard epoch == sessionEpoch, state == .signingIn else { return }
+        let needsCleanup: Bool
         switch read(KeptSession.self, at: Self.sessionKey) {
-        case .absent:
-            break
-        case .value, .garbled, .unreadable:
-            // A record is left (its hook may not have finished), or none can be ruled out.
-            log.notice("a session record is left before sign-in; clearing the app's data first")
-            await clearAccountData()
+        case .absent: needsCleanup = cleanupPending
+        case .value, .garbled, .unreadable: needsCleanup = true
+        }
+        if needsCleanup {
+            log.notice("clearing the previous account's data before sign-in")
+            let cleared = await clearAccountData()
             guard epoch == sessionEpoch, state == .signingIn else { return }
+            guard cleared else {
+                state = .signedOut(Self.cleanupFailed)
+                return
+            }
         }
         let result: GoogleSignInResult
         do throws(GoogleSignInClientError) {
@@ -675,13 +696,14 @@ final class AuthModel {
     /// still there means that session's data may not have been cleared (the app was stopped during the sign-out
     /// hook, say), so the hook runs before the record is deleted. Stays `.starting` until then.
     private func dropWhatIsLeftAtLaunch() async {
+        var notice: SignInNotice?
         switch read(KeptSession.self, at: Self.sessionKey) {
         case .absent:
             forgetOwedCode()
         case .value, .garbled:
             forgetOwedCode()
             log.notice("a session record is left without a session; clearing the app's data")
-            await clearAccountData()
+            if !(await clearAccountData()) { notice = Self.cleanupFailed }
         case .unreadable where !isProtectedDataAvailable():
             // Before the first unlock the SDK can't read its own Keychain entry either (GoogleSignIn 10.1.0's
             // `hasPreviousSignIn` answers NO), so its "no session" says nothing. Stay `.starting`, keep everything,
@@ -695,7 +717,7 @@ final class AuthModel {
             forgetOwedCode()
         }
         // A sign-out during the hook already left the app signed out.
-        if state == .starting { state = .signedOut(nil) }
+        if state == .starting { state = .signedOut(notice) }
     }
 
     // MARK: - Sign-out
@@ -712,6 +734,7 @@ final class AuthModel {
         generation += 1
         sessionEpoch += 1
         cancelHandOffWork()
+        keepCleanupMarker()
         google.signOut()
         forgetOwedCode()
         record = .none
@@ -721,30 +744,67 @@ final class AuthModel {
         isWaitingForKeychain = false
         launchUndecided = false
         state = .signedOut(notice)
-        await clearAccountData()
+        let epoch = sessionEpoch
+        let cleared = await clearAccountData()
+        if !cleared, epoch == sessionEpoch, state == .signedOut(notice) {
+            state = .signedOut(Self.cleanupFailed)
+        }
     }
 
-    /// Runs the sign-out hook, after any run still going, then deletes the session record unless a new session
-    /// began meanwhile. If the app is stopped before the record goes, the next launch or sign-in finds it and
-    /// runs the hook again.
-    private func clearAccountData() async {
+    private static let cleanupFailed = SignInNotice.failed(
+        "Pillar couldn’t clear the previous account’s mail. Try signing in again to retry.")
+
+    /// Runs after any previous wipe. The session record stays until the hook succeeds, so launch or sign-in
+    /// can finish a failed or interrupted cleanup before an account can use the store.
+    private func clearAccountData() async -> Bool {
         let epoch = sessionEpoch
         let previous = hookRun
-        // The delete is part of the run, so whoever waits for the run (sign-in) finds the record gone.
         let run = Task { @MainActor in
-            await previous?.value
-            await self.onSignOut()
-            if epoch == self.sessionEpoch { self.forgetSessionRecord() }
+            _ = await previous?.value
+            if epoch == self.sessionEpoch { self.keepCleanupMarker() }
+            do {
+                try await self.onSignOut()
+            } catch {
+                self.log.error("couldn't clear the account's data: \(String(describing: error), privacy: .public)")
+                return false
+            }
+            if epoch == self.sessionEpoch {
+                self.cleanupPending = false
+                self.forgetSessionRecord()
+            }
+            return true
         }
         hookRun = run
-        await run.value
+        let cleared = await run.value
         if hookRun == run { hookRun = nil }
+        return cleared
+    }
+
+    /// Set before the wipe starts, even when there is no saved account record.
+    private func keepCleanupMarker() {
+        cleanupPending = true
+        var marker: KeptSession
+        switch read(KeptSession.self, at: Self.sessionKey) {
+        case .value(let kept):
+            guard kept.cleanupPending != true else { return }
+            marker = kept
+        case .absent, .garbled:
+            marker = KeptSession(account: nil, handOff: .notLinked("Account cleanup pending"))
+        case .unreadable:
+            return
+        }
+        marker.cleanupPending = true
+        do {
+            try secrets.write(try JSONEncoder().encode(marker), for: Self.sessionKey)
+        } catch {
+            log.error("couldn't keep the account cleanup marker: \(String(describing: error), privacy: .public)")
+        }
     }
 
     /// Returns once the sign-out hook's run that is going now, if any, has finished. For a caller that must not
     /// go on while the app's data is still being cleared, such as a Debug scenario switch replacing this model.
     func waitForSignOutHook() async {
-        if let run = hookRun { await run.value }
+        if let run = hookRun { _ = await run.value }
     }
 
     /// The SDK keeps one session. If it holds another account than this session's, no token goes out

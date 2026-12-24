@@ -93,6 +93,7 @@ final class MailModel {
         self.threadFetcher = threadFetcher
         search = SearchModel(searcher: StoredMailSearch(store: store), gmail: gmailSearch)
         hasSynced = (try? store.hasSynced()) ?? false
+        drafts.recoverOutgoingSends(in: store)
         // Immediate: the first value is read here, so a launch with cached mail shows it on its first frame.
         observation = MailStore.inbox.start(
             in: store.reader, scheduling: .immediate,
@@ -191,6 +192,7 @@ final class MailModel {
 
     /// Syncs, for pull to refresh, a foreground and the inbox's first appearance. Returns when the sync ends.
     func refresh() async {
+        drafts.recoverOutgoingSends(in: store)
         syncsRunning += 1
         defer { syncsRunning -= 1 }
         do {
@@ -228,16 +230,13 @@ final class MailModel {
 
     /// The sign-out hook: closes the open compose model, stops any sync and deletes the account's mail, the draft
     /// with it. Safe to run more than once.
-    func eraseAll() async {
+    func eraseAll() async throws {
         openCompose?.close()
         search.end()
         await syncer.cancel()
+        guard !store.isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
+        try store.eraseAll()
         drafts.delete()
-        do {
-            try store.eraseAll()
-        } catch {
-            log.error("couldn't erase the store: \(String(describing: error), privacy: .public)")
-        }
         await removeAllFiles()
         hasSynced = false
         syncFailure = nil

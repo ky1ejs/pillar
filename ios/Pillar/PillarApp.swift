@@ -32,7 +32,7 @@ struct PillarApp: App {
                 environment: environment,
                 // The UI tests' scenario switch (`AppSession.replace`) waits for this to finish, so keep it
                 // finishing: a clear that never returns would stop every switch.
-                onSignOut: { await signOut.signedOut() }
+                onSignOut: { try await signOut.signedOut() }
             )
         }
         let session = AppSession(auth: makeAuth(arguments))
@@ -153,13 +153,13 @@ private final class SignOutRelay {
     #endif
 
     /// The sign-out hook: erases the account's mail and ends the push registration.
-    func signedOut() async {
-        #if DEBUG
-        if !isSwitching { await mail?.eraseAll() }
-        #else
-        await mail?.eraseAll()
-        #endif
+    func signedOut() async throws {
         push?.signedOut()
+        #if DEBUG
+        if !isSwitching { try await mail?.eraseAll() }
+        #else
+        try await mail?.eraseAll()
+        #endif
     }
 }
 

@@ -27,7 +27,10 @@ struct RootView: View {
         }
     }
 
-    private var screen: Screen { Self.screen(for: auth.state, hasCachedMail: mail.hasCachedMail) }
+    private var screen: Screen {
+        let hasCachedMail = mail.hasCachedMail && (auth.state != .starting || auth.canShowCachedMailAtLaunch)
+        return Self.screen(for: auth.state, hasCachedMail: hasCachedMail)
+    }
 
     var body: some View {
         ZStack {
@@ -83,6 +86,7 @@ struct MainView: View {
     /// While the dialog asks whether to carry on with the kept draft: what each choice opens. Cleared when the
     /// dialog closes, with or without a choice; the buttons read the offer the dialog was presented with.
     @State private var draftOffer: DraftOffer?
+    @State private var showsDiscardError = false
 
     static let settingsButton = "settings-button"
     static let composeButton = "compose-button"
@@ -104,12 +108,23 @@ struct MainView: View {
         .environment(\.archiveThread, ThreadArchiveAction(auth: auth, mail: mail))
         .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
         .confirmationDialog(
-            DraftOffer.title(unconfirmed: mail.drafts.load()?.unconfirmed == true),
+            DraftOffer.title(unconfirmed: mail.drafts.load(in: mail.store)?.unconfirmed == true),
             isPresented: Binding(get: { draftOffer != nil }, set: { if !$0 { draftOffer = nil } }),
             titleVisibility: .visible, presenting: draftOffer
         ) { offer in
             Button("Continue Draft") { compose = offer.continueDraft(in: mail) }
-            Button("Discard Draft", role: .destructive) { compose = offer.discardDraft(in: mail) }
+            Button("Discard Draft", role: .destructive) {
+                do {
+                    compose = try offer.discardDraft(in: mail)
+                } catch {
+                    showsDiscardError = true
+                }
+            }
+        }
+        .alert("Couldn’t discard draft", isPresented: $showsDiscardError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The draft is still here. Try discarding it again.")
         }
         .sheet(item: $compose) { model in
             ComposeView(model: model) { compose = nil }
@@ -130,7 +145,7 @@ struct MainView: View {
 
     /// New Mail: offers the kept draft when there is one, else opens a new mail.
     private func startCompose() {
-        if mail.drafts.load() != nil {
+        if mail.drafts.load(in: mail.store) != nil {
             draftOffer = DraftOffer(reply: nil)
         } else {
             compose = mail.compose(nil)
@@ -140,7 +155,7 @@ struct MainView: View {
     /// Reply, Reply All or Forward from a thread: as New Mail, the kept draft is offered first, since compose keeps
     /// one draft.
     private func startReply(_ kind: Draft.Kind, _ item: ThreadMessage) {
-        if mail.drafts.load() != nil {
+        if mail.drafts.load(in: mail.store) != nil {
             draftOffer = DraftOffer(reply: (kind, item))
         } else {
             compose = mail.reply(kind, to: item)

@@ -15,8 +15,7 @@ import UniformTypeIdentifiers
 /// through the attachment cache when Send is tapped, each row showing its progress, and kept beside the draft from
 /// then on (decision 0067).
 ///
-/// A send needs a connection (decision 0057, Kyle's answer A to PILLAR-D45): with none it is refused, the draft and
-/// the sheet stay, and nothing is queued or sent later on its own.
+/// A send still needs a connection while reconnect replay is being built (decision 0081).
 @Observable @MainActor
 final class ComposeModel: Identifiable {
     enum Status: Equatable {
@@ -83,6 +82,7 @@ final class ComposeModel: Identifiable {
     private(set) var loadingPhotos: [UUID] = []
     private(set) var status: Status
 
+    @ObservationIgnored private let store: MailStore
     @ObservationIgnored private let sender: any MailSender
     @ObservationIgnored private let drafts: DraftStore
     /// Where a forward's original attachments are fetched from.
@@ -125,7 +125,13 @@ final class ComposeModel: Identifiable {
         subject = draft.subject
         body = draft.body
         attachments = draft.attachments
-        status = draft.unconfirmed ? .unconfirmed : .editing
+        switch try? store.outgoingOutcome(draftID: draft.id) {
+        case .delivered: status = .sent
+        case .refused: status = .editing
+        case .pending: status = .unconfirmed
+        case nil: status = draft.unconfirmed ? .unconfirmed : .editing
+        }
+        self.store = store
         self.sender = sender
         self.drafts = drafts
         self.cache = cache
@@ -394,11 +400,13 @@ final class ComposeModel: Identifiable {
         do {
             files = try await attachmentFiles()
         } catch {
+            guard !isClosed else { return }
             // Nothing has been sent, so the draft isn't marked unconfirmed.
             status = .failed(Self.message(for: error))
             drafts.save(currentDraft)
             return
         }
+        guard !isClosed else { return }
         // Kept as unconfirmed before the send goes out: if the app is killed meanwhile, Gmail may have the mail, so
         // the draft a relaunch finds can't be sent again.
         drafts.save(currentDraft)
@@ -411,17 +419,20 @@ final class ComposeModel: Identifiable {
             inReplyTo: threading?.inReplyTo, references: threading?.references ?? [])
         do {
             let sent = try await sender.send(mail, threadID: threading?.threadID)
-            // The mail has gone: nothing is kept that could send it again.
-            drafts.delete()
+            guard !isClosed else { return }
+            drafts.delete(id: id)
+            drafts.recoverOutgoingSends(in: store)
             if case .differs(let sentFrom) = sent.fromCheck {
                 status = .sentFromAnother(Self.fromMismatchMessage(picked: picked.address, sentFrom: sentFrom))
             } else {
                 status = .sent
             }
         } catch .unconfirmed {
+            guard !isClosed else { return }
             status = .unconfirmed
             drafts.save(currentDraft)
         } catch {
+            guard !isClosed else { return }
             // Every other error means Gmail doesn't have the mail, so the kept draft can be sent again.
             status = .failed(Self.message(for: error))
             drafts.save(currentDraft)
@@ -429,9 +440,9 @@ final class ComposeModel: Identifiable {
     }
 
     /// Deletes this mail's kept draft, for Cancel's "Discard Draft", and closes the mail.
-    func discard() {
+    func discard() throws {
+        try drafts.discard(id: id, in: store)
         close()
-        drafts.delete(id: id)
     }
 
     /// Closes the mail as its sheet goes, or at sign-out: stops the photo loads still out, and from then on nothing
@@ -450,6 +461,8 @@ final class ComposeModel: Identifiable {
         case .noConnection:
             "This mail needs a connection to send, and there's none right now. It's kept here: tap Send again once "
                 + "you're online."
+        case .localStorage:
+            "Pillar couldn't save this mail for sending. It's kept here. Try Send again."
         case .needsSignIn:
             "Gmail needs you to sign in again before Pillar can send. The mail is kept here."
         case .refusedAddress:
@@ -516,6 +529,7 @@ final class ComposeModel: Identifiable {
             attachmentStates[attachment.id] = .fetching
             do {
                 let data = try await cache.contents(messageID: messageID, partID: partID)
+                guard !isClosed else { return [] }
                 try drafts.keepFile(data, as: attachment.id, draft: id)
                 if let index = attachments.firstIndex(where: { $0.id == attachment.id }) {
                     attachments[index].source = .file
@@ -523,10 +537,12 @@ final class ComposeModel: Identifiable {
                 }
                 attachmentStates[attachment.id] = nil
             } catch is URLError, AccessTokenError.refreshUnavailable {
+                guard !isClosed else { return [] }
                 // As the thread's attachment list reads it (`AttachmentOpener`): Gmail can't be reached.
                 attachmentStates[attachment.id] = .needsConnection
                 failure = failure ?? .needsConnection
             } catch {
+                guard !isClosed else { return [] }
                 attachmentStates[attachment.id] = .failed
                 failure = .failed
             }
@@ -558,6 +574,11 @@ final class ComposeModel: Identifiable {
     /// kept draft, never another mail kept beside it.
     private func keep() {
         guard isEditable, !isOpening else { return }
-        if hasContent { drafts.save(currentDraft) } else { drafts.delete(id: id) }
+        if hasContent {
+            drafts.save(currentDraft)
+        } else {
+            drafts.delete(id: id)
+            drafts.recoverOutgoingSends(in: store)
+        }
     }
 }

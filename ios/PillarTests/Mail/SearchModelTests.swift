@@ -356,7 +356,7 @@ struct SearchModelTests {
         let mail = MailModel(store: try SearchFixture.store(), syncer: ScriptedSyncer())
         mail.search.allMail = true
         mail.search.text = "tulip"
-        await mail.eraseAll()
+        try await mail.eraseAll()
         #expect(mail.search.text.isEmpty && !mail.search.allMail && mail.search.phase == .inbox)
     }
 
