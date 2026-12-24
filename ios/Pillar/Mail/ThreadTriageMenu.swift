@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The single-conversation actions available without swiping or selecting inbox rows.
 struct ThreadTriageMenu: View {
-    let actions: ThreadArchiveAction
+    let actions: ThreadTriageActions
     let threadID: String
     let messages: [ThreadMessage]
 

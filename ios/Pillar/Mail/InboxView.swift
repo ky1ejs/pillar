@@ -29,7 +29,7 @@ struct InboxView: View {
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
     @State private var launchToInbox = ""
     @FocusState private var searchFieldFocused: Bool
-    @Environment(\.archiveThread) private var triage
+    @Environment(\.threadTriage) private var triage
     @State private var pressedRow: PressedRow?
     @State private var swipeOffset: CGFloat = 0
     @State private var triageFailed = false
@@ -259,7 +259,7 @@ struct InboxView: View {
         Task {
             do {
                 switch action {
-                case .archive: try await triage(route.threadID)
+                case .archive: try await triage.archive(route.threadID)
                 case .trash: try await triage.moveToTrash(route.threadID)
                 }
             } catch is CancellationError {

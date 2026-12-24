@@ -111,7 +111,9 @@ final class SearchTests: XCTestCase {
         turnOnAllMail(app)
         XCTAssertTrue(element(app, "search-row-t-lunch").appears(within: 10), "Archive must remain in All Mail")
         search(app, for: "Hollow Lane Gazette")
-        XCTAssertTrue(app.staticTexts["Nothing in your mail matches."].appears(within: 10),
+        let noMatches = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "Nothing in your mail matches.")).firstMatch
+        XCTAssertTrue(noMatches.appears(within: 10),
                       "Trash must stay out of All Mail after Gmail answers")
         XCTAssertFalse(element(app, "search-row-t-news").exists)
     }

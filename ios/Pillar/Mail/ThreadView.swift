@@ -2,7 +2,7 @@ import PillarStore
 import PillarSync
 import SwiftUI
 
-struct ThreadArchiveAction: Equatable, Sendable {
+struct ThreadTriageActions: Equatable, Sendable {
     let auth: AuthModel
     let mail: MailModel
 
@@ -10,7 +10,7 @@ struct ThreadArchiveAction: Equatable, Sendable {
         lhs.auth === rhs.auth && lhs.mail === rhs.mail
     }
 
-    @MainActor func callAsFunction(_ threadID: String) async throws {
+    @MainActor func archive(_ threadID: String) async throws {
         guard let accountID = auth.mailAccountID else { throw CancellationError() }
         try await mail.syncer.archive(threadID: threadID, accountID: accountID)
         await mail.search.refreshInboxResults()
@@ -24,7 +24,7 @@ struct ThreadArchiveAction: Equatable, Sendable {
 }
 
 extension EnvironmentValues {
-    @Entry var archiveThread: ThreadArchiveAction?
+    @Entry var threadTriage: ThreadTriageActions?
 }
 
 /// One thread: its messages oldest first, each with sender, recipients, date and body (FR-20): HTML in a web view
@@ -42,7 +42,7 @@ struct ThreadView: View {
     /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
     /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
     @State private var previewCoversMail = false
-    @Environment(\.archiveThread) private var archiveThread
+    @Environment(\.threadTriage) private var triage
     @Environment(\.dismiss) private var dismiss
     @State private var archiving = false
     @State private var archiveFailed = false
@@ -104,19 +104,19 @@ struct ThreadView: View {
         .accessibilityIdentifier(ID.view(model.threadID))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let archiveThread, !model.messages.isEmpty {
+            if let triage, !model.messages.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    ThreadTriageMenu(actions: archiveThread, threadID: model.threadID, messages: model.messages)
+                    ThreadTriageMenu(actions: triage, threadID: model.threadID, messages: model.messages)
                 }
             }
-            if let archiveThread, model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
+            if let triage, model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Archive", systemImage: "archivebox") {
                         archiving = true
                         Task {
                             defer { archiving = false }
                             do {
-                                try await archiveThread(model.threadID)
+                                try await triage.archive(model.threadID)
                                 dismiss()
                             } catch {
                                 archiveFailed = true
