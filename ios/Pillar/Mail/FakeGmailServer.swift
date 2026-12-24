@@ -24,6 +24,7 @@ import Synchronization
 ///   would be (FR-28, FR-29).
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
+/// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
 /// - `odd-mail`: the odd mails of `OddMail`, one inbox thread each, with their attachments' made-up bytes.
 /// - `offline`: every call fails as with no network.
 /// - `api-disabled`: every call is refused as Gmail refuses a project without the Gmail API enabled: 403
@@ -46,6 +47,7 @@ final class FakeGmailServer: Sendable {
         case fixture, arriving, archived, held, empty, offline
         /// A verified custom address whose empty name inherits the primary send-as name.
         case inheritedSenderName = "inherited-sender-name"
+        case scrolling
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
         case reorderingHeld = "reordering-held"
@@ -272,6 +274,14 @@ final class FakeGmailServer: Sendable {
     /// The history id of the record that archives the train tickets thread.
     private static let tripArchivedHistoryID = 2001
 
+    /// Enough plain-text mail to flick the inbox without hitting either end.
+    private static let scrollingMailbox: [Mail] = (1...60).map { number in
+        Mail(id: "m-scroll-\(number)", thread: "t-scroll-\(number)", minutesAgo: Double(number),
+             from: "Ada Fernsby <ada@example.com>", to: "Sam Tester <sam@example.com>",
+             subject: "Garden club update \(number)", labels: ["INBOX"],
+             plain: "Here are the notes from the garden club.")
+    }
+
     private var hasArrived: Bool {
         (mode == .arrivingHeld || mode == .reorderingHeld) || (mode == .arriving && historyCalls.withLock { $0 } > 1)
     }
@@ -281,6 +291,7 @@ final class FakeGmailServer: Sendable {
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
         case .fixture, .inheritedSenderName, .held, .historyFailureHeld: return Self.mailbox + sentMail
+        case .scrolling: return Self.scrollingMailbox + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }

@@ -293,6 +293,37 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(element(app, "thread-t-alias").appears(within: 10), "The next touch retained the cancelled ID")
     }
 
+    /// Opening a row deep in a long inbox restores the exact visible anchor on return.
+    @MainActor
+    func testOpeningAScrolledRowKeepsTheInboxAnchor() throws {
+        let app = start(auth: "signed-in", gmail: "scrolling")
+        let first = element(app, "inbox-row-t-scroll-1")
+        XCTAssertTrue(first.appears(within: 15))
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let list = element(app, "root-view")
+        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        for _ in 0..<3 {
+            lower.press(forDuration: 0, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+
+        let center = list.frame.midY
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'inbox-row-t-scroll-'"))
+        let row = try XCTUnwrap(rows.allElementsBoundByIndex.first { abs($0.frame.midY - center) < 40 })
+        let id = String(row.identifier.dropFirst("inbox-row-".count))
+        XCTAssertNotEqual(id, "t-scroll-1")
+        let anchor = row.frame.minY
+        screenshot(app, "scrolled-inbox-before-open")
+        row.tap()
+        XCTAssertTrue(element(app, "thread-\(id)").appears(within: 10), "The tapped row did not open")
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5))
+        back.tap()
+        XCTAssertTrue(row.appears(within: 10))
+        XCTAssertEqual(row.frame.minY, anchor, accuracy: 1)
+        screenshot(app, "scrolled-inbox-after-back")
+    }
+
     /// A return from the background starts a sync, which lands a new thread.
     @MainActor
     func testReturningToTheForegroundSyncs() throws {
