@@ -709,6 +709,58 @@ struct FullSyncProgressTests {
 
 @Suite(.timeLimit(.minutes(1)))
 struct ArchiveOutboxTests {
+    @Test func unavailableStoreRejectsTrashAndLabelEdits() throws {
+        let store = try MailStore.inMemory(isUnavailableFallback: true)
+        try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))
+        let before = try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) }
+        let denied = CocoaError(.fileWriteUnknown)
+
+        #expect(throws: denied) { try store.trash(threadID: "t1", accountID: "fixture") }
+        #expect(throws: denied) {
+            try store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_1", add: true)
+        }
+
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        #expect(try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) } == before)
+    }
+
+    @Test func returningAnUnsentArchiveToInboxDoesNotAddItsSentReply() throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("inbox", thread: "t1", minutes: 0),
+            Fixtures.message("sent", thread: "t1", minutes: 1, labels: ["SENT"]),
+        ]))
+        let archived = try store.archive(threadID: "t1", accountID: "fixture")
+        #expect(archived != nil)
+        let inverse = try store.setLabel(threadID: "t1", accountID: "fixture", labelID: Label.inboxID, add: true)
+        #expect(inverse == nil)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        let shown = try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) }
+        #expect(shown.filter { $0.labelIDs.contains(Label.inboxID) }.map(\.id) == ["inbox"])
+    }
+
+    @Test func aFreshReadAfterTheLatestDeliverySettlesEarlierAcceptedEditsOnThatThread() throws {
+        let store = try MailStore.inMemory()
+        let remote = SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)])
+        try store.apply(remote)
+        let firstID = try #require(try store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_1", add: true))
+        try store.markArchivesDelivered(ids: [firstID], accountID: "fixture")
+        let otherID = try #require(try store.setLabel(threadID: "t1", accountID: "other", labelID: "Label_2", add: true))
+        try store.markArchivesDelivered(ids: [otherID], accountID: "other")
+        let pendingID = try #require(try store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_3", add: true))
+        let latestID = try #require(try store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_1", add: false))
+        try store.markArchivesDelivered(ids: [latestID], accountID: "fixture")
+        let newerID = try #require(try store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_4", add: true))
+        try store.markArchivesDelivered(ids: [newerID], accountID: "fixture")
+
+        #expect(try store.reconcileArchive(id: latestID, accountID: "fixture", with: remote,
+                                           ifNothingWrittenSince: store.writeMark()))
+        #expect(try store.deliveredArchives().map(\.id) == [otherID, newerID])
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.id) == [pendingID])
+        let labels = try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db).first?.labelIDs }
+        #expect(labels?.contains("Label_1") == false)
+    }
+
     @Test func archiveVerificationCannotRestoreErasedMail() throws {
         let store = try MailStore.inMemory()
         let batch = SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)])

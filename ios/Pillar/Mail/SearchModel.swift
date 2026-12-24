@@ -195,6 +195,15 @@ final class SearchModel {
         await running?.value
     }
 
+    /// Trash can change both the inbox and All Mail results.
+    func refreshAfterTrash(threadID: String) async {
+        guard showsResults else { return }
+        storedResults.removeAll { $0.id == threadID }
+        gmailResults.threads.removeAll { $0.id == threadID }
+        run()
+        await running?.value
+    }
+
     /// The field gained or lost focus. Losing it with nothing typed ends the session.
     func setEditing(_ editing: Bool) {
         isEditing = editing

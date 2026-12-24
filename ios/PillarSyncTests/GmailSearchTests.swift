@@ -53,6 +53,35 @@ struct GmailSearchTests {
         #expect(try store.threadRows(ids: ["t-archived"]).isEmpty)
     }
 
+    @Test func searchFetchesARemotelyRestoredThreadWithNoCachedVisibleMessages() async throws {
+        let (gmail, store) = try await setUp()
+        gmail.add("restored", thread: "t-restored", minutes: 30, subject: "Restored ticket", labels: [Label.trashID])
+        try await ThreadFetcher(client: gmail.client(), store: store).fetch(threadID: "t-restored")
+        #expect(try store.inboxStates(threadIDs: ["t-restored"]) == ["t-restored": false])
+        #expect(try store.threadRows(ids: ["t-restored"]).isEmpty)
+        gmail.removeLabels([Label.trashID], from: "restored")
+        gmail.clearCalls()
+
+        let page = try await GmailThreadSearch(client: gmail.client(), store: store).page(matching: "restored")
+        #expect(page.threads.contains { $0.id == "t-restored" })
+        #expect(gmail.calls.contains { $0.path == "threads/t-restored" && $0.query["format"] == "metadata" })
+    }
+
+    @Test func searchMasksQueuedAndDeliveredTrashTargetsButShowsARemoteReply() async throws {
+        let (gmail, store) = try await setUp()
+        let search = GmailThreadSearch(client: gmail.client(), store: store)
+        let id = try #require(try store.trash(threadID: "t-inbox", accountID: "fixture"))
+        #expect(try await search.page(matching: "coast").threads.map(\.id) == ["t-archived"])
+        try store.markArchivesDelivered(ids: [id], accountID: "fixture")
+        #expect(try await search.page(matching: "coast").threads.map(\.id) == ["t-archived"])
+
+        gmail.add("reply", thread: "t-inbox", minutes: 50, subject: "Re: Coast trip")
+        let page = try await search.page(matching: "coast")
+        let thread = try #require(page.threads.first { $0.id == "t-inbox" })
+        #expect(thread.subject == "Re: Coast trip")
+        #expect(thread.messageCount == 1)
+    }
+
     /// A thread Gmail lists but then answers 404 for is left out, and an error from the listing is passed on.
     @Test func searchSkipsAThreadGoneSinceItWasListedAndPassesErrorsOn() async throws {
         let (gmail, store) = try await setUp()

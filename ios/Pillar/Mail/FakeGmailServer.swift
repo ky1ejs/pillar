@@ -66,6 +66,7 @@ final class FakeGmailServer: Sendable {
     private let historyCalls = Mutex(0)
     /// In `archived` mode: whether the train tickets thread is archived, which it is from the first history answer.
     private let tripArchived = Mutex(false)
+    private let changedLabels = Mutex<[String: Set<String>]>([:])
     private let archivedMessageIDs = Mutex<Set<String>>([])
     private let archiveAttempts = Mutex(0)
     private let archivesAtFirstHistory = Mutex<Set<String>?>(nil)
@@ -304,10 +305,10 @@ final class FakeGmailServer: Sendable {
     }
 
     private var mail: [Mail] {
-        let archived = archivedMessageIDs.withLock { $0 }
+        let changes = changedLabels.withLock { $0 }
         return fixtureMail.map { item in
             var item = item
-            if archived.contains(item.id) { item.labels.removeAll { $0 == Label.inboxID } }
+            if let labels = changes[item.id] { item.labels = labels.sorted() }
             return item
         }
     }
@@ -383,9 +384,10 @@ final class FakeGmailServer: Sendable {
         case "profile":
             return ["emailAddress": "sam@example.com", "historyId": historyID]
         case "labels":
-            return ["labels": ["INBOX", "UNREAD", "SENT", "TRASH", "SPAM", "DRAFT"].map {
+            let system = ["INBOX", "UNREAD", "SENT", "TRASH", "SPAM", "DRAFT"].map {
                 ["id": $0, "name": $0, "type": "system"]
-            }]
+            }
+            return ["labels": system + [["id": "Label_1", "name": "Follow Up", "type": "user"]]]
         case "settings/sendAs":
             // A primary address, an accepted alias and a pending one: the picker lists the first two only.
             return ["sendAs": [
@@ -483,10 +485,33 @@ final class FakeGmailServer: Sendable {
     fileprivate func batchModify(_ body: Data?) -> (Int, Any) {
         guard let body, let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let ids = request["ids"] as? [String],
-              let removals = request["removeLabelIds"] as? [String], removals.contains(Label.inboxID)
+              let removals = request["removeLabelIds"] as? [String],
+              let additions = request["addLabelIds"] as? [String]
         else { return (400, ["error": ["code": 400, "status": "INVALID_ARGUMENT"]]) }
-        archivedMessageIDs.withLock { $0.formUnion(ids) }
+        if removals.contains(Label.inboxID) { archivedMessageIDs.withLock { $0.formUnion(ids) } }
+        for item in fixtureMail where ids.contains(item.id) {
+            changedLabels.withLock { changes in
+                var labels = changes[item.id] ?? Set(item.labels)
+                labels.formUnion(additions)
+                labels.subtract(removals)
+                changes[item.id] = labels
+            }
+        }
         return (204, [:] as [String: String])
+    }
+
+    fileprivate func trash(_ path: String) -> (Int, Any) {
+        let parts = path.split(separator: "/")
+        guard parts.count == 3, let fixture = fixtureMail.first(where: { $0.id == parts[1] }) else {
+            return (404, ["error": ["code": 404]])
+        }
+        changedLabels.withLock { changes in
+            var labels = changes[fixture.id] ?? Set(fixture.labels)
+            labels.remove(Label.inboxID)
+            labels.insert(Label.trashID)
+            changes[fixture.id] = labels
+        }
+        return (200, ["id": fixture.id, "threadId": fixture.thread])
     }
 
     /// `messages.send`: takes the raw message in the body's `raw` as a sent mail, in the body's `threadId` or a new
@@ -649,6 +674,8 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
                 (403, refusal)
             } else if isPost, path == "messages/batchModify" {
                 server.batchModify(requestBody)
+            } else if isPost, path.hasPrefix("messages/"), path.hasSuffix("/trash") {
+                server.trash(path)
             } else if isPost {
                 (path == "messages/send" ? server.send(requestBody) : nil).map { (200, $0) }
                     ?? (400, ["error": ["code": 400, "status": "INVALID_ARGUMENT"]])

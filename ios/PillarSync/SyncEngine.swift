@@ -157,13 +157,31 @@ public actor SyncEngine {
 
     /// Commits the local archive immediately and schedules its first delivery. A failed attempt stays queued.
     public func archive(threadID: String, accountID: String) async throws {
+        try await queueMailboxEdit(accountID: accountID) {
+            try store.archive(threadID: threadID, accountID: accountID)
+        }
+    }
+
+    public func trash(threadID: String, accountID: String) async throws {
+        try await queueMailboxEdit(accountID: accountID) {
+            try store.trash(threadID: threadID, accountID: accountID)
+        }
+    }
+
+    public func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) async throws {
+        try await queueMailboxEdit(accountID: accountID) {
+            try store.setLabel(threadID: threadID, accountID: accountID, labelID: labelID, add: add)
+        }
+    }
+
+    private func queueMailboxEdit(accountID: String, _ enqueue: () throws -> String?) async throws {
         let generation = accountGeneration
         if let currentAccount = self.accountID {
             guard await currentAccount() == accountID else { throw CancellationError() }
         }
         try Task.checkCancellation()
         guard generation == accountGeneration else { throw CancellationError() }
-        guard let id = try store.archive(threadID: threadID, accountID: accountID) else { return }
+        guard let id = try enqueue() else { return }
         immediateArchives.append((id, accountID))
         startImmediateArchives()
     }
@@ -227,17 +245,80 @@ public actor SyncEngine {
         var remaining = archives[...]
         while let first = remaining.popFirst() {
             var ids = [first.id]
-            var messages = first.messageIDs
-            while let next = remaining.first, messages.count + next.messageIDs.count <= 1_000 {
+            var messageCount = first.messageIDs.count
+            while first.labelID != Label.trashID, let next = remaining.first,
+                  next.labelID == first.labelID, next.addsLabel == first.addsLabel,
+                  messageCount + next.messageIDs.count <= 1_000 {
                 remaining.removeFirst()
                 ids.append(next.id)
-                messages.append(contentsOf: next.messageIDs)
+                messageCount += next.messageIDs.count
             }
             try Task.checkCancellation()
-            try await client.batchModify(messageIDs: messages, addLabelIDs: [], removeLabelIDs: [Label.inboxID])
+            let claimed = try store.claimArchives(ids: ids, accountID: accountID)
+            guard let first = claimed.first else { continue }
+            if first.labelID == Label.trashID {
+                try await deliverTrash(first)
+            } else {
+                try await deliverLabelEdits(claimed, labelID: first.labelID, add: first.addsLabel)
+            }
             try Task.checkCancellation()
-            try store.markArchivesDelivered(ids: ids, accountID: accountID)
+            try store.markArchivesDelivered(ids: claimed.map(\.id), accountID: accountID)
             reconcileDeliveredArchives()
+        }
+    }
+
+    private func deliverLabelEdits(_ edits: [QueuedArchive], labelID: String, add: Bool) async throws {
+        let added = add ? [labelID] : []
+        let removed = add ? [] : [labelID]
+        do {
+            try await client.batchModify(messageIDs: edits.flatMap(\.messageIDs), addLabelIDs: added, removeLabelIDs: removed)
+        } catch let error as GmailError {
+            if !Label.isSystemID(labelID), error.status == 400 || error == .notFound,
+               !(try await client.labels()).contains(where: { $0.id == labelID }) {
+                try Task.checkCancellation()
+                // Settle the overlay through a fresh thread read and refresh the catalog after history.
+                labelsOwed = true
+                return
+            }
+            guard error == .notFound, labelID != Label.inboxID || add else { throw error }
+            // A removed message can make the batch fail. Check each target thread and apply to the survivors.
+            for edit in edits {
+                let threads = try await fetchThreads([edit.threadID], format: .metadata)
+                let existing = Set(threads.first?.1?.messages?.map(\.id) ?? [])
+                try await client.batchModify(messageIDs: edit.messageIDs.filter { existing.contains($0) },
+                                             addLabelIDs: added, removeLabelIDs: removed)
+            }
+        }
+    }
+
+    private func deliverTrash(_ edit: QueuedArchive) async throws {
+        let threads = try await fetchThreads([edit.threadID], format: .metadata)
+        guard let messages = threads.first?.1?.messages else { return }
+        let targets = Set(edit.messageIDs)
+        let visible = messages.filter { !$0.isHidden }
+        let oldIDs = visible.map(\.id).filter { targets.contains($0) }
+
+        // Archive the original targets if a newer reply appeared. A restored older message
+        // does not change the action. Either mutation leaves all nontargets alone.
+        let hasNewerReply = visible.contains { message in
+            guard !targets.contains(message.id) else { return false }
+            // An older queued edit or a response without a date cannot rule out a newer reply.
+            guard let snapshotDate = edit.trashSnapshotDate,
+                  let date = Int64(message.internalDate ?? "") else { return true }
+            return date > snapshotDate
+        }
+        if hasNewerReply {
+            try await client.batchModify(messageIDs: oldIDs, addLabelIDs: [], removeLabelIDs: [Label.inboxID])
+        } else {
+            for id in oldIDs {
+                try Task.checkCancellation()
+                do {
+                    try await client.trash(messageID: id)
+                } catch GmailError.notFound {
+                    // It disappeared between the thread read and the trash request.
+                    continue
+                }
+            }
         }
     }
 
