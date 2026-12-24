@@ -216,6 +216,10 @@ struct SyncEngineTests {
             await #expect(throws: URLError.self) { try await engine.sync() }
             #expect(try store.pendingArchives(accountID: "fixture").map(\.messageIDs) == [["m1"], ["m2"]])
             await engine.cancel()
+            await engine.waitForRedecode()
+            // Close the original connections even if a cancelled engine task still retains the store.
+            let pool = try #require(store.reader as? DatabasePool)
+            try pool.close()
         }
 
         gmail.goOnline()
