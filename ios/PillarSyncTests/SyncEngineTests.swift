@@ -285,7 +285,7 @@ struct SyncEngineTests {
             return account
         })
 
-        await #expect(throws: CancellationError.self) { try await engine.sync() }
+        await #expect(throws: AccessTokenError.refreshUnavailable) { try await engine.sync() }
         #expect(calls(gmail, "history") == historyBefore)
         #expect(try store.pendingArchives(accountID: "fixture").count == 1)
 

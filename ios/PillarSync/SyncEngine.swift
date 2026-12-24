@@ -199,8 +199,9 @@ public actor SyncEngine {
     private func replayArchives() async throws {
         guard let accountID else { return }
         // Account recovery can make Gmail usable after this lookup. Let the next pass replay before reading mail.
-        guard let account = await accountID() else { throw CancellationError() }
+        let account = await accountID()
         try Task.checkCancellation()
+        guard let account else { throw AccessTokenError.refreshUnavailable }
         if let previous = archiveReplay {
             _ = await previous.result
             try Task.checkCancellation()

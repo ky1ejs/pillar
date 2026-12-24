@@ -250,6 +250,23 @@ struct MailModelTests {
         try render(InboxView(mail: mail))
     }
 
+    @Test func anUnresolvedAccountShowsTheRetryableFirstSyncFailure() async throws {
+        let store = try MailStore.inMemory()
+        let client = GmailClient(
+            tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
+        let mail = MailModel(store: store, syncer: SyncEngine(client: client, store: store, accountID: { nil }))
+        #expect(mail.content == .firstSync)
+
+        await mail.refresh()
+
+        let message = MailModel.message(for: AccessTokenError.refreshUnavailable, hasMailToRead: false)
+        #expect(!mail.hasCachedMail)
+        #expect(!mail.isSyncing)
+        #expect(mail.content == .failed(message))
+        #expect(!mail.needsGmailAccess)
+        try render(InboxView(mail: mail))
+    }
+
     @Test func aFailedSyncOverAnEmptyCachedInboxSaysWhy() async throws {
         let store = try MailStore.inMemory()
         try store.apply(SyncBatch(historyID: "100"))
