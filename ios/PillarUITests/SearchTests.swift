@@ -23,15 +23,18 @@ final class SearchTests: XCTestCase {
     @MainActor
     private func openSearch(_ app: XCUIApplication) -> XCUIElement {
         let field = app.searchFields.firstMatch
-        let searchButton = app.buttons["Search"]
-        if field.exists, field.isHittable {
-            field.tap()
-        } else {
-            XCTAssertTrue(searchButton.appears(within: 10), "No native search control")
-            searchButton.tap()
+        let keyboard = app.keyboards.firstMatch
+        if !keyboard.exists {
+            let button = app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch
+            if button.exists {
+                button.tap()
+            } else {
+                XCTAssertTrue(field.appears(within: 5), "No native search control")
+                field.tap()
+            }
         }
         XCTAssertTrue(field.appears(within: 5), "No native search field")
-        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "Search didn't open the keyboard")
+        XCTAssertTrue(keyboard.appears(within: 5), "Search didn't open the keyboard")
         return field
     }
 
@@ -42,6 +45,15 @@ final class SearchTests: XCTestCase {
         let clear = app.buttons["Clear text"]
         if clear.exists { clear.tap() }
         field.typeText(text)
+    }
+
+    @MainActor
+    private func closeSearch(_ app: XCUIApplication) {
+        let close = app.buttons["close"]
+        close.tap()
+        // The inbox rows return before the native field finishes its dismissal.
+        XCTAssertTrue(close.disappears(within: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 5))
     }
 
     @MainActor
@@ -122,7 +134,7 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(trip.appears(within: 10), "Back didn't return to the All Mail results")
 
         // A new session starts with the switch off.
-        app.buttons["close"].tap()
+        closeSearch(app)
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "Cancel didn't show the inbox again")
         search(app, for: "coast")
         XCTAssertTrue(element(app, "search-no-results").appears(within: 10), "The new session kept All Mail on")
@@ -189,7 +201,7 @@ final class SearchTests: XCTestCase {
         back(app)
         XCTAssertTrue(row.appears(within: 10), "Back didn't return to the results")
 
-        app.buttons["close"].tap()
+        closeSearch(app)
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "Cancel didn't show the inbox again")
         XCTAssertFalse(element(app, "inbox-row-t-pottery").exists, "The fetched thread entered the inbox")
     }

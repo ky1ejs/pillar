@@ -52,7 +52,17 @@ struct InboxView: View {
         .onChange(of: searchFieldFocused) { search.setEditing(searchFieldFocused) }
         .searchable(
             text: $search.text,
-            isPresented: Binding(get: { search.isActive }, set: { search.setEditing($0) }),
+            isPresented: Binding(
+                get: { search.isActive },
+                set: { presented in
+                    if presented {
+                        search.setEditing(true)
+                    } else {
+                        searchFieldFocused = false
+                        search.end()
+                    }
+                }
+            ),
             placement: .automatic,
             prompt: "Search"
         )
