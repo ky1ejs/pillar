@@ -509,7 +509,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
                 "pixel": decision.isPixel,
                 "tokens": decision.allowed.map { url -> Any in url.map { remoteImages.token(for: $0) } ?? NSNull() },
             ]
-            if case .image(_, let width?, nil, let sources) = reference.kind, width > 1, sources.isEmpty,
+            if case .image(_, _, nil, let sources) = reference.kind, sources.isEmpty,
                decision.allowed.count == 1, let url = decision.allowed[0],
                let dimensions = remoteImages.knownDimensions(for: url) {
                 answer["ratio"] = "\(dimensions.width) / \(dimensions.height)"

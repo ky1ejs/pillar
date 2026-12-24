@@ -577,7 +577,8 @@ struct MailWebPageTests {
             """) == "160x48")
     }
 
-    @Test func aCachedWidthOnlyImageReservesItsBoxWhileAnUncachedImageIsStillLoading() async throws {
+    @Test(arguments: [false, true])
+    func aCachedWidthOnlyImageReservesItsBoxWhileAnUncachedImageIsStillLoading(stylesheet: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "RemoteImages-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
         let cache = RemoteImageCache(folder: folder)
@@ -591,8 +592,10 @@ struct MailWebPageTests {
         let first = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: ServedImages(logoPNG),
                                 remoteImageCache: cache)
         host.show(first.webView)
+        let sizing = stylesheet ? "class='banner'" : "width='320' style='height:auto'"
         let banner = """
-            <img id="logo" src="\(logo.absoluteString)" width="320" style="height:auto">
+            <style>.banner { width: 320px; height: auto }</style>
+            <img id="logo" src="\(logo.absoluteString)" \(sizing)>
             <p id="t">Next comes the text</p>
             """
         try await first.load(banner)
