@@ -370,6 +370,7 @@ public final class MailStore: Sendable {
     }
 
     /// Removes the delivered overlay and publishes the fresh thread in the same transaction.
+    /// Returns true when the archive is settled or already gone, and false if the read must be retried.
     public func reconcileArchive(
         id: String, accountID: String, with batch: SyncBatch, ifNothingWrittenSince mark: WriteMark
     ) throws -> Bool {
@@ -378,6 +379,7 @@ public final class MailStore: Sendable {
             try db.execute(sql: """
                 DELETE FROM \(Schema.Table.outbox) WHERE id = ? AND accountId = ? AND kind = 'deliveredArchive'
                 """, arguments: [id, accountID])
+            guard db.changesCount == 1 else { return true }
             try write(batch, db)
             return true
         }

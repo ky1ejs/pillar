@@ -158,6 +158,23 @@ struct SyncEngineTests {
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
     }
 
+    @Test func accountCancellationDoesNotStartArchiveVerification() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        let history = gmail.hold("history")
+        let sync = Task { try await engine.sync() }
+        defer { history.open() }
+        await history.arrived()
+        try await engine.archive(threadID: "t1", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        #expect(try store.deliveredArchives().map(\.threadID) == ["t1"])
+        let reads = calls(gmail, "threads/t1")
+        await engine.cancel()
+        await #expect(throws: CancellationError.self) { try await sync.value }
+        await engine.waitForArchiveDelivery()
+        #expect(calls(gmail, "threads/t1") == reads)
+    }
+
     @Test func anOfflineArchiveStaysQueuedAndADownstreamWriteKeepsItOutOfTheInbox() async throws {
         let (gmail, store, engine) = setUp()
         _ = try await engine.sync()

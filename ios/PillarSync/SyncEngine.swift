@@ -236,7 +236,7 @@ public actor SyncEngine {
         immediateArchives.removeAll()
         archiveReconciliation?.cancel()
         archiveReconciliation = nil
-        cancelSync()
+        cancelSync(reconcileArchives: false)
     }
 
     /// Stops the running sync before its next store write, and fails every call waiting on it with
@@ -245,6 +245,10 @@ public actor SyncEngine {
     /// stops the pass that decodes stored mail again, which keeps the batches it stored (decision 0064), and the fetch
     /// ahead of inline images, which starts no more fetches (decision 0071).
     public func cancelSync() {
+        cancelSync(reconcileArchives: true)
+    }
+
+    private func cancelSync(reconcileArchives: Bool) {
         sendAsRefresh?.task.cancel()
         redecode?.task.cancel()
         redecode = nil
@@ -256,7 +260,7 @@ public actor SyncEngine {
         self.worker = nil
         generation += 1
         syncMayWrite = false
-        reconcileDeliveredArchives()
+        if reconcileArchives { reconcileDeliveredArchives() }
         let waiters = currentWaiters + nextWaiters
         currentWaiters = []
         nextWaiters = []

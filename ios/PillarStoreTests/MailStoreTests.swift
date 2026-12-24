@@ -709,6 +709,19 @@ struct FullSyncProgressTests {
 
 @Suite(.timeLimit(.minutes(1)))
 struct ArchiveOutboxTests {
+    @Test func archiveVerificationCannotRestoreErasedMail() throws {
+        let store = try MailStore.inMemory()
+        let batch = SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)])
+        try store.apply(batch)
+        let accountID = "fixture-account"
+        let id = try #require(try store.archive(threadID: "t1", accountID: accountID))
+        try store.markArchiveDelivered(id: id, accountID: accountID)
+        try store.eraseAll()
+        #expect(try store.reconcileArchive(id: id, accountID: accountID,
+                                           with: batch, ifNothingWrittenSince: store.writeMark()))
+        #expect(try store.threadRows(ids: ["t1"]).isEmpty)
+    }
+
     @Test func archiveImmediatelyLeavesInboxAndKeepsReadableMail() async throws {
         let store = try MailStore.inMemory()
         let accountID = "fixture-account"
