@@ -546,7 +546,8 @@ struct SyncEngineTests {
         await engine.cancel()
     }
 
-    @Test func cancellingSyncRestoresArchiveWake() async throws {
+    @Test(arguments: [false, true])
+    func cancellingSyncRestoresArchiveWake(manualRetry: Bool) async throws {
         let (gmail, store, _) = setUp()
         let start = Date(timeIntervalSince1970: 100)
         let clock = Mutex(start)
@@ -554,11 +555,16 @@ struct SyncEngineTests {
                                 archiveNow: { clock.withLock { $0 } })
         try await engine.sync()
         let delayed = try #require(try store.archive(threadID: "t1", accountID: "fixture"))
-        try store.recordArchiveFailure(ids: [delayed], accountID: "fixture", retryAt: start.addingTimeInterval(60))
-        try await engine.sync() // Install the wake while the delayed archive is still in backoff.
-        try store.archive(threadID: "t2", accountID: "fixture")
-
         let path = "messages/batchModify"
+        try store.recordArchiveFailure(ids: [delayed], accountID: "fixture",
+                                       retryAt: manualRetry ? nil : start.addingTimeInterval(60))
+        if manualRetry {
+            try store.retryParkedArchives(accountID: "fixture")
+            gmail.fail(path, with: [400])
+        } else {
+            try await engine.sync() // Install the wake while the archive is still in backoff.
+            try store.archive(threadID: "t2", accountID: "fixture")
+        }
         let held = gmail.hold(path)
         defer { held.open() }
         let sync = Task { try await engine.sync() }
@@ -578,6 +584,7 @@ struct SyncEngineTests {
         }
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
         #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == false)
+        #expect(calls(gmail, path) == 2)
         await engine.cancel()
     }
 
@@ -644,6 +651,27 @@ struct SyncEngineTests {
         await engine.waitForArchiveDelivery()
         #expect(calls(gmail, path) == 5)
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func repeatedArchive404RequiresAnotherDisappearance(lastTargetDisappears: Bool) async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        gmail.add("m1b", thread: "t1", minutes: 10)
+        try await engine.sync()
+        try store.archive(threadID: "t1", accountID: "fixture")
+        gmail.delete("m1")
+        gmail.add("m-new", thread: "t1", minutes: 100)
+        let path = "messages/batchModify"
+        gmail.fail(path, with: [404, 404])
+        if lastTargetDisappears { gmail.onCall(path, skipping: 1) { gmail.delete("m1b") } }
+        try await engine.sync()
+        await engine.waitForArchiveDelivery()
+        #expect(calls(gmail, path) == 2)
+        let pending = try store.pendingArchives(accountID: "fixture")
+        #expect(pending.map(\.isParked) == (lastTargetDisappears ? [] : [true]))
+        #expect(gmail.labels(inThread: "t1")["m-new"]?.contains(Label.inboxID) == true)
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
     }
 
     @Test func archiveRejectsTransientFallbackWithoutChangingTheInbox() async throws {

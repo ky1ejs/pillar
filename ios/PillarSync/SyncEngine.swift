@@ -242,7 +242,7 @@ public actor SyncEngine {
                 // A cancelled sync may have replaced the wake before it reached delivery's scheduling step.
                 if Task.isCancelled, accountGeneration == self.accountGeneration {
                     do {
-                        try scheduleArchiveWake(accountID: account)
+                        try scheduleArchiveWake(accountID: account, includingReady: true)
                     } catch {
                         Logger(subsystem: "dev.kylejs.pillar", category: "sync").error("could not reschedule archive replay")
                     }
@@ -341,18 +341,27 @@ public actor SyncEngine {
 
     private func resolveGoneArchive(_ archive: QueuedArchive, accountID: String) async throws -> Bool {
         do {
-            let threads = try await fetchThreads([archive.threadID], format: .metadata)
-            try Task.checkCancellation()
-            let live = Set(threads.compactMap(\.1).flatMap { ($0.messages ?? []).map(\.id) })
-            let remaining = archive.messageIDs.filter { live.contains($0) }
-            if remaining.isEmpty {
-                try store.retireArchive(id: archive.id, accountID: accountID)
-            } else {
-                // The thread may have survived a deleted message. The original intent never includes newer mail.
-                guard remaining.count < archive.messageIDs.count else { throw GmailError.notFound }
-                try await client.batchModify(messageIDs: remaining, addLabelIDs: [], removeLabelIDs: [Label.inboxID])
+            var targets = archive.messageIDs
+            while true {
+                let threads = try await fetchThreads([archive.threadID], format: .metadata)
+                try Task.checkCancellation()
+                let live = Set(threads.compactMap(\.1).flatMap { ($0.messages ?? []).map(\.id) })
+                let remaining = targets.filter { live.contains($0) }
+                if remaining.isEmpty {
+                    try store.retireArchive(id: archive.id, accountID: accountID)
+                    break
+                }
+                // Each retry must lose a target. Newer mail was never part of this intent.
+                guard remaining.count < targets.count else { throw GmailError.notFound }
+                targets = remaining
+                do {
+                    try await client.batchModify(messageIDs: targets, addLabelIDs: [], removeLabelIDs: [Label.inboxID])
+                } catch GmailError.notFound {
+                    continue
+                }
                 try Task.checkCancellation()
                 try store.markArchivesDelivered(ids: [archive.id], accountID: accountID)
+                break
             }
             reconcileDeliveredArchives()
             return false
@@ -405,12 +414,12 @@ public actor SyncEngine {
         }
     }
 
-    private func scheduleArchiveWake(accountID: String) throws {
+    private func scheduleArchiveWake(accountID: String, includingReady: Bool = false) throws {
         guard self.accountID != nil, !archiveAuthPaused.contains(accountID) else { return }
         var seen = Set<String>()
         let next = try store.pendingArchives(accountID: accountID)
             .filter { seen.insert($0.threadID).inserted && !$0.isParked }
-            .compactMap(\.retryAt).min()
+            .compactMap { $0.retryAt ?? (includingReady ? archiveNow() : nil) }.min()
         archiveWake?.cancel()
         guard let next else {
             archiveWake = nil
