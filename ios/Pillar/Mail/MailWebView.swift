@@ -372,9 +372,12 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     private var loading: [CheckedContinuation<Void, Never>] = []
     /// The mail as last loaded, to load again after the content process ends.
     private var html: String?
-    /// Loads again since the caller's last load: a mail that keeps ending the process is tried only so often.
+    /// Attempts since the last uninterrupted stretch with a finished page.
     private var reloads = 0
+    private var loadedAt: ContinuousClock.Instant?
+    private let now: () -> ContinuousClock.Instant
     private static let maximumReloads = 3
+    private static let recoveryInterval: Duration = .seconds(300)
     /// The view's width at the last measurement, nil until the page has loaded.
     private var measuredWidth: CGFloat?
     private var measurement = 0
@@ -400,7 +403,9 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// nil for the app's one set, which every page shares.
     init(open: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0) }, images: MailImages? = nil,
          trackers: TrackerHosts? = nil, fetcher: (any RemoteImageFetching)? = nil,
-         fetchSlots: RemoteImageFetchSlots? = nil, remoteImageCache: RemoteImageCache? = nil) {
+         fetchSlots: RemoteImageFetchSlots? = nil, remoteImageCache: RemoteImageCache? = nil,
+         now: @escaping () -> ContinuousClock.Instant = { .now }) {
+        self.now = now
         self.open = open
         self.trackers = trackers
         remoteImages = RemoteImageSchemeHandler(fetcher: fetcher ?? RemoteImageFetcher.shared,
@@ -449,6 +454,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         let trackers = try trackers ?? Self.bundledTrackers.get()
         let rules = try await Self.ruleList(MailHTML.rules)
         self.html = html
+        loadedAt = nil
         measuredWidth = nil
         fitsAgain = false
         refitted = false
@@ -594,6 +600,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loadedAt = now()
         measure()
         finishLoading()
     }
@@ -601,6 +608,10 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// iOS ended WebKit's content process, and the page is gone: load the mail again, rule list first.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         finishLoading()
+        if let loadedAt, loadedAt.duration(to: now()) >= Self.recoveryInterval {
+            reloads = 0
+        }
+        loadedAt = nil
         let reloading = html != nil && reloads < Self.maximumReloads
         #if DEBUG
         onContentProcessEnd?(reloading)

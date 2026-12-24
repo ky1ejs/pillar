@@ -222,6 +222,7 @@ struct RemoteImageFetcher: RemoteImageFetching {
 final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
     private let fetcher: any RemoteImageFetching
     private let slots: RemoteImageFetchSlots
+    private let page = UUID()
     private let cache: RemoteImageCache?
     private let cacheGeneration: Int?
     /// The current load's tracker list, which every fetch is checked against again.
@@ -320,7 +321,7 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
         let key = ObjectIdentifier(urlSchemeTask)
         let fetcher = fetcher, trackers = trackers, slots = slots, place = UUID()
         places[key] = place
-        slots.wait(place) { [weak self] in
+        slots.wait(place, on: page) { [weak self] in
             guard let self, places[key] == place else { return false }
             running[key] = Task { [weak self] in
                 let result: Result<(data: Data, mimeType: String)?, any Error>
@@ -380,41 +381,64 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
         let key = ObjectIdentifier(urlSchemeTask)
         held.removeValue(forKey: key)
-        running.removeValue(forKey: key)?.cancel()
-        if let place = places.removeValue(forKey: key) { slots.leave(place) }
+        let task = running.removeValue(forKey: key)
+        task?.cancel()
+        if let place = places.removeValue(forKey: key), task == nil {
+            slots.cancelWaiting(place, on: page)
+        }
     }
 }
 
 /// The places for remote image fetches, shared by every mail page in the app (decision 0069): at most `limit`
 /// run at once, whichever pages asked, so all fetches together hold at most `limit` times
-/// `RemoteImageFetcher.byteLimit` in memory. Others wait their turn, oldest first.
+/// `RemoteImageFetcher.byteLimit` in memory. Waiting pages take turns, oldest request first within each page.
 @MainActor
 final class RemoteImageFetchSlots {
     static let shared = RemoteImageFetchSlots(limit: 6)
 
     let limit: Int
     private var running: Set<UUID> = []
-    private var waiting: [(place: UUID, start: () -> Bool)] = []
+    private var waiting: [UUID: [(place: UUID, start: () -> Bool)]] = [:]
+    private var turns: [UUID] = []
+
+    #if DEBUG
+    var waitingPages: Int { turns.count }
+    #endif
 
     init(limit: Int) {
         self.limit = limit
     }
 
     /// Queues `place`; `start` runs once a place is free, and returns false if the request no longer wants it.
-    func wait(_ place: UUID, start: @escaping () -> Bool) {
-        waiting.append((place, start))
+    func wait(_ place: UUID, on page: UUID, start: @escaping () -> Bool) {
+        if waiting[page] == nil { turns.append(page) }
+        waiting[page, default: []].append((place, start))
         startWaiting()
     }
 
-    /// Gives up `place`, running or waiting. Leaving twice does nothing.
+    /// Removes a queued request. A cancelled running fetch keeps its slot until its task returns.
+    func cancelWaiting(_ place: UUID, on page: UUID) {
+        waiting[page]?.removeAll { $0.place == place }
+        if waiting[page]?.isEmpty == true {
+            waiting[page] = nil
+            turns.removeAll { $0 == page }
+        }
+    }
+
+    /// Frees a slot once its task returns.
     func leave(_ place: UUID) {
-        waiting.removeAll { $0.place == place }
         if running.remove(place) != nil { startWaiting() }
     }
 
     private func startWaiting() {
-        while running.count < limit, !waiting.isEmpty {
-            let next = waiting.removeFirst()
+        while running.count < limit, !turns.isEmpty {
+            let page = turns.removeFirst()
+            guard let next = waiting[page]?.removeFirst() else { continue }
+            if waiting[page]?.isEmpty == true {
+                waiting[page] = nil
+            } else {
+                turns.append(page)
+            }
             running.insert(next.place)
             if !next.start() { running.remove(next.place) }
         }
