@@ -709,6 +709,21 @@ struct FullSyncProgressTests {
 
 @Suite(.timeLimit(.minutes(1)))
 struct ArchiveOutboxTests {
+    @Test func unavailableStoreRejectsTrashAndLabelEdits() throws {
+        let store = try MailStore.inMemory(isUnavailableFallback: true)
+        try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))
+        let before = try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) }
+        let denied = CocoaError(.fileWriteUnknown)
+
+        #expect(throws: denied) { try store.trash(threadID: "t1", accountID: "fixture") }
+        #expect(throws: denied) {
+            try store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_1", add: true)
+        }
+
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        #expect(try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) } == before)
+    }
+
     @Test func returningAnUnsentArchiveToInboxDoesNotAddItsSentReply() throws {
         let store = try MailStore.inMemory()
         try store.apply(SyncBatch(messages: [

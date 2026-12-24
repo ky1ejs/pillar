@@ -325,12 +325,14 @@ public final class MailStore: Sendable {
 
     /// Moves the currently visible messages to Trash locally and queues them for delivery.
     public func trash(threadID: String, accountID: String) throws -> String? {
-        try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: Label.trashID, add: true)
+        guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
+        return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: Label.trashID, add: true)
     }
 
     /// Edits a user label on the currently visible messages, or moves them back to Inbox.
     public func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) throws -> String? {
         guard !labelID.isEmpty, labelID == Label.inboxID || !Label.isSystemID(labelID) else { return nil }
+        guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
         return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add)
     }
 
@@ -364,10 +366,20 @@ public final class MailStore: Sendable {
             let pending = targets.filter { !cancelled.contains($0) }
             let id: String? = pending.isEmpty ? nil : UUID().uuidString
             if let id {
+                // Trash targets are all the shown messages, ordered by date.
+                let trashSnapshotDate: Int64?
+                if labelID == Label.trashID, let newest = targets.last {
+                    trashSnapshotDate = try Int64.fetchOne(db, sql: """
+                        SELECT internalDate FROM \(Schema.Table.message) WHERE id = ?
+                        """, arguments: [newest])
+                } else {
+                    trashSnapshotDate = nil
+                }
                 try db.execute(sql: """
-                    INSERT INTO \(Schema.Table.outbox) (id, accountId, kind, threadId, messageIds, triageLabel, triageAdd)
-                    VALUES (?, ?, 'archive', ?, ?, ?, ?)
-                    """, arguments: [id, accountID, threadID, try Self.encodeTargets(pending), labelID, add])
+                    INSERT INTO \(Schema.Table.outbox)
+                        (id, accountId, kind, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate)
+                    VALUES (?, ?, 'archive', ?, ?, ?, ?, ?)
+                    """, arguments: [id, accountID, threadID, try Self.encodeTargets(pending), labelID, add, trashSnapshotDate])
             }
             for messageID in targets {
                 try editLabel(labelID, messageID: messageID, add: add, db)
@@ -423,14 +435,15 @@ public final class MailStore: Sendable {
 
     private static func queuedArchive(_ row: Row) throws -> QueuedArchive {
         QueuedArchive(id: row["id"], threadID: row["threadId"], messageIDs: try decodeTargets(row),
-                      labelID: row["triageLabel"], addsLabel: row["triageAdd"])
+                      labelID: row["triageLabel"], addsLabel: row["triageAdd"],
+                      trashSnapshotDate: row["trashSnapshotDate"])
     }
 
     /// The current account's pending mailbox edits in enqueue order, oldest first.
     public func pendingArchives(accountID: String) throws -> [QueuedArchive] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT id, threadId, messageIds, triageLabel, triageAdd FROM \(Schema.Table.outbox)
+                SELECT id, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate FROM \(Schema.Table.outbox)
                 WHERE accountId = ? AND kind = 'archive' ORDER BY sequence
                 """, arguments: [accountID]).map(Self.queuedArchive)
         }
@@ -443,7 +456,7 @@ public final class MailStore: Sendable {
                 let row = try Row.fetchOne(db, sql: """
                     UPDATE \(Schema.Table.outbox) SET triageStarted = 1
                     WHERE id = ? AND accountId = ? AND kind = 'archive'
-                    RETURNING id, threadId, messageIds, triageLabel, triageAdd
+                    RETURNING id, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate
                     """, arguments: [id, accountID])
                 return try row.map(Self.queuedArchive)
             }
@@ -795,6 +808,18 @@ public final class MailStore: Sendable {
         }
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return threadIDs.compactMap { byID[$0] }
+    }
+
+    /// Messages still masked by a local Trash edit, including one awaiting verification after delivery.
+    public func locallyTrashedMessageIDs(inThreads threadIDs: [String]) throws -> Set<String> {
+        guard !threadIDs.isEmpty else { return [] }
+        return try reader.read { db in
+            Set(try String.fetchAll(db, sql: """
+                SELECT json_each.value FROM \(Schema.Table.outbox) o JOIN json_each(o.messageIds)
+                WHERE o.threadId IN (\(placeholders(threadIDs.count)))
+                  AND o.kind IN ('archive', 'deliveredArchive') AND o.triageLabel = ? AND o.triageAdd = 1
+                """, arguments: StatementArguments(threadIDs) + [Label.trashID]))
+        }
     }
 
     // MARK: Observations

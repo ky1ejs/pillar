@@ -296,6 +296,12 @@ enum Schema {
             try db.create(index: "outbox_on_threadId_sequence", on: Table.outbox, columns: ["threadId", "sequence"])
         }
 
+        migrator.registerMigration("v14-trash-snapshot: newest visible message at queue time") { db in
+            try db.alter(table: Table.outbox) { t in
+                t.add(column: "trashSnapshotDate", .integer)
+            }
+        }
+
         return migrator
     }
 }

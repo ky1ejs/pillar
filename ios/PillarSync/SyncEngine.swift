@@ -290,10 +290,16 @@ public actor SyncEngine {
         let visible = messages.filter { !$0.isHidden }
         let oldIDs = visible.map(\.id).filter { targets.contains($0) }
 
-        // A message unseen when the user acted may be a newer reply. Keep it in the inbox and
-        // archive only the original visible targets. Either path is addressed to messages, so a
-        // reply arriving between this read and the mutation is also untouched.
-        if visible.contains(where: { !targets.contains($0.id) }) {
+        // Archive the original targets if a newer reply appeared. A restored older message
+        // does not change the action. Either mutation leaves all nontargets alone.
+        let hasNewerReply = visible.contains { message in
+            guard !targets.contains(message.id) else { return false }
+            // An older queued edit or a response without a date cannot rule out a newer reply.
+            guard let snapshotDate = edit.trashSnapshotDate,
+                  let date = Int64(message.internalDate ?? "") else { return true }
+            return date > snapshotDate
+        }
+        if hasNewerReply {
             try await client.batchModify(messageIDs: oldIDs, addLabelIDs: [], removeLabelIDs: [Label.inboxID])
         } else {
             for id in oldIDs {

@@ -350,4 +350,6 @@ public struct QueuedArchive: Equatable, Sendable {
     /// TRASH uses Gmail's per-message trash endpoint. Other edits use batchModify.
     public let labelID: String
     public let addsLabel: Bool
+    /// Gmail internal date of the newest shown message when Trash was queued, in milliseconds.
+    public let trashSnapshotDate: Int64?
 }

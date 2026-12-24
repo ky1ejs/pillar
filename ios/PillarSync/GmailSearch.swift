@@ -31,38 +31,41 @@ public struct GmailThreadSearch: Sendable {
         var ids: [String] = []
         for ref in listed.threads ?? [] where !ids.contains(ref.id) { ids.append(ref.id) }
         let stored = try store.threadRows(ids: ids)
-        let storedIDs = Set(try store.inboxStates(threadIDs: ids).keys)
-        let fetched = try await rows(ids.filter { !storedIDs.contains($0) })
+        let storedIDs = Set(stored.map(\.id))
+        let fetched = try await fetchThreads(ids.filter { !storedIDs.contains($0) })
+        let locallyTrashed = try store.locallyTrashedMessageIDs(inThreads: fetched.map(\.id))
+        let fetchedRows = fetched.compactMap { thread in
+            let visible = (thread.messages ?? []).filter { !locallyTrashed.contains($0.id) }
+            return InboxThread(id: thread.id, messages: visible.map(\.storeMessage))
+        }
         return GmailSearchPage(
-            threads: (stored + fetched).sorted { ($0.lastMessageDate, $0.id) > ($1.lastMessageDate, $1.id) },
+            threads: (stored + fetchedRows).sorted { ($0.lastMessageDate, $0.id) > ($1.lastMessageDate, $1.id) },
             nextPageToken: listed.nextPageToken)
     }
 
-    /// A row from `threads.get` (metadata) for each of `ids`, `fetchConcurrency` at a time.
-    private func rows(_ ids: [String]) async throws -> [InboxThread] {
+    /// A metadata read for each of `ids`, `fetchConcurrency` at a time.
+    private func fetchThreads(_ ids: [String]) async throws -> [GmailThread] {
         let client = client
-        return try await withThrowingTaskGroup(of: InboxThread?.self) { group in
+        return try await withThrowingTaskGroup(of: GmailThread?.self) { group in
             var next = 0
             func add() {
                 let id = ids[next]
                 next += 1
                 group.addTask {
-                    let thread: GmailThread
                     do {
-                        thread = try await client.thread(id: id, format: .metadata)
+                        return try await client.thread(id: id, format: .metadata)
                     } catch GmailError.notFound {
                         return nil
                     }
-                    return InboxThread(id: id, messages: (thread.messages ?? []).map(\.storeMessage))
                 }
             }
             while next < ids.count, next < fetchConcurrency { add() }
-            var rows: [InboxThread] = []
-            while let row = try await group.next() {
-                if let row { rows.append(row) }
+            var threads: [GmailThread] = []
+            while let thread = try await group.next() {
+                if let thread { threads.append(thread) }
                 if next < ids.count { add() }
             }
-            return rows
+            return threads
         }
     }
 }

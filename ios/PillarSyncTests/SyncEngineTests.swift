@@ -385,6 +385,32 @@ struct SyncEngineTests {
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
     }
 
+    @Test func replayTrashesOriginalTargetsWhenAnOlderMessageWasRestored() async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        gmail.add("m-old", thread: "t1", minutes: 0, labels: [Label.trashID])
+        try await engine.sync()
+        #expect(try store.messageIDs(inThreads: ["t1"])["t1"] == ["m-old", "m1", "m1b"])
+        gmail.goOffline()
+        try await engine.trash(threadID: "t1", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        let queued = try #require(try store.pendingArchives(accountID: "fixture").first)
+        #expect(queued.messageIDs == ["m1", "m1b"])
+        #expect(queued.trashSnapshotDate != nil)
+
+        gmail.removeLabels([Label.trashID], from: "m-old")
+        gmail.goOnline()
+        try await engine.sync()
+        await engine.waitForArchiveDelivery()
+
+        #expect(gmail.calls.filter { $0.method == "POST" }.map(\.path) == [
+            "messages/m1/trash", "messages/m1b/trash",
+        ])
+        let shown = try await store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) }
+        #expect(shown.map(\.id) == ["m-old"])
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
     @Test func trashTargetsOnlyTheOriginalMessages() async throws {
         let (gmail, store, _) = setUp()
         let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
