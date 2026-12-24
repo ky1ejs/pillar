@@ -190,7 +190,7 @@ final class ComposeTests: XCTestCase {
     func testFR24ANewMailWithTwoAttachmentsIsSentWithTheirBytes() throws {
         let app = start(gmail: "fixture")
         openCompose(app)
-        XCTAssertTrue(fromPicker(app).holds(NSPredicate(format: "label CONTAINS %@", "sam@example.com"), within: 10))
+        XCTAssertTrue(fromPicker(app).holds(NSPredicate(format: "value CONTAINS %@", "sam@example.com"), within: 10))
         type(app, "ada@example.com", into: "compose-to")
         type(app, "Spring fair", into: "compose-subject")
         type(app, "The notes and the hall plan.", into: "compose-body")
@@ -299,7 +299,7 @@ final class ComposeTests: XCTestCase {
     func testOfflineSendRefusesKeepsTheDraftAndSendsOnlyOnANewTap() {
         var app = start(gmail: "offline")
         openCompose(app)
-        XCTAssertTrue(fromPicker(app).holds(NSPredicate(format: "label CONTAINS %@", "sam@example.com"), within: 10))
+        XCTAssertTrue(fromPicker(app).holds(NSPredicate(format: "value CONTAINS %@", "sam@example.com"), within: 10))
         fill(app)
         sendButton(app).tap()
 

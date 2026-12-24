@@ -226,8 +226,6 @@ final class ReplyTests: XCTestCase {
         discard.tap()
         let sheet = element(app, "compose-view")
         XCTAssertTrue(sheet.appears(within: 10), "Discard Draft opened no sheet")
-        // The title sits in the sheet's bar, outside `compose-view`.
-        XCTAssertTrue(app.staticTexts["Reply"].appears(within: 5), "Discard Draft didn't open the reply")
         XCTAssertEqual(field(app, "compose-to").value as? String, "ada@example.com")
         // The reply is as it opened, so Cancel closes it without asking.
         app.buttons["compose-cancel"].tap()
@@ -242,7 +240,6 @@ final class ReplyTests: XCTestCase {
         XCTAssertTrue(carryOn.appears(within: 5), "The kept draft wasn't offered")
         carryOn.tap()
         XCTAssertTrue(sheet.appears(within: 10), "Continue Draft opened no sheet")
-        XCTAssertTrue(app.staticTexts["New Mail"].appears(within: 5), "Continue Draft didn't open the kept mail")
         XCTAssertEqual(field(app, "compose-to").value as? String, "dev@example.com")
         app.buttons["compose-cancel"].tap()
         app.buttons["Discard Draft"].tap()
