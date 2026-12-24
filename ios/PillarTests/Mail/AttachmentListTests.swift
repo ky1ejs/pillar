@@ -67,6 +67,25 @@ struct AttachmentRowTests {
         #expect(AttachmentRow.rows(messageID: "m1", parts: [alternative]).map(\.filename) == ["Attachment.ics"])
     }
 
+    @Test(arguments: ["text/calendar", "application/ics", "application/octet-stream"])
+    func onlyDeclaredCalendarsDeduplicateWithAnExtensionlessFilename(mimeType: String) {
+        let bytes = Data("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".utf8)
+        let alternative = part("0.2", "text/calendar", inlineData: bytes)
+        let named = part("1", mimeType, filename: "invite", inlineData: bytes)
+        let rows = AttachmentRow.rows(messageID: "m1", parts: [alternative, named])
+        #expect(rows.map(\.partID) == (mimeType == "application/octet-stream" ? ["0.2", "1"] : ["1"]))
+        let namedICS = part("1", mimeType, filename: "invite.ics", inlineData: bytes)
+        #expect(AttachmentRow.rows(messageID: "m1", parts: [alternative, namedICS]).map(\.filename) == ["invite.ics"])
+    }
+
+    @Test func anInvalidSourceSetKeepsTheImageAttachmentRow() {
+        let parts = [
+            part("1", "text/html", text: "<img srcset='cid:logo@example.com garbage'>"),
+            part("2", "image/png", filename: "logo.png", attachmentID: "a2", contentID: "logo@example.com"),
+        ]
+        #expect(AttachmentRow.rows(messageID: "m1", parts: parts).map(\.filename) == ["logo.png"])
+    }
+
     /// FR-27: a row names the file safely and reads its size as the Files app does.
     @Test func aRowShowsASafeNameAndAReadableSize() throws {
         let parts = [part("2", "application/octet-stream", filename: "../../report.pdf", attachmentID: "a2",

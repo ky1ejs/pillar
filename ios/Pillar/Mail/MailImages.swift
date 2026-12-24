@@ -33,13 +33,17 @@ struct MailImages: Sendable {
         guard let part = InlineImages.part(named: url, in: parts),
               let mimeType = InlineImages.imageMIMEType(of: part) else { throw Failure.noSuchPart }
         let data = try await cache.contents(messageID: messageID, partID: part.partID)
-        if part.mimeType.lowercased() == "application/octet-stream" {
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let identifier = CGImageSourceGetType(source) as String?,
-                  UTType(identifier)?.preferredMIMEType == mimeType
-            else { throw Failure.invalidImage }
-        }
+        guard Self.confirmsType(of: part, mimeType: mimeType, bytes: data) else { throw Failure.invalidImage }
         return (data, mimeType)
+    }
+
+    /// Declared images carry their type in the message. An inferred image type needs matching bytes.
+    static func confirmsType(of part: MessagePart, mimeType: String, bytes: Data?) -> Bool {
+        guard part.mimeType.lowercased() == "application/octet-stream" else { return true }
+        guard let bytes, let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let identifier = CGImageSourceGetType(source) as String?
+        else { return false }
+        return UTType(identifier)?.preferredMIMEType == mimeType
     }
 }
 

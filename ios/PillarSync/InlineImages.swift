@@ -4,10 +4,10 @@ import UniformTypeIdentifiers
 
 /// Which of a message's parts its HTML body shows inline, through `cid:` links (FR-27, decision 0053).
 ///
-/// One rule for every caller: the thread's web view serves only these parts to `cid:` URLs (PILLAR-124), the
-/// attachment list leaves them out (PILLAR-125), and sync fetches their bytes ahead of time (PILLAR-140).
+/// The thread's web view serves only these candidates to `cid:` URLs (PILLAR-124), the attachment list leaves
+/// out confirmed images (PILLAR-125), and sync can fetch candidates ahead of time (PILLAR-140).
 public enum InlineImages {
-    /// The parts the message's HTML body shows inline: each image candidate with a Content-ID that a `cid:` image
+    /// The parts the message's HTML body can show inline: each image candidate with a Content-ID that a `cid:` image
     /// reference in a `text/html` body part names, in the message's order. Any other part, such as a PDF an
     /// `<a href="cid:">` links, is listed as an attachment, whatever its `Content-Disposition` says. A message with
     /// no HTML body shows none.
@@ -63,8 +63,11 @@ public enum InlineImages {
     private static let comment = try! NSRegularExpression(pattern: "<!--.*?-->", options: .dotMatchesLineSeparators)
     // Consume a full URL token before its descriptors, so the comma within e.g. a data URL isn't a separator.
     private static let sourceCandidate = try! NSRegularExpression(
-        pattern: #"[^\s,][^\s]*"#)
-    private static let sourceDescriptor = try! NSRegularExpression(pattern: #"(?:[^,()]|\([^)]*\))*[,]?"#)
+        pattern: #"[^\x09-\x0D ,][^\x09-\x0D ]*"#)
+    // A comma inside parentheses stays with the descriptor, even if a closing parenthesis is missing.
+    private static let sourceDescriptor = try! NSRegularExpression(pattern: #"(?:[^,(]|\([^)]*(?:\)|$))*,?"#)
+    private static let densityDescriptor = try! NSRegularExpression(
+        pattern: #"\A-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z"#)
 
     /// The Content-IDs named by actual attributes or CSS URLs in body markup.
     static func referencedContentIDs(_ markup: String) -> [String] {
@@ -106,15 +109,37 @@ public enum InlineImages {
             if url.hasSuffix(",") {
                 urls.append(String(url.reversed().drop(while: { $0 == "," }).reversed()))
             } else {
-                urls.append(url)
                 let tail = NSRange(location: end, length: NSMaxRange(remaining) - end)
-                if let descriptors = sourceDescriptor.firstMatch(in: list, options: .anchored, range: tail) {
-                    end = NSMaxRange(descriptors.range)
+                if let match = sourceDescriptor.firstMatch(in: list, options: .anchored, range: tail),
+                   let descriptors = value(at: 0, in: match, text: list) {
+                    end = NSMaxRange(match.range)
+                    if validSourceDescriptors(descriptors) { urls.append(url) }
                 }
             }
             remaining = NSRange(location: end, length: NSMaxRange(remaining) - end)
         }
         return urls
+    }
+
+    private static func validSourceDescriptors(_ input: String) -> Bool {
+        let descriptors = input.unicodeScalars.split { (9...13).contains($0.value) || $0 == " " || $0 == "," }
+            .map(String.init)
+        var dimensions: Set<Character> = []
+        for descriptor in descriptors {
+            guard let kind = descriptor.last else { return false }
+            let number = descriptor.dropLast()
+            if kind == "x" {
+                guard descriptors.count == 1, let value = Double(number), value.isFinite, value >= 0 else {
+                    return false
+                }
+                let string = String(number)
+                return densityDescriptor.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)) != nil
+            }
+            guard kind == "w" || kind == "h", dimensions.insert(kind).inserted,
+                  number.utf8.allSatisfy({ (48...57).contains($0) }), let value = Int32(number), value > 0
+            else { return false }
+        }
+        return !dimensions.contains("h") || dimensions.contains("w")
     }
 
     /// `cid:<value>` as the Content-ID it names: the value percent-decoded, with any angle brackets a sender left

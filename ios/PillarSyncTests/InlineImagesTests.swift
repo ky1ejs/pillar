@@ -38,6 +38,8 @@ struct InlineImagesTests {
         #"<img src=cid:logo.1@mail.example.com>"#,
         #"<img SRC = "CID:logo.1@mail.example.com">"#,
         #"<img srcset="data:image/png;base64,aaaa 1x, cid:logo.1@mail.example.com 2x">"#,
+        #"<img srcset="cid:photo.2@mail.example.com garbage, cid:logo.1@mail.example.com .5x">"#,
+        #"<img srcset="cid:logo.1@mail.example.com 800w 600h">"#,
         #"<picture><source srcset='cid:logo.1&#64;mail.example.com 800w'><img></picture>"#,
         #"<img srcset=cid:logo.1@mail.example.com>"#,
         #"<table background="cid:logo.1@mail.example.com"><tr><td>x</td></tr></table>"#,
@@ -74,6 +76,13 @@ struct InlineImagesTests {
         #"<img alt='srcset="cid:logo.1@mail.example.com 2x"'>"#,
         #"<p>srcset="cid:logo.1@mail.example.com 2x"</p>"#,
         #"<img srcset="https://example.com/a.png cid:logo.1@mail.example.com">"#,
+        #"<img srcset="cid:logo.1@mail.example.com garbage">"#,
+        #"<img srcset="cid:logo.1@mail.example.com 1x 2x">"#,
+        #"<img srcset="cid:logo.1@mail.example.com 1x 800w">"#,
+        #"<img srcset="cid:logo.1@mail.example.com 600h">"#,
+        #"<img srcset="cid:logo.1@mail.example.com 0w">"#,
+        #"<img srcset="cid:logo.1@mail.example.com -1x">"#,
+        #"<img srcset="other.png bad(, cid:logo.1@mail.example.com 2x">"#,
     ])
     func onlyImageReferencesToImagePartsShowInline(markup: String) {
         let linkedPDF = MessagePart(partID: "4", mimeType: "application/pdf", filename: "agenda.pdf",
