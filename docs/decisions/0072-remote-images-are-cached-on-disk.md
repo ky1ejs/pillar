@@ -11,4 +11,4 @@ Each page captures the cache's generation. Sign-out advances the generation and 
 
 **Freshness.** Cached images remain until evicted or signed out. Remote images in mail rarely change, and fetching a newer copy would tell its sender about a second open. Cached images open offline without an image fetch.
 
-**Verification.** FR-25 tests cover a real web page re-opened with a failing fetcher, the image's measured box, an excluded pixel, disk persistence, least-recently-used eviction and sign-out with a stale write.
+**Verification.** FR-25 tests cover a real web page re-opened with a failing fetcher, the image's measured box, an excluded pixel, disk persistence, least-recently-used eviction and sign-out through the mail model while a fetch is under way, and an offline miss which leaves no entry.

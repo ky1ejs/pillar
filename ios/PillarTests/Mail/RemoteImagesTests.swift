@@ -190,6 +190,15 @@ struct RemoteImagesTests {
         #expect(image.mimeType == "image/png")
     }
 
+    /// FR-25: a body cut short cannot be mistaken for a complete image and kept on disk.
+    @Test func aCutOffImageFails() async {
+        let body = ServedBody(headers: ["Content-Type": "image/png", "Content-Length": "4000"],
+                              chunk: 1000, chunks: 3)
+        await #expect(throws: URLError(.networkConnectionLost)) {
+            try await RemoteImageFetcher(transport: body).image(at: real, trackers: trackers)
+        }
+    }
+
     /// FR-25, decision 0069: the app's own transport asks for an image as it is, and refuses one sent with
     /// `Content-Encoding: gzip` before URLSession unpacks any of it: 24 MiB of zeros, under 30 KB on the wire,
     /// would otherwise be unpacked far past the limit before a reader could count it.

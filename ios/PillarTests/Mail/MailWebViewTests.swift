@@ -577,6 +577,42 @@ struct MailWebPageTests {
             """) == "160x48")
     }
 
+    /// FR-25: a failed fetch leaves nothing on disk, and sign-out erases cached images and prevents a
+    /// request already under way from writing its bytes when it eventually finishes.
+    @Test func signOutErasesRemoteImagesEvenWithAFetchUnderWay() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "RemoteImages-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = RemoteImageCache(folder: folder)
+        let url = URL(string: "https://www.example.com/logo.png")!
+        let other = URL(string: "https://www.example.com/other.png")!
+        let host = try Host()
+        defer { host.close() }
+        let offline = ServedImages(logoPNG, offline: true)
+        let first = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: offline, remoteImageCache: cache)
+        host.show(first.webView)
+        let html = #"<img id="logo" src="https://www.example.com/logo.png">"#
+        try await first.load(html)
+        #expect(offline.asked == [url])
+        #expect(await cache.image(at: url, generation: cache.generation) == nil)
+        try await cache.store(logoPNG, mimeType: "image/png", at: other, generation: cache.generation)
+
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer(),
+                             attachments: FakeAttachmentCache(), sender: FakeMailSender(), drafts: .temporary(),
+                             remoteImageCache: cache)
+        let held = HeldImages(logoPNG)
+        let second = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: held,
+                                  remoteImageCache: cache)
+        host.show(second.webView)
+        let load = Task { try await second.load(html) }
+        while held.started == 0 { await Task.yield() }
+        await mail.eraseAll()
+        held.answer()
+        try await load.value
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        #expect(await cache.image(at: other, generation: cache.generation) == nil)
+        #expect(await cache.image(at: url, generation: cache.generation) == nil)
+    }
+
     /// FR-25: after the content process ends, the mail loads again and is checked again, with new tokens; the last
     /// load's tokens no longer work.
     @Test func aReloadIssuesNewTokens() async throws {
