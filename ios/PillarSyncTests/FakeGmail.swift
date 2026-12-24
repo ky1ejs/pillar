@@ -135,6 +135,23 @@ final class FakeGmail: @unchecked Sendable {
     /// Every call so far, in order.
     var calls: [Call] { locked { recorded } }
 
+    private var attachmentsInFlight = 0
+    private var peakAttachmentsInFlight = 0
+
+    /// Peak concurrent attachments observed at the fake transport, before responses are delivered.
+    var mostAttachmentsInFlight: Int { locked { peakAttachmentsInFlight } }
+
+    fileprivate func startAttachmentRequest() {
+        locked {
+            attachmentsInFlight += 1
+            peakAttachmentsInFlight = max(peakAttachmentsInFlight, attachmentsInFlight)
+        }
+    }
+
+    fileprivate func endAttachmentRequest() {
+        locked { attachmentsInFlight -= 1 }
+    }
+
     func clearCalls() { locked { recorded = []; recordedSettings = [] } }
 
     /// Every call to a `settings/...` path so far, in order.
@@ -657,8 +674,11 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(fake.offlineCode))
             return
         }
+        let isAttachment = url.path.contains("/attachments/")
+        if isAttachment { fake.startAttachmentRequest() }
         let (answer, hold, dropped) = fake.respond(to: request)
         let deliver: @Sendable () -> Void = { [self] in
+            if isAttachment { fake.endAttachmentRequest() }
             // A load the session has stopped gets no answer.
             guard !stopLock.withLock({ stopped }) else { return }
             guard !dropped else {

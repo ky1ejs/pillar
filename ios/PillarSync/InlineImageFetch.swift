@@ -35,16 +35,18 @@ struct InlineImageFetch: Sendable {
         let candidates = try await store.inboxInlineImageCandidates(maxSize: Self.maxSize)
         let missing = await cache.partsNotOnDisk(candidates)
         guard !missing.isEmpty else { return Result() }
-        var messageIDs: [String] = []
-        for key in missing where !messageIDs.contains(key.messageID) { messageIDs.append(key.messageID) }
+        let messageIDs = Set(missing.map(\.messageID))
         // A candidate is an image with a Content-ID; only the ones the HTML body names by `cid:` are shown.
-        let parts = try await store.bodyParts(messageIDs: messageIDs)
+        let parts = try await store.bodyParts(messageIDs: Array(messageIDs))
         let shown = Set(messageIDs.flatMap { messageID in
             InlineImages.shownInline(in: parts[messageID] ?? []).map { PartKey(messageID: messageID, partID: $0.partID) }
         })
         let owed = missing.filter(shown.contains)
         try Task.checkCancellation()
-        return await fetch(owed)
+        let result = await fetch(owed)
+        if result.fetched > 0 { await cache.finishPrefetch() }
+        try Task.checkCancellation()
+        return result
     }
 
     private func fetch(_ keys: [PartKey]) async -> Result {
