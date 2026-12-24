@@ -215,61 +215,62 @@ struct SyncEngineTests {
     }
 
     @Test func reopenedQueueReplaysOnlyTheActiveAccountBeforeOverlappingHistoryPasses() async throws {
-        let gmail = FakeGmail()
-        for index in 1...3 {
-            gmail.add("m\(index)", thread: "t\(index)", minutes: index)
-        }
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let database = folder.appending(path: "mail.sqlite")
-        let path = "messages/batchModify"
-        do {
+        try await atUserInitiatedPriority {
+            let gmail = FakeGmail()
+            for index in 1...3 {
+                gmail.add("m\(index)", thread: "t\(index)", minutes: index)
+            }
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let database = folder.appending(path: "mail.sqlite")
+            let path = "messages/batchModify"
+            do {
+                let store = try MailStore(url: database)
+                let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+                try await engine.sync()
+                gmail.goOffline()
+                try await engine.archive(threadID: "t1", accountID: "fixture")
+                try await engine.archive(threadID: "t2", accountID: "fixture")
+                try store.archive(threadID: "t3", accountID: "other")
+                await engine.waitForArchiveDelivery()
+                await #expect(throws: URLError.self) { try await engine.sync() }
+                #expect(try store.pendingArchives(accountID: "fixture").map(\.messageIDs) == [["m1"], ["m2"]])
+                await engine.cancel()
+                await engine.waitForRedecode()
+                // Close the original connections even if a cancelled engine task still retains the store.
+                let pool = try #require(store.reader as? DatabasePool)
+                try pool.close()
+            }
+
+            gmail.goOnline()
             let store = try MailStore(url: database)
             let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
-            try await engine.sync()
-            gmail.goOffline()
-            try await engine.archive(threadID: "t1", accountID: "fixture")
-            try await engine.archive(threadID: "t2", accountID: "fixture")
-            try store.archive(threadID: "t3", accountID: "other")
+            let held = gmail.hold(path)
+            defer { held.open() }
+            let historyBefore = calls(gmail, "history")
+            let first = Task { try await engine.sync() }
+            await held.arrived()
+            let waiting = AsyncStream<Int>.makeStream()
+            await engine.setObservers(callerWaiting: { waiting.continuation.yield($0) })
+            let second = Task { try await engine.sync() }
+            var waiterCounts = waiting.stream.makeAsyncIterator()
+            #expect(await waiterCounts.next() == 2)
+            #expect(calls(gmail, path) == 1)
+            #expect(calls(gmail, "history") == historyBefore)
+            #expect(try store.pendingArchives(accountID: "fixture").count == 2)
+            held.open()
+
+            #expect(try await first.value == .incremental)
+            #expect(try await second.value == .incremental)
             await engine.waitForArchiveDelivery()
-            await #expect(throws: URLError.self) { try await engine.sync() }
-            #expect(try store.pendingArchives(accountID: "fixture").map(\.messageIDs) == [["m1"], ["m2"]])
-            await engine.cancel()
-            await engine.waitForRedecode()
-            // Close the original connections even if a cancelled engine task still retains the store.
-            let pool = try #require(store.reader as? DatabasePool)
-            try pool.close()
+            #expect(calls(gmail, path) == 1)
+            #expect(calls(gmail, "history") == historyBefore + 2)
+            #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+            #expect(try store.deliveredArchives().isEmpty)
+            #expect(try store.pendingArchives(accountID: "other").map(\.messageIDs) == [["m3"]])
+            #expect(gmail.labels(inThread: "t3")["m3"]?.contains(Label.inboxID) == true)
+            #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
         }
-
-        gmail.goOnline()
-        let store = try MailStore(url: database)
-        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
-        let held = gmail.hold(path)
-        defer { held.open() }
-        let historyBefore = calls(gmail, "history")
-        let first = Task { try await engine.sync() }
-        await held.arrived()
-        let waiting = AsyncStream<Int>.makeStream()
-        await engine.setObservers(callerWaiting: { waiting.continuation.yield($0) })
-        let second = Task { try await engine.sync() }
-        var waiterCounts = waiting.stream.makeAsyncIterator()
-        #expect(await waiterCounts.next() == 2)
-        #expect(calls(gmail, path) == 1)
-        #expect(calls(gmail, "history") == historyBefore)
-        #expect(try store.pendingArchives(accountID: "fixture").count == 2)
-        held.open()
-
-        #expect(try await first.value == .incremental)
-        #expect(try await second.value == .incremental)
-        await engine.waitForArchiveDelivery()
-        #expect(calls(gmail, path) == 1)
-        #expect(calls(gmail, "history") == historyBefore + 2)
-        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
-        #expect(try store.deliveredArchives().isEmpty)
-        #expect(try store.pendingArchives(accountID: "other").map(\.messageIDs) == [["m3"]])
-        #expect(gmail.labels(inThread: "t3")["m3"]?.contains(Label.inboxID) == true)
-        #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": false])
     }
 
     @Test func reconnectRetriesAnUnconfirmedArchiveBeforeLaterIntentOnTheSameThread() async throws {
