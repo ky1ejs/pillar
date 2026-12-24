@@ -20,6 +20,30 @@ public actor RemoteImageCache {
         var generation = 0
         // Only entries read or stored by this cache, keyed by the same digest as their files.
         var dimensions: [String: ImageDimensions] = [:]
+        private var oldestFirst: [String] = []
+
+        mutating func remember(_ size: ImageDimensions?, for key: String) {
+            forget(key)
+            guard let size else { return }
+            // Limit this in-memory index independently of the disk byte budget.
+            if oldestFirst.count == 512 {
+                dimensions.removeValue(forKey: oldestFirst.removeFirst())
+            }
+            dimensions[key] = size
+            oldestFirst.append(key)
+        }
+
+        mutating func forget(_ key: String) {
+            if dimensions.removeValue(forKey: key) != nil {
+                oldestFirst.removeAll { $0 == key }
+            }
+        }
+
+        mutating func signOut() {
+            generation += 1
+            dimensions.removeAll()
+            oldestFirst.removeAll()
+        }
     }
 
     private let folder: URL
@@ -91,7 +115,7 @@ public actor RemoteImageCache {
               entry.mimeType.hasPrefix("image/") else { return nil }
         if state.withLock({ $0.dimensions[key] == nil }) {
             let dimensions = Self.dimensions(of: entry.data)
-            state.withLock { $0.dimensions[key] = dimensions }
+            state.withLock { $0.remember(dimensions, for: key) }
         }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: location.path)
         return (entry.data, entry.mimeType)
@@ -109,7 +133,7 @@ public actor RemoteImageCache {
         let key = Self.key(url)
         try encoded.write(to: file(key: key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         let dimensions = Self.dimensions(of: data)
-        state.withLock { $0.dimensions[key] = dimensions }
+        state.withLock { $0.remember(dimensions, for: key) }
         try evict()
     }
 
@@ -124,16 +148,15 @@ public actor RemoteImageCache {
         var size = entries.reduce(0) { $0 + $1.size }
         for entry in entries.sorted(by: { $0.date < $1.date }) where size > limit {
             try FileManager.default.removeItem(at: entry.file)
+            let key = entry.file.deletingPathExtension().lastPathComponent
+            state.withLock { $0.forget(key) }
             size -= entry.size
         }
     }
 
     /// Invalidate all pages and their pending fetches before deleting the cache. A late answer can never recreate it.
     public func removeAllFiles() throws {
-        state.withLock {
-            $0.generation += 1
-            $0.dimensions.removeAll()
-        }
+        state.withLock { $0.signOut() }
         if FileManager.default.fileExists(atPath: folder.path) {
             try FileManager.default.removeItem(at: folder)
         }

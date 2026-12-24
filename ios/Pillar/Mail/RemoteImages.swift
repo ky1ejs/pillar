@@ -455,6 +455,7 @@ enum RemoteImages {
         }
         if (probeHost) { call(probeHost, 'remove'); }
         try {
+          if (references.length === 0) { return; }
           const answers = await handler.postMessage(references);
           if (Array.isArray(answers)) {
             apply.forEach((step, index) => { if (answers[index]) { step(answers[index]); } });
