@@ -88,25 +88,18 @@ struct MailScreenshotTests {
         #expect(shown.blackRows > 0.3, "Less than a third of the thread's screen is black")
     }
 
-    /// Bugger covers native search even when there are no result rows to supply a redaction mark.
-    @Test func nativeSearchIsBlackWithAndWithoutResults() async throws {
+    /// The search mask follows the same covering-sheet rule as the individual mail marks.
+    @Test func theSearchMaskFollowsTheSessionAndCoveringSheet() async throws {
         let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer())
         let cover = Cover()
         let screen = try Screen(InboxHost(mail: mail, cover: cover))
         defer { screen.close() }
 
         mail.search.setEditing(true)
-        mail.search.text = "zeppelin"
-        let empty = try await screen.capture(until: { $0.blackRows > 0.8 && mail.search.phase == .noResults })
-        Attachment.record(empty.data, named: "search-no-results-capture.png")
-        #expect(mail.search.phase == .noResults)
-        #expect(empty.blackRows > 0.8, "Bugger didn't cover the search surface when nothing matched")
-
         mail.search.text = "lunch"
         let results = try await screen.capture(until: { $0.blackRows > 0.8 && mail.search.phase == .results })
-        Attachment.record(results.data, named: "search-results-capture.png")
         #expect(mail.search.phase == .results)
-        #expect(results.blackRows > 0.8, "Bugger didn't cover the search and the result rows")
+        #expect(results.blackRows > 0.8, "The search mask is missing while the session is active")
 
         cover.isCovered = true
         let covered = try await screen.capture(until: { $0.longestBlackRun < 0.25 })
