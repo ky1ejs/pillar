@@ -530,6 +530,7 @@ struct SyncEngineTests {
         #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": false, "t2": true])
 
         clock.withLock { $0.addTimeInterval(5) }
+        gmail.add("m3", thread: "t3", minutes: 3)
         gmail.expireHistory()
         #expect(try await engine.sync() == .full)
         #expect(calls(gmail, path) == 10)
