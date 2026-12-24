@@ -174,6 +174,32 @@ struct GmailSearchTests {
         #expect(try inbox(store).map(\.id) == ["t-archived", "t-other", "t-inbox"])
     }
 
+    /// A label listing can delete message labels after history replay. An older held thread response must not
+    /// restore that deleted label; it is fetched again, just as after an `apply` during the request.
+    @Test func aLabelRemovedDuringTheFetchIsNotRestored() async throws {
+        let (gmail, store) = try await setUp()
+        gmail.addLabels(["Label_old"], to: "a1")
+        let fetcher = ThreadFetcher(client: gmail.client(), store: store)
+        try await fetcher.fetch(threadID: "t-archived")
+        func hasOldLabel() throws -> Bool {
+            try store.reader.read { db in
+                try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM messageLabel WHERE messageId = 'a1' AND labelId = 'Label_old')") ?? false
+            }
+        }
+        #expect(try hasOldLabel())
+
+        let hold = gmail.hold("threads/t-archived")
+        let fetch = Task { try await fetcher.fetch(threadID: "t-archived") }
+        await hold.arrived()
+        gmail.removeLabels(["Label_old"], from: "a1")
+        try store.replaceLabels([])
+        hold.open()
+        try await fetch.value
+
+        #expect(try !hasOldLabel())
+        #expect(gmail.calls.filter { $0.path == "threads/t-archived" }.count == 3)
+    }
+
     /// When the store changes under every attempt, the fetch stores nothing and says so.
     @Test func aFetchTheStoreKeepsChangingUnderGivesUp() async throws {
         let (gmail, store) = try await setUp()

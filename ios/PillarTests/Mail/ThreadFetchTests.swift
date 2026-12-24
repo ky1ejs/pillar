@@ -128,6 +128,25 @@ struct ThreadFetchTests {
         #expect(thread.messages.map(\.id) == ["p1"])
     }
 
+    /// Exhausting the fetcher's store-conflict retries explains the sync conflict and allows another fetch.
+    @Test func aStoreThatKeptChangingOffersADistinctRetry() async throws {
+        let store = try FetchFixture.store()
+        let fetcher = ScriptedFetcher(
+            store: store, copy: FetchFixture.gmail, failures: [ThreadFetcher.StoreKeptChanging()])
+        let thread = model("t-pottery", store, fetcher)
+
+        await thread.fetchIfOutOfInbox()
+        #expect(thread.fetchState == .failed(
+            "Mail kept changing while this conversation was loading. Try again once the sync finishes."))
+        #expect(thread.messages.isEmpty)
+
+        await thread.retry()
+        #expect(fetcher.calls == ["t-pottery", "t-pottery"])
+        #expect(thread.fetchState == .idle)
+        await waitUntil { !thread.messages.isEmpty }
+        #expect(thread.messages.map(\.id) == ["p1"])
+    }
+
     /// A thread Gmail no longer has says so.
     @Test func aThreadGoneFromGmailSaysSo() async throws {
         let store = try FetchFixture.store()

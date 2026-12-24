@@ -428,6 +428,8 @@ final class ThreadModel {
         switch error {
         case GmailError.notFound:
             "This conversation is no longer in Gmail."
+        case is ThreadFetcher.StoreKeptChanging:
+            "Mail kept changing while this conversation was loading. Try again once the sync finishes."
         case is URLError, AccessTokenError.refreshUnavailable:
             "This conversation isn't on this iPhone, and Gmail can't be reached. Check your connection and try again."
         default:
