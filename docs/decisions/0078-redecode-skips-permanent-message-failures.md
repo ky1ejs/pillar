@@ -1,4 +1,4 @@
-# 0076. Redecode skips permanent per-message fetch failures
+# 0078. Redecode skips permanent per-message fetch failures
 
 - **Date:** 2026-12-24
 - **Source:** PILLAR-183, the PR 123 sweep finding; supersedes 0064's handling of per-message fetch failures
