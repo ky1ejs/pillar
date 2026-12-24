@@ -17,6 +17,18 @@ extension View {
         modifier(MailRedaction())
     }
 
+    /// Native search lives in the system toolbar, outside the view tree that owns the results. Its query can also
+    /// move with the keyboard. Cover the whole inbox surface in Bugger captures while a session can display it.
+    func redactNativeSearch(inProgress: Bool) -> some View {
+        background {
+            if inProgress {
+                Color.clear
+                    .redactedMail()
+                    .ignoresSafeArea()
+            }
+        }
+    }
+
     /// Calls `onChange(true)` once the sheet this view is in has finished appearing, and `onChange(false)` as
     /// soon as it starts to go. So the mail under it is marked again before any of it shows.
     func onSheetCovering(_ onChange: @escaping @MainActor (Bool) -> Void) -> some View {

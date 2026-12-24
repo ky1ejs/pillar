@@ -20,13 +20,26 @@ final class SearchTests: XCTestCase {
         add(attachment)
     }
 
-    /// Focuses the search field and types `text` into it, replacing what it held.
+    @MainActor
+    private func openSearch(_ app: XCUIApplication) -> XCUIElement {
+        let field = app.searchFields.firstMatch
+        let searchButton = app.buttons["Search"]
+        if field.exists, field.isHittable {
+            field.tap()
+        } else {
+            XCTAssertTrue(searchButton.appears(within: 10), "No native search control")
+            searchButton.tap()
+        }
+        XCTAssertTrue(field.appears(within: 5), "No native search field")
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "Search didn't open the keyboard")
+        return field
+    }
+
+    /// Focuses the native search field and types `text` into it, replacing what it held.
     @MainActor
     private func search(_ app: XCUIApplication, for text: String) {
-        let field = app.textFields["search-field"]
-        XCTAssertTrue(field.appears(within: 10), "No search field")
-        field.tap()
-        let clear = app.buttons["search-clear"]
+        let field = openSearch(app)
+        let clear = app.buttons["Clear text"]
         if clear.exists { clear.tap() }
         field.typeText(text)
     }
@@ -73,6 +86,9 @@ final class SearchTests: XCTestCase {
         // sync's history replay archives it.
         XCTAssertTrue(element(app, "inbox-row-t-trip").disappears(within: 15), "The thread wasn't archived")
 
+        screenshot(app, "search-idle")
+        _ = openSearch(app)
+        screenshot(app, "search-active")
         search(app, for: "tulip")
         let garden = element(app, "search-row-t-garden")
         XCTAssertTrue(garden.appears(within: 10), "The inbox thread wasn't found")
@@ -84,7 +100,7 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(element(app, "message-body-m-garden-1").appears(within: 10))
         back(app)
         XCTAssertTrue(garden.appears(within: 10), "Back didn't return to the results")
-        XCTAssertEqual(app.textFields["search-field"].value as? String, "tulip", "The search text changed")
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "tulip", "The search text changed")
 
         // FR-28: the archived thread matches, but the default search is over the inbox only.
         search(app, for: "coast")
@@ -106,7 +122,7 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(trip.appears(within: 10), "Back didn't return to the All Mail results")
 
         // A new session starts with the switch off.
-        app.buttons["search-cancel"].tap()
+        app.buttons["close"].tap()
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "Cancel didn't show the inbox again")
         search(app, for: "coast")
         XCTAssertTrue(element(app, "search-no-results").appears(within: 10), "The new session kept All Mail on")
@@ -121,7 +137,7 @@ final class SearchTests: XCTestCase {
         search(app, for: "lunch")
         XCTAssertTrue(element(app, "search-row-t-lunch").appears(within: 10), "The lunch thread wasn't found")
         XCTAssertFalse(element(app, "search-row-t-garden").exists, "A thread that doesn't match is listed")
-        app.buttons["search-clear"].tap()
+        app.buttons["Clear text"].tap()
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "Clearing didn't show the inbox")
         XCTAssertFalse(element(app, "search-results").exists)
     }
@@ -173,7 +189,7 @@ final class SearchTests: XCTestCase {
         back(app)
         XCTAssertTrue(row.appears(within: 10), "Back didn't return to the results")
 
-        app.buttons["search-cancel"].tap()
+        app.buttons["close"].tap()
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "Cancel didn't show the inbox again")
         XCTAssertFalse(element(app, "inbox-row-t-pottery").exists, "The fetched thread entered the inbox")
     }

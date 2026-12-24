@@ -1,11 +1,8 @@
 import PillarStore
 import SwiftUI
 
-/// Accessibility identifiers of the search field and results, which the UI tests find them by.
+/// Accessibility identifiers for the app-owned search results and controls.
 enum SearchID {
-    static let field = "search-field"
-    static let clear = "search-clear"
-    static let cancel = "search-cancel"
     static let allMail = "search-all-mail"
     static let results = "search-results"
     static let searching = "search-searching"
@@ -15,55 +12,6 @@ enum SearchID {
     static let phoneOnly = "search-phone-only"
     static let loadMore = "search-load-more"
     static func row(_ threadID: String) -> String { "search-row-\(threadID)" }
-}
-
-/// The search field above the inbox. What it does is `SearchModel`'s; this only shows it.
-struct SearchField: View {
-    @Bindable var search: SearchModel
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                TextField("Search", text: $search.text)
-                    .focused($focused)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.search)
-                    .accessibilityIdentifier(SearchID.field)
-                    // Black in a bug report's screenshot: what is searched for is as private as the mail.
-                    .redactedMail()
-                if !search.text.isEmpty {
-                    Button {
-                        search.text = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Clear")
-                    .accessibilityIdentifier(SearchID.clear)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .background(.quaternary, in: .rect(cornerRadius: 10))
-            if search.isActive {
-                Button("Cancel") {
-                    focused = false
-                    search.end()
-                }
-                .accessibilityIdentifier(SearchID.cancel)
-            }
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
-        .onChange(of: focused) { search.setEditing(focused) }
-    }
 }
 
 /// The threads a search found, as inbox rows, newest first, under the All Mail switch. With All Mail on, a small
