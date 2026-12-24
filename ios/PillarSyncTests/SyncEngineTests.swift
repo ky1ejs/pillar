@@ -225,7 +225,7 @@ struct SyncEngineTests {
             defer { try? FileManager.default.removeItem(at: folder) }
             let database = folder.appending(path: "mail.sqlite")
             let path = "messages/batchModify"
-            let clock = Mutex(Date())
+            let clock = Mutex(Date(timeIntervalSince1970: 100))
             let now: @Sendable () -> Date = { clock.withLock { $0 } }
             do {
                 let store = try MailStore(url: database)
@@ -248,6 +248,9 @@ struct SyncEngineTests {
             gmail.goOnline()
             clock.withLock { $0.addTimeInterval(5) }
             let store = try MailStore(url: database)
+            let resumed = try store.pendingArchives(accountID: "fixture")
+            try #require(resumed.count == 2)
+            try #require(resumed.allSatisfy { $0.retryAt.map { $0 <= now() } == true })
             let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" }, archiveNow: now)
             let held = gmail.hold(path)
             defer { held.open() }
@@ -301,7 +304,7 @@ struct SyncEngineTests {
 
     @Test func reconnectRetriesAnUnconfirmedArchiveBeforeLaterIntentOnTheSameThread() async throws {
         let (gmail, store, _) = setUp()
-        let clock = Mutex(Date())
+        let clock = Mutex(Date(timeIntervalSince1970: 100))
         let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
                                 archiveNow: { clock.withLock { $0 } })
         try await engine.sync()

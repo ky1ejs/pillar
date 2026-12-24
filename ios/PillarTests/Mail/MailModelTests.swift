@@ -336,7 +336,7 @@ struct MailModelTests {
         ], historyID: "2000"))
         let client = GmailClient(
             tokens: session, baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
-        let clock = Mutex(Date())
+        let clock = Mutex(Date(timeIntervalSince1970: 100))
         let engine = SyncEngine(client: client, store: store, accountID: { session.auth.mailAccountID },
                                 archiveNow: { clock.withLock { $0 } })
         let mail = MailModel(store: store, syncer: engine)
