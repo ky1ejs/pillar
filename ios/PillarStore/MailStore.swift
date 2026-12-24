@@ -437,9 +437,8 @@ public final class MailStore: Sendable {
                     """, arguments: [outcome.rawValue, draftID.uuidString])
             }
         } catch {
-            guard outcome == .refused else { throw error }
-            // A refused message can be replaced. If its UPDATE failed, try replacing the pending
-            // row with a durable refusal, keeping its identity and releasing the MIME in one write.
+            // If the UPDATE failed, try replacing the pending row, keeping its identity and
+            // recording the same outcome while releasing the MIME in one write.
             try writer.write { db in
                 guard outgoingSession.withLock({ $0 }) == session else { return }
                 try db.execute(sql: """

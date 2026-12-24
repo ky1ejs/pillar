@@ -290,10 +290,20 @@ extension MailModelTests {
         #expect(try reopened.outgoingOutcome(draftID: draft.id) == nil)
     }
 
-    @Test(arguments: [false, true])
-    func confirmedDeliverySurvivesFailedCleanup(crashBeforeComposeHandlesDelivery: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func confirmedDeliverySurvivesFailedCleanup(
+        crashBeforeComposeHandlesDelivery: Bool, failSettlementUpdate: Bool
+    ) async throws {
         let fixture = try recoveryFixture()
         defer { try? FileManager.default.removeItem(at: fixture.folder) }
+        if failSettlementUpdate {
+            try await fixture.injector.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER rejectSettlement BEFORE UPDATE ON outgoingSend
+                    BEGIN SELECT RAISE(ABORT, 'injected settlement failure'); END
+                    """)
+            }
+        }
         let client = GmailClient(
             tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
         let store = try MailStore(url: fixture.url)
