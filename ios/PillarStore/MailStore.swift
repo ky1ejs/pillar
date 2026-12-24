@@ -10,7 +10,7 @@ import Synchronization
 /// single transaction. The store has no network code and no UI.
 public final class MailStore: Sendable {
     private let writer: any DatabaseWriter
-    /// How many `apply` and `eraseAll` transactions this store has run, bumped inside each one. Read by
+    /// How many `apply`, `replaceLabels` and `eraseAll` transactions this store has run, bumped inside each one. Read by
     /// `writeMark()`, and checked by `apply(_:ifNothingWrittenSince:)` inside its own transaction.
     private let mailWrites = Mutex(0)
 
@@ -60,13 +60,13 @@ public final class MailStore: Sendable {
         try writer.write { db in try write(batch, db) }
     }
 
-    /// Where the store's mail stands: changed by every later `apply` and `eraseAll`. See
+    /// Where the store's mail stands: changed by every later `apply`, `replaceLabels` and `eraseAll`. See
     /// `apply(_:ifNothingWrittenSince:)`.
     public func writeMark() -> WriteMark {
         WriteMark(count: mailWrites.withLock { $0 })
     }
 
-    /// Applies `batch` as `apply(_:)` does, but only if no `apply` or `eraseAll` has run since `mark` was taken,
+    /// Applies `batch` as `apply(_:)` does, but only if no `apply`, `replaceLabels` or `eraseAll` has run since `mark` was taken,
     /// checked in the same transaction. Returns false, writing nothing, if one has.
     ///
     /// For a writer outside the sync engine, such as `ThreadFetcher`, whose copy from Gmail may be older than what a
@@ -200,8 +200,9 @@ public final class MailStore: Sendable {
                 continue
             }
             if try await writer.write(SearchIndex.finishFillIfDone) { return }
-            // A message below the cursor still lacks a row, which only a write that skipped `SearchIndex` leaves:
-            // one more pass from the start, and no more, so such a write can't keep the fill going for ever.
+            // A message below the cursor still lacks a row: start another pass. This terminates because `apply`
+            // indexes every message it writes, and `eraseAll` only removes messages, so normal writes cannot add
+            // missing rows. If even a pass from the start finds nothing, leave the marker for a later fill.
             guard after != Int64.min else { return }
             after = Int64.min
         }
@@ -264,6 +265,8 @@ public final class MailStore: Sendable {
     public func replaceLabels(_ labels: [Label]) throws {
         let listed = Set(labels.map(\.id))
         try writer.write { db in
+            // A stale thread fetch must not restore a user label this listing removes from its messages.
+            defer { mailWrites.withLock { $0 += 1 } }
             let storedSystem = try Set(String.fetchAll(
                 db, sql: "SELECT id FROM \(Schema.Table.label) WHERE kind = ?",
                 arguments: [Label.Kind.system.rawValue]))

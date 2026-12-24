@@ -11,7 +11,7 @@ import PillarStore
 ///
 /// It runs beside the sync engine, not on its worker, so a sync can store the same thread, or move the history id
 /// past a change to it, while Gmail's answer is on its way; written then, the older copy would undo the sync's.
-/// So the copy is written only if the store has had no `apply` since just before the request
+/// So the copy is written only if the store has had no `apply`, `replaceLabels` or `eraseAll` since just before the request
 /// (`MailStore.apply(_:ifNothingWrittenSince:)`), checked in the write's own transaction, and otherwise fetched
 /// again, up to `attempts` times. A copy written that way was served after every change the store holds, so it is
 /// at least as new as the store's history id, and a later sync's replay from that id only re-applies changes the
@@ -58,5 +58,7 @@ public struct ThreadFetcher: Sendable {
     }
 
     /// The store was written by something else, such as a sync, during every fetch, so no copy was stored.
-    public struct StoreKeptChanging: Error, Equatable {}
+    public struct StoreKeptChanging: Error, Equatable {
+        public init() {}
+    }
 }

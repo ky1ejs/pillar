@@ -1,7 +1,6 @@
 import Foundation
 import PillarStore
 import PillarSync
-import SQLite3
 import SwiftUI
 import Synchronization
 import Testing
@@ -146,29 +145,10 @@ struct MailModelTests {
         #expect(try await online.logoSize() == "160x48")
     }
 
-    /// A store file as migration v2 left it, after a sync of an empty inbox finished: a current store with v3's part
-    /// columns and the later migrations taken back out. The test then opens it as the app does after an update.
+    /// A store file as migration v2 left it, after a sync of an empty inbox finished.
     private func emptySyncedV2StoreFile(in folder: URL) throws -> URL {
         let url = folder.appending(path: "Mail.sqlite")
-        try MailStore(url: url).eraseAll()
-        var db: OpaquePointer?
-        defer { sqlite3_close(db) }
-        #expect(sqlite3_open(url.path(percentEncoded: false), &db) == SQLITE_OK)
-        let sql = """
-            ALTER TABLE messagePart DROP COLUMN contentId;
-            ALTER TABLE messagePart DROP COLUMN isInline;
-            ALTER TABLE messagePart DROP COLUMN inlineData;
-            DROP TRIGGER message_search_delete;
-            DROP TABLE messageSearch;
-            DROP INDEX thread_on_lastMessageDate_id;
-            DROP TABLE finishedSync;
-            DROP TABLE sendAs;
-            DROP TABLE searchIndexFill;
-            DROP TABLE textRedecode;
-            DELETE FROM grdb_migrations WHERE identifier NOT LIKE 'v1%' AND identifier NOT LIKE 'v2%';
-            INSERT INTO syncState (id, historyId) VALUES (1, '42');
-            """
-        #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        try MailStore.makeEmptySyncedV2Fixture(at: url)
         return url
     }
 

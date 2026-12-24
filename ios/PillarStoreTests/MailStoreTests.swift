@@ -13,7 +13,7 @@ struct MigrationTests {
 
             for table in [
                 "thread", "message", "messageLabel", "messagePart", "label", "syncState", "fullSyncProgress",
-                "fullSyncListedThread", "sendAs",
+                "fullSyncListedThread", "sendAs", "finishedSync",
             ] {
                 #expect(try db.tableExists(table), "missing table \(table)")
             }
@@ -103,15 +103,17 @@ struct MigrationTests {
         #expect(try store.hasSynced())
     }
 
-    /// A store that finished a sync before v3 still reads as synced after it, though v3 dropped its history id, so
-    /// a synced empty inbox isn't shown as a first sync. A store that never synced doesn't. Sign-out erases it.
-    @Test func aSyncFinishedBeforeMigrationV3StillReadsAsSynced() throws {
-        func v2Store(historyID: String?, in folder: URL) throws -> URL {
+    /// Pre-v3 stores record a finished sync before dropping the history id. v3/v4 stores skip that step and
+    /// retain their history id until v8 records it. Either path preserves a synced empty inbox; no id means
+    /// no finished sync. Sign-out erases the record.
+    @Test(arguments: [Schema.v2, Schema.v3, Schema.v4], [true, false])
+    func migratedStoresPreserveWhetherASyncFinished(version: String, hadSynced: Bool) throws {
+        func oldStore(in folder: URL) throws -> URL {
             let url = folder.appending(path: "\(UUID().uuidString).sqlite")
             let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
-            try Schema.migrator.migrate(queue, upTo: Schema.v2)
-            if let historyID {
-                try queue.write { try $0.execute(sql: "INSERT INTO syncState (id, historyId) VALUES (1, ?)", arguments: [historyID]) }
+            try Schema.migrator.migrate(queue, upTo: version)
+            if hadSynced {
+                try queue.write { try $0.execute(sql: "INSERT INTO syncState (id, historyId) VALUES (1, '42')") }
             }
             try queue.close()
             return url
@@ -120,15 +122,14 @@ struct MigrationTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
 
-        let synced = try MailStore(url: try v2Store(historyID: "42", in: folder))
-        #expect(try synced.historyID() == nil)
-        #expect(try synced.hasSynced())
-        try synced.eraseAll()
-        #expect(try !synced.hasSynced())
-
-        let neverSynced = try MailStore(url: try v2Store(historyID: nil, in: folder))
-        #expect(try !neverSynced.hasSynced())
-        #expect(try !MailStore.inMemory().hasSynced())
+        let store = try MailStore(url: try oldStore(in: folder))
+        #expect(try store.historyID() == nil)
+        #expect(try store.hasSynced() == hadSynced)
+        #expect(try store.reader.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM finishedSync")
+        } == (hadSynced ? 1 : 0))
+        try store.eraseAll()
+        #expect(try !store.hasSynced())
     }
 
     /// FR-27 (PILLAR-151, decision 0064): a store at v7 holding mail decoded before the charset fixes opens with the
