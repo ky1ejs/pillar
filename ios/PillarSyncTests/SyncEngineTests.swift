@@ -273,6 +273,28 @@ struct SyncEngineTests {
         }
     }
 
+    @Test @MainActor func aSyncWithAnUnresolvedAccountWaitsForAReplayPass() async throws {
+        let (gmail, store, initialEngine) = setUp()
+        try await initialEngine.sync()
+        try store.archive(threadID: "t1", accountID: "fixture")
+        let historyBefore = calls(gmail, "history")
+        var account: String?
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: {
+            // Simulate recovery after the replay lookup captured nil but before Gmail asks for a token.
+            defer { account = "fixture" }
+            return account
+        })
+
+        await #expect(throws: CancellationError.self) { try await engine.sync() }
+        #expect(calls(gmail, "history") == historyBefore)
+        #expect(try store.pendingArchives(accountID: "fixture").count == 1)
+
+        #expect(try await engine.sync() == .incremental)
+        let requests = gmail.calls.filter { $0.path == "messages/batchModify" || $0.path == "history" }
+        #expect(requests.suffix(2).map(\.path) == ["messages/batchModify", "history"])
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
     @Test func reconnectRetriesAnUnconfirmedArchiveBeforeLaterIntentOnTheSameThread() async throws {
         let (gmail, store, _) = setUp()
         let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })

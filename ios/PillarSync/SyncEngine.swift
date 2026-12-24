@@ -197,7 +197,9 @@ public actor SyncEngine {
     /// Give each sync pass one finite snapshot of this account's durable queue. New archives can still update the
     /// store during replay and get their immediate attempt once this snapshot releases the mutation lane.
     private func replayArchives() async throws {
-        guard let accountID, let account = await accountID() else { return }
+        guard let accountID else { return }
+        // Account recovery can make Gmail usable after this lookup. Let the next pass replay before reading mail.
+        guard let account = await accountID() else { throw CancellationError() }
         try Task.checkCancellation()
         if let previous = archiveReplay {
             _ = await previous.result
