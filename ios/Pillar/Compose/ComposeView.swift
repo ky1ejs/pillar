@@ -65,6 +65,7 @@ struct ComposeView: View {
         static let bcc = "compose-bcc"
         static let subject = "compose-subject"
         static let toRow = "compose-to-row"
+        static let toSummary = "compose-to-summary"
         static let subjectRow = "compose-subject-row"
         static let copyFields = "compose-copy-fields"
         /// The message's end, which the sheet scrolls to while it is written there, and which the UI tests find in
@@ -201,29 +202,33 @@ struct ComposeView: View {
                     .id(ID.status)
                 separator
             }
-            recipients("To", text: $model.to, id: ID.to, field: .to) { copyFieldsControl }
+            recipients(
+                "To", text: $model.to, id: ID.to, field: .to, collapsed: model.toIsCollapsed
+            ) { copyFieldsControl }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier(ID.toRow)
             separator
             if model.isShown(.cc) {
-                recipients("Cc", text: $model.cc, id: ID.cc, field: .cc) { EmptyView() }
+                recipients("Cc", text: $model.cc, id: ID.cc, field: .cc, collapsed: false) { EmptyView() }
                 separator
             }
             if model.isShown(.bcc) {
-                recipients("Bcc", text: $model.bcc, id: ID.bcc, field: .bcc) { EmptyView() }
+                recipients("Bcc", text: $model.bcc, id: ID.bcc, field: .bcc, collapsed: false) { EmptyView() }
                 separator
             }
-            // No label: the placeholder says what it is, and the heavier style sets it apart from the message.
-            TextField("Subject", text: $model.subject, prompt: Text("Subject").foregroundStyle(Theme.textSecondary))
-                .font(.title3.weight(.semibold))
-                .focused($focus, equals: .subject)
-                .accessibilityIdentifier(ID.subject)
-                .redactedMail()
-                .padding(.horizontal, margin)
-                .padding(.vertical, rowPadding)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier(ID.subjectRow)
-            separator
+            if model.isShown(.subject) {
+                // No label: the placeholder says what it is, and the heavier style sets it apart from the message.
+                TextField("Subject", text: $model.subject, prompt: Text("Subject").foregroundStyle(Theme.textSecondary))
+                    .font(.title3.weight(.semibold))
+                    .focused($focus, equals: .subject)
+                    .accessibilityIdentifier(ID.subject)
+                    .redactedMail()
+                    .padding(.horizontal, margin)
+                    .padding(.vertical, rowPadding)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(ID.subjectRow)
+                separator
+            }
             attachmentRows
         }
     }
@@ -651,14 +656,15 @@ struct ComposeView: View {
     /// A recipient row: its name, the field, and `trailing` at its end, with a line under the field naming any
     /// entry that isn't an address. At accessibility text sizes the name and `trailing` sit on a line above the field.
     private func recipients(
-        _ label: String, text: Binding<String>, id: String, field: ComposeModel.Field,
+        _ label: String, text: Binding<String>, id: String, field: ComposeModel.Field, collapsed: Bool,
         @ViewBuilder trailing: () -> some View
     ) -> some View {
         // The field's name stays once it has text. VoiceOver reads it as the field's label.
         let name = Text(label)
             .foregroundStyle(Theme.textSecondary)
             .accessibilityHidden(true)
-        let input = TextField(label, text: text, prompt: Text(""))
+        // To grows to as many lines as its addresses need, so none is cut off the edge; Cc and Bcc stay one line.
+        let input = TextField(label, text: text, prompt: Text(""), axis: field == .to ? .vertical : .horizontal)
             .keyboardType(.emailAddress)
             .textContentType(.emailAddress)
             .textInputAutocapitalization(.never)
@@ -666,6 +672,35 @@ struct ComposeView: View {
             .focused($focus, equals: field)
             .accessibilityIdentifier(id)
             .redactedMail()
+        // While To isn't edited it is one line: the first recipient and the count of the others, then a chevron. A tap
+        // anywhere on it expands To and puts the cursor there. VoiceOver reads "To", every address, and a button.
+        let summary = Button {
+            model.expandTo()
+            // On the next turn, once the field is in place: a focus set before it exists is lost.
+            Task {
+                await Task.yield()
+                focus = field
+            }
+        } label: {
+            HStack {
+                Text(model.toSummary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(model.toAddresses)
+        .accessibilityHint("Shows every recipient")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier(ID.toSummary)
+        .redactedMail()
         return VStack(alignment: .leading, spacing: 4) {
             if dynamicTypeSize.isAccessibilitySize {
                 // At accessibility sizes the name's column and the Cc/Bcc control leave the field no room on one
@@ -676,11 +711,11 @@ struct ComposeView: View {
                     Spacer(minLength: 8)
                     trailing()
                 }
-                input
+                if collapsed { summary } else { input }
             } else {
                 HStack(alignment: .firstTextBaseline) {
                     name.frame(width: labelWidth, alignment: .leading)
-                    input
+                    if collapsed { summary } else { input }
                     trailing()
                 }
             }

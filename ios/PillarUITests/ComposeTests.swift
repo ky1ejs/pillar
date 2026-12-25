@@ -561,6 +561,11 @@ final class ComposeTests: XCTestCase {
         XCTAssertLessThanOrEqual(height, 88, "The To and subject rows take \(height) points")
         XCTAssertGreaterThan(height, 44, "The rows measured \(height) points: not two rows")
         screenshot(app, "compose-focus-default")
+        // With the summary and the subject row both showing, the bound holds too.
+        app.textFields["compose-subject"].tap()
+        XCTAssertTrue(app.buttons["compose-to-summary"].appears(within: 5), "To didn't collapse")
+        let collapsed = element(app, "compose-subject-row").frame.maxY - element(app, "compose-to-row").frame.minY
+        XCTAssertLessThanOrEqual(collapsed, 88, "The summary and subject rows take \(collapsed) points")
         discardCompose(app)
 
         let large = launch(size: "UICTContentSizeCategoryXXL")
@@ -673,6 +678,64 @@ final class ComposeTests: XCTestCase {
         for _ in 0..<3 where !toShows() { element(app, "compose-view").swipeDown(velocity: .slow) }
         XCTAssertTrue(eventually(within: 2, toShows), "Swiping down didn't bring the To row back: \(to.frame)")
         XCTAssertTrue(app.keyboards.firstMatch.exists, "The keyboard went away")
+        discardCompose(app)
+    }
+
+    // MARK: The To summary (PILLAR-203)
+
+    /// A kept draft to three recipients opens with To as a summary, which VoiceOver reads as "To", every address and a
+    /// button. A tap expands it to every address in full, with the cursor there, and it collapses once the cursor
+    /// leaves the recipient fields.
+    @MainActor
+    func testToIsASummaryOfAKeptDraftsRecipientsAndExpandsOnATap() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let all = "ada@example.com, bruno@example.com, cleo@example.com"
+        type(app, all, into: "compose-to")
+        app.buttons["compose-cancel"].tap()
+        app.buttons["Keep Draft"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
+
+        app.buttons["compose-button"].tap()
+        let carryOn = app.buttons["Continue Draft"]
+        XCTAssertTrue(carryOn.appears(within: 5), "The kept draft wasn't offered")
+        carryOn.tap()
+        let summary = app.buttons["compose-to-summary"]
+        XCTAssertTrue(summary.appears(within: 10), "To isn't a summary")
+        XCTAssertEqual(summary.label, "To")
+        XCTAssertEqual(summary.value as? String, "ada@example.com, bruno@example.com, cleo@example.com")
+        XCTAssertEqual(summary.elementType, .button)
+        XCTAssertFalse(element(app, "compose-to").exists, "To's field showed beside its summary")
+        screenshot(app, "to-collapsed")
+
+        summary.tap()
+        let to = app.textFields["compose-to"].exists ? app.textFields["compose-to"] : app.textViews["compose-to"]
+        XCTAssertTrue(to.appears(within: 5), "A tap on the summary didn't expand To")
+        let value = to.value as? String
+        XCTAssertEqual(value, all)
+        // Every address is on screen in full: the field grew past one line (the subject's) rather than scrolling.
+        let oneLine = app.textFields["compose-subject"].frame.height
+        XCTAssertGreaterThan(to.frame.height, oneLine * 1.5, "To stayed one line and cut its addresses off")
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The cursor isn't in To")
+        XCTAssertFalse(summary.exists)
+        screenshot(app, "to-expanded")
+
+        app.textFields["compose-subject"].tap()
+        XCTAssertTrue(summary.appears(within: 5), "To didn't collapse once the cursor left it")
+        discardCompose(app)
+    }
+
+    /// A summary never hides an entry that isn't an address: its field stays expanded, with its error line, however
+    /// the cursor moves.
+    @MainActor
+    func testToStaysExpandedWhileItHoldsAnEntryThatIsNotAnAddress() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        type(app, "ada@example.com, oops", into: "compose-to")
+        type(app, "Spring fair", into: "compose-subject")
+        XCTAssertTrue(element(app, "compose-to").exists, "To collapsed over an entry that isn't an address")
+        XCTAssertTrue(element(app, "compose-invalid-to").exists, "No error line")
+        XCTAssertFalse(app.buttons["compose-to-summary"].exists)
         discardCompose(app)
     }
 
