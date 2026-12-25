@@ -109,7 +109,7 @@ public final class MailStore: Sendable {
                 try insertLabel(labelID, messageID: message.id, db)
             }
             // The message's addresses, for recipient suggestions; its rows go with it if a later step deletes it.
-            try RecipientIndex.reindex(messageID: message.id, db)
+            try RecipientIndex.reindex(message, db)
             touchedThreads.insert(message.threadID)
             reindexed.insert(message.id)
             relabelledMessages.insert(message.id)

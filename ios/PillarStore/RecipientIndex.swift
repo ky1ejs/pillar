@@ -23,10 +23,10 @@ import GRDB
 ///
 /// `MailStore.apply` rewrites a message's rows in the transaction that writes the message; a message's rows go with
 /// it by the foreign key's cascade, and the trigger takes their names out of `recipientName`. The migration fills
-/// the rows for mail already stored with one statement (`indexAll`), which makes no Swift call per message.
+/// the rows for mail already stored with one statement over the message rows' headers (`indexAll`).
 ///
 /// Case is folded by SQLite's `lower`, which folds ASCII letters only: an address that differs in the case of a
-/// letter outside ASCII is two entries. Every path folds the same way, since every row is written by `insertSQL`.
+/// letter outside ASCII is two entries. Every path folds the same way, since every row is written through `insertSQL`.
 enum RecipientIndex {
     static let table = "recipientAddress"
     static let nameTable = "recipientName"
@@ -62,51 +62,64 @@ enum RecipientIndex {
             """)
     }
 
-    /// Writes the rows of every stored message. Run once, by the migration, on empty tables.
+    /// Writes the rows of every stored message, from their stored headers. Run once, by the migration, on empty
+    /// tables.
     static func indexAll(_ db: Database) throws {
-        try db.execute(sql: insertSQL(condition: "1"))
-    }
-
-    /// Replaces message `messageID`'s rows with ones made from its stored headers. A message the store lacks is
-    /// left with none.
-    ///
-    /// Both statements are cached on the connection: compiling the insert, four selects in one, cost more than running
-    /// it, and `apply` runs it for every message it writes.
-    static func reindex(messageID: String, _ db: Database) throws {
-        try db.cachedStatement(sql: "DELETE FROM \(table) WHERE messageId = ?").execute(arguments: [messageID])
-        try db.cachedStatement(sql: oneMessageInsertSQL).execute(arguments: ["id": messageID])
-    }
-
-    private static let oneMessageInsertSQL = insertSQL(condition: "m.id = :id")
-
-    /// Inserts the rows of the stored messages that match `condition`, a condition on `message m`.
-    private static func insertSQL(condition: String) -> String {
         func list(_ role: String, _ column: String) -> String {
             """
             SELECT m.id AS messageId, '\(role)' AS role, json_extract(j.value, '$.name') AS name,
                    json_extract(j.value, '$.address') AS address, m.internalDate AS internalDate
-            FROM \(Schema.Table.message) m, json_each(m.\(column)) j WHERE \(condition)
+            FROM \(Schema.Table.message) m, json_each(m.\(column)) j
             """
         }
-        return """
-            INSERT OR IGNORE INTO \(table) (messageId, role, address, domain, name, internalDate)
-            SELECT messageId, role, address,
-                   CASE WHEN instr(address, '@') > 0
-                        THEN substr(address, length(rtrim(address, replace(address, '@', ''))) + 1) ELSE '' END,
-                   name, internalDate
-            FROM (
-              SELECT messageId, role, lower(trim(coalesce(address, ''))) AS address,
-                     trim(coalesce(name, '')) AS name, internalDate
-              FROM (
-                SELECT m.id AS messageId, 'from' AS role, m.fromName AS name, m.fromAddress AS address,
-                       m.internalDate AS internalDate
-                FROM \(Schema.Table.message) m WHERE \(condition)
-                UNION ALL \(list("to", "toAddresses"))
-                UNION ALL \(list("cc", "ccAddresses"))
-                UNION ALL \(list("replyTo", "replyToAddresses"))
-              )
-            )
-            WHERE address <> ''
-            """
+        try db.execute(sql: insertSQL(source: """
+            SELECT m.id AS messageId, 'from' AS role, m.fromName AS name, m.fromAddress AS address,
+                   m.internalDate AS internalDate
+            FROM \(Schema.Table.message) m
+            UNION ALL \(list("to", "toAddresses"))
+            UNION ALL \(list("cc", "ccAddresses"))
+            UNION ALL \(list("replyTo", "replyToAddresses"))
+            """))
+    }
+
+    /// Replaces the rows of `message`, which the caller has just written to the store, with ones made from its
+    /// headers, one insert per address. Both statements are cached on the connection, since `apply` runs them for
+    /// every message it writes: one statement reading the message's JSON back, as `indexAll` does, cost
+    /// `apply` about 80 µs a message more, most of it in setting up the statement's four selects.
+    static func reindex(_ message: Message, _ db: Database) throws {
+        try db.cachedStatement(sql: "DELETE FROM \(table) WHERE messageId = ?").execute(arguments: [message.id])
+        let insert = try db.cachedStatement(sql: rowInsertSQL)
+        let date = message.internalDate.millisecondsSince1970
+        func add(_ role: String, _ addresses: [EmailAddress]) throws {
+            for entry in addresses {
+                try insert.execute(arguments: [message.id, role, entry.name, entry.address, date])
+            }
+        }
+        try add("from", [message.headers.from])
+        try add("to", message.headers.to)
+        try add("cc", message.headers.cc)
+        try add("replyTo", message.headers.replyTo)
+    }
+
+    private static let rowInsertSQL = insertSQL(
+        source: "SELECT ? AS messageId, ? AS role, ? AS name, ? AS address, ? AS internalDate")
+
+    /// Inserts a row for each row of `source`, a select of `messageId`, `role`, `name`, `address` and
+    /// `internalDate`, skipping an empty address. Every row is written through here, so the migration and `apply`
+    /// trim, fold case and split off the domain the same way.
+    private static func insertSQL(source: String) -> String {
+        """
+        INSERT OR IGNORE INTO \(table) (messageId, role, address, domain, name, internalDate)
+        SELECT messageId, role, address,
+               CASE WHEN instr(address, '@') > 0
+                    THEN substr(address, length(rtrim(address, replace(address, '@', ''))) + 1) ELSE '' END,
+               name, internalDate
+        FROM (
+          SELECT messageId, role, lower(trim(coalesce(address, ''))) AS address,
+                 trim(coalesce(name, '')) AS name, internalDate
+          FROM (\(source))
+        )
+        WHERE address <> ''
+        """
     }
 }

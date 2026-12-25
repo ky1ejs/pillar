@@ -198,6 +198,40 @@ struct RecipientIndexTests {
         #expect(try store.recipientAddresses(where: "r.domain = ?", ["example.net"]) == ["weird\"@name@example.net"])
     }
 
+    @Test func applyWritesTheRowsTheMigrationWrites() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Store.sqlite")
+        let store = try MailStore(url: url)
+        try store.apply(SyncBatch(messages: [
+            Self.message("m1", minutes: 1, from: EmailAddress(name: " Ada Fernsby ", address: " Ada@Example.COM "),
+                         to: [EmailAddress(name: "", address: "x@y@Sub.Example.com"), EmailAddress(address: "")],
+                         cc: [Self.me, Self.me], replyTo: [EmailAddress(name: "Rota", address: "noat")]),
+            Self.message("m2", minutes: 2, to: [Fixtures.bruno], cc: [Fixtures.cleo]),
+        ]))
+        let sql = "SELECT messageId, role, address, domain, name, internalDate FROM recipientAddress ORDER BY 1, 2, 3"
+        let applied = try store.reader.read { db in try Row.fetchAll(db, sql: sql) }
+
+        // The same messages indexed afresh by the migration's statement, on a connection of its own.
+        let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+        let migrated = try queue.write { db in
+            try db.execute(sql: "DELETE FROM recipientAddress")
+            try RecipientIndex.indexAll(db)
+            return try Row.fetchAll(db, sql: sql)
+        }
+        try queue.close()
+
+        #expect(applied.count == 7)
+        #expect(applied == migrated)
+        let from = try #require(applied.first { $0["messageId"] == "m1" && $0["role"] == "from" })
+        #expect(from["address"] == "ada@example.com")
+        #expect(from["domain"] == "example.com")
+        #expect(from["name"] == "Ada Fernsby")
+        #expect(applied.contains { $0["address"] == "x@y@sub.example.com" && $0["domain"] == "sub.example.com" })
+        #expect(applied.contains { $0["address"] == "noat" && $0["domain"] == "" })
+    }
+
     // MARK: In step with the store
 
     @Test func deletingTheOnlyMessageNamingAnAddressRemovesIt() throws {

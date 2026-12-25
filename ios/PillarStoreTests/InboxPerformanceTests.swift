@@ -301,7 +301,7 @@ enum FastFixture {
                 try MessageRecord(message).insert(db)
                 for label in message.labelIDs { try insertLabel.execute(arguments: [message.id, label]) }
                 try SearchIndex.reindex(messageID: message.id, db)
-                if indexRecipients { try RecipientIndex.reindex(messageID: message.id, db) }
+                if indexRecipients { try RecipientIndex.reindex(message, db) }
             }
         }
         progress(threadOrder.count)
