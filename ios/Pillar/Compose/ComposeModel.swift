@@ -219,9 +219,57 @@ final class ComposeModel: Identifiable {
     /// row this is false for as it closes them.
     func staysWithoutCursor(_ field: Field) -> Bool {
         switch field {
-        case .to, .subject, .body: true
+        case .to, .body: true
+        case .subject: showsSubjectWithoutCursor
         case .cc: showsCopyFields || !Self.invalidEntries(cc).isEmpty || (!isEditable && !Self.entries(cc).isEmpty)
         case .bcc: showsCopyFields || !Self.invalidEntries(bcc).isEmpty || (!isEditable && !Self.entries(bcc).isEmpty)
+        }
+    }
+
+    // MARK: The To summary and a reply's subject
+
+    /// Where the summary finds the name the app knows for an address, or nil for none. One lookup function, which a
+    /// later task feeds from stored mail (PILLAR-208): until then every address shows as itself.
+    @ObservationIgnored var knownName: (String) -> String? = { _ in nil }
+
+    /// Whether the sheet has expanded To from its summary, by a tap on it. Kept until the cursor leaves the
+    /// recipient fields (`focusMoved(to:)`).
+    private(set) var expandsTo = false
+
+    /// The To row's summary while To isn't being edited: the first recipient, by its known name or else its address,
+    /// then "+N" for the N others, as "Maya Chen +3". Empty for no recipient.
+    var toSummary: String { Self.summary(of: to, name: knownName) }
+
+    /// The summary of a recipient field's text, with `name` giving the name known for an address.
+    static func summary(of text: String, name: (String) -> String?) -> String {
+        let all = entries(text)
+        guard let first = all.first else { return "" }
+        let shown = name(first).map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 } ?? first
+        return all.count > 1 ? "\(shown) +\(all.count - 1)" : shown
+    }
+
+    /// Every address in To, which VoiceOver reads as the collapsed row's value.
+    var toAddresses: String { Self.entries(to).joined(separator: ", ") }
+
+    /// Whether To shows as its summary rather than its field: it has a recipient, every entry is an address, and the
+    /// cursor is in no recipient field and the reader hasn't tapped the summary. A To with an entry that isn't an
+    /// address stays expanded, with its error line, and so does one the mail can no longer change.
+    var toIsCollapsed: Bool {
+        guard isEditable, !expandsTo, !Self.entries(to).isEmpty, Self.invalidEntries(to).isEmpty else { return false }
+        return focused != .to && focused != .cc && focused != .bcc
+    }
+
+    /// The summary's tap: expands To into its field, with every address in full.
+    func expandTo() {
+        expandsTo = true
+    }
+
+    /// Whether the subject row shows once the cursor is elsewhere. A new mail and a forward always show it. A reply
+    /// opens with it collapsed, and it shows with To expanded.
+    private var showsSubjectWithoutCursor: Bool {
+        switch kind {
+        case .reply, .replyAll: !toIsCollapsed
+        case .forward, nil: true
         }
     }
 
@@ -241,6 +289,7 @@ final class ComposeModel: Identifiable {
     /// neither has the cursor. The row the cursor leaves hides then if `staysWithoutCursor(_:)` is false for it.
     func focusMoved(to field: Field?) {
         focused = field
+        if field != .to, field != .cc, field != .bcc { expandsTo = false }
         guard showsCopyFields, field != .cc, field != .bcc, Self.entries(cc).isEmpty, Self.entries(bcc).isEmpty
         else { return }
         showsCopyFields = false

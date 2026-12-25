@@ -549,6 +549,104 @@ struct ComposeModelTests {
         #expect(draft == Draft(id: id, to: "ada@example.com", subject: "Hi"))
         #expect(draft.kind == nil && draft.threading == nil)
     }
+    // MARK: The To summary and a reply's subject (PILLAR-203)
+
+    /// The summary names the first recipient, by the name the lookup knows or else its address, and counts the others.
+    @Test func theSummaryNamesTheFirstRecipientAndCountsTheOthers() {
+        let none: (String) -> String? = { _ in nil }
+        let known: (String) -> String? = { $0 == "maya@example.com" ? "Maya Chen" : nil }
+        let five = "maya@example.com, b@example.com, c@example.com; d@example.com e@example.com"
+        #expect(ComposeModel.summary(of: "", name: known) == "")
+        #expect(ComposeModel.summary(of: "maya@example.com", name: none) == "maya@example.com")
+        #expect(ComposeModel.summary(of: "maya@example.com", name: known) == "Maya Chen")
+        #expect(ComposeModel.summary(of: "maya@example.com, b@example.com", name: none) == "maya@example.com +1")
+        #expect(ComposeModel.summary(of: "maya@example.com, b@example.com", name: known) == "Maya Chen +1")
+        #expect(ComposeModel.summary(of: five, name: known) == "Maya Chen +4")
+        #expect(ComposeModel.summary(of: five, name: none) == "maya@example.com +4")
+        #expect(ComposeModel.summary(of: "b@example.com, maya@example.com", name: known) == "b@example.com +1")
+    }
+
+    /// The model's summary reads its lookup, and VoiceOver's value is every address.
+    @Test func theModelSummaryUsesItsNameLookup() throws {
+        let model = try model()
+        model.to = "maya@example.com, a@example.com, b@example.com, c@example.com"
+        #expect(model.toSummary == "maya@example.com +3")
+        model.knownName = { $0 == "maya@example.com" ? "Maya Chen" : nil }
+        #expect(model.toSummary == "Maya Chen +3")
+        #expect(model.toAddresses == "maya@example.com, a@example.com, b@example.com, c@example.com")
+    }
+
+    /// To collapses once it has a recipient and no recipient field has the cursor; a tap expands it until the cursor
+    /// leaves the recipient fields; an entry that isn't an address keeps it expanded.
+    @Test func toCollapsesWhileNoRecipientFieldHasTheCursor() throws {
+        let model = try model()
+        #expect(!model.toIsCollapsed, "An empty To collapsed")
+        model.to = "ada@example.com, bruno@example.com"
+        #expect(model.toIsCollapsed)
+        model.focusMoved(to: .to)
+        #expect(!model.toIsCollapsed, "To collapsed under the cursor")
+        model.focusMoved(to: .cc)
+        #expect(!model.toIsCollapsed, "To collapsed while Cc had the cursor")
+        model.focusMoved(to: .body)
+        #expect(model.toIsCollapsed, "To stayed expanded once the cursor left")
+
+        model.expandTo()
+        #expect(!model.toIsCollapsed)
+        model.focusMoved(to: .to)
+        #expect(!model.toIsCollapsed)
+        model.focusMoved(to: .subject)
+        #expect(model.toIsCollapsed, "To stayed expanded after the cursor left the recipient fields")
+
+        model.to = "ada@example.com, bruno"
+        model.focusMoved(to: .body)
+        #expect(!model.toIsCollapsed, "A summary hid an entry that isn't an address")
+        model.to = "ada@example.com"
+        #expect(model.toIsCollapsed)
+        // An invalid entry in Cc doesn't expand To: Cc stays open with its own error line.
+        model.cc = "oops"
+        #expect(model.isShown(.cc) && model.toIsCollapsed)
+    }
+
+    /// A mail that can no longer change shows every recipient.
+    @Test func toStaysExpandedWhileTheMailCantBeEdited() throws {
+        let model = try model(draft: Draft(id: UUID(), to: "ada@example.com", unconfirmed: true))
+        #expect(!model.isEditable && !model.toIsCollapsed)
+    }
+
+    /// A new mail and a forward always show the subject. A reply and a reply all show it only with To expanded, and
+    /// a subject with the cursor never hides.
+    @Test func theSubjectRowShowsPerKind() throws {
+        let new = try model()
+        new.to = "ada@example.com"
+        #expect(new.toIsCollapsed && new.isShown(.subject))
+        let forward = try model(prefilled: aliasReply(.forward))
+        forward.to = "ada@example.com"
+        #expect(forward.toIsCollapsed && forward.isShown(.subject))
+
+        for kind in [Draft.Kind.reply, .replyAll] {
+            let reply = try model(prefilled: aliasReply(kind))
+            #expect(reply.toIsCollapsed, "A reply opened with To expanded")
+            #expect(!reply.isShown(.subject), "A \(kind) opened with its subject row")
+            reply.expandTo()
+            #expect(reply.isShown(.subject))
+            reply.focusMoved(to: .to)
+            #expect(reply.isShown(.subject))
+            reply.focusMoved(to: .subject)
+            #expect(reply.isShown(.subject), "The subject hid under the cursor")
+            reply.focusMoved(to: .body)
+            #expect(!reply.isShown(.subject), "The subject stayed once To collapsed")
+        }
+    }
+
+    /// A kept draft opens as its kind does.
+    @Test func aKeptReplyDraftOpensWithItsSubjectCollapsed() throws {
+        var draft = aliasReply(.reply)
+        draft.id = UUID()
+        let model = try model(draft: draft)
+        #expect(model.kind == .reply)
+        #expect(model.toIsCollapsed && !model.isShown(.subject))
+    }
+
     // MARK: Cc and Bcc (the Focus layout, decision 0090)
 
     /// A new mail shows To, the subject and the message, with Cc and Bcc closed and the control reading "Cc/Bcc". A
