@@ -178,6 +178,14 @@ struct HTTPMailServiceClient: MailServiceClient, SnoozeService {
         }
     }
 
+    func snoozeSchedules() async throws -> SnoozeSchedules? {
+        let status = try await snoozeStatus()
+        return SnoozeSchedules(
+            returnTimes: Dictionary(status.snoozes.map { ($0.threadId, $0.returnAt) },
+                                    uniquingKeysWith: { _, last in last }),
+            cancellingThreadIDs: status.cancellingThreadIds.map(Set.init))
+    }
+
     func hasAppliedSnooze(threadID: String, returnAt: Date) async throws -> Bool? {
         let status = try await snoozeStatus()
         guard let schedule = status.snoozes.first(where: { $0.threadId == threadID && $0.returnAt == returnAt }) else {

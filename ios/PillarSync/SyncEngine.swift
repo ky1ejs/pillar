@@ -71,6 +71,7 @@ public actor SyncEngine {
     private var snoozeWorker: Task<Void, Never>?
     private var snoozeWake: Task<Void, Never>?
     private var snoozeRestartRequested = false
+    private var snoozeSchedulesOwed = false
     private let snoozeService: (any SnoozeService)?
     private var archiveAuthPaused = Set<String>()
     private let archiveNow: @Sendable () -> Date
@@ -230,8 +231,34 @@ public actor SyncEngine {
                 }
                 let now = archiveNow()
                 let next = intents.min { snoozeDeadline($0) < snoozeDeadline($1) }
-                guard let next else { return }
-                let deadline = snoozeDeadline(next)
+                let deadline = next.map(snoozeDeadline)
+                if snoozeSchedulesOwed, (deadline ?? .distantFuture) > now {
+                    snoozeSchedulesOwed = false
+                    do {
+                        if let schedules = try await service.snoozeSchedules() {
+                            try Task.checkCancellation()
+                            try store.reconcileSnoozeSchedules(
+                                accountID: accountID, returnTimes: schedules.returnTimes,
+                                cancellingThreadIDs: schedules.cancellingThreadIDs)
+                            let ids = schedules.returnTimes.keys.sorted()
+                            let cached = Set(try store.threadRows(ids: ids).map(\.id))
+                            let missing = ids.filter { !cached.contains($0) }
+                            // If mail changed while Gmail answered, fetch again rather than publishing stale labels.
+                            for _ in 0..<3 where !missing.isEmpty {
+                                try Task.checkCancellation()
+                                let mark = store.writeMark()
+                                let threads = try await fetchThreads(missing, format: .full)
+                                try Task.checkCancellation()
+                                if try store.apply(replacing(threads), ifNothingWrittenSince: mark) { break }
+                            }
+                        }
+                    } catch {
+                        try Task.checkCancellation()
+                        log.error("could not refresh the snooze schedule list")
+                    }
+                    continue
+                }
+                guard let next, let deadline else { return }
                 if deadline > now {
                     snoozeWake = Task {
                         do {
@@ -858,6 +885,7 @@ public actor SyncEngine {
         snoozeWake?.cancel()
         snoozeWake = nil
         snoozeRestartRequested = false
+        snoozeSchedulesOwed = false
         snoozeWorker?.cancel()
         archiveAuthPaused.removeAll()
         archiveReplay?.cancel()
@@ -916,6 +944,8 @@ public actor SyncEngine {
             // This pass may have suppressed either stale labels or a real move back to Inbox.
             syncMayWrite = false
             reconcileDeliveredArchives()
+            snoozeSchedulesOwed = true
+            startSnoozeDelivery()
             for waiter in currentWaiters { waiter.resume(with: result) }
             currentWaiters = nextWaiters
             nextWaiters = []

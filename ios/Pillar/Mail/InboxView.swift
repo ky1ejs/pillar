@@ -38,6 +38,7 @@ struct InboxView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var triageFailed = false
     @State private var selectedRoute: ThreadRoute?
+    @State private var showsSnoozed = false
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
     @State private var isApplyingEdit = false
@@ -142,6 +143,12 @@ struct InboxView: View {
                     .disabled(isApplyingEdit)
                 }
             }
+            if triage != nil, !search.isActive, !isSelecting {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Snoozed", systemImage: "clock") { showsSnoozed = true }
+                        .accessibilityIdentifier("inbox-snoozed")
+                }
+            }
             if accountID != nil, triage != nil, isSelecting {
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button("Archive", systemImage: "archivebox") { apply(.archive) }
@@ -169,6 +176,9 @@ struct InboxView: View {
         .navigationBarTitleDisplayMode(.inline)
         // A minimized bar expands during the thread push, shifting the list beneath the transition.
         .toolbarMinimizationBehavior(.never, for: .navigationBar)
+        .navigationDestination(isPresented: $showsSnoozed) {
+            if let triage { SnoozedView(actions: triage, onRefresh: onRefresh) }
+        }
         .navigationDestination(for: ThreadRoute.self, destination: destination)
         .navigationDestination(item: $selectedRoute, destination: destination)
     }

@@ -362,6 +362,12 @@ enum Schema {
             try RecipientIndex.recordFillOwed(db)
         }
 
+        migrator.registerMigration("v23: refresh superseded snooze overlays") { db in
+            try db.alter(table: Table.snooze) { t in
+                t.add(column: "keepAfterRefresh", .boolean).notNull().defaults(to: false)
+            }
+        }
+
         return migrator
     }
 }
