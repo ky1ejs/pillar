@@ -2,7 +2,7 @@
 // C): it keeps each one's screenshots in a reports folder until Orca has its
 // task, numbers it, and sends Orca one task with its typed text, its device
 // details and its screenshots as attachments. The request format is Bugger
-// 2.0.0's HTTPReportSubmitter; docs/service.md states it.
+// 2.1.0's HTTPReportSubmitter; docs/service.md states it.
 //
 // Everything in a report came from a phone and is treated as hostile: sizes
 // and counts are capped before anything is buffered, a screenshot is kept

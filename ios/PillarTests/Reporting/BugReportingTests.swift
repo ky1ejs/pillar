@@ -39,6 +39,13 @@ struct BugReportingTests {
         #expect(report.deviceInfo.identifierForVendor == nil)
     }
 
+    /// Bugger attaches an app's logs when it is given a log provider. Pillar gives it none (decision 0091).
+    @Test func reportsCarryNoLogs() async throws {
+        let bugger = BugReporting.makeBugger(base: StubReportService.baseURL, session: StubReportService.makeSession())
+        let logs = try await bugger.collectLogs()
+        #expect(logs == nil)
+    }
+
     @Test func aBuildWithNoServiceURLHasNoReporting() {
         #expect(BugReporting.destination(arguments: [], info: [:], environment: [:]) == nil)
         #expect(BugReporting.make(arguments: [], info: [:], environment: [:]) == nil)

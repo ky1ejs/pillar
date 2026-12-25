@@ -275,7 +275,7 @@ With no key set, Orca intake is off: the service logs one warning saying so at s
 
 ### The request Bugger sends
 
-Read from ky1ejs/Bugger at tag `v2.0.0` (`Sources/Bugger/Infrastructure/HTTPReportSubmitter.swift`, `BugReportPacking.swift`, `BugReport.swift`, `DeviceInfo.swift`, and the README's "Sending Reports to Your Server"). `HTTPReportSubmitter` sends one `POST` with `Content-Type: multipart/form-data; boundary=Bugger-<UUID>`, plus any headers the app adds, and this body, each line ending in CRLF:
+Read from ky1ejs/Bugger at tag `v2.1.0` (`Sources/Bugger/Infrastructure/HTTPReportSubmitter.swift`, `BugReportPacking.swift`, `BugReport.swift`, `DeviceInfo.swift`, and the README's "Sending Reports to Your Server"). `HTTPReportSubmitter` sends one `POST` with `Content-Type: multipart/form-data; boundary=Bugger-<UUID>`, plus any headers the app adds, and this body, each line ending in CRLF:
 
 ```
 --Bugger-<UUID>
@@ -291,10 +291,10 @@ Content-Type: <the attachment's MIME type>
 --Bugger-<UUID>--
 ```
 
-- The `report` part comes first, always. Then one `attachment` part per file, possibly none. Bugger's screenshots are `image/png` or `image/jpeg`; a picked image it can't decode keeps the picker's type, which may be anything.
+- The `report` part comes first, always. Then one `attachment` part per file, possibly none. Bugger's screenshots are `image/png` or `image/jpeg`; a picked image it can't decode keeps the picker's type, which may be anything. Bugger can also send an app's logs, as a `logs.txt` part labelled `text/plain; charset=utf-8`, but only for an app that passes it a log provider. Pillar passes none (decision 0091), and the intake would leave the file out, since it isn't PNG or JPEG.
 - The report JSON is `JSONReportPacker`'s: Swift's `JSONEncoder` with sorted keys, pretty-printed, ISO 8601 dates. Its keys: `id` (a UUID), `createdAt`, `description` (the typed text), `categories` (each `identifier` and `displayName`), `reporter` (`id`, `displayName`, `reachoutIdentifier`), `deviceInfo` (`systemName`, `systemVersion`, `model`, `localizedModel`, and optional `identifierForVendor`, `appVersion`, `appBuild`) and `attachments` (each `id`, `filename`, `mimeType`).
 - Any 2xx answer is success to Bugger. Anything else shows "Submit failed", and the reporter can send the same report again, with the same `id`.
-- **Whether Bugger's screenshots fit Orca:** mostly. Bugger encodes each capture, and each picked image it can decode, as PNG, or as JPEG when that is at least a quarter smaller (`BuggerImageEncoding.swift`), so it starts with the signature Orca checks. A capture is drawn at no more than 2 pixels a point, which keeps a phone screenshot to a few MiB; a picked screenshot is shrunk the same way only when it is the size of this device's screen, so one from a larger screen can be bigger. Bugger sets no limit on how many screenshots a report holds (`BuggerScreenshotCarousel.swift`: the photo picker has no selection limit, and each pick is appended), and a picked file it can't decode keeps its own bytes and type. The intake leaves out what Orca wouldn't take, more than 5 screenshots, one over 10 MiB or a file that isn't PNG or JPEG, and says so in the task (below).
+- **Whether Bugger's screenshots fit Orca:** mostly. Bugger encodes each capture, and each picked image it can decode, as PNG, or as JPEG when that is at least a quarter smaller (`BuggerImageEncoding.swift`), so it starts with the signature Orca checks. A capture is drawn at no more than 2 pixels a point, which keeps a phone screenshot to a few MiB; a picked screenshot is shrunk the same way only when it is the size of this device's screen, so one from a larger screen can be bigger, though any picked image is shrunk to at most 3072 pixels on its longest edge. The app has the picker turned off. Bugger sets no limit on how many screenshots a report holds (`BuggerScreenshotCarousel.swift`: the photo picker has no selection limit, and each pick is appended), and a picked file it can't decode keeps its own bytes and type. The intake leaves out what Orca wouldn't take, more than 5 screenshots, one over 10 MiB or a file that isn't PNG or JPEG, and says so in the task (below).
 
 The tests build this body byte for byte as the Swift code writes it (`service/internal/reports/bugger_test.go`).
 

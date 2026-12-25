@@ -21,10 +21,10 @@ import (
 	"github.com/ky1ejs/pillar/service/internal/store"
 )
 
-// This file builds requests byte for byte as Bugger 2.0.0 sends them:
+// This file builds requests byte for byte as Bugger 2.1.0 sends them:
 // HTTPReportSubmitter.writeMultipartBody and JSONReportPacker.pack (Swift's
 // JSONEncoder with .prettyPrinted, .sortedKeys and ISO 8601 dates), at
-// ky1ejs/Bugger tag v2.0.0.
+// ky1ejs/Bugger tag v2.1.0.
 
 // buggerBoundary is shaped as HTTPReportSubmitter makes it: "Bugger-" and a
 // UUID.
