@@ -141,8 +141,10 @@ struct SnoozeTests {
         #expect(try await storedLabels(in: store).contains(pendingLabel))
         #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
 
-        heldLabelLookup?.open()
-        await heldGmail.arrived()
+        if let heldLabelLookup {
+            heldLabelLookup.open()
+            await heldGmail.arrived()
+        }
         heldGmail.open()
         await engine.waitForArchiveDelivery()
         await engine.waitForSnoozeDelivery()
