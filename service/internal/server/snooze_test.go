@@ -52,7 +52,7 @@ func TestSnoozeEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("GET = %d %s", rec.Code, rec.Body)
 	}
-	want := `{"snoozes":[{"thread_id":"18c0ffef","return_at":"2026-12-08T13:00:00Z"},{"thread_id":"18c0ffee","return_at":"2026-12-09T07:30:00Z"}]}`
+	want := `{"cancelling_thread_ids":["18c0fff0"],"snoozes":[{"thread_id":"18c0ffef","return_at":"2026-12-08T13:00:00Z"},{"thread_id":"18c0ffee","return_at":"2026-12-09T07:30:00Z"}]}`
 	if strings.TrimSpace(rec.Body.String()) != want {
 		t.Errorf("GET = %s\nwant  %s", rec.Body, want)
 	}
@@ -63,11 +63,14 @@ func TestSnoozeEndpoints(t *testing.T) {
 	if c := do(h, "DELETE", "/v1/snoozes/18c0ffee", "", "").Code; c != http.StatusNoContent {
 		t.Errorf("second DELETE = %d", c)
 	}
-	// The cancels are owed to the scheduler, and no longer listed.
+	// Cancels owed to the scheduler are separate from schedules due to return.
 	if z, _, _ := st.GetSnooze(context.Background(), "18c0ffee"); z.State != store.SnoozeCancelled {
 		t.Errorf("row = %+v, want a cancel owed", z)
 	}
-	if rec := do(h, "GET", "/v1/snoozes", "", ""); !strings.Contains(rec.Body.String(), `"snoozes":[{"thread_id":"18c0ffef"`) || strings.Contains(rec.Body.String(), "18c0ffee") {
+	rec = do(h, "GET", "/v1/snoozes", "", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list.Snoozes) != 1 ||
+		list.Snoozes[0].ThreadID != "18c0ffef" || list.CancellingThreadIds == nil ||
+		strings.Join(*list.CancellingThreadIds, ",") != "18c0fff0,18c0ffee" {
 		t.Errorf("GET after cancel = %s", rec.Body)
 	}
 }

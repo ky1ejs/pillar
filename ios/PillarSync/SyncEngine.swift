@@ -222,9 +222,12 @@ public actor SyncEngine {
         }
         guard let accountID = await accountID?(), !Task.isCancelled else { return }
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "snooze")
+        var deferredCancellations = Set<String>()
         do {
             while !Task.isCancelled {
-                let intents = try store.snoozeServiceIntents(accountID: accountID)
+                let intents = try store.snoozeServiceIntents(accountID: accountID).filter {
+                    !deferredCancellations.contains($0.id)
+                }
                 let now = archiveNow()
                 let next = intents.min { snoozeDeadline($0) < snoozeDeadline($1) }
                 guard let next else { return }
@@ -242,18 +245,25 @@ public actor SyncEngine {
                     if next.refreshOwed {
                         try await refreshReturnedSnooze(next, accountID: accountID)
                     } else if next.serviceDelivered {
-                        let activeThreads = try await service.scheduledSnoozeThreads()
+                        let cancelling = next.returnAt == nil
+                        let pending = try await service.hasPendingSnoozeWork(threadID: next.threadID, cancelling: cancelling)
                         try Task.checkCancellation()
-                        if activeThreads.contains(next.threadID) {
+                        guard let pending else {
+                            // Older servers cannot confirm settlement. Retry at the next sync, without a timer.
+                            deferredCancellations.insert(next.id)
+                            continue
+                        }
+                        if pending {
+                            let delay: TimeInterval = cancelling ? 5 : 30
                             try store.recordSnoozeServiceRetry(next, accountID: accountID,
-                                                               retryAt: archiveNow().addingTimeInterval(30))
+                                                               retryAt: archiveNow().addingTimeInterval(delay))
                         } else {
-                            try store.recordSnoozeServiceDelivery(next, accountID: accountID, returned: true)
+                            try store.recordSnoozeServiceDelivery(next, accountID: accountID, refreshOwed: true)
                         }
                     } else {
                         try await service.deliverSnooze(threadID: next.threadID, returnAt: next.returnAt)
                         try Task.checkCancellation()
-                        try store.recordSnoozeServiceDelivery(next, accountID: accountID, returned: false)
+                        try store.recordSnoozeServiceDelivery(next, accountID: accountID, refreshOwed: false)
                     }
                 } catch {
                     try Task.checkCancellation()
@@ -276,7 +286,10 @@ public actor SyncEngine {
         try Task.checkCancellation()
         if !syncMayWrite, try store.reconcileSnoozeReturn(
             intent, accountID: accountID, with: replacing(threads), ifNothingWrittenSince: mark
-        ) { return }
+        ) {
+            if intent.returnAt == nil { reconcileDeliveredArchives() }
+            return
+        }
         // The read raced another writer. Keep the refresh owed and take a fresh snapshot.
         try store.recordSnoozeServiceRetry(intent, accountID: accountID,
                                            retryAt: archiveNow().addingTimeInterval(5))

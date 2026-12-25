@@ -115,8 +115,8 @@ actor FakeMailServiceClient: MailServiceClient, SnoozeService {
         snoozes[threadID] = returnAt
     }
 
-    func scheduledSnoozeThreads() -> Set<String> {
-        Set(snoozes.keys)
+    func hasPendingSnoozeWork(threadID: String, cancelling: Bool) -> Bool? {
+        snoozes[threadID] != nil
     }
 
     func authStatus() async throws(MailServiceError) -> ServiceAuthStatus {

@@ -279,7 +279,7 @@ paths:
       description: The scheduler puts the thread back in the inbox if it carries the `Snoozed` label.
       responses:
         "204":
-          description: Cancelled, whether or not the thread was snoozed.
+          description: Cancellation recorded, whether or not the thread was snoozed.
         "400":
           description: "`bad_thread_id`."
           content:
@@ -482,6 +482,13 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SnoozeEntry"
+        cancelling_thread_ids:
+          type: array
+          description: >-
+            Threads whose cancellation the scheduler has yet to finish in Gmail.
+            An empty array confirms there are none. Older services omit this field.
+          items:
+            type: string
     SnoozeEntry:
       type: object
       required: [thread_id, return_at]

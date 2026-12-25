@@ -297,15 +297,25 @@ extension Components {
         internal struct SnoozeList: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/SnoozeList/snoozes`.
             internal var snoozes: [Components.Schemas.SnoozeEntry]
+            /// Threads whose cancellation the scheduler has yet to finish in Gmail. An empty array confirms there are none. Older services omit this field.
+            ///
+            /// - Remark: Generated from `#/components/schemas/SnoozeList/cancelling_thread_ids`.
+            internal var cancellingThreadIds: [Swift.String]?
             /// Creates a new `SnoozeList`.
             ///
             /// - Parameters:
             ///   - snoozes:
-            internal init(snoozes: [Components.Schemas.SnoozeEntry]) {
+            ///   - cancellingThreadIds: Threads whose cancellation the scheduler has yet to finish in Gmail. An empty array confirms there are none. Older services omit this field.
+            internal init(
+                snoozes: [Components.Schemas.SnoozeEntry],
+                cancellingThreadIds: [Swift.String]? = nil
+            ) {
                 self.snoozes = snoozes
+                self.cancellingThreadIds = cancellingThreadIds
             }
             internal enum CodingKeys: String, CodingKey {
                 case snoozes
+                case cancellingThreadIds = "cancelling_thread_ids"
             }
         }
         /// - Remark: Generated from `#/components/schemas/SnoozeEntry`.

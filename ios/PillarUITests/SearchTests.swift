@@ -172,6 +172,29 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10))
     }
 
+    @MainActor
+    func testGmailSnoozedLabelIsReadOnlyInThreadLabels() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        let garden = element(app, "inbox-row-t-garden")
+        XCTAssertTrue(garden.appears(within: 15))
+        garden.tap()
+
+        let menu = app.buttons["thread-more-actions"]
+        XCTAssertTrue(menu.appears(within: 10))
+        menu.tap()
+        let snooze = app.buttons["thread-snooze"]
+        XCTAssertTrue(snooze.appears(within: 5))
+        snooze.tap()
+
+        menu.tap()
+        let labels = app.buttons["thread-labels"]
+        XCTAssertTrue(labels.appears(within: 5))
+        labels.tap()
+        let managedLabel = app.buttons["thread-label-Label_snoozed"]
+        XCTAssertTrue(managedLabel.appears(within: 10))
+        XCTAssertFalse(managedLabel.isEnabled)
+    }
+
     /// Typing finds an inbox thread, its row opens the thread, and back returns to the same results. By default an
     /// archived thread that matches isn't listed (FR-28); with All Mail on it is (FR-29), and the switch is off
     /// again in the next search session.

@@ -16,6 +16,18 @@ private actor FixtureSnoozeService: SnoozeService {
     private(set) var statusChecks = 0
     private(set) var requests: [Request] = []
     private var pending: [String: Date] = [:]
+    private var heldCancellation: String?
+    private var reportsCancellations = true
+
+    func holdCancellation(_ threadID: String, reportsCancellations: Bool) {
+        heldCancellation = threadID
+        self.reportsCancellations = reportsCancellations
+    }
+
+    func finishCancellation() {
+        heldCancellation = nil
+        reportsCancellations = true
+    }
 
     func setOffline(_ offline: Bool) {
         isOffline = offline
@@ -34,10 +46,11 @@ private actor FixtureSnoozeService: SnoozeService {
         statusIsOffline = false
     }
 
-    func scheduledSnoozeThreads() throws -> Set<String> {
+    func hasPendingSnoozeWork(threadID: String, cancelling: Bool) throws -> Bool? {
         statusChecks += 1
         if isOffline || statusIsOffline { throw URLError(.notConnectedToInternet) }
-        return Set(pending.keys)
+        if cancelling, !reportsCancellations { return nil }
+        return pending[threadID] != nil || (cancelling && heldCancellation == threadID)
     }
 }
 
@@ -153,6 +166,10 @@ struct SnoozeTests {
         let deliveredLabels = try await storedLabels(in: store)
         #expect(deliveredLabels.contains("Label_2"))
         #expect(!deliveredLabels.contains(Label.localSnoozedID))
+        try await engine.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_2", add: false)
+        await engine.waitForArchiveDelivery()
+        #expect(try await storedLabels(in: store).contains("Label_2"))
+        #expect(gmail.labels(inThread: "t1")["m1"]?.contains("Label_2") == true)
         #expect(try store.snoozeServiceIntents(accountID: "fixture").first?.retryAt != nil)
         try await engine.archive(threadID: "t2", accountID: "fixture")
         await engine.waitForArchiveDelivery()
@@ -188,6 +205,51 @@ struct SnoozeTests {
         #expect(await service.requests.last == .init(threadID: "t1", returnAt: nil))
         #expect(gmail.labels(inThread: "t1")["m1"]?.contains("Label_2") == false)
         #expect(try store.snoozeServiceIntents(accountID: "fixture").isEmpty)
+        await engine.cancel()
+    }
+
+    @Test(arguments: [true, false])
+    func waitsForSchedulerCancellationBeforeRetiringTheInboxOverlay(reportsCancellations: Bool) async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 1)
+        let store = try MailStore.inMemory()
+        let service = FixtureSnoozeService()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" }, snoozeService: service)
+        try await engine.sync()
+        try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: Date.now.addingTimeInterval(3600))
+        await engine.waitForArchiveDelivery()
+        await engine.waitForSnoozeDelivery()
+
+        await service.holdCancellation("t1", reportsCancellations: reportsCancellations)
+        try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: nil)
+        await engine.waitForArchiveDelivery()
+        await engine.waitForSnoozeDelivery()
+        let held = try #require(store.snoozeServiceIntents(accountID: "fixture").first)
+        #expect(held.serviceDelivered)
+        #expect(!held.refreshOwed)
+        #expect((held.retryAt != nil) == reportsCancellations)
+
+        // The scheduler's earlier apply reached Gmail after the app's Gmail cancellation.
+        gmail.addLabels(["Label_2"], to: "m1")
+        gmail.removeLabels([Label.inboxID], from: "m1")
+        try store.apply(SyncBatch(labelChanges: [
+            LabelChange(messageID: "m1", added: ["Label_2"], removed: [Label.inboxID]),
+        ]))
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        #expect(try await !storedLabels(in: store).contains("Label_2"))
+
+        // Scheduler restores Gmail without a push. The current service settles via the worker's
+        // timer. The older service settles on the next normal sync after it has been updated.
+        gmail.addLabels([Label.inboxID], to: "m1")
+        gmail.removeLabels(["Label_2"], from: "m1")
+        await service.finishCancellation()
+        if !reportsCancellations { try await engine.sync() }
+        while try !store.snoozeServiceIntents(accountID: "fixture").isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        #expect(try await !storedLabels(in: store).contains("Label_2"))
+        #expect(await service.requests.filter { $0.returnAt == nil }.count == 1)
         await engine.cancel()
     }
 

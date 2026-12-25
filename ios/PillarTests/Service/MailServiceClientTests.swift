@@ -171,6 +171,18 @@ struct MailServiceClientTests {
         #expect(status == ServiceAuthStatus(configured: true, signedIn: false))
     }
 
+    @Test(arguments: [
+        (#"{"snoozes":[],"cancelling_thread_ids":["fixture"]}"#, true as Bool?),
+        (#"{"snoozes":[],"cancelling_thread_ids":[]}"#, false as Bool?),
+        (#"{"snoozes":[]}"#, nil as Bool?),
+    ])
+    func readsCancellationSettlementAcrossServiceVersions(body: String, pending: Bool?) async throws {
+        let transport = StubTransport(status: 200, body: body)
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        #expect(try await client.hasPendingSnoozeWork(threadID: "fixture", cancelling: true) == pending)
+        #expect(try await client.hasPendingSnoozeWork(threadID: "fixture", cancelling: false) == false)
+    }
+
     @Test func noAnswerIsUnreachable() async {
         let transport = StubTransport(failure: URLError(.cannotConnectToHost))
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)

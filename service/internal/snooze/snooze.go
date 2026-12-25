@@ -171,19 +171,9 @@ func (s *Scheduler) Cancel(ctx context.Context, threadID string) error {
 	return nil
 }
 
-// List returns the snoozes still waiting to return, soonest first.
+// List returns the snoozes that are still due to return or to be cancelled in Gmail.
 func (s *Scheduler) List(ctx context.Context) ([]store.Snooze, error) {
-	all, err := s.Store.Snoozes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := []store.Snooze{}
-	for _, z := range all {
-		if z.State == store.SnoozePending || z.State == store.SnoozeSnoozed {
-			out = append(out, z)
-		}
-	}
-	return out, nil
+	return s.Store.Snoozes(ctx)
 }
 
 // Run steps until ctx ends: at once on start, so every overdue snooze returns

@@ -352,7 +352,7 @@ public final class MailStore: Sendable {
         case .trash:
             (labelID, add) = (Label.trashID, true)
         case .label(let id, let addsLabel):
-            guard !id.isEmpty, !Label.isSystemID(id) else { return [] }
+            guard !id.isEmpty, id != Label.localSnoozedID, !Label.isSystemID(id) else { return [] }
             (labelID, add) = (id, addsLabel)
         }
         let bulkActionID = UUID().uuidString
@@ -373,6 +373,8 @@ public final class MailStore: Sendable {
     private func queueLabelEdit(
         threadID: String, accountID: String, labelID: String, add: Bool, visibleMessageIDs: Set<String>? = nil, bulkActionID: String?, _ db: Database
     ) throws -> String? {
+        // Manual label actions can outlive the label list they were opened with.
+        if try Label.fetchOne(db, key: labelID)?.isManagedSnoozed == true { return nil }
         var targets = try String.fetchAll(db, sql: """
             SELECT m.id FROM \(Schema.Table.message) m
             WHERE m.threadId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
@@ -449,7 +451,7 @@ public final class MailStore: Sendable {
             // mutation lane while an earlier request is in flight, so the new edit always follows it.
             try db.execute(sql: """
                 DELETE FROM \(Schema.Table.outbox)
-                WHERE accountId = ? AND threadId = ? AND kind = 'archive' AND snoozeEdit = 1
+                WHERE accountId = ? AND threadId = ? AND snoozeEdit = 1
                 """, arguments: [accountID, threadID])
             let id = UUID().uuidString
             try db.execute(sql: """
@@ -501,18 +503,13 @@ public final class MailStore: Sendable {
         }
     }
 
-    public func recordSnoozeServiceDelivery(_ intent: SnoozeIntent, accountID: String, returned: Bool) throws {
+    public func recordSnoozeServiceDelivery(_ intent: SnoozeIntent, accountID: String, refreshOwed: Bool) throws {
         try writer.write { db in
-            if intent.returnAt == nil {
-                try db.execute(sql: "DELETE FROM \(Schema.Table.snooze) WHERE editId = ? AND accountId = ?",
-                               arguments: [intent.id, accountID])
-            } else {
-                try db.execute(sql: """
-                    UPDATE \(Schema.Table.snooze)
-                    SET serviceDelivered = 1, refreshOwed = ?, attempts = 0, retryAt = NULL
-                    WHERE editId = ? AND accountId = ?
-                    """, arguments: [returned, intent.id, accountID])
-            }
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.snooze)
+                SET serviceDelivered = 1, refreshOwed = ?, attempts = 0, retryAt = NULL
+                WHERE editId = ? AND accountId = ?
+                """, arguments: [refreshOwed, intent.id, accountID])
         }
     }
 
@@ -693,8 +690,15 @@ public final class MailStore: Sendable {
     public func archivesAwaitingReconciliation() throws -> [(id: String, accountID: String, threadID: String)] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT id, accountId, threadId FROM \(Schema.Table.outbox)
-                WHERE kind IN ('deliveredArchive', 'retiredArchive') ORDER BY sequence
+                SELECT o.id, o.accountId, o.threadId FROM \(Schema.Table.outbox) o
+                WHERE o.kind IN ('deliveredArchive', 'retiredArchive')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM \(Schema.Table.snooze) s
+                    JOIN \(Schema.Table.outbox) cancel ON cancel.id = s.editId
+                    WHERE s.accountId = o.accountId AND s.threadId = o.threadId AND s.returnAt IS NULL
+                      AND cancel.sequence <= o.sequence
+                  )
+                ORDER BY o.sequence
                 """).map { ($0["id"], $0["accountId"], $0["threadId"]) }
         }
     }

@@ -95,6 +95,12 @@ public struct Label: Sendable, Hashable, Identifiable {
     /// On-device membership before Gmail supplies an ID for its Snoozed label.
     public static let localSnoozedID = "pillar:local-snoozed"
     public static let snoozedName = "Snoozed"
+
+    /// Snooze manages this label together with Inbox membership and the return time.
+    public var isManagedSnoozed: Bool {
+        id == Self.localSnoozedID
+            || (kind == .user && name.caseInsensitiveCompare(Self.snoozedName) == .orderedSame)
+    }
     /// Gmail's ids for trashed, spam and draft messages. A thread's inbox row and its message list leave these
     /// messages out (see `ThreadSummary.hiddenLabelIDs`).
     public static let trashID = "TRASH"

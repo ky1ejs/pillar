@@ -320,8 +320,8 @@ func TestCancelStopsTheReturnAndPutsTheThreadBack(t *testing.T) {
 	if err := h.s.Cancel(context.Background(), "t1"); err != nil {
 		t.Fatal(err)
 	}
-	if list, _ := h.s.List(context.Background()); len(list) != 0 {
-		t.Errorf("a cancelled snooze is listed: %v", list)
+	if list, _ := h.s.List(context.Background()); len(list) != 1 || list[0].State != store.SnoozeCancelled {
+		t.Errorf("list = %v, want cancellation owed", list)
 	}
 	h.step()
 	if got := h.gmail.Labels("m1"); !slices.Contains(got, "INBOX") || slices.Contains(got, label) {
@@ -491,8 +491,8 @@ func TestAlertFailures(t *testing.T) {
 	if got := h.row("t1"); got.State != store.SnoozeReturned || got.MessageID != "a1" {
 		t.Fatalf("row = %+v, want returned with a1", got)
 	}
-	if list, _ := h.s.List(context.Background()); len(list) != 0 {
-		t.Errorf("a returned thread is listed: %v", list)
+	if list, _ := h.s.List(context.Background()); len(list) != 1 || list[0].State != store.SnoozeReturned {
+		t.Errorf("list = %v, want return alert owed", list)
 	}
 	calls := len(h.gmail.Calls())
 	h.step()

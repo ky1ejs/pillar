@@ -108,9 +108,15 @@ func (h snoozeHandlers) GetSnoozes(w http.ResponseWriter, r *http.Request) {
 		h.snoozeStoreFailed(w, "snooze list", err)
 		return
 	}
-	out := SnoozeList{Snoozes: []SnoozeEntry{}}
+	cancelling := []string{}
+	out := SnoozeList{Snoozes: []SnoozeEntry{}, CancellingThreadIds: &cancelling}
 	for _, z := range list {
-		out.Snoozes = append(out.Snoozes, SnoozeEntry{ThreadID: z.ThreadID, ReturnAt: z.ReturnAt.UTC()})
+		switch z.State {
+		case store.SnoozePending, store.SnoozeSnoozed:
+			out.Snoozes = append(out.Snoozes, SnoozeEntry{ThreadID: z.ThreadID, ReturnAt: z.ReturnAt.UTC()})
+		case store.SnoozeCancelled:
+			cancelling = append(cancelling, z.ThreadID)
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
