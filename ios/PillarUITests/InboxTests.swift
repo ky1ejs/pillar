@@ -192,7 +192,7 @@ final class InboxTests: XCTestCase {
         let secondStart = origin.withOffset(CGVector(dx: secondFrame.minX + 0.8 * secondFrame.width, dy: secondFrame.midY))
         let secondEnd = origin.withOffset(CGVector(dx: secondFrame.minX + 0.2 * secondFrame.width, dy: secondFrame.midY))
         swipe(first, right: true)
-        secondStart.press(forDuration: 3.5, thenDragTo: secondEnd, withVelocity: .fast, thenHoldForDuration: 0)
+        secondStart.press(forDuration: 0.7, thenDragTo: secondEnd, withVelocity: .fast, thenHoldForDuration: 0)
 
         let transitions = element(app, "root-view").value as? String ?? ""
         XCTAssertTrue(transitions.contains(";removed=t-lunch;holding=t-alias"), transitions)

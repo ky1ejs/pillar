@@ -208,6 +208,7 @@ struct InboxView: View {
                             syncNote: syncNote, offersGmailAccess: offersGmailAccess)
                         #if DEBUG
                         FakeGmailServer.releaseHeldHistoryOnInboxTouch()
+                        if testsOverlappingSwipes { finishDepartures() }
                         #endif
                         return true
                     } onSwipe: { offset, armed in
@@ -357,17 +358,16 @@ struct InboxView: View {
         }
         #endif
         departures.append(departure)
+        #if DEBUG
+        if testsOverlappingSwipes { finishDepartures() }
+        #endif
         return departure.id
     }
 
     private func slideDeparture(_ id: UUID) {
         guard let index = departures.firstIndex(where: { $0.id == id }) else { return }
         let departure = departures[index]
-        var duration = 0.16
-        #if DEBUG
-        if testsOverlappingSwipes { duration = 3 }
-        #endif
-        withAnimation(.easeOut(duration: duration), completionCriteria: .removed) {
+        withAnimation(.easeOut(duration: 0.16), completionCriteria: .removed) {
             departures[index].offset = departure.offset > 0 ? departure.width : -departure.width
         } completion: {
             guard let index = departures.firstIndex(where: { $0.id == id }) else { return }
@@ -386,8 +386,14 @@ struct InboxView: View {
             // A second finger can hold a snapshot while the first row slides. Apply the
             // same deletion to that snapshot so the List sees one removal of this ID.
             #if DEBUG
-            if testsOverlappingSwipes, let pressedRow, live == nil {
-                swipeTestTransitions.append(";removed=\(departure.thread.id);holding=\(pressedRow.thread.id)")
+            if testsOverlappingSwipes {
+                // Hold the two fixture removals until the other gesture reaches the
+                // phase being tested, independent of XCTest event delivery latency.
+                if departure.thread.id == "t-lunch", pressedRow?.thread.id != "t-alias" { continue }
+                if departure.thread.id == "t-news", !departures.contains(where: { $0.thread.id == "t-garden" }) { continue }
+                if let pressedRow, live == nil {
+                    swipeTestTransitions.append(";removed=\(departure.thread.id);holding=\(pressedRow.thread.id)")
+                }
             }
             #endif
             if let index = pressedRow?.threads.firstIndex(where: { $0.id == departure.thread.id }) {
