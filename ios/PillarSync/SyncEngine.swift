@@ -291,9 +291,10 @@ public actor SyncEngine {
             let mark = store.writeMark()
             let threads = try await fetchThreads([intent.threadID], format: .full)
             try Task.checkCancellation()
-            if !syncMayWrite, try store.reconcileArchive(
+            if canReconcileSnooze, try store.reconcileArchive(
                 id: intent.id, accountID: accountID, with: replacing(threads), ifNothingWrittenSince: mark
             ) {
+                try resumeTriageAfterSnooze(threadID: intent.threadID, accountID: accountID)
                 reconcileDeliveredArchives()
                 return
             }
@@ -303,19 +304,31 @@ public actor SyncEngine {
         try store.recordSnoozeServiceRetry(intent, accountID: accountID, retryAt: retryAt)
     }
 
+    /// A write in flight must record its result before we can requeue any edits the scheduler may have overwritten.
+    private var canReconcileSnooze: Bool {
+        !syncMayWrite && archiveWorker == nil && archiveReplay == nil
+    }
+
     private func refreshReturnedSnooze(_ intent: SnoozeIntent, accountID: String) async throws {
         let mark = store.writeMark()
         let threads = try await fetchThreads([intent.threadID], format: .full)
         try Task.checkCancellation()
-        if !syncMayWrite, try store.reconcileSnoozeReturn(
+        if canReconcileSnooze, try store.reconcileSnoozeReturn(
             intent, accountID: accountID, with: replacing(threads), ifNothingWrittenSince: mark
         ) {
+            try resumeTriageAfterSnooze(threadID: intent.threadID, accountID: accountID)
             reconcileDeliveredArchives()
             return
         }
         // The read raced another writer. Keep the refresh owed and take a fresh snapshot.
         try store.recordSnoozeServiceRetry(intent, accountID: accountID,
                                            retryAt: archiveNow().addingTimeInterval(5))
+    }
+
+    private func resumeTriageAfterSnooze(threadID: String, accountID: String) throws {
+        let pending = try store.pendingArchives(accountID: accountID).filter { $0.threadID == threadID }
+        immediateArchives.append(contentsOf: pending.map { ($0.id, accountID) })
+        startImmediateArchives()
     }
 
     #if DEBUG

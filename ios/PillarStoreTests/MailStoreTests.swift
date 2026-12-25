@@ -34,6 +34,55 @@ struct MigrationTests {
         #expect(try store.reader.read(InboxThread.fetchInbox).isEmpty)
     }
 
+    @Test(arguments: [Schema.archiveRetry, "v18: outgoing send retry"])
+    func snoozeMigrationPreservesExistingMailboxAndOutgoingQueues(version: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        let draftID = UUID()
+
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: version)
+            try queue.write { db in
+                try db.execute(sql: """
+                    INSERT INTO outbox (id, accountId, kind, threadId, messageIds)
+                    VALUES ('archive-1', 'fixture', 'archive', 't1', '["m1"]')
+                    """)
+                try db.execute(sql: """
+                    INSERT INTO outgoingSend (draftId, messageId, mime, outcome)
+                    VALUES (?, '<one@example.com>', X'01', 0)
+                    """, arguments: [draftID.uuidString])
+                if version != Schema.archiveRetry {
+                    try db.execute(sql: """
+                        UPDATE outgoingSend
+                        SET fromAddress = 'sender@example.com', outcome = 3, rateLimitCount = 2, retryAt = 100
+                        """)
+                }
+            }
+            try queue.close()
+        }
+
+        let store = try MailStore(url: url)
+        let archive = try #require(store.pendingArchives(accountID: "fixture").first)
+        #expect(archive.id == "archive-1")
+        #expect(archive.messageIDs == ["m1"])
+        #expect(!archive.isSnooze)
+        #expect(try store.snoozeServiceIntents(accountID: "fixture").isEmpty)
+        let outgoing = try #require(store.outgoingSends(session: store.outgoingSessionMark()).first)
+        #expect(outgoing.draftID == draftID)
+        if version == Schema.archiveRetry {
+            #expect(outgoing.outcome == .pending)
+            #expect(outgoing.rateLimitCount == 0)
+        } else {
+            #expect(outgoing.outcome == .queued)
+            #expect(outgoing.fromAddress == "sender@example.com")
+            #expect(outgoing.rateLimitCount == 2)
+            #expect(outgoing.retryAt == Date(timeIntervalSince1970: 100))
+        }
+    }
+
     /// A store written before the full sync progress existed opens with no progress. Migration v3 then drops its
     /// history id, so the next sync is a full one (see `aV2DatabaseGainsPartFieldsAndOwesAFullSync`).
     @Test func aV1DatabaseGainsFullSyncProgressAndKeepsItsData() throws {

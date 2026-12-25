@@ -524,6 +524,7 @@ public final class MailStore: Sendable {
                 DELETE FROM \(Schema.Table.snooze) WHERE editId = ? AND accountId = ? AND refreshOwed = 1
                 """, arguments: [intent.id, accountID])
             guard db.changesCount > 0 else { return true }
+            try requeueTriageAfterSnooze(id: intent.id, accountID: accountID, threadID: intent.threadID, db)
             // The return supersedes the delivered Gmail snooze even if its earlier verification failed.
             try db.execute(sql: """
                 DELETE FROM \(Schema.Table.outbox)
@@ -689,7 +690,19 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Delivered or retired archives that need only a fresh read and must never be sent again.
+    /// The scheduler can overwrite Inbox membership after an overlapping Gmail edit succeeded.
+    /// Requeue the original targets in order while retiring the snooze overlay in the same transaction.
+    private func requeueTriageAfterSnooze(id: String, accountID: String, threadID: String, _ db: Database) throws {
+        try db.execute(sql: """
+            UPDATE \(Schema.Table.outbox)
+            SET kind = 'archive'
+            WHERE accountId = ? AND threadId = ? AND kind = 'deliveredArchive'
+              AND triageLabel IN (?, ?)
+              AND sequence > (SELECT sequence FROM \(Schema.Table.outbox) WHERE id = ?)
+            """, arguments: [accountID, threadID, Label.inboxID, Label.trashID, id])
+    }
+
+    /// Delivered or retired archives that need a fresh read after any overlapping snooze work.
     public func archivesAwaitingReconciliation() throws -> [(id: String, accountID: String, threadID: String)] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
@@ -714,11 +727,14 @@ public final class MailStore: Sendable {
         try writer.write { db in
             guard mailWrites.withLock({ $0 }) == mark.count else { return false }
             guard let delivery = try Row.fetchOne(db, sql: """
-                SELECT threadId, sequence FROM \(Schema.Table.outbox)
+                SELECT threadId, sequence, snoozeEdit FROM \(Schema.Table.outbox)
                 WHERE id = ? AND accountId = ? AND kind IN ('deliveredArchive', 'retiredArchive')
                 """, arguments: [id, accountID]) else { return true }
             let threadID: String = delivery["threadId"]
             let sequence: Int64 = delivery["sequence"]
+            if delivery["snoozeEdit"] == true {
+                try requeueTriageAfterSnooze(id: id, accountID: accountID, threadID: threadID, db)
+            }
             // The mutation lane dispatches this thread in sequence. A read started after this delivery
             // covers earlier accepted edits too, including any whose separate verification failed.
             try db.execute(sql: """

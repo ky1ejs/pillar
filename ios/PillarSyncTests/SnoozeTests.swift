@@ -216,8 +216,10 @@ struct SnoozeTests {
         await engine.cancel()
     }
 
-    @Test(arguments: [true, false])
-    func waitsForSchedulerCancellationBeforeRetiringTheInboxOverlay(reportsCancellations: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func waitsForSchedulerCancellationBeforeRetiringTheInboxOverlay(
+        reportsCancellations: Bool, archiveAfterCancel: Bool
+    ) async throws {
         let gmail = FakeGmail()
         gmail.add("m1", thread: "t1", minutes: 1)
         let store = try MailStore.inMemory()
@@ -237,13 +239,20 @@ struct SnoozeTests {
         #expect(!held.refreshOwed)
         #expect((held.retryAt != nil) == reportsCancellations)
 
+        if archiveAfterCancel {
+            try await engine.archive(threadID: "t1", accountID: "fixture")
+            #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
+            await engine.waitForArchiveDelivery()
+            #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == false)
+        }
+
         // The scheduler's earlier apply reached Gmail after the app's Gmail cancellation.
         gmail.addLabels(["Label_2"], to: "m1")
         gmail.removeLabels([Label.inboxID], from: "m1")
         try store.apply(SyncBatch(labelChanges: [
             LabelChange(messageID: "m1", added: ["Label_2"], removed: [Label.inboxID]),
         ]))
-        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": !archiveAfterCancel])
         #expect(try await !storedLabels(in: store).contains("Label_2"))
 
         // Scheduler restores Gmail without a push. The current service settles via the worker's
@@ -255,8 +264,11 @@ struct SnoozeTests {
         while try !store.snoozeServiceIntents(accountID: "fixture").isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": !archiveAfterCancel])
         #expect(try await !storedLabels(in: store).contains("Label_2"))
+        await engine.waitForArchiveDelivery()
+        #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == !archiveAfterCancel)
+        #expect(try store.archivesAwaitingReconciliation().isEmpty)
         #expect(await service.requests.filter { $0.returnAt == nil }.count == 1)
         await engine.cancel()
     }
