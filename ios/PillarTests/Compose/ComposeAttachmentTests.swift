@@ -282,6 +282,100 @@ struct ComposeAttachmentTests {
         #expect(sender.sent.first?.mail.attachments.map(\.filename) == ["receipt.txt"])
     }
 
+    // MARK: Previews (PILLAR-210)
+
+    /// Each preview reads its name, its size and how its fetch is going, if it is, to VoiceOver.
+    @Test func aPreviewsLabelHasItsNameSizeAndState() async throws {
+        let cache = HeldAttachmentCache(bytes: Self.receiptBytes, failing: ["2"])
+        let model = try forward(cache: cache, sender: HeldSender())
+        let receipt = try #require(model.attachments.first)
+        let voucher = try #require(model.attachments.last)
+        let size = { (bytes: Int) in ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
+        #expect(model.accessibilityLabel(of: receipt) == "receipt.txt, \(size(9))")
+        #expect(ComposeModel.loadingPhotoLabel == "Photo, loading")
+
+        let send = Task { await model.send() }
+        for _ in 0..<100 where model.attachmentStates[receipt.id] == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.accessibilityLabel(of: receipt) == "receipt.txt, \(size(9)), downloading")
+        cache.release()
+        await send.value
+        #expect(model.accessibilityLabel(of: voucher) == "voucher.png, \(size(4)), needs a connection to download")
+    }
+
+    /// An image's thumbnail is made from its kept file only: a picked image's file beside the draft, never a
+    /// forward's original, which isn't fetched until Send, and no other kind of file.
+    @Test func aThumbnailIsMadeOnlyFromAnImagesKeptFile() throws {
+        let drafts = DraftStore.temporary()
+        let model = try model(drafts: drafts)
+        model.attachTestFile()
+        model.attachTestFile()
+        let notes = try #require(model.attachments.first)
+        let plan = try #require(model.attachments.last)
+        #expect(model.thumbnailFile(of: notes) == nil, "A text file has a thumbnail")
+        #expect(model.thumbnailFile(of: plan) == drafts.fileURL(of: plan.id, draft: model.id))
+
+        let forward = try forward(cache: FakeAttachmentCache())
+        let voucher = try #require(forward.attachments.last)
+        #expect(voucher.mimeType == "image/png")
+        #expect(forward.thumbnailFile(of: voucher) == nil, "A forward's original has a thumbnail before it is fetched")
+    }
+
+    /// The thumbnail is made off the main thread, from the file, no larger than asked; a file that isn't an image
+    /// gives none.
+    @Test func aThumbnailIsMadeOffTheMainThreadAtItsSize() async throws {
+        let png = try pickedFile("Hall plan.png", FakeGmailServer.logo)
+        let image = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, maxPixelSize: 40))
+        #expect(max(image.width, image.height) <= 40)
+        #expect(image.width == 40, "The 160 by 48 logo's thumbnail is \(image.width) wide")
+        let text = try pickedFile("notes.txt", Data("Not an image.\n".utf8))
+        #expect(await ComposeAttachmentThumbnail.thumbnail(of: text, maxPixelSize: 40) == nil)
+    }
+
+    /// Each preview's state renders: an image with its thumbnail, a file with its type's icon, one downloading, one
+    /// that needs a connection, one that failed, and a photo still loading.
+    @Test func eachPreviewStateRenders() async throws {
+        let png = try pickedFile("Hall plan.png", FakeGmailServer.logo)
+        let image = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, maxPixelSize: 40))
+        try render(ComposeAttachmentThumbnail(file: png, systemImage: "photo", thumbnail: image))
+        let states: [(String, String, ComposeModel.AttachmentState?, URL?)] = [
+            ("Hall plan.png", "image/png", nil, png),
+            ("Café notes.txt", "text/plain", nil, nil),
+            ("receipt.txt", "text/plain", .fetching, nil),
+            ("voucher.png", "image/png", .needsConnection, nil),
+            ("A very long name for a made-up file of the spring fair.pdf", "application/pdf", .failed, nil),
+        ]
+        for (index, (name, type, state, file)) in states.enumerated() {
+            try render(ComposeAttachmentPreview(
+                filename: name, mimeType: type, detail: "12 KB", state: state, thumbnailFile: file,
+                accessibilityLabel: name, index: index, canRemove: true) {})
+        }
+        try render(ComposeLoadingPhotoPreview(index: 0))
+    }
+
+    /// A sheet with a photo and a file under its message renders.
+    @Test func aSheetWithPreviewsRenders() throws {
+        let model = try model()
+        model.attachTestFile()
+        model.attachTestFile()
+        try render(ComposeView(model: model) {})
+    }
+
+    /// Photos and Files are off while the mail can't change: while it sends, and once it has gone.
+    @Test func attachingIsOffWhileTheMailCantChange() async throws {
+        let sender = HeldSender()
+        let model = try model(sender: sender)
+        model.to = "ada@example.com"
+        #expect(model.canAttach)
+        let send = Task { await model.send() }
+        for _ in 0..<100 where sender.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.isSending)
+        #expect(!model.canAttach, "Attaching is on while the mail sends")
+        sender.release()
+        await send.value
+        #expect(model.status == .sent)
+        #expect(!model.canAttach, "Attaching is on once the mail has gone")
+    }
+
     // MARK: Gmail's limit
 
     /// Send refuses a mail whose attachments alone are over Gmail's 25 MB limit once encoded, before any fetch or

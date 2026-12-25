@@ -490,6 +490,34 @@ final class ComposeModel: Identifiable {
         }
     }
 
+    /// What VoiceOver reads for an attachment's preview: its name, its size, and how its fetch is going, if it is.
+    func accessibilityLabel(of attachment: DraftAttachment) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file)
+        let state: String? = switch attachmentStates[attachment.id] {
+        case nil: nil
+        case .fetching: "downloading"
+        case .needsConnection: "needs a connection to download"
+        case .failed: "couldn't be downloaded"
+        }
+        return ([attachment.filename, size] + (state.map { [$0] } ?? [])).joined(separator: ", ")
+    }
+
+    /// What VoiceOver reads for a photo's preview while its bytes load.
+    static let loadingPhotoLabel = "Photo, loading"
+
+    /// The file an attachment's preview makes its thumbnail from: the bytes kept beside the draft, for an image only.
+    /// Nil for any other file, and for a forward's original, whose bytes aren't fetched until Send: the preview never
+    /// reads more than the kept file, and never fetches anything for a thumbnail.
+    func thumbnailFile(of attachment: DraftAttachment) -> URL? {
+        guard attachment.source == .file, UTType(mimeType: attachment.mimeType)?.conforms(to: .image) == true else {
+            return nil
+        }
+        return drafts.fileURL(of: attachment.id, draft: id)
+    }
+
+    /// Whether a file or photo can be attached: only while the mail can still change, as for every other field.
+    var canAttach: Bool { isEditable }
+
     /// The name a photo from the photo picker is attached as: `Photo.<extension>` for its type, numbered after the
     /// first so no two attachments share a name.
     static func photoFilename(type: UTType, taken: [String]) -> String {
