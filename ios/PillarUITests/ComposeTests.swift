@@ -75,14 +75,54 @@ final class ComposeTests: XCTestCase {
         field.typeText(text)
     }
 
-    /// Fills a mail to Ada and Bruno, Cc Cleo, Bcc Dev.
+    /// Fills a mail to Ada and Bruno, Cc Cleo, Bcc Dev, opening the Cc and Bcc rows with the Cc/Bcc control.
     @MainActor
     private func fill(_ app: XCUIApplication) {
         type(app, "ada@example.com, bruno@example.com", into: "compose-to")
+        copyFieldsControl(app).tap()
         type(app, "cleo@example.com", into: "compose-cc")
         type(app, "dev@example.com", into: "compose-bcc")
         type(app, "Lunch on Friday", into: "compose-subject")
         type(app, "Are we still on for Friday?", into: "compose-body")
+    }
+
+    /// The Cc/Bcc control at the To row's trailing edge.
+    @MainActor
+    private func copyFieldsControl(_ app: XCUIApplication) -> XCUIElement {
+        let control = app.buttons["compose-copy-fields"]
+        XCTAssertTrue(control.appears(within: 5), "No Cc/Bcc control")
+        return control
+    }
+
+    /// Cancels the sheet, discarding its draft if it asks.
+    @MainActor
+    private func discardCompose(_ app: XCUIApplication) {
+        app.buttons["compose-cancel"].tap()
+        let discard = app.buttons["Discard Draft"]
+        if discard.appears(within: 3) { discard.tap() }
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5), "The sheet didn't close")
+    }
+
+    /// Launches the app afresh at text size `size` on the fixture, with the inbox showing.
+    @MainActor
+    private func launch(size: String) -> XCUIApplication {
+        SharedApp.endLaunch()
+        let app = SharedApp.launch(auth: "signed-in", gmail: "fixture",
+                                   arguments: ["-UIPreferredContentSizeCategoryName", size])
+        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The inbox didn't show at \(size)")
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed at \(size)")
+        return app
+    }
+
+    /// From the top of the To row to the bottom of the subject row, with the keyboard up in To.
+    @MainActor
+    private func toAndSubjectHeight(_ app: XCUIApplication) -> CGFloat {
+        type(app, "ada@example.com", into: "compose-to")
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The keyboard isn't up")
+        let to = element(app, "compose-to-row")
+        let subject = element(app, "compose-subject-row")
+        XCTAssertTrue(to.appears(within: 5) && subject.exists, "No To or subject row")
+        return subject.frame.maxY - to.frame.minY
     }
 
     /// The sheet's Send button, which must be on screen as it is, with no scrolling: the sheet's bar never scrolls
@@ -367,5 +407,120 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(element(app, "outgoing-mail-status").disappears(within: 15))
         app.swipeDown()
         XCTAssertTrue(sends(app, are: 1), "A further refresh sent the mail again")
+    }
+    // MARK: The Focus layout (decision 0090)
+
+    /// At the default text size, with the keyboard up, the To and subject rows take at most 88 points together, and
+    /// they grow at a larger size. The larger size is its own launch, which is ended so later tests start at the
+    /// default.
+    @MainActor
+    func testFocusToAndSubjectFitIn88PointsWithTheKeyboardUp() {
+        defer { SharedApp.endLaunch() }
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let height = toAndSubjectHeight(app)
+        XCTAssertLessThanOrEqual(height, 88, "The To and subject rows take \(height) points")
+        XCTAssertGreaterThan(height, 44, "The rows measured \(height) points: not two rows")
+        screenshot(app, "compose-focus-default")
+        discardCompose(app)
+
+        let large = launch(size: "UICTContentSizeCategoryXXL")
+        openCompose(large)
+        let larger = toAndSubjectHeight(large)
+        XCTAssertGreaterThan(larger, height, "The rows didn't grow at Extra Extra Large: \(larger) points")
+        discardCompose(large)
+    }
+
+    /// With a message longer than the screen, at the default size and at Accessibility Large, the To and subject
+    /// rows scroll away with the message and the bar stays: Send and Cancel stay hittable, where they were, and the
+    /// last line typed is in view above the keyboard.
+    @MainActor
+    func testFocusSendAndCancelStayWhileScrollingALongMessage() {
+        defer { SharedApp.endLaunch() }
+        let lines = (1...24).map { "Line \($0) of the plan for the spring fair." }
+        for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityL"] {
+            let app = launch(size: size)
+            openCompose(app)
+            type(app, "ada@example.com", into: "compose-to")
+            type(app, "Spring fair", into: "compose-subject")
+            let send = app.buttons["compose-send"]
+            let cancel = app.buttons["compose-cancel"]
+            XCTAssertTrue(send.appears(within: 5))
+            let sendFrame = send.frame, cancelFrame = cancel.frame
+            let body = app.textFields["compose-body"].exists ? app.textFields["compose-body"] : app.textViews["compose-body"]
+            body.tap()
+            for chunk in stride(from: 0, to: lines.count, by: 6) {
+                body.typeText(lines[chunk..<min(chunk + 6, lines.count)].joined(separator: "\n") + "\n")
+            }
+            body.typeText("The last line.")
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.appears(within: 5), "The keyboard went at \(size)")
+            screenshot(app, "compose-long-message-\(size)")
+
+            XCTAssertTrue(send.isHittable, "Send can't be tapped with a long message at \(size)")
+            XCTAssertTrue(cancel.isHittable, "Cancel can't be tapped with a long message at \(size)")
+            XCTAssertEqual(send.frame, sendFrame, "Send moved at \(size)")
+            XCTAssertEqual(cancel.frame, cancelFrame, "Cancel moved at \(size)")
+            // The rows scrolled away under the bar with the message.
+            let to = element(app, "compose-to-row")
+            XCTAssertTrue(!to.exists || to.frame.maxY <= send.frame.maxY, "The To row didn't scroll away at \(size)")
+            // The cursor is at the end, so the message's last line is its bottom edge: in view, above the keyboard
+            // and under the bar.
+            let lastLine = body.frame.maxY
+            XCTAssertLessThanOrEqual(lastLine, keyboard.frame.minY + 1,
+                                     "The last line is under the keyboard at \(size): \(lastLine), keyboard \(keyboard.frame.minY)")
+            XCTAssertGreaterThan(lastLine - 20, send.frame.maxY, "The last line is under the bar at \(size)")
+            discardCompose(app)
+        }
+    }
+
+    /// Cc and Bcc show on a tap of the Cc/Bcc control, and hide again once both are empty and the cursor leaves them.
+    /// Filled and closed, the control says which hold addresses and how many, and VoiceOver reads the same.
+    @MainActor
+    func testCcBccOpensClosesAndReadsWhatItHolds() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let control = copyFieldsControl(app)
+        XCTAssertEqual(control.label, "Cc/Bcc")
+        XCTAssertFalse(app.textFields["compose-cc"].exists, "A new mail opened with Cc showing")
+        XCTAssertFalse(app.textFields["compose-bcc"].exists, "A new mail opened with Bcc showing")
+
+        // Opened and left empty, they hide once the cursor goes elsewhere.
+        control.tap()
+        XCTAssertTrue(app.textFields["compose-cc"].appears(within: 5), "The tap didn't show Cc")
+        XCTAssertTrue(app.textFields["compose-bcc"].exists, "The tap didn't show Bcc")
+        app.textFields["compose-subject"].tap()
+        XCTAssertTrue(app.textFields["compose-cc"].disappears(within: 5), "Empty Cc stayed with the cursor elsewhere")
+        XCTAssertFalse(app.textFields["compose-bcc"].exists, "Empty Bcc stayed with the cursor elsewhere")
+
+        // Filled, then closed with the control.
+        control.tap()
+        type(app, "cleo@example.com, dev@example.com", into: "compose-cc")
+        screenshot(app, "compose-cc-open")
+        control.tap()
+        XCTAssertTrue(app.textFields["compose-cc"].disappears(within: 5), "The control didn't close Cc")
+        XCTAssertFalse(app.textFields["compose-bcc"].exists, "The control didn't close Bcc")
+        XCTAssertTrue(control.holds(NSPredicate(format: "label == %@", "Cc 2"), within: 5), "Got: \(control.label)")
+        screenshot(app, "compose-cc-closed")
+        discardCompose(app)
+    }
+
+    /// A Bcc with an entry that isn't an address stays shown, with its line, when the Cc/Bcc control closes the rows.
+    @MainActor
+    func testAnInvalidBccStaysShownWhenCcAndBccClose() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let control = copyFieldsControl(app)
+        control.tap()
+        type(app, "dev@", into: "compose-bcc")
+        app.textFields["compose-subject"].tap()
+        control.tap()
+        XCTAssertTrue(app.textFields["compose-cc"].disappears(within: 5), "The control didn't close Cc")
+        XCTAssertTrue(app.textFields["compose-bcc"].exists, "The Bcc with an entry that isn't an address was hidden")
+        let invalid = app.staticTexts["compose-invalid-bcc"]
+        XCTAssertTrue(invalid.appears(within: 5), "No \"Not an address\" line for Bcc")
+        XCTAssertTrue(invalid.label.contains("dev@"), "Got: \(invalid.label)")
+        screenshot(app, "compose-invalid-bcc")
+        discardCompose(app)
     }
 }

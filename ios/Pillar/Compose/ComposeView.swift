@@ -3,8 +3,9 @@ import PillarStore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The compose sheet, for a new mail, a reply or a forward: From, To, Cc, Bcc, subject, attachments and a plain text
-/// body, with Send and Cancel. Files are attached from the system file importer and photos from the system photo
+/// The compose sheet, for a new mail, a reply or a forward, in the Focus layout (decision 0090): a bar with Cancel,
+/// From and Send, then To, Cc and Bcc on demand, the subject, attachments and a plain text message that fills the rest
+/// of the sheet. Files are attached from the system file importer and photos from the system photo
 /// picker, which runs outside the app and needs no photo library permission. Its logic is in `ComposeModel`. The
 /// sheet covers the mail under it, and the mail written in it is mail too: each field is black in a bug report's
 /// screenshot (`redactedMail()`).
@@ -17,11 +18,19 @@ struct ComposeView: View {
     @FocusState private var focus: ComposeModel.Field?
     /// The body's cursor, which a reply starts at the top, above the quote.
     @State private var bodySelection: TextSelection?
-    /// The field names' column, which grows with the text size so "Subject" never wraps.
-    @ScaledMetric(relativeTo: .body) private var labelWidth = 64
+    /// The recipient names' column, which grows with the text size so "Bcc" never wraps.
+    @ScaledMetric(relativeTo: .body) private var labelWidth = 40
     /// The least room the sending address keeps beside Cancel and Send: about a dozen characters at the text size,
     /// enough for its start and its domain's end with the ellipsis between. With less, the bar puts it on its own line.
     @ScaledMetric(relativeTo: .body) private var readableAddressWidth = 120
+    /// The space above and below each row's text, which grows with the text size. At the default size it keeps the
+    /// To and subject rows within 88 points together (decision 0090).
+    @ScaledMetric(relativeTo: .body) private var rowPadding = 9
+    /// The rows' and separators' inset from the sheet's edges.
+    private let margin: CGFloat = 16
+    /// The scrolling area's height, and the height of everything above the message, which the message fills under.
+    @State private var viewportHeight: CGFloat = 0
+    @State private var fieldsHeight: CGFloat = 0
     @State private var importsFile = false
     @State private var picksPhotos = false
     @State private var photos: [PhotosPickerItem] = []
@@ -34,6 +43,9 @@ struct ComposeView: View {
         static let cc = "compose-cc"
         static let bcc = "compose-bcc"
         static let subject = "compose-subject"
+        static let toRow = "compose-to-row"
+        static let subjectRow = "compose-subject-row"
+        static let copyFields = "compose-copy-fields"
         static let body = "compose-body"
         static let send = "compose-send"
         static let sending = "compose-sending"
@@ -51,51 +63,26 @@ struct ComposeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // The sheet's own bar, outside the form, rather than a navigation bar: with the body focused and text
-            // larger than the default (an English iPhone at Extra Extra Large), iOS hid a navigation bar's title and
-            // buttons once the form scrolled under the keyboard, and swiping the sheet away is off once it has text,
-            // so the reader was left with no Send and no way out. Only the form scrolls; this bar stays.
+            // The sheet's own bar, outside the scrolling area, rather than a navigation bar: with the body focused and
+            // text larger than the default (an English iPhone at Extra Extra Large), iOS hid a navigation bar's title
+            // and buttons once the form scrolled under the keyboard, and swiping the sheet away is off once it has
+            // text, so the reader was left with no Send and no way out. Only the fields scroll; this bar stays.
             header
-                .alert("Couldn’t discard draft", isPresented: $showsDiscardError) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("The draft is still here. Try discarding it again.")
-        }
-        .background(Color(uiColor: .systemGroupedBackground))
-                .zIndex(1) // over the form, whose rows can scroll up under the bar's edge
+                .zIndex(1) // over the fields, which can scroll up under the bar's edge
             Divider()
             ScrollViewReader { scroller in
-                Form {
-                    // At the top, so the keyboard never hides it, and scrolled to when it appears: a mail long enough
-                    // to scroll, as one with attachments is, would otherwise leave it out of sight above.
-                    if let message = model.statusMessage {
-                        Section {
-                            Label(message, systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(Theme.error)
-                                .accessibilityIdentifier(ID.status)
-                        }
-                        .id(ID.status)
+                ScrollView {
+                    // The Focus layout (decision 0090): To, then Cc and Bcc on demand, the subject, any attachments,
+                    // and the message, which fills whatever height is left. One scrolling column, so the rows above
+                    // the message scroll away with it.
+                    VStack(alignment: .leading, spacing: 0) {
+                        fields
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldsHeight = $0 }
+                        message
                     }
-                    Section {
-                        recipients("To", text: $model.to, id: ID.to, field: .to)
-                        recipients("Cc", text: $model.cc, id: ID.cc, field: .cc)
-                        recipients("Bcc", text: $model.bcc, id: ID.bcc, field: .bcc)
-                        labelled("Subject") {
-                            TextField("Subject", text: $model.subject, prompt: Text(""))
-                                .focused($focus, equals: .subject)
-                                .accessibilityIdentifier(ID.subject)
-                                .redactedMail()
-                        }
-                    }
-                    attachmentsSection
-                    Section {
-                        TextField("Message", text: $model.body, selection: $bodySelection, axis: .vertical)
-                            .lineLimit(8...)
-                            .focused($focus, equals: .body)
-                            .accessibilityIdentifier(ID.body)
-                            .redactedMail()
-                    }
+                    .foregroundStyle(Theme.textPrimary)
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
                 .disabled(!model.isEditable)
                 .accessibilityIdentifier(ID.view)
                 .onChange(of: model.statusMessage) {
@@ -115,11 +102,12 @@ struct ComposeView: View {
         } message: {
             Text("The draft is still here. Try discarding it again.")
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Theme.background)
         // The sheet's own fields are mail: mark them, whatever covers the inbox under it.
         .environment(\.mailIsCovered, false)
         .interactiveDismissDisabled(model.asksBeforeClosing || model.isSending)
         .onChange(of: model.status) { if model.status == .sent { close() } }
+        .onChange(of: focus) { model.focusMoved(to: focus) }
         .onAppear(perform: placeCursor)
         .fileImporter(
             isPresented: $importsFile, allowedContentTypes: [.item], allowsMultipleSelection: true
@@ -132,18 +120,114 @@ struct ComposeView: View {
         .onChange(of: photos) { attachPhotos() }
     }
 
-    /// The attachments, one row each with its name, its size or how its download is going, and a remove button,
-    /// then a row for each photo still loading. Nothing while there are none, so a reply's body sits where it did.
-    @ViewBuilder private var attachmentsSection: some View {
-        if !model.attachments.isEmpty || !model.loadingPhotos.isEmpty {
-            Section {
-                ForEach(Array(model.attachments.enumerated()), id: \.element.id) { index, attachment in
-                    attachmentRow(attachment, index: index)
-                }
-                ForEach(Array(model.loadingPhotos.enumerated()), id: \.element) { index, _ in
-                    loadingPhotoRow(index: index)
-                }
+    /// Everything above the message: the send's status, the recipient rows, the subject and the attachments, each
+    /// row with a separator under it, as the mockup draws them, and no grouped-form insets or cards.
+    @ViewBuilder private var fields: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // At the top, so the keyboard never hides it, and scrolled to when it appears: a mail long enough to
+            // scroll would otherwise leave it out of sight above.
+            if let message = model.statusMessage {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(Theme.error)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, margin)
+                    .padding(.vertical, rowPadding)
+                    .accessibilityIdentifier(ID.status)
+                    .id(ID.status)
+                separator
             }
+            recipients("To", text: $model.to, id: ID.to, field: .to) { copyFieldsControl }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(ID.toRow)
+            separator
+            if model.isShown(.cc) {
+                recipients("Cc", text: $model.cc, id: ID.cc, field: .cc) { EmptyView() }
+                separator
+            }
+            if model.isShown(.bcc) {
+                recipients("Bcc", text: $model.bcc, id: ID.bcc, field: .bcc) { EmptyView() }
+                separator
+            }
+            // No label: the placeholder says what it is, and the heavier style sets it apart from the message.
+            TextField("Subject", text: $model.subject, prompt: Text("Subject").foregroundStyle(Theme.textSecondary))
+                .font(.title3.weight(.semibold))
+                .focused($focus, equals: .subject)
+                .accessibilityIdentifier(ID.subject)
+                .redactedMail()
+                .padding(.horizontal, margin)
+                .padding(.vertical, rowPadding)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(ID.subjectRow)
+            separator
+            attachmentRows
+        }
+    }
+
+    /// The message: left-aligned plain text that takes the rest of the sheet's height, so a tap anywhere under the
+    /// text puts the cursor in it. It grows as it is written and scrolls with the rows above it.
+    private var message: some View {
+        TextField("Message", text: $model.body, selection: $bodySelection, axis: .vertical)
+            .focused($focus, equals: .body)
+            .accessibilityIdentifier(ID.body)
+            .redactedMail()
+            .padding(.horizontal, margin)
+            .padding(.vertical, rowPadding)
+            .frame(
+                maxWidth: .infinity, minHeight: max(viewportHeight - fieldsHeight, 0), alignment: .topLeading)
+            .background {
+                // Behind the field, so a tap on its text still places the cursor where it lands.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { focus = .body }
+                    .accessibilityHidden(true)
+            }
+    }
+
+    /// The Cc/Bcc control at the To row's trailing edge. It opens or closes the Cc and Bcc rows, and says which of
+    /// them hold addresses and how many, so a draft that opens with them closed still shows what it sends to.
+    private var copyFieldsControl: some View {
+        Button(model.copyIndicator) {
+            model.toggleCopyFields()
+            if model.showsCopyFields {
+                // On the next turn, once the Cc row is in place: a focus set before its field exists is lost.
+                Task {
+                    await Task.yield()
+                    focus = .cc
+                }
+            } else if let field = focus, !model.isShown(field) {
+                focus = .to
+            }
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(Theme.textSecondary)
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityLabel(model.copyIndicator)
+        .accessibilityHint(model.showsCopyFields ? "Hides the Cc and Bcc fields" : "Shows the Cc and Bcc fields")
+        .accessibilityIdentifier(ID.copyFields)
+    }
+
+    /// A row's separator, inset from the sheet's edges as the mockup draws it.
+    private var separator: some View {
+        Divider()
+            .padding(.horizontal, margin)
+    }
+
+    /// The attachments, one row each with its name, its size or how its download is going, and a remove button,
+    /// then a row for each photo still loading, above the message. Nothing while there are none, so a reply's message
+    /// sits where it did.
+    @ViewBuilder private var attachmentRows: some View {
+        ForEach(Array(model.attachments.enumerated()), id: \.element.id) { index, attachment in
+            attachmentRow(attachment, index: index)
+                .padding(.horizontal, margin)
+                .padding(.vertical, rowPadding)
+            separator
+        }
+        ForEach(Array(model.loadingPhotos.enumerated()), id: \.element) { index, _ in
+            loadingPhotoRow(index: index)
+                .padding(.horizontal, margin)
+                .padding(.vertical, rowPadding)
+            separator
         }
     }
 
@@ -391,11 +475,19 @@ struct ComposeView: View {
             .truncationMode(.middle)
     }
 
+    /// A recipient row: its name, the field, and `trailing` at its end, with a line under the field naming any
+    /// entry that isn't an address.
     private func recipients(
-        _ label: String, text: Binding<String>, id: String, field: ComposeModel.Field
+        _ label: String, text: Binding<String>, id: String, field: ComposeModel.Field,
+        @ViewBuilder trailing: () -> some View
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            labelled(label) {
+            HStack(alignment: .firstTextBaseline) {
+                // The field's name stays once it has text. VoiceOver reads it as the field's label.
+                Text(label)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: labelWidth, alignment: .leading)
+                    .accessibilityHidden(true)
                 TextField(label, text: text, prompt: Text(""))
                     .keyboardType(.emailAddress)
                     .textContentType(.emailAddress)
@@ -404,6 +496,7 @@ struct ComposeView: View {
                     .focused($focus, equals: field)
                     .accessibilityIdentifier(id)
                     .redactedMail()
+                trailing()
             }
             let invalid = ComposeModel.invalidEntries(text.wrappedValue)
             if !invalid.isEmpty {
@@ -414,16 +507,7 @@ struct ComposeView: View {
                     .redactedMail()
             }
         }
-    }
-
-    /// A field with its name beside it, which stays once the field has text.
-    private func labelled(_ label: String, @ViewBuilder field: () -> some View) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label)
-                .foregroundStyle(.secondary)
-                .frame(width: labelWidth, alignment: .leading)
-                .accessibilityHidden(true)
-            field()
-        }
+        .padding(.horizontal, margin)
+        .padding(.vertical, rowPadding)
     }
 }

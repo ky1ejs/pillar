@@ -196,6 +196,43 @@ final class ComposeModel: Identifiable {
         entries(text).filter { !OutgoingMail.isValidAddress($0) }
     }
 
+    // MARK: Cc and Bcc
+
+    /// Whether the Cc and Bcc rows are open, from the Cc/Bcc control. Not kept in the draft: a draft, reply or forward
+    /// always opens with them closed, and the control says what they hold (`copyIndicator`).
+    private(set) var showsCopyFields = false
+
+    /// Whether the sheet shows `field`'s row. To, the subject and the message always show. Cc and Bcc show while
+    /// they are open, and a field with an entry that isn't an address shows whatever the control says, so its
+    /// "Not an address" line is never hidden.
+    func isShown(_ field: Field) -> Bool {
+        switch field {
+        case .to, .subject, .body: true
+        case .cc: showsCopyFields || !Self.invalidEntries(cc).isEmpty
+        case .bcc: showsCopyFields || !Self.invalidEntries(bcc).isEmpty
+        }
+    }
+
+    /// What the Cc/Bcc control reads, and VoiceOver with it: "Cc/Bcc" while both are empty, otherwise which of them
+    /// hold addresses and how many, such as "Cc 2" or "Cc 1, Bcc 1".
+    var copyIndicator: String {
+        let counts = [("Cc", Self.entries(cc).count), ("Bcc", Self.entries(bcc).count)].filter { $0.1 > 0 }
+        return counts.isEmpty ? "Cc/Bcc" : counts.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+    }
+
+    /// The Cc/Bcc control's tap: opens the Cc and Bcc rows, or closes them.
+    func toggleCopyFields() {
+        showsCopyFields.toggle()
+    }
+
+    /// The cursor moved to `field`, or out of every field: the Cc and Bcc rows close again once both are empty and
+    /// neither has the cursor.
+    func focusMoved(to field: Field?) {
+        guard showsCopyFields, field != .cc, field != .bcc, Self.entries(cc).isEmpty, Self.entries(bcc).isEmpty
+        else { return }
+        showsCopyFields = false
+    }
+
     /// Whether the mail has anything written in it worth keeping: a reply or forward as it opened has not.
     var hasContent: Bool { !currentDraft.isEmpty && currentDraft != untouched }
 
