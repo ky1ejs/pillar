@@ -139,7 +139,7 @@ struct GmailMailSender: MailSender {
     func replay() async {
         let session = store.outgoingSessionMark()
         do {
-            for outgoing in try await store.outgoingSends(session: session) {
+            for outgoing in try store.outgoingSends(session: session) {
                 try checkSession(session)
                 // A search miss is never proof of non-delivery. Only the durable queued state permits a POST.
                 if let sent = try await lookUp(outgoing.messageID, session: session) {

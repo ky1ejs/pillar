@@ -616,22 +616,19 @@ public final class MailStore: Sendable {
     }
 
     /// A finite replay pass keeps metadata in memory and loads each message's MIME only when claiming its send.
-    public func outgoingSends(session: Int) async throws -> [OutgoingSend] {
-        // Return pooled connections at GRDB's priority, as in fillSearchIndex (decision 0065).
-        try await Task.detached(priority: .userInitiated) { [self] in
-            try await reader.read { db in
-                guard outgoingSessionMark() == session else { return [] }
-                return try Row.fetchAll(db, sql: """
-                    SELECT draftId, messageId, threadId, fromAddress, outcome FROM \(Schema.Table.outgoingSend)
-                    WHERE outcome IN (0, 3) ORDER BY sequence
-                    """).compactMap { row in
-                        guard let id = UUID(uuidString: row["draftId"]),
-                              let outcome = OutgoingOutcome(rawValue: row["outcome"]) else { return nil }
-                        return OutgoingSend(draftID: id, messageID: row["messageId"], threadID: row["threadId"],
-                                            fromAddress: row["fromAddress"], outcome: outcome)
-                    }
-            }
-        }.value
+    public func outgoingSends(session: Int) throws -> [OutgoingSend] {
+        try reader.read { db in
+            guard outgoingSessionMark() == session else { return [] }
+            return try Row.fetchAll(db, sql: """
+                SELECT draftId, messageId, threadId, fromAddress, outcome FROM \(Schema.Table.outgoingSend)
+                WHERE outcome IN (0, 3) ORDER BY sequence
+                """).compactMap { row in
+                    guard let id = UUID(uuidString: row["draftId"]),
+                          let outcome = OutgoingOutcome(rawValue: row["outcome"]) else { return nil }
+                    return OutgoingSend(draftID: id, messageID: row["messageId"], threadID: row["threadId"],
+                                        fromAddress: row["fromAddress"], outcome: outcome)
+                }
+        }
     }
 
     /// Once claimed, even a crash before the request is indistinguishable from a lost receipt. Only a proved
