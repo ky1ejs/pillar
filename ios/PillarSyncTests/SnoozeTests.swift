@@ -61,7 +61,13 @@ struct SnoozeTests {
                 try await engine.sync()
                 #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == true)
                 #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
+                await engine.waitForArchiveDelivery()
+                await engine.waitForSnoozeDelivery()
                 await engine.cancel()
+                await engine.waitForRedecode()
+                // Cancelled tasks can retain the store. Close its connections before simulating a restart.
+                let pool = try #require(store.reader as? DatabasePool)
+                try pool.close()
             }
 
             gmail.goOnline()
