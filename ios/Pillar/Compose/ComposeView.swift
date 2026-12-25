@@ -266,8 +266,10 @@ struct ComposeView: View {
             // Neither fits: Cancel, Attach and Send on one line, the address on the next, across the bar.
             VStack(spacing: 8) {
                 HStack {
-                    leadingButton.fixedSize()
-                    Spacer(minLength: 0)
+                    // At the largest sizes the three buttons are wider than the bar: Cancel's label shrinks a little
+                    // instead, so the row keeps its margins and a gap before Attach.
+                    leadingButton.lineLimit(1).minimumScaleFactor(0.7)
+                    Spacer(minLength: 8)
                     attachMenu.fixedSize()
                     trailingButton.fixedSize()
                 }

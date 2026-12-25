@@ -233,8 +233,9 @@ final class ComposeTests: XCTestCase {
     @MainActor
     func testFR24SendAndCancelStayWhileTypingAtLargeTextSizes() {
         defer { SharedApp.endLaunch() }
-        // A picked address of 49 characters, at the default size and at two large ones.
-        for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryXXL", "UICTContentSizeCategoryAccessibilityL"] {
+        // A picked address of 49 characters, at the default size, two large ones and the largest.
+        for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryXXL", "UICTContentSizeCategoryAccessibilityL",
+                     "UICTContentSizeCategoryAccessibilityXXXL"] {
             SharedApp.endLaunch()
             let app = SharedApp.launch(auth: "signed-in", gmail: "long-address",
                                        arguments: ["-UIPreferredContentSizeCategoryName", size])
@@ -265,6 +266,12 @@ final class ComposeTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(from.frame.minY, send.frame.maxY - 1, "The address isn't under Send at \(size)")
                 XCTAssertGreaterThanOrEqual(from.frame.width, bar * 0.75,
                                             "The address has \(from.frame.width) pt of the bar's \(bar) at \(size)")
+                // The buttons keep the bar's margin and a gap between Cancel and Attach, even at the largest size.
+                let attach = app.buttons["compose-attach"].frame
+                let sheet = element(app, "compose-view").frame
+                XCTAssertGreaterThanOrEqual(cancel.frame.minX - sheet.minX, 19, "Cancel is past the margin at \(size)")
+                XCTAssertGreaterThanOrEqual(sheet.maxX - send.frame.maxX, 19, "Send is past the margin at \(size)")
+                XCTAssertGreaterThanOrEqual(attach.minX - cancel.frame.maxX, 4, "Cancel touches Attach at \(size)")
             } else {
                 // The address sits between them, on their line, and pushes neither off the bar.
                 XCTAssertLessThanOrEqual(cancel.frame.maxX, from.frame.minX + 1, "The address overlaps Cancel at \(size)")
