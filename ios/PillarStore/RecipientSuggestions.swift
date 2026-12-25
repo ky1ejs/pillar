@@ -13,7 +13,7 @@ public struct RecipientSuggestion: Sendable, Hashable {
     }
 }
 
-/// Compose's recipient lookup (PILLAR-205, decision 0094): the people in stored mail whose name, address or domain
+/// Compose's recipient lookup (PILLAR-205, decision 0102): the people in stored mail whose name, address or domain
 /// matches what is typed, read from the recipient index (`RecipientIndex`, decision 0093) and nothing else, so it
 /// works with no connection.
 ///

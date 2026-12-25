@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import PillarStore
 
-/// Compose's recipient lookup over stored mail (`RecipientLookup`, decision 0094). Every address is on example.com.
+/// Compose's recipient lookup over stored mail (`RecipientLookup`, decision 0102). Every address is on example.com.
 @Suite(.timeLimit(.minutes(1)))
 struct RecipientSuggestionTests {
     static let mayaChen = EmailAddress(name: "Maya Chen", address: "maya@example.com")
