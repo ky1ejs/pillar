@@ -34,7 +34,7 @@ struct MigrationTests {
         #expect(try store.reader.read(InboxThread.fetchInbox).isEmpty)
     }
 
-    @Test(arguments: [Schema.archiveRetry, "v18: outgoing send retry"])
+    @Test(arguments: [Schema.archiveRetry, "v18: outgoing send retry", "v20: group receipts from one bulk action"])
     func snoozeMigrationPreservesExistingMailboxAndOutgoingQueues(version: String) throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -54,6 +54,10 @@ struct MigrationTests {
                     INSERT INTO outgoingSend (draftId, messageId, mime, outcome)
                     VALUES (?, '<one@example.com>', X'01', 0)
                     """, arguments: [draftID.uuidString])
+                if version == "v20: group receipts from one bulk action" {
+                    try db.execute(sql: "UPDATE outbox SET bulkActionID = 'bulk-1'")
+                    #expect(try !db.tableExists("snooze"))
+                }
                 if version != Schema.archiveRetry {
                     try db.execute(sql: """
                         UPDATE outgoingSend
@@ -69,6 +73,9 @@ struct MigrationTests {
         #expect(archive.id == "archive-1")
         #expect(archive.messageIDs == ["m1"])
         #expect(!archive.isSnooze)
+        #expect(archive.bulkActionID == (version.hasPrefix("v20:") ? "bulk-1" : nil))
+        let appliedMigrations = try store.reader.read { db in try Schema.migrator.appliedIdentifiers(db) }
+        #expect(appliedMigrations.contains("v21: durable snooze and service delivery"))
         #expect(try store.snoozeServiceIntents(accountID: "fixture").isEmpty)
         let outgoing = try #require(store.outgoingSends(session: store.outgoingSessionMark()).first)
         #expect(outgoing.draftID == draftID)

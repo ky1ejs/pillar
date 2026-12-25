@@ -153,8 +153,11 @@ struct SnoozeTests {
 
         let pendingLabel = existingLabel ? "Label_2" : Label.localSnoozedID
         #expect(try await storedLabels(in: store).contains(pendingLabel))
-        let menuLabels = try await MailStore.observedUserLabels.values(in: store.reader).first { _ in true }
+        let menuLabels = try await MailStore.userLabelCatalog.values(in: store.reader).first { _ in true }
         #expect(menuLabels?.contains { $0.id == pendingLabel && $0.name == "Snoozed" } == true)
+        try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: .label(id: pendingLabel, add: true))
+        #expect(try store.pendingArchives(accountID: "fixture").allSatisfy(\.isSnooze))
+        #expect(gmail.labels(inThread: "t2")["m2"]?.contains(pendingLabel) == false)
         try store.apply(SyncBatch(labelChanges: [
             LabelChange(messageID: "m1", added: [Label.inboxID], removed: [pendingLabel]),
         ]))
@@ -175,6 +178,7 @@ struct SnoozeTests {
         #expect(deliveredLabels.contains("Label_2"))
         #expect(!deliveredLabels.contains(Label.localSnoozedID))
         try await engine.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_2", add: false)
+        try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: .label(id: "Label_2", add: false))
         await engine.waitForArchiveDelivery()
         #expect(try await storedLabels(in: store).contains("Label_2"))
         #expect(gmail.labels(inThread: "t1")["m1"]?.contains("Label_2") == true)
@@ -216,12 +220,16 @@ struct SnoozeTests {
         await engine.cancel()
     }
 
-    @Test(arguments: [true, false], [true, false])
+    enum LaterEdit: CaseIterable { case none, archive, bulkArchive }
+
+    @Test(arguments: [true, false], LaterEdit.allCases)
     func waitsForSchedulerCancellationBeforeRetiringTheInboxOverlay(
-        reportsCancellations: Bool, archiveAfterCancel: Bool
+        reportsCancellations: Bool, laterEdit: LaterEdit
     ) async throws {
+        let archiveAfterCancel = laterEdit != .none
         let gmail = FakeGmail()
         gmail.add("m1", thread: "t1", minutes: 1)
+        gmail.add("m2", thread: "t2", minutes: 2)
         let store = try MailStore.inMemory()
         let service = FixtureSnoozeService()
         let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" }, snoozeService: service)
@@ -239,8 +247,15 @@ struct SnoozeTests {
         #expect(!held.refreshOwed)
         #expect((held.retryAt != nil) == reportsCancellations)
 
-        if archiveAfterCancel {
+        switch laterEdit {
+        case .none:
+            break
+        case .archive:
             try await engine.archive(threadID: "t1", accountID: "fixture")
+        case .bulkArchive:
+            try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: .archive)
+        }
+        if archiveAfterCancel {
             #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
             await engine.waitForArchiveDelivery()
             #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == false)
@@ -259,14 +274,19 @@ struct SnoozeTests {
         // timer. The older service settles on the next normal sync after it has been updated.
         gmail.addLabels([Label.inboxID], to: "m1")
         gmail.removeLabels(["Label_2"], from: "m1")
+        if laterEdit == .bulkArchive { gmail.add("reply", thread: "t1", minutes: 3) }
         await service.finishCancellation()
         if !reportsCancellations { try await engine.sync() }
         while try !store.snoozeServiceIntents(accountID: "fixture").isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": !archiveAfterCancel])
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": !archiveAfterCancel || laterEdit == .bulkArchive])
         #expect(try await !storedLabels(in: store).contains("Label_2"))
         await engine.waitForArchiveDelivery()
+        if laterEdit == .bulkArchive {
+            #expect(gmail.labels(inThread: "t1")["reply"]?.contains(Label.inboxID) == true)
+            #expect(gmail.labels(inThread: "t2")["m2"]?.contains(Label.inboxID) == false)
+        }
         #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == !archiveAfterCancel)
         #expect(try store.archivesAwaitingReconciliation().isEmpty)
         #expect(await service.requests.filter { $0.returnAt == nil }.count == 1)

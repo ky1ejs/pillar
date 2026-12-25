@@ -493,17 +493,19 @@ struct InboxView: View {
         }
     }
 
+    private var bulkLabels: [PillarStore.Label] { mail.userLabels.filter { !$0.isManagedSnoozed } }
+
     private var labelMenu: some View {
         Menu("Labels", systemImage: "tag") {
             Menu("Add Label", systemImage: "plus") { labelButtons(add: true) }
             Menu("Remove Label", systemImage: "minus") { labelButtons(add: false) }
         }
         .accessibilityIdentifier("inbox-bulk-labels")
-        .disabled(mail.userLabels.isEmpty || selectedIDs.isEmpty || isApplyingEdit)
+        .disabled(bulkLabels.isEmpty || selectedIDs.isEmpty || isApplyingEdit)
     }
 
     private func labelButtons(add: Bool) -> some View {
-        ForEach(mail.userLabels) { label in
+        ForEach(bulkLabels) { label in
             Button(label.name) { apply(.label(id: label.id, add: add)) }
         }
     }

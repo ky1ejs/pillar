@@ -327,7 +327,7 @@ public actor SyncEngine {
 
     private func resumeTriageAfterSnooze(threadID: String, accountID: String) throws {
         let pending = try store.pendingArchives(accountID: accountID).filter { $0.threadID == threadID }
-        immediateArchives.append(contentsOf: pending.map { ($0.id, accountID) })
+        immediateArchives.append(contentsOf: pending.map { (ids: Set([$0.id]), accountID: accountID) })
         startImmediateArchives()
     }
 

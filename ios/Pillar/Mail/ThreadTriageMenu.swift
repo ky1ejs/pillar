@@ -44,10 +44,11 @@ struct ThreadTriageMenu: View {
                 Menu("Labels", systemImage: "tag") {
                     ForEach(actions.mail.userLabels) { label in
                         let applied = messages.allSatisfy { $0.message.labelIDs.contains(label.id) }
+                        let title = applied ? "Remove \(label.name)" : "Add \(label.name)"
                         Button {
                             setLabel(label.id, add: !applied)
                         } label: {
-                            SwiftUI.Label(applied ? "Remove \(label.name)" : "Add \(label.name)",
+                            SwiftUI.Label(label.isManagedSnoozed ? label.name : title,
                                           systemImage: applied ? "checkmark" : "tag")
                         }
                         .disabled(label.isManagedSnoozed)
