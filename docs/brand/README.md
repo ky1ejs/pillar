@@ -50,4 +50,6 @@ Tokens, as colour sets with a light and a dark value (`Theme`):
 | `Separator` | `#DAD5CC` | `#2C2F37` | Hairlines between rows |
 | `Flag` | `#9A7630` | `#D4AE5E` | Flagged and starred mail; passes contrast for icons, not text |
 
+Avatar circles take one of ten colours by the sender's address, the same in both appearances, with Letter initials. `InitialsAvatar.palette` holds them, and `InitialsAvatarTests` checks that each has a contrast of at least 4.5:1 with the initials. None is a red.
+
 Controls are brass and red is kept for errors, so an error never looks like an ordinary button or link. Brass takes three shades because no one shade passes contrast everywhere: `#7D5F22` for text on the light backgrounds (5.3:1 on `Background`), `#D4AE5E` for text on the dark ones (8.1:1 on `Surface`), and `#C9A04A` behind Ink labels (7.3:1). The dark error red is lighter than Pillar Red because Pillar Red on the dark surface is below 4.5:1. The contrast ratios were worked out by hand from these values. Check them with a contrast tool before relying on one that is close to its limit.

@@ -225,8 +225,7 @@ enum SearchIndex {
         case .everythingStored: ""
         }
         return """
-            SELECT t.id, t.subject, t.snippet, t.senderNames, t.lastMessageDate, t.messageCount, t.isUnread,
-                   \(InboxThread.visibleMessageIDsSQL(thread: "t"))
+            SELECT \(InboxThread.columnsSQL(thread: "t"))
             FROM \(Schema.Table.thread) t
             WHERE \(scopeCondition)EXISTS (
               SELECT 1 FROM \(Schema.Table.message) m

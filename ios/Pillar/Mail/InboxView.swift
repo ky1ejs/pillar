@@ -841,7 +841,7 @@ final class RowTouchRecognizer: UIGestureRecognizer {
     }
 }
 
-/// One inbox row: senders, message count, date, subject and snippet, bold with a dot when unread.
+/// One inbox row: the avatar, senders, message count, date, subject and snippet, bold with a dot when unread.
 struct InboxRow: View {
     let thread: InboxThread
 
@@ -852,6 +852,7 @@ struct InboxRow: View {
                 .frame(width: 8, height: 8)
                 .padding(.top, 6)
                 .accessibilityHidden(true)
+            AvatarView(sender: thread.avatarSender)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(thread.senderNames.joined(separator: ", "))

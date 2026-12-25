@@ -140,7 +140,7 @@ public struct Label: Sendable, Hashable, Identifiable {
     /// Gmail's fixed system label ids, which a mailbox can't delete. With every id that starts with
     /// `categoryPrefix`, these are system labels whether or not a listing names them (see `isSystemID`).
     public static let fixedSystemIDs: Set<String> = [
-        inboxID, unreadID, trashID, spamID, draftID, sentID,"STARRED", "IMPORTANT", "CHAT",
+        inboxID, unreadID, trashID, spamID, draftID, sentID, "STARRED", "IMPORTANT", "CHAT",
     ]
     /// The prefix of Gmail's category labels, such as `CATEGORY_PERSONAL` and `CATEGORY_UPDATES`.
     public static let categoryPrefix = "CATEGORY_"
@@ -331,6 +331,9 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
     public var snippet: String
     /// The display names of the thread's senders, each once, in the order they first wrote.
     public var senderNames: [String]
+    /// Whose avatar stands for the thread: the sender of its newest message the account didn't send, or of its
+    /// newest message when the account sent them all (decision 0098).
+    public var avatarSender: EmailAddress
     /// The `internalDate` of the thread's newest message. The inbox is sorted by it, newest first.
     public var lastMessageDate: Date
     public var messageCount: Int
@@ -341,12 +344,14 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
 
     public init(
         id: String, subject: String, snippet: String, senderNames: [String], lastMessageDate: Date,
-        messageCount: Int, isUnread: Bool, visibleMessageIDs: Set<String> = []
+        messageCount: Int, isUnread: Bool, visibleMessageIDs: Set<String> = [],
+        avatarSender: EmailAddress = EmailAddress(address: "")
     ) {
         self.id = id
         self.subject = subject
         self.snippet = snippet
         self.senderNames = senderNames
+        self.avatarSender = avatarSender
         self.lastMessageDate = lastMessageDate
         self.messageCount = messageCount
         self.visibleMessageIDs = visibleMessageIDs
@@ -355,8 +360,9 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
 
     /// The row for a thread of `messages` the store doesn't hold, such as one Gmail's search found (decision 0070),
     /// summarised as `ThreadSummary` summarises a stored thread: from the messages it shows, oldest first. Nil when
-    /// it shows none.
-    public init?(id: String, messages: [Message]) {
+    /// it shows none. `ownAddresses` are the addresses the account sends from (`MailStore.sendableAddresses()`),
+    /// compared without case; with the `SENT` label they say which messages the account sent.
+    public init?(id: String, messages: [Message], ownAddresses: [String]) {
         let hidden = Set(ThreadSummary.hiddenLabelIDs)
         let shown = messages.filter { $0.labelIDs.isDisjoint(with: hidden) }
             .sorted { ($0.internalDate, $0.id) < ($1.internalDate, $1.id) }
@@ -365,11 +371,15 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
         for message in shown where !senderNames.contains(message.headers.from.displayName) {
             senderNames.append(message.headers.from.displayName)
         }
+        let own = Set(ownAddresses.map { $0.lowercased() })
+        let received = shown.last {
+            !$0.labelIDs.contains(Label.sentID) && !own.contains($0.headers.from.address.lowercased())
+        }
         self.init(
             id: id, subject: first.headers.subject, snippet: last.snippet, senderNames: senderNames,
             lastMessageDate: last.internalDate, messageCount: shown.count,
             isUnread: shown.contains { $0.labelIDs.contains(Label.unreadID) },
-            visibleMessageIDs: Set(shown.map(\.id)))
+            visibleMessageIDs: Set(shown.map(\.id)), avatarSender: (received ?? last).headers.from)
     }
 }
 

@@ -1273,8 +1273,7 @@ public final class MailStore: Sendable {
         guard !threadIDs.isEmpty else { return [] }
         let rows = try reader.read { db in
             try InboxThread.fetchAll(db, sql: """
-                SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread,
-                       \(InboxThread.visibleMessageIDsSQL(thread: Schema.Table.thread))
+                SELECT \(InboxThread.columnsSQL(thread: Schema.Table.thread))
                 FROM \(Schema.Table.thread) WHERE messageCount > 0 AND id IN (\(placeholders(threadIDs.count)))
                 """, arguments: StatementArguments(ThreadSummary.hiddenLabelIDs) + StatementArguments(threadIDs))
         }

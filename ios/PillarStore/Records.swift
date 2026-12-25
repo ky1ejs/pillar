@@ -122,6 +122,7 @@ extension InboxThread: FetchableRecord {
         subject = row["subject"]
         snippet = row["snippet"]
         senderNames = ThreadSummary.splitSenderNames(row["senderNames"])
+        avatarSender = Self.avatarSender(column: row["avatarSender"])
         lastMessageDate = Date(millisecondsSince1970: row["lastMessageDate"])
         messageCount = row["messageCount"]
         let ids: String = row["visibleMessageIDs"]
@@ -129,8 +130,53 @@ extension InboxThread: FetchableRecord {
         isUnread = row["isUnread"]
     }
 
+    /// The columns `init(row:)` reads, from the thread table or its alias `thread`. Bind the hidden label IDs.
+    static func columnsSQL(thread: String) -> String {
+        """
+        \(thread).id, \(thread).subject, \(thread).snippet, \(thread).senderNames, \(thread).lastMessageDate,
+        \(thread).messageCount, \(thread).isUnread,
+        \(visibleMessageIDsSQL(thread: thread)),
+        \(avatarSenderSQL(thread: thread))
+        """
+    }
+
+    /// The thread's avatar sender, as an address, `ThreadSummary.separator` and a name: the sender of the newest
+    /// message the thread shows that the account didn't send, or of the newest it shows when the account sent them
+    /// all. Read with the row, so it follows the messages, their labels and the send-as list with no write of its
+    /// own (decision 0098). As in decision 0093, the account sent a message that has the `SENT` label or is from a
+    /// sendable address (`MailStore.fetchSendableAddresses`'s rule).
+    ///
+    /// The address and name come from the row `max` picks, which SQLite defines for a query whose one `min` or
+    /// `max` is that one. Its key puts mail from others above the account's own, then orders by date and id as
+    /// the summary does. So each thread's messages are read once, by the index on `message(threadId)`, where
+    /// `ORDER BY` would sort them for every row. The label ids and the status are this module's constants, so
+    /// they are written into the SQL and callers have nothing more to bind.
+    private static func avatarSenderSQL(thread: String) -> String {
+        let hidden = ThreadSummary.hiddenLabelIDs.map { "'\($0)'" }.joined(separator: ", ")
+        return """
+        (SELECT iif(max(printf('%d%020d%s',
+                    NOT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) sent
+                                WHERE sent.messageId = shown.id AND sent.labelId = '\(Label.sentID)')
+                    AND lower(shown.fromAddress) NOT IN (
+                      SELECT lower(address) FROM \(Schema.Table.sendAs)
+                      WHERE isPrimary = 1 OR verificationStatus = '\(SendAsAddress.acceptedStatus)'),
+                    shown.internalDate, shown.id)) IS NULL,
+                '', shown.fromAddress || char(31) || shown.fromName)
+         FROM \(Schema.Table.message) shown
+         WHERE shown.threadId = \(thread).id
+           AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) hidden
+                           WHERE hidden.messageId = shown.id AND hidden.labelId IN (\(hidden)))) AS avatarSender
+        """
+    }
+
+    /// The address and name `avatarSenderSQL` joined, both empty for a thread that shows no message.
+    private static func avatarSender(column: String) -> EmailAddress {
+        let parts = column.split(separator: ThreadSummary.separator, maxSplits: 1, omittingEmptySubsequences: false)
+        return EmailAddress(name: parts.count > 1 ? String(parts[1]) : "", address: String(parts[0]))
+    }
+
     /// Reads the scope in the same database snapshot as the summary. Bind the hidden label IDs.
-    static func visibleMessageIDsSQL(thread: String) -> String {
+    private static func visibleMessageIDsSQL(thread: String) -> String {
         """
         (SELECT json_group_array(shown.id) FROM \(Schema.Table.message) shown
          WHERE shown.threadId = \(thread).id AND \(ThreadSummary.shownMessageCondition(alias: "shown"))) AS visibleMessageIDs
@@ -143,8 +189,7 @@ extension InboxThread: FetchableRecord {
     /// `WHERE isInInbox` scans every thread, archived ones too. With the comparison, SQLite walks
     /// `thread_on_isInInbox_lastMessageDate_id` backwards and needs no sort. A test asserts that plan.
     static let inboxSQL = """
-        SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread,
-               \(visibleMessageIDsSQL(thread: "thread"))
+        SELECT \(columnsSQL(thread: "thread"))
         FROM thread
         WHERE isInInbox = 1
         ORDER BY lastMessageDate DESC, id DESC
