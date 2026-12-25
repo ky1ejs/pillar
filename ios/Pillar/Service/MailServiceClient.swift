@@ -1,6 +1,7 @@
 import Foundation
 import OpenAPIRuntime
 import OpenAPIURLSession
+import PillarSync
 
 /// The calls the app makes to the mail service (docs/service.md).
 protocol MailServiceClient: Sendable {
@@ -47,7 +48,7 @@ enum MailServiceError: Error, Equatable, Sendable {
 
 /// The mail service over HTTP, at the base URL from the app's config, through the client generated from
 /// api/openapi.yaml (Service/Generated/, written by scripts/generate-api).
-struct HTTPMailServiceClient: MailServiceClient {
+struct HTTPMailServiceClient: MailServiceClient, SnoozeService {
     /// How long a request may wait for the service with no data arriving before it counts as unreachable.
     static let defaultTimeout: TimeInterval = 20
 
@@ -148,6 +149,42 @@ struct HTTPMailServiceClient: MailServiceClient {
         case .undocumented(let status, _):
             if (200..<300).contains(status) { return }
             throw .refused(status: status, reason: nil)
+        }
+    }
+
+    func deliverSnooze(threadID: String, returnAt: Date?) async throws {
+        if let returnAt {
+            let output = try await call {
+                try await client.putSnooze(path: .init(threadId: threadID), body: .json(.init(returnAt: returnAt)))
+            }
+            switch output {
+            case .noContent: return
+            case .badRequest(let answer): throw refusal(400, try? answer.body.json)
+            case .contentTooLarge(let answer): throw refusal(413, try? answer.body.json)
+            case .unsupportedMediaType(let answer): throw refusal(415, try? answer.body.json)
+            case .internalServerError(let answer): throw refusal(500, try? answer.body.json)
+            case .serviceUnavailable(let answer): throw refusal(503, try? answer.body.json)
+            case .undocumented(let status, _): throw MailServiceError.refused(status: status, reason: nil)
+            }
+        } else {
+            let output = try await call { try await client.deleteSnooze(path: .init(threadId: threadID)) }
+            switch output {
+            case .noContent: return
+            case .badRequest(let answer): throw refusal(400, try? answer.body.json)
+            case .internalServerError(let answer): throw refusal(500, try? answer.body.json)
+            case .serviceUnavailable(let answer): throw refusal(503, try? answer.body.json)
+            case .undocumented(let status, _): throw MailServiceError.refused(status: status, reason: nil)
+            }
+        }
+    }
+
+    func scheduledSnoozeThreads() async throws -> Set<String> {
+        let output = try await call { try await client.getSnoozes() }
+        switch output {
+        case .ok(let answer): return Set(try answer.body.json.snoozes.map(\.threadId))
+        case .internalServerError(let answer): throw refusal(500, try? answer.body.json)
+        case .serviceUnavailable(let answer): throw refusal(503, try? answer.body.json)
+        case .undocumented(let status, _): throw MailServiceError.refused(status: status, reason: nil)
         }
     }
 

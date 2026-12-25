@@ -366,4 +366,16 @@ public struct QueuedArchive: Equatable, Sendable {
     public let attempts: Int
     public let retryAt: Date?
     public let isParked: Bool
+    /// Snooze edits use thread-level Gmail label changes and have a separate service delivery.
+    public let isSnooze: Bool
+}
+
+/// The latest durable snooze intent for a thread. A missing return time represents cancellation.
+public struct SnoozeIntent: Sendable {
+    public let id: String
+    public let threadID: String
+    public let returnAt: Date?
+    public let serviceDelivered: Bool
+    public let attempts: Int
+    public let retryAt: Date?
 }

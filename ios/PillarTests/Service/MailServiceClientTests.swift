@@ -74,6 +74,21 @@ struct MailServiceClientTests {
         #expect(body == ["token": token, "environment": "production"])
     }
 
+    @Test func putsAndDeletesSnoozeUsingTheExistingServiceContract() async throws {
+        let transport = StubTransport(status: 204, contentType: nil)
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        let returnAt = Date(timeIntervalSince1970: 1_790_000_000)
+        try await client.deliverSnooze(threadID: "t1", returnAt: returnAt)
+        try await client.deliverSnooze(threadID: "t1", returnAt: nil)
+
+        #expect(transport.requests.map(\.request.method) == [.put, .delete])
+        #expect(transport.requests.map(\.request.path) == ["/v1/snoozes/t1", "/v1/snoozes/t1"])
+        let body = try #require(transport.requests.first?.body)
+        let payload = try JSONSerialization.jsonObject(with: body) as? [String: String]
+        let encodedTime = try #require(payload?["return_at"])
+        #expect(ISO8601DateFormatter().date(from: encodedTime) == returnAt)
+    }
+
     @Test func deletesTheDevice() async throws {
         let transport = StubTransport(status: 204, contentType: nil)
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)
