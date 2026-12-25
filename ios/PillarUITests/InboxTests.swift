@@ -139,6 +139,34 @@ final class InboxTests: XCTestCase {
         }
     }
 
+    /// A dedicated fixture launch keeps animations enabled, so the list's animated layout path is exercised.
+    @MainActor
+    func testAnimatedSwipesCloseTheGapInBothDirections() {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=fixture",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+
+        for (id, nextID, right) in [("t-lunch", "t-news", true), ("t-news", "t-alias", false)] {
+            let row = element(app, "inbox-row-\(id)")
+            let next = element(app, "inbox-row-\(nextID)")
+            XCTAssertTrue(row.appears(within: 10))
+            XCTAssertTrue(next.exists)
+            let originalTop = row.frame.minY
+            let start = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.2 : 0.8, dy: 0.5))
+            let end = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.8 : 0.2, dy: 0.5))
+            start.press(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            XCTAssertTrue(row.disappears(within: 5))
+            XCTAssertTrue(eventually(within: 5) { next.exists && abs(next.frame.minY - originalTop) < 3 },
+                          "The following row didn't close the gap")
+        }
+    }
+
     @MainActor
     func testPartialSwipesInBothDirectionsLeaveTheCachedInboxIntact() {
         let first = start(auth: "signed-in", gmail: "fixture")

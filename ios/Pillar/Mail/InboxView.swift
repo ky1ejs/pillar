@@ -170,7 +170,7 @@ struct InboxView: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity)
-                    .background(Theme.background)
+                    .background(offset == 0 ? .clear : Theme.background)
                     .offset(x: offset)
                     .background {
                         if offset != 0 {
@@ -307,7 +307,7 @@ struct InboxView: View {
             .frame(width: max(0, labelWidth))
             .frame(maxHeight: .infinity)
             .opacity(min(1, max(0, (reveal - 24) / 44)))
-            .frame(width: reveal, alignment: offset > 0 ? .trailing : .leading)
+            .frame(width: reveal)
             .frame(maxWidth: .infinity, alignment: offset > 0 ? .leading : .trailing)
             .background(action.tint)
         }
