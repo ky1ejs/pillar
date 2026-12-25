@@ -679,6 +679,13 @@ struct ComposeView: View {
             .focused($focus, equals: field)
             .submitLabel(.next)
             .onSubmit { moveToNextField(from: field) }
+            // To wraps over lines (a vertical axis), where Return types a line break rather than submitting: take the
+            // break out and move on, as Next does in the other fields.
+            .onChange(of: text.wrappedValue) {
+                guard field == .to, text.wrappedValue.contains(where: \.isNewline) else { return }
+                text.wrappedValue.removeAll(where: \.isNewline)
+                moveToNextField(from: field)
+            }
             .accessibilityIdentifier(id)
             .redactedMail()
         // While To isn't edited it is one line: the first recipient and the count of the others, then a chevron. A tap

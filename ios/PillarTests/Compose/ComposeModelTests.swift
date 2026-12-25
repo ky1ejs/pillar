@@ -395,8 +395,13 @@ struct ComposeModelTests {
     }
 
     /// PILLAR-204: Next goes to the next field that shows, for every combination of Cc, Bcc and the subject.
-    @Test(arguments: [true, false], [true, false], [true, false])
-    func nextSkipsTheHiddenFields(cc: Bool, bcc: Bool, subject: Bool) {
+    @Test func nextSkipsTheHiddenFields() {
+        for cc in [true, false] { for bcc in [true, false] { for subject in [true, false] {
+            checkNext(cc: cc, bcc: bcc, subject: subject)
+        } } }
+    }
+
+    private func checkNext(cc: Bool, bcc: Bool, subject: Bool) {
         var showing: Set<ComposeModel.Field> = [.to, .body]
         if cc { showing.insert(.cc) }
         if bcc { showing.insert(.bcc) }
