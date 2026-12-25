@@ -42,7 +42,8 @@ final class RecipientSuggestionTests: XCTestCase {
         let first = SharedApp.start(auth: "signed-in", gmail: "recipients")
         XCTAssertTrue(element(first, "inbox-row-t-may").appears(within: 15), "The recipients mail didn't sync")
         let app = SharedApp.start(auth: "signed-in", gmail: "offline", keepStore: true)
-        XCTAssertTrue(element(app, "inbox-row-t-may").appears(within: 15), "The stored inbox didn't show")
+        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The stored inbox didn't show")
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed")
 
         let compose = app.buttons["compose-button"]
         XCTAssertTrue(compose.appears(within: 10), "No New Mail button")

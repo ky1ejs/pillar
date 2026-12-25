@@ -418,7 +418,8 @@ final class ComposeModel: Identifiable {
     /// Looks up the people matching the current entry of the field with the cursor, off the main thread, and shows
     /// them once found, unless a later lookup has started by then. With no entry, no recipient field with the cursor,
     /// or a mail that can't change, the list goes at once. A list under another field goes at once too; one under
-    /// this field stays until the new lookup answers, so it doesn't flicker as each letter is typed.
+    /// this field stays until the new lookup answers, so it doesn't flicker as each letter is typed. The person whose
+    /// address the entry already is isn't suggested.
     private func lookUpSuggestions() {
         lookupCount += 1
         lookup?.cancel()
@@ -434,7 +435,10 @@ final class ComposeModel: Identifiable {
         lookup = Task { [weak self] in
             let found = await suggest(entry)
             guard let self, !Task.isCancelled, count == self.lookupCount, !self.isClosed else { return }
-            let shown = Array(found.prefix(Self.suggestionLimit))
+            // An entry already typed in full is no one to suggest: without this, typing a whole address left the
+            // list over the rows below until a separator, and a tap on the subject then missed it.
+            let shown = Array(found.filter { $0.address.lowercased() != entry.lowercased() }
+                .prefix(Self.suggestionLimit))
             self.showSuggestions(shown, under: shown.isEmpty ? nil : field)
         }
     }

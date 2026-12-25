@@ -150,6 +150,20 @@ struct RecipientSuggestionModelTests {
         #expect(model.to == "ada@example.com, mchen@studio.example.com, may@example.com, ")
     }
 
+    /// An address typed in full isn't suggested back, so the rows below come back without a separator.
+    @Test func anAddressTypedInFullIsNotSuggested() async throws {
+        let longer = RecipientSuggestion(name: "May Patel", address: "may@example.com.example.net")
+        let lookup = ScriptedLookup(["may@example.com": [Self.mayPatel], "MAY@example.com": [Self.mayPatel, longer]])
+        let model = try model(lookup)
+        model.focusMoved(to: .to)
+        model.to = "may@example.com"
+        #expect(try await settle { lookup.asked == ["may@example.com"] })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.suggestions.isEmpty && model.suggestionsField == nil)
+        model.to = "MAY@example.com"
+        #expect(try await settle { model.suggestions == [longer] })
+    }
+
     /// A slow lookup for an older keystroke answers after a newer one's: its rows never show.
     @Test func aSlowEarlierLookupIsDropped() async throws {
         let lookup = ScriptedLookup(["ma": [Self.mayPatel], "may": [Self.mayaChen]], holding: ["ma"])
