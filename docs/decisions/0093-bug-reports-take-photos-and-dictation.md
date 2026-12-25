@@ -17,6 +17,7 @@
 
 - A picked picture that shows mail reaches Orca's storage (0041) with nothing blacked out. `redactedMail()` (0047) covers only the app's own capture.
 - Bugger's picker has no limit. The service keeps the first 5 pictures, the app's own screenshot among them, and the Orca task says how many were left out. The phone shows the report as sent and doesn't mention them. A report over the service's 64 MiB is refused, and the form says "Submit failed".
+- In Bugger 2.1.0, Submit doesn't wait for a picture that is still loading or a dictation still running, so the report goes without it. A picture that can't be read is skipped. Neither shows a message, and the Orca task can't count what the service never got. The fix belongs in Bugger.
 
 **Alternative.** Leave the picker off and rely on the app's own screenshot. It can't show a problem outside the app, or one that has passed.
 

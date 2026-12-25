@@ -131,8 +131,9 @@ targets:
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         # iOS shows the speech and microphone texts when someone first dictates a bug report, and ends the app if
         # either key is missing then. Bugger 2.1.0 only recognises speech on the device
-        # (requiresOnDeviceRecognition), so the speech text can say so; check that again on a Bugger update.
-        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Pillar turns what you say into the text of a bug report. This happens on your iPhone, and the recording isn't sent anywhere.
+        # (requiresOnDeviceRecognition), so the speech text can say so; check that again on a Bugger update. It
+        # names Apple because iOS's own alert has said, above the app's text, that speech is sent to Apple.
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Pillar turns what you say into the text of a bug report. It uses only recognition that runs on your iPhone, so your recording isn't sent to Apple or anyone else.
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Pillar uses the microphone only while you dictate a bug report.
         # iOS never shows this one: the system photo picker, in bug reports and in compose, needs no permission. App
         # Store Connect's upload check looks for the key because Bugger links the photo library.
