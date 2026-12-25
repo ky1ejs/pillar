@@ -66,7 +66,7 @@ final class SnoozedTests: XCTestCase {
         back(app)
         openSnoozed(app)
 
-        let plannedDate = custom.formatted(.dateTime.month(.abbreviated).day())
+        let plannedDate = custom.formatted(date: .abbreviated, time: .shortened)
         let row = element(app, "snoozed-row-t-lunch")
         XCTAssertTrue(row.holds(NSPredicate(format: "label CONTAINS[c] %@", plannedDate)))
         menu(for: "t-lunch", in: app).tap()
