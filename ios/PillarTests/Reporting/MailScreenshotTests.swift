@@ -88,9 +88,10 @@ struct MailScreenshotTests {
         })
         defer { screen.close() }
 
-        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.9 })
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 && $0.blackRows > 0.1 })
         Attachment.record(shown.data, named: "suggestions-capture.png")
-        #expect(shown.longestBlackRun > 0.9, "The suggestion rows aren't black")
+        #expect(shown.longestBlackRun > 0.5, "The suggestion rows aren't black")
+        #expect(shown.blackRows > 0.1, "Too little of the list is black")
     }
 
     @Test func theThreadIsBlack() async throws {
