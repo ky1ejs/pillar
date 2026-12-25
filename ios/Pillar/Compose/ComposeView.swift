@@ -31,6 +31,17 @@ struct ComposeView: View {
     /// The scrolling area's height, and the height of everything above the message, which the message fills under.
     @State private var viewportHeight: CGFloat = 0
     @State private var fieldsHeight: CGFloat = 0
+    /// The keyboard's top in the window while it is up, from the keyboard's own frame, which counts its suggestion
+    /// bar; the scrolling area's bottom in the window; and the sheet's bottom safe area. The scrolling area's bottom
+    /// inset is worked out from these (`bottomInset`) rather than left to the keyboard's safe area, which on an iPhone
+    /// Duo left the area's visible bottom below the top of the suggestion bar, and the line being written under it.
+    @State private var keyboardTop: CGFloat?
+    @State private var scrollBottom: CGFloat = 0
+    @State private var bottomSafeArea: CGFloat = 0
+    /// Where the scrolling area is scrolled to, which the sheet sets to keep the message's end in view.
+    @State private var scrollPosition = ScrollPosition(idType: String.self)
+    /// The message field's height, which grows a line at a time as it is written.
+    @State private var messageHeight: CGFloat = 0
     @State private var importsFile = false
     @State private var picksPhotos = false
     @State private var photos: [PhotosPickerItem] = []
@@ -86,22 +97,34 @@ struct ComposeView: View {
                     .foregroundStyle(Theme.textPrimary)
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+                // The area's only bottom inset is this one: the system's are ignored, the keyboard's for the whole
+                // sheet below and the home indicator's here, so what is scrolled to the bottom is above the keyboard.
+                .safeAreaPadding(.bottom, bottomInset)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { scrollBottom = $0 }
+                .ignoresSafeArea(.container, edges: .bottom)
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
+                    // In the screen's coordinates, which are the window's: the app is iPhone only, where its window
+                    // fills the screen.
+                    guard let frame = $0.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                    keyboardTop = frame.minY
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                    keyboardTop = nil
+                }
                 .disabled(!model.isEditable)
                 .accessibilityIdentifier(ID.view)
                 .onChange(of: model.statusMessage) {
                     guard model.statusMessage != nil else { return }
                     withAnimation { scroller.scrollTo(ID.status, anchor: .top) }
                 }
-                .onChange(of: model.body) {
-                    // The message grows inside the sheet's scrolling column, which doesn't follow the cursor on its
-                    // own: while it is written at its end, keep that end in view above the keyboard. On the next
-                    // turn, once the field has its new height.
-                    guard focus == .body, isTypingAtTheEnd else { return }
-                    Task {
-                        await Task.yield()
-                        scroller.scrollTo(ID.messageEnd, anchor: .bottom)
-                    }
-                }
+                // The message grows inside the sheet's scrolling column, which doesn't follow the cursor on its own:
+                // while it is written at its end, keep that end in view above the keyboard. When the text changes,
+                // again once the field has taken its new height, which can come some turns after the keystroke on a
+                // busy machine, and when the keyboard's cover changes.
+                .scrollPosition($scrollPosition)
+                .onChange(of: model.body) { followTheEnd() }
+                .onChange(of: messageHeight) { followTheEnd() }
+                .onChange(of: bottomInset) { followTheEnd() }
             }
             .confirmationDialog("Keep this mail as a draft?", isPresented: $asksToKeep, titleVisibility: .visible) {
                 Button("Keep Draft") { close() }
@@ -115,6 +138,9 @@ struct ComposeView: View {
         } message: {
             Text("The draft is still here. Try discarding it again.")
         }
+        // The sheet's bottom safe area without the keyboard's, which the scrolling area takes in its own inset.
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomSafeArea = $0 }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .background(Theme.background)
         // The sheet's own fields are mail: mark them, whatever covers the inbox under it.
         .environment(\.mailIsCovered, false)
@@ -185,6 +211,7 @@ struct ComposeView: View {
             .redactedMail()
             .padding(.horizontal, margin)
             .padding(.vertical, rowPadding)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { messageHeight = $0 }
             .overlay(alignment: .bottom) { messageEnd }
             .frame(
                 maxWidth: .infinity, minHeight: max(viewportHeight - fieldsHeight, 0), alignment: .topLeading)
@@ -218,14 +245,32 @@ struct ComposeView: View {
         #endif
     }
 
-    /// Whether the message's cursor is in its last paragraph, as it is while a message is written line after line.
-    /// Read by UTF-16 offset, which holds whether the selection has caught up with the latest keystroke or not. With
-    /// no selection known, it is taken to be.
+    /// Scrolls the message's end to the bottom of what shows, while the message is written there. Through the
+    /// scrolling area's position, which is state, so the scroll is made in the next update, from that update's layout:
+    /// a `ScrollViewProxy.scrollTo` sent from a task used whatever layout was there, which on a busy machine could be
+    /// a line or more behind the field, and left the last line under the keyboard.
+    private func followTheEnd() {
+        guard focus == .body, isTypingAtTheEnd else { return }
+        scrollPosition.scrollTo(id: ID.messageEnd, anchor: .bottom)
+    }
+
+    /// The scrolling area's bottom inset: as far as the keyboard reaches up over it while it is up, and never less
+    /// than the sheet's bottom safe area, which keeps the last line clear of the home indicator.
+    private var bottomInset: CGFloat {
+        guard let keyboardTop else { return bottomSafeArea }
+        return max(scrollBottom - keyboardTop, bottomSafeArea)
+    }
+
+    /// Whether the message's cursor is at its end, with nothing but white space after it, as it is while a message is
+    /// written line after line. White space, because the selection can be a keystroke behind the text: just after a
+    /// return, the new line break is still after the cursor. With no selection known, or one past the text's end, as
+    /// it is for a moment after text is deleted, it is taken to be: `utf16Offset(in:)` traps on an index past the end.
     private var isTypingAtTheEnd: Bool {
-        guard case .selection(let range) = bodySelection?.indices else { return true }
-        let text = model.body.utf16
-        let offset = min(max(range.upperBound.utf16Offset(in: model.body), 0), text.count)
-        return !text.suffix(text.count - offset).contains(0x0A)
+        guard case .selection(let range) = bodySelection?.indices, range.upperBound < model.body.endIndex else {
+            return true
+        }
+        let offset = max(range.upperBound.utf16Offset(in: model.body), 0)
+        return model.body.utf16.dropFirst(offset).allSatisfy { [0x20, 0x09, 0x0A, 0x0D].contains($0) }
     }
 
     /// The Cc/Bcc control at the To row's trailing edge. It opens or closes the Cc and Bcc rows, and says which of
