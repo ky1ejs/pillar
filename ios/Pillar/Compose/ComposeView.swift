@@ -4,8 +4,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The compose sheet, for a new mail, a reply or a forward, in the Focus layout (decision 0090): a bar with Cancel,
-/// From and Send, then To, Cc and Bcc on demand, the subject, attachments and a plain text message that fills the rest
-/// of the sheet. Files are attached from the system file importer and photos from the system photo
+/// From and Send, then To, Cc and Bcc on demand, the subject, a plain text message that fills the rest of the sheet,
+/// and previews of the attachments under it. A bar at the sheet's bottom, directly above the keyboard while the
+/// message is written (PILLAR-210), attaches files from the system file importer and photos from the system photo
 /// picker, which runs outside the app and needs no photo library permission. Its logic is in `ComposeModel`. The
 /// sheet covers the mail under it, and the mail written in it is mail too: each field is black in a bug report's
 /// screenshot (`redactedMail()`).
@@ -31,6 +32,9 @@ struct ComposeView: View {
     /// The scrolling area's height, and the height of everything above the message, which the message fills under.
     @State private var viewportHeight: CGFloat = 0
     @State private var fieldsHeight: CGFloat = 0
+    /// The attachments' previews under the message, whose height the message leaves them, and the attachment bar's.
+    @State private var attachmentsHeight: CGFloat = 0
+    @State private var attachmentBarHeight: CGFloat = 0
     /// The keyboard's top in the window while it is up, from the keyboard's own frame, which counts its suggestion
     /// bar; the scrolling area's bottom in the window; and the sheet's bottom safe area. The scrolling area's bottom
     /// inset is worked out from these (`bottomInset`) rather than left to the keyboard's safe area, which on an iPhone
@@ -78,13 +82,19 @@ struct ComposeView: View {
         static let sending = "compose-sending"
         static let cancel = "compose-cancel"
         static let status = "compose-status"
-        static let attach = "compose-attach"
+        /// The attachment bar at the sheet's bottom, and its controls.
+        static let attachmentBar = "compose-attachment-bar"
+        static let photos = "compose-photos"
+        static let files = "compose-files"
+        static let dismissKeyboard = "compose-dismiss-keyboard"
         #if DEBUG
         static let attachTestFile = "compose-attach-test-file"
         #endif
         static func attachment(_ index: Int) -> String { "compose-attachment-\(index)" }
         static func loadingPhoto(_ index: Int) -> String { "compose-loading-photo-\(index)" }
         static func removeAttachment(_ index: Int) -> String { "compose-remove-attachment-\(index)" }
+        /// Where the sheet scrolls to when an attachment or a loading photo is added: its preview.
+        static func preview(_ id: UUID) -> String { "compose-preview-\(id.uuidString)" }
         static func invalid(_ field: String) -> String { "compose-invalid-\(field)" }
     }
 
@@ -99,13 +109,15 @@ struct ComposeView: View {
             Divider()
             ScrollViewReader { scroller in
                 ScrollView {
-                    // The Focus layout (decision 0090): To, then Cc and Bcc on demand, the subject, any attachments,
-                    // and the message, which fills whatever height is left. One scrolling column, so the rows above
-                    // the message scroll away with it.
+                    // The Focus layout (decision 0090): To, then Cc and Bcc on demand, the subject, the message, which
+                    // fills whatever height is left, and the attachments' previews under it. One scrolling column, so
+                    // the rows above the message scroll away with it.
                     VStack(alignment: .leading, spacing: 0) {
                         fields
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldsHeight = $0 }
                         message
+                        attachmentPreviews
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { attachmentsHeight = $0 }
                     }
                     .foregroundStyle(Theme.textPrimary)
                     .coordinateSpace(.named(ID.view))
@@ -138,6 +150,20 @@ struct ComposeView: View {
                 }
                 .disabled(!model.isEditable)
                 .accessibilityIdentifier(ID.view)
+                // Over the area's bottom, so the area keeps its frame and its inset takes the bar's height in. After
+                // the area's identifier and its `disabled`, which would otherwise reach the bar's controls too.
+                .overlay(alignment: .bottom) {
+                    if showsAttachmentBar {
+                        attachmentBar
+                            .onGeometryChange(for: CGFloat.self) { [scale = displayScale] in
+                                Self.onPixels($0.size.height, scale)
+                            } action: { attachmentBarHeight = $0 }
+                            // On the keyboard's top while it is up. With it down, the overlay already keeps to the
+                            // sheet's safe area, so the bar sits on the home indicator's edge with no padding.
+                            .padding(.bottom, keyboardIsUp ? keyboardCover : 0)
+                            .background(Theme.background)
+                    }
+                }
                 .onChange(of: model.statusMessage) {
                     guard model.statusMessage != nil else { return }
                     withAnimation { scroller.scrollTo(ID.status, anchor: .top) }
@@ -152,6 +178,13 @@ struct ComposeView: View {
                 .onChange(of: messageHeight) { followTheCursor() }
                 .onChange(of: bottomInset) { followTheCursor() }
                 .onChange(of: caretInContent) { followTheCaret() }
+                // An attachment or photo added scrolls its preview into view, under however long a message.
+                .onChange(of: model.attachments.map(\.id)) { old, new in
+                    if let added = new.last(where: { !old.contains($0) }) { showPreview(added) }
+                }
+                .onChange(of: model.loadingPhotos) { old, new in
+                    if let added = new.last(where: { !old.contains($0) }) { showPreview(added) }
+                }
             }
             .confirmationDialog("Keep this mail as a draft?", isPresented: $asksToKeep, titleVisibility: .visible) {
                 Button("Keep Draft") { close() }
@@ -186,8 +219,8 @@ struct ComposeView: View {
         .onChange(of: photos) { attachPhotos() }
     }
 
-    /// Everything above the message: the send's status, the recipient rows, the subject and the attachments, each
-    /// row with a separator under it, as the mockup draws them, and no grouped-form insets or cards.
+    /// Everything above the message: the send's status, the recipient rows and the subject, each row with a
+    /// separator under it, as the mockup draws them, and no grouped-form insets or cards.
     @ViewBuilder private var fields: some View {
         VStack(alignment: .leading, spacing: 0) {
             // At the top, so the keyboard never hides it, and scrolled to when it appears: a mail long enough to
@@ -229,7 +262,6 @@ struct ComposeView: View {
                     .accessibilityIdentifier(ID.subjectRow)
                 separator
             }
-            attachmentRows
         }
     }
 
@@ -245,9 +277,11 @@ struct ComposeView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { messageHeight = $0 }
             .overlay(alignment: .bottom) { marker(ID.messageEnd, "End of message") }
             .overlay(alignment: .topLeading) { caretLine }
-            // Down to the bottom inset, not the area's bottom, so a message shorter than what shows doesn't scroll.
+            // Down to the bottom inset, not the area's bottom, so a message shorter than what shows doesn't scroll,
+            // less the attachments' previews, which sit under it, above the attachment bar.
             .frame(
-                maxWidth: .infinity, minHeight: max(viewportHeight - bottomInset - fieldsHeight, 0),
+                maxWidth: .infinity,
+                minHeight: max(viewportHeight - bottomInset - fieldsHeight - attachmentsHeight, 0),
                 alignment: .topLeading)
             .background {
                 // Behind the field, so a tap on its text still places the cursor where it lands.
@@ -339,14 +373,29 @@ struct ComposeView: View {
         return (value * scale).rounded() / scale
     }
 
-    /// The scrolling area's bottom inset: as far as the keyboard reaches up over it while it is up, and a pixel more,
-    /// and never less than the sheet's bottom safe area, which keeps the last line clear of the home indicator. The
-    /// pixel keeps the message's end clear of the keyboard's top: scrolled to the inset's edge exactly, it could land
-    /// a rounding error under it.
+    /// The scrolling area's bottom inset: what the keyboard or the home indicator covers (`keyboardCover`), and the
+    /// attachment bar's height while it shows, so what is scrolled to the bottom is above the bar.
     private var bottomInset: CGFloat {
+        keyboardCover + (showsAttachmentBar ? attachmentBarHeight : 0)
+    }
+
+    /// As far as the keyboard reaches up over the scrolling area while it is up, and a pixel more, and never less
+    /// than the sheet's bottom safe area, which keeps the last line clear of the home indicator. The pixel keeps the
+    /// message's end clear of the keyboard's top: scrolled to the inset's edge exactly, it could land a rounding error
+    /// under it. The attachment bar sits on this edge.
+    private var keyboardCover: CGFloat {
         guard let keyboardTop else { return bottomSafeArea }
         let pixel = displayScale > 0 ? 1 / displayScale : 1
         return max(scrollBottom - keyboardTop + pixel, bottomSafeArea)
+    }
+
+    /// Whether the keyboard is up.
+    private var keyboardIsUp: Bool { keyboardTop != nil }
+
+    /// The attachment bar shows at the sheet's bottom while the keyboard is down, and above the keyboard while the
+    /// message has the cursor. Not while a recipient field or the subject has it: their suggestions need the room.
+    private var showsAttachmentBar: Bool {
+        !keyboardIsUp || focus == .body
     }
 
     /// Whether the message's cursor is at its end, with nothing but white space after it, as it is while a message is
@@ -391,108 +440,108 @@ struct ComposeView: View {
             .padding(.horizontal, margin)
     }
 
-    /// The attachments, one row each with its name, its size or how its download is going, and a remove button,
-    /// then a row for each photo still loading, above the message. Nothing while there are none, so a reply's message
-    /// sits where it did.
-    @ViewBuilder private var attachmentRows: some View {
-        ForEach(Array(model.attachments.enumerated()), id: \.element.id) { index, attachment in
-            attachmentRow(attachment, index: index)
+    /// The attachments' previews under the message, one each with a thumbnail or its type's icon, its name, its size
+    /// or how its download is going, and a remove button, then one for each photo still loading. Nothing while there
+    /// are none, so the message takes the whole height.
+    @ViewBuilder private var attachmentPreviews: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !model.attachments.isEmpty || !model.loadingPhotos.isEmpty {
+                separator
+            }
+            ForEach(Array(model.attachments.enumerated()), id: \.element.id) { index, attachment in
+                ComposeAttachmentPreview(
+                    filename: attachment.filename, mimeType: attachment.mimeType, detail: model.detail(of: attachment),
+                    state: model.attachmentStates[attachment.id], thumbnailFile: model.thumbnailFile(of: attachment),
+                    accessibilityLabel: model.accessibilityLabel(of: attachment), index: index,
+                    canRemove: model.isEditable
+                ) {
+                    model.removeAttachment(attachment.id)
+                }
                 .padding(.horizontal, margin)
-                .padding(.vertical, rowPadding)
-            separator
-        }
-        ForEach(Array(model.loadingPhotos.enumerated()), id: \.element) { index, _ in
-            loadingPhotoRow(index: index)
-                .padding(.horizontal, margin)
-                .padding(.vertical, rowPadding)
-            separator
+                .padding(.vertical, 6)
+                .id(ID.preview(attachment.id))
+            }
+            ForEach(Array(model.loadingPhotos.enumerated()), id: \.element) { index, photoID in
+                ComposeLoadingPhotoPreview(index: index)
+                    .padding(.horizontal, margin)
+                    .padding(.vertical, 6)
+                    .id(ID.preview(photoID))
+            }
         }
     }
 
-    /// The Attach menu, in the sheet's bar beside Send, so it stays in reach however the form is scrolled and
-    /// whatever the keyboard covers. Attaching puts the keyboard away, so the new row shows.
-    private var attachMenu: some View {
-        Menu {
-            Button("Photo Library", systemImage: "photo.on.rectangle") {
+    /// Scrolls the preview of the attachment or loading photo `id` to the bottom of what shows.
+    private func showPreview(_ id: UUID) {
+        scrollPosition.scrollTo(id: ID.preview(id), anchor: .bottom)
+    }
+
+    /// The bar at the sheet's bottom: Photos and Files at its leading side, each an icon with its word, as the
+    /// mockup's "02 Write" state draws them, and while the keyboard is up, a button at its trailing side that puts it
+    /// away. Off while the mail can't change. Attaching puts the keyboard away, so the new preview shows.
+    private var attachmentBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            // At accessibility text sizes the words leave no room on one line: the icons stay, with the words read.
+            if dynamicTypeSize.isAccessibilitySize {
+                attachmentControls.labelStyle(.iconOnly)
+            } else {
+                attachmentControls.labelStyle(.titleAndIcon)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(ID.attachmentBar)
+    }
+
+    /// The attachment bar's line of controls.
+    private var attachmentControls: some View {
+        HStack(spacing: 20) {
+            Button {
                 focus = nil
                 picksPhotos = true
+            } label: {
+                Label("Photos", systemImage: "photo")
             }
-            Button("Choose File", systemImage: "folder") {
+            .disabled(!model.canAttach)
+            .accessibilityIdentifier(ID.photos)
+            Button {
                 focus = nil
                 importsFile = true
+            } label: {
+                Label("Files", systemImage: "paperclip")
             }
+            .disabled(!model.canAttach)
+            .accessibilityIdentifier(ID.files)
             #if DEBUG
             if AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: ProcessInfo.processInfo.arguments)
                 != nil {
-                Button("Attach Test File", systemImage: "hammer") {
+                // Debug builds in the fake-data mode only, for UI tests and captures, which can't drive the
+                // system pickers.
+                Button {
                     focus = nil
                     model.attachTestFile()
+                } label: {
+                    Label("Attach Test File", systemImage: "hammer")
+                        .labelStyle(.iconOnly)
                 }
-                    .accessibilityIdentifier(ID.attachTestFile)
+                .disabled(!model.canAttach)
+                .accessibilityIdentifier(ID.attachTestFile)
             }
             #endif
-        } label: {
-            Label("Attach", systemImage: "paperclip")
-                .labelStyle(.iconOnly)
-        }
-        .disabled(!model.isEditable)
-        .accessibilityIdentifier(ID.attach)
-    }
-
-    private func attachmentRow(_ attachment: DraftAttachment, index: Int) -> some View {
-        let state = model.attachmentStates[attachment.id]
-        return HStack(spacing: 12) {
-            Image(systemName: AttachmentRow.systemImage(mimeType: attachment.mimeType, filename: attachment.filename))
-                .font(.title3)
-                .foregroundStyle(.tint)
-                .frame(width: 28)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(attachment.filename)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(model.detail(of: attachment))
-                    .font(.footnote)
-                    .foregroundStyle(state == .needsConnection || state == .failed ? Theme.error : .secondary)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(ID.attachment(index))
-            .redactedMail()
             Spacer(minLength: 0)
-            if state == .fetching {
-                ProgressView()
+            if keyboardIsUp {
+                Button {
+                    focus = nil
+                } label: {
+                    Label("Hide Keyboard", systemImage: "keyboard.chevron.compact.down")
+                        .labelStyle(.iconOnly)
+                }
+                .accessibilityIdentifier(ID.dismissKeyboard)
             }
-            Button {
-                model.removeAttachment(attachment.id)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Remove \(attachment.filename)")
-            .accessibilityIdentifier(ID.removeAttachment(index))
         }
-    }
-
-    /// A photo still loading: a row with a spinner, which says why Send is off.
-    private func loadingPhotoRow(index: Int) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "photo")
-                .font(.title3)
-                .foregroundStyle(.tint)
-                .frame(width: 28)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Photo")
-                Text(ComposeModel.loadingPhotoDetail)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(ID.loadingPhoto(index))
-            Spacer(minLength: 0)
-            ProgressView()
-        }
+        .buttonStyle(.borderless)
+        .lineLimit(1)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
     }
 
     /// Hands the photos the picker returned to the model, which loads each as its data in a type Mail can open
@@ -514,8 +563,8 @@ struct ComposeView: View {
         onClose()
     }
 
-    /// Cancel, the sending address, Attach and Send, in a bar that never scrolls. The address takes whatever room
-    /// Cancel, Attach and Send leave, and truncates in the middle, so a long one never pushes them off the bar. When
+    /// Cancel, the sending address and Send, in a bar that never scrolls. The address takes whatever room Cancel and
+    /// Send leave, and truncates in the middle, so a long one never pushes them off the bar. When
     /// that room can't show `readableAddressWidth` of it, as at accessibility text sizes, where the buttons alone
     /// take most of the bar, the address moves to a line of its own under them, so the reader can still tell which
     /// address the mail goes from without opening the menu (PILLAR-213).
@@ -525,14 +574,13 @@ struct ComposeView: View {
             barOnOneLine(addressWidth: nil)
             // Enough of the address to read, its start and its domain's end, fits beside them.
             barOnOneLine(addressWidth: readableAddressWidth)
-            // Neither fits: Cancel, Attach and Send on one line, the address on the next, across the bar.
+            // Neither fits: Cancel and Send on one line, the address on the next, across the bar.
             VStack(spacing: 8) {
                 HStack {
-                    // At the largest sizes the three buttons are wider than the bar: Cancel's label shrinks a little
-                    // instead, so the row keeps its margins and a gap before Attach.
+                    // At the largest sizes the buttons can be wider than the bar: Cancel's label shrinks a little
+                    // instead, so the row keeps its margins and a gap before Send.
                     leadingButton.lineLimit(1).minimumScaleFactor(0.7)
                     Spacer(minLength: 8)
-                    attachMenu.fixedSize()
                     trailingButton.fixedSize()
                 }
                 fromControl
@@ -543,14 +591,13 @@ struct ComposeView: View {
         .padding(.vertical, 12)
     }
 
-    /// The bar on one line, with the address between Cancel and Attach. `addressWidth` is the least room the address
+    /// The bar on one line, with the address between Cancel and Send. `addressWidth` is the least room the address
     /// needs there, and nil asks for room for all of it: `ViewThatFits` takes this line only when that room is left.
     private func barOnOneLine(addressWidth: CGFloat?) -> some View {
         HStack {
             leadingButton.fixedSize()
             fromControl
                 .frame(minWidth: addressWidth, idealWidth: addressWidth, maxWidth: .infinity)
-            attachMenu.fixedSize()
             trailingButton.fixedSize()
         }
     }

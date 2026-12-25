@@ -212,26 +212,14 @@ final class ComposeTests: XCTestCase {
         app.buttons["compose-cancel"].tap()
     }
 
-    /// Attaches the next made-up file through the Debug-only hook in the Attach menu, in the sheet's bar, standing in
-    /// for the system pickers, which a UI test can't drive reliably.
+    /// Attaches the next made-up file through the Debug-only hook in the attachment bar, standing in for the system
+    /// pickers, which a UI test can't drive reliably.
     @MainActor
     private func attachTestFile(_ app: XCUIApplication) {
-        let attach = app.buttons["compose-attach"]
-        XCTAssertTrue(attach.appears(within: 5), "No Attach button")
-        // In the sheet's bar, so no scroll of the form or keyboard can put it under the bar or out of reach.
-        XCTAssertTrue(attach.isHittable, "The Attach button can't be tapped")
-        attach.tap()
-        // A menu's items may not carry their identifiers into the accessibility tree; the label is the same one.
-        let hook = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label == %@", "compose-attach-test-file", "Attach Test File")).firstMatch
-        if !hook.appears(within: 5) {
-            let tree = XCTAttachment(string: app.debugDescription)
-            tree.name = "attach-menu-tree"
-            tree.lifetime = .keepAlways
-            add(tree)
-            screenshot(app, "attach-menu")
-        }
-        XCTAssertTrue(hook.exists, "No Debug attach hook in the Attach menu")
+        let hook = app.buttons["compose-attach-test-file"]
+        XCTAssertTrue(hook.appears(within: 5), "No Debug attach hook in the attachment bar")
+        // In the bar at the sheet's bottom, so no scroll of the message can put it out of reach.
+        XCTAssertTrue(hook.isHittable, "The Debug attach hook can't be tapped")
         hook.tap()
     }
 
@@ -316,12 +304,11 @@ final class ComposeTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(from.frame.minY, send.frame.maxY - 1, "The address isn't under Send at \(size)")
                 XCTAssertGreaterThanOrEqual(from.frame.width, bar * 0.75,
                                             "The address has \(from.frame.width) pt of the bar's \(bar) at \(size)")
-                // The buttons keep the bar's margin and a gap between Cancel and Attach, even at the largest size.
-                let attach = app.buttons["compose-attach"].frame
+                // The buttons keep the bar's margin and a gap between Cancel and Send, even at the largest size.
                 let sheet = element(app, "compose-view").frame
                 XCTAssertGreaterThanOrEqual(cancel.frame.minX - sheet.minX, 19, "Cancel is past the margin at \(size)")
                 XCTAssertGreaterThanOrEqual(sheet.maxX - send.frame.maxX, 19, "Send is past the margin at \(size)")
-                XCTAssertGreaterThanOrEqual(attach.minX - cancel.frame.maxX, 4, "Cancel touches Attach at \(size)")
+                XCTAssertGreaterThanOrEqual(send.frame.minX - cancel.frame.maxX, 4, "Cancel touches Send at \(size)")
                 // The sheet's content stays inside it: no row wider than the sheet pushes it past the screen's
                 // edge, and the bar's top isn't moved above the screen's while the keyboard is up.
                 XCTAssertGreaterThanOrEqual(sheet.minX, window.minX, "The sheet's content is past its edge at \(size)")
@@ -810,6 +797,111 @@ final class ComposeTests: XCTestCase {
         app.textFields["compose-subject"].tap()
         XCTAssertTrue(bcc.disappears(within: 5), "The valid Bcc stayed with the rows closed and the cursor elsewhere")
         XCTAssertTrue(control.holds(NSPredicate(format: "label == %@", "Bcc 1"), within: 5), "Got: \(control.label)")
+        discardCompose(app)
+    }
+
+    // MARK: The attachment bar (PILLAR-210)
+
+    /// The attachment bar's Photos, Files and keyboard-dismiss controls.
+    @MainActor
+    private func barControls(_ app: XCUIApplication) -> (photos: XCUIElement, files: XCUIElement, dismiss: XCUIElement) {
+        (app.buttons["compose-photos"], app.buttons["compose-files"], app.buttons["compose-dismiss-keyboard"])
+    }
+
+    /// While the message has the cursor, the bar sits directly above the keyboard with Photos and Files at its leading
+    /// side, each with its word, and the keyboard-dismiss button at its trailing side, which puts the keyboard away.
+    /// With the keyboard down, Photos and Files stay in the same bar at the sheet's bottom, without the dismiss button.
+    /// The top bar is Cancel, the sending address and Send, with no Attach menu.
+    @MainActor
+    func testTheAttachmentBarSitsAboveTheKeyboardWhileTheMessageIsWritten() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        XCTAssertFalse(app.buttons["compose-attach"].exists, "The Attach menu is still in the top bar")
+        XCTAssertTrue(app.buttons["compose-cancel"].exists && sendButton(app).exists && fromPicker(app).exists)
+        type(app, "ada@example.com", into: "compose-to")
+        type(app, "Spring fair", into: "compose-subject")
+        type(app, "The plan.", into: "compose-body")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.appears(within: 5), "The keyboard isn't up in the message")
+        let (photos, files, dismiss) = barControls(app)
+        XCTAssertTrue(photos.appears(within: 5), "No Photos above the keyboard")
+        for (control, name) in [(photos, "Photos"), (files, "Files"), (dismiss, "the dismiss button")] {
+            XCTAssertTrue(control.exists && control.isHittable, "\(name) can't be tapped with the keyboard up")
+        }
+        XCTAssertEqual(photos.label, "Photos")
+        XCTAssertEqual(files.label, "Files")
+        XCTAssertLessThan(photos.frame.maxX, files.frame.minX, "Files isn't after Photos")
+        XCTAssertGreaterThan(dismiss.frame.minX, files.frame.maxX, "The dismiss button isn't at the trailing side")
+        // Directly above the keyboard: its suggestion bar, where it has one, counts as the keyboard.
+        let top = visibleBottom(app, keyboard)
+        // The bar's frame here is its controls', so the gap is only its 10 pt padding under them.
+        let bar = element(app, "compose-attachment-bar").frame
+        XCTAssertEqual(top - bar.maxY, 10, accuracy: 2, "The bar isn't directly above the keyboard: bar \(bar), top \(top)")
+        // The message's end, where the cursor is, shows above the bar, not under it.
+        let end = element(app, "compose-message-end")
+        XCTAssertTrue(eventually(within: 2) { end.exists && end.frame.maxY <= photos.frame.minY + 1 },
+                      "The message's end is under the bar: end \(end.frame), Photos \(photos.frame)")
+        screenshot(app, "compose-attachment-bar-keyboard")
+
+        dismiss.tap()
+        XCTAssertTrue(keyboard.disappears(within: 5), "The dismiss button didn't put the keyboard away")
+        XCTAssertTrue(dismiss.disappears(within: 5), "The dismiss button stayed with the keyboard down")
+        XCTAssertTrue(photos.isHittable && files.isHittable, "Photos and Files went with the keyboard")
+        let sheet = element(app, "compose-view").frame
+        XCTAssertGreaterThan(photos.frame.minY, sheet.maxY - 100, "The bar isn't at the sheet's bottom")
+        screenshot(app, "compose-attachment-bar-down")
+        discardCompose(app)
+    }
+
+    /// While a recipient field or the subject has the cursor, the bar isn't shown above the keyboard.
+    @MainActor
+    func testTheAttachmentBarIsHiddenWhileARecipientOrTheSubjectIsWritten() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let (photos, files, dismiss) = barControls(app)
+        for field in ["compose-to", "compose-subject"] {
+            type(app, "a", into: field)
+            XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The keyboard isn't up in \(field)")
+            XCTAssertTrue(photos.disappears(within: 5), "The bar shows above the keyboard in \(field)")
+            XCTAssertFalse(files.exists || dismiss.exists, "The bar shows above the keyboard in \(field)")
+        }
+        copyFieldsControl(app).tap()
+        type(app, "a", into: "compose-cc")
+        XCTAssertFalse(photos.exists, "The bar shows above the keyboard in Cc")
+        // Back in the message, it is there again.
+        type(app, "b", into: "compose-body")
+        XCTAssertTrue(photos.appears(within: 5) && dismiss.exists, "The bar didn't come back in the message")
+        discardCompose(app)
+    }
+
+    /// Two test files attached under a message longer than the screen scroll their previews into view above the bar,
+    /// and the top bar stays. Each preview reads its name and size to VoiceOver, and its remove button its name.
+    @MainActor
+    func testAttachingUnderALongMessageScrollsThePreviewsIntoView() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        type(app, "ada@example.com", into: "compose-to")
+        let lines = (1...24).map { "Line \($0) of the plan for the spring fair." }
+        type(app, lines.joined(separator: "\n"), into: "compose-body")
+        // While it is written, the long message's last line shows above the bar over the keyboard.
+        let (photos, _, _) = barControls(app)
+        let end = element(app, "compose-message-end")
+        XCTAssertTrue(eventually(within: 2) { end.exists && photos.exists && end.frame.maxY <= photos.frame.minY + 1 },
+                      "The message's last line is under the bar: end \(end.frame), Photos \(photos.frame)")
+        attachTestFile(app)
+        attachTestFile(app)
+        let notes = element(app, "compose-attachment-0")
+        let plan = element(app, "compose-attachment-1")
+        XCTAssertTrue(plan.appears(within: 5), "The second attachment has no preview")
+        XCTAssertTrue(eventually(within: 3) { notes.isHittable && plan.isHittable },
+                      "The previews aren't in view: \(notes.frame), \(plan.frame)")
+        XCTAssertLessThanOrEqual(plan.frame.maxY, photos.frame.minY + 1, "The last preview is under the bar")
+        XCTAssertTrue(app.buttons["compose-cancel"].isHittable && sendButton(app).isHittable, "The top bar went")
+        XCTAssertTrue(notes.label.hasPrefix("Café notes.txt, "), "Got: \(notes.label)")
+        XCTAssertTrue(plan.label.hasPrefix("Hall plan.png, "), "Got: \(plan.label)")
+        XCTAssertTrue(plan.label.contains("KB") || plan.label.contains("bytes"), "No size: \(plan.label)")
+        XCTAssertEqual(app.buttons["compose-remove-attachment-1"].label, "Remove Hall plan.png")
+        screenshot(app, "compose-previews-long-message")
         discardCompose(app)
     }
 
