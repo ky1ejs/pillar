@@ -119,7 +119,9 @@ struct SyncEngineTests {
 
     @Test func bulkTrashReplayPreservesNewerRepliesAndSettlesOnlySuccessfulReceipts() async throws {
         let (gmail, store, _) = setUp()
-        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        let clock = Mutex(Date(timeIntervalSince1970: 100))
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                archiveNow: { clock.withLock { $0 } })
         try await engine.sync()
         gmail.goOffline()
         try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: .trash)
@@ -129,18 +131,23 @@ struct SyncEngineTests {
 
         gmail.add("new-reply", thread: "t1", minutes: 60)
         gmail.goOnline()
+        clock.withLock { $0.addTimeInterval(5) }
         gmail.clearCalls()
         let firstBatch = gmail.hold("messages/batchModify")
         defer { firstBatch.open() }
         let replay = Task { try await engine.sync() }
         await firstBatch.arrived()
-        gmail.fail("messages/batchModify", with: [400])
+        gmail.fail("messages/batchModify", with: Array(repeating: 503, count: 5))
         firstBatch.open()
-        await #expect(throws: GmailError.self) { try await replay.value }
-        #expect(try store.pendingArchives(accountID: "fixture").map(\.threadID) == ["t1"])
+        _ = try await replay.value
+        let pending = try store.pendingArchives(accountID: "fixture")
+        #expect(pending.map(\.threadID) == ["t1"])
+        #expect(pending.first?.attempts == 2)
+        #expect(pending.first?.retryAt == clock.withLock { $0.addingTimeInterval(10) })
         #expect(gmail.labels(inThread: "t2")["m2"]?.contains(Label.trashID) == true)
 
         gmail.clearCalls()
+        clock.withLock { $0.addTimeInterval(10) }
         try await engine.sync()
         try expectBatch(gmail, ids: ["m1", "m1b"], adding: [], removing: [Label.inboxID])
         #expect(gmail.labels(inThread: "t1")["new-reply"] == [Label.inboxID, Label.unreadID])
@@ -150,13 +157,16 @@ struct SyncEngineTests {
 
     @Test func replayKeepsSeparateBulkActionsInQueueOrder() async throws {
         let (gmail, store, _) = setUp()
-        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        let clock = Mutex(Date(timeIntervalSince1970: 100))
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                archiveNow: { clock.withLock { $0 } })
         try await engine.sync()
         gmail.goOffline()
         try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: .archive)
         try await engine.bulkEdit(threadIDs: ["t3", "t4"], accountID: "fixture", edit: .archive)
         await engine.waitForArchiveDelivery()
         gmail.goOnline()
+        clock.withLock { $0.addTimeInterval(5) }
         gmail.clearCalls()
 
         try await engine.sync()
