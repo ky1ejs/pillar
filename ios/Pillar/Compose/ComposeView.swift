@@ -40,6 +40,8 @@ struct ComposeView: View {
     @State private var bottomSafeArea: CGFloat = 0
     /// Points per pixel, which the scrolling area's measurements are rounded to (`onPixels`).
     @Environment(\.displayScale) private var displayScale
+    /// The text size, which at accessibility sizes moves each recipient row's name above its field (`recipients`).
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Where the scrolling area is scrolled to, which the sheet sets to keep the message's end in view.
     @State private var scrollPosition = ScrollPosition(idType: String.self)
     /// The message field's height, which grows a line at a time as it is written.
@@ -108,6 +110,13 @@ struct ComposeView: View {
                     Self.onPixels($0.frame(in: .global).maxY, scale)
                 } action: { scrollBottom = $0 }
                 .ignoresSafeArea(.container, edges: .bottom)
+                // Any height, however small the proposal. The bottom inset is padding, so without this the area
+                // could be no shorter than the keyboard's cover, and with it the bar and Divider the sheet's column
+                // could be no shorter than the bar plus that cover. With the keyboard up iOS fits that least height
+                // into the room above the keyboard, and at accessibility text sizes the bar is tall enough that it
+                // didn't fit: the column was moved up by half the excess, the bar's top past the sheet's, and a tap
+                // on Cancel's middle could miss it. The area is always given the room under the bar, never less.
+                .frame(minHeight: 0, maxHeight: .infinity)
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
                     // In the screen's coordinates, which are the window's: the app is iPhone only, where its window
                     // fills the screen.
@@ -269,11 +278,14 @@ struct ComposeView: View {
         return (value * scale).rounded() / scale
     }
 
-    /// The scrolling area's bottom inset: as far as the keyboard reaches up over it while it is up, and never less
-    /// than the sheet's bottom safe area, which keeps the last line clear of the home indicator.
+    /// The scrolling area's bottom inset: as far as the keyboard reaches up over it while it is up, and a pixel more,
+    /// and never less than the sheet's bottom safe area, which keeps the last line clear of the home indicator. The
+    /// pixel keeps the message's end clear of the keyboard's top: scrolled to the inset's edge exactly, it could land
+    /// a rounding error under it.
     private var bottomInset: CGFloat {
         guard let keyboardTop else { return bottomSafeArea }
-        return max(scrollBottom - keyboardTop, bottomSafeArea)
+        let pixel = displayScale > 0 ? 1 / displayScale : 1
+        return max(scrollBottom - keyboardTop + pixel, bottomSafeArea)
     }
 
     /// Whether the message's cursor is at its end, with nothing but white space after it, as it is while a message is
@@ -581,27 +593,40 @@ struct ComposeView: View {
     }
 
     /// A recipient row: its name, the field, and `trailing` at its end, with a line under the field naming any
-    /// entry that isn't an address.
+    /// entry that isn't an address. At accessibility text sizes the name and `trailing` sit on a line above the field.
     private func recipients(
         _ label: String, text: Binding<String>, id: String, field: ComposeModel.Field,
         @ViewBuilder trailing: () -> some View
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                // The field's name stays once it has text. VoiceOver reads it as the field's label.
-                Text(label)
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: labelWidth, alignment: .leading)
-                    .accessibilityHidden(true)
-                TextField(label, text: text, prompt: Text(""))
-                    .keyboardType(.emailAddress)
-                    .textContentType(.emailAddress)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($focus, equals: field)
-                    .accessibilityIdentifier(id)
-                    .redactedMail()
-                trailing()
+        // The field's name stays once it has text. VoiceOver reads it as the field's label.
+        let name = Text(label)
+            .foregroundStyle(Theme.textSecondary)
+            .accessibilityHidden(true)
+        let input = TextField(label, text: text, prompt: Text(""))
+            .keyboardType(.emailAddress)
+            .textContentType(.emailAddress)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .focused($focus, equals: field)
+            .accessibilityIdentifier(id)
+            .redactedMail()
+        return VStack(alignment: .leading, spacing: 4) {
+            if dynamicTypeSize.isAccessibilitySize {
+                // At accessibility sizes the name's column and the Cc/Bcc control leave the field no room on one
+                // line, and at the largest they were wider than the sheet, which pushed everything in it, the bar
+                // too, past the sheet's edges. The name and the control go on a line above the field instead.
+                HStack(alignment: .firstTextBaseline) {
+                    name
+                    Spacer(minLength: 8)
+                    trailing()
+                }
+                input
+            } else {
+                HStack(alignment: .firstTextBaseline) {
+                    name.frame(width: labelWidth, alignment: .leading)
+                    input
+                    trailing()
+                }
             }
             let invalid = ComposeModel.invalidEntries(text.wrappedValue)
             if !invalid.isEmpty {

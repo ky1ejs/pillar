@@ -322,6 +322,11 @@ final class ComposeTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(cancel.frame.minX - sheet.minX, 19, "Cancel is past the margin at \(size)")
                 XCTAssertGreaterThanOrEqual(sheet.maxX - send.frame.maxX, 19, "Send is past the margin at \(size)")
                 XCTAssertGreaterThanOrEqual(attach.minX - cancel.frame.maxX, 4, "Cancel touches Attach at \(size)")
+                // The sheet's content stays inside it: no row wider than the sheet pushes it past the screen's
+                // edge, and the bar's top isn't moved above the screen's while the keyboard is up.
+                XCTAssertGreaterThanOrEqual(sheet.minX, window.minX, "The sheet's content is past its edge at \(size)")
+                XCTAssertGreaterThanOrEqual(cancel.frame.minY, window.minY, "Cancel's top is off the screen at \(size)")
+                XCTAssertGreaterThanOrEqual(send.frame.minY, window.minY, "Send's top is off the screen at \(size)")
             } else {
                 // The address sits between them, on their line, and pushes neither off the bar.
                 XCTAssertLessThanOrEqual(cancel.frame.maxX, from.frame.minX + 1, "The address overlaps Cancel at \(size)")
