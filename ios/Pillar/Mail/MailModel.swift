@@ -13,7 +13,7 @@ protocol MailSyncing: Sendable {
     /// Stops sync and archive delivery for account teardown.
     func cancel() async
     func archive(threadID: String, accountID: String) async throws
-    func trash(threadID: String, accountID: String) async throws
+    func trash(threadID: String, accountID: String, visibleMessageIDs: Set<String>?) async throws
     func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) async throws
 }
 
@@ -23,7 +23,7 @@ extension MailSyncing {
         throw CancellationError()
     }
 
-    func trash(threadID: String, accountID: String) async throws {
+    func trash(threadID: String, accountID: String, visibleMessageIDs: Set<String>?) async throws {
         throw CancellationError()
     }
 

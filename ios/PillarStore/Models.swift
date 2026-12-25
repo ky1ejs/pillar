@@ -294,12 +294,14 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
     /// The `internalDate` of the thread's newest message. The inbox is sorted by it, newest first.
     public var lastMessageDate: Date
     public var messageCount: Int
+    /// The visible messages this summary represents, before any later sync alters the thread.
+    public let visibleMessageIDs: Set<String>
     /// True when any message in the thread is unread.
     public var isUnread: Bool
 
     public init(
         id: String, subject: String, snippet: String, senderNames: [String], lastMessageDate: Date,
-        messageCount: Int, isUnread: Bool
+        messageCount: Int, isUnread: Bool, visibleMessageIDs: Set<String> = []
     ) {
         self.id = id
         self.subject = subject
@@ -307,6 +309,7 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
         self.senderNames = senderNames
         self.lastMessageDate = lastMessageDate
         self.messageCount = messageCount
+        self.visibleMessageIDs = visibleMessageIDs
         self.isUnread = isUnread
     }
 
@@ -325,7 +328,8 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
         self.init(
             id: id, subject: first.headers.subject, snippet: last.snippet, senderNames: senderNames,
             lastMessageDate: last.internalDate, messageCount: shown.count,
-            isUnread: shown.contains { $0.labelIDs.contains(Label.unreadID) })
+            isUnread: shown.contains { $0.labelIDs.contains(Label.unreadID) },
+            visibleMessageIDs: Set(shown.map(\.id)))
     }
 }
 

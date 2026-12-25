@@ -433,6 +433,35 @@ struct SyncEngineTests {
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
     }
 
+    @Test func trashFromAnInboxSnapshotKeepsAReplyAlreadyInTheStore() async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        try await engine.sync()
+        let displayed = try #require(try store.threadRows(ids: ["t1"]).first)
+        #expect(displayed.visibleMessageIDs == ["m1", "m1b"])
+
+        gmail.add("m-new", thread: "t1", minutes: 30)
+        try await engine.sync()
+        #expect(try store.threadRows(ids: ["t1"]).first?.visibleMessageIDs == ["m1", "m1b", "m-new"])
+        let delivery = gmail.hold("threads/t1")
+        defer { delivery.open() }
+
+        try await engine.trash(threadID: displayed.id, accountID: "fixture", visibleMessageIDs: displayed.visibleMessageIDs)
+        await delivery.arrived()
+        #expect(try store.pendingArchives(accountID: "fixture").first?.messageIDs == ["m1", "m1b"])
+        #expect(try store.threadRows(ids: ["t1"]).first?.visibleMessageIDs == ["m-new"])
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+
+        delivery.open()
+        await engine.waitForArchiveDelivery()
+        let remote = try await gmail.client().thread(id: "t1")
+        let reply = try #require(remote.messages?.first { $0.id == "m-new" })
+        #expect(reply.labelIds?.contains(Label.inboxID) == true)
+        #expect(reply.labelIds?.contains(Label.trashID) != true)
+        #expect(gmail.calls.filter { $0.method == "POST" }.map(\.path) == ["messages/batchModify"])
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
     @Test func replayTrashesOriginalTargetsWhenAnOlderMessageWasRestored() async throws {
         let (gmail, store, _) = setUp()
         let clock = Mutex(Date(timeIntervalSince1970: 100))

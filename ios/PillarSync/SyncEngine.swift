@@ -168,9 +168,9 @@ public actor SyncEngine {
         }
     }
 
-    public func trash(threadID: String, accountID: String) async throws {
+    public func trash(threadID: String, accountID: String, visibleMessageIDs: Set<String>? = nil) async throws {
         try await queueMailboxEdit(accountID: accountID) {
-            try store.trash(threadID: threadID, accountID: accountID)
+            try store.trash(threadID: threadID, accountID: accountID, visibleMessageIDs: visibleMessageIDs)
         }
     }
 

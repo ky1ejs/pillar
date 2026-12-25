@@ -204,11 +204,12 @@ enum SearchIndex {
         guard let query = matchQuery(text), limit > 0 else { return [] }
         return try InboxThread.fetchAll(
             db, sql: searchSQL(scope),
-            arguments: StatementArguments([query]) + StatementArguments(ThreadSummary.hiddenLabelIDs)
+            arguments: StatementArguments(ThreadSummary.hiddenLabelIDs) + StatementArguments([query])
+                + StatementArguments(ThreadSummary.hiddenLabelIDs)
                 + StatementArguments([limit]))
     }
 
-    /// The search query for `scope`. Bind the match query, `ThreadSummary.hiddenLabelIDs` and the limit.
+    /// The search query for `scope`. Bind hidden labels for the row scope, then the match query, hidden labels and limit.
     ///
     /// It walks the threads newest first, by `thread_on_isInInbox_lastMessageDate_id` for the inbox or
     /// `thread_on_lastMessageDate_id` for everything stored, and stops at `limit` matches, so it never sorts. Each
@@ -224,7 +225,8 @@ enum SearchIndex {
         case .everythingStored: ""
         }
         return """
-            SELECT t.id, t.subject, t.snippet, t.senderNames, t.lastMessageDate, t.messageCount, t.isUnread
+            SELECT t.id, t.subject, t.snippet, t.senderNames, t.lastMessageDate, t.messageCount, t.isUnread,
+                   \(InboxThread.visibleMessageIDsSQL(thread: "t"))
             FROM \(Schema.Table.thread) t
             WHERE \(scopeCondition)EXISTS (
               SELECT 1 FROM \(Schema.Table.message) m

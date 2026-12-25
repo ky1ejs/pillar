@@ -111,14 +111,24 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
 }
 
 extension InboxThread: FetchableRecord {
-    public init(row: Row) {
+    public init(row: Row) throws {
         id = row["id"]
         subject = row["subject"]
         snippet = row["snippet"]
         senderNames = ThreadSummary.splitSenderNames(row["senderNames"])
         lastMessageDate = Date(millisecondsSince1970: row["lastMessageDate"])
         messageCount = row["messageCount"]
+        let ids: String = row["visibleMessageIDs"]
+        visibleMessageIDs = try JSONDecoder().decode(Set<String>.self, from: Data(ids.utf8))
         isUnread = row["isUnread"]
+    }
+
+    /// Reads the scope in the same database snapshot as the summary. Bind the hidden label IDs.
+    static func visibleMessageIDsSQL(thread: String) -> String {
+        """
+        (SELECT json_group_array(shown.id) FROM \(Schema.Table.message) shown
+         WHERE shown.threadId = \(thread).id AND \(ThreadSummary.shownMessageCondition(alias: "shown"))) AS visibleMessageIDs
+        """
     }
 
     /// The inbox list query: threads with a message labelled `INBOX`, newest message first.
@@ -127,7 +137,8 @@ extension InboxThread: FetchableRecord {
     /// `WHERE isInInbox` scans every thread, archived ones too. With the comparison, SQLite walks
     /// `thread_on_isInInbox_lastMessageDate_id` backwards and needs no sort. A test asserts that plan.
     static let inboxSQL = """
-        SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread
+        SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread,
+               \(visibleMessageIDsSQL(thread: "thread"))
         FROM thread
         WHERE isInInbox = 1
         ORDER BY lastMessageDate DESC, id DESC
@@ -135,7 +146,7 @@ extension InboxThread: FetchableRecord {
 
     /// The inbox list. `MailStore.inbox` observes this query.
     static func fetchInbox(_ db: Database) throws -> [InboxThread] {
-        try InboxThread.fetchAll(db, sql: inboxSQL)
+        try InboxThread.fetchAll(db, sql: inboxSQL, arguments: StatementArguments(ThreadSummary.hiddenLabelIDs))
     }
 }
 

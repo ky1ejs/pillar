@@ -40,6 +40,8 @@ struct InboxView: View {
 
     private struct PressedRow {
         let route: ThreadRoute
+        let thread: InboxThread
+        let triage: ThreadTriageActions?
         let threads: [InboxThread]
         let syncNote: String?
         let offersGmailAccess: Bool
@@ -116,7 +118,14 @@ struct InboxView: View {
         let threads = pressedRow?.threads ?? mail.threads
         let syncNote = if let pressedRow { pressedRow.syncNote } else { mail.syncNote }
         let offersGmailAccess = pressedRow?.offersGmailAccess ?? mail.offersGmailAccess
+        let triage = if let pressedRow { pressedRow.triage } else { self.triage }
         return List {
+            if triage == nil, !threads.isEmpty {
+                Label("Archive and Trash are available once your account is ready.", systemImage: "info.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("inbox-triage-unavailable")
+            }
             if let error = syncNote {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
@@ -161,24 +170,26 @@ struct InboxView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier(ID.row(thread.id))
                 .accessibilityActions {
-                    if triage != nil {
-                        Button(RowAction.archive.title) { apply(.archive, to: route) }
-                        Button(RowAction.trash.title) { apply(.trash, to: route) }
+                    if let triage {
+                        Button(RowAction.archive.title) { apply(.archive, to: thread, using: triage) }
+                        Button(RowAction.trash.title) { apply(.trash, to: thread, using: triage) }
                     }
                 }
                 .overlay {
                     InboxRowTouch {
                         guard pressedRow == nil, selectedRoute == nil else { return false }
                         pressedRow = PressedRow(
-                            route: route, threads: threads, syncNote: syncNote, offersGmailAccess: offersGmailAccess)
+                            route: route, thread: thread, triage: triage, threads: threads,
+                            syncNote: syncNote, offersGmailAccess: offersGmailAccess)
                         #if DEBUG
                         FakeGmailServer.releaseHeldHistoryOnInboxTouch()
                         #endif
                         return true
                     } onSwipe: { offset in
-                        if triage != nil, pressedRow?.route == route { swipeOffset = offset }
+                        if let pressedRow, let triage = pressedRow.triage, triage == self.triage,
+                           pressedRow.route == route { swipeOffset = offset }
                     } onFinish: { result in
-                        guard pressedRow?.route == route else { return }
+                        guard let pressed = pressedRow, pressed.route == route else { return }
                         swipeOffset = 0
                         #if DEBUG
                         if result.isActivation, FakeGmailServer.holdsHistoryUntilInboxTouch {
@@ -191,7 +202,9 @@ struct InboxView: View {
                             selectedRoute = route
                         case .swipe(let offset):
                             pressedRow = nil
-                            apply(RowAction(offset: offset), to: route)
+                            if let triage = pressed.triage, triage == self.triage {
+                                apply(RowAction(offset: offset), to: pressed.thread, using: triage)
+                            }
                         case .cancelled:
                             pressedRow = nil
                         }
@@ -254,13 +267,12 @@ struct InboxView: View {
         .refreshable { await (onRefresh ?? mail.refresh)() }
     }
 
-    private func apply(_ action: RowAction, to route: ThreadRoute) {
-        guard let triage else { return }
+    private func apply(_ action: RowAction, to thread: InboxThread, using triage: ThreadTriageActions) {
         Task {
             do {
                 switch action {
-                case .archive: try await triage.archive(route.threadID)
-                case .trash: try await triage.moveToTrash(route.threadID)
+                case .archive: try await triage.archive(thread.id)
+                case .trash: try await triage.moveToTrash(thread.id, visibleMessageIDs: thread.visibleMessageIDs)
                 }
             } catch is CancellationError {
                 // The account changed while the action was pending.

@@ -283,7 +283,7 @@ final class AuthModel {
     /// and the session stays, in `signedInCantRefresh`; `resume()` reads again.
     private(set) var isWaitingForKeychain = false
     /// The account this session is for. From the kept record, or the first account seen.
-    @ObservationIgnored private var account: GoogleAccount?
+    private var account: GoogleAccount?
 
     var mailAccountID: String? { isSignedIn ? account?.userID : nil }
 
