@@ -192,7 +192,8 @@ func TestReturnRemovesRecreatedSnoozedLabel(t *testing.T) {
 	h.deliver("t1", "m1")
 	h.snooze("t1", start.Add(time.Hour))
 	h.step()
-	h.gmail.RenameLabel(h.snoozedLabel(), "Old Snoozed")
+	oldLabel := h.snoozedLabel()
+	h.gmail.RenameLabel(oldLabel, "Old Snoozed")
 	label, err := h.gmail.GmailClient().CreateLabel(context.Background(), Label)
 	if err != nil {
 		t.Fatal(err)
@@ -200,8 +201,9 @@ func TestReturnRemovesRecreatedSnoozedLabel(t *testing.T) {
 	h.app("t1", []string{label.ID}, nil)
 	h.advance(time.Hour)
 	h.step()
-	if !h.inInbox("m1") {
-		t.Errorf("labels = %v, want INBOX without %s", h.gmail.Labels("m1"), label.ID)
+	got := h.gmail.Labels("m1")
+	if !slices.Contains(got, "INBOX") || !slices.Contains(got, oldLabel) || slices.Contains(got, label.ID) {
+		t.Errorf("labels = %v, want INBOX and renamed %s without current %s", got, oldLabel, label.ID)
 	}
 }
 
