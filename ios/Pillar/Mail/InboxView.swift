@@ -278,11 +278,11 @@ struct InboxView: View {
         .safeAreaInset(edge: .bottom) {
             if let accountID, parkedArchives > 0 {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Some mail couldn’t be archived", systemImage: "exclamationmark.triangle")
+                    Label("Some mailbox edits couldn’t be synced", systemImage: "exclamationmark.triangle")
                     if archiveRetryError {
-                        Text("Couldn’t update the archive queue.")
+                        Text("Couldn’t update the mailbox edit queue.")
                     }
-                    Button("Retry Archives") {
+                    Button("Retry Mailbox Edits") {
                         do {
                             try mail.store.retryParkedArchives(accountID: accountID)
                             archiveRetryError = false

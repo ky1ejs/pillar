@@ -104,8 +104,9 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(archive.appears(within: 10))
         archive.tap()
 
-        let retry = app.buttons["Retry Archives"]
+        let retry = app.buttons["Retry Mailbox Edits"]
         XCTAssertTrue(retry.appears(within: 10))
+        XCTAssertTrue(app.staticTexts["Some mailbox edits couldn’t be synced"].exists)
         XCTAssertFalse(row.exists)
         XCTAssertTrue(element(app, "inbox-row-t-news").exists)
         screenshot(app, "archive-recovery")
