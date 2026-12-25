@@ -396,22 +396,57 @@ struct ComposeModelTests {
 
     /// PILLAR-204: Next goes to the next field that shows, for every combination of Cc, Bcc and the subject.
     @Test func nextSkipsTheHiddenFields() {
-        for cc in [true, false] { for bcc in [true, false] { for subject in [true, false] {
-            checkNext(cc: cc, bcc: bcc, subject: subject)
-        } } }
+        typealias F = ComposeModel.Field
+        // (cc, bcc, subject shown) -> where Next goes from To, Cc, Bcc and Subject.
+        let cases: [(Bool, Bool, Bool, F, F, F, F)] = [
+            (true, true, true, .cc, .bcc, .subject, .body),
+            (true, true, false, .cc, .bcc, .body, .body),
+            (true, false, true, .cc, .subject, .subject, .body),
+            (true, false, false, .cc, .body, .body, .body),
+            (false, true, true, .bcc, .bcc, .subject, .body),
+            (false, true, false, .bcc, .bcc, .body, .body),
+            (false, false, true, .subject, .subject, .subject, .body),
+            (false, false, false, .body, .body, .body, .body),
+        ]
+        for (cc, bcc, subject, fromTo, fromCc, fromBcc, fromSubject) in cases {
+            var showing: Set<F> = [.to, .body]
+            if cc { showing.insert(.cc) }
+            if bcc { showing.insert(.bcc) }
+            if subject { showing.insert(.subject) }
+            #expect(ComposeModel.nextField(after: .to, showing: showing) == fromTo)
+            if cc { #expect(ComposeModel.nextField(after: .cc, showing: showing) == fromCc) }
+            if bcc { #expect(ComposeModel.nextField(after: .bcc, showing: showing) == fromBcc) }
+            if subject { #expect(ComposeModel.nextField(after: .subject, showing: showing) == fromSubject) }
+            #expect(ComposeModel.nextField(after: .body, showing: showing) == .body)
+        }
     }
 
-    private func checkNext(cc: Bool, bcc: Bool, subject: Bool) {
-        var showing: Set<ComposeModel.Field> = [.to, .body]
-        if cc { showing.insert(.cc) }
-        if bcc { showing.insert(.bcc) }
-        if subject { showing.insert(.subject) }
-        let order: [ComposeModel.Field] = [.to, .cc, .bcc, .subject, .body]
-        for (index, field) in order.dropLast().enumerated() {
-            let expected = order[(index + 1)...].first { showing.contains($0) }
-            #expect(ComposeModel.nextField(after: field, showing: showing) == expected)
-        }
-        #expect(ComposeModel.nextField(after: .body, showing: showing) == .body)
+    /// PILLAR-204: Return in To moves on and keeps the text; a pasted list of lines keeps its addresses apart.
+    @Test func aLineBreakInToIsAReturnOnlyAtTheEnd() {
+        let typed = ComposeModel.recipientEdit("ada@example.com\n")
+        #expect(typed.text == "ada@example.com")
+        #expect(typed.submitted)
+        let pasted = ComposeModel.recipientEdit("ada@example.com\nbruno@example.com\ncleo@example.com")
+        #expect(pasted.text == "ada@example.com, bruno@example.com, cleo@example.com")
+        #expect(!pasted.submitted)
+        #expect(ComposeModel.entries(pasted.text) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
+        let between = ComposeModel.recipientEdit("ada@example.com\nbru")
+        #expect(between.text == "ada@example.com, bru")
+        #expect(!between.submitted)
+        let plain = ComposeModel.recipientEdit("ada@example.com")
+        #expect(plain.text == "ada@example.com")
+        #expect(!plain.submitted)
+    }
+
+    /// PILLAR-204: a kept draft of a new mail opens with no field chosen, as before; a new mail opens in To.
+    @Test func aKeptDraftOfANewMailOpensWithNoFieldChosen() throws {
+        let store = try MailStore.inMemory()
+        let draft = Draft(id: UUID())
+        let model = ComposeModel(
+            store: store, sender: FakeMailSender(), drafts: DraftStore.temporary(), cache: FakeAttachmentCache(),
+            draft: draft)
+        #expect(model.openingField == nil)
+        #expect(try self.model().openingField == .to)
     }
 
     /// PILLAR-204: with Cc and Bcc closed, Next in To goes to the subject, and from there to the message.

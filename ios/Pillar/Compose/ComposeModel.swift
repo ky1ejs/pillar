@@ -114,9 +114,11 @@ final class ComposeModel: Identifiable {
         draft: Draft? = nil, prefilled: Draft? = nil, pickFrom: (([SendAsAddress]) -> String?)? = nil
     ) {
         let isPrefilled = draft == nil && prefilled != nil
+        let kept = draft
         let draft = draft ?? prefilled ?? Draft(id: UUID())
         id = draft.id
         kind = draft.kind
+        isKeptDraft = kept != nil
         threading = draft.threading
         from = draft.from
         to = draft.to
@@ -150,13 +152,26 @@ final class ComposeModel: Identifiable {
         isOpening = false
     }
 
+    /// Whether this opened a kept draft, not a new mail.
+    let isKeptDraft: Bool
+
     /// Where the cursor starts: a reply's body, at its start above the quote; a forward's To, and a new mail's, ready
-    /// to be addressed.
+    /// to be addressed. A kept draft of a new mail opens with no field chosen, as it always has.
     var openingField: Field? {
         switch kind {
         case .reply, .replyAll: .body
-        case .forward, nil: .to
+        case .forward: .to
+        case nil: isKeptDraft ? nil : .to
         }
+    }
+
+    /// What a recipient field holds after an edit, and whether the edit was a press of Return (a line break at its
+    /// end). A line break inside the text, as a paste of one address a line brings, becomes a comma so the addresses
+    /// stay apart.
+    static func recipientEdit(_ text: String) -> (text: String, submitted: Bool) {
+        guard text.contains(where: \.isNewline) else { return (text, false) }
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        return (lines.filter { !$0.isEmpty }.joined(separator: ", "), text.last?.isNewline == true)
     }
 
     /// The field the Next key moves to from `field`: the next one in the order To, Cc, Bcc, Subject, Message that is in

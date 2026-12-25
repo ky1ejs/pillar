@@ -727,11 +727,14 @@ struct ComposeView: View {
             .submitLabel(.next)
             .onSubmit { moveToNextField(from: field) }
             // To wraps over lines (a vertical axis), where Return types a line break rather than submitting: take the
-            // break out and move on, as Next does in the other fields.
+            // break out and move on, as Next does in the other fields. A line break inside the text, from a paste,
+            // becomes a comma, so the addresses stay apart and the cursor stays.
             .onChange(of: text.wrappedValue) {
-                guard field == .to, text.wrappedValue.contains(where: \.isNewline) else { return }
-                text.wrappedValue.removeAll(where: \.isNewline)
-                moveToNextField(from: field)
+                guard field == .to else { return }
+                let edit = ComposeModel.recipientEdit(text.wrappedValue)
+                guard edit.text != text.wrappedValue else { return }
+                text.wrappedValue = edit.text
+                if edit.submitted { moveToNextField(from: field) }
             }
             .accessibilityIdentifier(id)
             .redactedMail()
