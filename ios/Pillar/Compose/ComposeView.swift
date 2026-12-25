@@ -19,6 +19,9 @@ struct ComposeView: View {
     @State private var bodySelection: TextSelection?
     /// The field names' column, which grows with the text size so "Subject" never wraps.
     @ScaledMetric(relativeTo: .body) private var labelWidth = 64
+    /// The least room the sending address keeps beside Cancel and Send: about a dozen characters at the text size,
+    /// enough for its start and its domain's end with the ellipsis between. With less, the bar puts it on its own line.
+    @ScaledMetric(relativeTo: .body) private var readableAddressWidth = 120
     @State private var importsFile = false
     @State private var picksPhotos = false
     @State private var photos: [PhotosPickerItem] = []
@@ -250,17 +253,42 @@ struct ComposeView: View {
     }
 
     /// Cancel, the sending address, Attach and Send, in a bar that never scrolls. The address takes whatever room
-    /// Cancel, Attach and Send leave, and truncates in the middle, so a long one never pushes them off the bar.
+    /// Cancel, Attach and Send leave, and truncates in the middle, so a long one never pushes them off the bar. When
+    /// that room can't show `readableAddressWidth` of it, as at accessibility text sizes, where the buttons alone
+    /// take most of the bar, the address moves to a line of its own under them, so the reader can still tell which
+    /// address the mail goes from without opening the menu (PILLAR-213).
     private var header: some View {
-        HStack {
-            leadingButton.fixedSize()
-            fromControl
-                .frame(maxWidth: .infinity)
-            attachMenu.fixedSize()
-            trailingButton.fixedSize()
+        ViewThatFits(in: .horizontal) {
+            // The whole address fits beside the buttons.
+            barOnOneLine(addressWidth: nil)
+            // Enough of the address to read, its start and its domain's end, fits beside them.
+            barOnOneLine(addressWidth: readableAddressWidth)
+            // Neither fits: Cancel, Attach and Send on one line, the address on the next, across the bar.
+            VStack(spacing: 8) {
+                HStack {
+                    leadingButton.fixedSize()
+                    Spacer(minLength: 0)
+                    attachMenu.fixedSize()
+                    trailingButton.fixedSize()
+                }
+                fromControl
+                    .frame(maxWidth: .infinity)
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
+    }
+
+    /// The bar on one line, with the address between Cancel and Attach. `addressWidth` is the least room the address
+    /// needs there, and nil asks for room for all of it: `ViewThatFits` takes this line only when that room is left.
+    private func barOnOneLine(addressWidth: CGFloat?) -> some View {
+        HStack {
+            leadingButton.fixedSize()
+            fromControl
+                .frame(minWidth: addressWidth, idealWidth: addressWidth, maxWidth: .infinity)
+            attachMenu.fixedSize()
+            trailingButton.fixedSize()
+        }
     }
 
     @ViewBuilder private var leadingButton: some View {

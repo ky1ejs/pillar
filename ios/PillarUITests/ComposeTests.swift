@@ -226,7 +226,8 @@ final class ComposeTests: XCTestCase {
     }
 
     /// FR-24: Send and Cancel stay on screen, with no scrolling, while the body is typed at larger text sizes:
-    /// Extra Extra Large, the slider's second step above the default, and an accessibility size. Each size is its own
+    /// Extra Extra Large, the slider's second step above the default, and an accessibility size, and the sending
+    /// address keeps enough room to read at each (PILLAR-213). Each size is its own
     /// launch, since UIKit reads the size from the launch arguments; the last is ended so later tests start at the
     /// default size.
     @MainActor
@@ -250,11 +251,24 @@ final class ComposeTests: XCTestCase {
             let cancel = app.buttons["compose-cancel"]
             let send = sendButton(app)
             XCTAssertTrue(cancel.exists && cancel.isHittable, "Cancel isn't on screen while typing at \(size)")
-            // The address sits between them and pushes neither off the bar.
             XCTAssertTrue(from.isHittable, "The address isn't on screen at \(size)")
-            XCTAssertLessThanOrEqual(cancel.frame.maxX, from.frame.minX + 1, "The address overlaps Cancel at \(size)")
-            XCTAssertLessThanOrEqual(from.frame.maxX, send.frame.minX + 1, "The address overlaps Send at \(size)")
-            XCTAssertLessThanOrEqual(send.frame.maxX, app.windows.firstMatch.frame.maxX, "Send is off the bar at \(size)")
+            let window = app.windows.firstMatch.frame
+            XCTAssertLessThanOrEqual(send.frame.maxX, window.maxX, "Send is off the bar at \(size)")
+            if size.contains("Accessibility") {
+                // PILLAR-213: beside the buttons the address had room for one character (`s… ⌄`). It is on its own
+                // line under Cancel and Send instead, across most of the bar, so its start and its domain's end show.
+                XCTAssertGreaterThanOrEqual(from.frame.minY, cancel.frame.maxY - 1,
+                                            "The address isn't under Cancel at \(size)")
+                XCTAssertGreaterThanOrEqual(from.frame.minY, send.frame.maxY - 1, "The address isn't under Send at \(size)")
+                XCTAssertGreaterThanOrEqual(from.frame.width, window.width * 0.75,
+                                            "The address has \(from.frame.width) pt of \(window.width) at \(size)")
+            } else {
+                // The address sits between them, on their line, and pushes neither off the bar.
+                XCTAssertLessThanOrEqual(cancel.frame.maxX, from.frame.minX + 1, "The address overlaps Cancel at \(size)")
+                XCTAssertLessThanOrEqual(from.frame.maxX, send.frame.minX + 1, "The address overlaps Send at \(size)")
+                XCTAssertGreaterThanOrEqual(from.frame.width, window.width / 3,
+                                            "The address has \(from.frame.width) pt of \(window.width) at \(size)")
+            }
             cancel.tap()
             let discard = app.buttons["Discard Draft"]
             XCTAssertTrue(discard.appears(within: 5), "Cancel didn't offer to discard the draft at \(size)")
