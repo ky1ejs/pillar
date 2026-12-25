@@ -62,6 +62,58 @@ struct RemoteImageCacheTests {
         #expect(attributes[.modificationDate] as? Date == originalDate)
     }
 
+    @Test func precedingMissesPreserveWarmAndPersistedLayoutHints() async throws {
+        let folder = folder
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = RemoteImageCache(folder: folder)
+        try await cache.store(bytes, mimeType: "image/png", at: a, generation: cache.generation)
+        try await cache.store(bytes, mimeType: "image/png", at: b, generation: cache.generation)
+        let misses = (0..<513).map { URL(string: "https://images.example.com/missing/\($0)")! }
+        let urls = misses + [a, b]
+        let warm = await cache.knownDimensions(for: urls, generation: cache.generation)
+        #expect(warm.count == 2)
+        #expect(warm[a]?.width == 1)
+        #expect(warm[b]?.width == 1)
+
+        let restarted = RemoteImageCache(folder: folder)
+        let cold = await restarted.knownDimensions(for: urls, generation: restarted.generation)
+        #expect(cold.count == 2)
+        #expect(cold[a]?.width == 1)
+        #expect(cold[b]?.width == 1)
+    }
+
+    @Test func restoresBothLargeLegacyImagesInTheFirstBatch() async throws {
+        let folder = folder
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = RemoteImageCache(folder: folder)
+        // A 24-bit, 2048 × 1536 BMP with zero-filled pixels. Each file is just over 9 MiB.
+        let header: [UInt8] = [
+            0x42, 0x4D, 0x36, 0, 0x90, 0, 0, 0, 0, 0, 54, 0, 0, 0,
+            40, 0, 0, 0, 0, 8, 0, 0, 0, 6, 0, 0, 1, 0, 24, 0,
+            0, 0, 0, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]
+        var bitmap = Data(header)
+        bitmap.append(Data(count: 2048 * 1536 * 3))
+        try await cache.store(bitmap, mimeType: "image/bmp", at: a, generation: cache.generation)
+        try await cache.store(bitmap, mimeType: "image/bmp", at: b, generation: cache.generation)
+        let attribute = "dev.kylejs.pillar.image-dimensions"
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        try #require(files.count == 2)
+        for file in files {
+            try #require(removexattr(file.path, attribute, 0) == 0)
+        }
+
+        let restarted = RemoteImageCache(folder: folder)
+        let hints = await restarted.knownDimensions(for: [a, b], generation: restarted.generation)
+        for url in [a, b] {
+            #expect(hints[url]?.width == 2048)
+            #expect(hints[url]?.height == 1536)
+        }
+        for file in files {
+            #expect(getxattr(file.path, attribute, nil, 0, 0, 0) > 0)
+        }
+    }
+
     /// FR-25: neither an oversized entry nor an HTTP URL or non-image response can become a cache entry.
     @Test func oversizedAndRefusedEntriesStayOffDisk() async throws {
         let folder = folder

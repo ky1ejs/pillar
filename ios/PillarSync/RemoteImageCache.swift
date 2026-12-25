@@ -48,9 +48,7 @@ public actor RemoteImageCache {
     }
 
     private static let dimensionAttribute = "dev.kylejs.pillar.image-dimensions"
-    private static let maximumLayoutLookups = 512
-    // Existing entries do not have the attribute. A single fetched image can be up to 10 MiB.
-    private static let legacyLayoutBytes = 16 * 1024 * 1024
+    private static let directoryLookupThreshold = 512
 
     private let folder: URL
     private let limit: Int
@@ -60,32 +58,30 @@ public actor RemoteImageCache {
     public nonisolated var generation: Int { state.withLock { $0.generation } }
 
     /// Read layout hints without marking an image as opened or waiting for its scheme request.
-    /// Bound cold lookups and the amount of older cache data decoded before first measurement.
+    /// On long pages, enumerate cache names once so misses do not generate individual disk lookups.
     public func knownDimensions(for urls: [URL], generation: Int) -> [URL: ImageDimensions] {
         guard generation == self.generation else { return [:] }
         var hints: [URL: ImageDimensions] = [:]
-        var seen: Set<URL> = []
-        var legacyBytesLeft = Self.legacyLayoutBytes
-        for url in urls where url.scheme?.lowercased() == "https" && seen.insert(url).inserted {
-            if seen.count > Self.maximumLayoutLookups { break }
+        var candidates: [(URL, String)] = []
+        for url in Set(urls) where url.scheme?.lowercased() == "https" {
             let key = Self.key(url)
             if let dimensions = state.withLock({ $0.dimensions[key] }) {
                 hints[url] = dimensions
-                continue
+            } else {
+                candidates.append((url, key))
             }
+        }
+        if candidates.count > Self.directoryLookupThreshold {
+            let names = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            candidates.removeAll { !names.contains($0.1 + ".image") }
+        }
+        for (url, key) in candidates {
             let location = file(key: key)
             if let dimensions = readHint(from: location) {
                 state.withLock { $0.remember(dimensions, for: key) }
                 hints[url] = dimensions
-                continue
-            }
-            // Recover hints from older files when the page's migration budget permits it.
-            guard legacyBytesLeft > 0,
-                  let size = try? location.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                  size <= legacyBytesLeft else { continue }
-            legacyBytesLeft -= size
-            if let entry = readEntry(from: location),
-               let dimensions = rememberDimensions(of: entry.data, key: key, location: location) {
+            } else if let dimensions = legacyDimensions(at: location) {
+                remember(dimensions, key: key, location: location)
                 hints[url] = dimensions
             }
         }
@@ -126,7 +122,11 @@ public actor RemoteImageCache {
     }
 
     private static func dimensions(of data: Data) -> ImageDimensions? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+        dimensions(in: data as CFData)
+    }
+
+    private static func dimensions(in data: CFData) -> ImageDimensions? {
+        guard let source = CGImageSourceCreateWithData(data, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
               let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return nil }
@@ -152,6 +152,11 @@ public actor RemoteImageCache {
     @discardableResult
     private func rememberDimensions(of data: Data, key: String, location: URL) -> ImageDimensions? {
         let dimensions = Self.dimensions(of: data)
+        remember(dimensions, key: key, location: location)
+        return dimensions
+    }
+
+    private func remember(_ dimensions: ImageDimensions?, key: String, location: URL) {
         state.withLock { $0.remember(dimensions, for: key) }
         if let dimensions {
             let bytes = Array("\(dimensions.width) \(dimensions.height)".utf8)
@@ -160,7 +165,18 @@ public actor RemoteImageCache {
                 _ = setxattr(location.path, Self.dimensionAttribute, $0.baseAddress, $0.count, 0, 0)
             }
         }
-        return dimensions
+    }
+
+    private func legacyDimensions(at location: URL) -> ImageDimensions? {
+        guard let count = try? location.resourceValues(forKeys: [.fileSizeKey]).fileSize, count <= limit,
+              let mapped = try? Data(contentsOf: location, options: [.alwaysMapped]) else { return nil }
+        return mapped.withUnsafeBytes { buffer in
+            guard let range = LegacyImageEntry(bytes: buffer).imageRange(),
+                  let data = CFDataCreateWithBytesNoCopy(
+                    kCFAllocatorDefault, buffer.bindMemory(to: UInt8.self).baseAddress?.advanced(by: range.lowerBound),
+                    range.count, kCFAllocatorNull) else { return nil }
+            return Self.dimensions(in: data)
+        }
     }
 
     public func image(at url: URL, generation: Int) -> (data: Data, mimeType: String)? {
@@ -224,5 +240,76 @@ public actor RemoteImageCache {
         if FileManager.default.fileExists(atPath: folder.path) {
             try FileManager.default.removeItem(at: folder)
         }
+    }
+}
+
+
+// The cache has always written a binary property list with two fields. Locate its image
+// bytes in a mapping without decoding the plist or copying the encoded image payload.
+private struct LegacyImageEntry {
+    let bytes: UnsafeRawBufferPointer
+
+    func imageRange() -> Range<Int>? {
+        let trailer = bytes.count - 32
+        guard trailer >= 8, bytes.prefix(8).elementsEqual("bplist00".utf8),
+              let table = integer(at: trailer + 24, width: 8, endingBefore: bytes.count),
+              table >= 8, table <= trailer,
+              let objectCount = integer(at: trailer + 8, width: 8, endingBefore: trailer + 16),
+              let root = integer(at: trailer + 16, width: 8, endingBefore: trailer + 24) else { return nil }
+        let offsetWidth = Int(bytes[trailer + 6])
+        let referenceWidth = Int(bytes[trailer + 7])
+        guard (1...8).contains(offsetWidth), (1...8).contains(referenceWidth),
+              objectCount <= (trailer - table) / offsetWidth else { return nil }
+
+        func objectOffset(_ index: Int) -> Int? {
+            guard index < objectCount,
+                  let offset = integer(at: table + index * offsetWidth, width: offsetWidth, endingBefore: trailer),
+                  offset >= 8, offset < table else { return nil }
+            return offset
+        }
+
+        guard let dictionary = objectOffset(root), bytes[dictionary] == 0xD2,
+              dictionary + 1 + 4 * referenceWidth <= table else { return nil }
+        var payload: Range<Int>?
+        var hasImageType = false
+        for field in 0..<2 {
+            guard let key = integer(at: dictionary + 1 + field * referenceWidth,
+                                    width: referenceWidth, endingBefore: table),
+                  let value = integer(at: dictionary + 1 + (field + 2) * referenceWidth,
+                                      width: referenceWidth, endingBefore: table),
+                  let keyOffset = objectOffset(key), let valueOffset = objectOffset(value),
+                  let keyRange = objectRange(at: keyOffset, type: 0x50, endingBefore: table) else { return nil }
+            if bytes[keyRange].elementsEqual("data".utf8) {
+                payload = objectRange(at: valueOffset, type: 0x40, endingBefore: table)
+            } else if bytes[keyRange].elementsEqual("mimeType".utf8),
+                      let mime = objectRange(at: valueOffset, type: 0x50, endingBefore: table) {
+                hasImageType = bytes[mime].starts(with: "image/".utf8)
+            }
+        }
+        return hasImageType ? payload : nil
+    }
+
+    private func objectRange(at offset: Int, type: UInt8, endingBefore end: Int) -> Range<Int>? {
+        let tag = bytes[offset]
+        guard tag & 0xF0 == type else { return nil }
+        var start = offset + 1
+        var count = Int(tag & 0x0F)
+        if count == 15 {
+            guard start < end else { return nil }
+            let sizeTag = bytes[start]
+            guard (0x10...0x13).contains(sizeTag) else { return nil }
+            let width = 1 << Int(sizeTag & 0x0F)
+            guard let size = integer(at: start + 1, width: width, endingBefore: end) else { return nil }
+            start += 1 + width
+            count = size
+        }
+        guard count <= end - start else { return nil }
+        return start..<(start + count)
+    }
+
+    private func integer(at offset: Int, width: Int, endingBefore end: Int) -> Int? {
+        guard offset <= end - width else { return nil }
+        let value = bytes[offset..<(offset + width)].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        return Int(exactly: value)
     }
 }
