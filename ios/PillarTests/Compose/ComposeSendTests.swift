@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 import PillarStore
-import PillarSync
+@testable import PillarSync
 import Testing
 @testable import Pillar
 
@@ -119,6 +119,7 @@ extension MailModelTests {
         FakeGmailServer.serve(.fixture)
         let engine = SyncEngine(client: client, store: store)
         try await engine.sync()
+        await engine.waitForOutgoingReplay()
         let parsed = try parse(try #require(FakeGmailServer.received.first))
         #expect(parsed.attachments == [
             RawMessage.Attachment(filename: "Café notes.txt", mimeType: "text/plain", data: notes),

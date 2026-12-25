@@ -619,6 +619,8 @@ public actor SyncEngine {
     public func cancel() {
         accountGeneration += 1
         outgoingReplayOwed = false
+        // Keep the worker registered while it settles its claim.
+        outgoingReplay?.cancel()
         outgoingWake?.task.cancel()
         outgoingWake = nil
         archiveWake?.cancel()
@@ -636,14 +638,12 @@ public actor SyncEngine {
     /// `CancellationError`. The store keeps the pages already applied, with the history id or full sync progress
     /// they stored. A `sync()` made after this starts a new pass, which continues from what the store holds. It also
     /// stops the pass that decodes stored mail again, which keeps the batches it stored (decision 0064), and the fetch
-    /// ahead of inline images, which starts no more fetches (decision 0071).
+    /// ahead of inline images, which starts no more fetches (decision 0071). Outgoing replay has its own lifetime.
     public func cancelSync() {
         cancelSync(reconcileArchives: true)
     }
 
     private func cancelSync(reconcileArchives: Bool) {
-        // Keep the worker registered while it settles a claim, so any replacement replay sees that result.
-        outgoingReplay?.cancel()
         sendAsRefresh?.task.cancel()
         redecode?.task.cancel()
         redecode = nil

@@ -349,7 +349,7 @@ struct MailSenderTests {
         #expect(try store.outgoingOutcome(draftID: Self.draftID) == .delivered)
     }
 
-    /// Holds the second token request through cancellation so the POST preflight sees the cancelled sync.
+    /// Holds the second token request just before the POST preflight.
     private actor HeldSendToken: AccessTokenProvider {
         let held = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         private var count = 0
@@ -372,7 +372,8 @@ struct MailSenderTests {
         }
     }
 
-    @Test func replacementSyncReplaysAfterTheCancelledWorkerRequeuesItsClaim() async throws {
+    @Test(arguments: [false, true])
+    func outgoingWakeSurvivesIncomingCancellationUntilAccountErasure(eraseAccount: Bool) async throws {
         let gmail = FakeGmail()
         gmail.goOffline()
         let store = try Self.store()
@@ -387,18 +388,20 @@ struct MailSenderTests {
         _ = await arrival.next()
         #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
 
-        await engine.cancelSync()
-        // The replacement can finish reading mail while the cancelled worker still owns the claim.
-        #expect(try await engine.sync() == .full)
-        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
+        if eraseAccount {
+            await engine.cancel()
+            try store.eraseAll()
+        } else {
+            await engine.cancelSync()
+        }
         #expect(gmail.received.isEmpty)
 
         await token.release()
         await engine.waitForOutgoingReplay()
-        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .delivered)
-        #expect(gmail.calls.filter { $0.path == "messages" }.count == 2)
-        #expect(gmail.calls.filter { $0.path == "messages/send" }.count == 1)
-        #expect(gmail.received.count == 1)
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == (eraseAccount ? nil : .delivered))
+        #expect(gmail.calls.filter { $0.path == "messages" }.count == 1)
+        #expect(gmail.calls.filter { $0.path == "messages/send" }.count == (eraseAccount ? 0 : 1))
+        #expect(gmail.received.count == (eraseAccount ? 0 : 1))
     }
 
     @Test func cancelledReplayAfterPostOnlyLooksForAReceipt() async throws {
@@ -415,7 +418,7 @@ struct MailSenderTests {
         await engine.outgoingQueued(at: .now, session: store.outgoingSessionMark())
         await sendResponse.arrived()
 
-        await engine.cancelSync()
+        await engine.cancel()
         await engine.waitForOutgoingReplay()
         #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
         #expect(gmail.received.count == 1)
