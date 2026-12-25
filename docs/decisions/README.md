@@ -30,7 +30,7 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0020](0020-merge-commits.md) | Pull requests merge with merge commits | 2026-12-11 |
 | [0021](0021-loop-defaults.md) | The loop's working defaults | 2026-12-11 |
 | [0022](0022-dependency-googlesignin-ios.md) | Dependency: GoogleSignIn-iOS | 2026-12-11 |
-| [0023](0023-dependency-bugger.md) | Dependency: Bugger 2.0.0 | 2026-12-11 |
+| [0023](0023-dependency-bugger.md) | Dependency: Bugger 2.0.0 (superseded by 0091) | 2026-12-11 |
 | [0024](0024-dependency-xcodegen.md) | Dependency: XcodeGen | 2026-12-11 |
 | [0025](0025-dependency-modernc-sqlite.md) | Dependency: modernc.org/sqlite | 2026-12-11 |
 | [0026](0026-swift-packages-bumped-by-hand.md) | Swift packages are bumped by hand, not by Dependabot | 2026-12-12 |
@@ -93,3 +93,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0085](0085-inbox-swipes-keep-the-touched-thread.md) | A swipe uses the existing inbox row touch recognizer to keep the thread it started on while sync reorders the inbox (PILLAR-164) | 2026-12-24 |
 | [0088](0088-queue-unsent-mail-and-reconcile-uncertain-delivery.md) | Queue definitely unsent mail for Gmail replay and use Sent receipts to reconcile ambiguous attempts (extends 0081) | 2026-12-25 |
 | [0089](0089-inbox-swipe-commit-follows-release-distance.md) | Inbox swipe commitment follows the release distance at 40% of the row width, and the departure animation runs independently of the durable queue (PILLAR-214, extends 0085) | 2026-12-25 |
+| [0091](0091-dependency-bugger-2-1-0.md) | Dependency: Bugger 2.1.0, with its app logs left off (supersedes 0023) | 2026-12-25 |

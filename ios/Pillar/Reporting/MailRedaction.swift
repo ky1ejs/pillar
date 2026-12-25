@@ -10,7 +10,7 @@ extension EnvironmentValues {
 extension View {
     /// Black in a bug report's screenshot (`buggerRedacted()`), except while `mailIsCovered`.
     ///
-    /// Bugger 2.0.0 paints every marked view that is in a window, without checking what covers it. A page sheet
+    /// Bugger 2.1.0 paints every marked view that is in a window, without checking what covers it. A page sheet
     /// leaves the inbox in the window under it, so the marks would black out the sheet instead. The app is
     /// iPhone-only and portrait-only, where a page sheet covers the mail below it.
     func redactedMail() -> some View {

@@ -13,7 +13,7 @@ import (
 
 // TestDocumentCoversTheAPI checks openapi.yaml against the endpoints the
 // service serves to the app (docs/service.md, "Endpoints"), with the statuses
-// each one answers. Bugger's report routes are not in it: Bugger 2.0.0 fixes
+// each one answers. Bugger's report routes are not in it: Bugger 2.1.0 fixes
 // their format.
 func TestDocumentCoversTheAPI(t *testing.T) {
 	doc, err := util.LoadSwagger("openapi.yaml")
