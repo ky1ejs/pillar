@@ -131,7 +131,10 @@ final class InboxTests: XCTestCase {
         for (id, right) in [("t-lunch", true), ("t-news", false), ("t-alias", true), ("t-garden", false)] {
             let row = element(app, "inbox-row-\(id)")
             XCTAssertTrue(row.exists, "A previous swipe removed \(id)")
-            swipe(row, right: right)
+            // Travel 36% of the row, which is over the new threshold and under the old one.
+            let start = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.32 : 0.68, dy: 0.5))
+            let end = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.68 : 0.32, dy: 0.5))
+            start.press(forDuration: 0, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
             XCTAssertTrue(row.disappears(within: 5), "First swipe did not remove \(id)")
             XCTAssertFalse(element(app, "thread-\(id)").exists, "The swipe opened \(id)")
             if id == "t-lunch" || id == "t-news" {
