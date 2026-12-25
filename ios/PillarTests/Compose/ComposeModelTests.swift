@@ -146,11 +146,13 @@ struct ComposeModelTests {
         let sender = HeldSender()
         let model = try model(sender: sender)
         fill(model)
+        let collapsed = model.toIsCollapsed
 
         let first = Task { await model.send() }
         for _ in 0..<100 where sender.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.status == .sending)
         #expect(model.isSending && !model.canSend && !model.isEditable)
+        #expect(model.toIsCollapsed == collapsed, "To changed shape as the send went out")
         await model.send()
         #expect(sender.calls == 1)
 

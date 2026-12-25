@@ -663,7 +663,8 @@ struct ComposeView: View {
         let name = Text(label)
             .foregroundStyle(Theme.textSecondary)
             .accessibilityHidden(true)
-        let input = TextField(label, text: text, prompt: Text(""))
+        // To grows to as many lines as its addresses need, so none is cut off the edge; Cc and Bcc stay one line.
+        let input = TextField(label, text: text, prompt: Text(""), axis: field == .to ? .vertical : .horizontal)
             .keyboardType(.emailAddress)
             .textContentType(.emailAddress)
             .textInputAutocapitalization(.never)

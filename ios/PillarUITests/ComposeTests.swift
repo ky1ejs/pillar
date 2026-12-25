@@ -581,14 +581,17 @@ final class ComposeTests: XCTestCase {
         XCTAssertEqual(summary.label, "To")
         XCTAssertEqual(summary.value as? String, "ada@example.com, bruno@example.com, cleo@example.com")
         XCTAssertEqual(summary.elementType, .button)
-        XCTAssertFalse(app.textFields["compose-to"].exists, "To's field showed beside its summary")
+        XCTAssertFalse(element(app, "compose-to").exists, "To's field showed beside its summary")
         screenshot(app, "to-collapsed")
 
         summary.tap()
-        let to = app.textFields["compose-to"]
+        let to = app.textFields["compose-to"].exists ? app.textFields["compose-to"] : app.textViews["compose-to"]
         XCTAssertTrue(to.appears(within: 5), "A tap on the summary didn't expand To")
         let value = to.value as? String
         XCTAssertEqual(value, all)
+        // Every address is on screen in full: the field grew past one line (the subject's) rather than scrolling.
+        let oneLine = app.textFields["compose-subject"].frame.height
+        XCTAssertGreaterThan(to.frame.height, oneLine * 1.5, "To stayed one line and cut its addresses off")
         XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The cursor isn't in To")
         XCTAssertFalse(summary.exists)
         screenshot(app, "to-expanded")
@@ -606,7 +609,7 @@ final class ComposeTests: XCTestCase {
         openCompose(app)
         type(app, "ada@example.com, oops", into: "compose-to")
         type(app, "Spring fair", into: "compose-subject")
-        XCTAssertTrue(app.textFields["compose-to"].exists, "To collapsed over an entry that isn't an address")
+        XCTAssertTrue(element(app, "compose-to").exists, "To collapsed over an entry that isn't an address")
         XCTAssertTrue(element(app, "compose-invalid-to").exists, "No error line")
         XCTAssertFalse(app.buttons["compose-to-summary"].exists)
         discardCompose(app)

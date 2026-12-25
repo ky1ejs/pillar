@@ -205,14 +205,15 @@ final class ComposeModel: Identifiable {
     /// The field with the cursor, as the sheet last reported it to `focusMoved(to:)`.
     private(set) var focused: Field?
 
-    /// Whether the sheet shows `field`'s row. To, the subject and the message always show. A row with the cursor
-    /// always shows, whatever the Cc/Bcc control says, so it never disappears from under the cursor. Otherwise Cc
-    /// and Bcc show as `staysWithoutCursor(_:)` says.
+    /// Whether the sheet shows `field`'s row. To and the message always show, and so does the subject, except that a
+    /// reply's hides while To is collapsed (`showsSubjectWithoutCursor`). A row with the cursor always shows,
+    /// whatever the Cc/Bcc control says, so it never disappears from under the cursor. Otherwise `staysWithoutCursor(_:)`
+    /// says.
     func isShown(_ field: Field) -> Bool {
         field == focused || staysWithoutCursor(field)
     }
 
-    /// Whether `field`'s row shows once the cursor is elsewhere. Cc and Bcc show while they are open, and a field
+    /// Whether `field`'s row shows once the cursor is elsewhere. A reply's subject shows only with To expanded. Cc and Bcc show while they are open, and a field
     /// with an entry that isn't an address shows whatever the control says, so its "Not an address" line is never
     /// hidden. While the fields can't change (`isEditable`), the control can't be tapped either, so a filled Cc or
     /// Bcc shows, read-only, and the reader can see who the mail went to. The Cc/Bcc control moves the cursor out of a
@@ -253,10 +254,21 @@ final class ComposeModel: Identifiable {
 
     /// Whether To shows as its summary rather than its field: it has a recipient, every entry is an address, and the
     /// cursor is in no recipient field and the reader hasn't tapped the summary. A To with an entry that isn't an
-    /// address stays expanded, with its error line, and so does one the mail can no longer change.
+    /// address stays expanded, with its error line, and so does one the mail can no longer change for good. A send
+    /// under way (`.sending`) keeps the collapse, so the rows don't jump as it goes out.
     var toIsCollapsed: Bool {
-        guard isEditable, !expandsTo, !Self.entries(to).isEmpty, Self.invalidEntries(to).isEmpty else { return false }
+        guard !mailIsFixed, !expandsTo, !Self.entries(to).isEmpty, Self.invalidEntries(to).isEmpty else { return false }
         return focused != .to && focused != .cc && focused != .bcc
+    }
+
+    /// Whether the mail can no longer change for good: closed, or sent or possibly sent. Not while a send is out,
+    /// which may still fail and give the fields back.
+    private var mailIsFixed: Bool {
+        if isClosed { return true }
+        return switch status {
+        case .unconfirmed, .queued, .sentFromAnother, .sent: true
+        case .editing, .failed, .sending: false
+        }
     }
 
     /// The summary's tap: expands To into its field, with every address in full.
