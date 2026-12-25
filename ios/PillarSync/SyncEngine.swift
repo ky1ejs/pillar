@@ -243,11 +243,13 @@ public actor SyncEngine {
                             let ids = schedules.returnTimes.keys.sorted()
                             let cached = Set(try store.threadRows(ids: ids).map(\.id))
                             let missing = ids.filter { !cached.contains($0) }
-                            if !missing.isEmpty {
+                            // If mail changed while Gmail answered, fetch again rather than publishing stale labels.
+                            for _ in 0..<3 where !missing.isEmpty {
+                                try Task.checkCancellation()
                                 let mark = store.writeMark()
                                 let threads = try await fetchThreads(missing, format: .full)
                                 try Task.checkCancellation()
-                                _ = try store.apply(replacing(threads), ifNothingWrittenSince: mark)
+                                if try store.apply(replacing(threads), ifNothingWrittenSince: mark) { break }
                             }
                         }
                     } catch {

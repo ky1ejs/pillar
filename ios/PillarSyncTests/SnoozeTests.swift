@@ -136,6 +136,8 @@ struct SnoozeTests {
         let gmail = FakeGmail()
         gmail.add("m1", thread: "t1", minutes: 1, labels: [])
         gmail.add("m2", thread: "t2", minutes: 2, labels: [])
+        gmail.add("m3", thread: "t3", minutes: 3)
+        let hydration = gmail.hold("threads/t1")
         let store = try MailStore.inMemory()
         let service = FixtureSnoozeService()
         let now = Date(timeIntervalSince1970: 1_900_000_000)
@@ -146,7 +148,13 @@ struct SnoozeTests {
 
         await service.setSchedules(["t1": first, "t2": first])
         try await engine.sync()
+        await hydration.arrived()
+        #expect(try store.threadRows(ids: ["t1"]).isEmpty)
+        try await engine.archive(threadID: "t3", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        hydration.open()
         await engine.waitForSnoozeDelivery()
+        #expect(try store.inboxStates(threadIDs: ["t3"]) == ["t3": false])
         #expect(try store.threadRows(ids: ["t1", "t2"]).count == 2)
         #expect(try store.snoozeServiceIntents(accountID: "fixture").map(\.returnAt) == [first, first])
 
