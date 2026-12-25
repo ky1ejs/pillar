@@ -34,7 +34,7 @@ struct UITestScenariosTests {
         #expect(UITestScenarios.quitName == "dev.kylejs.pillar.ui-tests.quit")
         #expect(UITestScenarios.gmailModes.sorted() == [
             "api-disabled", "archive-refused-once", "archived", "arriving", "arriving-held", "empty", "fixture", "held",
-            "history-failure-held", "inherited-sender-name", "odd-mail", "offline", "reordering-held",
+            "history-failure-held", "inherited-sender-name", "long-address", "odd-mail", "offline", "reordering-held",
             "scope-insufficient", "scrolling",
         ])
         #expect(UITestScenarios.arguments(for: "signed-in.ok.arriving-held") == [

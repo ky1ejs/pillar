@@ -532,7 +532,6 @@ extension MailModelTests {
 
         FakeGmailServer.serve(.fixture)
         let again = mail.compose(kept)
-        #expect(again.title == "Reply All")
         await again.send()
         #expect(again.status == .sent)
         let sent = try #require(FakeGmailServer.lastSent)

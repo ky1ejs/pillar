@@ -149,16 +149,6 @@ final class ComposeModel: Identifiable {
         isOpening = false
     }
 
-    /// The sheet's title.
-    var title: String {
-        switch kind {
-        case nil: "New Mail"
-        case .reply: "Reply"
-        case .replyAll: "Reply All"
-        case .forward: "Forward"
-        }
-    }
-
     /// Where the cursor starts: a reply's body, at its start above the quote; a forward's To. A new mail opens with
     /// no field chosen.
     var openingField: Field? {
@@ -177,7 +167,17 @@ final class ComposeModel: Identifiable {
         }
     }
 
-    /// How an address shows in the From row: `Name <address>`, or the address alone.
+    /// What the bar shows for the sending address, and what VoiceOver reads as its value: the picked address, the only
+    /// one, or that there is none.
+    var fromText: String {
+        switch fromChoice {
+        case .none: "No address yet"
+        case .single(let address): address.address
+        case .menu: from ?? ""
+        }
+    }
+
+    /// How an address shows in the From menu: `Name <address>`, or the address alone.
     static func label(_ address: SendAsAddress) -> String {
         let name = address.displayName.trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? address.address : "\(name) <\(address.address)>"
