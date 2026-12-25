@@ -712,6 +712,31 @@ struct FullSyncProgressTests {
 
 @Suite(.timeLimit(.minutes(1)))
 struct ArchiveOutboxTests {
+    @Test(arguments: ["archive", "trash", "label"])
+    func mailboxEditRecoveryCountsAndRetriesEveryKind(kind: String) async throws {
+        let store = try MailStore.inMemory()
+        let accountID = "fixture"
+        try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))
+        let queued: String?
+        switch kind {
+        case "archive": queued = try store.archive(threadID: "t1", accountID: accountID)
+        case "trash": queued = try store.trash(threadID: "t1", accountID: accountID)
+        default:
+            queued = try store.setLabel(threadID: "t1", accountID: accountID, labelID: "Label_1", add: true)
+        }
+        let id = try #require(queued)
+        try store.recordArchiveFailure(ids: [id], accountID: accountID, retryAt: nil)
+        var count = MailStore.parkedArchiveCount(accountID: accountID).values(in: store.reader).makeAsyncIterator()
+        #expect(try await nextValue(&count, where: { $0 == 1 }) == 1)
+
+        // This is the inbox banner's shared retry action, including Trash and label-only edits.
+        try store.retryParkedArchives(accountID: accountID)
+        #expect(try await nextValue(&count, where: { $0 == 0 }) == 0)
+        let retried = try #require(try store.pendingArchives(accountID: accountID).first)
+        #expect(retried.id == id)
+        #expect(!retried.isParked && retried.attempts == 0 && retried.retryAt == nil)
+    }
+
     @Test func unavailableStoreRejectsTrashAndLabelEdits() throws {
         let store = try MailStore.inMemory(isUnavailableFallback: true)
         try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))
