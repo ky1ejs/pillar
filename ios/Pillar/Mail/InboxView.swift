@@ -54,6 +54,7 @@ struct InboxView: View {
         let id = UUID()
         let thread: InboxThread
         let index: Int
+        let width: CGFloat
         var offset: CGFloat
         var height: CGFloat
     }
@@ -158,6 +159,7 @@ struct InboxView: View {
                 let pressed = pressedRow?.route == route
                 let offset = departing?.offset ?? (pressed ? swipeOffset : 0)
                 let armed = departing != nil || (pressed && swipeArmed)
+                let reachedEdge = departing.map { abs($0.offset) >= $0.width } ?? false
                 Button { selectedRoute = route } label: {
                     HStack(spacing: 8) {
                         // Black in a bug report's screenshot: senders, subject and snippet are mail.
@@ -175,6 +177,7 @@ struct InboxView: View {
                     .background {
                         if offset != 0 {
                             swipeBackground(offset: offset, armed: armed)
+                                .opacity(reachedEdge ? 0 : 1)
                         }
                     }
                     .frame(height: departing?.height)
@@ -240,6 +243,7 @@ struct InboxView: View {
         .accessibilityValue(launchToInbox + inboxTouchRelease)
         #endif
         .onAppear(perform: markLaunch)
+        .onChange(of: dismissal?.id) { animateDismissal() }
         .onChange(of: mail.threads.isEmpty) { markLaunch() }
         .onDisappear {
             pressedRow = nil
@@ -331,13 +335,18 @@ struct InboxView: View {
         if offset < 0, let live = mail.threads.first(where: { $0.id == pressed.thread.id }),
            !live.visibleMessageIDs.isSubset(of: pressed.thread.visibleMessageIDs) { return }
 
-        let departing = SwipeDismissal(thread: pressed.thread, index: index, offset: offset, height: size.height)
-        dismissal = departing
-        withAnimation(.easeOut(duration: 0.18), completionCriteria: .logicallyComplete) {
-            dismissal?.offset = offset > 0 ? size.width : -size.width
+        dismissal = SwipeDismissal(
+            thread: pressed.thread, index: index, width: size.width, offset: offset, height: size.height)
+    }
+
+    private func animateDismissal() {
+        guard let departing = dismissal else { return }
+        // Start after the retained row has rendered at the release offset.
+        withAnimation(.easeOut(duration: 0.18), completionCriteria: .removed) {
+            dismissal?.offset = departing.offset > 0 ? departing.width : -departing.width
         } completion: {
             guard dismissal?.id == departing.id else { return }
-            withAnimation(.easeInOut(duration: 0.19), completionCriteria: .logicallyComplete) {
+            withAnimation(.easeInOut(duration: 0.19), completionCriteria: .removed) {
                 dismissal?.height = 0
             } completion: {
                 if dismissal?.id == departing.id { dismissal = nil }
