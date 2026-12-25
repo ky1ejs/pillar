@@ -220,9 +220,7 @@ public actor SyncEngine {
                 // Leave a thread's later intent queued if its first pending edit needs replay.
                 var seen = Set<String>()
                 let ready = pending.filter { seen.insert($0.threadID).inserted && ids.contains($0.id) }
-                // If an earlier edit blocks any part of the action, replay the whole action in queue order.
-                let queuedCount = pending.count { ids.contains($0.id) }
-                guard ready.count == queuedCount else { continue }
+                guard !ready.isEmpty else { continue }
                 try await deliverArchives(ready, accountID: account)
             } catch {
                 if !Task.isCancelled {
@@ -504,8 +502,11 @@ public actor SyncEngine {
         }
     }
 
-    private func deliverBatchTrash(_ edits: [QueuedArchive], accountID: String) async throws {
+    private func deliverBatchTrash(
+        _ edits: [QueuedArchive], accountID: String, missingFrom: Set<String>? = nil, archiveOnly: Bool = false
+    ) async throws {
         let threads = try await fetchThreads(edits.map(\.threadID), format: .metadata)
+        try Task.checkCancellation()
         let messagesByThread = Dictionary(uniqueKeysWithValues: threads)
         var trash: [QueuedArchive] = []
         var trashIDs: [String] = []
@@ -514,7 +515,7 @@ public actor SyncEngine {
         for edit in edits {
             let messages = (messagesByThread[edit.threadID] ?? nil)?.messages ?? []
             let targets = trashTargets(edit, messages: messages)
-            if targets.hasNewerReply {
+            if archiveOnly || targets.hasNewerReply {
                 archive.append(edit)
                 archiveIDs += targets.ids
             } else {
@@ -522,13 +523,19 @@ public actor SyncEngine {
                 trashIDs += targets.ids
             }
         }
-        if !trash.isEmpty {
-            try await client.batchModify(messageIDs: trashIDs, addLabelIDs: [Label.trashID], removeLabelIDs: [Label.inboxID])
-            try markDelivered(trash, accountID: accountID)
+        if let missingFrom, missingFrom.isSubset(of: Set(trashIDs + archiveIDs)) {
+            // A refusal without a disappeared target must follow the ordinary failure policy.
+            throw GmailError.notFound
         }
-        if !archive.isEmpty {
-            try await client.batchModify(messageIDs: archiveIDs, addLabelIDs: [], removeLabelIDs: [Label.inboxID])
-            try markDelivered(archive, accountID: accountID)
+        for (receipts, ids, addsTrash) in [(trash, trashIDs, true), (archive, archiveIDs, false)] where !receipts.isEmpty {
+            do {
+                try await client.batchModify(messageIDs: ids, addLabelIDs: addsTrash ? [Label.trashID] : [],
+                                             removeLabelIDs: [Label.inboxID])
+                try markDelivered(receipts, accountID: accountID)
+            } catch GmailError.notFound {
+                // Retry only this partition. A fresh read can also reveal a newer reply.
+                try await deliverBatchTrash(receipts, accountID: accountID, missingFrom: Set(ids), archiveOnly: !addsTrash)
+            }
         }
     }
 

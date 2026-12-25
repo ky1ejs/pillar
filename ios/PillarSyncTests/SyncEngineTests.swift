@@ -117,6 +117,45 @@ struct SyncEngineTests {
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
     }
 
+    @Test func bulkArchiveDeliversReadyThreadsWithoutWaitingForAParkedPredecessor() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        let path = "messages/batchModify"
+        gmail.fail(path, with: [400])
+        try await engine.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_1", add: true)
+        await engine.waitForArchiveDelivery()
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.isParked) == [true])
+
+        gmail.clearCalls()
+        try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: .archive)
+        await engine.waitForArchiveDelivery()
+
+        try expectBatch(gmail, ids: ["m2"], adding: [], removing: [Label.inboxID])
+        #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == true)
+        #expect(gmail.labels(inThread: "t2")["m2"]?.contains(Label.inboxID) == false)
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.threadID) == ["t1", "t1"])
+    }
+
+    @Test(arguments: [false, true])
+    func bulkTrashRetriesSurvivorsWhenATargetVanishes(newerReply: Bool) async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        if newerReply { gmail.add("new-reply", thread: "t1", minutes: 60) }
+        let path = "messages/batchModify"
+        gmail.fail(path, with: [404])
+        gmail.onCall(path) { gmail.delete("m1") }
+
+        try await engine.bulkEdit(threadIDs: ["t1"], accountID: "fixture", edit: .trash)
+        await engine.waitForArchiveDelivery()
+
+        #expect(calls(gmail, path) == 2)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        let labels = gmail.labels(inThread: "t1")
+        #expect(labels["m1"] == nil)
+        #expect(labels["m1b"]?.contains(Label.trashID) == !newerReply)
+        if newerReply { #expect(labels["new-reply"] == [Label.inboxID, Label.unreadID]) }
+    }
+
     @Test func bulkTrashReplayPreservesNewerRepliesAndSettlesOnlySuccessfulReceipts() async throws {
         let (gmail, store, _) = setUp()
         let clock = Mutex(Date(timeIntervalSince1970: 100))

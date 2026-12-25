@@ -129,7 +129,7 @@ struct InboxView: View {
         .redactNativeSearch(inProgress: search.isActive)
         .navigationTitle("Inbox")
         .toolbar {
-            if triage != nil, !search.isActive, isSelecting || !mail.threads.isEmpty {
+            if accountID != nil, triage != nil, !search.isActive, isSelecting || !mail.threads.isEmpty {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(isSelecting ? "Done" : "Select") {
                         if isSelecting {
@@ -142,7 +142,7 @@ struct InboxView: View {
                     .disabled(isApplyingEdit)
                 }
             }
-            if isSelecting {
+            if accountID != nil, triage != nil, isSelecting {
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button("Archive", systemImage: "archivebox") { apply(.archive) }
                         .disabled(selectedIDs.isEmpty || isApplyingEdit)
@@ -156,6 +156,7 @@ struct InboxView: View {
                 }
             }
         }
+        .onChange(of: accountID) { if isSelecting { endSelection() } }
         .onChange(of: search.isActive) { if search.isActive { endSelection() } }
         .onChange(of: mail.threads) {
             guard isSelecting else { return }
@@ -204,7 +205,7 @@ struct InboxView: View {
             ForEach(threads) { thread in
                 let route = ThreadRoute(threadID: thread.id)
                 let departing = departures.first { $0.thread.id == thread.id }
-                let pressed = pressedRow?.route == route
+                let pressed = !isSelecting && pressedRow?.route == route
                 let offset = departing?.offset ?? (pressed ? swipeOffset : 0)
                 let armed = departing != nil || (pressed && swipeArmed)
                 let reachedEdge = departing.map { abs($0.offset) >= $0.width } ?? false
@@ -524,7 +525,8 @@ struct InboxView: View {
     }
 
     private func apply(_ edit: BulkMailboxEdit) {
-        guard let accountID = triage?.auth.mailAccountID, !selectedIDs.isEmpty, !isApplyingEdit else { return }
+        guard isSelecting, let accountID, accountID == triage?.auth.mailAccountID,
+              !selectedIDs.isEmpty, !isApplyingEdit else { return }
         let ids = selectedIDs
         isApplyingEdit = true
         Task {

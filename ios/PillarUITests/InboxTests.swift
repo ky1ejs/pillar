@@ -533,6 +533,10 @@ final class InboxTests: XCTestCase {
         let release = element(app, "root-view").value as? String ?? ""
         XCTAssertTrue(release.contains(";release-order=t-alias,t-new,t-lunch,"))
         XCTAssertTrue(news.appears(within: 10))
+        for right in [false, true] {
+            swipe(fair, right: right)
+            XCTAssertTrue(fair.exists, "A row swipe dispatched an edit during bulk selection")
+        }
         news.tap()
         screenshot(app, "bulk-inbox-selected")
 
@@ -767,6 +771,9 @@ final class InboxTests: XCTestCase {
         // No sync starts before the restore answers, so nothing says Gmail can't be reached.
         XCTAssertFalse(element(app, "inbox-sync-error").appears(within: 3))
         XCTAssertTrue(element(app, "inbox-triage-unavailable").exists)
+        for action in ["inbox-select", "inbox-bulk-archive", "inbox-bulk-trash", "inbox-bulk-labels"] {
+            XCTAssertFalse(element(app, action).exists, "Bulk triage was available before account restoration")
+        }
         for right in [false, true] {
             swipe(row, right: right)
             XCTAssertTrue(row.exists, "Triage changed the cached inbox while account restoration was held")
