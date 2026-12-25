@@ -152,7 +152,7 @@ final class InboxTests: XCTestCase {
         defer { app.terminate() }
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
 
-        for (id, nextID, right) in [("t-lunch", "t-news", true), ("t-news", "t-alias", false)] {
+        for (id, nextID, right) in [("t-lunch", "t-alias", true), ("t-alias", "t-news", false)] {
             let row = element(app, "inbox-row-\(id)")
             let next = element(app, "inbox-row-\(nextID)")
             XCTAssertTrue(row.appears(within: 10))
