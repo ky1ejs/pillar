@@ -755,7 +755,7 @@ struct ArchiveOutboxTests {
 
         #expect(try store.reconcileArchive(id: latestID, accountID: "fixture", with: remote,
                                            ifNothingWrittenSince: store.writeMark()))
-        #expect(try store.deliveredArchives().map(\.id) == [otherID, newerID])
+        #expect(try store.archivesAwaitingReconciliation().map(\.id) == [otherID, newerID])
         #expect(try store.pendingArchives(accountID: "fixture").map(\.id) == [pendingID])
         let labels = try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db).first?.labelIDs }
         #expect(labels?.contains("Label_1") == false)
@@ -968,7 +968,7 @@ struct ArchiveOutboxTests {
             deliveredID = try #require(try store.archive(threadID: "t1", accountID: accountID))
             try store.markArchivesDelivered(ids: [deliveredID], accountID: accountID)
             try store.archive(threadID: "t2", accountID: accountID)
-            #expect(try store.deliveredArchives().map(\.id) == [deliveredID])
+            #expect(try store.archivesAwaitingReconciliation().map(\.id) == [deliveredID])
             #expect(try store.pendingArchives(accountID: accountID).map(\.messageIDs) == [["m2"]])
             #expect(try store.pendingArchives(accountID: nextAccountID).isEmpty)
             try store.eraseAll()
@@ -976,7 +976,7 @@ struct ArchiveOutboxTests {
 
         let reopened = try MailStore(url: url)
         #expect(try reopened.pendingArchives(accountID: accountID).isEmpty)
-        #expect(try reopened.deliveredArchives().isEmpty)
+        #expect(try reopened.archivesAwaitingReconciliation().isEmpty)
         #expect(try reopened.threadRows(ids: ["t1", "t2"]).isEmpty)
         #expect(try reopened.historyID() == nil)
         #expect(try reopened.fullSyncProgress() == nil)

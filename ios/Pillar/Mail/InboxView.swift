@@ -1,3 +1,4 @@
+import GRDB
 import PillarStore
 import SwiftUI
 import UIKit
@@ -16,6 +17,9 @@ struct ThreadRoute: Hashable {
 /// (`SearchResultsView`).
 struct InboxView: View {
     let mail: MailModel
+    var accountID: String?
+    @State private var parkedArchives = 0
+    @State private var archiveRetryError = false
     /// What a pull to refresh runs, when not a plain sync.
     var onRefresh: (() async -> Void)?
     /// Asks Google again for access to Gmail, then syncs. The inbox offers it when the last sync failed for want
@@ -158,6 +162,41 @@ struct InboxView: View {
         .onChange(of: mail.threads.isEmpty) { markLaunch() }
         .onDisappear { pressedRow = nil }
         .overlay { if pressedRow == nil { placeholder } }
+        .safeAreaInset(edge: .bottom) {
+            if let accountID, parkedArchives > 0 {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Some mail couldn’t be archived", systemImage: "exclamationmark.triangle")
+                    if archiveRetryError {
+                        Text("Couldn’t update the archive queue.")
+                    }
+                    Button("Retry Archives") {
+                        do {
+                            try mail.store.retryParkedArchives(accountID: accountID)
+                            archiveRetryError = false
+                            Task { await (onRefresh ?? mail.refresh)() }
+                        } catch {
+                            archiveRetryError = true
+                        }
+                    }
+                }
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+                .background(.regularMaterial)
+            }
+        }
+        .task(id: accountID) {
+            parkedArchives = 0
+            archiveRetryError = false
+            guard let accountID else { return }
+            do {
+                for try await count in MailStore.parkedArchiveCount(accountID: accountID).values(in: mail.store.reader) {
+                    parkedArchives = count
+                }
+            } catch {
+                // A later inbox appearance restarts the observation.
+            }
+        }
         .refreshable { await (onRefresh ?? mail.refresh)() }
     }
 

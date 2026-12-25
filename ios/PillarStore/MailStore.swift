@@ -320,7 +320,8 @@ public final class MailStore: Sendable {
     /// queues nothing.
     @discardableResult
     public func archive(threadID: String, accountID: String) throws -> String? {
-        try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: Label.inboxID, add: false)
+        guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
+        return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: Label.inboxID, add: false)
     }
 
     /// Moves the currently visible messages to Trash locally and queues them for delivery.
@@ -352,7 +353,7 @@ public final class MailStore: Sendable {
             if labelID == Label.inboxID, add {
                 let archived = try Set(String.fetchAll(db, sql: """
                     SELECT json_each.value FROM \(Schema.Table.outbox), json_each(messageIds)
-                    WHERE accountId = ? AND threadId = ? AND kind IN ('archive', 'deliveredArchive')
+                    WHERE accountId = ? AND threadId = ? AND kind IN ('archive', 'deliveredArchive', 'retiredArchive')
                       AND triageLabel = ? AND triageAdd = 0
                     """, arguments: [accountID, threadID, labelID]))
                 let restoring = targets.filter { archived.contains($0) }
@@ -436,14 +437,18 @@ public final class MailStore: Sendable {
     private static func queuedArchive(_ row: Row) throws -> QueuedArchive {
         QueuedArchive(id: row["id"], threadID: row["threadId"], messageIDs: try decodeTargets(row),
                       labelID: row["triageLabel"], addsLabel: row["triageAdd"],
-                      trashSnapshotDate: row["trashSnapshotDate"])
+                      trashSnapshotDate: row["trashSnapshotDate"], attempts: row["archiveAttempts"],
+                      retryAt: (row["archiveRetryAt"] as Double?).map(Date.init(timeIntervalSince1970:)),
+                      isParked: row["archiveParked"])
     }
 
     /// The current account's pending mailbox edits in enqueue order, oldest first.
     public func pendingArchives(accountID: String) throws -> [QueuedArchive] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT id, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate FROM \(Schema.Table.outbox)
+                SELECT id, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate,
+                       archiveAttempts, archiveRetryAt, archiveParked
+                FROM \(Schema.Table.outbox)
                 WHERE accountId = ? AND kind = 'archive' ORDER BY sequence
                 """, arguments: [accountID]).map(Self.queuedArchive)
         }
@@ -456,10 +461,56 @@ public final class MailStore: Sendable {
                 let row = try Row.fetchOne(db, sql: """
                     UPDATE \(Schema.Table.outbox) SET triageStarted = 1
                     WHERE id = ? AND accountId = ? AND kind = 'archive'
-                    RETURNING id, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate
+                    RETURNING id, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate,
+                              archiveAttempts, archiveRetryAt, archiveParked
                     """, arguments: [id, accountID])
                 return try row.map(Self.queuedArchive)
             }
+        }
+    }
+
+    /// Records the disposition of a failed attempt without changing its optimistic inbox overlay.
+    public func recordArchiveFailure(
+        ids: [String], accountID: String, retryAt: Date?
+    ) throws {
+        try writer.write { db in
+            for id in ids {
+                try db.execute(sql: """
+                    UPDATE \(Schema.Table.outbox)
+                    SET archiveAttempts = archiveAttempts + 1, archiveRetryAt = ?, archiveParked = ?
+                    WHERE id = ? AND accountId = ? AND kind = 'archive'
+                    """, arguments: [retryAt?.timeIntervalSince1970, retryAt == nil, id, accountID])
+            }
+        }
+    }
+
+    public static func parkedArchiveCount(accountID: String) -> ValueObservation<ValueReducers.Fetch<Int>> {
+        ValueObservation.tracking { db in
+            try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM \(Schema.Table.outbox)
+                WHERE accountId = ? AND kind = 'archive' AND archiveParked = 1
+                """, arguments: [accountID]) ?? 0
+        }
+    }
+
+    /// Retry is explicit because automatic replay stops after a permanent refusal.
+    public func retryParkedArchives(accountID: String) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.outbox)
+                SET archiveAttempts = 0, archiveRetryAt = NULL, archiveParked = 0
+                WHERE accountId = ? AND kind = 'archive' AND archiveParked = 1
+                """, arguments: [accountID])
+        }
+    }
+
+    /// Retire an intent with no surviving targets. A fresh reconciliation publishes the surviving mail.
+    public func retireArchive(id: String, accountID: String) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.outbox) SET kind = 'retiredArchive'
+                WHERE id = ? AND accountId = ? AND kind = 'archive'
+                """, arguments: [id, accountID])
         }
     }
 
@@ -475,12 +526,12 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Archives that need only a fresh thread read. They must never go through mutation replay again.
-    public func deliveredArchives() throws -> [(id: String, accountID: String, threadID: String)] {
+    /// Delivered or retired archives that need only a fresh read and must never be sent again.
+    public func archivesAwaitingReconciliation() throws -> [(id: String, accountID: String, threadID: String)] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT id, accountId, threadId FROM \(Schema.Table.outbox)
-                WHERE kind = 'deliveredArchive' ORDER BY sequence
+                WHERE kind IN ('deliveredArchive', 'retiredArchive') ORDER BY sequence
                 """).map { ($0["id"], $0["accountId"], $0["threadId"]) }
         }
     }
@@ -494,7 +545,7 @@ public final class MailStore: Sendable {
             guard mailWrites.withLock({ $0 }) == mark.count else { return false }
             guard let delivery = try Row.fetchOne(db, sql: """
                 SELECT threadId, sequence FROM \(Schema.Table.outbox)
-                WHERE id = ? AND accountId = ? AND kind = 'deliveredArchive'
+                WHERE id = ? AND accountId = ? AND kind IN ('deliveredArchive', 'retiredArchive')
                 """, arguments: [id, accountID]) else { return true }
             let threadID: String = delivery["threadId"]
             let sequence: Int64 = delivery["sequence"]
@@ -502,7 +553,7 @@ public final class MailStore: Sendable {
             // covers earlier accepted edits too, including any whose separate verification failed.
             try db.execute(sql: """
                 DELETE FROM \(Schema.Table.outbox)
-                WHERE accountId = ? AND threadId = ? AND sequence <= ? AND kind = 'deliveredArchive'
+                WHERE accountId = ? AND threadId = ? AND sequence <= ? AND kind IN ('deliveredArchive', 'retiredArchive')
                 """, arguments: [accountID, threadID, sequence])
             try write(batch, db)
             return true
@@ -817,7 +868,7 @@ public final class MailStore: Sendable {
             Set(try String.fetchAll(db, sql: """
                 SELECT json_each.value FROM \(Schema.Table.outbox) o JOIN json_each(o.messageIds)
                 WHERE o.threadId IN (\(placeholders(threadIDs.count)))
-                  AND o.kind IN ('archive', 'deliveredArchive') AND o.triageLabel = ? AND o.triageAdd = 1
+                  AND o.kind IN ('archive', 'deliveredArchive', 'retiredArchive') AND o.triageLabel = ? AND o.triageAdd = 1
                 """, arguments: StatementArguments(threadIDs) + [Label.trashID]))
         }
     }
@@ -932,7 +983,7 @@ public final class MailStore: Sendable {
             SELECT o.triageLabel, o.triageAdd
             FROM \(Schema.Table.message) m JOIN \(Schema.Table.outbox) o ON o.threadId = m.threadId
             JOIN json_each(o.messageIds)
-            WHERE m.id = ? AND json_each.value = m.id AND o.kind IN ('archive', 'deliveredArchive')
+            WHERE m.id = ? AND json_each.value = m.id AND o.kind IN ('archive', 'deliveredArchive', 'retiredArchive')
             ORDER BY o.sequence
             """, arguments: [messageID])
         for row in rows {

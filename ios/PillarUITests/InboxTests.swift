@@ -93,6 +93,32 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(element(app, "inbox-row-t-news").exists)
     }
 
+    @MainActor
+    func testParkedArchiveCanBeRetriedFromTheInbox() {
+        let app = start(auth: "signed-in", gmail: "archive-refused-once")
+        let row = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+
+        let archive = app.buttons["thread-archive"]
+        XCTAssertTrue(archive.appears(within: 10))
+        archive.tap()
+
+        let retry = app.buttons["Retry Archives"]
+        XCTAssertTrue(retry.appears(within: 10))
+        XCTAssertFalse(row.exists)
+        XCTAssertTrue(element(app, "inbox-row-t-news").exists)
+        screenshot(app, "archive-recovery")
+        let arrival = element(app, "inbox-row-t-new")
+        XCTAssertFalse(arrival.exists)
+        retry.tap()
+
+        // Gmail exposes this history record only once it has accepted the archive.
+        XCTAssertTrue(arrival.appears(within: 10))
+        XCTAssertTrue(retry.disappears(within: 10))
+        XCTAssertFalse(row.exists)
+    }
+
     /// The first static text in `webView` whose label contains `text`.
     @MainActor
     private func text(in webView: XCUIElement, containing text: String) -> XCUIElement {

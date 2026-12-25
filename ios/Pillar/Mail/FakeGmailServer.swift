@@ -45,6 +45,7 @@ import Synchronization
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable, CaseIterable {
         case fixture, arriving, archived, held, empty, offline
+        case archiveRefusedOnce = "archive-refused-once"
         /// A verified custom address whose empty name inherits the primary send-as name.
         case inheritedSenderName = "inherited-sender-name"
         case scrolling
@@ -301,7 +302,12 @@ final class FakeGmailServer: Sendable {
     }
 
     private var hasArrived: Bool {
-        (mode == .arrivingHeld || mode == .reorderingHeld) || (mode == .arriving && historyCalls.withLock { $0 } > 1)
+        switch mode {
+        case .archiveRefusedOnce: archivedMessageIDs.withLock { $0.contains("m-lunch-2") }
+        case .arrivingHeld, .reorderingHeld: true
+        case .arriving: historyCalls.withLock { $0 } > 1
+        default: false
+        }
     }
 
     private var mail: [Mail] {
@@ -323,7 +329,7 @@ final class FakeGmailServer: Sendable {
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }
             return Self.mailbox + [trip] + sentMail
-        case .arriving, .arrivingHeld: return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
+        case .arriving, .arrivingHeld, .archiveRefusedOnce: return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
         case .reorderingHeld: return Self.mailbox + [Self.arrival, Self.reply] + sentMail
         }
     }
@@ -378,6 +384,7 @@ final class FakeGmailServer: Sendable {
         // in the inbox and the replay takes it out.
         if mode == .archived, path == "history" { tripArchived.withLock { $0 = true } }
         let sentCount = sent.withLock { $0.count }
+        let hasArrived = self.hasArrived
         let historyID = sentCount > 0 ? String(Self.sentHistoryID(sentCount))
             : hasArrived || tripArchived.withLock({ $0 }) ? "2001" : "2000"
         switch path {
@@ -483,6 +490,9 @@ final class FakeGmailServer: Sendable {
 
     /// Remembers which fixture messages an accepted archive removed from Inbox.
     fileprivate func batchModify(_ body: Data?) -> (Int, Any) {
+        if mode == .archiveRefusedOnce, archiveAttempts.withLock({ $0 }) == 1 {
+            return (400, ["error": ["code": 400]])
+        }
         guard let body, let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let ids = request["ids"] as? [String],
               let removals = request["removeLabelIds"] as? [String],
