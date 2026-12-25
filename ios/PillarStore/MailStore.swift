@@ -616,8 +616,8 @@ public final class MailStore: Sendable {
     }
 
     /// A finite replay pass keeps metadata in memory and loads each message's MIME only when claiming its send.
-    public func outgoingSends(session: Int) throws -> [OutgoingSend] {
-        try reader.read { db in
+    public func outgoingSends(session: Int) async throws -> [OutgoingSend] {
+        try await reader.read { db in
             guard outgoingSessionMark() == session else { return [] }
             return try Row.fetchAll(db, sql: """
                 SELECT draftId, messageId, threadId, fromAddress, outcome FROM \(Schema.Table.outgoingSend)
@@ -633,8 +633,8 @@ public final class MailStore: Sendable {
 
     /// Once claimed, even a crash before the request is indistinguishable from a lost receipt. Only a proved
     /// pre-dispatch failure can put these bytes back in the queue.
-    public func claimOutgoingSend(draftID: UUID, session: Int) throws -> Data? {
-        try writer.write { db in
+    public func claimOutgoingSend(draftID: UUID, session: Int) async throws -> Data? {
+        try await writer.write { db in
             guard outgoingSessionMark() == session else { return nil }
             try db.execute(sql: """
                 UPDATE \(Schema.Table.outgoingSend) SET outcome = 0 WHERE draftId = ? AND outcome = 3
@@ -647,11 +647,11 @@ public final class MailStore: Sendable {
 
     /// Commits the outcome and releases the bytes when the draft or Gmail has the message.
     /// Only a definitive refusal returned to Compose lets it replace the snapshot.
-    public func settleOutgoingSend(draftID: UUID, outcome: OutgoingOutcome, session: Int) throws {
+    public func settleOutgoingSend(draftID: UUID, outcome: OutgoingOutcome, session: Int) async throws {
         let release = outcome == .refused || outcome == .delivered || outcome == .deliveredFromAnother
         let mime = release ? "X''" : "mime"
         do {
-            try writer.write { db in
+            try await writer.write { db in
                 guard outgoingSessionMark() == session else { return }
                 try db.execute(sql: """
                     UPDATE \(Schema.Table.outgoingSend) SET outcome = ?, mime = \(mime) WHERE draftId = ? AND outcome = 0
@@ -659,7 +659,7 @@ public final class MailStore: Sendable {
             }
         } catch {
             // Keep the same result and MIME retention if the pending row has to be replaced.
-            try writer.write { db in
+            try await writer.write { db in
                 guard outgoingSession.withLock({ $0 }) == session else { return }
                 try db.execute(sql: """
                     INSERT OR REPLACE INTO \(Schema.Table.outgoingSend)

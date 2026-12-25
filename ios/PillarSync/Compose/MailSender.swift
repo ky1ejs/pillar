@@ -121,17 +121,17 @@ struct GmailMailSender: MailSender {
         } catch {
             switch error {
             case .noConnection:
-                try settle(mail.draftID, as: .queued, session: session)
+                try await settle(mail.draftID, as: .queued, session: session)
                 return .queued
             case .unconfirmed:
                 throw error
             default:
-                try settle(mail.draftID, as: .refused, session: session)
+                try await settle(mail.draftID, as: .refused, session: session)
                 throw error
             }
         }
 
-        try settle(mail.draftID, as: .delivered, session: session)
+        try await settle(mail.draftID, as: .delivered, session: session)
         return .sent(await readBack(messageID: sent.id, threadID: sent.threadId, from: mail.from.address))
     }
 
@@ -139,13 +139,13 @@ struct GmailMailSender: MailSender {
     func replay() async {
         let session = store.outgoingSessionMark()
         do {
-            for outgoing in try store.outgoingSends(session: session) {
+            for outgoing in try await store.outgoingSends(session: session) {
                 try checkSession(session)
                 // A search miss is never proof of non-delivery. Only the durable queued state permits a POST.
                 if let sent = try await lookUp(outgoing.messageID, session: session) {
                     // A queued row also needs to be claimed before it can be settled.
                     if outgoing.outcome == .queued,
-                       try store.claimOutgoingSend(draftID: outgoing.draftID, session: session) == nil { continue }
+                       try await store.claimOutgoingSend(draftID: outgoing.draftID, session: session) == nil { continue }
                     try await recordReplayReceipt(sent, outgoing: outgoing, session: session)
                 } else if outgoing.outcome == .queued {
                     try await deliverQueued(outgoing, session: session)
@@ -160,7 +160,7 @@ struct GmailMailSender: MailSender {
 
     private func deliverQueued(_ outgoing: MailStore.OutgoingSend, session: Int) async throws {
         try checkSession(session)
-        guard let mime = try store.claimOutgoingSend(draftID: outgoing.draftID, session: session) else { return }
+        guard let mime = try await store.claimOutgoingSend(draftID: outgoing.draftID, session: session) else { return }
         let sent: GmailRef
         do {
             if let from = outgoing.fromAddress { try checkFrom(from) }
@@ -173,7 +173,7 @@ struct GmailMailSender: MailSender {
             case SendError.unconfirmed: return
             default: outcome = .replayRefused
             }
-            try settle(outgoing.draftID, as: outcome, session: session)
+            try await settle(outgoing.draftID, as: outcome, session: session)
             if outcome == .queued { throw error }
             return
         }
@@ -188,13 +188,13 @@ struct GmailMailSender: MailSender {
             let receipt = await readBack(messageID: sent.id, threadID: sent.threadId, from: from)
             if case .differs = receipt.fromCheck { outcome = .deliveredFromAnother }
         }
-        try settle(outgoing.draftID, as: outcome, session: session)
+        try await settle(outgoing.draftID, as: outcome, session: session)
     }
 
-    private func settle(_ draftID: UUID, as outcome: MailStore.OutgoingOutcome, session: Int) throws(SendError) {
+    private func settle(_ draftID: UUID, as outcome: MailStore.OutgoingOutcome, session: Int) async throws(SendError) {
         do {
             guard store.outgoingSessionMark() == session else { throw SendError.unconfirmed }
-            try store.settleOutgoingSend(draftID: draftID, outcome: outcome, session: session)
+            try await store.settleOutgoingSend(draftID: draftID, outcome: outcome, session: session)
         } catch {
             Logger(subsystem: "dev.kylejs.pillar", category: "compose").error("couldn't record the outgoing result")
             throw .unconfirmed

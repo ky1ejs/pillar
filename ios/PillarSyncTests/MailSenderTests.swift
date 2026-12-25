@@ -278,7 +278,7 @@ struct MailSenderTests {
         let store = try Self.store()
         let sender = GmailMailSender(client: gmail.client(), store: store)
         #expect(try await sender.send(Self.mail(), threadID: nil) == .queued)
-        #expect(try store.claimOutgoingSend(draftID: Self.draftID, session: store.outgoingSessionMark()) != nil)
+        #expect(try await store.claimOutgoingSend(draftID: Self.draftID, session: store.outgoingSessionMark()) != nil)
 
         gmail.goOnline()
         await sender.replay()
