@@ -87,6 +87,13 @@ struct ComposeAttachmentThumbnail: View {
     @Environment(\.displayScale) private var displayScale
     @State private var thumbnail: CGImage?
 
+    /// `thumbnail` is one already made, which a test passes to render that state.
+    init(file: URL?, systemImage: String, thumbnail: CGImage? = nil) {
+        self.file = file
+        self.systemImage = systemImage
+        _thumbnail = State(initialValue: thumbnail)
+    }
+
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6)

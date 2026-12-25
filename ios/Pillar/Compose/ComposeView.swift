@@ -219,8 +219,8 @@ struct ComposeView: View {
         .onChange(of: photos) { attachPhotos() }
     }
 
-    /// Everything above the message: the send's status, the recipient rows, the subject and the attachments, each
-    /// row with a separator under it, as the mockup draws them, and no grouped-form insets or cards.
+    /// Everything above the message: the send's status, the recipient rows and the subject, each row with a
+    /// separator under it, as the mockup draws them, and no grouped-form insets or cards.
     @ViewBuilder private var fields: some View {
         VStack(alignment: .leading, spacing: 0) {
             // At the top, so the keyboard never hides it, and scrolled to when it appears: a mail long enough to

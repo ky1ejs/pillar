@@ -333,8 +333,10 @@ struct ComposeAttachmentTests {
 
     /// Each preview's state renders: an image with its thumbnail, a file with its type's icon, one downloading, one
     /// that needs a connection, one that failed, and a photo still loading.
-    @Test func eachPreviewStateRenders() throws {
+    @Test func eachPreviewStateRenders() async throws {
         let png = try pickedFile("Hall plan.png", FakeGmailServer.logo)
+        let image = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, maxPixelSize: 40))
+        try render(ComposeAttachmentThumbnail(file: png, systemImage: "photo", thumbnail: image))
         let states: [(String, String, ComposeModel.AttachmentState?, URL?)] = [
             ("Hall plan.png", "image/png", nil, png),
             ("Café notes.txt", "text/plain", nil, nil),

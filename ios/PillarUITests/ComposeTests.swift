@@ -834,8 +834,9 @@ final class ComposeTests: XCTestCase {
         XCTAssertGreaterThan(dismiss.frame.minX, files.frame.maxX, "The dismiss button isn't at the trailing side")
         // Directly above the keyboard: its suggestion bar, where it has one, counts as the keyboard.
         let top = visibleBottom(app, keyboard)
-        XCTAssertLessThanOrEqual(photos.frame.maxY, top + 1, "Photos is under the keyboard")
-        XCTAssertGreaterThan(photos.frame.maxY, top - 44, "The bar isn't directly above the keyboard")
+        // The bar's frame here is its controls', so the gap is only its 10 pt padding under them.
+        let bar = element(app, "compose-attachment-bar").frame
+        XCTAssertEqual(top - bar.maxY, 10, accuracy: 2, "The bar isn't directly above the keyboard: bar \(bar), top \(top)")
         // The message's end, where the cursor is, shows above the bar, not under it.
         let end = element(app, "compose-message-end")
         XCTAssertTrue(eventually(within: 2) { end.exists && end.frame.maxY <= photos.frame.minY + 1 },
