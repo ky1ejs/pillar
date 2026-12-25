@@ -523,6 +523,7 @@ extension MailModelTests {
         FakeGmailServer.serve(.fixture)
         await mail.refresh()
         await mail.refresh()
+        for _ in 0..<100 where FakeGmailServer.received.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(FakeGmailServer.received.count == 1)
         let sent = try #require(FakeGmailServer.lastSent)
         #expect(sent.thread == "t-alias")
@@ -542,6 +543,7 @@ extension MailModelTests {
 
         FakeGmailServer.serve(.fixture)
         await mail.refresh()
+        for _ in 0..<100 where FakeGmailServer.received.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         let sent = try #require(FakeGmailServer.lastSent)
         #expect(sent.thread.hasPrefix("t-sent-"))
         let parsed = try parse(sent.raw)

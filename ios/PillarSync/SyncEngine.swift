@@ -65,6 +65,8 @@ public actor SyncEngine {
     private var archiveWorker: Task<Void, Never>?
     private var archiveReplay: Task<Void, any Error>?
     private var archiveWake: Task<Void, Never>?
+    private var outgoingReplay: Task<Void, Never>?
+    private var outgoingReplayOwed = false
     private var outgoingWake: (date: Date, task: Task<Void, Never>)?
     private var archiveAuthPaused = Set<String>()
     private let archiveNow: @Sendable () -> Date
@@ -564,9 +566,10 @@ public actor SyncEngine {
     }
     #endif
 
-    /// Called after an outgoing queue write commits. A wake that joins an active sync asks for its next pass.
-    func outgoingQueued(at date: Date, session: Int) {
-        guard store.outgoingSessionMark() == session else { return }
+    /// Called after an outgoing queue write commits. A wake during replay asks for one more pass.
+    func outgoingQueued(at date: Date, session: Int, accountGeneration: Int? = nil) {
+        guard accountGeneration == nil || accountGeneration == self.accountGeneration,
+              store.outgoingSessionMark() == session else { return }
         if let wake = outgoingWake, wake.date <= date { return }
         outgoingWake?.task.cancel()
         let delay = max(0, date.timeIntervalSinceNow)
@@ -584,12 +587,38 @@ public actor SyncEngine {
         guard !Task.isCancelled, outgoingWake?.date == date else { return }
         outgoingWake = nil
         guard store.outgoingSessionMark() == session else { return }
-        _ = try? await sync()
+        requestOutgoingReplay()
     }
+
+    private func requestOutgoingReplay() {
+        guard outgoingReplay == nil else {
+            outgoingReplayOwed = true
+            return
+        }
+        let accountGeneration = accountGeneration
+        let sender = GmailMailSender(client: client, store: store, wakeReplay: { [weak self] date, session in
+            await self?.outgoingQueued(at: date, session: session, accountGeneration: accountGeneration)
+        })
+        outgoingReplay = Task {
+            await sender.replay()
+            outgoingReplay = nil
+            if outgoingReplayOwed {
+                outgoingReplayOwed = false
+                requestOutgoingReplay()
+            }
+        }
+    }
+
+    #if DEBUG
+    func waitForOutgoingReplay() async {
+        while let outgoingReplay { await outgoingReplay.value }
+    }
+    #endif
 
     /// Stops work for account teardown, leaving unacknowledged archives in the store until it is erased.
     public func cancel() {
         accountGeneration += 1
+        outgoingReplayOwed = false
         outgoingWake?.task.cancel()
         outgoingWake = nil
         archiveWake?.cancel()
@@ -613,6 +642,8 @@ public actor SyncEngine {
     }
 
     private func cancelSync(reconcileArchives: Bool) {
+        // Keep the worker registered while it settles a claim, so any replacement replay sees that result.
+        outgoingReplay?.cancel()
         sendAsRefresh?.task.cancel()
         redecode?.task.cancel()
         redecode = nil
@@ -636,13 +667,9 @@ public actor SyncEngine {
         defer { onWorkerEnded?() }
         while self.generation == generation, !currentWaiters.isEmpty {
             let result: Result<Outcome, any Error>
+            requestOutgoingReplay()
             do {
                 try await replayArchives()
-                try Task.checkCancellation()
-                let sender = GmailMailSender(client: client, store: store, wakeReplay: { [weak self] date, session in
-                    await self?.outgoingQueued(at: date, session: session)
-                })
-                await sender.replay()
                 try Task.checkCancellation()
                 syncMayWrite = true
                 result = .success(try await run())

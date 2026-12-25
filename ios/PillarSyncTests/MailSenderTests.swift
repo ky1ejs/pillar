@@ -332,17 +332,18 @@ struct MailSenderTests {
 
         gmail.goOnline()
         try await engine.sync()
+        await engine.waitForOutgoingReplay()
         #expect(gmail.calls.filter { $0.path == "messages" }.count == 1)
         #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
         #expect(gmail.received.isEmpty)
 
-        let finished = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        defer { finished.continuation.finish() }
-        await engine.setObservers(workerEnded: { finished.continuation.yield() })
+        let replaySend = gmail.hold("messages/send")
+        defer { replaySend.open() }
         held.open()
         #expect(try await send.value == .queued)
-        var worker = finished.stream.makeAsyncIterator()
-        _ = await worker.next()
+        await replaySend.arrived()
+        replaySend.open()
+        await engine.waitForOutgoingReplay()
         #expect(gmail.calls.filter { $0.path == "messages/send" }.count == 1)
         #expect(gmail.received.count == 1)
         #expect(try store.outgoingOutcome(draftID: Self.draftID) == .delivered)
@@ -371,8 +372,7 @@ struct MailSenderTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func cancelledSyncDistinguishesAnUnstartedPostFromALostReceipt(postStarted: Bool) async throws {
+    @Test func replacementSyncReplaysAfterTheCancelledWorkerRequeuesItsClaim() async throws {
         let gmail = FakeGmail()
         gmail.goOffline()
         let store = try Self.store()
@@ -380,41 +380,87 @@ struct MailSenderTests {
         #expect(try await sender.send(Self.mail(), threadID: nil) == .queued)
         gmail.goOnline()
 
-        let sendResponse = postStarted ? gmail.hold("messages/send") : nil
-        defer { sendResponse?.open() }
         let token = HeldSendToken()
-        let client = postStarted ? gmail.client() : gmail.client(tokens: token)
-        let engine = SyncEngine(client: client, store: store)
-        let finished = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        defer { finished.continuation.finish() }
-        await engine.setObservers(workerEnded: { finished.continuation.yield() })
-        let pass = Task { try await engine.sync() }
-        if let sendResponse {
-            await sendResponse.arrived()
-        } else {
-            var arrival = token.held.stream.makeAsyncIterator()
-            _ = await arrival.next()
-        }
+        let engine = SyncEngine(client: gmail.client(tokens: token), store: store)
+        await engine.outgoingQueued(at: .now, session: store.outgoingSessionMark())
+        var arrival = token.held.stream.makeAsyncIterator()
+        _ = await arrival.next()
         #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
+
         await engine.cancelSync()
+        // The replacement can finish reading mail while the cancelled worker still owns the claim.
+        #expect(try await engine.sync() == .full)
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
+        #expect(gmail.received.isEmpty)
+
         await token.release()
-        await #expect(throws: CancellationError.self) { try await pass.value }
-        var worker = finished.stream.makeAsyncIterator()
-        _ = await worker.next()
+        await engine.waitForOutgoingReplay()
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .delivered)
+        #expect(gmail.calls.filter { $0.path == "messages" }.count == 2)
+        #expect(gmail.calls.filter { $0.path == "messages/send" }.count == 1)
+        #expect(gmail.received.count == 1)
+    }
 
-        #expect(try store.outgoingOutcome(draftID: Self.draftID) == (postStarted ? .pending : .queued))
-        #expect(gmail.calls.filter { $0.path == "messages/send" }.count == (postStarted ? 1 : 0))
+    @Test func cancelledReplayAfterPostOnlyLooksForAReceipt() async throws {
+        let gmail = FakeGmail()
+        gmail.goOffline()
+        let store = try Self.store()
+        let sender = GmailMailSender(client: gmail.client(), store: store)
+        #expect(try await sender.send(Self.mail(), threadID: nil) == .queued)
+        gmail.goOnline()
 
-        if postStarted {
-            gmail.lagSearch(times: 1)
-            await sender.replay()
-            #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
-            #expect(gmail.calls.filter { $0.path == "messages/send" }.count == 1)
-        }
-        await sender.replay()
+        let sendResponse = gmail.hold("messages/send")
+        defer { sendResponse.open() }
+        let engine = SyncEngine(client: gmail.client(), store: store)
+        await engine.outgoingQueued(at: .now, session: store.outgoingSessionMark())
+        await sendResponse.arrived()
+
+        await engine.cancelSync()
+        await engine.waitForOutgoingReplay()
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
+        #expect(gmail.received.count == 1)
+
+        gmail.lagSearch(times: 1)
+        try await engine.sync()
+        await engine.waitForOutgoingReplay()
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
+
+        try await engine.sync()
+        await engine.waitForOutgoingReplay()
         #expect(try store.outgoingOutcome(draftID: Self.draftID) == .delivered)
         #expect(gmail.calls.filter { $0.path == "messages/send" }.count == 1)
         #expect(gmail.received.count == 1)
+    }
+
+    @Test func incomingRefreshCommitsWhileTheSentLookupIsHeld() async throws {
+        let gmail = FakeGmail()
+        let store = try Self.store()
+        let engine = SyncEngine(client: gmail.client(), store: store)
+        try await engine.sync()
+        await engine.waitForOutgoingReplay()
+
+        let session = store.outgoingSessionMark()
+        let sender = GmailMailSender(client: gmail.client(), store: store)
+        gmail.goOffline()
+        #expect(try await sender.send(Self.mail(), threadID: nil) == .queued)
+        let outgoing = try #require(store.outgoingSends(session: session).first)
+        #expect(try await store.claimOutgoingSend(outgoing, session: session) != nil)
+        gmail.goOnline()
+
+        gmail.add("new-message", thread: "new-thread", minutes: 0)
+        let lookup = gmail.hold("messages")
+        defer { lookup.open() }
+        let refresh = Task { try await engine.sync() }
+        await lookup.arrived()
+        #expect(try await refresh.value == .incremental)
+        #expect(try store.messageIDs(inThreads: ["new-thread"]) == ["new-thread": ["new-message"]])
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
+        #expect(gmail.calls.allSatisfy { $0.path != "messages/send" })
+
+        lookup.open()
+        await engine.waitForOutgoingReplay()
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
+        #expect(gmail.calls.allSatisfy { $0.path != "messages/send" })
     }
 
     @Test func aCrashAfterClaimNeverRepeatsADispatchWithoutAReceipt() async throws {
