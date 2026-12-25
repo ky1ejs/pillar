@@ -38,6 +38,8 @@ struct ComposeView: View {
     @State private var keyboardTop: CGFloat?
     @State private var scrollBottom: CGFloat = 0
     @State private var bottomSafeArea: CGFloat = 0
+    /// Points per pixel, which the scrolling area's measurements are rounded to (`onPixels`).
+    @Environment(\.displayScale) private var displayScale
     /// Where the scrolling area is scrolled to, which the sheet sets to keep the message's end in view.
     @State private var scrollPosition = ScrollPosition(idType: String.self)
     /// The message field's height, which grows a line at a time as it is written.
@@ -96,11 +98,15 @@ struct ComposeView: View {
                     }
                     .foregroundStyle(Theme.textPrimary)
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) { [scale = displayScale] in
+                    Self.onPixels($0.size.height, scale)
+                } action: { viewportHeight = $0 }
                 // The area's only bottom inset is this one: the system's are ignored, the keyboard's for the whole
                 // sheet below and the home indicator's here, so what is scrolled to the bottom is above the keyboard.
                 .safeAreaPadding(.bottom, bottomInset)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { scrollBottom = $0 }
+                .onGeometryChange(for: CGFloat.self) { [scale = displayScale] in
+                    Self.onPixels($0.frame(in: .global).maxY, scale)
+                } action: { scrollBottom = $0 }
                 .ignoresSafeArea(.container, edges: .bottom)
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
                     // In the screen's coordinates, which are the window's: the app is iPhone only, where its window
@@ -252,6 +258,15 @@ struct ComposeView: View {
     private func followTheEnd() {
         guard focus == .body, isTypingAtTheEnd else { return }
         scrollPosition.scrollTo(id: ID.messageEnd, anchor: .bottom)
+    }
+
+    /// `value` rounded to the nearest pixel. The scrolling area's height and bottom are measured this way: at
+    /// accessibility text sizes the bar above it can end a fraction of a pixel off the grid, and its position then
+    /// differed in the last bit from one layout to the next. Each such change set the bottom inset, which laid the
+    /// sheet out again, and the main thread never went idle.
+    nonisolated private static func onPixels(_ value: CGFloat, _ scale: CGFloat) -> CGFloat {
+        guard scale > 0 else { return value }
+        return (value * scale).rounded() / scale
     }
 
     /// The scrolling area's bottom inset: as far as the keyboard reaches up over it while it is up, and never less
