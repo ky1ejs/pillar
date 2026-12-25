@@ -1,4 +1,4 @@
-# 0093. Bug reports can carry photos from the library and dictated text
+# 0095. Bug reports can carry photos from the library and dictated text
 
 - **Date:** 2026-12-25
 - **Source:** Kyle, 2026-12-25: "I want it on, and the voice feature too"; Bugger's source at tag `v2.1.0`

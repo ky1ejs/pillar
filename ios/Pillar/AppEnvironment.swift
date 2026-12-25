@@ -146,6 +146,13 @@ enum AppEnvironment {
         Task.detached(priority: .utility) {
             do { try await store.fillSearchIndex() } catch { log.error("couldn't fill the search index: \(error)") }
         }
+        // Likewise the recipient index for compose's suggestions (decision 0093), which answers from what is filled so
+        // far meanwhile.
+        Task.detached(priority: .utility) {
+            do { try await store.fillRecipientIndex() } catch {
+                log.error("couldn't fill the recipient index: \(error)")
+            }
+        }
         // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system
         // empties the temporary one.
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
