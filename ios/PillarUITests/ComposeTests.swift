@@ -396,8 +396,24 @@ final class ComposeTests: XCTestCase {
     }
 
     @MainActor
-    func testOfflineSendQueuesAndRelaunchSendsExactlyOnce() {
-        var app = start(gmail: "offline")
+    func testAllFiveOfflineActionsSurviveTerminationAndReconnect() {
+        defer { SharedApp.endLaunch() }
+        let fixture = start(gmail: "fixture")
+        for threadID in ["t-lunch", "t-news", "t-alias", "t-garden"] {
+            XCTAssertTrue(element(fixture, "inbox-row-\(threadID)").appears(within: 15))
+        }
+        var app = launchWithSchedulerOutage(gmail: "offline")
+
+        triage("t-lunch", action: "thread-archive", in: app)
+        triage("t-news", action: "thread-trash", in: app)
+        openThread("t-alias", in: app)
+        openThreadLabels(app)
+        app.buttons["Add Follow Up"].tap()
+        expectFollowUpApplied(app)
+        backToInbox(app)
+        snoozeGarden(app)
+        expectOfflineTriage(app)
+
         openCompose(app)
         XCTAssertTrue(fromPicker(app).holds(NSPredicate(format: "value CONTAINS %@", "sam@example.com"), within: 10))
         fill(app)
@@ -411,18 +427,126 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
         XCTAssertTrue(sends(app, are: 0), "The fake Gmail took mail while offline")
 
-        SharedApp.quit(app)
-        app = SharedApp.launch(auth: "signed-in", gmail: "offline", keepStore: true)
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning)
+        app = launchWithSchedulerOutage(gmail: "offline")
+        expectOfflineTriage(app)
+        openThread("t-alias", in: app)
+        expectFollowUpApplied(app)
+        backToInbox(app)
         XCTAssertTrue(element(app, "outgoing-mail-status").appears(within: 15))
         screenshot(app, "inbox-send-queued")
         XCTAssertTrue(sends(app, are: 0))
 
-        app = SharedApp.start(auth: "signed-in", service: "unreachable", gmail: "fixture", keepStore: true)
+        app = SharedApp.launch(auth: "signed-in", gmail: "fixture", keepStore: true)
         XCTAssertTrue(sends(app, are: 1), "Reconnect didn't deliver queued mail")
         XCTAssertTrue(element(app, "outgoing-mail-status").disappears(within: 15))
+        expectOfflineTriage(app)
         app.swipeDown()
         XCTAssertTrue(sends(app, are: 1), "A further refresh sent the mail again")
     }
+    @MainActor
+    func testCachedMailTriageAndSendDuringSchedulerOutage() {
+        defer { SharedApp.endLaunch() }
+        let fixture = start(gmail: "fixture")
+        XCTAssertTrue(element(fixture, "inbox-row-t-lunch").appears(within: 15))
+        let app = launchWithSchedulerOutage(gmail: "fixture")
+
+        openThread("t-lunch", in: app)
+        let body = element(app, "message-body-m-lunch-1")
+        XCTAssertTrue(body.holds(NSPredicate(format: "label CONTAINS %@", "The new place on Elm Street"), within: 10))
+        app.buttons["thread-archive"].tap()
+        XCTAssertTrue(element(app, "inbox-row-t-lunch").disappears(within: 10))
+        snoozeGarden(app)
+
+        openCompose(app)
+        type(app, "ada@example.com", into: "compose-to")
+        type(app, "Garden plans", into: "compose-subject")
+        sendButton(app).tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 15))
+        XCTAssertTrue(sends(app, are: 1))
+        openSnoozedAndCheckGarden(app)
+    }
+
+    @MainActor
+    private func launchWithSchedulerOutage(gmail: String) -> XCUIApplication {
+        // A scenario switch replaces the auth fixture and Gmail responses but keeps the same sync engine.
+        SharedApp.launch(auth: "signed-in", service: "unreachable", gmail: gmail, keepStore: true,
+                         arguments: ["--pillar-fake-snooze-unreachable"])
+    }
+
+    @MainActor
+    private func openThread(_ threadID: String, in app: XCUIApplication) {
+        let row = element(app, "inbox-row-\(threadID)")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+        XCTAssertTrue(element(app, "thread-\(threadID)").appears(within: 10))
+    }
+
+    @MainActor
+    private func triage(_ threadID: String, action: String, in app: XCUIApplication) {
+        openThread(threadID, in: app)
+        if action == "thread-trash" { app.buttons["thread-more-actions"].tap() }
+        let button = app.buttons[action]
+        XCTAssertTrue(button.appears(within: 10))
+        button.tap()
+        XCTAssertTrue(element(app, "thread-\(threadID)").disappears(within: 10))
+        XCTAssertTrue(element(app, "inbox-row-\(threadID)").disappears(within: 10))
+    }
+
+    @MainActor
+    private func openThreadLabels(_ app: XCUIApplication) {
+        let more = app.buttons["thread-more-actions"]
+        XCTAssertTrue(more.holds(NSPredicate(format: "enabled == true"), within: 10))
+        more.tap()
+        app.buttons["thread-labels"].tap()
+    }
+
+    @MainActor
+    private func expectFollowUpApplied(_ app: XCUIApplication) {
+        openThreadLabels(app)
+        XCTAssertTrue(app.buttons["Remove Follow Up"].appears(within: 10))
+        // Close the menu without altering the label. The thread header lies outside the menu.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+        XCTAssertTrue(app.buttons["Remove Follow Up"].disappears(within: 5))
+    }
+
+    @MainActor
+    private func snoozeGarden(_ app: XCUIApplication) {
+        openThread("t-garden", in: app)
+        app.buttons["thread-more-actions"].tap()
+        app.buttons["thread-snooze"].tap()
+        app.buttons["snooze-one-hour"].tap()
+        let save = app.buttons["snooze-save"]
+        save.tap()
+        XCTAssertTrue(save.disappears(within: 5))
+        backToInbox(app)
+        XCTAssertTrue(element(app, "inbox-row-t-garden").disappears(within: 10))
+    }
+
+    @MainActor
+    private func backToInbox(_ app: XCUIApplication) {
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5))
+        back.tap()
+    }
+
+    @MainActor
+    private func openSnoozedAndCheckGarden(_ app: XCUIApplication) {
+        app.buttons["inbox-snoozed"].tap()
+        XCTAssertTrue(element(app, "snoozed-row-t-garden").appears(within: 10))
+        backToInbox(app)
+    }
+
+    @MainActor
+    private func expectOfflineTriage(_ app: XCUIApplication) {
+        XCTAssertTrue(element(app, "inbox-row-t-alias").appears(within: 15))
+        for threadID in ["t-lunch", "t-news", "t-garden"] {
+            XCTAssertFalse(element(app, "inbox-row-\(threadID)").exists)
+        }
+        openSnoozedAndCheckGarden(app)
+    }
+
     // MARK: The Focus layout (decision 0090)
 
     /// At the default text size, with the keyboard up, the To and subject rows take at most 88 points together, and
