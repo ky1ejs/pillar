@@ -22,14 +22,18 @@ import GRDB
 /// relabel, or a new send-as listing, needs no write here.
 ///
 /// `MailStore.apply` rewrites a message's rows in the transaction that writes the message; a message's rows go with
-/// it by the foreign key's cascade, and the trigger takes their names out of `recipientName`. The migration fills
-/// the rows for mail already stored with one statement over the message rows' headers (`indexAll`).
+/// it by the foreign key's cascade, and the trigger takes their names out of `recipientName`. Mail stored before the
+/// migration is indexed after launch by `MailStore.fillRecipientIndex`, in batches that each keep what they wrote
+/// (`fillNextBatch`), as the search index is (decision 0059); until it finishes, the index answers from what is
+/// filled so far.
 ///
 /// Case is folded by SQLite's `lower`, which folds ASCII letters only: an address that differs in the case of a
 /// letter outside ASCII is two entries. Every path folds the same way, since every row is written through `insertSQL`.
 enum RecipientIndex {
     static let table = "recipientAddress"
     static let nameTable = "recipientName"
+    /// One row (id 1) while the fill of mail stored before the index owes rows (`recordFillOwed`).
+    static let fillTable = "recipientIndexFill"
 
     static func createTables(_ db: Database) throws {
         try db.create(table: table) { t in
@@ -62,29 +66,67 @@ enum RecipientIndex {
             """)
     }
 
-    /// Writes the rows of every stored message, from their stored headers. Run once, by the migration, on empty
-    /// tables.
-    static func indexAll(_ db: Database) throws {
+    /// Records the fill of mail already stored as owed, when there is any: the rowids of the messages stored now,
+    /// which `fillNextBatch` works through after launch. Run once, by the migration, which writes no row itself.
+    static func recordFillOwed(_ db: Database) throws {
+        try db.create(table: fillTable) { t in
+            t.primaryKey("id", .integer).check { $0 == 1 }
+            // The fill has indexed every stored message up to this rowid, and owes those after it up to `untilRowID`.
+            t.column("afterRowID", .integer).notNull()
+            t.column("untilRowID", .integer).notNull()
+        }
+        try db.execute(sql: """
+            INSERT INTO \(fillTable) (id, afterRowID, untilRowID)
+            SELECT 1, low - 1, high FROM (SELECT min(rowid) AS low, max(rowid) AS high FROM \(Schema.Table.message))
+            WHERE high IS NOT NULL
+            """)
+    }
+
+    /// Indexes the next `limit` messages the fill owes, lowest rowid first, from their stored headers, and records
+    /// how far it got, all in the caller's write transaction. Returns true when the fill owes nothing more, having
+    /// cleared its record. A message `apply` wrote meanwhile already has its rows, from the same headers, and the
+    /// insert skips each row it already has; a deleted one is no longer there to index.
+    static func fillNextBatch(limit: Int, _ db: Database) throws -> Bool {
+        guard let fill = try Row.fetchOne(db, sql: "SELECT afterRowID, untilRowID FROM \(fillTable)") else {
+            return true
+        }
+        let after: Int64 = fill["afterRowID"]
+        guard let end = try Int64.fetchOne(db, sql: """
+            SELECT max(rowid) FROM (
+              SELECT rowid FROM \(Schema.Table.message) WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?
+            )
+            """, arguments: [after, fill["untilRowID"] as Int64, limit]) else {
+            try db.execute(sql: "DELETE FROM \(fillTable)")
+            return true
+        }
+        try index(rowIDsAfter: after, through: end, db)
+        try db.execute(sql: "UPDATE \(fillTable) SET afterRowID = ?", arguments: [end])
+        return false
+    }
+
+    /// Writes the rows of the stored messages with a rowid above `after` and up to `end`, from their stored headers,
+    /// with one statement: it reads no body part and makes no Swift call per message.
+    static func index(rowIDsAfter after: Int64, through end: Int64, _ db: Database) throws {
         func list(_ role: String, _ column: String) -> String {
             """
             SELECT m.id AS messageId, '\(role)' AS role, json_extract(j.value, '$.name') AS name,
                    json_extract(j.value, '$.address') AS address, m.internalDate AS internalDate
-            FROM \(Schema.Table.message) m, json_each(m.\(column)) j
+            FROM \(Schema.Table.message) m, json_each(m.\(column)) j WHERE m.rowid > :after AND m.rowid <= :end
             """
         }
         try db.execute(sql: insertSQL(source: """
             SELECT m.id AS messageId, 'from' AS role, m.fromName AS name, m.fromAddress AS address,
                    m.internalDate AS internalDate
-            FROM \(Schema.Table.message) m
+            FROM \(Schema.Table.message) m WHERE m.rowid > :after AND m.rowid <= :end
             UNION ALL \(list("to", "toAddresses"))
             UNION ALL \(list("cc", "ccAddresses"))
             UNION ALL \(list("replyTo", "replyToAddresses"))
-            """))
+            """), arguments: ["after": after, "end": end])
     }
 
     /// Replaces the rows of `message`, which the caller has just written to the store, with ones made from its
     /// headers, one insert per address. Both statements are cached on the connection, since `apply` runs them for
-    /// every message it writes: one statement reading the message's JSON back, as `indexAll` does, cost
+    /// every message it writes: one statement reading the message's JSON back, as the fill does, cost
     /// `apply` about 80 µs a message more, most of it in setting up the statement's four selects.
     static func reindex(_ message: Message, _ db: Database) throws {
         try db.cachedStatement(sql: "DELETE FROM \(table) WHERE messageId = ?").execute(arguments: [message.id])
@@ -105,7 +147,7 @@ enum RecipientIndex {
         source: "SELECT ? AS messageId, ? AS role, ? AS name, ? AS address, ? AS internalDate")
 
     /// Inserts a row for each row of `source`, a select of `messageId`, `role`, `name`, `address` and
-    /// `internalDate`, skipping an empty address. Every row is written through here, so the migration and `apply`
+    /// `internalDate`, skipping an empty address. Every row is written through here, so the fill and `apply`
     /// trim, fold case and split off the domain the same way.
     private static func insertSQL(source: String) -> String {
         """

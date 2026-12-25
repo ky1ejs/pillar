@@ -223,6 +223,27 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// Indexes, for recipient suggestions, the mail stored before the recipient index existed, if its migration
+    /// recorded that as owed (decision 0093), and clears the record when it is done. Does nothing once the fill is
+    /// done. Call it after launch, off the main thread, as `fillSearchIndex` is: on a large store with ordinary
+    /// headers it takes seconds.
+    ///
+    /// Each batch of `recipientFillBatchSize` messages is one write transaction that writes their rows and how far
+    /// the fill got, so a fill that stops partway keeps what it wrote and the next one carries on after it. The
+    /// index answers from what is filled so far. It runs at GRDB's own priority, for the reason `fillSearchIndex`
+    /// gives.
+    public func fillRecipientIndex() async throws {
+        try await Task.detached(priority: .userInitiated) { [self] in
+            while try await !writer.write({ db in
+                try RecipientIndex.fillNextBatch(limit: Self.recipientFillBatchSize, db)
+            }) {}
+        }.value
+    }
+
+    /// Messages per batch of `fillRecipientIndex`. At about 5 µs an address row on the mac studio's simulator and six
+    /// addresses a message, a batch holds the writer for about 15 ms there.
+    static let recipientFillBatchSize = 500
+
     /// The next batch of stored messages that `SyncEngine.redecodeStoredText` owes a fetch (decision 0064): up to
     /// `limit` ids of messages migration v8 listed whose parts no sync has stored since, whatever their labels.
     /// Empty while the full sync v8 owes hasn't finished (no history id, or a full sync's progress), since that sync

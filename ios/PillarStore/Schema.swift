@@ -39,7 +39,6 @@ enum Schema {
     static let v12 = "v12: settle outgoing mail"
     static let v14 = "v14: trash and label outbox"
     static let archiveRetry = "v13: archive replay recovery"
-    static let v18 = "v18: outgoing send retry"
     static let recipientIndex = "recipient index: every address in stored mail"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
@@ -322,7 +321,7 @@ enum Schema {
             try db.execute(sql: "UPDATE \(Table.outgoingSend) SET outcome = 0 WHERE outcome = 1")
         }
 
-        migrator.registerMigration(v18) { db in
+        migrator.registerMigration("v18: outgoing send retry") { db in
             try db.alter(table: Table.outgoingSend) { t in
                 t.add(column: "queueRevision", .integer).notNull().defaults(to: 0)
                 t.add(column: "rateLimitCount", .integer).notNull().defaults(to: 0)
@@ -356,11 +355,11 @@ enum Schema {
 
         migrator.registerMigration(recipientIndex) { db in
             // Every address in stored mail, for compose's recipient suggestions (`RecipientIndex`, decision 0093).
-            // Filled here for the mail already stored, by one statement over the message rows' headers: it reads
-            // no body part, and took 0.55 to 0.62 s on the mac studio's simulator for the 55,000-message performance fixture
-            // (`RecipientIndexMigrationTests`). From here `MailStore.apply` keeps it in step.
+            // Nothing here reads a message: mail already stored is indexed after launch, in batches, by
+            // `MailStore.fillRecipientIndex` (`RecipientIndexFillTests`), which this records as owed. From here
+            // `MailStore.apply` keeps the index in step.
             try RecipientIndex.createTables(db)
-            try RecipientIndex.indexAll(db)
+            try RecipientIndex.recordFillOwed(db)
         }
 
         return migrator

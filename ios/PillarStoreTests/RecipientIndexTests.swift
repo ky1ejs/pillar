@@ -178,8 +178,8 @@ struct RecipientIndexTests {
         let store = try MailStore.inMemory()
         try store.apply(SyncBatch(messages: [Self.message(
             "m1", minutes: 1, from: EmailAddress(name: "Orla Fenwick-Dunn", address: "orla.f@garden.example.com"),
-            to: [EmailAddress(name: "Pip Élan", address: "pip@sheds.example.org"),
-                 EmailAddress(name: "", address: "weird\"@name@example.net")])]))
+            to: [EmailAddress(name: "Pip Élan", address: "pip@sheds.example.com"),
+                 EmailAddress(name: "", address: "weird\"@name@studio.example.com")])]))
 
         // A word of the name, by its start, ignoring case and accents.
         func byName(_ prefix: String) throws -> [String] {
@@ -187,18 +187,18 @@ struct RecipientIndexTests {
                 where: "r.rowid IN (SELECT rowid FROM recipientName WHERE recipientName MATCH ?)", [prefix])
         }
         #expect(try byName("\"dun\"*") == ["orla.f@garden.example.com"])
-        #expect(try byName("\"ela\"*") == ["pip@sheds.example.org"])
+        #expect(try byName("\"ela\"*") == ["pip@sheds.example.com"])
         #expect(try byName("\"fen\"*") == ["orla.f@garden.example.com"])
         // The address by its start, served by the address index.
         #expect(try store.recipientAddresses(where: "r.address >= ? AND r.address < ?", ["orla.", "orla/"])
             == ["orla.f@garden.example.com"])
         // The domain after the last @, by its start.
         #expect(try store.recipientAddresses(where: "r.domain >= ? AND r.domain < ?", ["sheds", "sheet"])
-            == ["pip@sheds.example.org"])
-        #expect(try store.recipientAddresses(where: "r.domain = ?", ["example.net"]) == ["weird\"@name@example.net"])
+            == ["pip@sheds.example.com"])
+        #expect(try store.recipientAddresses(where: "r.domain = ?", ["studio.example.com"]) == ["weird\"@name@studio.example.com"])
     }
 
-    @Test func applyWritesTheRowsTheMigrationWrites() throws {
+    @Test func applyWritesTheRowsTheFillWrites() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -213,11 +213,11 @@ struct RecipientIndexTests {
         let sql = "SELECT messageId, role, address, domain, name, internalDate FROM recipientAddress ORDER BY 1, 2, 3"
         let applied = try store.reader.read { db in try Row.fetchAll(db, sql: sql) }
 
-        // The same messages indexed afresh by the migration's statement, on a connection of its own.
+        // The same messages indexed afresh by the fill's statement, on a connection of its own.
         let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
         let migrated = try queue.write { db in
             try db.execute(sql: "DELETE FROM recipientAddress")
-            try RecipientIndex.indexAll(db)
+            try RecipientIndex.index(rowIDsAfter: .min, through: .max, db)
             return try Row.fetchAll(db, sql: sql)
         }
         try queue.close()
@@ -292,87 +292,227 @@ struct RecipientIndexTests {
 
     // MARK: Mail stored before the index
 
-    @Test func mailStoredBeforeTheMigrationIsIndexedByIt() throws {
+    @Test func mailStoredBeforeTheMigrationIsIndexedByTheFill() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "Before.sqlite")
 
-        let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
-        try Schema.migrator.migrate(queue, upTo: Schema.v18)
-        try queue.write { db in
-            #expect(try !db.tableExists("recipientAddress"))
-            try db.execute(sql: """
-                INSERT INTO thread (id, subject, isInInbox, messageCount, lastMessageDate) VALUES ('t1', 'Rota', 1, 2, 2);
-                INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
-                  toAddresses, ccAddresses, replyToAddresses)
-                VALUES ('m1', 't1', 1, '', 'Rota', 'Sam Tester', 'sam@example.com',
-                        '[{"name":"Tilly Marsh","address":"Tilly@Example.com"}]', '[]', '[]'),
-                       ('m2', 't1', 2, '', 'Re: Rota', 'Tilly Marsh', 'tilly@example.com',
-                        '[{"name":"Sam Tester","address":"sam@example.com"}]',
-                        '[{"name":"","address":"ulla@example.com"}]',
-                        '[{"name":"Rota List","address":"rota@lists.example.com"}]');
-                INSERT INTO messageLabel (messageId, labelId) VALUES ('m1', 'SENT'), ('m2', 'INBOX');
-                """)
+        func writeStore() throws {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: MigrationFixture.beforeRecipientIndex)
+            try queue.write { db in
+                #expect(try !db.tableExists("recipientAddress"))
+                try db.execute(sql: """
+                    INSERT INTO thread (id, subject, isInInbox, messageCount, lastMessageDate) VALUES ('t1', 'Rota', 1, 2, 2);
+                    INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                      toAddresses, ccAddresses, replyToAddresses)
+                    VALUES ('m1', 't1', 1, '', 'Rota', 'Sam Tester', 'sam@example.com',
+                            '[{"name":"Tilly Marsh","address":"Tilly@Example.com"}]', '[]', '[]'),
+                           ('m2', 't1', 2, '', 'Re: Rota', 'Tilly Marsh', 'tilly@example.com',
+                            '[{"name":"Sam Tester","address":"sam@example.com"}]',
+                            '[{"name":"","address":"ulla@example.com"}]',
+                            '[{"name":"Rota List","address":"rota@lists.example.com"}]');
+                    INSERT INTO messageLabel (messageId, labelId) VALUES ('m1', 'SENT'), ('m2', 'INBOX');
+                    """)
+            }
+            try queue.close()
         }
-        try queue.close()
+        try writeStore()
 
-        let store = try MailStore(url: url)
-        #expect(try store.recipientSummaries() == [
-            RecipientSummary(address: "rota@lists.example.com", name: "Rota List", sentCount: 0, lastSent: nil,
-                             lastSeen: 2),
-            RecipientSummary(address: "sam@example.com", name: "Sam Tester", sentCount: 0, lastSent: nil,
-                             lastSeen: 2),
-            RecipientSummary(address: "tilly@example.com", name: "Tilly Marsh", sentCount: 1, lastSent: 1,
-                             lastSeen: 2),
-            RecipientSummary(address: "ulla@example.com", name: "", sentCount: 0, lastSent: nil, lastSeen: 2),
-        ])
-        // From here, writes keep it: a new message joins the rows the migration wrote.
-        try store.apply(SyncBatch(messages: [Self.message("m3", minutes: 1, to: [Fixtures.bruno])]))
-        #expect(try summary(store, "bruno@example.com")?.name == "Bruno Quill")
-        #expect(try summary(store, "tilly@example.com")?.sentCount == 1)
+        try await atStorePriority {
+            let store = try MailStore(url: url)
+            // The migration only records the fill as owed; the fill after launch writes the rows.
+            #expect(try store.recipientRowCounts().rows == 0)
+            #expect(try store.recipientFillIsOwed())
+            try await store.fillRecipientIndex()
+            #expect(try !store.recipientFillIsOwed())
+            #expect(try store.recipientSummaries() == [
+                RecipientSummary(address: "rota@lists.example.com", name: "Rota List", sentCount: 0, lastSent: nil,
+                                 lastSeen: 2),
+                RecipientSummary(address: "sam@example.com", name: "Sam Tester", sentCount: 0, lastSent: nil,
+                                 lastSeen: 2),
+                RecipientSummary(address: "tilly@example.com", name: "Tilly Marsh", sentCount: 1, lastSent: 1,
+                                 lastSeen: 2),
+                RecipientSummary(address: "ulla@example.com", name: "", sentCount: 0, lastSent: nil, lastSeen: 2),
+            ])
+            // From here, writes keep it: a new message joins the rows the fill wrote.
+            try store.apply(SyncBatch(messages: [Self.message("m3", minutes: 1, to: [Fixtures.bruno])]))
+            #expect(try self.summary(store, "bruno@example.com")?.name == "Bruno Quill")
+            #expect(try self.summary(store, "tilly@example.com")?.sentCount == 1)
+        }
     }
 }
 
-/// The migration fills the index for mail already stored in under a second, on the store `InboxPerformanceTests`
-/// builds (55,000 messages); and what writing the index adds to writing the fixture's messages. Nested in
-/// `InboxPerformanceTests`, which is serialized, so its fixture build doesn't run beside the others'.
+/// A store written before the recipient index, for the fill's tests: the migration before it, and `count`
+/// messages, each from `sender(n)` to `to(n)`, written straight into the tables.
+enum MigrationFixture {
+    static let beforeRecipientIndex = "v20: group receipts from one bulk action"
+
+    static func sender(_ n: Int) -> String { "sender\(n)@example.com" }
+    static func recipient(_ n: Int) -> String { "recipient\(n)@studio.example.com" }
+
+    static func writeStore(at url: URL, count: Int) throws {
+        let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try Schema.migrator.migrate(queue, upTo: beforeRecipientIndex)
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO thread (id, subject, isInInbox, messageCount, lastMessageDate) VALUES ('t1', 'Rota', 1, ?, ?)
+                """, arguments: [count, count])
+            for n in 0..<count {
+                try db.execute(sql: """
+                    INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                      toAddresses, ccAddresses, replyToAddresses)
+                    VALUES (?, 't1', ?, '', 'Rota', ?, ?, ?, '[]', '[]')
+                    """, arguments: [
+                        "m\(n)", n, "Sender \(n)", sender(n),
+                        "[{\"name\":\"Recipient \(n)\",\"address\":\"\(recipient(n))\"}]",
+                    ])
+            }
+        }
+        try queue.close()
+    }
+}
+
+extension MailStore {
+    func recipientFillIsOwed() throws -> Bool {
+        try reader.read { db in
+            try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM recipientIndexFill)") ?? false
+        }
+    }
+}
+
+/// The fill after launch of mail stored before the recipient index (`MailStore.fillRecipientIndex`, decision 0093).
+@Suite(.timeLimit(.minutes(1)))
+struct RecipientIndexFillTests {
+    private func temporaryStoreURL() throws -> (folder: URL, url: URL) {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return (folder, folder.appending(path: "Mail.sqlite"))
+    }
+
+    /// A fill stopped partway, as when the app is killed, keeps the batches it wrote, and the index answers from
+    /// them; with the store closed and opened again, the next fill carries on and ends with each message's rows once.
+    @Test func aFillStoppedPartwayCarriesOnAfterReopening() async throws {
+        let (folder, url) = try temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let count = MailStore.recipientFillBatchSize * 2 + 50
+        try MigrationFixture.writeStore(at: url, count: count)
+
+        try await atStorePriority {
+            do {
+                // Migrates the file.
+                _ = try MailStore(url: url)
+                // One batch of the fill, then it stops: what `fillRecipientIndex` writes first.
+                let pool = try DatabasePool(path: url.path(percentEncoded: false))
+                let done = try await pool.write { db in
+                    try RecipientIndex.fillNextBatch(limit: MailStore.recipientFillBatchSize, db)
+                }
+                #expect(!done)
+                try pool.close()
+                let store = try MailStore(url: url)
+                #expect(try store.recipientRowCounts().rows == 2 * MailStore.recipientFillBatchSize)
+                #expect(try store.recipientFillIsOwed())
+                // What is filled so far answers: the first batch's addresses, not the rest's.
+                let first = try store.recipientAddresses(where: "r.address = ?", [MigrationFixture.recipient(0)])
+                #expect(first == [MigrationFixture.recipient(0)])
+                let last = try store.recipientAddresses(
+                    where: "r.address = ?", [MigrationFixture.recipient(count - 1)])
+                #expect(last == [])
+            }
+
+            let reopened = try MailStore(url: url)
+            #expect(try reopened.recipientRowCounts().rows == 2 * MailStore.recipientFillBatchSize)
+            try await reopened.fillRecipientIndex()
+            #expect(try !reopened.recipientFillIsOwed())
+            let counts = try reopened.recipientRowCounts()
+            #expect(counts.rows == 2 * count)
+            #expect(counts.names == 2 * count)
+            let summaries = try reopened.recipientSummaries()
+            #expect(summaries.count == 2 * count)
+            for n in [0, MailStore.recipientFillBatchSize - 1, MailStore.recipientFillBatchSize, count - 1] {
+                #expect(summaries.contains { $0.address == MigrationFixture.recipient(n) }, "recipient\(n)")
+                #expect(summaries.contains { $0.address == MigrationFixture.sender(n) }, "sender\(n)")
+            }
+            // A fill once done does nothing more.
+            try await reopened.fillRecipientIndex()
+            #expect(try reopened.recipientRowCounts().rows == 2 * count)
+        }
+    }
+
+    /// Mail that `apply` writes, replaces or deletes while the fill is owed keeps the rows `apply` gives it: the fill
+    /// adds no second row for a message `apply` wrote, nor any for one it deleted, and new mail isn't the fill's.
+    @Test func writesDuringTheFillKeepTheirRows() async throws {
+        let (folder, url) = try temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try MigrationFixture.writeStore(at: url, count: 3)
+
+        try await atStorePriority {
+            let store = try MailStore(url: url)
+            try store.apply(SyncBatch(
+                messages: [
+                    RecipientIndexTests.message("m1", minutes: 1, to: [Fixtures.bruno]),
+                    RecipientIndexTests.message("m9", minutes: 9, to: [Fixtures.cleo]),
+                ],
+                deletedMessageIDs: ["m2"]))
+            try await store.fillRecipientIndex()
+
+            #expect(try store.recipientSummaries().map(\.address) == [
+                "ada@example.com", "bruno@example.com", "cleo@example.com",
+                MigrationFixture.recipient(0), MigrationFixture.sender(0),
+            ].sorted())
+            // m0's two rows, m1's and m9's two each (Ada and the one in To).
+            #expect(try store.recipientRowCounts().rows == 6)
+        }
+    }
+
+    /// A store with no mail owes no fill.
+    @Test func anEmptyStoreOwesNoFill() throws {
+        let (folder, url) = try temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try MigrationFixture.writeStore(at: url, count: 0)
+        let store = try MailStore(url: url)
+        #expect(try !store.recipientFillIsOwed())
+    }
+}
+
+/// On the store `InboxPerformanceTests` builds (55,000 messages), written before the recipient index: opening it,
+/// which runs the migration, stays under a second, since the migration reads no message, and the fill after launch
+/// then indexes every message. Nested in `InboxPerformanceTests`, which is serialized, so its fixture build doesn't
+/// run beside the others'.
 extension InboxPerformanceTests {
     @Suite struct RecipientIndexPerformanceTests {
         static let limit: Duration = .seconds(1)
 
-        @Test func theMigrationIndexes55000StoredMessagesInUnder1Second() throws {
+        @Test func theMigrationStaysUnder1SecondAndTheFillIndexes55000StoredMessages() async throws {
             let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: folder) }
             let messages = InboxPerformanceTests.messages()
             let clock = ContinuousClock()
 
-            // The fixture's messages written to a store as it was before the index, and to one with it.
-            func write(to url: URL, upTo migration: String?, indexRecipients: Bool) throws -> Duration {
+            let url = folder.appending(path: "Before.sqlite")
+            func writeStore() throws {
                 let pool = try DatabasePool(path: url.path(percentEncoded: false))
-                if let migration {
-                    try Schema.migrator.migrate(pool, upTo: migration)
-                } else {
-                    try Schema.migrate(pool)
-                }
-                let started = clock.now
-                try pool.write { db in try FastFixture.insert(messages, db, indexRecipients: indexRecipients) }
-                let time = clock.now - started
+                try Schema.migrator.migrate(pool, upTo: MigrationFixture.beforeRecipientIndex)
+                try pool.write { db in try FastFixture.insert(messages, db, indexRecipients: false) }
                 try pool.writeWithoutTransaction { db in try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)") }
                 try pool.close()
-                return time
             }
-            let beforeURL = folder.appending(path: "Before.sqlite")
-            let before = try write(to: beforeURL, upTo: Schema.v18, indexRecipients: false)
-            let after = try write(to: folder.appending(path: "After.sqlite"), upTo: nil, indexRecipients: true)
+            try writeStore()
 
-            _ = try Data(contentsOf: beforeURL)
+            _ = try Data(contentsOf: url)
             let started = clock.now
-            let store = try MailStore(url: beforeURL)
+            let store = try MailStore(url: url)
             let migration = clock.now - started
 
-            let timing = "PillarStore recipient index, \(messages.count) messages: writing them without the index \(ms(before)), with it \(ms(after)); opening the store written before it, which runs the migration, \(ms(migration)), limit \(ms(Self.limit))"
+            // At the store's priority, as `atStorePriority` runs a test's body.
+            let fill = try await Task.detached(priority: .userInitiated) {
+                let started = clock.now
+                try await store.fillRecipientIndex()
+                return clock.now - started
+            }.value
+            let timing = "PillarStore recipient index, \(messages.count) messages: opening the store written before it, which runs the migration, \(ms(migration)), limit \(ms(Self.limit)); the fill after launch \(ms(fill))"
             print(timing)
             Attachment.record(timing, named: "recipient-index-timing.txt")
 
@@ -383,6 +523,7 @@ extension InboxPerformanceTests {
             ])
             #expect(summaries.first?.name == "Ada Fernsby")
             #expect(try store.recipientRowCounts().rows == 2 * messages.count)
+            #expect(try !store.recipientFillIsOwed())
             #expect(migration < Self.limit, "the migration took \(migration), over the \(Self.limit) limit: \(timing)")
         }
     }
