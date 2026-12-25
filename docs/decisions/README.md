@@ -91,6 +91,7 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0082](0082-archive-replay-keeps-retry-state-with-the-intent.md) | Archive replay persists backoff and parked state, and the inbox offers a retry after a permanent refusal (PILLAR-162) | 2026-12-24 |
 | [0083](0083-replay-trash-and-label-edits-by-message.md) | Target explicit messages for trash and label replay, preserving replies and cancelling unsent inverses (PILLAR-163) | 2026-12-24 |
 | [0085](0085-inbox-swipes-keep-the-touched-thread.md) | A swipe uses the existing inbox row touch recognizer to keep the thread it started on while sync reorders the inbox (PILLAR-164) | 2026-12-24 |
+| [0086](0086-batch-bulk-mailbox-edits.md) | Group the per-thread receipts of a bulk action and partition Trash by reply safety (PILLAR-165) | 2026-12-24 |
 | [0088](0088-queue-unsent-mail-and-reconcile-uncertain-delivery.md) | Queue definitely unsent mail for Gmail replay and use Sent receipts to reconcile ambiguous attempts (extends 0081) | 2026-12-25 |
 | [0089](0089-inbox-swipe-commit-follows-release-distance.md) | Inbox swipe commitment follows the release distance at 40% of the row width, and the departure animation runs independently of the durable queue (PILLAR-214, extends 0085) | 2026-12-25 |
 | [0091](0091-dependency-bugger-2-1-0.md) | Dependency: Bugger 2.1.0, with its app logs left off (supersedes 0023) | 2026-12-25 |

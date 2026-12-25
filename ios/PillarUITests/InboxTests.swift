@@ -513,6 +513,109 @@ final class InboxTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testBulkArchiveKeepsSelectedIDsThroughReordering() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
+        let lunch = element(app, "inbox-row-t-lunch")
+        let fair = element(app, "inbox-row-t-alias")
+        let news = element(app, "inbox-row-t-news")
+        let inserted = element(app, "inbox-row-t-new")
+        let select = app.buttons["inbox-select"]
+        XCTAssertTrue(lunch.appears(within: 10))
+        XCTAssertTrue(select.appears(within: 10))
+        screenshot(app, "bulk-inbox-before")
+        select.tap()
+        XCTAssertFalse(inserted.exists)
+        lunch.press(forDuration: 5)
+        XCTAssertTrue(inserted.appears(within: 10))
+        let release = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(release.contains(";release-order=t-alias,t-new,t-lunch,"))
+        XCTAssertTrue(news.appears(within: 10))
+        for right in [false, true] {
+            swipe(fair, right: right)
+            XCTAssertTrue(fair.exists, "A row swipe dispatched an edit during bulk selection")
+        }
+        news.tap()
+        screenshot(app, "bulk-inbox-selected")
+
+        let archive = app.buttons["inbox-bulk-archive"]
+        XCTAssertTrue(archive.appears(within: 10))
+        archive.tap()
+        XCTAssertTrue(lunch.disappears(within: 10))
+        XCTAssertTrue(news.disappears(within: 10))
+        XCTAssertTrue(fair.exists)
+        XCTAssertTrue(inserted.exists)
+        screenshot(app, "bulk-inbox-archived")
+    }
+
+    @MainActor
+    func testBulkLabelAppliesToBothConversationsAndSingleRemovalStaysLocal() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let lunch = element(app, "inbox-row-t-lunch")
+        let news = element(app, "inbox-row-t-news")
+        let select = app.buttons["inbox-select"]
+        XCTAssertTrue(lunch.appears(within: 15))
+        XCTAssertTrue(news.appears(within: 10))
+        select.tap()
+        lunch.tap()
+        news.tap()
+        let labels = app.buttons["inbox-bulk-labels"]
+        XCTAssertTrue(labels.appears(within: 10))
+        XCTAssertTrue(labels.holds(NSPredicate(format: "enabled == true"), within: 10))
+        labels.tap()
+        app.buttons["Add Label"].tap()
+        app.buttons["Follow Up"].tap()
+        XCTAssertTrue(labels.disappears(within: 10))
+
+        lunch.tap()
+        openFixtureLabels(app)
+        let remove = app.buttons["Remove Follow Up"]
+        XCTAssertTrue(remove.appears(within: 10))
+        remove.tap()
+        openFixtureLabels(app)
+        XCTAssertTrue(app.buttons["Add Follow Up"].appears(within: 10))
+
+        let offlineApp = SharedApp.launch(auth: "offline", gmail: "offline", keepStore: true)
+        let cachedNews = element(offlineApp, "inbox-row-t-news")
+        XCTAssertTrue(cachedNews.appears(within: 10))
+        cachedNews.tap()
+        openFixtureLabels(offlineApp)
+        XCTAssertTrue(offlineApp.buttons["Remove Follow Up"].appears(within: 10))
+    }
+
+    @MainActor
+    private func openFixtureLabels(_ app: XCUIApplication) {
+        let more = app.buttons["thread-more-actions"]
+        XCTAssertTrue(more.appears(within: 10))
+        more.tap()
+        let labels = app.buttons["thread-labels"]
+        XCTAssertTrue(labels.appears(within: 10))
+        labels.tap()
+    }
+
+    @MainActor
+    func testBulkTrashRemovesTwoCachedThreadsWhileOffline() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "offline", gmail: "offline", keepStore: true)
+        let lunch = element(app, "inbox-row-t-lunch")
+        let news = element(app, "inbox-row-t-news")
+        let select = app.buttons["inbox-select"]
+        XCTAssertTrue(lunch.appears(within: 10))
+        XCTAssertTrue(select.appears(within: 10))
+        select.tap()
+        lunch.tap()
+        news.tap()
+        let trash = app.buttons["inbox-bulk-trash"]
+        XCTAssertTrue(trash.appears(within: 10))
+        trash.tap()
+        XCTAssertTrue(lunch.disappears(within: 10))
+        XCTAssertTrue(news.disappears(within: 10))
+        XCTAssertTrue(element(app, "inbox-row-t-alias").exists)
+    }
+
     /// FR-18: the sync-error banner waits for finger-up before moving the touched row.
     @MainActor
     func testASyncFailureDuringATapStillOpensTheTouchedThread() {
@@ -668,6 +771,9 @@ final class InboxTests: XCTestCase {
         // No sync starts before the restore answers, so nothing says Gmail can't be reached.
         XCTAssertFalse(element(app, "inbox-sync-error").appears(within: 3))
         XCTAssertTrue(element(app, "inbox-triage-unavailable").exists)
+        for action in ["inbox-select", "inbox-bulk-archive", "inbox-bulk-trash", "inbox-bulk-labels"] {
+            XCTAssertFalse(element(app, action).exists, "Bulk triage was available before account restoration")
+        }
         for right in [false, true] {
             swipe(row, right: right)
             XCTAssertTrue(row.exists, "Triage changed the cached inbox while account restoration was held")

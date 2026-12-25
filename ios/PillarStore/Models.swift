@@ -346,16 +346,23 @@ public struct ThreadMessage: Sendable, Hashable, Identifiable {
     }
 }
 
+public enum BulkMailboxEdit: Sendable {
+    case archive
+    case trash
+    case label(id: String, add: Bool)
+}
+
 /// A mailbox edit addressed to the exact messages affected by the user action.
 public struct QueuedArchive: Equatable, Sendable {
     public let id: String
     public let threadID: String
     public let messageIDs: [String]
-    /// TRASH uses Gmail's per-message trash endpoint. Other edits use batchModify.
     public let labelID: String
     public let addsLabel: Bool
     /// Gmail internal date of the newest shown message when Trash was queued, in milliseconds.
     public let trashSnapshotDate: Int64?
+    /// The action shared by the per-thread receipts, or nil for a single-thread edit.
+    public let bulkActionID: String?
     public let attempts: Int
     public let retryAt: Date?
     public let isParked: Bool
