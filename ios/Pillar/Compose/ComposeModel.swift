@@ -88,8 +88,8 @@ final class ComposeModel: Identifiable {
     /// Where a forward's original attachments are fetched from.
     @ObservationIgnored private let cache: any AttachmentCaching
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
-    /// A reply or forward as `ReplyRules` filled it in, before any change: it isn't worth keeping or asking about.
-    /// Nil for a new mail and a kept draft, and from the first send on: a draft a send was tried with is kept, and
+    /// A reply, forward or `mailto:` link's mail as it was filled in, before any change: it isn't worth keeping or asking about.
+    /// Nil for a blank new mail and a kept draft, and from the first send on: a draft a send was tried with is kept, and
     /// Cancel asks about it, even with nothing changed (PILLAR-D45, A).
     @ObservationIgnored private var untouched: Draft?
     /// Picks the From when the listed addresses no longer hold the one picked, or first arrive: a reply's own rule
@@ -106,7 +106,7 @@ final class ComposeModel: Identifiable {
 
     /// - Parameters:
     ///   - draft: the kept draft to carry on with, or nil for a new mail.
-    ///   - prefilled: with no kept draft, a reply or forward as `ReplyRules` filled it in.
+    ///   - prefilled: with no kept draft, a reply or forward as `ReplyRules` filled it in, or a `mailto:` link's mail.
     ///   - pickFrom: for `prefilled`, its From rule; nil for the default address.
     ///   - cache: fetches the bytes of a forward's original attachments.
     init(
@@ -205,6 +205,15 @@ final class ComposeModel: Identifiable {
     var keepDraftNote: String? { loadingPhotos.isEmpty ? nil : "A photo is still loading and won't be kept." }
 
     var isSending: Bool { status == .sending }
+
+    /// Whether the sheet can close for a `mailto:` link with nothing lost: what is written is already the kept draft.
+    /// Not during a send or a photo's load, nor while the sheet says which address a sent mail went from.
+    var canStepAside: Bool {
+        switch status {
+        case .editing, .failed, .unconfirmed: loadingPhotos.isEmpty
+        case .sending, .sentFromAnother, .sent: false
+        }
+    }
 
     /// Whether the fields can still change: not while sending, and not once the mail has gone or may have.
     var isEditable: Bool {

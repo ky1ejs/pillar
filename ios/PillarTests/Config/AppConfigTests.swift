@@ -85,5 +85,7 @@ struct AppConfigTests {
         let types = try #require(info["CFBundleURLTypes"] as? [[String: Any]])
         let schemes = types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
         #expect(schemes.contains(info[Key.urlScheme] as? String ?? "-"))
+        // iOS offers only apps that take `mailto:` as the default mail app.
+        #expect(schemes.contains("mailto"))
     }
 }

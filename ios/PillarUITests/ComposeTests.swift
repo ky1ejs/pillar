@@ -107,6 +107,29 @@ final class ComposeTests: XCTestCase {
         return send
     }
 
+    /// A `mailto:` link opens compose filled in. With a mail being written, that mail is kept and offered first.
+    @MainActor
+    func testAMailtoLinkOpensComposeFilledIn() throws {
+        let app = start(gmail: "fixture")
+        // `open` relaunches the app on the link, which `SharedApp` doesn't count, so end that launch after.
+        defer { SharedApp.endLaunch() }
+        app.open(try XCTUnwrap(URL(string: "mailto:ada@example.com?subject=Spring%20fair&body=Hello")))
+        let to = app.textFields["compose-to"]
+        XCTAssertTrue(to.holds(NSPredicate(format: "value == %@", "ada@example.com"), within: 10), "To wasn't filled in")
+        XCTAssertEqual(app.textFields["compose-subject"].value as? String, "Spring fair")
+        type(app, " there", into: "compose-body")
+
+        // Through the system, which hands it to the running app.
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "mailto:bruno@example.com")))
+        let discard = app.buttons["Discard Draft"]
+        XCTAssertTrue(discard.appears(within: 10), "The kept draft wasn't offered")
+        discard.tap()
+        XCTAssertTrue(to.holds(NSPredicate(format: "value == %@", "bruno@example.com"), within: 10),
+                      "The second link didn't open")
+        app.buttons["compose-cancel"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5), "An untouched link's mail asked to be kept")
+    }
+
     /// FR-21: the picker lists the fake's primary address and accepted alias, and not its pending alias, with the
     /// primary (the default) chosen.
     @MainActor

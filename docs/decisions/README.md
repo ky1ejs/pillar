@@ -89,3 +89,4 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0080](0080-inbox-and-thread-share-inline-navigation-titles.md) | Inbox and thread use inline navigation titles so iOS does not move the visible inbox while it opens a thread (extends 0079) | 2026-12-24 |
 | [0081](0081-store-an-immutable-outgoing-message-before-dispatch.md) | Store the full outgoing message and its identity before dispatch (supersedes 0057) | 2026-12-24 |
 | [0083](0083-replay-trash-and-label-edits-by-message.md) | Target explicit messages for trash and label replay, preserving replies and cancelling unsent inverses (PILLAR-163) | 2026-12-24 |
+| [0087](0087-mailto-links-open-compose.md) | `mailto:` links open compose filled in, after offering a kept draft; the default mail app entitlement is added only once Apple grants it (extends 0062) | 2026-12-24 |

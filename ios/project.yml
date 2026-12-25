@@ -111,7 +111,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar
-        # Holds only the keys the generated Info.plist can't: the URL scheme, the values from Pillar.xcconfig, and the
+        # Holds only the keys the generated Info.plist can't: the URL schemes, the values from Pillar.xcconfig, and the
         # launch screen (UILaunchScreen), whose colour and image come from the asset catalogue.
         INFOPLIST_FILE: Pillar/Info.plist
         # The Push Notifications capability (aps-environment). The Info.plist holds the remote-notification
