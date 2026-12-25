@@ -1,4 +1,4 @@
-# 0093 Merge scheduler snoozes into the local list
+# 0094 Merge scheduler snoozes into the local list
 
 2026-12-25 · PILLAR-167 · FR-15 and FR-16
 
