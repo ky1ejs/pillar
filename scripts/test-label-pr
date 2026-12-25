@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Tests .github/scripts/label-pr on a throwaway repository and a stand-in for gh that records what it is asked: which
+# labels each kind of pull request gains and loses, that main's mapping is the one used, and that no label changes
+# when the change can't be worked out. pr-labels.yml runs main's copy only, so a pull request can't show a mistake in
+# label-pr before it merges; this does.
+#
+# Needs bash and git. scripts/test-scripts runs it. Exits 1 on the first failed check.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# Ignore the machine's git config (signing, hooks, default branch), and commit as a made-up person.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+
+# The repository on GitHub, and the workflow's checkout of its main.
+origin="$tmp/origin"
+git init -q -b main "$origin"
+mkdir -p "$origin/scripts" "$origin/.github/scripts"
+cp "$ROOT/scripts/ci-changed" "$origin/scripts/"
+cp "$ROOT/.github/scripts/label-pr" "$origin/.github/scripts/"
+git -C "$origin" add -A && git -C "$origin" commit -q -m base
+base=$(git -C "$origin" rev-parse HEAD)
+
+# pull FILE...: makes pull request 7 change these files, from the first commit on main.
+pull() {
+  local f
+  git -C "$origin" checkout -q -B change "$base"
+  for f in "$@"; do
+    mkdir -p "$origin/$(dirname "$f")"
+    echo two >>"$origin/$f"
+  done
+  git -C "$origin" add -A && git -C "$origin" commit -q -m change
+  git -C "$origin" update-ref refs/pull/7/head HEAD
+  git -C "$origin" checkout -q main
+}
+
+# Prints the labels in FAKE_LABELS for the read, and appends each write to calls.
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+call="$*"
+case "$call" in
+  "api repos/o/r/issues/7/labels?per_page=100 --jq .[].name") printf '%s' "$FAKE_LABELS" ;;
+  "api --silent -X POST repos/o/r/issues/7/labels -f labels[]="*) echo "+${call##*=}" >>"$FAKE_CALLS" ;;
+  "api --silent -X DELETE repos/o/r/issues/7/labels/"*) echo "-${call##*/}" >>"$FAKE_CALLS" ;;
+  *) echo "unexpected: gh $call" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$tmp/bin/gh"
+export FAKE_CALLS="$tmp/calls" GH_REPO=o/r
+
+run() {
+  : >"$FAKE_CALLS"
+  FAKE_LABELS=$1 PATH="$tmp/bin:$PATH" "$tmp/main/.github/scripts/label-pr" 7 >"$tmp/out" 2>&1
+}
+
+# expect NAME LABELS WANT: with the labels it has now (one per line), label-pr makes exactly these changes.
+expect() {
+  local got
+  rm -rf "$tmp/main" && git clone -q "$origin" "$tmp/main"
+  run "$2" || fail "$1: label-pr exited non-zero: $(cat "$tmp/out")"
+  got=$(tr '\n' ' ' <"$FAKE_CALLS" | sed 's/ $//')
+  [ "$got" = "$3" ] || fail "$1: changed '$got', want '$3'"
+  pass "$1: ${3:-no change}"
+}
+
+pull api/go.mod api/go.sum
+expect "a Go tool bump labelled as the app too" $'dependencies\nios\nservice\ngo' "-ios"
+pull api/openapi.yaml
+expect "a contract change" "" "+service +ios"
+pull service/main.go
+expect "a service change that has its label" $'service\nbug' ""
+pull ios/App.swift .github/workflows/ci.yml
+expect "an app and a workflow change" "service" "-service +ios +ci"
+pull docs/service.md
+expect "a docs-only change" $'ios-later\nenhancement' ""
+
+# Main moved on with an app change after the pull request branched: only the pull request's own files count.
+pull service/main.go
+mkdir -p "$origin/ios" && echo one >"$origin/ios/App.swift"
+git -C "$origin" add -A && git -C "$origin" commit -q -m "main moves on"
+expect "a pull request behind main" "" "+service"
+
+# A pull request that edits the mapping, or label-pr itself, is labelled by main's copies, which run instead of its own.
+git -C "$origin" checkout -q change
+printf '#!/bin/sh\necho ios=true\ntouch "%s/ran"\n' "$tmp" >"$origin/scripts/ci-changed"
+cp "$origin/scripts/ci-changed" "$origin/.github/scripts/label-pr"
+git -C "$origin" commit -q -am "edit the scripts" && git -C "$origin" update-ref refs/pull/7/head HEAD
+git -C "$origin" checkout -q main
+expect "a pull request that edits the scripts" "" "+service +ci"
+[ ! -e "$tmp/ran" ] || fail "the pull request's copy of a script ran"
+
+# Nothing is changed when the change can't be worked out: a history unrelated to main's, a pull request that isn't
+# there, and a number that isn't one.
+git -C "$origin" checkout -q --orphan unrelated && git -C "$origin" commit -q -m unrelated
+git -C "$origin" update-ref refs/pull/7/head HEAD && git -C "$origin" checkout -q main
+if run ios; then fail "an unrelated history: exited 0"; fi
+[ ! -s "$FAKE_CALLS" ] || fail "an unrelated history: changed $(cat "$FAKE_CALLS")"
+pass "an unrelated history exits non-zero and changes no label"
+git -C "$origin" update-ref -d refs/pull/7/head
+if run ios; then fail "a missing pull request: exited 0"; fi
+[ ! -s "$FAKE_CALLS" ] || fail "a missing pull request: changed $(cat "$FAKE_CALLS")"
+pass "a missing pull request exits non-zero and changes no label"
+for n in "" 7x ../7; do
+  if PATH="$tmp/bin:$PATH" "$tmp/main/.github/scripts/label-pr" "$n" >/dev/null 2>&1; then fail "number '$n': exited 0"; fi
+done
+pass "a number that isn't one is refused"
