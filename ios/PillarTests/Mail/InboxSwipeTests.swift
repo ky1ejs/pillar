@@ -27,11 +27,13 @@ struct InboxSwipeTests {
         for (dx, dy, expectedPulse) in samples {
             let movement = CGVector(dx: direction * dx, dy: dy)
             let armed = InboxSwipe.isArmed(movement, rowWidth: width)
-            #expect(feedback.shouldPlay(isArmed: armed) == expectedPulse)
+            let playsFeedback = feedback.shouldPlay(isArmed: armed)
+            #expect(playsFeedback == expectedPulse)
         }
 
         var nextGesture = InboxSwipe.Feedback()
         let armed = InboxSwipe.isArmed(CGVector(dx: direction * 120, dy: 0), rowWidth: width)
-        #expect(nextGesture.shouldPlay(isArmed: armed))
+        let playsFeedback = nextGesture.shouldPlay(isArmed: armed)
+        #expect(playsFeedback)
     }
 }
