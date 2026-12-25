@@ -391,7 +391,33 @@ struct ComposeModelTests {
         let forward = try self.model(prefilled: aliasReply(.forward))
         #expect(forward.openingField == .to)
         #expect(!forward.canSend, "A forward with no recipient can be sent")
-        #expect(try self.model().openingField == nil)
+        #expect(try self.model().openingField == .to, "A new mail opens in To")
+    }
+
+    /// PILLAR-204: Next goes to the next field that shows, for every combination of Cc, Bcc and the subject.
+    @Test(arguments: [true, false], [true, false], [true, false])
+    func nextSkipsTheHiddenFields(cc: Bool, bcc: Bool, subject: Bool) {
+        var showing: Set<ComposeModel.Field> = [.to, .body]
+        if cc { showing.insert(.cc) }
+        if bcc { showing.insert(.bcc) }
+        if subject { showing.insert(.subject) }
+        let order: [ComposeModel.Field] = [.to, .cc, .bcc, .subject, .body]
+        for (index, field) in order.dropLast().enumerated() {
+            let expected = order[(index + 1)...].first { showing.contains($0) }
+            #expect(ComposeModel.nextField(after: field, showing: showing) == expected)
+        }
+        #expect(ComposeModel.nextField(after: .body, showing: showing) == .body)
+    }
+
+    /// PILLAR-204: with Cc and Bcc closed, Next in To goes to the subject, and from there to the message.
+    @Test func nextFollowsTheRowsTheSheetShows() throws {
+        let model = try self.model()
+        #expect(model.nextField(after: .to) == .subject)
+        #expect(model.nextField(after: .subject) == .body)
+        model.toggleCopyFields()
+        #expect(model.nextField(after: .to) == .cc)
+        #expect(model.nextField(after: .cc) == .bcc)
+        #expect(model.nextField(after: .bcc) == .subject)
     }
 
     /// FR-22: a reply opened before the first send-as listing still goes from the alias once the listing lands.

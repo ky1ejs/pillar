@@ -150,14 +150,26 @@ final class ComposeModel: Identifiable {
         isOpening = false
     }
 
-    /// Where the cursor starts: a reply's body, at its start above the quote; a forward's To. A new mail opens with
-    /// no field chosen.
+    /// Where the cursor starts: a reply's body, at its start above the quote; a forward's To, and a new mail's, ready
+    /// to be addressed.
     var openingField: Field? {
         switch kind {
         case .reply, .replyAll: .body
-        case .forward: .to
-        case nil: nil
+        case .forward, nil: .to
         }
+    }
+
+    /// The field the Next key moves to from `field`: the next one in the order To, Cc, Bcc, Subject, Message that is in
+    /// `showing`. The message is the end of the order, and always the answer when no later field shows.
+    static func nextField(after field: Field, showing: Set<Field>) -> Field {
+        let order: [Field] = [.to, .cc, .bcc, .subject, .body]
+        guard let index = order.firstIndex(of: field) else { return .body }
+        return order[(index + 1)...].first { showing.contains($0) } ?? .body
+    }
+
+    /// The field Next moves to from `field`, among the rows the sheet shows now.
+    func nextField(after field: Field) -> Field {
+        Self.nextField(after: field, showing: Set([Field.to, .cc, .bcc, .subject, .body].filter { isShown($0) }))
     }
 
     var fromChoice: FromChoice {

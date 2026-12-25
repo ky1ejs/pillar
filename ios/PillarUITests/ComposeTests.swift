@@ -75,6 +75,59 @@ final class ComposeTests: XCTestCase {
         field.typeText(text)
     }
 
+    /// The compose field `id`, a text field or, for the message, a text view.
+    @MainActor
+    private func field(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.textFields[id].exists ? app.textFields[id] : app.textViews[id]
+    }
+
+    /// PILLAR-204: a new mail opens with the keyboard up and the cursor in To.
+    @MainActor
+    func testANewMailOpensWithTheCursorInTo() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        XCTAssertTrue(field(app, "compose-to").holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5),
+                      "To has no keyboard focus on open")
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "No keyboard on open")
+        discardCompose(app)
+    }
+
+    /// PILLAR-204: Next walks To, Subject and Message with Cc and Bcc hidden, and To, Cc, Bcc, Subject and Message
+    /// with them shown, and keeps what was typed. Return in the message adds a line and stays there.
+    @MainActor
+    func testNextMovesThroughTheVisibleFieldsAndKeepsWhatWasTyped() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        func focused(_ id: String) {
+            XCTAssertTrue(field(app, id).holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5),
+                          "\(id) has no focus")
+        }
+        focused("compose-to")
+        app.typeText("ada@example.com\n")
+        focused("compose-subject")
+        app.typeText("Lunch\n")
+        focused("compose-body")
+        app.typeText("one\ntwo")
+        focused("compose-body")
+        XCTAssertEqual(field(app, "compose-body").value as? String, "one\ntwo")
+        XCTAssertEqual(field(app, "compose-subject").value as? String, "Lunch")
+
+        field(app, "compose-to").tap()
+        XCTAssertTrue(field(app, "compose-to").value as? String == "ada@example.com", "To lost its text")
+        copyFieldsControl(app).tap()
+        focused("compose-cc")
+        app.typeText("cleo@example.com\n")
+        focused("compose-bcc")
+        XCTAssertEqual(field(app, "compose-cc").value as? String, "cleo@example.com")
+        app.typeText("dev@example.com\n")
+        focused("compose-subject")
+        XCTAssertEqual(field(app, "compose-bcc").value as? String, "dev@example.com")
+        app.typeText("\n")
+        focused("compose-body")
+        XCTAssertEqual(field(app, "compose-to").value as? String, "ada@example.com")
+        discardCompose(app)
+    }
+
     /// Fills a mail to Ada and Bruno, Cc Cleo, Bcc Dev, opening the Cc and Bcc rows with the Cc/Bcc control.
     @MainActor
     private func fill(_ app: XCUIApplication) {
