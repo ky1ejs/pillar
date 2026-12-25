@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Prints the CI targets a change touches, one per line, in the order service, ios. Prints nothing when the change
-# touches no target, such as a docs-only change. CI's test-service and test-ios jobs (and build-image), and the
-# dead-code-service and dead-code-ios jobs, do their work only when this selects their target (decision 0038). For
-# test-ios and dead-code-ios it runs on Linux, in app-changed.yml's job, before a macOS runner is taken (0052).
+# touches no target, such as a docs-only change. CI's `changes` job runs it once per run, and every job that builds,
+# tests or checks a target runs only when this selects it (decisions 0038, 0092).
 #
-#   scripts/ci-changed BASE HEAD
+#   scripts/ci-changed BASE HEAD            the targets
+#   scripts/ci-changed --labels BASE HEAD   the pull request labels, as one LABEL=true or LABEL=false line for each
+#                                           label it decides; pr-labels.yml applies them (decisions 0027, 0092)
 #
 # BASE and HEAD are commits (any revision git can resolve) in the git repository of the current directory. The
 # change is every file whose content differs between BASE and HEAD. On a pull request CI passes the PR's base and
@@ -15,37 +16,47 @@
 # zeros (a new branch), a BASE this clone doesn't have (a shallow clone, or a commit a force-push dropped), or a
 # BASE that isn't an ancestor of HEAD (a force-push). It fails open to "test everything", never to "test nothing".
 # A list of changed files it can't read selects every target too. A HEAD that isn't a commit, or the wrong number
-# of arguments, exits non-zero, so a CI step fails rather than skips.
+# of arguments, exits non-zero, so a CI step fails rather than skips. With --labels, a change it can't work out
+# exits non-zero too: no label is better than every label.
 #
 # Runs under the bash 3.2 that macOS ships.
 set -euo pipefail
 
 TARGETS="service ios"
+LABELS="service ios ci"
 
 # The mapping from paths to targets, in one place. A path selects the targets its first matching pattern lists.
-# Shared inputs come first, so they select both. A file under scripts/ that no pattern names selects both targets
-# (it may be something a target's tests run, and nobody has said which), so a new script is tested everywhere until
-# it is mapped here. Any other path no pattern matches, such as docs, selects none.
+# A file under scripts/ that no pattern names selects both targets (it may be something a target's tests run, and
+# nobody has said which), so a new script is tested everywhere until it is mapped here. Any other path no pattern
+# matches, such as most of docs/, selects none.
 targets_for() {
   case "$1" in
-    # The API contract and what generates from it, this script, the workflow that runs the tests, the toolchain.
-    # .gitattributes, since it can change how files in either target are checked out. The dead code check and its
-    # workflow, which check both targets (the app's Periphery config is in ios/).
-    api/* | scripts/generate-api | scripts/ci-changed | .github/workflows/ci.yml | .tool-versions | .gitattributes | scripts/dead-code | .github/workflows/dead-code.yml)
-      echo "service ios" ;;
-    # The service, its scripts, and the workflow that builds its image. scripts/test-dead-code needs Go, so the
-    # dead-code-service job is the one that runs it, for the app's half of the check too.
-    service/* | scripts/test-service | scripts/build | .github/workflows/image.yml | scripts/test-dead-code)
+    # One side's half of api/ (decision 0092). The Go tools module (oapi-codegen and deadcode), the settings of the
+    # service's generator and the document's Go tests: only scripts/test-service and dead-code-service read them.
+    api/go.mod | api/go.sum | api/go/* | api/*_test.go)
       echo "service" ;;
-    # The app, its scripts, its Xcode release, the workflow that chooses where its macOS jobs run (decision 0050), and
-    # the one that decides on Linux whether they run (decision 0052). apple-project doesn't use this mapping: it
-    # reads every workflow and files anywhere in the repo, so it runs on every change.
-    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/check-ios-warnings | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml | .github/workflows/app-changed.yml)
+    # The settings of the app's generator. Its version is pinned in ios/Tools/OpenAPIGenerator.
+    api/swift/*)
+      echo "ios" ;;
+    # The API contract, api/openapi.yaml, and any file in api/ not named above. What generates from the contract,
+    # this script, the workflow that runs the targets' jobs, the toolchain. .gitattributes, since it can change how
+    # files in either target are checked out. The dead code check, which checks both targets.
+    api/* | scripts/generate-api | scripts/ci-changed | .github/workflows/ci.yml | .tool-versions | .gitattributes | scripts/dead-code)
+      echo "service ios" ;;
+    # The service and its scripts, and docs/service.md, whose rule examples the service's TestDocsExamples reads.
+    # scripts/test-dead-code needs Go, so the dead-code-service job is the one that runs it, for the app's half of the
+    # check too. image.yml selects nothing: it only publishes from main.
+    service/* | docs/service.md | scripts/test-service | scripts/build | scripts/test-dead-code)
+      echo "service" ;;
+    # The app, its scripts, its Xcode release, and the workflow that chooses where its macOS jobs run (decision 0050).
+    # apple-project doesn't use this mapping: it reads every workflow and files anywhere in the repo, so it runs on
+    # every change.
+    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/check-ios-warnings | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml)
       echo "ios" ;;
     # Scripts that neither target's tests run: scripts/test-scripts runs these (CI's test-scripts job, which
     # starts on every change), the TestFlight upload is its own workflow, and the repo checks are their own jobs.
     # Gemfile and Gemfile.lock pin fastlane's gems, which only the signing lanes and the TestFlight upload use.
-    scripts/test-scripts | scripts/test-ci-changed | scripts/test-testflight | scripts/test-test-ios | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
+    scripts/test-scripts | scripts/test-ci-changed | scripts/test-label-pr | scripts/test-testflight | scripts/test-test-ios | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
       echo "" ;;
     # Every other script: unknown, so both targets.
     scripts/*)
@@ -55,14 +66,30 @@ targets_for() {
   esac
 }
 
+# The labels a path gives a pull request: the targets it selects when it is in a platform's or service's folder or in
+# the contract between them, and ci for .github/. Nothing else carries a label, scripts/ included (decision 0027).
+labels_for() {
+  case "$1" in
+    service/* | ios/* | api/*) targets_for "$1" ;;
+    .github/*) echo "ci" ;;
+    *) echo "" ;;
+  esac
+}
+
 everything() {
+  if [ "$mode" = labels ]; then
+    echo "ci-changed: $1, so the labels can't be worked out." >&2
+    exit 1
+  fi
   echo "ci-changed: $1, so every target is selected." >&2
   for t in $TARGETS; do echo "$t"; done
   exit 0
 }
 
+mode=targets
+if [ "${1:-}" = --labels ]; then mode=labels; shift; fi
 if [ "$#" -ne 2 ]; then
-  echo "usage: scripts/ci-changed BASE HEAD" >&2
+  echo "usage: scripts/ci-changed [--labels] BASE HEAD" >&2
   exit 2
 fi
 base=$1
@@ -90,12 +117,22 @@ git merge-base --is-ancestor "$base_commit" "$head_commit" ||
 selected=$(
   git diff -z --name-only --no-renames "$base_commit" "$head_commit" | {
     while IFS= read -r -d '' path; do
-      if [ -n "$path" ]; then printf ' %s' "$(targets_for "$path")"; fi
+      if [ -n "$path" ]; then printf ' %s' "$("${mode}_for" "$path")"; fi
     done
     # read fails at the end of the list; a name left over had no NUL after it.
     [ -z "$path" ]
   }
 ) || everything "the list of changed files couldn't be read"
+
+if [ "$mode" = labels ]; then
+  for l in $LABELS; do
+    case " $selected " in
+      *" $l "*) echo "$l=true" ;;
+      *) echo "$l=false" ;;
+    esac
+  done
+  exit 0
+fi
 
 for t in $TARGETS; do
   case " $selected " in
