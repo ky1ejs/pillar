@@ -114,7 +114,7 @@ struct InboxPerformanceTests {
 /// Writes messages and their threads straight into a store's tables, much faster than `MailStore.apply`, which
 /// recomputes each thread's summary with queries. The summary rules below copy `ThreadSummary.refresh`;
 /// `FastFixtureParityTests` fails if they stop matching it. Each message is indexed for search by the store's own
-/// `SearchIndex.reindex`.
+/// `SearchIndex.reindex`, and for recipient suggestions by `RecipientIndex.reindex`.
 enum FastFixture {
     /// How long each step of `write` took, so the log shows where a slow build spent its time.
     struct Phases {
@@ -259,7 +259,10 @@ enum FastFixture {
         return Phases(schema: schema, inserts: inserts, checkpoint: clock.now - started, diagnostics: diagnostics.joined(separator: "\n"))
     }
 
-    static func insert(_ messages: [Message], _ db: Database, progress: (Int) -> Void = { _ in }) throws {
+    /// Without `indexRecipients`, writes no recipient index rows, for a store migrated only up to before the index.
+    static func insert(
+        _ messages: [Message], _ db: Database, indexRecipients: Bool = true, progress: (Int) -> Void = { _ in }
+    ) throws {
         let insertThread = try db.makeStatement(sql: """
             INSERT INTO thread (id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread, isInInbox)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -298,6 +301,7 @@ enum FastFixture {
                 try MessageRecord(message).insert(db)
                 for label in message.labelIDs { try insertLabel.execute(arguments: [message.id, label]) }
                 try SearchIndex.reindex(messageID: message.id, db)
+                if indexRecipients { try RecipientIndex.reindex(messageID: message.id, db) }
             }
         }
         progress(threadOrder.count)
@@ -413,8 +417,8 @@ extension InboxPerformanceTests {
 }
 
 /// `FastFixture` against the store's own write path: the same threads written through `MailStore.apply` and
-/// through `FastFixture` leave the same thread rows (which the inbox query reads), message rows, label rows and
-/// search index rows.
+/// through `FastFixture` leave the same thread rows (which the inbox query reads), message rows, label rows,
+/// search index rows and recipient index rows.
 struct FastFixtureParityTests {
     @Test func writesWhatApplyWrites() async throws {
         let people = [Fixtures.ada, Fixtures.bruno, Fixtures.cleo]
@@ -461,6 +465,7 @@ struct FastFixtureParityTests {
             SELECT m.id, s.subject, s.sender, s.recipients, s.body
             FROM messageSearch s JOIN message m ON m.rowid = s.rowid ORDER BY m.id
             """,
+            "SELECT messageId, role, address, domain, name, internalDate FROM recipientAddress ORDER BY messageId, role, address",
         ]
         for sql in queries {
             let applied = try await rows(sql, at: appliedURL)

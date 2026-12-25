@@ -108,6 +108,8 @@ public final class MailStore: Sendable {
             for labelID in message.labelIDs {
                 try insertLabel(labelID, messageID: message.id, db)
             }
+            // The message's addresses, for recipient suggestions; its rows go with it if a later step deletes it.
+            try RecipientIndex.reindex(messageID: message.id, db)
             touchedThreads.insert(message.threadID)
             reindexed.insert(message.id)
             relabelledMessages.insert(message.id)
@@ -896,7 +898,7 @@ public final class MailStore: Sendable {
         try writer.write { db in
             defer { mailWrites.withLock { $0 += 1 } }
             outgoingSession.withLock { $0 += 1 }
-            // Messages cascade to their labels and body parts.
+            // Messages cascade to their labels, body parts and recipient index rows.
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
