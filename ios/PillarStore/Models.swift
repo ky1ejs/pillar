@@ -15,6 +15,31 @@ public struct EmailAddress: Sendable, Hashable, Codable {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? address : trimmed
     }
+
+    /// The domain after the address's last `@`, as `normalizedDomain` gives it; nil when there is none.
+    public var domain: String? {
+        guard let at = address.lastIndex(of: "@") else { return nil }
+        let domain = Self.normalizedDomain(String(address[address.index(after: at)...]))
+        return domain.isEmpty ? nil : domain
+    }
+
+    /// `domain` in lower case with no trailing dot, so two spellings of one domain compare equal.
+    public static func normalizedDomain(_ domain: String) -> String {
+        var domain = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while domain.hasSuffix(".") { domain.removeLast() }
+        return domain
+    }
+}
+
+/// Whether Gmail found that a message really came from the domain of its From address (decision 0097). It only gates
+/// the domain icon: it is never shown, and never a reason to warn.
+public enum DMARCVerdict: String, Sendable {
+    /// Gmail's own header says `dmarc=pass` for the From address's domain.
+    case pass
+    /// Gmail's own header says anything else.
+    case notPass
+    /// The message has no such header from Gmail, or was stored before the app read it.
+    case unknown
 }
 
 /// The headers of a message the app shows or needs to reply.
@@ -62,6 +87,7 @@ public struct Message: Sendable, Hashable, Identifiable {
     public var labelIDs: Set<String>
     public var snippet: String
     public var headers: MessageHeaders
+    public var dmarcVerdict: DMARCVerdict
 
     public init(
         id: String,
@@ -69,7 +95,8 @@ public struct Message: Sendable, Hashable, Identifiable {
         internalDate: Date,
         labelIDs: Set<String>,
         snippet: String,
-        headers: MessageHeaders
+        headers: MessageHeaders,
+        dmarcVerdict: DMARCVerdict = .unknown
     ) {
         self.id = id
         self.threadID = threadID
@@ -77,6 +104,7 @@ public struct Message: Sendable, Hashable, Identifiable {
         self.labelIDs = labelIDs
         self.snippet = snippet
         self.headers = headers
+        self.dmarcVerdict = dmarcVerdict
     }
 }
 
@@ -106,11 +134,13 @@ public struct Label: Sendable, Hashable, Identifiable {
     public static let trashID = "TRASH"
     public static let spamID = "SPAM"
     public static let draftID = "DRAFT"
+    /// Gmail's id for the label on mail the account sent.
+    static let sentID = "SENT"
 
     /// Gmail's fixed system label ids, which a mailbox can't delete. With every id that starts with
     /// `categoryPrefix`, these are system labels whether or not a listing names them (see `isSystemID`).
     public static let fixedSystemIDs: Set<String> = [
-        inboxID, unreadID, trashID, spamID, draftID, "SENT", "STARRED", "IMPORTANT", "CHAT",
+        inboxID, unreadID, trashID, spamID, draftID, sentID,"STARRED", "IMPORTANT", "CHAT",
     ]
     /// The prefix of Gmail's category labels, such as `CATEGORY_PERSONAL` and `CATEGORY_UPDATES`.
     public static let categoryPrefix = "CATEGORY_"

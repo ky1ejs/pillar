@@ -571,7 +571,7 @@ struct InboxView: View {
         ThreadView(
             model: ThreadModel(
                 threadID: route.threadID, store: mail.store, attachments: mail.attachments,
-                fetcher: route.fromSearch ? mail.threadFetcher : nil),
+                fetcher: route.fromSearch ? mail.threadFetcher : nil, verdictFetcher: mail.threadFetcher),
             remoteImageCache: mail.remoteImageCache, onReply: onReply)
     }
 

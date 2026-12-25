@@ -1,0 +1,98 @@
+# Domains where anyone can have an address (decision 0097), one per line. Mail from one of these, or from a subdomain
+# of one, never counts as mail from a company, so its domain is never recorded as opened.
+
+# Google
+gmail.com
+googlemail.com
+
+# Microsoft
+outlook.com
+hotmail.com
+hotmail.co.uk
+hotmail.de
+hotmail.es
+hotmail.fr
+hotmail.it
+live.com
+live.co.uk
+live.fr
+live.nl
+msn.com
+
+# Yahoo and AOL
+yahoo.com
+yahoo.ca
+yahoo.co.in
+yahoo.co.jp
+yahoo.co.uk
+yahoo.com.au
+yahoo.com.br
+yahoo.de
+yahoo.es
+yahoo.fr
+yahoo.it
+ymail.com
+rocketmail.com
+aol.com
+aim.com
+
+# Apple
+icloud.com
+me.com
+mac.com
+privaterelay.appleid.com
+
+# Proton, Tuta, Fastmail and HEY
+proton.me
+protonmail.com
+protonmail.ch
+pm.me
+tuta.com
+tuta.io
+tutanota.com
+fastmail.com
+fastmail.fm
+hey.com
+
+# GMX, mail.com and WEB.DE
+gmx.net
+gmx.com
+gmx.de
+gmx.at
+gmx.ch
+gmx.co.uk
+mail.com
+web.de
+
+# Other webmail
+zohomail.com
+yandex.com
+yandex.ru
+mail.ru
+inbox.ru
+list.ru
+bk.ru
+qq.com
+163.com
+126.com
+naver.com
+libero.it
+laposte.net
+freenet.de
+t-online.de
+
+# Internet providers' mailboxes
+comcast.net
+verizon.net
+att.net
+sbcglobal.net
+bellsouth.net
+cox.net
+btinternet.com
+virginmedia.com
+talktalk.net
+ntlworld.com
+orange.fr
+wanadoo.fr
+free.fr
+sfr.fr

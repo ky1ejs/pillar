@@ -19,6 +19,7 @@ enum Schema {
         static let outbox = "outbox"
         static let outgoingSend = "outgoingSend"
         static let snooze = "snooze"
+        static let openedDomain = "openedDomain"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -40,6 +41,7 @@ enum Schema {
     static let v14 = "v14: trash and label outbox"
     static let archiveRetry = "v13: archive replay recovery"
     static let recipientIndex = "recipient index: every address in stored mail"
+    static let senderDomains = "sender domains: each message's DMARC verdict and the domains opened"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -365,6 +367,20 @@ enum Schema {
         migrator.registerMigration("v23: refresh superseded snooze overlays") { db in
             try db.alter(table: Table.snooze) { t in
                 t.add(column: "keepAfterRefresh", .boolean).notNull().defaults(to: false)
+            }
+        }
+
+        migrator.registerMigration(senderDomains) { db in
+            // Whether Gmail found a DMARC pass for the message's From domain (`DMARCVerdict`, decision 0097). Null for
+            // mail stored before this, whose header `ThreadFetcher.fetchMissingVerdicts` asks for as its thread opens.
+            try db.alter(table: Table.message) { t in
+                t.add(column: "dmarcVerdict", .text)
+            }
+            // The verified company domains whose mail was opened, each with when it first was, in milliseconds since
+            // 1970. Written only by `MailStore.recordOpenedDomains`.
+            try db.create(table: Table.openedDomain, options: .withoutRowID) { t in
+                t.primaryKey("domain", .text).check { length($0) > 0 }
+                t.column("openedAt", .integer).notNull()
             }
         }
 

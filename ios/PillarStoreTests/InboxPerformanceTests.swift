@@ -259,10 +259,18 @@ enum FastFixture {
         return Phases(schema: schema, inserts: inserts, checkpoint: clock.now - started, diagnostics: diagnostics.joined(separator: "\n"))
     }
 
-    /// Without `indexRecipients`, writes no recipient index rows, for a store migrated only up to before the index.
+    /// Without `indexRecipients`, writes no recipient index rows, for a store migrated only up to before the index. In
+    /// such a store the `message` table may lack columns `MessageRecord` has now, which are left out.
     static func insert(
         _ messages: [Message], _ db: Database, indexRecipients: Bool = true, progress: (Int) -> Void = { _ in }
     ) throws {
+        guard let first = messages.first else { return }
+        let recordColumns = try MessageRecord(first).databaseDictionary
+        let columns = try db.columns(in: Schema.Table.message).map(\.name).filter { recordColumns[$0] != nil }
+        let insertMessage = try db.makeStatement(sql: """
+            INSERT INTO message (\(columns.joined(separator: ", ")))
+            VALUES (\(columns.map { _ in "?" }.joined(separator: ", ")))
+            """)
         let insertThread = try db.makeStatement(sql: """
             INSERT INTO thread (id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread, isInInbox)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -298,7 +306,8 @@ enum FastFixture {
                 shown.contains { $0.labelIDs.contains(Label.inboxID) },
             ])
             for message in all {
-                try MessageRecord(message).insert(db)
+                let values = try MessageRecord(message).databaseDictionary
+                try insertMessage.execute(arguments: StatementArguments(columns.map { values[$0] }))
                 for label in message.labelIDs { try insertLabel.execute(arguments: [message.id, label]) }
                 try SearchIndex.reindex(messageID: message.id, db)
                 if indexRecipients { try RecipientIndex.reindex(message, db) }

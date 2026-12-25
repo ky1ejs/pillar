@@ -11,6 +11,7 @@ extension GmailMessage {
             headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
         }
         let from = header("From").map(EmailAddressParser.list).flatMap(\.first)
+            ?? EmailAddress(address: header("From") ?? "")
         return Message(
             id: id,
             threadID: threadId,
@@ -19,14 +20,15 @@ extension GmailMessage {
             snippet: snippet ?? "",
             headers: MessageHeaders(
                 subject: header("Subject") ?? "",
-                from: from ?? EmailAddress(address: header("From") ?? ""),
+                from: from,
                 to: header("To").map(EmailAddressParser.list) ?? [],
                 cc: header("Cc").map(EmailAddressParser.list) ?? [],
                 replyTo: header("Reply-To").map(EmailAddressParser.list) ?? [],
                 rfc822MessageID: header("Message-ID"),
                 inReplyTo: header("In-Reply-To"),
                 references: header("References")
-            )
+            ),
+            dmarcVerdict: AuthenticationResults.dmarcVerdict(headers: headers, from: from)
         )
     }
 

@@ -45,11 +45,13 @@ extension MailSyncing {
 
 extension SyncEngine: MailSyncing {}
 
-/// Fetches one thread whole from Gmail and stores it: a search result out of the inbox, as it opens (decision
-/// 0070). `ThreadFetcher` in the app; tests pass one that fails or waits.
+/// Fetches from Gmail what a thread lacks as it opens. `ThreadFetcher` in the app; tests pass one that fails or waits.
 protocol ThreadFetching: Sendable {
-    /// Throws `GmailError.notFound` when Gmail no longer has the thread, after deleting the stored copy.
+    /// Fetches the thread whole and stores it: a search result out of the inbox (decision 0070). Throws
+    /// `GmailError.notFound` when Gmail no longer has the thread, after deleting the stored copy.
     func fetch(threadID: String) async throws
+    /// Fetches and stores the DMARC verdicts of the thread's messages stored without one (decision 0097).
+    func fetchMissingVerdicts(threadID: String) async throws
 }
 
 extension ThreadFetcher: ThreadFetching {}
@@ -429,14 +431,24 @@ final class ThreadModel {
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private let store: MailStore
     @ObservationIgnored private let fetcher: (any ThreadFetching)?
+    @ObservationIgnored private let verdictFetcher: (any ThreadFetching)?
+    @ObservationIgnored private let sharedMailboxes: SharedMailboxDomains?
     @ObservationIgnored private var fetched = false
 
-    /// - Parameter fetcher: given for a thread opened from search results, which `fetchIfOutOfInbox()` fetches.
-    init(threadID: String, store: MailStore, attachments: any AttachmentCaching, fetcher: (any ThreadFetching)? = nil) {
+    /// - Parameters:
+    ///   - fetcher: given for a thread opened from search results, which `fetchIfOutOfInbox()` fetches.
+    ///   - verdictFetcher: given for every thread where the app can reach Gmail, for `fetchMissingVerdicts()`.
+    ///   - sharedMailboxes: the domains never recorded as a company's. With no list, none is recorded.
+    init(
+        threadID: String, store: MailStore, attachments: any AttachmentCaching, fetcher: (any ThreadFetching)? = nil,
+        verdictFetcher: (any ThreadFetching)? = nil, sharedMailboxes: SharedMailboxDomains? = SharedMailboxDomains.bundled
+    ) {
         self.threadID = threadID
         self.attachments = attachments
         self.store = store
         self.fetcher = fetcher
+        self.verdictFetcher = verdictFetcher
+        self.sharedMailboxes = sharedMailboxes
         opener = AttachmentOpener(cache: attachments)
         observation = MailStore.threadMessages(id: threadID).start(
             in: store.reader, scheduling: .immediate,
@@ -480,6 +492,42 @@ final class ThreadModel {
         guard case .failed = fetchState else { return }
         fetchState = .idle
         await fetchIfOutOfInbox()
+    }
+
+    /// As the thread view appears: gets Gmail's DMARC result for the thread's messages stored before the app read it
+    /// (decision 0097). A failure, such as no connection, changes nothing on screen; the next open asks again.
+    func fetchMissingVerdicts() async {
+        guard let verdictFetcher else { return }
+        let threadID = threadID
+        do {
+            // Off the main actor: the fetch writes the store.
+            try await Task.detached(priority: .userInitiated) {
+                try await verdictFetcher.fetchMissingVerdicts(threadID: threadID)
+            }.value
+        } catch {
+            Logger(subsystem: "dev.kylejs.pillar", category: "mail")
+                .notice("verdict fetch failed: \(MailModel.diagnostic(for: error), privacy: .public)")
+        }
+    }
+
+    /// The shown messages Gmail found a DMARC pass for.
+    var verifiedMessageIDs: [String] {
+        messages.filter { $0.message.dmarcVerdict == .pass }.map(\.id)
+    }
+
+    /// Records the company domains of `messageIDs`, which the thread view has on screen, as opened (decision 0097).
+    func recordOpenedDomains(of messageIDs: [String]) async {
+        guard !messageIDs.isEmpty, let sharedMailboxes else { return }
+        let store = store
+        do {
+            // Off the main actor: a sync may hold the store's writer.
+            try await Task.detached(priority: .userInitiated) {
+                try store.recordOpenedDomains(messageIDs: messageIDs, at: .now, isShared: sharedMailboxes.contains)
+            }.value
+        } catch {
+            Logger(subsystem: "dev.kylejs.pillar", category: "mail")
+                .error("couldn't record opened domains: \(MailModel.diagnostic(for: error), privacy: .public)")
+        }
     }
 
     /// What the thread view says when a thread the store doesn't hold couldn't be fetched.

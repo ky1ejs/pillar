@@ -1,0 +1,206 @@
+import Foundation
+import GRDB
+import PillarStore
+import PillarSync
+import SwiftUI
+import Testing
+import UIKit
+@testable import Pillar
+
+/// The bundled list of domains where anyone can have an address (decision 0097).
+struct SharedMailboxDomainsTests {
+    @Test func aListedDomainMatchesInAnyCaseWithATrailingDotAndBySubdomain() {
+        let list = SharedMailboxDomains(text: """
+            # A comment
+            mailbox.example.com   # Anyone can have an address
+            """)
+        for domain in ["mailbox.example.com", "MailBox.Example.COM", "mailbox.example.com.", "ada.mailbox.example.com"] {
+            #expect(list.contains(domain), "\(domain)")
+        }
+        for domain in ["example.com", "notmailbox.example.com", "mailbox.example.com.example.net", ""] {
+            #expect(!list.contains(domain), "\(domain)")
+        }
+    }
+
+    @Test func theShippedListHoldsTheWellKnownServicesAndNoLineIsSkipped() throws {
+        let list = try #require(SharedMailboxDomains.bundled)
+        for domain in ["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
+                       "me.com", "aol.com", "proton.me", "gmx.net", "fastmail.com", "GMAIL.com."] {
+            #expect(list.contains(domain), "\(domain)")
+        }
+        #expect(!list.contains("example.com") && !list.contains("com"))
+
+        let url = try #require(Bundle.main.url(forResource: "SharedMailboxDomains", withExtension: "txt"))
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let lines = text.split(whereSeparator: \.isNewline)
+            .map { $0.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        #expect(TrackerHosts(text: text).hosts == lines, "A line isn't a plain domain, or is there twice")
+        #expect(lines.allSatisfy { $0.contains(".") }, "A one-label line would cover a whole top-level domain")
+    }
+}
+
+/// Opening mail records its verified company domain, and nothing else does (decision 0097), on the fake-data mode's
+/// Gmail: the newsletter passes, the receipt fails and the garden club's mail has no result. In `MailModelTests`,
+/// which runs alone, since these switch the fake's one mode for the whole process.
+extension MailModelTests {
+    /// Which domains the store holds as opened, sorted.
+    private func openedDomains(_ store: MailStore) throws -> [String] {
+        try store.reader.read { try String.fetchAll($0, sql: "SELECT domain FROM openedDomain ORDER BY domain") }
+    }
+
+    private func fakeClient(_ mode: FakeGmailServer.Mode = .fixture) -> GmailClient {
+        GmailClient(tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(mode))
+    }
+
+    private func syncedMail(_ client: GmailClient) async throws -> MailModel {
+        let store = try MailStore.inMemory()
+        let mail = MailModel(
+            store: store, syncer: SyncEngine(client: client, store: store), attachments: FakeAttachmentCache(),
+            sender: FakeMailSender(), drafts: .temporary(), gmailSearch: GmailThreadSearch(client: client, store: store),
+            threadFetcher: ThreadFetcher(client: client, store: store))
+        await mail.refresh()
+        #expect(mail.syncError == nil && !mail.threads.isEmpty)
+        return mail
+    }
+
+    /// Shows the thread as the inbox does, with the app in `phase`, until `condition` holds or about 5 seconds pass.
+    private func show(
+        _ thread: ThreadModel, phase: ScenePhase = .active, until condition: () throws -> Bool
+    ) async throws {
+        let host = try ImageHost()
+        defer { host.close() }
+        let controller = UIHostingController(
+            rootView: NavigationStack { ThreadView(model: thread) }.environment(\.scenePhase, phase))
+        host.window.rootViewController = controller
+        controller.view.layoutIfNeeded()
+        for _ in 0..<500 where try !condition() { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    private func thread(_ id: String, _ mail: MailModel, shared: SharedMailboxDomains? = .bundled) -> ThreadModel {
+        ThreadModel(threadID: id, store: mail.store, attachments: mail.attachments, verdictFetcher: mail.threadFetcher,
+                    sharedMailboxes: shared)
+    }
+
+    @Test func theFakeServersMailCarriesAPassAFailureAndNoResult() async throws {
+        defer { FakeGmailServer.serve(.offline) }
+        let client = fakeClient()
+        let mail = try await syncedMail(client)
+        func verdicts(_ id: String) -> [DMARCVerdict] { thread(id, mail).messages.map(\.message.dmarcVerdict) }
+        #expect(verdicts("t-news") == [.pass])
+        #expect(verdicts("t-receipt") == [.notPass])
+        #expect(verdicts("t-garden") == [.unknown])
+    }
+
+    @Test func openingAVerifiedCompanysMailRecordsItsDomain() async throws {
+        defer { FakeGmailServer.serve(.offline) }
+        let mail = try await syncedMail(fakeClient())
+        let before = Date.now
+        let store = mail.store
+
+        try await show(thread("t-news", mail)) { try !openedDomains(store).isEmpty }
+
+        #expect(try openedDomains(store) == ["gazette.example.com"])
+        let date = try #require(try await store.reader.read { try Int64.fetchOne($0, sql: "SELECT openedAt FROM openedDomain") })
+        #expect(date >= Int64(before.timeIntervalSince1970 * 1000) - 1)
+        #expect(date <= Int64(Date.now.timeIntervalSince1970 * 1000) + 1)
+
+        try await mail.eraseAll()
+        #expect(try openedDomains(store).isEmpty)
+    }
+
+    /// The failing receipt, the garden club's mail with no result, a shared mailbox's verified mail and the account's
+    /// own record nothing as they open.
+    @Test func openingAnyOtherMailRecordsNothing() async throws {
+        defer { FakeGmailServer.serve(.offline) }
+        let mail = try await syncedMail(fakeClient())
+        let store = mail.store
+        try store.apply(SyncBatch(messages: [
+            Message(id: "own", threadID: "t-own", internalDate: .now, labelIDs: ["SENT", Label.inboxID], snippet: "",
+                    headers: MessageHeaders(
+                        subject: "Note to self", from: EmailAddress(address: "sam@company.example.com")),
+                    dmarcVerdict: .pass),
+        ]))
+        for id in ["t-receipt", "t-garden", "t-own"] {
+            let thread = thread(id, mail)
+            #expect(!thread.messages.isEmpty)
+            await thread.fetchMissingVerdicts()
+            await thread.recordOpenedDomains(of: thread.messages.map(\.id))
+            #expect(try openedDomains(store).isEmpty, "\(id)")
+        }
+
+        let news = thread("t-news", mail, shared: SharedMailboxDomains(text: "gazette.example.com"))
+        #expect(news.verifiedMessageIDs == ["m-news-1"])
+        await news.recordOpenedDomains(of: news.verifiedMessageIDs)
+        #expect(try openedDomains(store).isEmpty, "A shared mailbox's domain")
+
+        // With no list to tell them apart, no domain counts as a company's.
+        let unlisted = thread("t-news", mail, shared: nil)
+        await unlisted.recordOpenedDomains(of: unlisted.verifiedMessageIDs)
+        #expect(try openedDomains(store).isEmpty, "No list")
+    }
+
+    @Test func theInboxASyncAndASearchRecordNothing() async throws {
+        defer { FakeGmailServer.serve(.offline) }
+        let mail = try await syncedMail(fakeClient())
+        let host = try ImageHost()
+        defer { host.close() }
+        let controller = UIHostingController(rootView: NavigationStack { InboxView(mail: mail) }
+            .environment(\.scenePhase, .active))
+        host.window.rootViewController = controller
+        controller.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        await mail.refresh()
+
+        mail.search.allMail = true
+        mail.search.setEditing(true)
+        mail.search.text = "Hollow"
+        for _ in 0..<500 where mail.search.gmailState != .answered || mail.search.results.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(mail.search.results.map(\.id) == ["t-news"])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(try openedDomains(mail.store).isEmpty)
+    }
+
+    /// A push can sync mail into a thread left on screen while the app isn't in use. It counts once the app is.
+    @Test func aThreadLeftOpenBehindAnotherAppRecordsNothing() async throws {
+        defer { FakeGmailServer.serve(.offline) }
+        let mail = try await syncedMail(fakeClient())
+        let start = ContinuousClock.now
+        try await show(thread("t-news", mail), phase: .background) { ContinuousClock.now - start > .milliseconds(300) }
+        #expect(try openedDomains(mail.store).isEmpty)
+    }
+
+    /// Mail stored before the verdict was read: opened offline it shows as ever and records nothing; opened with a
+    /// connection, its verdict is fetched and its domain recorded.
+    @Test func olderMailIsVerifiedAsItOpensWithAConnection() async throws {
+        defer { FakeGmailServer.serve(.offline) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "OpenedDomains-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        let client = fakeClient()
+        let store = try MailStore(url: url)
+        try await SyncEngine(client: client, store: store).sync()
+        let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+        try await queue.write { try $0.execute(sql: "UPDATE message SET dmarcVerdict = NULL") }
+        try queue.close()
+        let fetcher = ThreadFetcher(client: client, store: store)
+        func open() -> ThreadModel {
+            ThreadModel(threadID: "t-news", store: store, attachments: FakeAttachmentCache(), verdictFetcher: fetcher)
+        }
+
+        FakeGmailServer.serve(.offline)
+        let offline = open()
+        let shown = offline.messages
+        await offline.fetchMissingVerdicts()
+        #expect(offline.messages == shown && shown.map(\.message.dmarcVerdict) == [.unknown])
+        #expect(offline.fetchState == .idle)
+        #expect(try store.messagesWithoutVerdict(inThread: "t-news").count == 1)
+
+        FakeGmailServer.serve(.fixture)
+        try await show(open()) { try !openedDomains(store).isEmpty }
+        #expect(try openedDomains(store) == ["gazette.example.com"])
+        #expect(try store.messagesWithoutVerdict(inThread: "t-news").isEmpty)
+    }
+}

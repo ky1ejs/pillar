@@ -989,7 +989,59 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Deletes the account's mail, outbox, history id and unfinished full sync progress, as on sign-out.
+    /// The messages thread `threadID` shows that were stored before the app read Gmail's DMARC result, each with its
+    /// sender, oldest first.
+    public func messagesWithoutVerdict(inThread threadID: String) throws -> [(id: String, from: EmailAddress)] {
+        try reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT m.id, m.fromName, m.fromAddress FROM \(Schema.Table.message) m
+                WHERE m.threadId = ? AND m.dmarcVerdict IS NULL AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+                ORDER BY m.internalDate, m.id
+                """, arguments: StatementArguments([threadID]) + StatementArguments(ThreadSummary.hiddenLabelIDs))
+                .map { ($0["id"], EmailAddress(name: $0["fromName"], address: $0["fromAddress"])) }
+        }
+    }
+
+    /// Stores what Gmail's header said about message `messageID`, for mail stored before the app read it. Does nothing
+    /// when the message is gone or a sync has stored its verdict meanwhile.
+    public func storeVerdict(_ verdict: DMARCVerdict, messageID: String) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.message) SET dmarcVerdict = ? WHERE id = ? AND dmarcVerdict IS NULL
+                """, arguments: [verdict.rawValue, messageID])
+        }
+    }
+
+    /// Records, as opened on `date`, the From domain of each of `messageIDs` that its thread shows, that Gmail found
+    /// a DMARC pass for, that the account didn't send, and whose domain `isShared` doesn't call a shared mailbox's
+    /// (decision 0097). A domain keeps the date it was first opened. Call it only when the user has opened the
+    /// messages. It reads them in the transaction that writes, so an open that finishes after sign-out has erased the
+    /// store records nothing.
+    ///
+    /// The account sent a message that has the `SENT` label or is from an address it may send from, as
+    /// `RecipientIndex` decides it.
+    public func recordOpenedDomains(messageIDs: [String], at date: Date, isShared: (String) -> Bool) throws {
+        try writer.write { db in
+            let senders = try String.fetchAll(db, sql: """
+                SELECT m.fromAddress FROM \(Schema.Table.message) m
+                WHERE m.id IN (\(placeholders(messageIDs.count))) AND m.dmarcVerdict = ?
+                  AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) sent
+                                  WHERE sent.messageId = m.id AND sent.labelId = ?)
+                  AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+                """, arguments: StatementArguments(messageIDs)
+                    + StatementArguments([DMARCVerdict.pass.rawValue, Label.sentID])
+                    + StatementArguments(ThreadSummary.hiddenLabelIDs))
+            let own = Set(try Self.fetchSendableAddresses(db).map { $0.address.lowercased() })
+            for sender in senders where !own.contains(sender.lowercased()) {
+                guard let domain = EmailAddress(address: sender).domain, !isShared(domain) else { continue }
+                try db.execute(sql: """
+                    INSERT INTO \(Schema.Table.openedDomain) (domain, openedAt) VALUES (?, ?) ON CONFLICT DO NOTHING
+                    """, arguments: [domain, date.millisecondsSince1970])
+            }
+        }
+    }
+
+    /// Deletes the account's mail, opened domains, outbox, history id and unfinished full sync progress, as on sign-out.
     /// The next sync is a full one from the start. Safe to run more than once.
     public func eraseAll() throws {
         try writer.write { db in
@@ -1000,7 +1052,7 @@ public final class MailStore: Sendable {
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
                 Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox, Schema.Table.outgoingSend,
-                Schema.Table.snooze,
+                Schema.Table.snooze, Schema.Table.openedDomain,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }

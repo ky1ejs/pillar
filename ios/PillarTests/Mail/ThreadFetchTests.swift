@@ -21,6 +21,8 @@ private final class ScriptedFetcher: ThreadFetching {
 
     var calls: [String] { state.withLock { $0.calls } }
 
+    func fetchMissingVerdicts(threadID: String) async throws {}
+
     func fetch(threadID: String) async throws {
         let failure: (any Error)? = state.withLock { state in
             state.calls.append(threadID)

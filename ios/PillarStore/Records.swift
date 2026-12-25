@@ -40,6 +40,8 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
     var rfc822MessageID: String?
     var inReplyTo: String?
     var references: String?
+    /// A `DMARCVerdict`; nil when Gmail's header was never read for the message.
+    var dmarcVerdict: String?
 
     init(_ message: Message) throws {
         id = message.id
@@ -55,6 +57,7 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
         rfc822MessageID = message.headers.rfc822MessageID
         inReplyTo = message.headers.inReplyTo
         references = message.headers.references
+        dmarcVerdict = message.dmarcVerdict.rawValue
     }
 
     init(row: Row) throws {
@@ -71,6 +74,7 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
         rfc822MessageID = row["rfc822MessageId"]
         inReplyTo = row["inReplyTo"]
         references = row["referencesHeader"]
+        dmarcVerdict = row["dmarcVerdict"]
     }
 
     func encode(to container: inout PersistenceContainer) throws {
@@ -87,6 +91,7 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
         container["rfc822MessageId"] = rfc822MessageID
         container["inReplyTo"] = inReplyTo
         container["referencesHeader"] = references
+        container["dmarcVerdict"] = dmarcVerdict
     }
 
     func message(labelIDs: Set<String>) throws -> Message {
@@ -105,7 +110,8 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
                 rfc822MessageID: rfc822MessageID,
                 inReplyTo: inReplyTo,
                 references: references
-            )
+            ),
+            dmarcVerdict: dmarcVerdict.flatMap(DMARCVerdict.init(rawValue:)) ?? .unknown
         )
     }
 }
