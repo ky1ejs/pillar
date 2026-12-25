@@ -228,8 +228,10 @@ struct ComposeView: View {
             .padding(.vertical, rowPadding)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { messageHeight = $0 }
             .overlay(alignment: .bottom) { messageEnd }
+            // Down to the bottom inset, not the area's bottom, so a message shorter than what shows doesn't scroll.
             .frame(
-                maxWidth: .infinity, minHeight: max(viewportHeight - fieldsHeight, 0), alignment: .topLeading)
+                maxWidth: .infinity, minHeight: max(viewportHeight - bottomInset - fieldsHeight, 0),
+                alignment: .topLeading)
             .background {
                 // Behind the field, so a tap on its text still places the cursor where it lands.
                 Color.clear

@@ -618,4 +618,19 @@ struct ComposeModelTests {
         #expect(!model.isShown(.bcc), "A valid Bcc stays shown with the rows closed")
         #expect(model.copyIndicator == "Bcc 1")
     }
+
+    /// A row shown only for an entry that isn't an address stays while the cursor is in it, as that entry is
+    /// corrected or cleared, and hides once the cursor leaves it empty.
+    @Test func aRowShownForAnInvalidEntryStaysWhileItHasTheCursor() throws {
+        let model = try model()
+        model.bcc = "dev@"
+        model.focusMoved(to: .bcc)
+        model.bcc = "dev@example.com"
+        #expect(model.isShown(.bcc), "Correcting the entry hid the Bcc with the cursor in it")
+        model.bcc = ""
+        #expect(model.isShown(.bcc), "Clearing the entry hid the Bcc with the cursor in it")
+        model.focusMoved(to: .body)
+        #expect(!model.isShown(.bcc), "The empty Bcc stayed with the cursor elsewhere")
+        #expect(!model.isShown(.cc))
+    }
 }

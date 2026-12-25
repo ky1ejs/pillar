@@ -226,8 +226,10 @@ final class ComposeModel: Identifiable {
     }
 
     /// The cursor moved to `field`, or out of every field: the Cc and Bcc rows close again once both are empty and
-    /// neither has the cursor.
+    /// neither has the cursor. The cursor in a row shown only for an entry that isn't an address opens the rows, so
+    /// the row stays while that entry is corrected or cleared.
     func focusMoved(to field: Field?) {
+        if let field, field == .cc || field == .bcc, isShown(field) { showsCopyFields = true }
         guard showsCopyFields, field != .cc, field != .bcc, Self.entries(cc).isEmpty, Self.entries(bcc).isEmpty
         else { return }
         showsCopyFields = false
