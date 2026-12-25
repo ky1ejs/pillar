@@ -531,6 +531,27 @@ final class ComposeTests: XCTestCase {
         discardCompose(app)
     }
 
+    /// The same reply, with the cursor above its quote and the keyboard up: swiping down scrolls the sheet back to the
+    /// To row. The sheet follows the typed line only when that line moves, never against a scroll the reader makes.
+    @MainActor
+    func testFocusAReplyWrittenAboveItsQuoteScrollsBackToTheToRow() {
+        defer { SharedApp.endLaunch() }
+        let app = launch(size: "UICTContentSizeCategoryL")
+        element(app, "inbox-row-t-alias").tap()
+        let reply = app.buttons["message-reply-m-alias-1"]
+        XCTAssertTrue(reply.appears(within: 10), "No Reply button")
+        reply.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The reply's message isn't ready to type in")
+        for chunk in 0..<3 { app.typeText((1...6).map { "Reply line \(chunk * 6 + $0)\n" }.joined()) }
+        let to = element(app, "compose-to-row"), send = app.buttons["compose-send"]
+        let toShows = { to.exists && to.frame.minY >= send.frame.maxY }
+        XCTAssertTrue(eventually(within: 2) { !toShows() }, "The To row didn't scroll away: \(to.frame)")
+        for _ in 0..<3 where !toShows() { element(app, "compose-view").swipeDown(velocity: .slow) }
+        XCTAssertTrue(eventually(within: 2, toShows), "Swiping down didn't bring the To row back: \(to.frame)")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "The keyboard went away")
+        discardCompose(app)
+    }
+
     /// Cc and Bcc show on a tap of the Cc/Bcc control, and hide again once both are empty and the cursor leaves them.
     /// Filled and closed, the control says which hold addresses and how many, and VoiceOver reads the same.
     @MainActor

@@ -47,8 +47,11 @@ struct ComposeView: View {
     /// The message field's height, which grows a line at a time as it is written.
     @State private var messageHeight: CGFloat = 0
     /// The bottom in the window of the message's line with the cursor (`messageCaret`), which the sheet keeps above the
-    /// keyboard while the message is written anywhere but its end, as a reply is above its quote.
+    /// keyboard while the message is written anywhere but its end, as a reply is above its quote. And its bottom in the
+    /// scrolling content, which a scroll doesn't move: the sheet follows that line only when this changes, as it is
+    /// typed on or the cursor moves, so it never scrolls back a scroll the reader makes.
     @State private var caretBottom: CGFloat = 0
+    @State private var caretInContent: CGFloat = 0
     @State private var importsFile = false
     @State private var picksPhotos = false
     @State private var photos: [PhotosPickerItem] = []
@@ -104,6 +107,7 @@ struct ComposeView: View {
                         message
                     }
                     .foregroundStyle(Theme.textPrimary)
+                    .coordinateSpace(.named(ID.view))
                 }
                 .onGeometryChange(for: CGFloat.self) { [scale = displayScale] in
                     Self.onPixels($0.size.height, scale)
@@ -146,7 +150,7 @@ struct ComposeView: View {
                 .onChange(of: model.body) { followTheCursor() }
                 .onChange(of: messageHeight) { followTheCursor() }
                 .onChange(of: bottomInset) { followTheCursor() }
-                .onChange(of: caretBottom) { followTheCaret() }
+                .onChange(of: caretInContent) { followTheCaret() }
             }
             .confirmationDialog("Keep this mail as a draft?", isPresented: $asksToKeep, titleVisibility: .visible) {
                 Button("Keep Draft") { close() }
@@ -264,6 +268,9 @@ struct ComposeView: View {
                     .onGeometryChange(for: CGFloat.self) { [scale = displayScale] in
                         Self.onPixels($0.frame(in: .global).maxY, scale)
                     } action: { caretBottom = $0 }
+                    .onGeometryChange(for: CGFloat.self) { [scale = displayScale] in
+                        Self.onPixels($0.frame(in: .named(ID.view)).maxY, scale)
+                    } action: { caretInContent = $0 }
             }
             .allowsHitTesting(false)
     }
