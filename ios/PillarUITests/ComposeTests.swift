@@ -112,8 +112,11 @@ final class ComposeTests: XCTestCase {
         XCTAssertEqual(field(app, "compose-body").value as? String, "one\ntwo")
         XCTAssertEqual(field(app, "compose-subject").value as? String, "Lunch")
 
-        field(app, "compose-to").tap()
-        XCTAssertTrue(field(app, "compose-to").value as? String == "ada@example.com", "To lost its text")
+        let summary = app.buttons["compose-to-summary"]
+        XCTAssertTrue(summary.appears(within: 5), "To didn't collapse to its summary")
+        XCTAssertEqual(summary.value as? String, "ada@example.com", "To lost its text")
+        summary.tap()
+        focused("compose-to")
         copyFieldsControl(app).tap()
         focused("compose-cc")
         app.typeText("cleo@example.com\n")
@@ -124,7 +127,7 @@ final class ComposeTests: XCTestCase {
         XCTAssertEqual(field(app, "compose-bcc").value as? String, "dev@example.com")
         app.typeText("\n")
         focused("compose-body")
-        XCTAssertEqual(field(app, "compose-to").value as? String, "ada@example.com")
+        XCTAssertEqual(app.buttons["compose-to-summary"].value as? String, "ada@example.com")
         discardCompose(app)
     }
 
