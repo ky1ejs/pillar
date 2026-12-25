@@ -20,6 +20,24 @@ private actor FixtureSnoozeService: SnoozeService {
     private var reportsCancellations = true
     private var scheduleApplied: Bool? = true
 
+    private var snapshotsEnabled = false
+    private var snapshotHold: Hold?
+
+    func setSchedules(_ schedules: [String: Date], hold: Hold? = nil) {
+        pending = schedules
+        snapshotsEnabled = true
+        snapshotHold = hold
+    }
+
+    func snoozeSchedules() async -> SnoozeSchedules? {
+        guard snapshotsEnabled else { return nil }
+        let snapshot = SnoozeSchedules(returnTimes: pending, cancellingThreadIDs: [])
+        let hold = snapshotHold
+        snapshotHold = nil
+        await hold?.waitForRelease()
+        return snapshot
+    }
+
     func holdCancellation(_ threadID: String, reportsCancellations: Bool) {
         heldCancellation = threadID
         self.reportsCancellations = reportsCancellations
@@ -64,6 +82,126 @@ private actor FixtureSnoozeService: SnoozeService {
 
 @Suite(.timeLimit(.minutes(1)))
 struct SnoozeTests {
+    @Test func remoteSchedulesMergeInOrderWithoutRevivingAnEditedConversation() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 1)
+        let store = try MailStore.inMemory()
+        let engine = SyncEngine(client: gmail.client(), store: store)
+        try await engine.sync()
+        let account = "fixture"
+        let early = Date(timeIntervalSince1970: 1_900_000_000)
+        let middle = early.addingTimeInterval(3600)
+        let late = middle.addingTimeInterval(3600)
+
+        try store.reconcileSnoozeSchedules(accountID: account, returnTimes: ["t1": early, "t2": middle],
+                                           cancellingThreadIDs: [])
+        let observation = MailStore.snoozedConversations(accountID: account)
+        var snapshots = observation.values(in: store.reader).makeAsyncIterator()
+        let imported = try #require(try await snapshots.next())
+        #expect(imported.map(\.id) == ["t1", "t2"])
+        #expect(imported.map(\.returnAt) == [early, middle])
+        #expect(imported[1].subject == nil, "A remote schedule can arrive before the corresponding mail")
+
+        try store.reconcileSnoozeSchedules(accountID: account, returnTimes: ["t1": late, "t2": middle],
+                                           cancellingThreadIDs: [])
+        var afterRemoteEdit = observation.values(in: store.reader).makeAsyncIterator()
+        let rescheduledRemotely = try #require(try await afterRemoteEdit.next())
+        #expect(rescheduledRemotely.map(\.id) == ["t2", "t1"])
+
+        _ = try store.queueSnooze(threadID: "t1", accountID: account, returnAt: early)
+        // A read begun before the local edit may still contain the old time when it finishes.
+        try store.reconcileSnoozeSchedules(accountID: account, returnTimes: ["t1": late, "t2": middle],
+                                           cancellingThreadIDs: [])
+        var afterReschedule = observation.values(in: store.reader).makeAsyncIterator()
+        let rescheduledLocally = try #require(try await afterReschedule.next())
+        #expect(rescheduledLocally.map(\.returnAt) == [early, middle])
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
+
+        _ = try store.queueSnooze(threadID: "t1", accountID: account, returnAt: nil)
+        try store.reconcileSnoozeSchedules(accountID: account, returnTimes: ["t1": late],
+                                           cancellingThreadIDs: ["t2"])
+        var afterCancellation = observation.values(in: store.reader).makeAsyncIterator()
+        #expect(try await afterCancellation.next()?.map(\.id) == ["t2"])
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        #expect(try store.snoozeServiceIntents(accountID: account).first?.refreshOwed == false)
+
+        try store.reconcileSnoozeSchedules(accountID: account, returnTimes: [:], cancellingThreadIDs: [])
+        let refresh = try #require(store.snoozeServiceIntents(accountID: account).first)
+        #expect(refresh.threadID == "t2")
+        #expect(refresh.refreshOwed)
+        await engine.cancel()
+    }
+
+    @Test func syncHydratesImportedSchedulesAndReconcilesRemoteChanges() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 1, labels: [])
+        gmail.add("m2", thread: "t2", minutes: 2, labels: [])
+        gmail.add("m3", thread: "t3", minutes: 3)
+        let hydration = gmail.hold("threads/t1")
+        let store = try MailStore.inMemory()
+        let service = FixtureSnoozeService()
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let first = now.addingTimeInterval(300)
+        let revised = first.addingTimeInterval(300)
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                archiveNow: { now }, snoozeService: service)
+
+        await service.setSchedules(["t1": first, "t2": first])
+        try await engine.sync()
+        await hydration.arrived()
+        #expect(try store.threadRows(ids: ["t1"]).isEmpty)
+        try await engine.archive(threadID: "t3", accountID: "fixture")
+        await engine.waitForArchiveDelivery()
+        hydration.open()
+        await engine.waitForSnoozeDelivery()
+        #expect(try store.inboxStates(threadIDs: ["t3"]) == ["t3": false])
+        #expect(try store.threadRows(ids: ["t1", "t2"]).count == 2)
+        #expect(try store.snoozeServiceIntents(accountID: "fixture").map(\.returnAt) == [first, first])
+
+        await service.setSchedules(["t1": revised, "t2": first])
+        try await engine.sync()
+        await engine.waitForSnoozeDelivery()
+        #expect(try store.snoozeServiceIntents(accountID: "fixture").contains {
+            $0.threadID == "t1" && $0.returnAt == revised
+        })
+
+        await service.setScheduleApplied(false)
+        try await engine.setSnooze(threadID: "t2", accountID: "fixture", returnAt: revised)
+        await engine.waitForArchiveDelivery()
+        await engine.waitForSnoozeDelivery()
+        #expect(try store.snoozeServiceIntents(accountID: "fixture").contains {
+            $0.threadID == "t2" && $0.serviceDelivered && $0.needsScheduleRefresh
+        })
+        await service.setSchedules(["t1": revised, "t2": first])
+        try await engine.sync()
+        await engine.waitForSnoozeDelivery()
+        #expect(try store.snoozeServiceIntents(accountID: "fixture").contains {
+            $0.threadID == "t2" && $0.returnAt == first && !$0.needsScheduleRefresh
+        })
+
+        let delayed = Hold()
+        await service.setSchedules(["t1": first, "t2": first], hold: delayed)
+        try await engine.sync()
+        await delayed.arrived()
+        try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: nil)
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        delayed.open()
+        await engine.waitForArchiveDelivery()
+        await engine.waitForSnoozeDelivery()
+
+        let returning = Hold()
+        await service.setSchedules([:], hold: returning)
+        try await engine.sync()
+        await returning.arrived()
+        #expect(try store.inboxStates(threadIDs: ["t2"]) == ["t2": false])
+        gmail.addLabels([Label.inboxID], to: "m2")
+        returning.open()
+        await engine.waitForSnoozeDelivery()
+        #expect(try store.inboxStates(threadIDs: ["t1", "t2"]) == ["t1": true, "t2": true])
+        #expect(try store.snoozeServiceIntents(accountID: "fixture").isEmpty)
+        await engine.cancel()
+    }
+
     @Test func offlineIntentSurvivesReopeningTheStoreAndIgnoresStaleGmailData() async throws {
         // GRDB's pool can hand a connection back at the test's priority. Match the app's store callers.
         try await Task.detached(priority: .userInitiated) {

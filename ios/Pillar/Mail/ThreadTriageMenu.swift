@@ -6,6 +6,7 @@ struct ThreadTriageMenu: View {
     let actions: ThreadTriageActions
     let threadID: String
     let messages: [ThreadMessage]
+    let chooseSnoozeTime: (Date?) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var isEditing = false
@@ -22,12 +23,12 @@ struct ThreadTriageMenu: View {
             }
             .accessibilityIdentifier("thread-trash")
 
-            if snoozeReturnTime == nil {
-                Button("Snooze for 1 Hour", systemImage: "clock") {
-                    setSnooze(Date.now.addingTimeInterval(3600))
-                }
-                .accessibilityIdentifier("thread-snooze")
-            } else {
+            Button(snoozeReturnTime == nil ? "Snooze…" : "Change Snooze Time…", systemImage: "clock") {
+                chooseSnoozeTime(snoozeReturnTime)
+            }
+            .accessibilityIdentifier("thread-snooze")
+
+            if snoozeReturnTime != nil {
                 Button("Cancel Snooze", systemImage: "clock.arrow.circlepath") {
                     setSnooze(nil)
                 }
@@ -76,9 +77,7 @@ struct ThreadTriageMenu: View {
 
     private func setSnooze(_ returnAt: Date?) {
         edit {
-            guard let accountID = actions.auth.mailAccountID else { throw CancellationError() }
-            try await actions.mail.syncer.setSnooze(threadID: threadID, accountID: accountID, returnAt: returnAt)
-            await actions.mail.search.refreshInboxResults()
+            try await actions.setSnooze(threadID, returnAt: returnAt)
         }
     }
 

@@ -17,6 +17,12 @@ struct ThreadTriageActions: Equatable, Sendable {
         await mail.search.refreshInboxResults()
     }
 
+    @MainActor func setSnooze(_ threadID: String, returnAt: Date?) async throws {
+        guard auth.mailAccountID == accountID else { throw CancellationError() }
+        try await mail.syncer.setSnooze(threadID: threadID, accountID: accountID, returnAt: returnAt)
+        await mail.search.refreshInboxResults()
+    }
+
     @MainActor func moveToTrash(_ threadID: String, visibleMessageIDs: Set<String>? = nil) async throws {
         guard auth.mailAccountID == accountID else { throw CancellationError() }
         try await mail.syncer.trash(threadID: threadID, accountID: accountID, visibleMessageIDs: visibleMessageIDs)
@@ -43,6 +49,8 @@ struct ThreadView: View {
     /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
     /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
     @State private var previewCoversMail = false
+    @State private var snoozePicker: SnoozePickerRequest?
+    @State private var snoozePickerCoversMail = false
     @Environment(\.threadTriage) private var triage
     @Environment(\.dismiss) private var dismiss
     @State private var archiving = false
@@ -101,13 +109,15 @@ struct ThreadView: View {
                 }
             }
         }
-        .environment(\.mailIsCovered, coveredFromAbove || previewCoversMail)
+        .environment(\.mailIsCovered, coveredFromAbove || previewCoversMail || snoozePickerCoversMail)
         .accessibilityIdentifier(ID.view(model.threadID))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let triage, !model.messages.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    ThreadTriageMenu(actions: triage, threadID: model.threadID, messages: model.messages)
+                    ThreadTriageMenu(actions: triage, threadID: model.threadID, messages: model.messages) {
+                        snoozePicker = SnoozePickerRequest(returnAt: $0)
+                    }
                 }
             }
             if let triage, model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
@@ -134,6 +144,13 @@ struct ThreadView: View {
         }
         // Opened from search, a thread out of the inbox is fetched from Gmail as it opens (decision 0070).
         .task { await model.fetchIfOutOfInbox() }
+        .sheet(item: $snoozePicker, onDismiss: { snoozePickerCoversMail = false }) { request in
+            SnoozeTimePicker(returnAt: request.returnAt) { returnAt in
+                guard let triage else { throw CancellationError() }
+                try await triage.setSnooze(model.threadID, returnAt: returnAt)
+            }
+            .onSheetCovering { snoozePickerCoversMail = $0 }
+        }
         .sheet(item: Bindable(model.opener).preview) { preview in
             // Black in a bug report's screenshot: the attachment is mail. The sheet sees the thread's own
             // `mailIsCovered`, not `previewCoversMail`, so this mark stays on while the preview is up.

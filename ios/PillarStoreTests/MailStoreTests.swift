@@ -90,6 +90,31 @@ struct MigrationTests {
         }
     }
 
+    @Test func upgradesRecipientIndexSchemaWithoutDiscardingAnExistingSnooze() throws {
+        let queue = try DatabaseQueue()
+        try Schema.migrator.migrate(queue, upTo: Schema.recipientIndex)
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO snooze (threadId, accountId, editId, returnAt, gmailDelivered, serviceDelivered, refreshOwed)
+                VALUES ('t1', 'fixture', 'edit-1', 1900000000, 1, 1, 1)
+                """)
+            try db.execute(sql: "INSERT INTO recipientIndexFill (id, afterRowID, untilRowID) VALUES (1, 4, 9)")
+            #expect(try !db.columns(in: "snooze").contains { $0.name == "keepAfterRefresh" })
+        }
+
+        try Schema.migrator.migrate(queue)
+        try queue.read { db in
+            #expect(try Schema.migrator.hasCompletedMigrations(db))
+            #expect(try db.tableExists(RecipientIndex.table))
+            #expect(try db.tableExists(RecipientIndex.nameTable))
+            #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientIndexFill") == 1)
+            let snooze = try #require(try Row.fetchOne(db, sql: "SELECT * FROM snooze WHERE editId = 'edit-1'"))
+            #expect((snooze["returnAt"] as Double) == 1_900_000_000)
+            #expect(snooze["refreshOwed"] as Bool)
+            #expect(!(snooze["keepAfterRefresh"] as Bool))
+        }
+    }
+
     /// A store written before the full sync progress existed opens with no progress. Migration v3 then drops its
     /// history id, so the next sync is a full one (see `aV2DatabaseGainsPartFieldsAndOwesAFullSync`).
     @Test func aV1DatabaseGainsFullSyncProgressAndKeepsItsData() throws {

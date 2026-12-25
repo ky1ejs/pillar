@@ -102,7 +102,7 @@ struct PillarApp: App {
                 // Outside the `id` above, so a report being written survives a UI test's scenario switch. Shake and
                 // screenshot open it behind a "Found a bug?" bar; Settings opens it from a button. The
                 // reporter can add photos, which needs no permission, and dictate, which asks for speech recognition
-                // and the microphone on the first use (decision 0095).
+                // and the microphone on the first use (decision 0096).
                 #if DEBUG
                 .background {
                     if uiTestScenarios != nil { UITestReportTrigger() }
@@ -123,6 +123,13 @@ struct PillarApp: App {
                             StubReportLabel(stub: .shared)
                             FakeGmailSentLabel()
                             FakeGmailAttachmentsLabel()
+                            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                                Text(FakeGmailServer.snoozeMutationStatus)
+                                    .font(.system(size: 1))
+                                    .foregroundStyle(.clear)
+                                    .allowsHitTesting(false)
+                                    .accessibilityIdentifier("fake-gmail-snooze-mutations")
+                            }
                         }
                     }
                 }
