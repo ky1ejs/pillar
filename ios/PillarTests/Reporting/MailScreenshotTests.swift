@@ -76,6 +76,23 @@ struct MailScreenshotTests {
         #expect(fields.blackRows > 0.05, "Too little of the compose sheet is black")
     }
 
+    /// Compose's recipient suggestions are people from stored mail: each row is black in the shot.
+    @Test func theRecipientSuggestionsAreBlack() async throws {
+        let people = [
+            RecipientSuggestion(name: "Maya Chen", address: "maya@example.com"),
+            RecipientSuggestion(name: "May Patel", address: "may@example.com"),
+        ]
+        let screen = try Screen(VStack {
+            RecipientSuggestionList(suggestions: people) { _ in }
+            Spacer()
+        })
+        defer { screen.close() }
+
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.9 })
+        Attachment.record(shown.data, named: "suggestions-capture.png")
+        #expect(shown.longestBlackRun > 0.9, "The suggestion rows aren't black")
+    }
+
     @Test func theThreadIsBlack() async throws {
         let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store(), attachments: FakeAttachmentCache())
         #expect(thread.messages.count == 2)
