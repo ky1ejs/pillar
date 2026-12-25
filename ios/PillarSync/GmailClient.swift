@@ -236,6 +236,8 @@ public struct GmailClient: Sendable {
     private enum Retrying {
         /// 429, 5xx and a rate-limit 403: for calls that are safe to repeat.
         case all
+        /// Label creation retries only a definitive rate-limit refusal.
+        case refusalsOnly
         /// A send reports even definitive refusals to its caller on the first attempt.
         case sendOnce
     }
@@ -305,8 +307,8 @@ public struct GmailClient: Sendable {
                 throw GmailError.notFound
             case let status where retrying == .sendOnce && isRateLimit(status, data):
                 throw SendRateLimit(retryAfter: retryAfter(http))
-            case let status where retrying == .all && attempt < retry.maxAttempts &&
-                ((500..<600).contains(status) || isRateLimit(status, data)):
+            case let status where retrying != .sendOnce && attempt < retry.maxAttempts &&
+                (isRateLimit(status, data) || (retrying == .all && (500..<600).contains(status))):
                 try await retry.sleep(min(retryAfter(http) ?? delay, retry.maxDelay))
                 attempt += 1
                 delay = min(delay * 2, retry.maxDelay)
