@@ -573,17 +573,19 @@ public final class MailStore: Sendable {
     /// Stores the immutable RFC 5322 message, with any attachment bytes, in the same transaction as its identity.
     /// A manual retry can replace a snapshot only after the previous attempt was durably marked refused.
     public func insertOutgoingSend(
-        draftID: UUID, messageID: String, threadID: String?, mime: Data, session: Int
+        draftID: UUID, messageID: String, threadID: String?, mime: Data, session: Int,
+        fromAddress: String? = nil
     ) throws -> Bool {
         try writer.write { db in
             guard outgoingSession.withLock({ $0 }) == session else { return false }
             try db.execute(sql: """
-                INSERT INTO \(Schema.Table.outgoingSend) (draftId, messageId, threadId, mime)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO \(Schema.Table.outgoingSend) (draftId, messageId, threadId, mime, fromAddress)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT (draftId) DO UPDATE SET
-                    messageId = excluded.messageId, threadId = excluded.threadId, mime = excluded.mime, outcome = 0
+                    messageId = excluded.messageId, threadId = excluded.threadId, mime = excluded.mime,
+                    fromAddress = excluded.fromAddress, outcome = 0
                 WHERE outcome = 1
-                """, arguments: [draftID.uuidString, messageID, threadID, mime])
+                """, arguments: [draftID.uuidString, messageID, threadID, mime, fromAddress])
             return db.changesCount == 1
         }
     }
@@ -600,30 +602,95 @@ public final class MailStore: Sendable {
         case pending = 0
         case refused = 1
         case delivered = 2
+        case queued = 3
+        case replayRefused = 4
+        case deliveredFromAnother = 5
     }
 
-    /// Commits the outcome and releases the snapshot bytes together. Only a refused attempt can be replaced.
-    public func settleOutgoingSend(draftID: UUID, outcome: OutgoingOutcome, session: Int) throws {
+    public struct OutgoingSend: Sendable {
+        public let draftID: UUID
+        public let messageID: String
+        public let threadID: String?
+        public let fromAddress: String?
+        public let outcome: OutgoingOutcome
+        public let rateLimitCount: Int
+        public let retryAt: Date?
+        fileprivate let queueRevision: Int
+    }
+
+    /// A finite replay pass keeps metadata in memory and loads each message's MIME only when claiming its send.
+    public func outgoingSends(session: Int) throws -> [OutgoingSend] {
+        try reader.read { db in
+            guard outgoingSessionMark() == session else { return [] }
+            return try Row.fetchAll(db, sql: """
+                SELECT draftId, messageId, threadId, fromAddress, outcome, rateLimitCount, retryAt, queueRevision
+                FROM \(Schema.Table.outgoingSend)
+                WHERE outcome IN (0, 3) ORDER BY sequence
+                """).compactMap { row in
+                    guard let id = UUID(uuidString: row["draftId"]),
+                          let outcome = OutgoingOutcome(rawValue: row["outcome"]) else { return nil }
+                    return OutgoingSend(draftID: id, messageID: row["messageId"], threadID: row["threadId"],
+                                        fromAddress: row["fromAddress"], outcome: outcome,
+                                        rateLimitCount: row["rateLimitCount"],
+                                        retryAt: (row["retryAt"] as Double?).map(Date.init(timeIntervalSince1970:)),
+                                        queueRevision: row["queueRevision"])
+                }
+        }
+    }
+
+    /// Once claimed, even a crash before the request is indistinguishable from a lost receipt. Only a proved
+    /// pre-dispatch failure can put these bytes back in the queue.
+    public func claimOutgoingSend(_ outgoing: OutgoingSend, session: Int) async throws -> Data? {
+        try await writer.write { db in
+            guard outgoingSessionMark() == session else { return nil }
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.outgoingSend) SET outcome = 0, queueRevision = queueRevision + 1
+                WHERE draftId = ? AND outcome = 3 AND queueRevision = ?
+                """, arguments: [outgoing.draftID.uuidString, outgoing.queueRevision])
+            guard db.changesCount == 1 else { return nil }
+            return try Data.fetchOne(db, sql: "SELECT mime FROM \(Schema.Table.outgoingSend) WHERE draftId = ?",
+                                     arguments: [outgoing.draftID.uuidString])
+        }
+    }
+
+    /// Commits the outcome and releases the bytes when the draft or Gmail has the message.
+    /// Only a definitive refusal returned to Compose lets it replace the snapshot.
+    public func settleOutgoingSend(
+        draftID: UUID, outcome: OutgoingOutcome, session: Int, rateLimitedUntil: Date? = nil
+    ) async throws {
+        let release = outcome == .refused || outcome == .delivered || outcome == .deliveredFromAnother
+        let mime = release ? "X''" : "mime"
+        let retryAt = rateLimitedUntil?.timeIntervalSince1970
+        let count = retryAt == nil ? 0 : 1
         do {
-            try writer.write { db in
-                guard outgoingSession.withLock({ $0 }) == session else { return }
+            try await writer.write { db in
+                guard outgoingSessionMark() == session else { return }
                 try db.execute(sql: """
-                    UPDATE \(Schema.Table.outgoingSend) SET outcome = ?, mime = X'' WHERE draftId = ? AND outcome = 0
-                    """, arguments: [outcome.rawValue, draftID.uuidString])
+                    UPDATE \(Schema.Table.outgoingSend)
+                    SET outcome = ?, mime = \(mime), rateLimitCount = rateLimitCount + ?, retryAt = ?
+                    WHERE draftId = ? AND outcome = 0
+                    """, arguments: [outcome.rawValue, count, retryAt, draftID.uuidString])
             }
         } catch {
-            // If the UPDATE failed, try replacing the pending row, keeping its identity and
-            // recording the same outcome while releasing the MIME in one write.
-            try writer.write { db in
+            // Keep the same result and MIME retention if the pending row has to be replaced.
+            try await writer.write { db in
                 guard outgoingSession.withLock({ $0 }) == session else { return }
                 try db.execute(sql: """
                     INSERT OR REPLACE INTO \(Schema.Table.outgoingSend)
-                        (sequence, draftId, messageId, threadId, mime, outcome)
-                    SELECT sequence, draftId, messageId, threadId, X'', ?
+                        (sequence, draftId, messageId, threadId, mime, outcome, fromAddress,
+                         queueRevision, rateLimitCount, retryAt)
+                    SELECT sequence, draftId, messageId, threadId, \(mime), ?, fromAddress,
+                           queueRevision, rateLimitCount + ?, ?
                     FROM \(Schema.Table.outgoingSend) WHERE draftId = ? AND outcome = 0
-                    """, arguments: [outcome.rawValue, draftID.uuidString])
+                    """, arguments: [outcome.rawValue, count, retryAt, draftID.uuidString])
             }
         }
+    }
+
+    public static let outgoingActivity = ValueObservation.tracking { db in
+        try Int.fetchAll(db, sql: """
+            SELECT DISTINCT outcome FROM \(Schema.Table.outgoingSend) WHERE outcome IN (0, 3, 4, 5)
+            """).compactMap(OutgoingOutcome.init(rawValue:))
     }
 
     /// The durable state of this draft’s send, or nil if it has no snapshot.

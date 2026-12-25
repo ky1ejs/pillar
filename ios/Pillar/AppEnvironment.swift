@@ -89,9 +89,10 @@ enum AppEnvironment {
             if isTestHost(environment) {
                 let store = try! MailStore.inMemory()
                 let draft = FileManager.default.temporaryDirectory.appending(path: "PillarTestHost-\(UUID()).json")
-                return MailModel(store: store, syncer: SyncEngine(client: client, store: store, accountID: accountID),
+                let syncer = SyncEngine(client: client, store: store, accountID: accountID)
+                return MailModel(store: store, syncer: syncer,
                                  attachments: FakeAttachmentCache(),
-                                 sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draft))
+                                 sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draft))
             }
             // The draft is kept and emptied with the fake store: a relaunch with `--pillar-keep-store` finds it too.
             let folder = fakeFolder(keep: arguments.contains(keepStoreArgument))
@@ -147,10 +148,11 @@ enum AppEnvironment {
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
         // The sync fetches inbox mail's inline images ahead into the same cache the thread view reads, so a message
         // opened while its image is on the way joins that fetch (decision 0071).
+        let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID)
         return MailModel(
-            store: store, syncer: SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID),
+            store: store, syncer: syncer,
             attachments: attachments,
-            sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draftURL),
+            sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draftURL),
             gmailSearch: GmailThreadSearch(client: client, store: store),
             threadFetcher: ThreadFetcher(client: client, store: store),
             remoteImageCache: (attachmentsFolder?.deletingLastPathComponent().appending(path: "RemoteImages")

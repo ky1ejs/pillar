@@ -10,14 +10,14 @@ final class HeldSender: MailSender {
 
     var calls: Int { state.withLock { $0.calls } }
 
-    func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SentMail {
+    func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SendResult {
         await withCheckedContinuation { continuation in
             state.withLock { state in
                 state.calls += 1
                 state.held.append(continuation)
             }
         }
-        return SentMail(messageID: "m-held", threadID: "t-held", fromCheck: .matches)
+        return .sent(SentMail(messageID: "m-held", threadID: "t-held", fromCheck: .matches))
     }
 
     func release() {

@@ -209,7 +209,7 @@ struct MailModelTests {
         let sent = try await MailSenders.gmail(client: client, store: store).send(reply, threadID: "t-lunch")
         try await engine.sync()
 
-        #expect(sent == SentMail(messageID: "m-sent-1", threadID: "t-lunch", fromCheck: .matches))
+        #expect(sent == .sent(SentMail(messageID: "m-sent-1", threadID: "t-lunch", fromCheck: .matches)))
         #expect(FakeGmailServer.received.count == 1)
         #expect(try store.messageIDs(inThreads: ["t-lunch"]) == ["t-lunch": ["m-lunch-1", "m-lunch-2", "m-sent-1"]])
         #expect(try store.bodyPart(messageID: "m-sent-1", partID: "0")?.text == "See you at 12:15.")

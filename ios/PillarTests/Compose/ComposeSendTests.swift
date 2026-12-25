@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 import PillarStore
-import PillarSync
+@testable import PillarSync
 import Testing
 @testable import Pillar
 
@@ -82,9 +82,7 @@ extension MailModelTests {
         #expect(mail.drafts.load() == nil)
     }
 
-    /// PILLAR-D45, A: with the fake Gmail offline, the live send service's "no connection" reaches compose as its
-    /// message, and the fake takes nothing.
-    @Test func fr24OfflineTheLiveSenderRefusesAndTheFakeTakesNothing() async throws {
+    @Test func fr24OfflineComposeReportsQueuedAndGmailTakesNothing() async throws {
         let client = GmailClient(
             tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
         let store = try ComposeFixture.store()
@@ -96,13 +94,11 @@ extension MailModelTests {
 
         await compose.send()
 
-        #expect(compose.status == .failed(ComposeModel.message(for: .noConnection)))
+        #expect(compose.status == .queued)
         #expect(FakeGmailServer.received.isEmpty)
     }
 
-    /// FR-24, PILLAR-D45 A: with the fake Gmail offline, Send refuses a new mail with an attachment, the fake takes
-    /// nothing, and the draft keeps its attachment: its file stays beside it and a relaunch's draft store reads both.
-    @Test func fr24OfflineTheDraftKeepsItsAttachmentFilesAcrossARelaunch() async throws {
+    @Test func fr24OfflineTheQueueKeepsTheAttachmentAfterDraftCleanup() async throws {
         let client = GmailClient(
             tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
         let store = try ComposeFixture.store()
@@ -117,20 +113,17 @@ extension MailModelTests {
 
         await compose.send()
 
-        #expect(compose.status == .failed(ComposeModel.message(for: .noConnection)))
+        #expect(compose.status == .queued)
         #expect(FakeGmailServer.received.isEmpty)
-        let relaunched = DraftStore(url: drafts.url)
-        let kept = try #require(relaunched.load())
-        #expect(!kept.unconfirmed)
-        let attachment = try #require(kept.attachments.first)
-        #expect(kept.attachments.count == 1)
-        #expect(attachment.filename == "Café notes.txt")
-        #expect(attachment.mimeType == "text/plain")
-        #expect(try relaunched.fileData(of: attachment.id, draft: kept.id) == notes)
-        let again = ComposeModel(
-            store: store, sender: MailSenders.gmail(client: client, store: store), drafts: relaunched,
-            cache: FakeAttachmentCache(), draft: kept)
-        #expect(again.attachments == kept.attachments)
+        #expect(DraftStore(url: drafts.url).load() == nil)
+        FakeGmailServer.serve(.fixture)
+        let engine = SyncEngine(client: client, store: store)
+        try await engine.sync()
+        await engine.waitForOutgoingReplay()
+        let parsed = try parse(try #require(FakeGmailServer.received.first))
+        #expect(parsed.attachments == [
+            RawMessage.Attachment(filename: "Café notes.txt", mimeType: "text/plain", data: notes),
+        ])
     }
 
     @Test func aMissingDraftFilePreventsPersistingOrSendingAnIncompleteMessage() async throws {
@@ -250,7 +243,7 @@ extension MailModelTests {
         let fixture = try recoveryFixture()
         defer { try? FileManager.default.removeItem(at: fixture.folder) }
         let client = GmailClient(
-            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.apiDisabled))
         let store = try MailStore(url: fixture.url)
         try store.replaceSendAs(ComposeFixture.store().sendableAddresses())
         let draft = Draft(id: UUID(), to: "ada@example.com", subject: "Spring fair", unconfirmed: true)
@@ -259,7 +252,10 @@ extension MailModelTests {
         let outgoing = OutgoingMail(draftID: draft.id, from: EmailAddress(address: "sam@example.com"),
                                     to: [EmailAddress(address: draft.to)], subject: draft.subject, body: "")
         // Kill boundary: the sender durably refuses, but Compose hasn't caught the error or rewritten its JSON.
-        await #expect(throws: SendError.noConnection) { try await sender.send(outgoing, threadID: nil) }
+        do {
+            _ = try await sender.send(outgoing, threadID: nil)
+            Issue.record("Expected Gmail to refuse the mail")
+        } catch SendError.gmailRefused(status: 403, reason: _) {}
         #expect(fixture.drafts.load()?.unconfirmed == true)
         #expect(FakeGmailServer.received.isEmpty)
 
@@ -402,7 +398,7 @@ extension MailModelTests {
                 """)
         }
         let client = GmailClient(
-            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.offline))
+            tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.apiDisabled))
         let store = try MailStore(url: fixture.url)
         try store.replaceSendAs(ComposeFixture.store().sendableAddresses())
         let compose = ComposeModel(store: store, sender: MailSenders.gmail(client: client, store: store),
@@ -413,7 +409,8 @@ extension MailModelTests {
         await compose.send()
 
         #expect(FakeGmailServer.received.isEmpty)
-        #expect(compose.status == .failed(ComposeModel.message(for: .noConnection)))
+        guard case .failed(let message) = compose.status else { Issue.record("Expected a refusal"); return }
+        #expect(message.contains("Gmail refused"))
         #expect(try store.outgoingOutcome(draftID: compose.id) == .refused)
         #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == Data())
 
@@ -513,33 +510,47 @@ extension MailModelTests {
         #expect(parsed.body.contains("Are we still on for lunch on Friday?"))
     }
 
-    /// PILLAR-D45, A: with the fake Gmail offline, a reply opens and is written from the store, Send refuses and
-    /// sends nothing, and the kept draft holds its threading; back online, the kept draft sends into the thread.
-    @Test func fr24OfflineAReplyIsKeptWithItsThreadingAndLandsInTheThreadOnceOnline() async throws {
+    @Test func fr24OfflineReplyReplaysInItsOriginalThread() async throws {
         let mail = try await syncedMail(then: .offline)
         let reply = mail.reply(.replyAll, to: try message("m-alias-1", in: "t-alias", of: mail))
         #expect(reply.cc == "bruno@example.com")
         reply.body = "Tonight." + reply.body
         await reply.send()
 
-        #expect(reply.status == .failed(ComposeModel.message(for: .noConnection)))
+        #expect(reply.status == .queued)
         #expect(FakeGmailServer.received.isEmpty)
-        let kept = try #require(mail.drafts.load())
-        #expect(kept.kind == .replyAll)
-        #expect(kept.threading == Draft.Threading(
-            threadID: "t-alias", inReplyTo: "<m-alias-1@mail.example.com>",
-            references: ["<plans-0@mail.example.com>", "<m-alias-1@mail.example.com>"]))
+        #expect(mail.drafts.load() == nil)
 
         FakeGmailServer.serve(.fixture)
-        let again = mail.compose(kept)
-        await again.send()
-        #expect(again.status == .sent)
+        await mail.refresh()
+        await mail.refresh()
+        for _ in 0..<100 where FakeGmailServer.received.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(FakeGmailServer.received.count == 1)
         let sent = try #require(FakeGmailServer.lastSent)
         #expect(sent.thread == "t-alias")
         let parsed = try parse(sent.raw)
         #expect(parsed.header("In-Reply-To") == "<m-alias-1@mail.example.com>")
+        #expect(parsed.header("References") == "<plans-0@mail.example.com> <m-alias-1@mail.example.com>")
         #expect(parsed.header("Cc") == "bruno@example.com")
         #expect(parsed.body.hasPrefix("Tonight.\r\n"))
+    }
+
+    @Test func fr24OfflineForwardReplaysAsANewThread() async throws {
+        let mail = try await syncedMail(then: .offline)
+        let forward = mail.reply(.forward, to: try message("m-alias-1", in: "t-alias", of: mail))
+        forward.to = "dev@example.com"
+        await forward.send()
+        #expect(forward.status == .queued)
+
+        FakeGmailServer.serve(.fixture)
+        await mail.refresh()
+        for _ in 0..<100 where FakeGmailServer.received.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        let sent = try #require(FakeGmailServer.lastSent)
+        #expect(sent.thread.hasPrefix("t-sent-"))
+        let parsed = try parse(sent.raw)
+        #expect(parsed.header("In-Reply-To") == nil && parsed.header("References") == nil)
+        #expect(parsed.header("Subject") == "Fwd: Plans for the spring fair")
+        #expect(parsed.body.contains("Subject: Plans for the spring fair"))
     }
 
     /// FR-24: a new mail with an attachment whose name isn't ASCII reaches the fake Gmail through the live send
