@@ -30,10 +30,12 @@ actor FakeMailServiceClient: MailServiceClient, SnoozeService {
 
     init(
         answers: [MailServiceError?] = [],
-        status: Result<ServiceAuthStatus, MailServiceError> = .success(ServiceAuthStatus(configured: true, signedIn: true))
+        status: Result<ServiceAuthStatus, MailServiceError> = .success(ServiceAuthStatus(configured: true, signedIn: true)),
+        snoozeUnreachable: Bool = false
     ) {
         self.answers = answers
         self.status = status
+        self.snoozeUnreachable = snoozeUnreachable
     }
 
     /// Makes the next post wait, in flight, until `release(answering:)`.
@@ -110,17 +112,26 @@ actor FakeMailServiceClient: MailServiceClient, SnoozeService {
     }
 
     private var snoozes = [String: Date]()
+    private let snoozeUnreachable: Bool
 
-    func deliverSnooze(threadID: String, returnAt: Date?) {
+    func snoozeSchedules() throws -> SnoozeSchedules? {
+        if snoozeUnreachable { throw MailServiceError.unreachable }
+        return nil
+    }
+
+    func deliverSnooze(threadID: String, returnAt: Date?) throws {
+        if snoozeUnreachable { throw MailServiceError.unreachable }
         snoozes[threadID] = returnAt
     }
 
-    func hasAppliedSnooze(threadID: String, returnAt: Date) -> Bool? {
-        snoozes[threadID] == returnAt
+    func hasAppliedSnooze(threadID: String, returnAt: Date) throws -> Bool? {
+        if snoozeUnreachable { throw MailServiceError.unreachable }
+        return snoozes[threadID] == returnAt
     }
 
-    func hasPendingSnoozeWork(threadID: String, cancelling: Bool) -> Bool? {
-        snoozes[threadID] != nil
+    func hasPendingSnoozeWork(threadID: String, cancelling: Bool) throws -> Bool? {
+        if snoozeUnreachable { throw MailServiceError.unreachable }
+        return snoozes[threadID] != nil
     }
 
     func authStatus() async throws(MailServiceError) -> ServiceAuthStatus {
