@@ -69,10 +69,15 @@ enum RecipientIndex {
 
     /// Replaces message `messageID`'s rows with ones made from its stored headers. A message the store lacks is
     /// left with none.
+    ///
+    /// Both statements are cached on the connection: compiling the insert, four selects in one, cost more than running
+    /// it, and `apply` runs it for every message it writes.
     static func reindex(messageID: String, _ db: Database) throws {
-        try db.execute(sql: "DELETE FROM \(table) WHERE messageId = ?", arguments: [messageID])
-        try db.execute(sql: insertSQL(condition: "m.id = :id"), arguments: ["id": messageID])
+        try db.cachedStatement(sql: "DELETE FROM \(table) WHERE messageId = ?").execute(arguments: [messageID])
+        try db.cachedStatement(sql: oneMessageInsertSQL).execute(arguments: ["id": messageID])
     }
+
+    private static let oneMessageInsertSQL = insertSQL(condition: "m.id = :id")
 
     /// Inserts the rows of the stored messages that match `condition`, a condition on `message m`.
     private static func insertSQL(condition: String) -> String {
