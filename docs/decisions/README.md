@@ -93,4 +93,5 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0085](0085-inbox-swipes-keep-the-touched-thread.md) | A swipe uses the existing inbox row touch recognizer to keep the thread it started on while sync reorders the inbox (PILLAR-164) | 2026-12-24 |
 | [0088](0088-queue-unsent-mail-and-reconcile-uncertain-delivery.md) | Queue definitely unsent mail for Gmail replay and use Sent receipts to reconcile ambiguous attempts (extends 0081) | 2026-12-25 |
 | [0089](0089-inbox-swipe-commit-follows-release-distance.md) | Inbox swipe commitment follows the release distance at 40% of the row width, and the departure animation runs independently of the durable queue (PILLAR-214, extends 0085) | 2026-12-25 |
+| [0090](0090-compose-is-a-focus-layout-not-a-form.md) | The compose sheet is one scrolling column, not a `Form`: To and subject rows (at most 88 pt together at the default size) over a full-height message, Cc and Bcc on demand (PILLAR-202) | 2026-12-25 |
 | [0091](0091-dependency-bugger-2-1-0.md) | Dependency: Bugger 2.1.0, with its app logs left off (supersedes 0023) | 2026-12-25 |

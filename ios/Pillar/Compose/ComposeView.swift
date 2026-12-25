@@ -46,6 +46,8 @@ struct ComposeView: View {
         static let toRow = "compose-to-row"
         static let subjectRow = "compose-subject-row"
         static let copyFields = "compose-copy-fields"
+        /// The message's end, which the sheet scrolls to while it is written there. Not an accessibility identifier.
+        static let messageEnd = "compose-message-end"
         static let body = "compose-body"
         static let send = "compose-send"
         static let sending = "compose-sending"
@@ -88,6 +90,16 @@ struct ComposeView: View {
                 .onChange(of: model.statusMessage) {
                     guard model.statusMessage != nil else { return }
                     withAnimation { scroller.scrollTo(ID.status, anchor: .top) }
+                }
+                .onChange(of: model.body) {
+                    // The message grows inside the sheet's scrolling column, which doesn't follow the cursor on its
+                    // own: while it is written at its end, keep that end in view above the keyboard. On the next
+                    // turn, once the field has its new height.
+                    guard focus == .body, isTypingAtTheEnd else { return }
+                    Task {
+                        await Task.yield()
+                        scroller.scrollTo(ID.messageEnd, anchor: .bottom)
+                    }
                 }
             }
             .confirmationDialog("Keep this mail as a draft?", isPresented: $asksToKeep, titleVisibility: .visible) {
@@ -172,6 +184,12 @@ struct ComposeView: View {
             .redactedMail()
             .padding(.horizontal, margin)
             .padding(.vertical, rowPadding)
+            .overlay(alignment: .bottom) {
+                Color.clear
+                    .frame(height: 1)
+                    .id(ID.messageEnd)
+                    .accessibilityHidden(true)
+            }
             .frame(
                 maxWidth: .infinity, minHeight: max(viewportHeight - fieldsHeight, 0), alignment: .topLeading)
             .background {
@@ -181,6 +199,16 @@ struct ComposeView: View {
                     .onTapGesture { focus = .body }
                     .accessibilityHidden(true)
             }
+    }
+
+    /// Whether the message's cursor is in its last paragraph, as it is while a message is written line after line.
+    /// Read by UTF-16 offset, which holds whether the selection has caught up with the latest keystroke or not. With
+    /// no selection known, it is taken to be.
+    private var isTypingAtTheEnd: Bool {
+        guard case .selection(let range) = bodySelection?.indices else { return true }
+        let text = model.body.utf16
+        let offset = min(max(range.upperBound.utf16Offset(in: model.body), 0), text.count)
+        return !text.suffix(text.count - offset).contains(0x0A)
     }
 
     /// The Cc/Bcc control at the To row's trailing edge. It opens or closes the Cc and Bcc rows, and says which of
