@@ -47,6 +47,7 @@ import Synchronization
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable, CaseIterable {
         case fixture, arriving, archived, held, empty, offline
+        case snoozeMutationHeld = "snooze-mutation-held"
         case archiveRefusedOnce = "archive-refused-once"
         /// A verified custom address whose empty name inherits the primary send-as name.
         case inheritedSenderName = "inherited-sender-name"
@@ -153,7 +154,18 @@ final class FakeGmailServer: Sendable {
         current.withLock { $0 }?.archivesAtFirstHistory.withLock { $0 }
     }
 
+    private let snoozeMutations = Mutex((arrived: 0, applied: 0))
+
+    static var snoozeMutationStatus: String {
+        current.withLock { server in
+            server?.snoozeMutations.withLock { "snoozes=\($0.arrived)/\($0.applied)" } ?? ""
+        }
+    }
+
     fileprivate func record(_ path: String) {
+        if mode == .snoozeMutationHeld, path.hasSuffix("/modify") {
+            snoozeMutations.withLock { $0.arrived += 1 }
+        }
         if path == "messages/batchModify" { archiveAttempts.withLock { $0 += 1 } }
         if path == "history" {
             archivesAtFirstHistory.withLock { ids in
@@ -330,7 +342,7 @@ final class FakeGmailServer: Sendable {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
-        case .fixture, .inheritedSenderName, .longAddress, .held, .historyFailureHeld: return Self.mailbox + sentMail
+        case .fixture, .inheritedSenderName, .longAddress, .held, .historyFailureHeld, .snoozeMutationHeld: return Self.mailbox + sentMail
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .archived:
             var trip = Self.trip
@@ -375,6 +387,7 @@ final class FakeGmailServer: Sendable {
         if mode == .arriving, path == "history" { historyCalls.withLock { $0 += 1 } }
         let holds = switch mode {
         case .held: true
+        case .snoozeMutationHeld: path.hasSuffix("/modify")
         case .arrivingHeld, .reorderingHeld, .historyFailureHeld: path == "history"
         default: false
         }
@@ -548,7 +561,9 @@ final class FakeGmailServer: Sendable {
             return (400, ["error": ["code": 400]])
         }
         labels["ids"] = messages.map(\.id)
-        return batchModify(try? JSONSerialization.data(withJSONObject: labels))
+        let result = batchModify(try? JSONSerialization.data(withJSONObject: labels))
+        if mode == .snoozeMutationHeld, result.0 == 204 { snoozeMutations.withLock { $0.applied += 1 } }
+        return result
     }
 
     fileprivate func trash(_ path: String) -> (Int, Any) {

@@ -240,6 +240,15 @@ public actor SyncEngine {
                             try store.reconcileSnoozeSchedules(
                                 accountID: accountID, returnTimes: schedules.returnTimes,
                                 cancellingThreadIDs: schedules.cancellingThreadIDs)
+                            let ids = schedules.returnTimes.keys.sorted()
+                            let cached = Set(try store.threadRows(ids: ids).map(\.id))
+                            let missing = ids.filter { !cached.contains($0) }
+                            if !missing.isEmpty {
+                                let mark = store.writeMark()
+                                let threads = try await fetchThreads(missing, format: .full)
+                                try Task.checkCancellation()
+                                _ = try store.apply(replacing(threads), ifNothingWrittenSince: mark)
+                            }
                         }
                     } catch {
                         try Task.checkCancellation()
@@ -917,7 +926,6 @@ public actor SyncEngine {
     private func work(_ generation: Int) async {
         defer { onWorkerEnded?() }
         while self.generation == generation, !currentWaiters.isEmpty {
-            snoozeSchedulesOwed = true
             startSnoozeDelivery()
             let result: Result<Outcome, any Error>
             requestOutgoingReplay()
@@ -934,6 +942,8 @@ public actor SyncEngine {
             // This pass may have suppressed either stale labels or a real move back to Inbox.
             syncMayWrite = false
             reconcileDeliveredArchives()
+            snoozeSchedulesOwed = true
+            startSnoozeDelivery()
             for waiter in currentWaiters { waiter.resume(with: result) }
             currentWaiters = nextWaiters
             nextWaiters = []

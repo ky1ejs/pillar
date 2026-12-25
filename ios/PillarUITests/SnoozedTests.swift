@@ -40,12 +40,55 @@ final class SnoozedTests: XCTestCase {
     }
 
     @MainActor
+    func testCustomReturnDateRetainsTheSelectedMinuteWhenReopened() throws {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        let inboxRow = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(inboxRow.appears(within: 15))
+        inboxRow.tap()
+        app.buttons["thread-more-actions"].tap()
+        app.buttons["thread-snooze"].tap()
+
+        let picker = app.datePickers.firstMatch
+        let dateControl = picker.buttons.firstMatch
+        XCTAssertTrue(dateControl.appears(within: 5))
+        dateControl.tap()
+        let custom = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: Date.now.addingTimeInterval(3600)))
+        let calendarDay = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS[c] %@",
+            custom.formatted(.dateTime.month(.wide).day())
+        )).firstMatch
+        XCTAssertTrue(calendarDay.appears(within: 5))
+        calendarDay.tap()
+        let save = app.buttons["snooze-save"]
+        if !save.isHittable { app.staticTexts["Return to Inbox"].tap() }
+        save.tap()
+        XCTAssertTrue(save.disappears(within: 5))
+        back(app)
+        openSnoozed(app)
+
+        let plannedDate = custom.formatted(.dateTime.month(.abbreviated).day())
+        let row = element(app, "snoozed-row-t-lunch")
+        XCTAssertTrue(row.holds(NSPredicate(format: "label CONTAINS[c] %@", plannedDate)))
+        menu(for: "t-lunch", in: app).tap()
+        app.buttons["snoozed-reschedule"].tap()
+        XCTAssertTrue(picker.appears(within: 5))
+        let savedTime = custom.formatted(.dateTime.hour().minute())
+        XCTAssertTrue(eventually(within: 5) {
+            picker.buttons.allElementsBoundByIndex.contains {
+                [$0.label, $0.value as? String ?? ""].contains { $0.contains(savedTime) }
+            }
+        })
+    }
+
+    @MainActor
     func testDelayedGmailReplyKeepsLatestLocalScheduleThenCancellation() {
         let fixture = SharedApp.start(auth: "signed-in", gmail: "fixture")
         XCTAssertTrue(element(fixture, "inbox-row-t-lunch").appears(within: 15))
-        let app = SharedApp.start(auth: "signed-in", gmail: "held", keepStore: true)
+        let app = SharedApp.start(auth: "signed-in", gmail: "snooze-mutation-held", keepStore: true)
 
         schedule("t-lunch", in: app, preset: "snooze-one-hour")
+        let mutations = element(app, "fake-gmail-snooze-mutations")
+        XCTAssertTrue(mutations.holds(NSPredicate(format: "label == %@", "snoozes=1/0")))
         openSnoozed(app)
         let row = element(app, "snoozed-row-t-lunch")
         XCTAssertTrue(row.appears(within: 5))
@@ -59,6 +102,8 @@ final class SnoozedTests: XCTestCase {
         XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 5))
 
         SharedApp.releaseGmail()
+        XCTAssertTrue(mutations.holds(NSPredicate(format: "label == %@", "snoozes=2/2")))
+        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 5))
         openSnoozed(app)
         XCTAssertTrue(element(app, "snoozed-empty").appears(within: 5))
         XCTAssertFalse(row.exists)

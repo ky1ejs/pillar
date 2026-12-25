@@ -66,7 +66,7 @@ struct SnoozedView: View {
                     if let subject = conversation.subject {
                         Text(subject.isEmpty ? "(no subject)" : subject)
                     } else {
-                        Text("Snoozed Conversation")
+                        Text("Conversation Not Downloaded")
                     }
                     Text(conversation.returnAt, format: returnFormat)
                         .font(.subheadline)
@@ -87,7 +87,7 @@ struct SnoozedView: View {
             }
             .buttonStyle(.borderless)
             .labelStyle(.iconOnly)
-            .disabled(cancelling.contains(conversation.id))
+            .disabled(conversation.subject == nil || cancelling.contains(conversation.id))
             .accessibilityIdentifier("snoozed-actions-\(conversation.id)")
         }
     }

@@ -486,7 +486,8 @@ public final class MailStore: Sendable {
                 INSERT INTO \(Schema.Table.snooze) (threadId, accountId, editId, returnAt)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT(accountId, threadId) DO UPDATE SET editId = excluded.editId, returnAt = excluded.returnAt,
-                    gmailDelivered = 0, serviceDelivered = 0, refreshOwed = 0, attempts = 0, retryAt = NULL
+                    gmailDelivered = 0, serviceDelivered = 0, refreshOwed = 0, keepAfterRefresh = 0,
+                    attempts = 0, retryAt = NULL
                 """, arguments: [threadID, accountID, id, seconds])
             let snoozedID = try storedSnoozedID(db)
             for messageID in targets {
@@ -539,27 +540,28 @@ public final class MailStore: Sendable {
         try writer.write { db in
             let existing = try Row.fetchAll(db, sql: """
                 SELECT s.threadId, s.editId, s.returnAt,
-                    s.serviceDelivered AND NOT s.refreshOwed AND NOT EXISTS (
-                        SELECT 1 FROM \(Schema.Table.outbox) o WHERE o.id = s.editId
-                    ) AS settled
+                    s.serviceDelivered AS acknowledged,
+                    EXISTS (SELECT 1 FROM \(Schema.Table.outbox) o WHERE o.id = s.editId) AS hasOverlay
                 FROM \(Schema.Table.snooze) s WHERE s.accountId = ?
                 """, arguments: [accountID])
             var unseen = returnTimes
             for row in existing {
                 let threadID: String = row["threadId"]
                 let remote = unseen.removeValue(forKey: threadID)
-                guard row["settled"] as Bool, let current = row["returnAt"] as Double? else { continue }
+                guard row["acknowledged"] as Bool, let current = row["returnAt"] as Double? else { continue }
                 let editID: String = row["editId"]
                 if let remote, remote.timeIntervalSince1970 != current {
                     try db.execute(sql: """
-                        UPDATE \(Schema.Table.snooze) SET returnAt = ?, attempts = 0, retryAt = NULL
+                        UPDATE \(Schema.Table.snooze)
+                        SET returnAt = ?, refreshOwed = ?, keepAfterRefresh = ?, attempts = 0, retryAt = NULL
                         WHERE editId = ?
-                        """, arguments: [remote.timeIntervalSince1970, editID])
+                        """, arguments: [remote.timeIntervalSince1970, row["hasOverlay"] as Bool,
+                                         row["hasOverlay"] as Bool, editID])
                 } else if remote == nil, cancellingThreadIDs?.contains(threadID) == false {
                     // The service has finished an external cancellation or return. Publish the Gmail state
                     // and retire this schedule together, using the same recovery as a local cancellation.
                     try db.execute(sql: """
-                        UPDATE \(Schema.Table.snooze) SET refreshOwed = 1, attempts = 0, retryAt = NULL
+                        UPDATE \(Schema.Table.snooze) SET refreshOwed = 1, keepAfterRefresh = 0, attempts = 0, retryAt = NULL
                         WHERE editId = ?
                         """, arguments: [editID])
                 }
@@ -609,10 +611,18 @@ public final class MailStore: Sendable {
     ) throws -> Bool {
         try writer.write { db in
             guard mailWrites.withLock({ $0 }) == mark.count else { return false }
-            try db.execute(sql: """
-                DELETE FROM \(Schema.Table.snooze) WHERE editId = ? AND accountId = ? AND refreshOwed = 1
-                """, arguments: [intent.id, accountID])
-            guard db.changesCount > 0 else { return true }
+            guard let keep = try Bool.fetchOne(db, sql: """
+                SELECT keepAfterRefresh FROM \(Schema.Table.snooze)
+                WHERE editId = ? AND accountId = ? AND refreshOwed = 1
+                """, arguments: [intent.id, accountID]) else { return true }
+            if keep {
+                try db.execute(sql: """
+                    UPDATE \(Schema.Table.snooze)
+                    SET refreshOwed = 0, keepAfterRefresh = 0, attempts = 0, retryAt = NULL WHERE editId = ?
+                    """, arguments: [intent.id])
+            } else {
+                try db.execute(sql: "DELETE FROM \(Schema.Table.snooze) WHERE editId = ?", arguments: [intent.id])
+            }
             try requeueTriageAfterSnooze(id: intent.id, accountID: accountID, threadID: intent.threadID, db)
             // The return supersedes the delivered Gmail snooze even if its earlier verification failed.
             try db.execute(sql: """

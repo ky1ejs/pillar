@@ -117,6 +117,13 @@ struct PillarApp: App {
                             StubReportLabel(stub: .shared)
                             FakeGmailSentLabel()
                             FakeGmailAttachmentsLabel()
+                            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                                Text(FakeGmailServer.snoozeMutationStatus)
+                                    .font(.system(size: 1))
+                                    .foregroundStyle(.clear)
+                                    .allowsHitTesting(false)
+                                    .accessibilityIdentifier("fake-gmail-snooze-mutations")
+                            }
                         }
                     }
                 }
