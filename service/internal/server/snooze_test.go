@@ -41,6 +41,14 @@ func TestSnoozeEndpoints(t *testing.T) {
 		t.Errorf("stored %v", z.ReturnAt)
 	}
 	put("18c0ffef", "2026-12-08T13:00:00Z")
+	ctx := context.Background()
+	z, _, err := st.GetSnooze(ctx, "18c0ffef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.AdvanceSnooze(ctx, z, store.SnoozeSnoozed, "", testNow); err != nil || !ok {
+		t.Fatalf("advance applied schedule: %t %v", ok, err)
+	}
 	// A time in the past is taken: it returns at once.
 	if c := put("18c0fff0", "2020-01-01T00:00:00Z"); c != http.StatusNoContent {
 		t.Errorf("past time = %d", c)
@@ -52,7 +60,7 @@ func TestSnoozeEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("GET = %d %s", rec.Code, rec.Body)
 	}
-	want := `{"cancelling_thread_ids":["18c0fff0"],"snoozes":[{"thread_id":"18c0ffef","return_at":"2026-12-08T13:00:00Z"},{"thread_id":"18c0ffee","return_at":"2026-12-09T07:30:00Z"}]}`
+	want := `{"cancelling_thread_ids":["18c0fff0"],"snoozes":[{"thread_id":"18c0ffef","return_at":"2026-12-08T13:00:00Z","applied":true},{"thread_id":"18c0ffee","return_at":"2026-12-09T07:30:00Z","applied":false}]}`
 	if strings.TrimSpace(rec.Body.String()) != want {
 		t.Errorf("GET = %s\nwant  %s", rec.Body, want)
 	}

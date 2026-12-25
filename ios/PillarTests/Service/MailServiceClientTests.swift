@@ -183,6 +183,19 @@ struct MailServiceClientTests {
         #expect(try await client.hasPendingSnoozeWork(threadID: "fixture", cancelling: false) == false)
     }
 
+    @Test(arguments: [
+        (#"{"thread_id":"fixture","return_at":"2026-12-09T07:30:00Z","applied":true}"#, true as Bool?),
+        (#"{"thread_id":"fixture","return_at":"2026-12-09T07:30:00Z","applied":false}"#, false as Bool?),
+        (#"{"thread_id":"fixture","return_at":"2026-12-09T07:30:00Z"}"#, nil as Bool?),
+        (#"{"thread_id":"fixture","return_at":"2026-12-09T06:30:00Z","applied":true}"#, false as Bool?),
+    ])
+    func readsApplicationOfTheExactSchedule(entry: String, applied: Bool?) async throws {
+        let transport = StubTransport(status: 200, body: "{\"snoozes\":[\(entry)]}")
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        let returnAt = try Date("2026-12-09T07:30:00Z", strategy: .iso8601)
+        #expect(try await client.hasAppliedSnooze(threadID: "fixture", returnAt: returnAt) == applied)
+    }
+
     @Test func noAnswerIsUnreachable() async {
         let transport = StubTransport(failure: URLError(.cannotConnectToHost))
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)

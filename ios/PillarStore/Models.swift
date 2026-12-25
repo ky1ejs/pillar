@@ -387,6 +387,7 @@ public struct SnoozeIntent: Sendable {
     public let returnAt: Date?
     public let serviceDelivered: Bool
     public let refreshOwed: Bool
+    public let needsScheduleRefresh: Bool
     public let attempts: Int
     public let retryAt: Date?
 }

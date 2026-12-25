@@ -115,6 +115,10 @@ actor FakeMailServiceClient: MailServiceClient, SnoozeService {
         snoozes[threadID] = returnAt
     }
 
+    func hasAppliedSnooze(threadID: String, returnAt: Date) -> Bool? {
+        snoozes[threadID] == returnAt
+    }
+
     func hasPendingSnoozeWork(threadID: String, cancelling: Bool) -> Bool? {
         snoozes[threadID] != nil
     }

@@ -18,6 +18,7 @@ private actor FixtureSnoozeService: SnoozeService {
     private var pending: [String: Date] = [:]
     private var heldCancellation: String?
     private var reportsCancellations = true
+    private var scheduleApplied: Bool? = true
 
     func holdCancellation(_ threadID: String, reportsCancellations: Bool) {
         heldCancellation = threadID
@@ -37,6 +38,13 @@ private actor FixtureSnoozeService: SnoozeService {
         requests.append(Request(threadID: threadID, returnAt: returnAt))
         if isOffline { throw URLError(.notConnectedToInternet) }
         pending[threadID] = returnAt
+    }
+
+    func setScheduleApplied(_ applied: Bool?) { scheduleApplied = applied }
+
+    func hasAppliedSnooze(threadID: String, returnAt: Date) -> Bool? {
+        guard pending[threadID] == returnAt else { return false }
+        return scheduleApplied
     }
 
     func setStatusOffline() { statusIsOffline = true }
@@ -250,6 +258,59 @@ struct SnoozeTests {
         #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
         #expect(try await !storedLabels(in: store).contains("Label_2"))
         #expect(await service.requests.filter { $0.returnAt == nil }.count == 1)
+        await engine.cancel()
+    }
+
+    @Test(arguments: [true, false])
+    func replacementKeepsItsOverlayThroughAnEarlierSchedulerReturn(reportsApplication: Bool) async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 1)
+        let store = try MailStore.inMemory()
+        let service = FixtureSnoozeService()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" }, snoozeService: service)
+        let returnAt = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970) + 3600)
+        try await engine.sync()
+        try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: returnAt)
+        await engine.waitForArchiveDelivery()
+        await engine.waitForSnoozeDelivery()
+
+        await service.holdCancellation("t1", reportsCancellations: true)
+        try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: nil)
+        await engine.waitForArchiveDelivery()
+        await engine.waitForSnoozeDelivery()
+        await service.setScheduleApplied(reportsApplication ? false : nil)
+        let response = gmail.hold("threads/t1/modify")
+        defer { response.open() }
+        let replacement = returnAt.addingTimeInterval(3600)
+        try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: replacement)
+        await response.arrived()
+        #expect(gmail.labels(inThread: "t1")["m1"]?.contains("Label_2") == true)
+        // The earlier return reaches Gmail after the replacement modification, before app reconciliation.
+        gmail.addLabels([Label.inboxID], to: "m1")
+        gmail.removeLabels(["Label_2"], from: "m1")
+        response.open()
+        await engine.waitForArchiveDelivery()
+        await engine.waitForSnoozeDelivery()
+        try await engine.sync()
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
+        #expect(try await storedLabels(in: store).contains("Label_2"))
+        let intent = try #require(store.snoozeServiceIntents(accountID: "fixture").first)
+        #expect(intent.returnAt == replacement)
+        #expect(intent.serviceDelivered && intent.needsScheduleRefresh)
+
+        if reportsApplication {
+            // The scheduler reapplies the replacement without a push. Its next status check owes a fresh read.
+            gmail.addLabels(["Label_2"], to: "m1")
+            gmail.removeLabels([Label.inboxID], from: "m1")
+            await service.setScheduleApplied(true)
+            while try store.snoozeServiceIntents(accountID: "fixture").first?.needsScheduleRefresh == true {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
+            #expect(try await storedLabels(in: store).contains("Label_2"))
+        } else {
+            #expect(intent.retryAt == replacement)
+        }
         await engine.cancel()
     }
 

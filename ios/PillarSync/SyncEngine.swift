@@ -244,6 +244,8 @@ public actor SyncEngine {
                 do {
                     if next.refreshOwed {
                         try await refreshReturnedSnooze(next, accountID: accountID)
+                    } else if next.serviceDelivered, let returnAt = next.returnAt, now < returnAt {
+                        try await refreshAppliedSnooze(next, accountID: accountID, returnAt: returnAt, using: service)
                     } else if next.serviceDelivered {
                         let cancelling = next.returnAt == nil
                         let pending = try await service.hasPendingSnoozeWork(threadID: next.threadID, cancelling: cancelling)
@@ -280,6 +282,27 @@ public actor SyncEngine {
         }
     }
 
+    private func refreshAppliedSnooze(
+        _ intent: SnoozeIntent, accountID: String, returnAt: Date, using service: any SnoozeService
+    ) async throws {
+        let applied = try await service.hasAppliedSnooze(threadID: intent.threadID, returnAt: returnAt)
+        try Task.checkCancellation()
+        if applied == true {
+            let mark = store.writeMark()
+            let threads = try await fetchThreads([intent.threadID], format: .full)
+            try Task.checkCancellation()
+            if !syncMayWrite, try store.reconcileArchive(
+                id: intent.id, accountID: accountID, with: replacing(threads), ifNothingWrittenSince: mark
+            ) {
+                reconcileDeliveredArchives()
+                return
+            }
+        }
+        // An older service can only confirm when the schedule has left its list after the return.
+        let retryAt = applied == nil ? returnAt : min(returnAt, archiveNow().addingTimeInterval(5))
+        try store.recordSnoozeServiceRetry(intent, accountID: accountID, retryAt: retryAt)
+    }
+
     private func refreshReturnedSnooze(_ intent: SnoozeIntent, accountID: String) async throws {
         let mark = store.writeMark()
         let threads = try await fetchThreads([intent.threadID], format: .full)
@@ -287,7 +310,7 @@ public actor SyncEngine {
         if !syncMayWrite, try store.reconcileSnoozeReturn(
             intent, accountID: accountID, with: replacing(threads), ifNothingWrittenSince: mark
         ) {
-            if intent.returnAt == nil { reconcileDeliveredArchives() }
+            reconcileDeliveredArchives()
             return
         }
         // The read raced another writer. Keep the refresh owed and take a fresh snapshot.
@@ -302,9 +325,11 @@ public actor SyncEngine {
     #endif
 
     private func snoozeDeadline(_ intent: SnoozeIntent) -> Date {
-        if let retryAt = intent.retryAt { return retryAt }
-        if intent.serviceDelivered, !intent.refreshOwed, let returnAt = intent.returnAt { return returnAt }
-        return .distantPast
+        let retryAt = intent.retryAt ?? .distantPast
+        if intent.serviceDelivered, !intent.refreshOwed, !intent.needsScheduleRefresh, let returnAt = intent.returnAt {
+            return max(retryAt, returnAt)
+        }
+        return retryAt
     }
 
     private func queueMailboxEdit(accountID: String, _ enqueue: () throws -> [String]) async throws {

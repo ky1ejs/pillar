@@ -10,4 +10,6 @@ After Gmail accepts the latest edit, the service worker delivers that intent thr
 
 A DELETE acknowledges the durable cancellation. An earlier scheduler operation can still be in flight to Gmail. The existing GET response reports pending cancellation IDs separately from schedules due to return. The app keeps its cancellation overlay through the scheduler's Gmail work and the fresh thread read, and publishes the settled snapshot and retires the overlay together. A service that predates the status field leaves the overlay in place and the app checks again on a later sync. The Snoozed label is read-only in manual label actions because its membership and the return schedule change together.
 
+A PUT acknowledges the schedule before it reaches Gmail. A preceding return or cancellation can still reach Gmail first. The service reports whether it has applied each listed return time. The app preserves the schedule overlay until that exact time is confirmed applied and a fresh Gmail read commits. With an older service that omits application status, the overlay stays until the return is confirmed.
+
 Reopen if the service can register an inactive return time and activate it after the corresponding Gmail change, or if service delivery needs a revision the API can compare across clients.

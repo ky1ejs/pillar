@@ -119,6 +119,9 @@ type SnoozeEntry struct {
 
 	// ReturnAt When it returns, in UTC.
 	ReturnAt time.Time `json:"return_at"`
+
+	// Applied Whether the scheduler applied this return time's snooze to Gmail. Older services omit this field.
+	Applied *bool `json:"applied,omitempty"`
 }
 
 // SnoozeList The body of `GET /v1/snoozes`.

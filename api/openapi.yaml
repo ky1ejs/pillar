@@ -502,3 +502,7 @@ components:
           format: date-time
           description: When it returns, in UTC.
           x-order: 2
+        applied:
+          type: boolean
+          description: Whether the scheduler applied this return time's snooze to Gmail. Older services omit this field.
+          x-order: 3

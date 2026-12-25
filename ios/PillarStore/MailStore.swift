@@ -489,15 +489,16 @@ public final class MailStore: Sendable {
     public func snoozeServiceIntents(accountID: String) throws -> [SnoozeIntent] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT editId, threadId, returnAt, serviceDelivered, refreshOwed, attempts, retryAt
-                FROM \(Schema.Table.snooze)
+                SELECT editId, threadId, returnAt, serviceDelivered, refreshOwed, attempts, retryAt,
+                    EXISTS (SELECT 1 FROM \(Schema.Table.outbox) o WHERE o.id = s.editId) AS needsScheduleRefresh
+                FROM \(Schema.Table.snooze) s
                 WHERE accountId = ? AND gmailDelivered = 1
                 ORDER BY retryAt, returnAt, threadId
                 """, arguments: [accountID]).map { row in
                 SnoozeIntent(id: row["editId"], threadID: row["threadId"],
                              returnAt: (row["returnAt"] as Double?).map(Date.init(timeIntervalSince1970:)),
                              serviceDelivered: row["serviceDelivered"], refreshOwed: row["refreshOwed"],
-                             attempts: row["attempts"],
+                             needsScheduleRefresh: row["needsScheduleRefresh"], attempts: row["attempts"],
                              retryAt: (row["retryAt"] as Double?).map(Date.init(timeIntervalSince1970:)))
             }
         }
@@ -525,8 +526,10 @@ public final class MailStore: Sendable {
             guard db.changesCount > 0 else { return true }
             // The return supersedes the delivered Gmail snooze even if its earlier verification failed.
             try db.execute(sql: """
-                DELETE FROM \(Schema.Table.outbox) WHERE id = ? AND accountId = ? AND kind = 'deliveredArchive'
-                """, arguments: [intent.id, accountID])
+                DELETE FROM \(Schema.Table.outbox)
+                WHERE accountId = ? AND threadId = ? AND kind IN ('deliveredArchive', 'retiredArchive')
+                    AND sequence <= (SELECT sequence FROM \(Schema.Table.outbox) WHERE id = ?)
+                """, arguments: [accountID, intent.threadID, intent.id])
             try write(batch, db)
             return true
         }
@@ -694,9 +697,9 @@ public final class MailStore: Sendable {
                 WHERE o.kind IN ('deliveredArchive', 'retiredArchive')
                   AND NOT EXISTS (
                     SELECT 1 FROM \(Schema.Table.snooze) s
-                    JOIN \(Schema.Table.outbox) cancel ON cancel.id = s.editId
-                    WHERE s.accountId = o.accountId AND s.threadId = o.threadId AND s.returnAt IS NULL
-                      AND cancel.sequence <= o.sequence
+                    JOIN \(Schema.Table.outbox) snooze ON snooze.id = s.editId
+                    WHERE s.accountId = o.accountId AND s.threadId = o.threadId
+                      AND snooze.kind != 'retiredArchive' AND snooze.sequence <= o.sequence
                   )
                 ORDER BY o.sequence
                 """).map { ($0["id"], $0["accountId"], $0["threadId"]) }

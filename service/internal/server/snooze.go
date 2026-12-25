@@ -113,7 +113,8 @@ func (h snoozeHandlers) GetSnoozes(w http.ResponseWriter, r *http.Request) {
 	for _, z := range list {
 		switch z.State {
 		case store.SnoozePending, store.SnoozeSnoozed:
-			out.Snoozes = append(out.Snoozes, SnoozeEntry{ThreadID: z.ThreadID, ReturnAt: z.ReturnAt.UTC()})
+			applied := z.State == store.SnoozeSnoozed
+			out.Snoozes = append(out.Snoozes, SnoozeEntry{ThreadID: z.ThreadID, ReturnAt: z.ReturnAt.UTC(), Applied: &applied})
 		case store.SnoozeCancelled:
 			cancelling = append(cancelling, z.ThreadID)
 		}

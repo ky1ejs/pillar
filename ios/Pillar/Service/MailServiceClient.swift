@@ -178,14 +178,25 @@ struct HTTPMailServiceClient: MailServiceClient, SnoozeService {
         }
     }
 
+    func hasAppliedSnooze(threadID: String, returnAt: Date) async throws -> Bool? {
+        let status = try await snoozeStatus()
+        guard let schedule = status.snoozes.first(where: { $0.threadId == threadID && $0.returnAt == returnAt }) else {
+            return false
+        }
+        return schedule.applied
+    }
+
     func hasPendingSnoozeWork(threadID: String, cancelling: Bool) async throws -> Bool? {
+        let status = try await snoozeStatus()
+        if status.snoozes.contains(where: { $0.threadId == threadID }) { return true }
+        // An older service omits cancellation status. Keep the local intent until it can confirm.
+        return cancelling ? status.cancellingThreadIds?.contains(threadID) : false
+    }
+
+    private func snoozeStatus() async throws -> Components.Schemas.SnoozeList {
         let output = try await call { try await client.getSnoozes() }
         switch output {
-        case .ok(let answer):
-            let status = try answer.body.json
-            if status.snoozes.contains(where: { $0.threadId == threadID }) { return true }
-            // An older service omits cancellation status. Keep the local intent until it can confirm.
-            return cancelling ? status.cancellingThreadIds?.contains(threadID) : false
+        case .ok(let answer): return try answer.body.json
         case .internalServerError(let answer): throw refusal(500, try? answer.body.json)
         case .serviceUnavailable(let answer): throw refusal(503, try? answer.body.json)
         case .undocumented(let status, _): throw MailServiceError.refused(status: status, reason: nil)
