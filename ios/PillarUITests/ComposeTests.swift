@@ -493,6 +493,44 @@ final class ComposeTests: XCTestCase {
         }
     }
 
+    /// A reply written above its quote, past the room above the keyboard: the line being typed stays in view above
+    /// the keyboard, though the cursor is never at the message's end, and Send and Cancel stay hittable.
+    @MainActor
+    func testFocusAReplyWrittenAboveItsQuoteKeepsTheTypedLineAboveTheKeyboard() {
+        defer { SharedApp.endLaunch() }
+        let app = launch(size: "UICTContentSizeCategoryL")
+        element(app, "inbox-row-t-alias").tap()
+        let reply = app.buttons["message-reply-m-alias-1"]
+        XCTAssertTrue(reply.appears(within: 10), "No Reply button")
+        reply.tap()
+        XCTAssertTrue(element(app, "compose-view").appears(within: 10), "The compose sheet didn't open")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.appears(within: 5), "The reply's message isn't ready to type in")
+        let send = app.buttons["compose-send"]
+        let cancel = app.buttons["compose-cancel"]
+        let lines = (1...18).map { "Reply line \($0)" }
+        for chunk in stride(from: 0, to: lines.count, by: 6) {
+            app.typeText(lines[chunk..<min(chunk + 6, lines.count)].joined(separator: "\n") + "\n")
+        }
+        app.typeText("The last typed line.")
+        let body = app.textFields["compose-body"].exists ? app.textFields["compose-body"] : app.textViews["compose-body"]
+        let value = body.value as? String ?? ""
+        XCTAssertTrue(value.hasPrefix(lines.joined(separator: "\n") + "\nThe last typed line.\n\nOn "),
+                      "The reply wasn't written above its quote: \(value.prefix(40))")
+        // The line with the cursor ends at its marker, a Debug-only element in the fake-data mode.
+        let caret = element(app, "compose-message-caret")
+        XCTAssertTrue(caret.appears(within: 5), "No marker under the line with the cursor")
+        let inView = { (caret.frame.height > 0 && caret.frame.maxY <= self.visibleBottom(app, keyboard)
+            && caret.frame.minY - 20 > send.frame.maxY) }
+        XCTAssertTrue(eventually(within: 2, inView),
+                      "The typed line isn't in view above the keyboard: line \(caret.frame), keyboard "
+                        + "\(keyboard.frame), bar \(send.frame)")
+        screenshot(app, "compose-long-reply")
+        XCTAssertTrue(send.isHittable, "Send can't be tapped with a long reply")
+        XCTAssertTrue(cancel.isHittable, "Cancel can't be tapped with a long reply")
+        discardCompose(app)
+    }
+
     /// Cc and Bcc show on a tap of the Cc/Bcc control, and hide again once both are empty and the cursor leaves them.
     /// Filled and closed, the control says which hold addresses and how many, and VoiceOver reads the same.
     @MainActor

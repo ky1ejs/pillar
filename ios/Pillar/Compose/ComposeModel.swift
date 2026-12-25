@@ -214,12 +214,14 @@ final class ComposeModel: Identifiable {
 
     /// Whether `field`'s row shows once the cursor is elsewhere. Cc and Bcc show while they are open, and a field
     /// with an entry that isn't an address shows whatever the control says, so its "Not an address" line is never
-    /// hidden. The Cc/Bcc control moves the cursor out of a row this is false for as it closes them.
+    /// hidden. While the fields can't change (`isEditable`), the control can't be tapped either, so a filled Cc or
+    /// Bcc shows, read-only, and the reader can see who the mail went to. The Cc/Bcc control moves the cursor out of a
+    /// row this is false for as it closes them.
     func staysWithoutCursor(_ field: Field) -> Bool {
         switch field {
         case .to, .subject, .body: true
-        case .cc: showsCopyFields || !Self.invalidEntries(cc).isEmpty
-        case .bcc: showsCopyFields || !Self.invalidEntries(bcc).isEmpty
+        case .cc: showsCopyFields || !Self.invalidEntries(cc).isEmpty || (!isEditable && !Self.entries(cc).isEmpty)
+        case .bcc: showsCopyFields || !Self.invalidEntries(bcc).isEmpty || (!isEditable && !Self.entries(bcc).isEmpty)
         }
     }
 

@@ -667,4 +667,14 @@ struct ComposeModelTests {
         #expect(!model.isShown(.cc) && !model.isShown(.bcc))
         #expect(model.copyIndicator == "Cc 1")
     }
+
+    /// While the sheet can't be edited the Cc/Bcc control can't be tapped, so a filled Cc or Bcc shows read-only, as
+    /// for a kept draft that opens unconfirmed; an empty one stays closed.
+    @Test func aFilledCcShowsWhileTheSheetCanNotBeEdited() throws {
+        let draft = Draft(id: UUID(), to: "ada@example.com", cc: "cleo@example.com", subject: "Hi", unconfirmed: true)
+        let model = try model(draft: draft)
+        #expect(!model.isEditable && !model.showsCopyFields)
+        #expect(model.isShown(.cc), "The filled Cc is hidden with no way to open it")
+        #expect(!model.isShown(.bcc), "The empty Bcc shows")
+    }
 }

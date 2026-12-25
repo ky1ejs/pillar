@@ -46,6 +46,9 @@ struct ComposeView: View {
     @State private var scrollPosition = ScrollPosition(idType: String.self)
     /// The message field's height, which grows a line at a time as it is written.
     @State private var messageHeight: CGFloat = 0
+    /// The bottom in the window of the message's line with the cursor (`messageCaret`), which the sheet keeps above the
+    /// keyboard while the message is written anywhere but its end, as a reply is above its quote.
+    @State private var caretBottom: CGFloat = 0
     @State private var importsFile = false
     @State private var picksPhotos = false
     @State private var photos: [PhotosPickerItem] = []
@@ -64,6 +67,8 @@ struct ComposeView: View {
         /// The message's end, which the sheet scrolls to while it is written there, and which the UI tests find in
         /// the fake-data mode of a Debug build.
         static let messageEnd = "compose-message-end"
+        /// Under the message's line with the cursor, likewise.
+        static let messageCaret = "compose-message-caret"
         static let body = "compose-body"
         static let send = "compose-send"
         static let sending = "compose-sending"
@@ -133,13 +138,15 @@ struct ComposeView: View {
                     withAnimation { scroller.scrollTo(ID.status, anchor: .top) }
                 }
                 // The message grows inside the sheet's scrolling column, which doesn't follow the cursor on its own:
-                // while it is written at its end, keep that end in view above the keyboard. When the text changes,
-                // again once the field has taken its new height, which can come some turns after the keystroke on a
-                // busy machine, and when the keyboard's cover changes.
+                // keep the line being written in view above the keyboard, the message's end while it is written
+                // there. When the text changes, again once the field has taken its new height, which can come some
+                // turns after the keystroke on a busy machine, when the keyboard's cover changes, and when the line
+                // with the cursor moves.
                 .scrollPosition($scrollPosition)
-                .onChange(of: model.body) { followTheEnd() }
-                .onChange(of: messageHeight) { followTheEnd() }
-                .onChange(of: bottomInset) { followTheEnd() }
+                .onChange(of: model.body) { followTheCursor() }
+                .onChange(of: messageHeight) { followTheCursor() }
+                .onChange(of: bottomInset) { followTheCursor() }
+                .onChange(of: caretBottom) { followTheCaret() }
             }
             .confirmationDialog("Keep this mail as a draft?", isPresented: $asksToKeep, titleVisibility: .visible) {
                 Button("Keep Draft") { close() }
@@ -227,7 +234,8 @@ struct ComposeView: View {
             .padding(.horizontal, margin)
             .padding(.vertical, rowPadding)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { messageHeight = $0 }
-            .overlay(alignment: .bottom) { messageEnd }
+            .overlay(alignment: .bottom) { marker(ID.messageEnd, "End of message") }
+            .overlay(alignment: .topLeading) { caretLine }
             // Down to the bottom inset, not the area's bottom, so a message shorter than what shows doesn't scroll.
             .frame(
                 maxWidth: .infinity, minHeight: max(viewportHeight - bottomInset - fieldsHeight, 0),
@@ -241,19 +249,46 @@ struct ComposeView: View {
             }
     }
 
-    /// A point at the message's end, which the sheet scrolls to while the message is written there. Hidden from
-    /// VoiceOver; in the fake-data mode of a Debug build it is an element the UI tests find, to tell whether the
-    /// message's end is in view, which the field's own frame, clipped to what shows, can't.
-    @ViewBuilder private var messageEnd: some View {
+    /// The message's text up to the cursor, laid out as the field lays it out but not drawn, with a marker under its
+    /// last line: the line with the cursor, which the sheet scrolls to while it is under the keyboard. The zero-width
+    /// space gives a line just begun, after a return, its height.
+    private var caretLine: some View {
+        Text(textBeforeCaret + "\u{200B}")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, margin)
+            .padding(.vertical, rowPadding)
+            .hidden()
+            .overlay(alignment: .bottom) {
+                marker(ID.messageCaret, "Line with the cursor")
+                    .onGeometryChange(for: CGFloat.self) { [scale = displayScale] in
+                        Self.onPixels($0.frame(in: .global).maxY, scale)
+                    } action: { caretBottom = $0 }
+            }
+            .allowsHitTesting(false)
+    }
+
+    /// The message's text before its cursor, or all of it with no selection known or one past the text's end.
+    private var textBeforeCaret: String {
+        guard case .selection(let range) = bodySelection?.indices, range.upperBound <= model.body.endIndex else {
+            return model.body
+        }
+        return String(model.body[..<range.upperBound])
+    }
+
+    /// A point the sheet scrolls to: the message's end or the line with its cursor. Hidden from VoiceOver; in the
+    /// fake-data mode of a Debug build it is an element the UI tests find, to tell whether that point is in view,
+    /// which the field's own frame, clipped to what shows, can't.
+    @ViewBuilder private func marker(_ id: String, _ label: String) -> some View {
         let anchor = Color.clear
             .frame(height: 1)
-            .id(ID.messageEnd)
+            .id(id)
         #if DEBUG
         if AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: ProcessInfo.processInfo.arguments) != nil {
             anchor
                 .accessibilityElement()
-                .accessibilityLabel("End of message")
-                .accessibilityIdentifier(ID.messageEnd)
+                .accessibilityLabel(label)
+                .accessibilityIdentifier(id)
         } else {
             anchor.accessibilityHidden(true)
         }
@@ -265,10 +300,22 @@ struct ComposeView: View {
     /// Scrolls the message's end to the bottom of what shows, while the message is written there. Through the
     /// scrolling area's position, which is state, so the scroll is made in the next update, from that update's layout:
     /// a `ScrollViewProxy.scrollTo` sent from a task used whatever layout was there, which on a busy machine could be
-    /// a line or more behind the field, and left the last line under the keyboard.
-    private func followTheEnd() {
-        guard focus == .body, isTypingAtTheEnd else { return }
-        scrollPosition.scrollTo(id: ID.messageEnd, anchor: .bottom)
+    /// a line or more behind the field, and left the last line under the keyboard. Written anywhere else, the sheet
+    /// follows the line with the cursor instead (`followTheCaret`).
+    private func followTheCursor() {
+        guard focus == .body else { return }
+        if isTypingAtTheEnd {
+            scrollPosition.scrollTo(id: ID.messageEnd, anchor: .bottom)
+        } else {
+            followTheCaret()
+        }
+    }
+
+    /// Scrolls the line with the cursor to the bottom of what shows once it is below it, as a reply written above its
+    /// quote grows past the keyboard's top. Only then, so the sheet doesn't move while that line shows.
+    private func followTheCaret() {
+        guard focus == .body, !isTypingAtTheEnd, caretBottom > scrollBottom - bottomInset else { return }
+        scrollPosition.scrollTo(id: ID.messageCaret, anchor: .bottom)
     }
 
     /// `value` rounded to the nearest pixel. The scrolling area's height and bottom are measured this way: at
