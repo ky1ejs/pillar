@@ -64,6 +64,56 @@ private actor FixtureSnoozeService: SnoozeService {
 
 @Suite(.timeLimit(.minutes(1)))
 struct SnoozeTests {
+    @Test func remoteSchedulesMergeInOrderWithoutRevivingAnEditedConversation() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 1)
+        let store = try MailStore.inMemory()
+        let engine = SyncEngine(client: gmail.client(), store: store)
+        try await engine.sync()
+        let account = "fixture"
+        let early = Date(timeIntervalSince1970: 1_900_000_000)
+        let middle = early.addingTimeInterval(3600)
+        let late = middle.addingTimeInterval(3600)
+
+        try store.reconcileSnoozeSchedules(accountID: account, returnTimes: ["t1": early, "t2": middle],
+                                           cancellingThreadIDs: [])
+        let observation = MailStore.snoozedConversations(accountID: account)
+        var snapshots = observation.values(in: store.reader).makeAsyncIterator()
+        let imported = try #require(try await snapshots.next())
+        #expect(imported.map(\.id) == ["t1", "t2"])
+        #expect(imported.map(\.returnAt) == [early, middle])
+        #expect(imported[1].subject == nil, "A remote schedule can arrive before the corresponding mail")
+
+        try store.reconcileSnoozeSchedules(accountID: account, returnTimes: ["t1": late, "t2": middle],
+                                           cancellingThreadIDs: [])
+        var afterRemoteEdit = observation.values(in: store.reader).makeAsyncIterator()
+        let rescheduledRemotely = try #require(try await afterRemoteEdit.next())
+        #expect(rescheduledRemotely.map(\.id) == ["t2", "t1"])
+
+        _ = try store.queueSnooze(threadID: "t1", accountID: account, returnAt: early)
+        // A read begun before the local edit may still contain the old time when it finishes.
+        try store.reconcileSnoozeSchedules(accountID: account, returnTimes: ["t1": late, "t2": middle],
+                                           cancellingThreadIDs: [])
+        var afterReschedule = observation.values(in: store.reader).makeAsyncIterator()
+        let rescheduledLocally = try #require(try await afterReschedule.next())
+        #expect(rescheduledLocally.map(\.returnAt) == [early, middle])
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
+
+        _ = try store.queueSnooze(threadID: "t1", accountID: account, returnAt: nil)
+        try store.reconcileSnoozeSchedules(accountID: account, returnTimes: ["t1": late],
+                                           cancellingThreadIDs: ["t2"])
+        var afterCancellation = observation.values(in: store.reader).makeAsyncIterator()
+        #expect(try await afterCancellation.next()?.map(\.id) == ["t2"])
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        #expect(try store.snoozeServiceIntents(accountID: account).first?.refreshOwed == false)
+
+        try store.reconcileSnoozeSchedules(accountID: account, returnTimes: [:], cancellingThreadIDs: [])
+        let refresh = try #require(store.snoozeServiceIntents(accountID: account).first)
+        #expect(refresh.threadID == "t2")
+        #expect(refresh.refreshOwed)
+        await engine.cancel()
+    }
+
     @Test func offlineIntentSurvivesReopeningTheStoreAndIgnoresStaleGmailData() async throws {
         // GRDB's pool can hand a connection back at the test's priority. Match the app's store callers.
         try await Task.detached(priority: .userInitiated) {

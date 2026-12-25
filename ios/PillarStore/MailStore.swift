@@ -499,12 +499,78 @@ public final class MailStore: Sendable {
         }
     }
 
+    public struct SnoozedConversation: Identifiable, Sendable {
+        public let id: String
+        public let subject: String?
+        public let returnAt: Date
+    }
+
+    public static func snoozedConversations(
+        accountID: String
+    ) -> ValueObservation<ValueReducers.Fetch<[SnoozedConversation]>> {
+        ValueObservation.tracking { db in
+            try Row.fetchAll(db, sql: """
+                SELECT s.threadId, t.subject, s.returnAt
+                FROM \(Schema.Table.snooze) s
+                LEFT JOIN \(Schema.Table.thread) t ON t.id = s.threadId AND t.messageCount > 0
+                WHERE s.accountId = ? AND s.returnAt IS NOT NULL
+                ORDER BY s.returnAt, s.threadId
+                """, arguments: [accountID]).map { row in
+                SnoozedConversation(id: row["threadId"], subject: row["subject"],
+                                    returnAt: Date(timeIntervalSince1970: row["returnAt"]))
+            }
+        }
+    }
+
     public static func snoozeReturnTime(threadID: String, accountID: String) -> ValueObservation<ValueReducers.Fetch<Date?>> {
         ValueObservation.tracking { db in
             try Double.fetchOne(db, sql: """
                 SELECT returnAt FROM \(Schema.Table.snooze)
                 WHERE threadId = ? AND accountId = ? AND returnAt IS NOT NULL
                 """, arguments: [threadID, accountID]).map(Date.init(timeIntervalSince1970:))
+        }
+    }
+
+    /// Merges one complete service response. The service worker serializes reads with its own sends. Locally
+    /// pending edits and cancellations still waiting for Gmail reconciliation take precedence over that response.
+    public func reconcileSnoozeSchedules(
+        accountID: String, returnTimes: [String: Date], cancellingThreadIDs: Set<String>?
+    ) throws {
+        try writer.write { db in
+            let existing = try Row.fetchAll(db, sql: """
+                SELECT s.threadId, s.editId, s.returnAt,
+                    s.serviceDelivered AND NOT s.refreshOwed AND NOT EXISTS (
+                        SELECT 1 FROM \(Schema.Table.outbox) o WHERE o.id = s.editId
+                    ) AS settled
+                FROM \(Schema.Table.snooze) s WHERE s.accountId = ?
+                """, arguments: [accountID])
+            var unseen = returnTimes
+            for row in existing {
+                let threadID: String = row["threadId"]
+                let remote = unseen.removeValue(forKey: threadID)
+                guard row["settled"] as Bool, let current = row["returnAt"] as Double? else { continue }
+                let editID: String = row["editId"]
+                if let remote, remote.timeIntervalSince1970 != current {
+                    try db.execute(sql: """
+                        UPDATE \(Schema.Table.snooze) SET returnAt = ?, attempts = 0, retryAt = NULL
+                        WHERE editId = ?
+                        """, arguments: [remote.timeIntervalSince1970, editID])
+                } else if remote == nil, cancellingThreadIDs?.contains(threadID) == false {
+                    // The service has finished an external cancellation or return. Publish the Gmail state
+                    // and retire this schedule together, using the same recovery as a local cancellation.
+                    try db.execute(sql: """
+                        UPDATE \(Schema.Table.snooze) SET refreshOwed = 1, attempts = 0, retryAt = NULL
+                        WHERE editId = ?
+                        """, arguments: [editID])
+                }
+            }
+            for (threadID, returnAt) in unseen {
+                try db.execute(sql: """
+                    INSERT INTO \(Schema.Table.snooze)
+                        (threadId, accountId, editId, returnAt, gmailDelivered, serviceDelivered)
+                    VALUES (?, ?, ?, ?, 1, 1)
+                    """, arguments: [threadID, accountID, UUID().uuidString, returnAt.timeIntervalSince1970])
+            }
         }
     }
 

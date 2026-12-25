@@ -153,6 +153,10 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(snooze.appears(within: 5))
         screenshot(app, "snooze-thread-action")
         snooze.tap()
+        let save = app.buttons["snooze-save"]
+        XCTAssertTrue(save.appears(within: 5))
+        save.tap()
+        XCTAssertTrue(save.disappears(within: 5))
         back(app)
         XCTAssertTrue(element(app, "search-no-results").appears(within: 10))
         XCTAssertFalse(garden.exists)
@@ -187,6 +191,10 @@ final class SearchTests: XCTestCase {
         let snooze = app.buttons["thread-snooze"]
         XCTAssertTrue(snooze.appears(within: 5))
         snooze.tap()
+        let save = app.buttons["snooze-save"]
+        XCTAssertTrue(save.appears(within: 5))
+        save.tap()
+        XCTAssertTrue(save.disappears(within: 5))
         back(app)
         XCTAssertTrue(element(app, "search-no-results").appears(within: 10))
 
