@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import PillarSync
@@ -37,6 +38,27 @@ struct RemoteImageCacheTests {
         #expect(await cache.image(at: b, generation: cache.generation) == nil)
         #expect(await cache.image(at: c, generation: cache.generation)?.data == bytes)
         #expect(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).count == 2)
+    }
+
+    @Test func restoresAndBackfillsLayoutHintsWithoutTouchingTheLastOpenedDate() async throws {
+        let folder = folder
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = RemoteImageCache(folder: folder)
+        try await cache.store(bytes, mimeType: "image/png", at: a, generation: cache.generation)
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let file = try #require(files.first)
+        let attribute = "dev.kylejs.pillar.image-dimensions"
+        #expect(getxattr(file.path, attribute, nil, 0, 0, 0) > 0)
+        let restarted = RemoteImageCache(folder: folder)
+        let originalDate = Date(timeIntervalSince1970: 1_000_000_000)
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: file.path)
+        #expect(await restarted.knownDimensions(for: [a], generation: restarted.generation)[a]?.width == 1)
+
+        try #require(removexattr(file.path, attribute, 0) == 0)
+        let legacy = RemoteImageCache(folder: folder)
+        #expect(await legacy.knownDimensions(for: [a], generation: legacy.generation)[a]?.height == 1)
+        #expect(getxattr(file.path, attribute, nil, 0, 0, 0) > 0)
+        #expect(try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == originalDate)
     }
 
     /// FR-25: neither an oversized entry nor an HTTP URL or non-image response can become a cache entry.

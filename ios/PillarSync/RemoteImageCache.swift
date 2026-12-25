@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 import Synchronization
@@ -46,6 +47,11 @@ public actor RemoteImageCache {
         }
     }
 
+    private static let dimensionAttribute = "dev.kylejs.pillar.image-dimensions"
+    private static let maximumLayoutLookups = 512
+    // Existing entries do not have the attribute. A single fetched image can be up to 10 MiB.
+    private static let legacyLayoutBytes = 16 * 1024 * 1024
+
     private let folder: URL
     private let limit: Int
     // Pages capture the generation when they are made, including requests waiting for a fetch slot.
@@ -54,18 +60,32 @@ public actor RemoteImageCache {
     public nonisolated var generation: Int { state.withLock { $0.generation } }
 
     /// Read layout hints without marking an image as opened or waiting for its scheme request.
-    /// Only the page's approved images are considered, and each URL is read at most once.
+    /// Bound cold lookups and the amount of older cache data decoded before first measurement.
     public func knownDimensions(for urls: [URL], generation: Int) -> [URL: ImageDimensions] {
         guard generation == self.generation else { return [:] }
         var hints: [URL: ImageDimensions] = [:]
         var seen: Set<URL> = []
+        var legacyBytesLeft = Self.legacyLayoutBytes
         for url in urls where url.scheme?.lowercased() == "https" && seen.insert(url).inserted {
+            if seen.count > Self.maximumLayoutLookups { break }
             let key = Self.key(url)
             if let dimensions = state.withLock({ $0.dimensions[key] }) {
                 hints[url] = dimensions
-            } else if let entry = readEntry(from: file(key: key)),
-                      let dimensions = Self.dimensions(of: entry.data) {
+                continue
+            }
+            let location = file(key: key)
+            if let dimensions = readHint(from: location) {
                 state.withLock { $0.remember(dimensions, for: key) }
+                hints[url] = dimensions
+                continue
+            }
+            // Recover hints from older files when the page's migration budget permits it.
+            guard legacyBytesLeft > 0,
+                  let size = try? location.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size <= legacyBytesLeft else { continue }
+            legacyBytesLeft -= size
+            if let entry = readEntry(from: location),
+               let dimensions = rememberDimensions(of: entry.data, key: key, location: location) {
                 hints[url] = dimensions
             }
         }
@@ -116,6 +136,33 @@ public actor RemoteImageCache {
             : ImageDimensions(width: width, height: height)
     }
 
+    private func readHint(from location: URL) -> ImageDimensions? {
+        // Two positive Ints written in ASCII with one separating space fit in this buffer.
+        var bytes = [UInt8](repeating: 0, count: 48)
+        let count = bytes.withUnsafeMutableBytes {
+            getxattr(location.path, Self.dimensionAttribute, $0.baseAddress, $0.count, 0, 0)
+        }
+        guard count > 0, count <= bytes.count else { return nil }
+        let parts = String(decoding: bytes.prefix(count), as: UTF8.self).split(separator: " ")
+        guard parts.count == 2, let width = Int(parts[0]), let height = Int(parts[1]),
+              width > 0, height > 0 else { return nil }
+        return ImageDimensions(width: width, height: height)
+    }
+
+    @discardableResult
+    private func rememberDimensions(of data: Data, key: String, location: URL) -> ImageDimensions? {
+        let dimensions = Self.dimensions(of: data)
+        state.withLock { $0.remember(dimensions, for: key) }
+        if let dimensions {
+            let bytes = Array("\(dimensions.width) \(dimensions.height)".utf8)
+            bytes.withUnsafeBytes {
+                // The hint shares the image file's lifetime and protection. If unavailable, the bytes still work.
+                _ = setxattr(location.path, Self.dimensionAttribute, $0.baseAddress, $0.count, 0, 0)
+            }
+        }
+        return dimensions
+    }
+
     public func image(at url: URL, generation: Int) -> (data: Data, mimeType: String)? {
         guard generation == self.generation, url.scheme?.lowercased() == "https" else { return nil }
         let key = Self.key(url)
@@ -125,8 +172,7 @@ public actor RemoteImageCache {
             return nil
         }
         if state.withLock({ $0.dimensions[key] == nil }) {
-            let dimensions = Self.dimensions(of: entry.data)
-            state.withLock { $0.remember(dimensions, for: key) }
+            rememberDimensions(of: entry.data, key: key, location: location)
         }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: location.path)
         return (entry.data, entry.mimeType)
@@ -149,9 +195,9 @@ public actor RemoteImageCache {
         guard encoded.count <= limit else { return }
         try prepareFolder()
         let key = Self.key(url)
-        try encoded.write(to: file(key: key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        let dimensions = Self.dimensions(of: data)
-        state.withLock { $0.remember(dimensions, for: key) }
+        let location = file(key: key)
+        try encoded.write(to: location, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        rememberDimensions(of: data, key: key, location: location)
         try evict()
     }
 
