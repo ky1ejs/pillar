@@ -114,7 +114,8 @@ final class ComposeTests: XCTestCase {
         let app = start(gmail: "fixture")
         openCompose(app)
         let picker = fromPicker(app)
-        // The bar holds the address, as a menu: a chevron is drawn, and the form has no From row.
+        // The bar holds the address as one element labelled From, and the form has no From row. (The chevron and the
+        // one-address and no-address bars are not asserted here.)
         XCTAssertEqual(picker.label, "From")
         XCTAssertFalse(app.staticTexts["From"].exists, "The form still has a From row")
         XCTAssertFalse(app.staticTexts["New Mail"].exists, "The bar still has a title")
