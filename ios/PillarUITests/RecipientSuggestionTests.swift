@@ -40,7 +40,11 @@ final class RecipientSuggestionTests: XCTestCase {
     @MainActor
     func testTwoMayaChensShowOfflineWithTheirFullAddresses() {
         let first = SharedApp.start(auth: "signed-in", gmail: "recipients")
-        XCTAssertTrue(element(first, "inbox-row-t-may").appears(within: 15), "The recipients mail didn't sync")
+        // The recipients' threads are the inbox's 5th to 7th rows, which a List leaves out of the accessibility tree
+        // while they are off screen, as t-may was on CI's runner. The first sync writes the whole inbox (one page of
+        // up to 100 threads) and the recipient index rows of its messages in one transaction (`MailStore.apply`,
+        // decision 0093), so the top row showing means the recipients' mail and its index are stored.
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15), "The recipients mail didn't sync")
         let app = SharedApp.start(auth: "signed-in", gmail: "offline", keepStore: true)
         XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The stored inbox didn't show")
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed")
