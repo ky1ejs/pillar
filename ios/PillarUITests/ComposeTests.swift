@@ -836,6 +836,10 @@ final class ComposeTests: XCTestCase {
         let top = visibleBottom(app, keyboard)
         XCTAssertLessThanOrEqual(photos.frame.maxY, top + 1, "Photos is under the keyboard")
         XCTAssertGreaterThan(photos.frame.maxY, top - 44, "The bar isn't directly above the keyboard")
+        // The message's end, where the cursor is, shows above the bar, not under it.
+        let end = element(app, "compose-message-end")
+        XCTAssertTrue(eventually(within: 2) { end.exists && end.frame.maxY <= photos.frame.minY + 1 },
+                      "The message's end is under the bar: end \(end.frame), Photos \(photos.frame)")
         screenshot(app, "compose-attachment-bar-keyboard")
 
         dismiss.tap()
@@ -878,12 +882,16 @@ final class ComposeTests: XCTestCase {
         type(app, "ada@example.com", into: "compose-to")
         let lines = (1...24).map { "Line \($0) of the plan for the spring fair." }
         type(app, lines.joined(separator: "\n"), into: "compose-body")
+        // While it is written, the long message's last line shows above the bar over the keyboard.
+        let (photos, _, _) = barControls(app)
+        let end = element(app, "compose-message-end")
+        XCTAssertTrue(eventually(within: 2) { end.exists && photos.exists && end.frame.maxY <= photos.frame.minY + 1 },
+                      "The message's last line is under the bar: end \(end.frame), Photos \(photos.frame)")
         attachTestFile(app)
         attachTestFile(app)
         let notes = element(app, "compose-attachment-0")
         let plan = element(app, "compose-attachment-1")
         XCTAssertTrue(plan.appears(within: 5), "The second attachment has no preview")
-        let (photos, _, _) = barControls(app)
         XCTAssertTrue(eventually(within: 3) { notes.isHittable && plan.isHittable },
                       "The previews aren't in view: \(notes.frame), \(plan.frame)")
         XCTAssertLessThanOrEqual(plan.frame.maxY, photos.frame.minY + 1, "The last preview is under the bar")

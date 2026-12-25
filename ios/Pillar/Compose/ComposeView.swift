@@ -139,17 +139,6 @@ struct ComposeView: View {
                 // didn't fit: the column was moved up by half the excess, the bar's top past the sheet's, and a tap
                 // on Cancel's middle could miss it. The area is always given the room under the bar, never less.
                 .frame(minHeight: 0, maxHeight: .infinity)
-                // Over the area's bottom, so the area keeps its frame and its inset takes the bar's height in.
-                .overlay(alignment: .bottom) {
-                    if showsAttachmentBar {
-                        attachmentBar
-                            .onGeometryChange(for: CGFloat.self) { [scale = displayScale] in
-                                Self.onPixels($0.size.height, scale)
-                            } action: { attachmentBarHeight = $0 }
-                            .padding(.bottom, keyboardCover)
-                            .background(Theme.background)
-                    }
-                }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
                     // In the screen's coordinates, which are the window's: the app is iPhone only, where its window
                     // fills the screen.
@@ -161,6 +150,20 @@ struct ComposeView: View {
                 }
                 .disabled(!model.isEditable)
                 .accessibilityIdentifier(ID.view)
+                // Over the area's bottom, so the area keeps its frame and its inset takes the bar's height in. After
+                // the area's identifier and its `disabled`, which would otherwise reach the bar's controls too.
+                .overlay(alignment: .bottom) {
+                    if showsAttachmentBar {
+                        attachmentBar
+                            .onGeometryChange(for: CGFloat.self) { [scale = displayScale] in
+                                Self.onPixels($0.size.height, scale)
+                            } action: { attachmentBarHeight = $0 }
+                            // On the keyboard's top while it is up. With it down, the overlay already keeps to the
+                            // sheet's safe area, so the bar sits on the home indicator's edge with no padding.
+                            .padding(.bottom, keyboardIsUp ? keyboardCover : 0)
+                            .background(Theme.background)
+                    }
+                }
                 .onChange(of: model.statusMessage) {
                     guard model.statusMessage != nil else { return }
                     withAnimation { scroller.scrollTo(ID.status, anchor: .top) }
