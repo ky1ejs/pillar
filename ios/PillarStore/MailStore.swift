@@ -645,7 +645,8 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Commits the outcome and releases the snapshot bytes together. Only a refused attempt can be replaced.
+    /// Commits the outcome and releases the bytes when the draft or Gmail has the message.
+    /// Only a definitive refusal returned to Compose lets it replace the snapshot.
     public func settleOutgoingSend(draftID: UUID, outcome: OutgoingOutcome, session: Int) throws {
         let release = outcome == .refused || outcome == .delivered || outcome == .deliveredFromAnother
         let mime = release ? "X''" : "mime"
@@ -657,8 +658,7 @@ public final class MailStore: Sendable {
                     """, arguments: [outcome.rawValue, draftID.uuidString])
             }
         } catch {
-            // If the UPDATE failed, try replacing the pending row, keeping its identity and
-            // recording the same outcome while releasing the MIME in one write.
+            // Keep the same result and MIME retention if the pending row has to be replaced.
             try writer.write { db in
                 guard outgoingSession.withLock({ $0 }) == session else { return }
                 try db.execute(sql: """

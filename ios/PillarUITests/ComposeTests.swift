@@ -295,6 +295,28 @@ final class ComposeTests: XCTestCase {
     }
 
     @MainActor
+    func testSendsWhileSignInHandoffToTheMailServiceIsUnavailable() {
+        let app = SharedApp.start(auth: "signed-out", service: "unreachable", gmail: "fixture")
+        let signIn = app.buttons["sign-in-button"]
+        XCTAssertTrue(signIn.appears(within: 10))
+        signIn.tap()
+
+        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15))
+        app.buttons["settings-button"].tap()
+        let handOff = element(app, "service-hand-off")
+        XCTAssertTrue(handOff.holds(NSPredicate(format: "label CONTAINS %@", "keeps trying"), within: 10))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(element(app, "settings-view").disappears(within: 5))
+
+        openCompose(app)
+        type(app, "ada@example.com", into: "compose-to")
+        type(app, "Lunch on Friday", into: "compose-subject")
+        sendButton(app).tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 15))
+        XCTAssertTrue(sends(app, are: 1))
+    }
+
+    @MainActor
     func testOfflineSendQueuesAndRelaunchSendsExactlyOnce() {
         var app = start(gmail: "offline")
         openCompose(app)

@@ -410,8 +410,6 @@ final class ThreadModel {
     let opener: AttachmentOpener
     private(set) var messages: [ThreadMessage] = []
     private(set) var fetchState = Fetch.idle
-    private var outgoingActivity: [MailStore.OutgoingOutcome] = []
-    @ObservationIgnored private var outgoingObservation: AnyDatabaseCancellable?
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private let store: MailStore
     @ObservationIgnored private let fetcher: (any ThreadFetching)?

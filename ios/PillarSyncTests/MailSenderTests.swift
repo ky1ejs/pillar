@@ -254,6 +254,24 @@ struct MailSenderTests {
         #expect(gmail.received.first?.threadID == "t1")
     }
 
+    @Test func replayRefusalKeepsItsSnapshotAndStopsFurtherDispatch() async throws {
+        let gmail = FakeGmail()
+        gmail.goOffline()
+        let store = try Self.store()
+        let sender = GmailMailSender(client: gmail.client(), store: store)
+        #expect(try await sender.send(Self.mail(), threadID: nil) == .queued)
+        let raw = try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") }
+
+        gmail.goOnline()
+        gmail.fail("messages/send", with: [400])
+        await sender.replay()
+        await sender.replay()
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .replayRefused)
+        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == raw)
+        #expect(gmail.calls.map(\.path) == ["messages", "messages/send"])
+        #expect(gmail.received.isEmpty)
+    }
+
     @Test func aCrashAfterClaimNeverRepeatsADispatchWithoutAReceipt() async throws {
         let gmail = FakeGmail()
         gmail.goOffline()
