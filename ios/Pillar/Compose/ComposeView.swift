@@ -313,7 +313,7 @@ struct ComposeView: View {
                     await Task.yield()
                     focus = .cc
                 }
-            } else if let field = focus, !model.isShown(field) {
+            } else if let field = focus, !model.staysWithoutCursor(field) {
                 focus = .to
             }
         }

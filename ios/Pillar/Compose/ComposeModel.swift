@@ -202,10 +202,20 @@ final class ComposeModel: Identifiable {
     /// always opens with them closed, and the control says what they hold (`copyIndicator`).
     private(set) var showsCopyFields = false
 
-    /// Whether the sheet shows `field`'s row. To, the subject and the message always show. Cc and Bcc show while
-    /// they are open, and a field with an entry that isn't an address shows whatever the control says, so its
-    /// "Not an address" line is never hidden.
+    /// The field with the cursor, as the sheet last reported it to `focusMoved(to:)`.
+    private(set) var focused: Field?
+
+    /// Whether the sheet shows `field`'s row. To, the subject and the message always show. A row with the cursor
+    /// always shows, whatever the Cc/Bcc control says, so it never disappears from under the cursor. Otherwise Cc
+    /// and Bcc show as `staysWithoutCursor(_:)` says.
     func isShown(_ field: Field) -> Bool {
+        field == focused || staysWithoutCursor(field)
+    }
+
+    /// Whether `field`'s row shows once the cursor is elsewhere. Cc and Bcc show while they are open, and a field
+    /// with an entry that isn't an address shows whatever the control says, so its "Not an address" line is never
+    /// hidden. The Cc/Bcc control moves the cursor out of a row this is false for as it closes them.
+    func staysWithoutCursor(_ field: Field) -> Bool {
         switch field {
         case .to, .subject, .body: true
         case .cc: showsCopyFields || !Self.invalidEntries(cc).isEmpty
@@ -226,10 +236,9 @@ final class ComposeModel: Identifiable {
     }
 
     /// The cursor moved to `field`, or out of every field: the Cc and Bcc rows close again once both are empty and
-    /// neither has the cursor. The cursor in a row shown only for an entry that isn't an address opens the rows, so
-    /// the row stays while that entry is corrected or cleared.
+    /// neither has the cursor. The row the cursor leaves hides then if `staysWithoutCursor(_:)` is false for it.
     func focusMoved(to field: Field?) {
-        if let field, field == .cc || field == .bcc, isShown(field) { showsCopyFields = true }
+        focused = field
         guard showsCopyFields, field != .cc, field != .bcc, Self.entries(cc).isEmpty, Self.entries(bcc).isEmpty
         else { return }
         showsCopyFields = false

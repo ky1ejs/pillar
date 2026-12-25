@@ -633,4 +633,38 @@ struct ComposeModelTests {
         #expect(!model.isShown(.bcc), "The empty Bcc stayed with the cursor elsewhere")
         #expect(!model.isShown(.cc))
     }
+
+    /// A row with the cursor is never hidden, however the rows close: here the Cc/Bcc control closes them while the
+    /// cursor is already in a Bcc with an entry that isn't an address, so the cursor doesn't move. Correcting or
+    /// clearing that entry keeps the row; it hides once the cursor leaves.
+    @Test func aRowWithTheCursorStaysWhenTheControlClosesTheRowsAroundIt() throws {
+        let model = try model()
+        model.toggleCopyFields()
+        model.focusMoved(to: .bcc)
+        model.bcc = "dev@"
+        model.toggleCopyFields()
+        #expect(model.staysWithoutCursor(.bcc), "The control would move the cursor out of the invalid Bcc")
+        #expect(!model.isShown(.cc), "The control left the empty Cc open")
+        model.bcc = "dev@example.com"
+        #expect(model.isShown(.bcc), "Correcting the entry hid the Bcc with the cursor in it")
+        model.bcc = ""
+        #expect(model.isShown(.bcc), "Clearing the entry hid the Bcc with the cursor in it")
+        model.focusMoved(to: .subject)
+        #expect(!model.isShown(.bcc) && !model.isShown(.cc), "The empty Bcc stayed with the cursor elsewhere")
+    }
+
+    /// A valid Cc with the cursor still closes with the control: the sheet moves the cursor out of it, as
+    /// `staysWithoutCursor(_:)` is false, and the row hides once the cursor has moved.
+    @Test func theControlClosesAValidCcWithTheCursor() throws {
+        let model = try model()
+        model.toggleCopyFields()
+        model.focusMoved(to: .cc)
+        model.cc = "cleo@example.com"
+        model.toggleCopyFields()
+        #expect(!model.staysWithoutCursor(.cc) && !model.staysWithoutCursor(.bcc))
+        #expect(model.isShown(.cc), "The Cc row went before the cursor left it")
+        model.focusMoved(to: .to)
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc))
+        #expect(model.copyIndicator == "Cc 1")
+    }
 }

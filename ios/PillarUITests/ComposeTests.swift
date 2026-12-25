@@ -542,4 +542,34 @@ final class ComposeTests: XCTestCase {
         screenshot(app, "compose-invalid-bcc")
         discardCompose(app)
     }
+
+    /// The Cc/Bcc control closes the rows while the cursor is in a Bcc with an entry that isn't an address: the
+    /// cursor stays, and the row stays with it as the entry is corrected, until the cursor leaves.
+    @MainActor
+    func testABccWithTheCursorStaysWhenTheControlClosesTheRows() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let control = copyFieldsControl(app)
+        control.tap()
+        type(app, "dev@", into: "compose-bcc")
+        control.tap()
+        let bcc = app.textFields["compose-bcc"]
+        XCTAssertTrue(app.textFields["compose-cc"].disappears(within: 5), "The control didn't close Cc")
+        XCTAssertTrue(bcc.exists, "The Bcc with the cursor was hidden")
+        XCTAssertTrue(hasKeyboardFocus(bcc), "The control moved the cursor out of the invalid Bcc")
+        bcc.typeText("example.com")
+        XCTAssertTrue(bcc.exists, "Correcting the entry hid the Bcc with the cursor in it")
+        XCTAssertTrue(hasKeyboardFocus(bcc), "Correcting the entry took the cursor out of Bcc")
+        XCTAssertEqual(bcc.value as? String, "dev@example.com")
+        app.textFields["compose-subject"].tap()
+        XCTAssertTrue(bcc.disappears(within: 5), "The valid Bcc stayed with the rows closed and the cursor elsewhere")
+        XCTAssertTrue(control.holds(NSPredicate(format: "label == %@", "Bcc 1"), within: 5), "Got: \(control.label)")
+        discardCompose(app)
+    }
+
+    /// Whether `field` has the keyboard's cursor.
+    @MainActor
+    private func hasKeyboardFocus(_ field: XCUIElement) -> Bool {
+        (field.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
+    }
 }
