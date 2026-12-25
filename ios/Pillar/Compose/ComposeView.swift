@@ -46,7 +46,8 @@ struct ComposeView: View {
         static let toRow = "compose-to-row"
         static let subjectRow = "compose-subject-row"
         static let copyFields = "compose-copy-fields"
-        /// The message's end, which the sheet scrolls to while it is written there. Not an accessibility identifier.
+        /// The message's end, which the sheet scrolls to while it is written there, and which the UI tests find in
+        /// the fake-data mode of a Debug build.
         static let messageEnd = "compose-message-end"
         static let body = "compose-body"
         static let send = "compose-send"
@@ -184,12 +185,7 @@ struct ComposeView: View {
             .redactedMail()
             .padding(.horizontal, margin)
             .padding(.vertical, rowPadding)
-            .overlay(alignment: .bottom) {
-                Color.clear
-                    .frame(height: 1)
-                    .id(ID.messageEnd)
-                    .accessibilityHidden(true)
-            }
+            .overlay(alignment: .bottom) { messageEnd }
             .frame(
                 maxWidth: .infinity, minHeight: max(viewportHeight - fieldsHeight, 0), alignment: .topLeading)
             .background {
@@ -199,6 +195,27 @@ struct ComposeView: View {
                     .onTapGesture { focus = .body }
                     .accessibilityHidden(true)
             }
+    }
+
+    /// A point at the message's end, which the sheet scrolls to while the message is written there. Hidden from
+    /// VoiceOver; in the fake-data mode of a Debug build it is an element the UI tests find, to tell whether the
+    /// message's end is in view, which the field's own frame, clipped to what shows, can't.
+    @ViewBuilder private var messageEnd: some View {
+        let anchor = Color.clear
+            .frame(height: 1)
+            .id(ID.messageEnd)
+        #if DEBUG
+        if AppEnvironment.value(of: AppEnvironment.fakeAuthArgument, in: ProcessInfo.processInfo.arguments) != nil {
+            anchor
+                .accessibilityElement()
+                .accessibilityLabel("End of message")
+                .accessibilityIdentifier(ID.messageEnd)
+        } else {
+            anchor.accessibilityHidden(true)
+        }
+        #else
+        anchor.accessibilityHidden(true)
+        #endif
     }
 
     /// Whether the message's cursor is in its last paragraph, as it is while a message is written line after line.

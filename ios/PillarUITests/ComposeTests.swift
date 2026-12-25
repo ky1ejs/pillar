@@ -114,6 +114,16 @@ final class ComposeTests: XCTestCase {
         return app
     }
 
+    /// The top of what covers the sheet's bottom: the keyboard's suggestion bar where it has one, which XCTest
+    /// doesn't count in the keyboard's frame, or the keyboard itself.
+    @MainActor
+    private func visibleBottom(_ app: XCUIApplication, _ keyboard: XCUIElement) -> CGFloat {
+        let bars = app.scrollViews.allElementsBoundByIndex.filter {
+            $0.frame.width > 0 && abs($0.frame.maxY - keyboard.frame.minY) < 1
+        }
+        return bars.map(\.frame.minY).min() ?? keyboard.frame.minY
+    }
+
     /// From the top of the To row to the bottom of the subject row, with the keyboard up in To.
     @MainActor
     private func toAndSubjectHeight(_ app: XCUIApplication) -> CGFloat {
@@ -455,6 +465,16 @@ final class ComposeTests: XCTestCase {
             body.typeText("The last line.")
             let keyboard = app.keyboards.firstMatch
             XCTAssertTrue(keyboard.appears(within: 5), "The keyboard went at \(size)")
+            // The sheet scrolls on the turn after each keystroke: give the last one that turn. The cursor is at the
+            // end, so the message's last line ends at its end marker, a Debug-only element in the fake-data mode:
+            // the field's own frame is clipped to what shows, so it can't say whether its end is in view.
+            let end = element(app, "compose-message-end")
+            XCTAssertTrue(end.appears(within: 5), "No end marker on the message at \(size)")
+            let inView = { (end.frame.height > 0 && end.frame.maxY <= self.visibleBottom(app, keyboard)
+                && end.frame.minY - 20 > send.frame.maxY) }
+            XCTAssertTrue(eventually(within: 2, inView),
+                          "The last line isn't in view above the keyboard at \(size): end \(end.frame), keyboard "
+                            + "\(keyboard.frame), bar \(send.frame)")
             screenshot(app, "compose-long-message-\(size)")
 
             XCTAssertTrue(send.isHittable, "Send can't be tapped with a long message at \(size)")
@@ -464,12 +484,6 @@ final class ComposeTests: XCTestCase {
             // The rows scrolled away under the bar with the message.
             let to = element(app, "compose-to-row")
             XCTAssertTrue(!to.exists || to.frame.maxY <= send.frame.maxY, "The To row didn't scroll away at \(size)")
-            // The cursor is at the end, so the message's last line is its bottom edge: in view, above the keyboard
-            // and under the bar.
-            let lastLine = body.frame.maxY
-            XCTAssertLessThanOrEqual(lastLine, keyboard.frame.minY + 1,
-                                     "The last line is under the keyboard at \(size): \(lastLine), keyboard \(keyboard.frame.minY)")
-            XCTAssertGreaterThan(lastLine - 20, send.frame.maxY, "The last line is under the bar at \(size)")
             discardCompose(app)
         }
     }
