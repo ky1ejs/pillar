@@ -93,4 +93,5 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0085](0085-inbox-swipes-keep-the-touched-thread.md) | A swipe uses the existing inbox row touch recognizer to keep the thread it started on while sync reorders the inbox (PILLAR-164) | 2026-12-24 |
 | [0088](0088-queue-unsent-mail-and-reconcile-uncertain-delivery.md) | Queue definitely unsent mail for Gmail replay and use Sent receipts to reconcile ambiguous attempts (extends 0081) | 2026-12-25 |
 | [0089](0089-inbox-swipe-commit-follows-release-distance.md) | Inbox swipe commitment follows the release distance at 40% of the row width, and the departure animation runs independently of the durable queue (PILLAR-214, extends 0085) | 2026-12-25 |
-| [0091](0091-dependency-bugger-2-1-0.md) | Dependency: Bugger 2.1.0, with its app logs left off (supersedes 0023) | 2026-12-25 |
+| [0091](0091-dependency-bugger-2-1-0.md) | Dependency: Bugger 2.1.0, with its app logs left off (supersedes 0023; photo picker superseded by 0093) | 2026-12-25 |
+| [0093](0093-bug-reports-take-photos-and-dictation.md) | Bug reports can carry pictures picked from the photo library and text dictated on the device (partly supersedes 0091) | 2026-12-25 |
