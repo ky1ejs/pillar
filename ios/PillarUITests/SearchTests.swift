@@ -94,6 +94,31 @@ final class SearchTests: XCTestCase {
     }
 
     @MainActor
+    func testRightSwipeArchivesAndLeftSwipeMovesToTrash() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        let lunch = element(app, "inbox-row-t-lunch")
+        let news = element(app, "inbox-row-t-news")
+        XCTAssertTrue(lunch.appears(within: 15))
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        lunch.swipeRight()
+        XCTAssertTrue(lunch.disappears(within: 5))
+        XCTAssertTrue(news.exists)
+        news.swipeLeft()
+        XCTAssertTrue(news.disappears(within: 5))
+
+        search(app, for: "lunch")
+        XCTAssertTrue(element(app, "search-no-results").appears(within: 10))
+        turnOnAllMail(app)
+        XCTAssertTrue(element(app, "search-row-t-lunch").appears(within: 10), "Archive must remain in All Mail")
+        search(app, for: "Hollow Lane Gazette")
+        let noMatches = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "Nothing in your mail matches.")).firstMatch
+        XCTAssertTrue(noMatches.appears(within: 10),
+                      "Trash must stay out of All Mail after Gmail answers")
+        XCTAssertFalse(element(app, "search-row-t-news").exists)
+    }
+
+    @MainActor
     func testArchivingFromInboxSearchRefreshesItsResults() {
         let app = SharedApp.start(auth: "signed-in", gmail: "archived")
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15))

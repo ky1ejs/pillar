@@ -480,7 +480,8 @@ struct InboxObservationTests {
         #expect(plans.lastMessageDate == Fixtures.start.addingTimeInterval(40 * 60))
         #expect(threads[1] == InboxThread(
             id: "tb", subject: "Invoice", snippet: "Snippet of b1", senderNames: ["Bruno Quill"],
-            lastMessageDate: Fixtures.start.addingTimeInterval(10 * 60), messageCount: 1, isUnread: false))
+            lastMessageDate: Fixtures.start.addingTimeInterval(10 * 60), messageCount: 1, isUnread: false,
+            visibleMessageIDs: ["b1"]))
     }
 
     @Test func aReplyAppearsInsideItsThreadNotAsANewRow() async throws {
@@ -554,7 +555,7 @@ struct InboxObservationTests {
         let row = try #require(try await nextValue(&inbox) { $0.first?.messageCount == 1 }.first)
         #expect(row == InboxThread(
             id: "t1", subject: "Plans", snippet: "Snippet of m1", senderNames: ["Ada Fernsby"],
-            lastMessageDate: Fixtures.start, messageCount: 1, isUnread: false))
+            lastMessageDate: Fixtures.start, messageCount: 1, isUnread: false, visibleMessageIDs: ["m1"]))
         #expect(try await nextValue(&thread) { $0.count == 1 }.map(\.id) == ["m1"])
 
         // With the label on the thread's last shown message too, the thread leaves the inbox and shows nothing,
@@ -575,7 +576,9 @@ struct InboxObservationTests {
     @Test func theInboxQueryReadsTheIndexWithoutAScanOrSort() throws {
         let store = try MailStore.inMemory()
         let plan = try store.reader.read { db in
-            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + InboxThread.inboxSQL).map { $0["detail"] as String }
+            try Row.fetchAll(
+                db, sql: "EXPLAIN QUERY PLAN " + InboxThread.inboxSQL,
+                arguments: StatementArguments(ThreadSummary.hiddenLabelIDs)).map { $0["detail"] as String }
         }
         #expect(plan.contains { $0.contains("SEARCH thread USING INDEX thread_on_isInInbox_lastMessageDate_id (isInInbox=?)") },
                 "plan: \(plan)")

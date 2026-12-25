@@ -325,9 +325,11 @@ public final class MailStore: Sendable {
     }
 
     /// Moves the currently visible messages to Trash locally and queues them for delivery.
-    public func trash(threadID: String, accountID: String) throws -> String? {
+    public func trash(threadID: String, accountID: String, visibleMessageIDs: Set<String>? = nil) throws -> String? {
         guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
-        return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: Label.trashID, add: true)
+        return try queueLabelEdit(
+            threadID: threadID, accountID: accountID, labelID: Label.trashID, add: true,
+            visibleMessageIDs: visibleMessageIDs)
     }
 
     /// Edits a user label on the currently visible messages, or moves them back to Inbox.
@@ -337,7 +339,9 @@ public final class MailStore: Sendable {
         return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add)
     }
 
-    private func queueLabelEdit(threadID: String, accountID: String, labelID: String, add: Bool) throws -> String? {
+    private func queueLabelEdit(
+        threadID: String, accountID: String, labelID: String, add: Bool, visibleMessageIDs: Set<String>? = nil
+    ) throws -> String? {
         try writer.write { db in
             var targets = try String.fetchAll(db, sql: """
                 SELECT m.id FROM \(Schema.Table.message) m
@@ -348,6 +352,8 @@ public final class MailStore: Sendable {
                 ORDER BY m.internalDate, m.id
                 """, arguments: StatementArguments([threadID]) + StatementArguments(ThreadSummary.hiddenLabelIDs)
                     + [labelID, add])
+            // An inbox action may be committed after the displayed summary has changed. Keep only its shown IDs.
+            if let visibleMessageIDs { targets = targets.filter { visibleMessageIDs.contains($0) } }
             guard !targets.isEmpty else { return nil }
 
             if labelID == Label.inboxID, add {
@@ -853,9 +859,10 @@ public final class MailStore: Sendable {
         guard !threadIDs.isEmpty else { return [] }
         let rows = try reader.read { db in
             try InboxThread.fetchAll(db, sql: """
-                SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread
+                SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread,
+                       \(InboxThread.visibleMessageIDsSQL(thread: Schema.Table.thread))
                 FROM \(Schema.Table.thread) WHERE messageCount > 0 AND id IN (\(placeholders(threadIDs.count)))
-                """, arguments: StatementArguments(threadIDs))
+                """, arguments: StatementArguments(ThreadSummary.hiddenLabelIDs) + StatementArguments(threadIDs))
         }
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return threadIDs.compactMap { byID[$0] }

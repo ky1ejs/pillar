@@ -203,7 +203,8 @@ struct SearchTests {
         let plan = try store.reader.read { db in
             try Row.fetchAll(
                 db, sql: "EXPLAIN QUERY PLAN " + SearchIndex.searchSQL(scope),
-                arguments: StatementArguments(["\"x\"*"]) + StatementArguments(ThreadSummary.hiddenLabelIDs)
+                arguments: StatementArguments(ThreadSummary.hiddenLabelIDs) + ["\"x\"*"]
+                    + StatementArguments(ThreadSummary.hiddenLabelIDs)
                     + StatementArguments([50])
             ).map { $0["detail"] as String }
         }

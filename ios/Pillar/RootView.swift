@@ -92,6 +92,7 @@ struct MainView: View {
     static let composeButton = "compose-button"
 
     var body: some View {
+        let triage = auth.mailAccountID.map { ThreadTriageActions(auth: auth, mail: mail, accountID: $0) }
         NavigationStack {
             InboxView(mail: mail, accountID: auth.mailAccountID,
                       onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess, onReply: startReply)
@@ -106,7 +107,7 @@ struct MainView: View {
                     }
                 }
         }
-        .environment(\.archiveThread, ThreadArchiveAction(auth: auth, mail: mail))
+        .environment(\.threadTriage, triage)
         .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
         .confirmationDialog(
             DraftOffer.title(unconfirmed: mail.drafts.load(in: mail.store)?.unconfirmed == true),
