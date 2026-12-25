@@ -319,6 +319,14 @@ enum Schema {
             try db.execute(sql: "UPDATE \(Table.outgoingSend) SET outcome = 0 WHERE outcome = 1")
         }
 
+        migrator.registerMigration("v18: outgoing send retry") { db in
+            try db.alter(table: Table.outgoingSend) { t in
+                t.add(column: "queueRevision", .integer).notNull().defaults(to: 0)
+                t.add(column: "rateLimitCount", .integer).notNull().defaults(to: 0)
+                t.add(column: "retryAt", .double)
+            }
+        }
+
         return migrator
     }
 }

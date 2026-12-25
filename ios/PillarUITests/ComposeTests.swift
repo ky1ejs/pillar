@@ -335,6 +335,7 @@ final class ComposeTests: XCTestCase {
         SharedApp.quit(app)
         app = SharedApp.launch(auth: "signed-in", gmail: "offline", keepStore: true)
         XCTAssertTrue(element(app, "outgoing-mail-status").appears(within: 15))
+        screenshot(app, "inbox-send-queued")
         XCTAssertTrue(sends(app, are: 0))
 
         app = SharedApp.start(auth: "signed-in", service: "unreachable", gmail: "fixture", keepStore: true)

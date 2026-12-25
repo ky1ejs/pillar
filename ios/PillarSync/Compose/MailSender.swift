@@ -78,8 +78,10 @@ public enum SendError: Error, Sendable, Equatable {
 
 public enum MailSenders {
     /// The sender the app uses: Gmail through `client`, From checked against `store`'s sendable addresses.
-    public static func gmail(client: GmailClient, store: MailStore) -> any MailSender {
-        GmailMailSender(client: client, store: store)
+    public static func gmail(client: GmailClient, store: MailStore, syncer: SyncEngine? = nil) -> any MailSender {
+        GmailMailSender(client: client, store: store, wakeReplay: { date, session in
+            await syncer?.outgoingQueued(at: date, session: session)
+        })
     }
 }
 
@@ -90,8 +92,9 @@ struct GmailMailSender: MailSender {
 
     let client: GmailClient
     let store: MailStore
-    /// The time the `Date` header gives. Tests pass a fixed one.
+    /// The clock for the Date header and outgoing retry deadlines.
     var now: @Sendable () -> Date = { .now }
+    var wakeReplay: @Sendable (Date, Int) async -> Void = { _, _ in }
 
     func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SendResult {
         guard !store.isUnavailableFallback else { throw .localStorage }
@@ -120,14 +123,20 @@ struct GmailMailSender: MailSender {
             sent = try await dispatch(built, threadID: threadID, session: session)
         } catch {
             switch error {
-            case .noConnection:
+            case .notSent(.noConnection), .cancelledBeforeDispatch:
                 try await settle(mail.draftID, as: .queued, session: session)
+                await wakeReplay(now(), session)
                 return .queued
-            case .unconfirmed:
-                throw error
-            default:
+            case .rateLimited(let limit):
+                let date = retryDate(after: limit, previousLimits: 0)
+                try await settle(mail.draftID, as: .queued, session: session, rateLimitedUntil: date)
+                await wakeReplay(date, session)
+                return .queued
+            case .unknown:
+                throw .unconfirmed
+            case .notSent(let failure):
                 try await settle(mail.draftID, as: .refused, session: session)
-                throw error
+                throw failure
             }
         }
 
@@ -139,13 +148,21 @@ struct GmailMailSender: MailSender {
     func replay() async {
         let session = store.outgoingSessionMark()
         do {
-            for outgoing in try store.outgoingSends(session: session) {
+            let outgoingSends = try store.outgoingSends(session: session)
+            let startedAt = now()
+            // Arm the next deadline before a receipt lookup can pause this pass.
+            if let nextRetry = outgoingSends
+                .compactMap({ $0.outcome == .queued ? $0.retryAt : nil }).filter({ $0 > startedAt }).min() {
+                await wakeReplay(nextRetry, session)
+            }
+            for outgoing in outgoingSends {
                 try checkSession(session)
+                if outgoing.outcome == .queued, let retryAt = outgoing.retryAt, retryAt > startedAt { continue }
                 // A search miss is never proof of non-delivery. Only the durable queued state permits a POST.
                 if let sent = try await lookUp(outgoing.messageID, session: session) {
                     // A queued row also needs to be claimed before it can be settled.
                     if outgoing.outcome == .queued,
-                       try await store.claimOutgoingSend(draftID: outgoing.draftID, session: session) == nil { continue }
+                       try await store.claimOutgoingSend(outgoing, session: session) == nil { continue }
                     try await recordReplayReceipt(sent, outgoing: outgoing, session: session)
                 } else if outgoing.outcome == .queued {
                     try await deliverQueued(outgoing, session: session)
@@ -160,22 +177,38 @@ struct GmailMailSender: MailSender {
 
     private func deliverQueued(_ outgoing: MailStore.OutgoingSend, session: Int) async throws {
         try checkSession(session)
-        guard let mime = try await store.claimOutgoingSend(draftID: outgoing.draftID, session: session) else { return }
+        guard let mime = try await store.claimOutgoingSend(outgoing, session: session) else { return }
+        if let from = outgoing.fromAddress {
+            do {
+                try checkFrom(from)
+            } catch {
+                try await settle(outgoing.draftID, as: .replayRefused, session: session)
+                return
+            }
+        }
+        let built = BuiltMessage(messageID: outgoing.messageID, data: mime)
         let sent: GmailRef
         do {
-            if let from = outgoing.fromAddress { try checkFrom(from) }
-            let built = BuiltMessage(messageID: outgoing.messageID, data: mime)
             sent = try await dispatch(built, threadID: outgoing.threadID, session: session)
         } catch {
-            let outcome: MailStore.OutgoingOutcome
             switch error {
-            case SendError.noConnection, SendError.needsSignIn: outcome = .queued
-            case SendError.unconfirmed: return
-            default: outcome = .replayRefused
+            case .cancelledBeforeDispatch:
+                try await settle(outgoing.draftID, as: .queued, session: session)
+                throw CancellationError()
+            case .notSent(.noConnection), .notSent(.needsSignIn):
+                try await settle(outgoing.draftID, as: .queued, session: session)
+                throw error
+            case .rateLimited(let limit):
+                let date = retryDate(after: limit, previousLimits: outgoing.rateLimitCount)
+                try await settle(outgoing.draftID, as: .queued, session: session, rateLimitedUntil: date)
+                await wakeReplay(date, session)
+                return
+            case .unknown:
+                return
+            case .notSent:
+                try await settle(outgoing.draftID, as: .replayRefused, session: session)
+                return
             }
-            try await settle(outgoing.draftID, as: outcome, session: session)
-            if outcome == .queued { throw error }
-            return
         }
         try await recordReplayReceipt(sent, outgoing: outgoing, session: session)
     }
@@ -191,10 +224,23 @@ struct GmailMailSender: MailSender {
         try await settle(outgoing.draftID, as: outcome, session: session)
     }
 
-    private func settle(_ draftID: UUID, as outcome: MailStore.OutgoingOutcome, session: Int) async throws(SendError) {
+    private func retryDate(after limit: GmailClient.SendRateLimit, previousLimits: Int) -> Date {
+        let exponentialDelay = client.retry.initialDelay * (1 << min(previousLimits, 16))
+        let delay = max(min(exponentialDelay, client.retry.maxDelay), limit.retryAfter ?? .zero)
+        let (seconds, attoseconds) = delay.components
+        return now().addingTimeInterval(Double(seconds) + Double(attoseconds) / 1e18)
+    }
+
+    private func settle(
+        _ draftID: UUID, as outcome: MailStore.OutgoingOutcome, session: Int, rateLimitedUntil: Date? = nil
+    ) async throws(SendError) {
         do {
             guard store.outgoingSessionMark() == session else { throw SendError.unconfirmed }
-            try await store.settleOutgoingSend(draftID: draftID, outcome: outcome, session: session)
+            // A cancelled sync still owns the claim. Record any known transport result before it exits.
+            try await Task {
+                try await store.settleOutgoingSend(draftID: draftID, outcome: outcome, session: session,
+                                                   rateLimitedUntil: rateLimitedUntil)
+            }.value
         } catch {
             Logger(subsystem: "dev.kylejs.pillar", category: "compose").error("couldn't record the outgoing result")
             throw .unconfirmed
@@ -203,18 +249,19 @@ struct GmailMailSender: MailSender {
 
     private func dispatch(
         _ built: BuiltMessage, threadID: String?, session: Int
-    ) async throws(SendError) -> GmailRef {
+    ) async throws(DispatchFailure) -> GmailRef {
         do {
             let sent = try await client.send(raw: built.base64URL, threadID: threadID) { try checkSession(session) }
             return GmailRef(id: sent.id, threadId: sent.threadId, labelIds: nil)
+        } catch let limit as GmailClient.SendRateLimit {
+            throw .rateLimited(limit)
+        } catch is GmailClient.SendCancelledBeforeDispatch {
+            throw .cancelledBeforeDispatch
         } catch {
-            switch Self.outcome(of: error) {
-            case .notSent(let failure):
-                throw failure
-            case .unknown:
-                if let found = try? await lookUp(built.messageID, session: session) { return found }
-                throw .unconfirmed
-            }
+            let failure = Self.outcome(of: error)
+            if case .unknown = failure,
+               let found = try? await lookUp(built.messageID, session: session) { return found }
+            throw failure
         }
     }
 
@@ -259,14 +306,16 @@ struct GmailMailSender: MailSender {
         return SentMail(messageID: messageID, threadID: message.threadId, fromCheck: check)
     }
 
-    private enum Outcome {
+    private enum DispatchFailure: Error {
         /// Gmail doesn't have the mail.
         case notSent(SendError)
+        case cancelledBeforeDispatch
+        case rateLimited(GmailClient.SendRateLimit)
         /// Gmail may have the mail.
         case unknown
     }
 
-    private static func outcome(of error: any Error) -> Outcome {
+    private static func outcome(of error: any Error) -> DispatchFailure {
         switch error {
         case let error as URLError:
             return neverLeft.contains(error.code) ? .notSent(.noConnection) : .unknown

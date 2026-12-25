@@ -613,6 +613,9 @@ public final class MailStore: Sendable {
         public let threadID: String?
         public let fromAddress: String?
         public let outcome: OutgoingOutcome
+        public let rateLimitCount: Int
+        public let retryAt: Date?
+        fileprivate let queueRevision: Int
     }
 
     /// A finite replay pass keeps metadata in memory and loads each message's MIME only when claiming its send.
@@ -620,42 +623,53 @@ public final class MailStore: Sendable {
         try reader.read { db in
             guard outgoingSessionMark() == session else { return [] }
             return try Row.fetchAll(db, sql: """
-                SELECT draftId, messageId, threadId, fromAddress, outcome FROM \(Schema.Table.outgoingSend)
+                SELECT draftId, messageId, threadId, fromAddress, outcome, rateLimitCount, retryAt, queueRevision
+                FROM \(Schema.Table.outgoingSend)
                 WHERE outcome IN (0, 3) ORDER BY sequence
                 """).compactMap { row in
                     guard let id = UUID(uuidString: row["draftId"]),
                           let outcome = OutgoingOutcome(rawValue: row["outcome"]) else { return nil }
                     return OutgoingSend(draftID: id, messageID: row["messageId"], threadID: row["threadId"],
-                                        fromAddress: row["fromAddress"], outcome: outcome)
+                                        fromAddress: row["fromAddress"], outcome: outcome,
+                                        rateLimitCount: row["rateLimitCount"],
+                                        retryAt: (row["retryAt"] as Double?).map(Date.init(timeIntervalSince1970:)),
+                                        queueRevision: row["queueRevision"])
                 }
         }
     }
 
     /// Once claimed, even a crash before the request is indistinguishable from a lost receipt. Only a proved
     /// pre-dispatch failure can put these bytes back in the queue.
-    public func claimOutgoingSend(draftID: UUID, session: Int) async throws -> Data? {
+    public func claimOutgoingSend(_ outgoing: OutgoingSend, session: Int) async throws -> Data? {
         try await writer.write { db in
             guard outgoingSessionMark() == session else { return nil }
             try db.execute(sql: """
-                UPDATE \(Schema.Table.outgoingSend) SET outcome = 0 WHERE draftId = ? AND outcome = 3
-                """, arguments: [draftID.uuidString])
+                UPDATE \(Schema.Table.outgoingSend) SET outcome = 0, queueRevision = queueRevision + 1
+                WHERE draftId = ? AND outcome = 3 AND queueRevision = ?
+                """, arguments: [outgoing.draftID.uuidString, outgoing.queueRevision])
             guard db.changesCount == 1 else { return nil }
             return try Data.fetchOne(db, sql: "SELECT mime FROM \(Schema.Table.outgoingSend) WHERE draftId = ?",
-                                     arguments: [draftID.uuidString])
+                                     arguments: [outgoing.draftID.uuidString])
         }
     }
 
     /// Commits the outcome and releases the bytes when the draft or Gmail has the message.
     /// Only a definitive refusal returned to Compose lets it replace the snapshot.
-    public func settleOutgoingSend(draftID: UUID, outcome: OutgoingOutcome, session: Int) async throws {
+    public func settleOutgoingSend(
+        draftID: UUID, outcome: OutgoingOutcome, session: Int, rateLimitedUntil: Date? = nil
+    ) async throws {
         let release = outcome == .refused || outcome == .delivered || outcome == .deliveredFromAnother
         let mime = release ? "X''" : "mime"
+        let retryAt = rateLimitedUntil?.timeIntervalSince1970
+        let count = retryAt == nil ? 0 : 1
         do {
             try await writer.write { db in
                 guard outgoingSessionMark() == session else { return }
                 try db.execute(sql: """
-                    UPDATE \(Schema.Table.outgoingSend) SET outcome = ?, mime = \(mime) WHERE draftId = ? AND outcome = 0
-                    """, arguments: [outcome.rawValue, draftID.uuidString])
+                    UPDATE \(Schema.Table.outgoingSend)
+                    SET outcome = ?, mime = \(mime), rateLimitCount = rateLimitCount + ?, retryAt = ?
+                    WHERE draftId = ? AND outcome = 0
+                    """, arguments: [outcome.rawValue, count, retryAt, draftID.uuidString])
             }
         } catch {
             // Keep the same result and MIME retention if the pending row has to be replaced.
@@ -663,10 +677,12 @@ public final class MailStore: Sendable {
                 guard outgoingSession.withLock({ $0 }) == session else { return }
                 try db.execute(sql: """
                     INSERT OR REPLACE INTO \(Schema.Table.outgoingSend)
-                        (sequence, draftId, messageId, threadId, mime, outcome, fromAddress)
-                    SELECT sequence, draftId, messageId, threadId, \(mime), ?, fromAddress
+                        (sequence, draftId, messageId, threadId, mime, outcome, fromAddress,
+                         queueRevision, rateLimitCount, retryAt)
+                    SELECT sequence, draftId, messageId, threadId, \(mime), ?, fromAddress,
+                           queueRevision, rateLimitCount + ?, ?
                     FROM \(Schema.Table.outgoingSend) WHERE draftId = ? AND outcome = 0
-                    """, arguments: [outcome.rawValue, draftID.uuidString])
+                    """, arguments: [outcome.rawValue, count, retryAt, draftID.uuidString])
             }
         }
     }

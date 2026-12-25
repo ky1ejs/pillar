@@ -65,6 +65,7 @@ public actor SyncEngine {
     private var archiveWorker: Task<Void, Never>?
     private var archiveReplay: Task<Void, any Error>?
     private var archiveWake: Task<Void, Never>?
+    private var outgoingWake: (date: Date, task: Task<Void, Never>)?
     private var archiveAuthPaused = Set<String>()
     private let archiveNow: @Sendable () -> Date
     private var accountGeneration = 0
@@ -563,9 +564,34 @@ public actor SyncEngine {
     }
     #endif
 
+    /// Called after an outgoing queue write commits. A wake that joins an active sync asks for its next pass.
+    func outgoingQueued(at date: Date, session: Int) {
+        guard store.outgoingSessionMark() == session else { return }
+        if let wake = outgoingWake, wake.date <= date { return }
+        outgoingWake?.task.cancel()
+        let delay = max(0, date.timeIntervalSinceNow)
+        outgoingWake = (date, Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(delay))
+                await self?.wakeOutgoingReplay(at: date, session: session)
+            } catch {
+                // An earlier deadline or account teardown replaced this wake.
+            }
+        })
+    }
+
+    private func wakeOutgoingReplay(at date: Date, session: Int) async {
+        guard !Task.isCancelled, outgoingWake?.date == date else { return }
+        outgoingWake = nil
+        guard store.outgoingSessionMark() == session else { return }
+        _ = try? await sync()
+    }
+
     /// Stops work for account teardown, leaving unacknowledged archives in the store until it is erased.
     public func cancel() {
         accountGeneration += 1
+        outgoingWake?.task.cancel()
+        outgoingWake = nil
         archiveWake?.cancel()
         archiveWake = nil
         archiveAuthPaused.removeAll()
@@ -613,7 +639,10 @@ public actor SyncEngine {
             do {
                 try await replayArchives()
                 try Task.checkCancellation()
-                await GmailMailSender(client: client, store: store).replay()
+                let sender = GmailMailSender(client: client, store: store, wakeReplay: { [weak self] date, session in
+                    await self?.outgoingQueued(at: date, session: session)
+                })
+                await sender.replay()
                 try Task.checkCancellation()
                 syncMayWrite = true
                 result = .success(try await run())

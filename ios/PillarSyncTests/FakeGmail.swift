@@ -169,15 +169,24 @@ final class FakeGmail: @unchecked Sendable {
     func goOffline(paths: Set<String>? = nil, with code: URLError.Code = .notConnectedToInternet) {
         locked { offline = (true, paths); offlineError = code }
     }
-    fileprivate var offlineCode: URLError.Code { locked { offlineError } }
 
     func goOnline() { locked { offline = (false, nil) } }
 
-    /// Whether the request can't reach the fake because it is offline for that request's path.
-    fileprivate func isUnreachable(_ request: URLRequest) -> Bool {
-        guard let url = request.url else { return false }
+    /// Captures the offline failure when the request starts, even if a fixture reconnects before releasing its hold.
+    fileprivate func offlineFailure(_ request: URLRequest) -> (URLError.Code, Hold?)? {
+        guard let url = request.url else { return nil }
         let path = String(url.path.dropFirst(baseURL.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return locked { offline.on && (offline.paths?.contains(path) ?? true) }
+        return locked {
+            guard offline.on && (offline.paths?.contains(path) ?? true) else { return nil }
+            return (offlineError, takeHold(for: path))
+        }
+    }
+
+    /// The caller holds the fixture lock.
+    private func takeHold(for path: String) -> Hold? {
+        if holds[path]?.skip == 0 { return holds.removeValue(forKey: path)?.hold }
+        holds[path]?.skip -= 1
+        return nil
     }
 
     /// Every message `messages/send` took, in order.
@@ -358,13 +367,7 @@ final class FakeGmail: @unchecked Sendable {
                 path: path, query: query, authorization: request.value(forHTTPHeaderField: "Authorization"),
                 method: request.httpMethod ?? "GET", body: body)
             if path.hasPrefix("settings/") { recordedSettings.append(call) } else { recorded.append(call) }
-            let hold: Hold?
-            if let pending = holds[path], pending.skip == 0 {
-                hold = holds.removeValue(forKey: path)?.hold
-            } else {
-                holds[path]?.skip -= 1
-                hold = nil
-            }
+            let hold = takeHold(for: path)
             if var queued = failures[path], !queued.isEmpty {
                 let failure = queued.removeFirst()
                 failures[path] = queued
@@ -705,8 +708,19 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
-        if fake.isUnreachable(request) {
-            client?.urlProtocol(self, didFailWithError: URLError(fake.offlineCode))
+        if let (code, hold) = fake.offlineFailure(request) {
+            let fail: @Sendable () -> Void = { [self] in
+                guard !stopLock.withLock({ stopped }) else { return }
+                client?.urlProtocol(self, didFailWithError: URLError(code))
+            }
+            if let hold {
+                Task {
+                    await hold.waitForRelease()
+                    fail()
+                }
+            } else {
+                fail()
+            }
             return
         }
         let isAttachment = url.path.contains("/attachments/")

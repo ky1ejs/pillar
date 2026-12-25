@@ -138,17 +138,16 @@ struct GmailClientTests {
         #expect(gmail.calls.count == 1)
     }
 
-    /// A 429 or a rate-limit 403 says Gmail took nothing, so a send is retried after it.
-    @Test func aSendIsRetriedAfterARateLimit() async throws {
+    @Test(arguments: [429, 403])
+    func aRateLimitedSendReturnsWithoutASecondPost(status: Int) async throws {
         let gmail = FakeGmail()
-        gmail.fail("messages/send", with: [429])
-        gmail.fail("messages/send", with: [403], reason: "userRateLimitExceeded")
+        gmail.fail("messages/send", with: [status], retryAfter: "45", reason: "userRateLimitExceeded")
 
-        let sent = try await gmail.client().send(raw: Self.raw(), threadID: nil)
-
-        #expect(sent.id == "sent-1")
-        #expect(gmail.calls.count == 3)
-        #expect(gmail.received.count == 1)
+        await #expect(throws: GmailClient.SendRateLimit(retryAfter: .seconds(45))) {
+            try await gmail.client().send(raw: Self.raw(), threadID: nil)
+        }
+        #expect(gmail.calls.map(\.path) == ["messages/send"])
+        #expect(gmail.received.isEmpty)
     }
 
     @Test func findsAMessageByItsMessageID() async throws {
