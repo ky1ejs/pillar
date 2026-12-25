@@ -265,9 +265,10 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
         return token
     }
 
-    func knownDimensions(for url: URL) -> RemoteImageCache.ImageDimensions? {
-        guard let cacheGeneration else { return nil }
-        return cache?.knownDimensions(at: url, generation: cacheGeneration)
+    func knownDimensions(for urls: [URL]) async -> [URL: RemoteImageCache.ImageDimensions] {
+        guard !urls.isEmpty, let cache, let cacheGeneration else { return [:] }
+        let hints = await cache.knownDimensions(for: urls, generation: cacheGeneration)
+        return cache.generation == cacheGeneration ? hints : [:]
     }
 
     /// The check is done: the hold request ends, and nothing more is held this load.
