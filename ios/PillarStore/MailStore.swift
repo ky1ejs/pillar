@@ -882,6 +882,13 @@ public final class MailStore: Sendable {
 
     // MARK: Observations
 
+    /// Whether the inbox includes this thread, including any return after a local mailbox edit.
+    public static func inboxMembership(_ threadID: String) -> ValueObservation<ValueReducers.Fetch<Bool>> {
+        ValueObservation.tracking { db in
+            try Bool.fetchOne(db, sql: "SELECT isInInbox FROM thread WHERE id = ?", arguments: [threadID]) ?? false
+        }
+    }
+
     /// The inbox: every thread with a message labelled `INBOX`, newest message first. Start it on `reader`, for
     /// example `MailStore.inbox.values(in: store.reader)`.
     public static var inbox: ValueObservation<ValueReducers.Fetch<[InboxThread]>> {

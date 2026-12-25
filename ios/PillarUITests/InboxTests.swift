@@ -139,6 +139,104 @@ final class InboxTests: XCTestCase {
         }
     }
 
+    /// A dedicated fixture launch keeps animations enabled, so the list's animated layout path is exercised.
+    @MainActor
+    func testAnimatedSwipesCloseTheGapInBothDirections() async throws {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=fixture",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+
+        for (id, nextID, right) in [("t-lunch", "t-alias", true), ("t-alias", "t-news", false)] {
+            let row = element(app, "inbox-row-\(id)")
+            let next = element(app, "inbox-row-\(nextID)")
+            XCTAssertTrue(row.appears(within: 10))
+            XCTAssertTrue(next.exists)
+            let originalTop = row.frame.minY
+            let start = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.2 : 0.8, dy: 0.5))
+            let end = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.8 : 0.2, dy: 0.5))
+            start.press(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            XCTAssertTrue(row.disappears(within: 5))
+            XCTAssertTrue(eventually(within: 5) { next.exists && abs(next.frame.minY - originalTop) < 3 },
+                          "The following row didn't close the gap")
+            // XCTest exposes final accessibility frames before the animation finishes rendering.
+            try await Task.sleep(for: .milliseconds(400))
+        }
+    }
+
+    @MainActor
+    func testASecondSwipeCanStayHeldWhileTheFirstRowIsRemoved() {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=fixture",
+            "--pillar-test-overlapping-swipes",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let first = element(app, "inbox-row-t-lunch")
+        let second = element(app, "inbox-row-t-alias")
+        XCTAssertTrue(first.exists)
+        XCTAssertTrue(second.exists)
+
+        // Resolve the screen locations before committing the first swipe. The second
+        // finger starts on the old second slot, then holds through the first removal.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let secondFrame = second.frame
+        let secondStart = origin.withOffset(CGVector(dx: secondFrame.minX + 0.8 * secondFrame.width, dy: secondFrame.midY))
+        let secondEnd = origin.withOffset(CGVector(dx: secondFrame.minX + 0.2 * secondFrame.width, dy: secondFrame.midY))
+        swipe(first, right: true)
+        secondStart.press(forDuration: 0.7, thenDragTo: secondEnd, withVelocity: .fast, thenHoldForDuration: 0)
+
+        let transitions = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(transitions.contains(";removed=t-lunch;holding=t-alias"), transitions)
+        XCTAssertTrue(first.disappears(within: 5))
+        XCTAssertTrue(second.disappears(within: 5))
+        XCTAssertFalse(element(app, "thread-t-alias").exists)
+
+        let third = element(app, "inbox-row-t-news")
+        let fourth = element(app, "inbox-row-t-garden")
+        XCTAssertTrue(third.exists)
+        XCTAssertTrue(fourth.exists)
+        swipe(third, right: true)
+        swipe(fourth, right: false)
+        let rapid = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(rapid.contains(";committed=t-garden;departing=t-news"), rapid)
+        XCTAssertTrue(third.disappears(within: 5))
+        XCTAssertTrue(fourth.disappears(within: 5))
+        XCTAssertTrue(element(app, "inbox-row-t-receipt").exists)
+    }
+
+    @MainActor
+    func testPartialSwipesInBothDirectionsLeaveTheCachedInboxIntact() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let row = element(app, "inbox-row-t-lunch")
+        let left = row.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.5))
+        let right = row.coordinate(withNormalizedOffset: CGVector(dx: 0.66, dy: 0.5))
+
+        for velocity in [XCUIGestureVelocity.slow, .fast] {
+            left.press(forDuration: 0, thenDragTo: right, withVelocity: velocity, thenHoldForDuration: 0)
+            XCTAssertTrue(row.exists)
+            XCTAssertFalse(element(app, "thread-t-lunch").exists)
+            right.press(forDuration: 0, thenDragTo: left, withVelocity: velocity, thenHoldForDuration: 0)
+            XCTAssertTrue(row.exists)
+            XCTAssertFalse(element(app, "thread-t-lunch").exists)
+        }
+
+        let reopened = start(auth: "signed-in", gmail: "held", keepStore: true)
+        XCTAssertTrue(element(reopened, "inbox-row-t-lunch").appears(within: 10),
+                      "A partial swipe changed the persisted inbox")
+    }
+
     @MainActor
     func testSwipeKeepsItsThreadWhenHistoryInsertsAndReordersRows() {
         let first = start(auth: "signed-in", gmail: "fixture")
