@@ -60,7 +60,8 @@ struct InboxView: View {
         let width: CGFloat
         var offset: CGFloat
         var didSlide = false
-        var expectsRemoval: Bool?
+        var isInStore: Bool?
+        var membership: AnyDatabaseCancellable?
     }
 
     private enum RowAction {
@@ -267,6 +268,7 @@ struct InboxView: View {
             pressedRow = nil
             swipeOffset = 0
             swipeArmed = false
+            for departure in departures { departure.membership?.cancel() }
             departures = []
         }
         .alert("Conversation Couldn't Be Updated", isPresented: $triageFailed) {
@@ -378,11 +380,9 @@ struct InboxView: View {
 
     private func finishDepartures() {
         for id in departures.map(\.id) {
-            guard let departure = departures.first(where: { $0.id == id }), departure.didSlide,
-                  let expectsRemoval = departure.expectsRemoval else { continue }
+            guard let departure = departures.first(where: { $0.id == id }), departure.didSlide else { continue }
             let live = mail.threads.first { $0.id == departure.thread.id }
-            // The store read may finish before the inbox observation publishes its result.
-            if expectsRemoval, live?.visibleMessageIDs == departure.thread.visibleMessageIDs { continue }
+            guard InboxSwipe.canFinishDeparture(isInStore: departure.isInStore, isVisible: live != nil) else { continue }
             // A second finger can hold a snapshot while the first row slides. Apply the
             // same deletion to that snapshot so the List sees one removal of this ID.
             #if DEBUG
@@ -403,6 +403,7 @@ struct InboxView: View {
                     pressedRow?.threads.remove(at: index)
                 }
             }
+            departure.membership?.cancel()
             departures.removeAll { $0.id == departure.id }
             if live == nil {
                 lastRemovedDeparture = departure.id
@@ -411,6 +412,12 @@ struct InboxView: View {
                 }
             }
         }
+    }
+
+    private func updateDeparture(_ id: UUID, isInStore: Bool) {
+        guard let index = departures.firstIndex(where: { $0.id == id }) else { return }
+        departures[index].isInStore = isInStore
+        finishDepartures()
     }
 
     private func apply(
@@ -422,11 +429,11 @@ struct InboxView: View {
                 case .archive: try await triage.archive(thread.id)
                 case .trash: try await triage.moveToTrash(thread.id, visibleMessageIDs: thread.visibleMessageIDs)
                 }
-                if let departureID, departures.contains(where: { $0.id == departureID }) {
-                    let expectsRemoval = (try? await mail.store.containsInboxThread(thread.id)) == false
-                    if let index = departures.firstIndex(where: { $0.id == departureID }) {
-                        departures[index].expectsRemoval = expectsRemoval
-                        finishDepartures()
+                if let departureID, let index = departures.firstIndex(where: { $0.id == departureID }) {
+                    departures[index].membership = MailStore.inboxMembership(thread.id).start(in: mail.store.reader) { _ in
+                        departures.removeAll { $0.id == departureID }
+                    } onChange: { isInStore in
+                        updateDeparture(departureID, isInStore: isInStore)
                     }
                 }
             } catch {
@@ -485,6 +492,11 @@ struct InboxView: View {
 }
 
 enum InboxSwipe {
+    /// Wait for the inbox observation to catch up, including when the original message IDs return.
+    static func canFinishDeparture(isInStore: Bool?, isVisible: Bool) -> Bool {
+        isInStore == isVisible
+    }
+
     /// The release uses the same threshold as the drag feedback. Crossing it earlier cannot commit the action.
     static func isArmed(_ movement: CGVector, rowWidth: CGFloat) -> Bool {
         rowWidth > 0 && abs(movement.dx) >= rowWidth * 0.4 && abs(movement.dx) > 2 * abs(movement.dy)

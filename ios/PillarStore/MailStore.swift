@@ -882,9 +882,9 @@ public final class MailStore: Sendable {
 
     // MARK: Observations
 
-    /// Whether the inbox observation will include this thread after a local mailbox edit.
-    public func containsInboxThread(_ threadID: String) async throws -> Bool {
-        try await reader.read { db in
+    /// Whether the inbox includes this thread, including any return after a local mailbox edit.
+    public static func inboxMembership(_ threadID: String) -> ValueObservation<ValueReducers.Fetch<Bool>> {
+        ValueObservation.tracking { db in
             try Bool.fetchOne(db, sql: "SELECT isInInbox FROM thread WHERE id = ?", arguments: [threadID]) ?? false
         }
     }
