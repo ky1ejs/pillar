@@ -1,9 +1,10 @@
 name: PR labels
 
-# Labels each PR with the platforms and services it changes, from .github/labeler.yml. Started by PR events:
-# workflow_run runs this file and reads the labeler config as they are on main, never a PR's copy, and gets a write
-# token even for a fork's PR. Don't move this to pull_request_target. See github.md in the engineering rules
-# (Pull request labels).
+# Labels each PR with the platforms and services it changes, from the mapping CI picks its jobs by: scripts/ci-changed
+# (decision 0092). Started by PR events: workflow_run runs this file, .github/scripts/label-pr and scripts/ci-changed
+# as they are on main, never a PR's copy, and gets a write token even for a fork's PR. So it can't use the answer of
+# ci.yml's `changes` job, which runs the PR's own code. Don't move this to pull_request_target, and never check out or
+# run a PR's code here. See github.md in the engineering rules (Pull request labels).
 on:
   workflow_run:
     workflows: [ PR events ]
@@ -22,7 +23,7 @@ jobs:
       group: pr-labels-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: true
     permissions:
-      # Reads .github/labeler.yml through the API.
+      # Checks out main.
       contents: read
       # Adds and removes labels. No issues: write, so it can't create a label.
       pull-requests: write
@@ -42,11 +43,18 @@ jobs:
               head: `${run.head_repository.owner.login}:${run.head_branch}`,
             });
             if (data[0]) core.setOutput("number", String(data[0].number));
-      # No checkout: with no .github/labeler.yml on disk, the labeler reads it from main's latest commit.
+      # Main, the default branch, which is what workflow_run checks out. The whole history, so label-pr finds where
+      # the PR left main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pr.outputs.number
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # A PR that stops changing an area loses its label. Labels ci-changed doesn't decide are left alone.
       - name: Label the PR
         if: steps.pr.outputs.number
-        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
-        with:
-          pr-number: ${{ steps.pr.outputs.number }}
-          # A PR that stops changing an area loses its label. Labels not named in labeler.yml are left alone.
-          sync-labels: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+        run: .github/scripts/label-pr "$NUMBER"

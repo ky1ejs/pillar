@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import PillarSync
 
 struct RegisteredDevice: Equatable, Sendable {
     var id: String
@@ -9,7 +10,7 @@ struct RegisteredDevice: Equatable, Sendable {
 
 /// A mail service that answers from a script, for unit tests and for UI tests (selected by a launch argument,
 /// see `AppEnvironment`). Debug builds only.
-actor FakeMailServiceClient: MailServiceClient {
+actor FakeMailServiceClient: MailServiceClient, SnoozeService {
     /// Answers to give, in order; the last one repeats. Empty means success.
     private var answers: [MailServiceError?]
     private let status: Result<ServiceAuthStatus, MailServiceError>
@@ -106,6 +107,20 @@ actor FakeMailServiceClient: MailServiceClient {
         }
         let answer = answers.count > 1 ? answers.removeFirst() : answers.first ?? nil
         if let answer { throw answer }
+    }
+
+    private var snoozes = [String: Date]()
+
+    func deliverSnooze(threadID: String, returnAt: Date?) {
+        snoozes[threadID] = returnAt
+    }
+
+    func hasAppliedSnooze(threadID: String, returnAt: Date) -> Bool? {
+        snoozes[threadID] == returnAt
+    }
+
+    func hasPendingSnoozeWork(threadID: String, cancelling: Bool) -> Bool? {
+        snoozes[threadID] != nil
     }
 
     func authStatus() async throws(MailServiceError) -> ServiceAuthStatus {

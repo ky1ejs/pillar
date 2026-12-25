@@ -401,7 +401,11 @@ final class FakeGmailServer: Sendable {
             let system = ["INBOX", "UNREAD", "SENT", "TRASH", "SPAM", "DRAFT"].map {
                 ["id": $0, "name": $0, "type": "system"]
             }
-            return ["labels": system + [["id": "Label_1", "name": "Follow Up", "type": "user"]]]
+            var labels = system + [["id": "Label_1", "name": "Follow Up", "type": "user"]]
+            if hasSnoozedLabel.withLock({ $0 }) {
+                labels.append(["id": "Label_snoozed", "name": "Snoozed", "type": "user"])
+            }
+            return ["labels": labels]
         case "settings/sendAs":
             // A primary address, an accepted alias and a pending one: the picker lists the first two only.
             var addresses: [[String: Any]] = [
@@ -521,6 +525,30 @@ final class FakeGmailServer: Sendable {
             }
         }
         return (204, [:] as [String: String])
+    }
+
+    private let hasSnoozedLabel = Mutex(false)
+
+    fileprivate func createSnoozedLabel(_ body: Data?) -> (Int, Any) {
+        guard let body, let request = try? JSONDecoder().decode([String: String].self, from: body),
+              request["name"] == "Snoozed" else { return (400, ["error": ["code": 400]]) }
+        return hasSnoozedLabel.withLock { created in
+            guard !created else { return (409, ["error": ["code": 409]]) }
+            created = true
+            return (200, ["id": "Label_snoozed", "name": "Snoozed", "type": "user"])
+        }
+    }
+
+    fileprivate func modifyThread(_ path: String, _ body: Data?) -> (Int, Any) {
+        let parts = path.split(separator: "/")
+        guard parts.count == 3 else { return (404, ["error": ["code": 404]]) }
+        let messages = fixtureMail.filter { $0.thread == parts[1] }
+        guard !messages.isEmpty else { return (404, ["error": ["code": 404]]) }
+        guard let body, var labels = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            return (400, ["error": ["code": 400]])
+        }
+        labels["ids"] = messages.map(\.id)
+        return batchModify(try? JSONSerialization.data(withJSONObject: labels))
     }
 
     fileprivate func trash(_ path: String) -> (Int, Any) {
@@ -695,6 +723,10 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             }
             let (status, answer): (Int, Any) = if let refusal = server.refusal {
                 (403, refusal)
+            } else if isPost, path == "labels" {
+                server.createSnoozedLabel(requestBody)
+            } else if isPost, path.hasPrefix("threads/"), path.hasSuffix("/modify") {
+                server.modifyThread(path, requestBody)
             } else if isPost, path == "messages/batchModify" {
                 server.batchModify(requestBody)
             } else if isPost, path.hasPrefix("messages/"), path.hasSuffix("/trash") {

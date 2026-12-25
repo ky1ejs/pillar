@@ -399,11 +399,23 @@ final class FakeGmail: @unchecked Sendable {
     }
 
     private func post(_ path: String, _ body: Data?) -> (Int, [String: String], Data) {
-        if path == "messages/batchModify" {
+        let parts = path.split(separator: "/")
+        if path == "labels", let body, let request = try? JSONDecoder().decode([String: String].self, from: body),
+           let name = request["name"] {
+            guard !userLabels.values.contains(name) else { return (409, [:], Data()) }
+            let id = "Label_\(userLabels.count + 1)"
+            userLabels[id] = name
+            return ok(["id": id, "name": name, "type": "user"])
+        }
+        let modifiesThread = parts.count == 3 && parts[0] == "threads" && parts[2] == "modify"
+        if path == "messages/batchModify" || modifiesThread {
             let change = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let additions = Set(change?["addLabelIds"] as? [String] ?? [])
             let removals = Set(change?["removeLabelIds"] as? [String] ?? [])
-            for id in change?["ids"] as? [String] ?? [] {
+            let ids = modifiesThread ? mail.values.filter { $0.threadID == parts[1] }.map(\.id)
+                : change?["ids"] as? [String] ?? []
+            if modifiesThread, ids.isEmpty { return (404, [:], Data()) }
+            for id in ids {
                 guard var message = mail[id] else { continue }
                 let added = additions.subtracting(message.labels)
                 let removed = message.labels.intersection(removals)
@@ -416,7 +428,6 @@ final class FakeGmail: @unchecked Sendable {
             return (204, [:], Data())
         }
 
-        let parts = path.split(separator: "/")
         if parts.count == 3, parts[0] == "messages", parts[2] == "trash" {
             let id = String(parts[1])
             guard var message = mail[id] else { return (404, [:], Data()) }

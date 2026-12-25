@@ -74,6 +74,21 @@ struct MailServiceClientTests {
         #expect(body == ["token": token, "environment": "production"])
     }
 
+    @Test func putsAndDeletesSnoozeUsingTheExistingServiceContract() async throws {
+        let transport = StubTransport(status: 204, contentType: nil)
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        let returnAt = Date(timeIntervalSince1970: 1_790_000_000)
+        try await client.deliverSnooze(threadID: "t1", returnAt: returnAt)
+        try await client.deliverSnooze(threadID: "t1", returnAt: nil)
+
+        #expect(transport.requests.map(\.request.method) == [.put, .delete])
+        #expect(transport.requests.map(\.request.path) == ["/v1/snoozes/t1", "/v1/snoozes/t1"])
+        let body = try #require(transport.requests.first?.body)
+        let payload = try JSONSerialization.jsonObject(with: body) as? [String: String]
+        let encodedTime = try #require(payload?["return_at"])
+        #expect(ISO8601DateFormatter().date(from: encodedTime) == returnAt)
+    }
+
     @Test func deletesTheDevice() async throws {
         let transport = StubTransport(status: 204, contentType: nil)
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)
@@ -154,6 +169,31 @@ struct MailServiceClientTests {
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)
         let status = try await client.authStatus()
         #expect(status == ServiceAuthStatus(configured: true, signedIn: false))
+    }
+
+    @Test(arguments: [
+        (#"{"snoozes":[],"cancelling_thread_ids":["fixture"]}"#, true as Bool?),
+        (#"{"snoozes":[],"cancelling_thread_ids":[]}"#, false as Bool?),
+        (#"{"snoozes":[]}"#, nil as Bool?),
+    ])
+    func readsCancellationSettlementAcrossServiceVersions(body: String, pending: Bool?) async throws {
+        let transport = StubTransport(status: 200, body: body)
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        #expect(try await client.hasPendingSnoozeWork(threadID: "fixture", cancelling: true) == pending)
+        #expect(try await client.hasPendingSnoozeWork(threadID: "fixture", cancelling: false) == false)
+    }
+
+    @Test(arguments: [
+        (#"{"thread_id":"fixture","return_at":"2026-12-09T07:30:00Z","applied":true}"#, true as Bool?),
+        (#"{"thread_id":"fixture","return_at":"2026-12-09T07:30:00Z","applied":false}"#, false as Bool?),
+        (#"{"thread_id":"fixture","return_at":"2026-12-09T07:30:00Z"}"#, nil as Bool?),
+        (#"{"thread_id":"fixture","return_at":"2026-12-09T06:30:00Z","applied":true}"#, false as Bool?),
+    ])
+    func readsApplicationOfTheExactSchedule(entry: String, applied: Bool?) async throws {
+        let transport = StubTransport(status: 200, body: "{\"snoozes\":[\(entry)]}")
+        let client = HTTPMailServiceClient(baseURL: base, transport: transport)
+        let returnAt = try Date("2026-12-09T07:30:00Z", strategy: .iso8601)
+        #expect(try await client.hasAppliedSnooze(threadID: "fixture", returnAt: returnAt) == applied)
     }
 
     @Test func noAnswerIsUnreachable() async {

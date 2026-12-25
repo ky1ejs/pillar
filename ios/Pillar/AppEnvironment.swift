@@ -77,7 +77,7 @@ enum AppEnvironment {
 
     /// Builds the mail store and its sync, on the real Gmail or, in Debug builds, on `FakeGmailServer`.
     static func makeMail(
-        arguments: [String], environment: [String: String], session: AppSession
+        arguments: [String], info: [String: Any], environment: [String: String], session: AppSession
     ) -> MailModel {
         let accountID: @MainActor @Sendable () -> String? = { session.auth.mailAccountID }
         #if DEBUG
@@ -86,10 +86,11 @@ enum AppEnvironment {
         if fakeMode != nil {
             let fakeSession = FakeGmailServer.start(isTestHost(environment) ? .offline : fakeGmailMode(in: arguments))
             let client = GmailClient(tokens: session, baseURL: FakeGmailServer.baseURL, session: fakeSession)
+            let snoozeService = FakeMailServiceClient()
             if isTestHost(environment) {
                 let store = try! MailStore.inMemory()
                 let draft = FileManager.default.temporaryDirectory.appending(path: "PillarTestHost-\(UUID()).json")
-                let syncer = SyncEngine(client: client, store: store, accountID: accountID)
+                let syncer = SyncEngine(client: client, store: store, accountID: accountID, snoozeService: snoozeService)
                 return MailModel(store: store, syncer: syncer,
                                  attachments: FakeAttachmentCache(),
                                  sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draft))
@@ -98,12 +99,14 @@ enum AppEnvironment {
             let folder = fakeFolder(keep: arguments.contains(keepStoreArgument))
             return mail(storeURL: folder?.appending(path: "Mail.sqlite"), client: client, accountID: accountID,
                         attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory),
-                        draftURL: folder?.appending(path: "Draft.json"))
+                        draftURL: folder?.appending(path: "Draft.json"), snoozeService: snoozeService)
         }
         #endif
+        let snoozeService = try? AppConfig.load(from: info).get()
         return mail(
             storeURL: try? MailStore.defaultURL(), client: GmailClient(tokens: session), accountID: accountID,
-            draftURL: try? DraftStore.defaultURL())
+            draftURL: try? DraftStore.defaultURL(),
+            snoozeService: snoozeService.map { HTTPMailServiceClient(baseURL: $0.serviceBaseURL) })
     }
 
     /// The mail service the app registers its push token with: the real one for a configured build, a fake on fakes,
@@ -123,7 +126,7 @@ enum AppEnvironment {
     /// `attachmentsFolder`: where the part bytes go, or nil for `Application Support/Pillar/Attachments`.
     static func mail(
         storeURL: URL?, client: GmailClient, accountID: @escaping @MainActor @Sendable () -> String? = { nil },
-        attachmentsFolder: URL? = nil, draftURL: URL?
+        attachmentsFolder: URL? = nil, draftURL: URL?, snoozeService: (any SnoozeService)? = nil
     ) -> MailModel {
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
         // A store that can't be opened leaves the app working from memory until the next launch.
@@ -148,7 +151,8 @@ enum AppEnvironment {
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
         // The sync fetches inbox mail's inline images ahead into the same cache the thread view reads, so a message
         // opened while its image is on the way joins that fetch (decision 0071).
-        let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID)
+        let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID,
+                                snoozeService: snoozeService)
         return MailModel(
             store: store, syncer: syncer,
             attachments: attachments,

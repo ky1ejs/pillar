@@ -1,20 +1,20 @@
 name: CI
 
-# Builds and tests the service and the iOS app on every pull request into main and every push to main.
-# Each job calls a script in scripts/, the same one agents run locally, so a job and a local run test the same
-# thing. The loop can't change this file without Kyle's recorded yes (decision 0038 was one), but it can
-# change those scripts.
+# Builds, tests and checks the service and the iOS app on every pull request into main and every push to main.
+# Each job calls a script in scripts/, the same one agents run locally, so a job and a local run do the same thing.
+# AGENTS.md says when this file may be edited.
 #
-# A job tests its target only when the change touches it (decision 0038): scripts/ci-changed maps the changed
-# paths to targets, and a change to the API contract in api/ selects both. test-service starts and reports on every
-# run, and skips its build with a notice when the service isn't selected. test-ios's choice is made on Linux by the
-# app-changed job before any macOS runner is taken (decision 0052): when the app isn't selected, test-ios is skipped
-# as a whole, which GitHub shows as a skipped check, and a failed or empty answer from app-changed runs it.
-# On a pull request the change is the PR's whole diff (its base against the merge commit CI tests); on a push to
-# main it is the pushed range. When the change can't be worked out, every target is selected.
+# One job, `changes`, works out what the change touches, on Linux, and every other job here runs only when it selects
+# the job's target (decision 0092). scripts/ci-changed maps the changed paths to targets (decision 0038); the API
+# contract, api/openapi.yaml, selects both. On a pull request the change is the PR's whole diff (its base against the
+# merge commit CI tests); on a push to main it is the pushed range.
 #
-# A job does nothing until its folder exists: service/ for the Go service, ios/ for the app. Once the folder
-# exists, the files the job needs must exist too, or the job fails.
+# A job whose target isn't selected is skipped as a whole. GitHub shows it as a skipped check, which passes a required
+# one. It is skipped only when `changes` succeeded and said 'false'; a failed or empty answer runs it, as
+# scripts/ci-changed selects every target when it can't work the change out.
+#
+# The checks that read the whole repo (scripts.yml, engineering-checks.yml) run on every change, in their own
+# workflows. image.yml publishes the service's image from main; the job that builds it on a pull request is here.
 
 on:
   pull_request:
@@ -31,58 +31,98 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test-service:
+  # Its outputs are 'true' or 'false' for each target, written only after scripts/ci-changed has run to the end.
+  changes:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      service: ${{ steps.targets.outputs.service }}
+      ios: ${{ steps.targets.outputs.ios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # The whole history, so scripts/ci-changed has the base to diff against.
           fetch-depth: 0
-      - name: Look for the service and the change
-        id: service
+      - name: Work out the targets the change touches
+        id: targets
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [ ! -d service ]; then
-            echo "::notice::No service/ folder yet, so there is nothing to test."
-            exit 0
-          elif [ ! -f service/go.mod ]; then
-            echo "::error::service/ exists but has no go.mod. The service is a Go module rooted at service/."
-            exit 1
-          fi
           # This runs the PR's own copy of scripts/ci-changed, so a change to that script selects every target here,
           # whatever the new copy says: a PR can't narrow its own run by editing the mapping. A git error selects
-          # every target too.
+          # every target too. If scripts/ci-changed fails, the shell's -e ends the step before any output is
+          # written, so this job fails and every other job runs.
           if git diff --quiet "$BASE" "$GITHUB_SHA" -- scripts/ci-changed; then
             targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
           else
             echo "scripts/ci-changed differs from the base's copy, or the change can't be worked out, so every target is selected."
             targets=$(printf '%s\n' service ios)
           fi
-          echo "Targets this change touches: ${targets:-none}" | tr '\n' ' '
-          echo
-          if grep -qx service <<<"$targets"; then
-            echo "selected=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::This change touches nothing the service's tests cover (scripts/ci-changed), so they are skipped."
-          fi
+          for target in service ios; do
+            if grep -qx "$target" <<<"$targets"; then selected=true; else selected=false; fi
+            echo "$target=$selected" | tee -a "$GITHUB_OUTPUT"
+          done
+
+  test-service:
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.service == 'false') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.service.outputs.selected
         with:
           # The go and toolchain lines in go.mod pin the version.
           go-version-file: service/go.mod
           cache-dependency-path: service/go.mod
       - name: Build, vet and test
-        if: steps.service.outputs.selected
         run: scripts/test-service
 
-  # Whether the change selects the app, worked out on Linux before any macOS job queues (decision 0052,
-  # .github/workflows/app-changed.yml).
-  app-changed:
-    uses: ./.github/workflows/app-changed.yml
-    permissions:
-      contents: read
+  # Fails on dead code in the service (decision 0043), with the command agents run locally.
+  dead-code-service:
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.service == 'false') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The go and toolchain lines in go.mod pin the version. deadcode is built from api/go.mod.
+          go-version-file: service/go.mod
+          cache-dependency-path: |
+            service/go.mod
+            api/go.mod
+      - name: Check for dead code
+        run: scripts/dead-code service
+      # The check's own test, here where Go is set up: test-scripts runs it too, but only where its runner has Go.
+      - name: Test the dead code check
+        run: scripts/test-dead-code
+
+  # Builds the service's container image without pushing it, with a read-only token, so a broken Dockerfile can't
+  # merge. Pull requests only: on main, image.yml's publish-image builds and pushes it.
+  build-image:
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !(needs.changes.result == 'success' && needs.changes.outputs.service == 'false') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The builder image.yml's publish-image pins, so a pull request builds as main will. Bump both together.
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: service
+          push: false
+          build-args: VERSION=sha-${{ github.sha }}
 
   # Where the macOS jobs run: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
   runner:
@@ -93,11 +133,10 @@ jobs:
   test-ios:
     # The Mac Studio's pillar-mac or GitHub's xcode-27 image, as the runner job chose (decision 0050). On GitHub's
     # image .xcode-version picks the Xcode release; the Studio's image has that release selected already.
-    # It runs only when the app-changed job, on Linux, didn't say the change leaves the app alone (decision 0052),
-    # so a change that doesn't touch the app never takes a macOS runner. A failed, cancelled or empty answer from
-    # app-changed counts the app as selected. A failed runner job still skips it, as before (0050's "Limits").
-    needs: [ app-changed, runner ]
-    if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.app-changed.result == 'success' && needs.app-changed.outputs.ios == 'false') }}
+    # `changes` decides on Linux whether it runs, so a change that doesn't touch the app never takes a macOS runner
+    # (decision 0052). A failed runner job still skips it (0050's "Limits").
+    needs: [ changes, runner ]
+    if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && needs.changes.outputs.ios == 'false') }}
     runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
     # Runs took 11 to 33 minutes on 2026-12-13 and 14 (decision 0048); one hung for over an hour on 2026-12-13.
     timeout-minutes: 45
@@ -105,28 +144,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The whole history, as before decision 0052 moved scripts/ci-changed to the app-changed job.
-          fetch-depth: 0
-      # Whether the change selects the app was decided on Linux (the app-changed job). This job runs only when it did, or
-      # when that job gave no answer; either way the app counts as selected here.
-      - name: Look for the app
-        id: app
-        env:
-          APP_CHANGED: ${{ needs.app-changed.result }}
-        run: |
-          if [ ! -d ios ]; then
-            echo "::notice::No ios/ folder yet, so there is nothing to test."
-            exit 0
-          fi
-          if [ "$APP_CHANGED" != success ]; then
-            echo "The app-changed job's result is $APP_CHANGED, so the app counts as selected."
-          else
-            echo "The app-changed job says this change touches the app."
-          fi
-          echo "selected=true" >> "$GITHUB_OUTPUT"
       # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
       - name: Select Xcode
-        if: steps.app.outputs.selected && needs.runner.outputs.studio != 'true'
+        if: needs.runner.outputs.studio != 'true'
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
@@ -145,7 +165,6 @@ jobs:
       # restored on the other runner makes Xcode log a "Stale file" warning for each of them.
       - name: Restore the build cache
         id: build-cache
-        if: steps.app.outputs.selected
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
@@ -159,11 +178,10 @@ jobs:
             !ios/build/LaunchCheck/DerivedData/Logs
             !ios/build/LaunchCheck/DerivedData/Index.noindex
       - name: Build and test
-        if: steps.app.outputs.selected
         run: scripts/test-ios
       # Saved only when no cache had this exact key, so a run whose key is unchanged skips the upload.
       - name: Save the build cache
-        if: steps.app.outputs.selected && steps.build-cache.outputs.cache-hit != 'true'
+        if: steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
@@ -174,3 +192,24 @@ jobs:
             ios/build/LaunchCheck/DerivedData
             !ios/build/LaunchCheck/DerivedData/Logs
             !ios/build/LaunchCheck/DerivedData/Index.noindex
+
+  # Fails on dead code in the app (decision 0046), with the command agents run locally. It runs where, and when,
+  # test-ios does.
+  dead-code-ios:
+    needs: [ changes, runner ]
+    if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && needs.changes.outputs.ios == 'false') }}
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
+      - name: Select Xcode
+        if: needs.runner.outputs.studio != 'true'
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
+          xcodebuild -version
+      # On CI the script fetches its pinned Periphery and XcodeGen into ios/build/ and checks each SHA-256; nothing
+      # is installed on the runner. It builds Release for the index store and scans that.
+      - name: Check for dead code
+        run: scripts/dead-code ios

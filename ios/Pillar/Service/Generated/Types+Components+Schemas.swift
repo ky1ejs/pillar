@@ -297,15 +297,25 @@ extension Components {
         internal struct SnoozeList: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/SnoozeList/snoozes`.
             internal var snoozes: [Components.Schemas.SnoozeEntry]
+            /// Threads whose cancellation the scheduler has yet to finish in Gmail. An empty array confirms there are none. Older services omit this field.
+            ///
+            /// - Remark: Generated from `#/components/schemas/SnoozeList/cancelling_thread_ids`.
+            internal var cancellingThreadIds: [Swift.String]?
             /// Creates a new `SnoozeList`.
             ///
             /// - Parameters:
             ///   - snoozes:
-            internal init(snoozes: [Components.Schemas.SnoozeEntry]) {
+            ///   - cancellingThreadIds: Threads whose cancellation the scheduler has yet to finish in Gmail. An empty array confirms there are none. Older services omit this field.
+            internal init(
+                snoozes: [Components.Schemas.SnoozeEntry],
+                cancellingThreadIds: [Swift.String]? = nil
+            ) {
                 self.snoozes = snoozes
+                self.cancellingThreadIds = cancellingThreadIds
             }
             internal enum CodingKeys: String, CodingKey {
                 case snoozes
+                case cancellingThreadIds = "cancelling_thread_ids"
             }
         }
         /// - Remark: Generated from `#/components/schemas/SnoozeEntry`.
@@ -318,21 +328,29 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/SnoozeEntry/return_at`.
             internal var returnAt: Foundation.Date
+            /// Whether the scheduler applied this return time's snooze to Gmail. Older services omit this field.
+            ///
+            /// - Remark: Generated from `#/components/schemas/SnoozeEntry/applied`.
+            internal var applied: Swift.Bool?
             /// Creates a new `SnoozeEntry`.
             ///
             /// - Parameters:
             ///   - threadId: The Gmail thread id.
             ///   - returnAt: When it returns, in UTC.
+            ///   - applied: Whether the scheduler applied this return time's snooze to Gmail. Older services omit this field.
             internal init(
                 threadId: Swift.String,
-                returnAt: Foundation.Date
+                returnAt: Foundation.Date,
+                applied: Swift.Bool? = nil
             ) {
                 self.threadId = threadId
                 self.returnAt = returnAt
+                self.applied = applied
             }
             internal enum CodingKeys: String, CodingKey {
                 case threadId = "thread_id"
                 case returnAt = "return_at"
+                case applied
             }
         }
     }

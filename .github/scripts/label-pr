@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Sets a pull request's area labels (service, ios, ci) from the files it changes, with the mapping CI selects its
+# jobs by (scripts/ci-changed --labels, decision 0092). pr-labels.yml runs it.
+#
+#   .github/scripts/label-pr NUMBER
+#
+# Run it in a checkout of main with its history: the script and the mapping are then main's, whatever the pull request
+# changes. The pull request's commits are fetched as git data and compared by file name. They are never checked out,
+# and nothing in them is run, because the token here can write.
+#
+# It adds each label that applies, takes off each that doesn't, and leaves every label ci-changed doesn't decide alone.
+# When the change can't be worked out, it exits non-zero and changes no label.
+#
+# Needs git, and gh with GH_TOKEN (pull-requests: write) and GH_REPO (owner/name) set.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+number=${1:-}
+if [ "$#" -ne 1 ] || [ -z "$number" ] || [ -n "${number//[0-9]/}" ]; then
+  echo "usage: .github/scripts/label-pr NUMBER" >&2
+  exit 2
+fi
+
+# The pull request's own changes: from where it left main to its newest commit, as its "Files changed" tab shows.
+git fetch --quiet --no-tags origin "refs/pull/$number/head"
+head=$(git rev-parse FETCH_HEAD)
+base=$(git merge-base HEAD "$head")
+wanted=$(scripts/ci-changed --labels "$base" "$head")
+
+current=$(gh api "repos/$GH_REPO/issues/$number/labels?per_page=100" --jq '.[].name')
+while IFS='=' read -r label applies; do
+  if grep -qxF -- "$label" <<<"$current"; then has=true; else has=false; fi
+  if [ "$applies" = "$has" ]; then
+    echo "$label: $applies, unchanged"
+  elif [ "$applies" = true ]; then
+    gh api --silent -X POST "repos/$GH_REPO/issues/$number/labels" -f "labels[]=$label"
+    echo "$label: added"
+  else
+    gh api --silent -X DELETE "repos/$GH_REPO/issues/$number/labels/$label"
+    echo "$label: removed"
+  fi
+done <<<"$wanted"

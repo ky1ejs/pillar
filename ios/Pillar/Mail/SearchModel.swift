@@ -197,9 +197,13 @@ final class SearchModel {
 
     /// Trash can change both the inbox and All Mail results.
     func refreshAfterTrash(threadID: String) async {
+        await refreshAfterTrash(threadIDs: [threadID])
+    }
+
+    func refreshAfterTrash(threadIDs: Set<String>) async {
         guard showsResults else { return }
-        storedResults.removeAll { $0.id == threadID }
-        gmailResults.threads.removeAll { $0.id == threadID }
+        storedResults.removeAll { threadIDs.contains($0.id) }
+        gmailResults.threads.removeAll { threadIDs.contains($0.id) }
         run()
         await running?.value
     }

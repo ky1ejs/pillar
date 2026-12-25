@@ -187,6 +187,26 @@ func TestSnoozeLabelsTheThreadAndCreatesTheLabel(t *testing.T) {
 	}
 }
 
+func TestReturnRemovesRecreatedSnoozedLabel(t *testing.T) {
+	h := newHarness(t)
+	h.deliver("t1", "m1")
+	h.snooze("t1", start.Add(time.Hour))
+	h.step()
+	oldLabel := h.snoozedLabel()
+	h.gmail.RenameLabel(oldLabel, "Old Snoozed")
+	label, err := h.gmail.GmailClient().CreateLabel(context.Background(), Label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app("t1", []string{label.ID}, nil)
+	h.advance(time.Hour)
+	h.step()
+	got := h.gmail.Labels("m1")
+	if !slices.Contains(got, "INBOX") || !slices.Contains(got, oldLabel) || slices.Contains(got, label.ID) {
+		t.Errorf("labels = %v, want INBOX and renamed %s without current %s", got, oldLabel, label.ID)
+	}
+}
+
 func TestReturnsAtItsTimeAndAlertsOnceWithTheNewestMessage(t *testing.T) {
 	h := newHarness(t)
 	h.deliver("t1", "m1", "m2")
@@ -320,8 +340,8 @@ func TestCancelStopsTheReturnAndPutsTheThreadBack(t *testing.T) {
 	if err := h.s.Cancel(context.Background(), "t1"); err != nil {
 		t.Fatal(err)
 	}
-	if list, _ := h.s.List(context.Background()); len(list) != 0 {
-		t.Errorf("a cancelled snooze is listed: %v", list)
+	if list, _ := h.s.List(context.Background()); len(list) != 1 || list[0].State != store.SnoozeCancelled {
+		t.Errorf("list = %v, want cancellation owed", list)
 	}
 	h.step()
 	if got := h.gmail.Labels("m1"); !slices.Contains(got, "INBOX") || slices.Contains(got, label) {
@@ -370,7 +390,7 @@ func TestGmailFailureRetriesAndAppliesOnce(t *testing.T) {
 	h.snooze("t1", start.Add(time.Hour))
 	h.step()
 	h.advance(time.Hour)
-	h.gmail.FailNext(http.StatusServiceUnavailable, 0, http.StatusTooManyRequests)
+	h.gmail.FailNext(http.StatusServiceUnavailable, 0, 0, http.StatusTooManyRequests)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var waits []time.Duration
@@ -412,8 +432,8 @@ func TestRefusedChangeWaitsOnItsOwn(t *testing.T) {
 	h.snooze("t2", start.Add(time.Hour))
 	h.step()
 	h.advance(time.Hour)
-	// t1: threads.get passes, the modify is refused. t2 goes through.
-	h.gmail.FailNext(0, http.StatusBadRequest)
+	// t1: thread and label lookups pass, the modify is refused. t2 goes through.
+	h.gmail.FailNext(0, 0, http.StatusBadRequest)
 	h.s.MinBackoff = time.Minute
 	if wait := h.step(); wait != time.Minute {
 		t.Errorf("wait = %v, want t1's minute", wait)
@@ -432,7 +452,7 @@ func TestRefusedChangeWaitsOnItsOwn(t *testing.T) {
 	if wait := h.step(); wait != 30*time.Second || len(h.gmail.Calls()) != calls {
 		t.Errorf("retried inside its wait (wait %v)", wait)
 	}
-	h.gmail.FailNext(0, http.StatusForbidden)
+	h.gmail.FailNext(0, 0, http.StatusForbidden)
 	h.advance(30 * time.Second)
 	if wait := h.step(); wait != 2*time.Minute {
 		t.Errorf("wait = %v, want the doubled two minutes", wait)
@@ -491,8 +511,8 @@ func TestAlertFailures(t *testing.T) {
 	if got := h.row("t1"); got.State != store.SnoozeReturned || got.MessageID != "a1" {
 		t.Fatalf("row = %+v, want returned with a1", got)
 	}
-	if list, _ := h.s.List(context.Background()); len(list) != 0 {
-		t.Errorf("a returned thread is listed: %v", list)
+	if list, _ := h.s.List(context.Background()); len(list) != 1 || list[0].State != store.SnoozeReturned {
+		t.Errorf("list = %v, want return alert owed", list)
 	}
 	calls := len(h.gmail.Calls())
 	h.step()

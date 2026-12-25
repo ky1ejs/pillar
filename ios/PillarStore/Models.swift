@@ -91,6 +91,16 @@ public struct Label: Sendable, Hashable, Identifiable {
     public static let inboxID = "INBOX"
     /// Gmail's id for the label that marks a message unread.
     public static let unreadID = "UNREAD"
+
+    /// On-device membership before Gmail supplies an ID for its Snoozed label.
+    public static let localSnoozedID = "pillar:local-snoozed"
+    public static let snoozedName = "Snoozed"
+
+    /// Snooze manages this label together with Inbox membership and the return time.
+    public var isManagedSnoozed: Bool {
+        id == Self.localSnoozedID
+            || (kind == .user && name.caseInsensitiveCompare(Self.snoozedName) == .orderedSame)
+    }
     /// Gmail's ids for trashed, spam and draft messages. A thread's inbox row and its message list leave these
     /// messages out (see `ThreadSummary.hiddenLabelIDs`).
     public static let trashID = "TRASH"
@@ -346,17 +356,38 @@ public struct ThreadMessage: Sendable, Hashable, Identifiable {
     }
 }
 
+public enum BulkMailboxEdit: Sendable {
+    case archive
+    case trash
+    case label(id: String, add: Bool)
+}
+
 /// A mailbox edit addressed to the exact messages affected by the user action.
 public struct QueuedArchive: Equatable, Sendable {
     public let id: String
     public let threadID: String
     public let messageIDs: [String]
-    /// TRASH uses Gmail's per-message trash endpoint. Other edits use batchModify.
     public let labelID: String
     public let addsLabel: Bool
     /// Gmail internal date of the newest shown message when Trash was queued, in milliseconds.
     public let trashSnapshotDate: Int64?
+    /// The action shared by the per-thread receipts, or nil for a single-thread edit.
+    public let bulkActionID: String?
     public let attempts: Int
     public let retryAt: Date?
     public let isParked: Bool
+    /// Snooze edits use thread-level Gmail label changes and have a separate service delivery.
+    public let isSnooze: Bool
+}
+
+/// The latest durable snooze intent for a thread. A missing return time represents cancellation.
+public struct SnoozeIntent: Sendable {
+    public let id: String
+    public let threadID: String
+    public let returnAt: Date?
+    public let serviceDelivered: Bool
+    public let refreshOwed: Bool
+    public let needsScheduleRefresh: Bool
+    public let attempts: Int
+    public let retryAt: Date?
 }

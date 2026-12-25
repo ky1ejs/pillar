@@ -8,9 +8,9 @@ struct ThreadTriageMenu: View {
     let messages: [ThreadMessage]
 
     @Environment(\.dismiss) private var dismiss
-    @State private var labels: [PillarStore.Label] = []
     @State private var isEditing = false
     @State private var editFailed = false
+    @State private var snoozeReturnTime: Date?
 
     var body: some View {
         Menu("More Actions", systemImage: "ellipsis.circle") {
@@ -22,21 +22,36 @@ struct ThreadTriageMenu: View {
             }
             .accessibilityIdentifier("thread-trash")
 
-            if !messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
+            if snoozeReturnTime == nil {
+                Button("Snooze for 1 Hour", systemImage: "clock") {
+                    setSnooze(Date.now.addingTimeInterval(3600))
+                }
+                .accessibilityIdentifier("thread-snooze")
+            } else {
+                Button("Cancel Snooze", systemImage: "clock.arrow.circlepath") {
+                    setSnooze(nil)
+                }
+                .accessibilityIdentifier("thread-cancel-snooze")
+            }
+
+            if snoozeReturnTime == nil, !messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
                 Button("Move to Inbox", systemImage: "tray") {
                     setLabel(PillarStore.Label.inboxID, add: true)
                 }
             }
 
-            if !labels.isEmpty {
+            if !actions.mail.userLabels.isEmpty {
                 Menu("Labels", systemImage: "tag") {
-                    ForEach(labels) { label in
+                    ForEach(actions.mail.userLabels) { label in
                         let applied = messages.allSatisfy { $0.message.labelIDs.contains(label.id) }
+                        let title = applied ? "Remove \(label.name)" : "Add \(label.name)"
                         Button {
                             setLabel(label.id, add: !applied)
                         } label: {
-                            SwiftUI.Label(label.name, systemImage: applied ? "checkmark" : "tag")
+                            SwiftUI.Label(label.isManagedSnoozed ? label.name : title,
+                                          systemImage: applied ? "checkmark" : "tag")
                         }
+                        .disabled(label.isManagedSnoozed)
                     }
                 }
                 .accessibilityIdentifier("thread-labels")
@@ -44,9 +59,26 @@ struct ThreadTriageMenu: View {
         }
         .accessibilityIdentifier("thread-more-actions")
         .disabled(isEditing)
-        .task { labels = (try? actions.mail.store.userLabels()) ?? [] }
+        .task(id: actions.auth.mailAccountID) {
+            snoozeReturnTime = nil
+            guard let accountID = actions.auth.mailAccountID else { return }
+            let observation = MailStore.snoozeReturnTime(threadID: threadID, accountID: accountID)
+            do {
+                for try await returnAt in observation.values(in: actions.mail.store.reader) {
+                    snoozeReturnTime = returnAt
+                }
+            } catch {}
+        }
         .alert("Conversation Couldn't Be Updated", isPresented: $editFailed) {
             Button("OK", role: .cancel) {}
+        }
+    }
+
+    private func setSnooze(_ returnAt: Date?) {
+        edit {
+            guard let accountID = actions.auth.mailAccountID else { throw CancellationError() }
+            try await actions.mail.syncer.setSnooze(threadID: threadID, accountID: accountID, returnAt: returnAt)
+            await actions.mail.search.refreshInboxResults()
         }
     }
 

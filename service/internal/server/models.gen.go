@@ -119,11 +119,16 @@ type SnoozeEntry struct {
 
 	// ReturnAt When it returns, in UTC.
 	ReturnAt time.Time `json:"return_at"`
+
+	// Applied Whether the scheduler applied this return time's snooze to Gmail. Older services omit this field.
+	Applied *bool `json:"applied,omitempty"`
 }
 
 // SnoozeList The body of `GET /v1/snoozes`.
 type SnoozeList struct {
-	Snoozes []SnoozeEntry `json:"snoozes"`
+	// CancellingThreadIds Threads whose cancellation the scheduler has yet to finish in Gmail. An empty array confirms there are none. Older services omit this field.
+	CancellingThreadIds *[]string     `json:"cancelling_thread_ids,omitempty"`
+	Snoozes             []SnoozeEntry `json:"snoozes"`
 }
 
 // SnoozeRequest defines model for SnoozeRequest.
