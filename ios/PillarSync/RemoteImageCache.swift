@@ -53,13 +53,23 @@ public actor RemoteImageCache {
 
     public nonisolated var generation: Int { state.withLock { $0.generation } }
 
-    /// The size of a previously opened image, with no file read in the path to first paint.
-    public nonisolated func knownDimensions(at url: URL, generation: Int) -> ImageDimensions? {
-        let key = Self.key(url)
-        return state.withLock { state in
-            guard generation == state.generation else { return nil }
-            return state.dimensions[key]
+    /// Read layout hints without marking an image as opened or waiting for its scheme request.
+    /// Only the page's approved images are considered, and each URL is read at most once.
+    public func knownDimensions(for urls: [URL], generation: Int) -> [URL: ImageDimensions] {
+        guard generation == self.generation else { return [:] }
+        var hints: [URL: ImageDimensions] = [:]
+        var seen: Set<URL> = []
+        for url in urls where url.scheme?.lowercased() == "https" && seen.insert(url).inserted {
+            let key = Self.key(url)
+            if let dimensions = state.withLock({ $0.dimensions[key] }) {
+                hints[url] = dimensions
+            } else if let entry = readEntry(from: file(key: key)),
+                      let dimensions = Self.dimensions(of: entry.data) {
+                state.withLock { $0.remember(dimensions, for: key) }
+                hints[url] = dimensions
+            }
         }
+        return hints
     }
 
     /// 256 MiB, independently of the attachment cache (decision 0072).
@@ -110,15 +120,23 @@ public actor RemoteImageCache {
         guard generation == self.generation, url.scheme?.lowercased() == "https" else { return nil }
         let key = Self.key(url)
         let location = file(key: key)
-        guard let data = try? Data(contentsOf: location),
-              let entry = try? PropertyListDecoder().decode(Entry.self, from: data),
-              entry.mimeType.hasPrefix("image/") else { return nil }
+        guard let entry = readEntry(from: location) else {
+            state.withLock { $0.forget(key) }
+            return nil
+        }
         if state.withLock({ $0.dimensions[key] == nil }) {
             let dimensions = Self.dimensions(of: entry.data)
             state.withLock { $0.remember(dimensions, for: key) }
         }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: location.path)
         return (entry.data, entry.mimeType)
+    }
+
+    private func readEntry(from location: URL) -> Entry? {
+        guard let data = try? Data(contentsOf: location),
+              let entry = try? PropertyListDecoder().decode(Entry.self, from: data),
+              entry.mimeType.hasPrefix("image/") else { return nil }
+        return entry
     }
 
     /// Only a successful complete fetch calls this. A sign-out or a cancelled load invalidates its write.

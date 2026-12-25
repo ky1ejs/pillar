@@ -496,7 +496,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     }
 
     /// The check's message: its references, answered with a decision and tokens for each, or that it is done.
-    fileprivate func checkRemoteImages(_ message: WKScriptMessage) -> Any? {
+    fileprivate func checkRemoteImages(_ message: WKScriptMessage) async -> Any? {
         guard message.frameInfo.isMainFrame else { return nil }
         if let body = message.body as? [String: Any], body["done"] != nil {
             remoteImages.release()
@@ -504,14 +504,21 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         }
         let references = RemoteImages.references(from: message.body)
         let decisions = RemoteImages.decide(references, trackers: remoteImages.trackers)
-        return zip(references, decisions).map { reference, decision -> [String: Any] in
-            var answer: [String: Any] = [
-                "pixel": decision.isPixel,
-                "tokens": decision.allowed.map { url -> Any in url.map { remoteImages.token(for: $0) } ?? NSNull() },
-            ]
+        let replies = zip(references, decisions).map { reference, decision in
+            let tokens = decision.allowed.map { url -> Any in url.map { remoteImages.token(for: $0) } ?? NSNull() }
+            let ratioURL: URL?
             if case .image(_, _, nil, let sources) = reference.kind, sources.isEmpty,
-               decision.allowed.count == 1, let url = decision.allowed[0],
-               let dimensions = remoteImages.knownDimensions(for: url) {
+               decision.allowed.count == 1 {
+                ratioURL = decision.allowed[0]
+            } else {
+                ratioURL = nil
+            }
+            return (pixel: decision.isPixel, tokens: tokens, ratioURL: ratioURL)
+        }
+        let hints = await remoteImages.knownDimensions(for: replies.compactMap(\.ratioURL))
+        return replies.map { reply -> [String: Any] in
+            var answer: [String: Any] = ["pixel": reply.pixel, "tokens": reply.tokens]
+            if let url = reply.ratioURL, let dimensions = hints[url] {
                 answer["ratio"] = "\(dimensions.width) / \(dimensions.height)"
             }
             return answer
@@ -670,7 +677,7 @@ private final class RemoteImageCheck: NSObject, WKScriptMessageHandlerWithReply 
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
-        replyHandler(page?.checkRemoteImages(message), nil)
+        Task { replyHandler(await page?.checkRemoteImages(message), nil) }
     }
 }
 

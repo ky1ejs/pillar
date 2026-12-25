@@ -23,16 +23,17 @@ struct RemoteImageCacheTests {
         let size = try #require(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
         let cache = RemoteImageCache(folder: folder, limit: size * 2)
         try await cache.store(bytes, mimeType: "image/png", at: b, generation: cache.generation)
-        #expect(cache.knownDimensions(at: b, generation: cache.generation)?.width == 1)
+        #expect(await cache.knownDimensions(for: [b], generation: cache.generation)[b]?.width == 1)
         // Age b so the subsequent read of a makes it unambiguously newer.
         for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
             try FileManager.default.setAttributes(
                 [.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: file.path)
         }
+        #expect(await cache.knownDimensions(for: [a], generation: cache.generation)[a]?.width == 1)
         #expect(await cache.image(at: a, generation: cache.generation)?.data == bytes)
         try await cache.store(bytes, mimeType: "image/png", at: c, generation: cache.generation)
         #expect(await cache.image(at: a, generation: cache.generation)?.mimeType == "image/png")
-        #expect(cache.knownDimensions(at: b, generation: cache.generation) == nil)
+        #expect(await cache.knownDimensions(for: [b], generation: cache.generation)[b] == nil)
         #expect(await cache.image(at: b, generation: cache.generation) == nil)
         #expect(await cache.image(at: c, generation: cache.generation)?.data == bytes)
         #expect(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).count == 2)
@@ -59,12 +60,12 @@ struct RemoteImageCacheTests {
         let cache = RemoteImageCache(folder: folder)
         let previous = cache.generation
         try await cache.store(bytes, mimeType: "image/png", at: a, generation: previous)
-        #expect(cache.knownDimensions(at: a, generation: previous)?.height == 1)
+        #expect(await cache.knownDimensions(for: [a], generation: previous)[a]?.height == 1)
         try await cache.removeAllFiles()
         try await cache.store(bytes, mimeType: "image/png", at: b, generation: previous)
-        #expect(cache.knownDimensions(at: a, generation: previous) == nil)
-        #expect(cache.knownDimensions(at: a, generation: cache.generation) == nil)
-        #expect(cache.knownDimensions(at: b, generation: cache.generation) == nil)
+        #expect(await cache.knownDimensions(for: [a], generation: previous)[a] == nil)
+        #expect(await cache.knownDimensions(for: [a], generation: cache.generation)[a] == nil)
+        #expect(await cache.knownDimensions(for: [b], generation: cache.generation)[b] == nil)
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         #expect(await cache.image(at: a, generation: cache.generation) == nil)
         try await cache.store(bytes, mimeType: "image/png", at: c, generation: cache.generation)
