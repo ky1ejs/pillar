@@ -122,7 +122,7 @@ final class InboxTests: XCTestCase {
 
     /// Both directions remove the intended row before the fake Gmail server answers any request.
     @MainActor
-    func testSuccessiveSwipesUpdateTheInboxWithGmailStillHeld() {
+    func testSuccessiveSwipesUpdateTheInboxWithGmailStillHeld() throws {
         let first = start(auth: "signed-in", gmail: "fixture")
         XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
         let app = start(auth: "signed-in", gmail: "held", keepStore: true)
@@ -131,9 +131,10 @@ final class InboxTests: XCTestCase {
         for (id, right) in [("t-lunch", true), ("t-news", false), ("t-alias", true), ("t-garden", false)] {
             let row = element(app, "inbox-row-\(id)")
             XCTAssertTrue(row.exists, "A previous swipe removed \(id)")
+            let target = try swipeTarget(for: row, in: app)
             // Travel 36% of the row, which is over the new threshold and under the old one.
-            let start = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.32 : 0.68, dy: 0.5))
-            let end = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.68 : 0.32, dy: 0.5))
+            let start = target.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.32 : 0.68, dy: 0.5))
+            let end = target.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.68 : 0.32, dy: 0.5))
             start.press(forDuration: 0, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
             XCTAssertTrue(row.disappears(within: 5), "First swipe did not remove \(id)")
             XCTAssertFalse(element(app, "thread-\(id)").exists, "The swipe opened \(id)")
@@ -218,21 +219,22 @@ final class InboxTests: XCTestCase {
     }
 
     @MainActor
-    func testPartialSwipesInBothDirectionsLeaveTheCachedInboxIntact() {
+    func testPartialSwipesInBothDirectionsLeaveTheCachedInboxIntact() throws {
         let first = start(auth: "signed-in", gmail: "fixture")
         XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
         let app = start(auth: "signed-in", gmail: "held", keepStore: true)
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
         let row = element(app, "inbox-row-t-lunch")
-        let left = row.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.5))
-        let right = row.coordinate(withNormalizedOffset: CGVector(dx: 0.66, dy: 0.5))
+        let target = try swipeTarget(for: row, in: app)
+        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
 
         for velocity in [XCUIGestureVelocity.slow, .fast] {
             left.press(forDuration: 0, thenDragTo: right, withVelocity: velocity, thenHoldForDuration: 0)
-            XCTAssertTrue(row.exists)
+            XCTAssertTrue(row.exists, "A short right swipe removed the row")
             XCTAssertFalse(element(app, "thread-t-lunch").exists)
             right.press(forDuration: 0, thenDragTo: left, withVelocity: velocity, thenHoldForDuration: 0)
-            XCTAssertTrue(row.exists)
+            XCTAssertTrue(row.exists, "A short left swipe removed the row")
             XCTAssertFalse(element(app, "thread-t-lunch").exists)
         }
 
@@ -304,6 +306,14 @@ final class InboxTests: XCTestCase {
             swipe(row, right: right)
             XCTAssertTrue(element(app, id).disappears(within: 5), "First swipe did not remove \(id)")
         }
+    }
+
+    @MainActor
+    private func swipeTarget(for row: XCUIElement, in app: XCUIApplication) throws -> XCUIElement {
+        // The accessible button can span the full cell. Its nearest container has the touch overlay's width.
+        let cell = app.cells.containing(.button, identifier: row.identifier).firstMatch
+        let containers = cell.otherElements.containing(.button, identifier: row.identifier)
+        return try XCTUnwrap(containers.allElementsBoundByIndex.last)
     }
 
     @MainActor
