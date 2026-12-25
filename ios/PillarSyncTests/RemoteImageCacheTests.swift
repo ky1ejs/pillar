@@ -58,7 +58,8 @@ struct RemoteImageCacheTests {
         let legacy = RemoteImageCache(folder: folder)
         #expect(await legacy.knownDimensions(for: [a], generation: legacy.generation)[a]?.height == 1)
         #expect(getxattr(file.path, attribute, nil, 0, 0, 0) > 0)
-        #expect(try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == originalDate)
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect(attributes[.modificationDate] as? Date == originalDate)
     }
 
     /// FR-25: neither an oversized entry nor an HTTP URL or non-image response can become a cache entry.
