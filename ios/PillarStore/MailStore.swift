@@ -293,6 +293,7 @@ public final class MailStore: Sendable {
             for label in labels {
                 try label.insert(db)
             }
+            try reapplySnoozedMemberships(db)
         }
     }
 
@@ -334,7 +335,8 @@ public final class MailStore: Sendable {
 
     /// Edits a user label on the currently visible messages, or moves them back to Inbox.
     public func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) throws -> String? {
-        guard !labelID.isEmpty, labelID == Label.inboxID || !Label.isSystemID(labelID) else { return nil }
+        guard !labelID.isEmpty, labelID != Label.localSnoozedID,
+              labelID == Label.inboxID || !Label.isSystemID(labelID) else { return nil }
         guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
         return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add)
     }
@@ -459,10 +461,12 @@ public final class MailStore: Sendable {
                 INSERT INTO \(Schema.Table.snooze) (threadId, accountId, editId, returnAt)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT(accountId, threadId) DO UPDATE SET editId = excluded.editId, returnAt = excluded.returnAt,
-                    gmailDelivered = 0, serviceDelivered = 0, attempts = 0, retryAt = NULL
+                    gmailDelivered = 0, serviceDelivered = 0, refreshOwed = 0, attempts = 0, retryAt = NULL
                 """, arguments: [threadID, accountID, id, seconds])
+            let snoozedID = try storedSnoozedID(db)
             for messageID in targets {
                 try editLabel(Label.inboxID, messageID: messageID, add: returnAt == nil, db)
+                try setSnoozedMembership(messageID: messageID, labelID: snoozedID, snoozed: returnAt != nil, db)
             }
             try ThreadSummary.refresh(threadID, db)
             mailWrites.withLock { $0 += 1 }
@@ -483,29 +487,51 @@ public final class MailStore: Sendable {
     public func snoozeServiceIntents(accountID: String) throws -> [SnoozeIntent] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT editId, threadId, returnAt, serviceDelivered, attempts, retryAt FROM \(Schema.Table.snooze)
+                SELECT editId, threadId, returnAt, serviceDelivered, refreshOwed, attempts, retryAt
+                FROM \(Schema.Table.snooze)
                 WHERE accountId = ? AND gmailDelivered = 1
                 ORDER BY retryAt, returnAt, threadId
                 """, arguments: [accountID]).map { row in
                 SnoozeIntent(id: row["editId"], threadID: row["threadId"],
                              returnAt: (row["returnAt"] as Double?).map(Date.init(timeIntervalSince1970:)),
-                             serviceDelivered: row["serviceDelivered"], attempts: row["attempts"],
+                             serviceDelivered: row["serviceDelivered"], refreshOwed: row["refreshOwed"],
+                             attempts: row["attempts"],
                              retryAt: (row["retryAt"] as Double?).map(Date.init(timeIntervalSince1970:)))
             }
         }
     }
 
-    public func recordSnoozeServiceDelivery(_ intent: SnoozeIntent, accountID: String, finished: Bool) throws {
+    public func recordSnoozeServiceDelivery(_ intent: SnoozeIntent, accountID: String, returned: Bool) throws {
         try writer.write { db in
-            if finished || intent.returnAt == nil {
+            if intent.returnAt == nil {
                 try db.execute(sql: "DELETE FROM \(Schema.Table.snooze) WHERE editId = ? AND accountId = ?",
                                arguments: [intent.id, accountID])
             } else {
                 try db.execute(sql: """
-                    UPDATE \(Schema.Table.snooze) SET serviceDelivered = 1, attempts = 0, retryAt = NULL
+                    UPDATE \(Schema.Table.snooze)
+                    SET serviceDelivered = 1, refreshOwed = ?, attempts = 0, retryAt = NULL
                     WHERE editId = ? AND accountId = ?
-                    """, arguments: [intent.id, accountID])
+                    """, arguments: [returned, intent.id, accountID])
             }
+        }
+    }
+
+    /// Publishes the returned thread and retires its durable refresh in the same transaction.
+    public func reconcileSnoozeReturn(
+        _ intent: SnoozeIntent, accountID: String, with batch: SyncBatch, ifNothingWrittenSince mark: WriteMark
+    ) throws -> Bool {
+        try writer.write { db in
+            guard mailWrites.withLock({ $0 }) == mark.count else { return false }
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.snooze) WHERE editId = ? AND accountId = ? AND refreshOwed = 1
+                """, arguments: [intent.id, accountID])
+            guard db.changesCount > 0 else { return true }
+            // The return supersedes the delivered Gmail snooze even if its earlier verification failed.
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.outbox) WHERE id = ? AND accountId = ? AND kind = 'deliveredArchive'
+                """, arguments: [intent.id, accountID])
+            try write(batch, db)
+            return true
         }
     }
 
@@ -643,8 +669,13 @@ public final class MailStore: Sendable {
     }
 
     /// Records Gmail's acceptance before verification. The overlay still guards against stale sync writes.
-    public func markArchivesDelivered(ids: [String], accountID: String) throws {
+    public func markArchivesDelivered(ids: [String], accountID: String, snoozedLabel: Label? = nil) throws {
         try writer.write { db in
+            if let snoozedLabel {
+                try snoozedLabel.upsert(db)
+                try reapplySnoozedMemberships(db)
+                mailWrites.withLock { $0 += 1 }
+            }
             for id in ids {
                 try db.execute(sql: """
                     UPDATE \(Schema.Table.outbox) SET kind = 'deliveredArchive'
@@ -870,9 +901,15 @@ public final class MailStore: Sendable {
     }
 
     private static func fetchUserLabels(_ db: Database) throws -> [Label] {
-        try Row.fetchAll(db, sql: """
+        var labels = try Row.fetchAll(db, sql: """
             SELECT id, name FROM \(Schema.Table.label) WHERE kind = ? ORDER BY name COLLATE NOCASE, id
             """, arguments: [Label.Kind.user.rawValue]).map { Label(id: $0["id"], name: $0["name"], kind: .user) }
+        if try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) WHERE labelId = ?)
+            """, arguments: [Label.localSnoozedID]) == true {
+            labels.append(Label(id: Label.localSnoozedID, name: Label.snoozedName, kind: .user))
+        }
+        return labels
     }
 
     /// The Gmail history id the next incremental sync starts from, or nil before the first full sync.
@@ -1197,14 +1234,48 @@ public final class MailStore: Sendable {
 
     private func applyQueuedLabels(messageID: String, _ db: Database) throws {
         let rows = try Row.fetchAll(db, sql: """
-            SELECT o.triageLabel, o.triageAdd
+            SELECT o.triageLabel, o.triageAdd, o.snoozeEdit
             FROM \(Schema.Table.message) m JOIN \(Schema.Table.outbox) o ON o.threadId = m.threadId
             JOIN json_each(o.messageIds)
             WHERE m.id = ? AND json_each.value = m.id AND o.kind IN ('archive', 'deliveredArchive', 'retiredArchive')
             ORDER BY o.sequence
             """, arguments: [messageID])
         for row in rows {
-            try editLabel(row["triageLabel"], messageID: messageID, add: row["triageAdd"], db)
+            let addsLabel: Bool = row["triageAdd"]
+            try editLabel(row["triageLabel"], messageID: messageID, add: addsLabel, db)
+            if row["snoozeEdit"] == true {
+                try setSnoozedMembership(messageID: messageID, labelID: storedSnoozedID(db), snoozed: !addsLabel, db)
+            }
+        }
+    }
+
+    private func storedSnoozedID(_ db: Database) throws -> String {
+        try String.fetchOne(db, sql: """
+            SELECT id FROM \(Schema.Table.label) WHERE kind = ? AND name = ? COLLATE NOCASE ORDER BY id LIMIT 1
+            """, arguments: [Label.Kind.user.rawValue, Label.snoozedName]) ?? Label.localSnoozedID
+    }
+
+    private func setSnoozedMembership(messageID: String, labelID: String, snoozed: Bool, _ db: Database) throws {
+        if labelID != Label.localSnoozedID {
+            try editLabel(Label.localSnoozedID, messageID: messageID, add: false, db)
+        }
+        try editLabel(labelID, messageID: messageID, add: snoozed, db)
+    }
+
+    /// A label listing can supply the remote ID or omit a label still being created.
+    private func reapplySnoozedMemberships(_ db: Database) throws {
+        let labelID = try storedSnoozedID(db)
+        let edits = try Row.fetchAll(db, sql: """
+            SELECT m.id, o.triageAdd, o.snoozeEdit
+            FROM \(Schema.Table.outbox) o JOIN json_each(o.messageIds) j JOIN \(Schema.Table.message) m ON m.id = j.value
+            WHERE (o.snoozeEdit = 1 OR o.triageLabel = ?)
+              AND o.kind IN ('archive', 'deliveredArchive', 'retiredArchive')
+            ORDER BY o.sequence
+            """, arguments: [labelID])
+        for edit in edits {
+            let addsLabel: Bool = edit["triageAdd"]
+            let isSnooze: Bool = edit["snoozeEdit"]
+            try setSnoozedMembership(messageID: edit["id"], labelID: labelID, snoozed: isSnooze ? !addsLabel : addsLabel, db)
         }
     }
 

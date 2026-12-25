@@ -220,7 +220,6 @@ public actor SyncEngine {
                 startSnoozeDelivery()
             }
         }
-        let generation = accountGeneration
         guard let accountID = await accountID?(), !Task.isCancelled else { return }
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "snooze")
         do {
@@ -240,35 +239,28 @@ public actor SyncEngine {
                     return
                 }
                 do {
-                    let finished: Bool
-                    if next.serviceDelivered {
+                    if next.refreshOwed {
+                        try await refreshReturnedSnooze(next, accountID: accountID)
+                    } else if next.serviceDelivered {
                         let activeThreads = try await service.scheduledSnoozeThreads()
-                        finished = !activeThreads.contains(next.threadID)
+                        try Task.checkCancellation()
+                        if activeThreads.contains(next.threadID) {
+                            try store.recordSnoozeServiceRetry(next, accountID: accountID,
+                                                               retryAt: archiveNow().addingTimeInterval(30))
+                        } else {
+                            try store.recordSnoozeServiceDelivery(next, accountID: accountID, returned: true)
+                        }
                     } else {
                         try await service.deliverSnooze(threadID: next.threadID, returnAt: next.returnAt)
-                        finished = false
-                    }
-                    try Task.checkCancellation()
-                    if next.serviceDelivered, !finished {
-                        // The scheduler still owes this overdue return. Check again without re-snoozing Gmail.
-                        try store.recordSnoozeServiceRetry(next, accountID: accountID,
-                                                           retryAt: archiveNow().addingTimeInterval(30))
-                    } else {
-                        try store.recordSnoozeServiceDelivery(next, accountID: accountID, finished: finished)
-                        if finished {
-                            // Silent push normally refreshes Gmail. A confirmed return refreshes even if it was missed.
-                            Task {
-                                guard generation == accountGeneration else { return }
-                                _ = try? await sync()
-                            }
-                        }
+                        try Task.checkCancellation()
+                        try store.recordSnoozeServiceDelivery(next, accountID: accountID, returned: false)
                     }
                 } catch {
                     try Task.checkCancellation()
                     let delay = min(300, 5 * pow(2, Double(min(next.attempts, 6))))
                     try store.recordSnoozeServiceRetry(next, accountID: accountID,
                                                        retryAt: archiveNow().addingTimeInterval(delay))
-                    log.error("snooze service request remains queued")
+                    log.error("snooze delivery or Gmail refresh remains queued")
                 }
             }
         } catch is CancellationError {
@@ -278,6 +270,18 @@ public actor SyncEngine {
         }
     }
 
+    private func refreshReturnedSnooze(_ intent: SnoozeIntent, accountID: String) async throws {
+        let mark = store.writeMark()
+        let threads = try await fetchThreads([intent.threadID], format: .full)
+        try Task.checkCancellation()
+        if !syncMayWrite, try store.reconcileSnoozeReturn(
+            intent, accountID: accountID, with: replacing(threads), ifNothingWrittenSince: mark
+        ) { return }
+        // The read raced another writer. Keep the refresh owed and take a fresh snapshot.
+        try store.recordSnoozeServiceRetry(intent, accountID: accountID,
+                                           retryAt: archiveNow().addingTimeInterval(5))
+    }
+
     #if DEBUG
     func waitForSnoozeDelivery() async {
         await snoozeWorker?.value
@@ -285,7 +289,9 @@ public actor SyncEngine {
     #endif
 
     private func snoozeDeadline(_ intent: SnoozeIntent) -> Date {
-        intent.retryAt ?? (intent.serviceDelivered ? intent.returnAt ?? .distantPast : .distantPast)
+        if let retryAt = intent.retryAt { return retryAt }
+        if intent.serviceDelivered, !intent.refreshOwed, let returnAt = intent.returnAt { return returnAt }
+        return .distantPast
     }
 
     private func queueMailboxEdit(accountID: String, _ enqueue: () throws -> [String]) async throws {
@@ -441,14 +447,18 @@ public actor SyncEngine {
             try await deliverBatchTrash(archives, accountID: accountID)
             return
         }
+        let snoozedLabel: Label?
         if first.isSnooze {
-            try await client.setSnoozed(threadID: first.threadID, snoozed: !first.addsLabel)
-        } else if first.labelID == Label.trashID {
-            try await deliverTrash(first)
+            snoozedLabel = try await client.setSnoozed(threadID: first.threadID, snoozed: !first.addsLabel)
         } else {
-            try await deliverLabelEdits(archives, labelID: first.labelID, add: first.addsLabel)
+            snoozedLabel = nil
+            if first.labelID == Label.trashID {
+                try await deliverTrash(first)
+            } else {
+                try await deliverLabelEdits(archives, labelID: first.labelID, add: first.addsLabel)
+            }
         }
-        try markDelivered(archives, accountID: accountID)
+        try markDelivered(archives, accountID: accountID, snoozedLabel: snoozedLabel)
         if first.isSnooze { startSnoozeDelivery() }
     }
 
@@ -575,9 +585,9 @@ public actor SyncEngine {
         }
     }
 
-    private func markDelivered(_ edits: [QueuedArchive], accountID: String) throws {
+    private func markDelivered(_ edits: [QueuedArchive], accountID: String, snoozedLabel: Label? = nil) throws {
         try Task.checkCancellation()
-        try store.markArchivesDelivered(ids: edits.map(\.id), accountID: accountID)
+        try store.markArchivesDelivered(ids: edits.map(\.id), accountID: accountID, snoozedLabel: snoozedLabel)
         reconcileDeliveredArchives()
     }
 

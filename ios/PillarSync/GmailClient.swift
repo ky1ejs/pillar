@@ -84,27 +84,24 @@ public struct GmailClient: Sendable {
     }
 
     /// Uses the same Gmail label and thread operation as the service's scheduler.
-    func setSnoozed(threadID: String, snoozed: Bool) async throws {
-        let snoozedName = "Snoozed"
-        func existingLabel() async throws -> String? {
+    func setSnoozed(threadID: String, snoozed: Bool) async throws -> Label? {
+        func existingLabel() async throws -> GmailLabel? {
             try await labels().first {
-                $0.type == "user" && $0.name.caseInsensitiveCompare(snoozedName) == .orderedSame
-            }?.id
+                $0.type == "user" && $0.name.caseInsensitiveCompare(Label.snoozedName) == .orderedSame
+            }
         }
-        var snoozedID = try await existingLabel()
-        if snoozed, snoozedID == nil {
+        var snoozedLabel = try await existingLabel()
+        if snoozed, snoozedLabel == nil {
             do {
-                let body = try JSONEncoder().encode(["name": snoozedName])
-                let created: GmailLabel = try await call("labels", method: "POST", body: body,
-                                                        retrying: .refusalsOnly)
-                snoozedID = created.id
+                let body = try JSONEncoder().encode(["name": Label.snoozedName])
+                snoozedLabel = try await call("labels", method: "POST", body: body, retrying: .refusalsOnly)
             } catch let error as GmailError {
                 guard case .http(status: 409, reason: _) = error,
                       let existing = try await existingLabel() else { throw error }
-                snoozedID = existing
+                snoozedLabel = existing
             }
         }
-        let snoozedLabels = snoozedID.map { [$0] } ?? []
+        let snoozedLabels = snoozedLabel.map { [$0.id] } ?? []
         let body = try JSONEncoder().encode([
             "addLabelIds": snoozed ? snoozedLabels : [Label.inboxID],
             "removeLabelIds": snoozed ? [Label.inboxID] : snoozedLabels,
@@ -114,6 +111,7 @@ public struct GmailClient: Sendable {
         } catch GmailError.notFound {
             // The service can still retire an earlier schedule for a thread Gmail has deleted.
         }
+        return snoozedLabel?.storeLabel
     }
 
     /// `messages.batchModify`: changes the same labels on each distinct message, in batches of at most 1,000.

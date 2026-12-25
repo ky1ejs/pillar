@@ -567,7 +567,8 @@ struct SyncEngineTests {
         #expect(calls(gmail, "messages/batchModify") == 3)
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
         #expect(try store.archivesAwaitingReconciliation().isEmpty)
-        #expect(try store.userLabels().map(\.id) == ["Label_2"])
+        let labels = try await MailStore.observedUserLabels.values(in: store.reader).first { _ in true }
+        #expect(labels?.map(\.id) == ["Label_2"])
         let remote = try await gmail.client().thread(id: "t2")
         #expect(remote.messages?.first?.labelIds?.contains("Label_2") == true)
         let messages = try await store.reader.read { db in try MailStore.fetchThreadMessages("t3", db) }

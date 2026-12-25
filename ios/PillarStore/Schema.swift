@@ -347,6 +347,7 @@ enum Schema {
                 t.column("serviceDelivered", .boolean).notNull().defaults(to: false)
                 t.column("attempts", .integer).notNull().defaults(to: 0)
                 t.column("retryAt", .double)
+                t.column("refreshOwed", .boolean).notNull().defaults(to: false)
                 t.primaryKey(["accountId", "threadId"])
             }
         }

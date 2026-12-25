@@ -12,6 +12,8 @@ private actor FixtureSnoozeService: SnoozeService {
     }
 
     var isOffline = false
+    var statusIsOffline = false
+    private(set) var statusChecks = 0
     private(set) var requests: [Request] = []
     private var pending: [String: Date] = [:]
 
@@ -25,8 +27,16 @@ private actor FixtureSnoozeService: SnoozeService {
         pending[threadID] = returnAt
     }
 
+    func setStatusOffline() { statusIsOffline = true }
+
+    func returnThread(_ threadID: String) {
+        pending[threadID] = nil
+        statusIsOffline = false
+    }
+
     func scheduledSnoozeThreads() throws -> Set<String> {
-        if isOffline { throw URLError(.notConnectedToInternet) }
+        statusChecks += 1
+        if isOffline || statusIsOffline { throw URLError(.notConnectedToInternet) }
         return Set(pending.keys)
     }
 }
@@ -86,8 +96,10 @@ struct SnoozeTests {
         }.value
     }
 
-    @Test func retriesServiceIndependentlyAndRestoresInboxOnCancellation() async throws {
+    @Test(arguments: [true, false])
+    func retriesServiceIndependentlyAndRestoresInboxOnCancellation(existingLabel: Bool) async throws {
         let gmail = FakeGmail()
+        if existingLabel { gmail.createLabel("Label_2", name: "Snoozed") }
         gmail.add("m1", thread: "t1", minutes: 1)
         gmail.add("m2", thread: "t2", minutes: 2)
         let store = try MailStore.inMemory()
@@ -98,23 +110,47 @@ struct SnoozeTests {
         try await engine.sync()
         await service.setOffline(true)
         let heldGmail = gmail.hold("threads/t1/modify")
-        defer { heldGmail.open() }
+        let heldLabelLookup = existingLabel ? nil : gmail.hold("labels")
+        defer {
+            heldLabelLookup?.open()
+            heldGmail.open()
+        }
         let returnAt = clock.withLock { $0.addingTimeInterval(3600) }
 
         var observation = MailStore.snoozeReturnTime(threadID: "t1", accountID: "fixture")
             .values(in: store.reader).makeAsyncIterator()
         #expect(try await observation.next() == .some(nil))
         try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: returnAt)
-        await heldGmail.arrived()
+        if let heldLabelLookup {
+            await heldLabelLookup.arrived()
+        } else {
+            await heldGmail.arrived()
+        }
         #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
         #expect(try await observation.next() == .some(returnAt))
         #expect(await service.requests.isEmpty)
 
+        let pendingLabel = existingLabel ? "Label_2" : Label.localSnoozedID
+        #expect(try await storedLabels(in: store).contains(pendingLabel))
+        let menuLabels = try await MailStore.observedUserLabels.values(in: store.reader).first { _ in true }
+        #expect(menuLabels?.contains { $0.id == pendingLabel && $0.name == "Snoozed" } == true)
+        try store.apply(SyncBatch(labelChanges: [
+            LabelChange(messageID: "m1", added: [Label.inboxID], removed: [pendingLabel]),
+        ]))
+        try store.replaceLabels(existingLabel ? [Label(id: "Label_2", name: "Snoozed", kind: .user)] : [])
+        #expect(try await storedLabels(in: store).contains(pendingLabel))
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
+
+        heldLabelLookup?.open()
+        await heldGmail.arrived()
         heldGmail.open()
         await engine.waitForArchiveDelivery()
         await engine.waitForSnoozeDelivery()
         #expect(await service.requests == [.init(threadID: "t1", returnAt: returnAt)])
         #expect(gmail.labels(inThread: "t1")["m1"]?.contains("Label_2") == true)
+        let deliveredLabels = try await storedLabels(in: store)
+        #expect(deliveredLabels.contains("Label_2"))
+        #expect(!deliveredLabels.contains(Label.localSnoozedID))
         #expect(try store.snoozeServiceIntents(accountID: "fixture").first?.retryAt != nil)
         try await engine.archive(threadID: "t2", accountID: "fixture")
         await engine.waitForArchiveDelivery()
@@ -128,8 +164,18 @@ struct SnoozeTests {
             .init(threadID: "t1", returnAt: returnAt), .init(threadID: "t1", returnAt: returnAt),
         ])
 
+        let heldCancellation = gmail.hold("threads/t1/modify")
+        defer { heldCancellation.open() }
         try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: nil)
+        await heldCancellation.arrived()
         #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        #expect(try await !storedLabels(in: store).contains("Label_2"))
+        try store.apply(SyncBatch(labelChanges: [
+            LabelChange(messageID: "m1", added: ["Label_2"], removed: [Label.inboxID]),
+        ]))
+        #expect(try await !storedLabels(in: store).contains("Label_2"))
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        heldCancellation.open()
         var cancellation = try await observation.next()
         while let observed = cancellation, observed != nil {
             cancellation = try await observation.next()
@@ -141,5 +187,52 @@ struct SnoozeTests {
         #expect(gmail.labels(inThread: "t1")["m1"]?.contains("Label_2") == false)
         #expect(try store.snoozeServiceIntents(accountID: "fixture").isEmpty)
         await engine.cancel()
+    }
+
+    @Test func refreshesOverdueReturnAfterGmailFailsWithoutAnotherSync() async throws {
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 1)
+        let store = try MailStore.inMemory()
+        let service = FixtureSnoozeService()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" }, snoozeService: service)
+        try await engine.sync()
+        await service.setStatusOffline()
+        let returnAt = Date(timeIntervalSince1970: ceil(Date.now.timeIntervalSince1970) + 2)
+        try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: returnAt)
+        await engine.waitForArchiveDelivery()
+        await engine.waitForSnoozeDelivery()
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
+
+        // The overdue status check fails during the outage. Recover the service without sending a push.
+        while try store.snoozeServiceIntents(accountID: "fixture").first?.retryAt == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await service.statusChecks == 1)
+        gmail.addLabels([Label.inboxID], to: "m1")
+        gmail.removeLabels(["Label_2"], from: "m1")
+        gmail.fail("threads/t1", with: Array(repeating: 503, count: GmailClient.RetryPolicy().maxAttempts))
+        let retry = gmail.hold("threads/t1", skipping: GmailClient.RetryPolicy().maxAttempts)
+        defer { retry.open() }
+        await service.returnThread("t1")
+
+        await retry.arrived()
+        let owed = try #require(store.snoozeServiceIntents(accountID: "fixture").first)
+        #expect(owed.refreshOwed)
+        #expect(owed.retryAt != nil)
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
+
+        retry.open()
+        await engine.waitForSnoozeDelivery()
+        #expect(try store.snoozeServiceIntents(accountID: "fixture").isEmpty)
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+        #expect(try await !storedLabels(in: store).contains("Label_2"))
+        #expect(await service.statusChecks == 2)
+        #expect(await service.requests == [.init(threadID: "t1", returnAt: returnAt)])
+        await engine.cancel()
+    }
+
+    private func storedLabels(in store: MailStore) async throws -> Set<String> {
+        let rows = try await MailStore.threadMessages(id: "t1").values(in: store.reader).first { _ in true }
+        return try #require(rows?.first?.message.labelIDs)
     }
 }

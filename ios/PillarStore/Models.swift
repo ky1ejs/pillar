@@ -91,6 +91,10 @@ public struct Label: Sendable, Hashable, Identifiable {
     public static let inboxID = "INBOX"
     /// Gmail's id for the label that marks a message unread.
     public static let unreadID = "UNREAD"
+
+    /// On-device membership before Gmail supplies an ID for its Snoozed label.
+    public static let localSnoozedID = "pillar:local-snoozed"
+    public static let snoozedName = "Snoozed"
     /// Gmail's ids for trashed, spam and draft messages. A thread's inbox row and its message list leave these
     /// messages out (see `ThreadSummary.hiddenLabelIDs`).
     public static let trashID = "TRASH"
@@ -376,6 +380,7 @@ public struct SnoozeIntent: Sendable {
     public let threadID: String
     public let returnAt: Date?
     public let serviceDelivered: Bool
+    public let refreshOwed: Bool
     public let attempts: Int
     public let retryAt: Date?
 }
