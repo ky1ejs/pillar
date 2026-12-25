@@ -347,7 +347,7 @@ struct RecipientIndexTests {
 /// A store written before the recipient index, for the fill's tests: the migration before it, and `count`
 /// messages, each from `sender(n)` to `to(n)`, written straight into the tables.
 enum MigrationFixture {
-    static let beforeRecipientIndex = "v20: group receipts from one bulk action"
+    static let beforeRecipientIndex = "v21: durable snooze and service delivery"
 
     static func sender(_ n: Int) -> String { "sender\(n)@example.com" }
     static func recipient(_ n: Int) -> String { "recipient\(n)@studio.example.com" }
