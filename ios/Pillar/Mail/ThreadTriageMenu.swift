@@ -50,7 +50,6 @@ struct ThreadTriageMenu: View {
                             SwiftUI.Label(applied ? "Remove \(label.name)" : "Add \(label.name)",
                                           systemImage: applied ? "checkmark" : "tag")
                         }
-                        .accessibilityIdentifier("thread-label-\(label.id)")
                         .disabled(label.isManagedSnoozed)
                     }
                 }
