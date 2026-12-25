@@ -611,6 +611,9 @@ public actor SyncEngine {
         while self.generation == generation, !currentWaiters.isEmpty {
             let result: Result<Outcome, any Error>
             do {
+                let canReplay = if let accountID { await accountID() != nil } else { true }
+                try Task.checkCancellation()
+                if canReplay { await GmailMailSender(client: client, store: store).replay() }
                 try await replayArchives()
                 try Task.checkCancellation()
                 syncMayWrite = true

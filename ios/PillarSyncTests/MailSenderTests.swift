@@ -69,7 +69,8 @@ struct MailSenderTests {
         let mail = Self.mail(attachments: [OutgoingAttachment(filename: "plan.pdf", mimeType: "application/pdf", data: bytes)])
 
         let store = try Self.store()
-        let sent = try await Self.sender(gmail, store: store).send(mail, threadID: nil)
+        let result = try await Self.sender(gmail, store: store).send(mail, threadID: nil)
+        guard case .sent(let sent) = result else { Issue.record("Expected Gmail receipt"); return }
 
         #expect(try store.outgoingOutcome(draftID: mail.draftID) == .delivered)
         #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == Data())
@@ -111,7 +112,8 @@ struct MailSenderTests {
         let gmail = FakeGmail()
         gmail.sendFrom(FakeGmail.me)
 
-        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+        let result = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+        guard case .sent(let sent) = result else { Issue.record("Expected Gmail receipt"); return }
 
         #expect(sent.fromCheck == .differs(sentFrom: FakeGmail.me.address))
         #expect(gmail.received.count == 1)
@@ -121,7 +123,8 @@ struct MailSenderTests {
         let gmail = FakeGmail()
         gmail.goOffline(paths: ["messages/sent-1"])
 
-        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+        let result = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+        guard case .sent(let sent) = result else { Issue.record("Expected Gmail receipt"); return }
 
         #expect(sent == SentMail(messageID: "sent-1", threadID: "t-sent-1", fromCheck: .unchecked))
     }
@@ -132,7 +135,8 @@ struct MailSenderTests {
         let gmail = FakeGmail()
         gmail.dropAnswer("messages/send")
 
-        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+        let result = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
+        guard case .sent(let sent) = result else { Issue.record("Expected Gmail receipt"); return }
 
         #expect(gmail.received.count == 1)
         #expect(sent == SentMail(messageID: "sent-1", threadID: "t-sent-1", fromCheck: .matches))
@@ -140,39 +144,36 @@ struct MailSenderTests {
         #expect(gmail.calls[1].query["q"] == "rfc822msgid:\(Self.draftID.uuidString.lowercased())@example.com")
     }
 
-    /// A 5xx before Gmail took the mail: the look-up finds nothing, so the mail is sent again, once.
-    @Test func aServerErrorBeforeGmailTookTheMailSendsItAgain() async throws {
+    @Test func aServerErrorAndSearchMissLeaveTheSendUnconfirmed() async throws {
         let gmail = FakeGmail()
         gmail.fail("messages/send", with: [503])
+        let store = try Self.store()
+        let sender = GmailMailSender(client: gmail.client(), store: store)
 
-        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
-
-        #expect(gmail.received.count == 1)
-        #expect(sent.messageID == "sent-1")
-        #expect(gmail.calls.map(\.path).filter { $0 != "messages" } == ["messages/send", "messages/send", "messages/sent-1"])
+        await #expect(throws: SendError.unconfirmed) {
+            try await sender.send(Self.mail(), threadID: nil)
+        }
+        await sender.replay()
+        #expect(gmail.received.isEmpty)
+        #expect(gmail.calls.map(\.path) == ["messages/send", "messages", "messages"])
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
     }
 
-    /// Gmail took the mail but its search lags: the first look-ups miss, a later one finds it, and one mail is sent.
-    @Test func aLookUpBeforeGmailsSearchSeesTheMailStillSendsOnce() async throws {
+    @Test func aLateSearchReceiptSettlesWithoutAnotherSend() async throws {
         let gmail = FakeGmail()
         gmail.dropAnswer("messages/send")
-        gmail.lagSearch(times: GmailMailSender.lookUpWaits.count)
+        gmail.lagSearch(times: 2)
+        let store = try Self.store()
+        let sender = GmailMailSender(client: gmail.client(), store: store)
 
-        let sent = try await Self.sender(gmail).send(Self.mail(), threadID: nil)
-
-        #expect(gmail.received.count == 1 && sent.messageID == "sent-1")
+        await #expect(throws: SendError.unconfirmed) { try await sender.send(Self.mail(), threadID: nil) }
+        await sender.replay()
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
+        await sender.replay()
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .delivered)
+        #expect(gmail.received.count == 1)
         #expect(gmail.calls.filter { $0.path == "messages/send" }.count == 1)
-    }
-
-    @Test func serverErrorsOnEveryTryEndAsGmailsRefusal() async throws {
-        let gmail = FakeGmail()
-        gmail.fail("messages/send", with: [500, 502, 503])
-
-        await #expect(throws: SendError.gmailRefused(status: 503, reason: nil)) {
-            try await Self.sender(gmail).send(Self.mail(), threadID: nil)
-        }
-        #expect(gmail.received.isEmpty)
-        #expect(gmail.calls.filter { $0.path == "messages/send" }.count == GmailMailSender.maxSends)
+        #expect(gmail.calls.filter { $0.path == "messages" }.allSatisfy { $0.query["labelIds"] == "SENT" })
     }
 
     /// A response and its lookup are both lost. The exact submitted bytes survive reopening and a changed retry
@@ -219,19 +220,52 @@ struct MailSenderTests {
         } == raw)
     }
 
-    /// Before reconnect replay lands, an offline failure releases the snapshot and compose keeps an editable draft.
-    @Test func offlineTheSendFailsWithNoConnection() async throws {
+    @Test func offlineSendQueuesAndReplaysTheSameBytesAfterReopening() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        let gmail = FakeGmail()
+        gmail.add("m1", thread: "t1", minutes: 0)
+        gmail.goOffline()
+        let mail = Self.mail(
+            attachments: [OutgoingAttachment(filename: "notes.txt", mimeType: "text/plain", data: Data([0, 1, 255]))],
+            inReplyTo: "<m1@mail.example.com>")
+        do {
+            let store = try MailStore(url: url)
+            try store.replaceSendAs(Self.store().sendableAddresses())
+            #expect(try await Self.sender(gmail, store: store).send(mail, threadID: "t1") == .queued)
+            #expect(try store.outgoingOutcome(draftID: mail.draftID) == .queued)
+        }
+        #expect(gmail.calls.isEmpty && gmail.received.isEmpty)
+
+        let store = try MailStore(url: url)
+        let raw = try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") }
+        gmail.goOnline()
+        let sender = GmailMailSender(client: gmail.client(), store: store)
+        async let first: Void = sender.replay()
+        async let second: Void = sender.replay()
+        _ = await (first, second)
+        await sender.replay()
+        #expect(try store.outgoingOutcome(draftID: mail.draftID) == .delivered)
+        #expect(gmail.calls.first?.path == "messages")
+        #expect(gmail.calls.filter { $0.path == "messages/send" }.count == 1)
+        #expect(gmail.received.first?.raw == raw)
+        #expect(gmail.received.first?.threadID == "t1")
+    }
+
+    @Test func aCrashAfterClaimNeverRepeatsADispatchWithoutAReceipt() async throws {
         let gmail = FakeGmail()
         gmail.goOffline()
         let store = try Self.store()
-        let sender = try Self.sender(gmail, store: store)
+        let sender = GmailMailSender(client: gmail.client(), store: store)
+        #expect(try await sender.send(Self.mail(), threadID: nil) == .queued)
+        #expect(try store.claimOutgoingSend(draftID: Self.draftID, session: store.outgoingSessionMark()) != nil)
 
-        await #expect(throws: SendError.noConnection) { try await sender.send(Self.mail(), threadID: nil) }
-        #expect(gmail.calls.isEmpty && gmail.received.isEmpty)
-        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .refused)
-        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == Data())
-        try store.removeSettledOutgoingSends(keeping: nil)
-        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
+        gmail.goOnline()
+        await sender.replay()
+        #expect(gmail.calls.map(\.path) == ["messages"])
+        #expect(try store.outgoingOutcome(draftID: Self.draftID) == .pending)
     }
 
     @Test func aDefiniteRefusalCanBeRetriedAfterSnapshotDeletionFails() async throws {
@@ -248,12 +282,12 @@ struct MailSenderTests {
                 BEGIN SELECT RAISE(ABORT, 'injected send deletion failure'); END
                 """)
         }
-        let offline = FakeGmail()
-        offline.goOffline()
-        await #expect(throws: SendError.noConnection) {
-            try await Self.sender(offline, store: store).send(Self.mail(), threadID: nil)
+        let refused = FakeGmail()
+        refused.fail("messages/send", with: [400])
+        await #expect(throws: SendError.gmailRefused(status: 400, reason: nil)) {
+            try await Self.sender(refused, store: store).send(Self.mail(), threadID: nil)
         }
-        #expect(offline.calls.isEmpty && offline.received.isEmpty)
+        #expect(refused.received.isEmpty)
         #expect(throws: DatabaseError.self) { try store.removeSettledOutgoingSends(keeping: nil) }
         #expect(try store.outgoingOutcome(draftID: Self.draftID) == .refused)
         try await injector.write { try $0.execute(sql: "DROP TRIGGER rejectSendDeletion") }
@@ -277,16 +311,15 @@ struct MailSenderTests {
         let gmail = FakeGmail()
         gmail.goOffline(with: .secureConnectionFailed)
 
-        await #expect(throws: SendError.noConnection) { try await Self.sender(gmail).send(Self.mail(), threadID: nil) }
+        #expect(try await Self.sender(gmail).send(Self.mail(), threadID: nil) == .queued)
         #expect(gmail.calls.isEmpty && gmail.received.isEmpty)
     }
 
     @Test func aTokenThatCantRefreshIsNoConnectionAndAGoneGrantNeedsSignIn() async throws {
         let gmail = FakeGmail()
 
-        await #expect(throws: SendError.noConnection) {
-            try await Self.sender(gmail, tokens: FailingToken(error: .refreshUnavailable)).send(Self.mail(), threadID: nil)
-        }
+        let sender = try Self.sender(gmail, tokens: FailingToken(error: .refreshUnavailable))
+        #expect(try await sender.send(Self.mail(), threadID: nil) == .queued)
         await #expect(throws: SendError.needsSignIn) {
             try await Self.sender(gmail, tokens: FailingToken(error: .needsSignIn)).send(Self.mail(), threadID: nil)
         }
@@ -378,8 +411,9 @@ struct MailSenderTests {
         let engine = SyncEngine(client: gmail.client(), store: store)
         try await engine.sync()
 
-        let sent = try await Self.sender(gmail, store: store)
+        let result = try await Self.sender(gmail, store: store)
             .send(Self.mail(inReplyTo: "<m1@mail.example.com>"), threadID: "t1")
+        guard case .sent(let sent) = result else { Issue.record("Expected Gmail receipt"); return }
         #expect(sent.threadID == "t1")
         try await engine.sync()
 
@@ -396,7 +430,8 @@ struct MailSenderTests {
         await #expect(throws: SendError.refusedAddress) { try await sender.send(Self.mail(from: Self.pending), threadID: nil) }
         sender.answer([.failure(.noConnection)])
         await #expect(throws: SendError.noConnection) { try await sender.send(Self.mail(), threadID: nil) }
-        let sent = try await sender.send(Self.mail(), threadID: "t1")
+        let result = try await sender.send(Self.mail(), threadID: "t1")
+        guard case .sent(let sent) = result else { Issue.record("Expected Gmail receipt"); return }
 
         #expect(sent == SentMail(messageID: "sent-1", threadID: "t1", fromCheck: .matches))
         #expect(sender.sent == [FakeMailSender.Sent(mail: Self.mail(), threadID: "t1")])

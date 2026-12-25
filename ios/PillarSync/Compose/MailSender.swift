@@ -6,17 +6,23 @@ import Synchronization
 #endif
 
 /// Sends a composed mail (FR-23, part of FR-24). The live sender records an immutable snapshot before dispatch.
-/// Until reconnect replay lands (PILLAR-169), a send that cannot reach Gmail still leaves the draft to the caller.
+/// A send that could not leave the phone is queued for reconnect.
 ///
 /// The live sender (`MailSenders.gmail`) sends through Gmail's `messages.send`; tests and the compose screen's
 /// previews use `FakeMailSender`.
 public protocol MailSender: Sendable {
-    /// Sends `mail`, into the Gmail thread `threadID` for a reply or a forward, or as a new thread when nil.
+    /// Sends `mail` into `threadID` or starts a new thread when it is nil. Returns `.queued` when the durable
+    /// snapshot is waiting for a connection.
     ///
     /// Refuses a From the account may not send from before any request. Once Gmail has taken the mail it returns,
     /// whatever the From check after it finds: a From Gmail changed is flagged in `SentMail.fromCheck`, not thrown,
     /// since the mail has gone.
-    func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SentMail
+    func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SendResult
+}
+
+public enum SendResult: Sendable, Equatable {
+    case sent(SentMail)
+    case queued
 }
 
 /// A mail Gmail has taken.
@@ -77,34 +83,20 @@ public enum MailSenders {
     }
 }
 
-/// Sends through `messages.send`, in four steps:
-///
-/// 1. The From must be one of the store's sendable addresses (the primary and every accepted alias), else
-///    `SendError.refusedAddress` before any request.
-/// 2. `MIMEBuilder` builds the message. Its `Message-ID` comes from the draft, so every try of one draft carries
-///    the same id. The message and its attachments are stored together before dispatch.
-/// 3. `messages.send`, sent once. After an answer that leaves the outcome unknown (a network error once the
-///    request may have left, a 5xx, or a success that didn't decode), the sender looks the mail up by its
-///    `Message-ID` (`messages.list`, `rfc822msgid:`) and sends again only when Gmail doesn't have it, up to
-///    `maxSends` tries in all.
-/// 4. `messages.get` in metadata format reads back the `From` Gmail used and compares its address with the draft's.
+/// Dispatches immutable snapshots through Gmail. A missing receipt leaves the snapshot eligible only for lookup.
 struct GmailMailSender: MailSender {
-    /// Gmail's limit on a sent message, attachments and encoding included (`OutgoingMail.maxMessageBytes`).
+    /// Gmail's limit on a sent message, attachments and encoding included.
     static let maxMessageBytes = OutgoingMail.maxMessageBytes
-    /// Tries of `messages.send` for one mail, the first included.
-    static let maxSends = 3
-    /// Waits before each further look-up after a miss, while Gmail's search may not yet see a mail it took.
-    static let lookUpWaits: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
 
     let client: GmailClient
     let store: MailStore
     /// The time the `Date` header gives. Tests pass a fixed one.
     var now: @Sendable () -> Date = { .now }
 
-    func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SentMail {
+    func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SendResult {
         guard !store.isUnavailableFallback else { throw .localStorage }
         let session = store.outgoingSessionMark()
-        try checkFrom(mail.from)
+        try checkFrom(mail.from.address)
         let built: BuiltMessage
         do {
             built = try MIMEBuilder.build(mail, date: now())
@@ -116,82 +108,128 @@ struct GmailMailSender: MailSender {
         let inserted: Bool
         do {
             inserted = try store.insertOutgoingSend(
-                draftID: mail.draftID, messageID: built.messageID, threadID: threadID, mime: built.data, session: session)
+                draftID: mail.draftID, messageID: built.messageID, threadID: threadID, mime: built.data,
+                session: session, fromAddress: mail.from.address)
         } catch {
             throw .localStorage
         }
         guard inserted else { throw .unconfirmed }
 
-        let log = Logger(subsystem: "dev.kylejs.pillar", category: "compose")
-        let sent: (id: String, threadID: String?)
+        let sent: GmailRef
         do {
             sent = try await dispatch(built, threadID: threadID, session: session)
-        } catch let failure {
-            guard failure != .unconfirmed else { throw failure }
-            do {
-                try store.settleOutgoingSend(draftID: mail.draftID, outcome: .refused, session: session)
-            } catch {
-                log.error("couldn't record the outgoing refusal")
-                throw .unconfirmed
+        } catch {
+            switch error {
+            case .noConnection:
+                try settle(mail.draftID, as: .queued, session: session)
+                return .queued
+            case .unconfirmed:
+                throw error
+            default:
+                try settle(mail.draftID, as: .refused, session: session)
+                throw error
             }
-            throw failure
         }
 
+        try settle(mail.draftID, as: .delivered, session: session)
+        return .sent(await readBack(messageID: sent.id, threadID: sent.threadId, from: mail.from.address))
+    }
+
+    /// One bounded pass run by Gmail sync on reconnect, launch, foreground or manual refresh.
+    func replay() async {
+        let session = store.outgoingSessionMark()
         do {
-            try store.settleOutgoingSend(draftID: mail.draftID, outcome: .delivered, session: session)
+            for outgoing in try store.outgoingSends(session: session) {
+                try checkSession(session)
+                // A search miss is never proof of non-delivery. Only the durable queued state permits a POST.
+                if let sent = try await lookUp(outgoing.messageID, session: session) {
+                    // A queued row also needs to be claimed before it can be settled.
+                    if outgoing.outcome == .queued,
+                       try store.claimOutgoingSend(draftID: outgoing.draftID, session: session) == nil { continue }
+                    try await recordReplayReceipt(sent, outgoing: outgoing, session: session)
+                } else if outgoing.outcome == .queued {
+                    try await deliverQueued(outgoing, session: session)
+                }
+            }
+        } catch is CancellationError {
+            return
         } catch {
-            // Gmail has the mail. Preserve the unresolved row and keep the draft available for local cleanup.
-            log.error("couldn't record the outgoing delivery")
+            Logger(subsystem: "dev.kylejs.pillar", category: "compose").notice("outgoing replay paused")
+        }
+    }
+
+    private func deliverQueued(_ outgoing: MailStore.OutgoingSend, session: Int) async throws {
+        try checkSession(session)
+        guard let mime = try store.claimOutgoingSend(draftID: outgoing.draftID, session: session) else { return }
+        let sent: GmailRef
+        do {
+            if let from = outgoing.fromAddress { try checkFrom(from) }
+            let built = BuiltMessage(messageID: outgoing.messageID, data: mime)
+            sent = try await dispatch(built, threadID: outgoing.threadID, session: session)
+        } catch {
+            let outcome: MailStore.OutgoingOutcome
+            switch error {
+            case SendError.noConnection, SendError.needsSignIn: outcome = .queued
+            case SendError.unconfirmed: return
+            default: outcome = .replayRefused
+            }
+            try settle(outgoing.draftID, as: outcome, session: session)
+            if outcome == .queued { throw error }
+            return
+        }
+        try await recordReplayReceipt(sent, outgoing: outgoing, session: session)
+    }
+
+    private func recordReplayReceipt(
+        _ sent: GmailRef, outgoing: MailStore.OutgoingSend, session: Int
+    ) async throws {
+        var outcome = MailStore.OutgoingOutcome.delivered
+        if let from = outgoing.fromAddress {
+            let receipt = await readBack(messageID: sent.id, threadID: sent.threadId, from: from)
+            if case .differs = receipt.fromCheck { outcome = .deliveredFromAnother }
+        }
+        try settle(outgoing.draftID, as: outcome, session: session)
+    }
+
+    private func settle(_ draftID: UUID, as outcome: MailStore.OutgoingOutcome, session: Int) throws(SendError) {
+        do {
+            guard store.outgoingSessionMark() == session else { throw SendError.unconfirmed }
+            try store.settleOutgoingSend(draftID: draftID, outcome: outcome, session: session)
+        } catch {
+            Logger(subsystem: "dev.kylejs.pillar", category: "compose").error("couldn't record the outgoing result")
             throw .unconfirmed
         }
-        return await readBack(messageID: sent.id, threadID: sent.threadID, from: mail.from)
     }
 
     private func dispatch(
         _ built: BuiltMessage, threadID: String?, session: Int
-    ) async throws(SendError) -> (id: String, threadID: String?) {
-        let raw = built.base64URL
-        for attempt in 1...Self.maxSends {
-            guard session == store.outgoingSessionMark() else { throw .unconfirmed }
-            let failure: SendError
-            do {
-                let sent = try await client.send(raw: raw, threadID: threadID)
-                return (sent.id, sent.threadId)
-            } catch {
-                switch Self.outcome(of: error) {
-                case .notSent(let error):
-                    throw error
-                case .unknown(let error):
-                    failure = error
-                }
-            }
-            // The outcome is unknown: send again only if Gmail doesn't have the mail.
-            let found: GmailRef?
-            do {
-                found = try await lookUp(built.messageID)
-            } catch {
+    ) async throws(SendError) -> GmailRef {
+        do {
+            let sent = try await client.send(raw: built.base64URL, threadID: threadID) { try checkSession(session) }
+            return GmailRef(id: sent.id, threadId: sent.threadId, labelIds: nil)
+        } catch {
+            switch Self.outcome(of: error) {
+            case .notSent(let failure):
+                throw failure
+            case .unknown:
+                if let found = try? await lookUp(built.messageID, session: session) { return found }
                 throw .unconfirmed
             }
-            if let found {
-                return (found.id, found.threadId ?? threadID)
-            }
-            if attempt == Self.maxSends { throw failure }
         }
-        throw .unconfirmed
     }
 
-    /// The sent mail, looked up by its `Message-ID`. Gmail's search can lag a mail it has just taken, so a miss is
-    /// looked up again after each of `lookUpWaits` before it counts.
-    private func lookUp(_ messageID: String) async throws -> GmailRef? {
-        for wait in [Duration.zero] + Self.lookUpWaits {
-            try await client.retry.sleep(wait)
-            let found = try await client.messages(matching: "rfc822msgid:\(Self.bare(messageID))").first
-            if found != nil { return found }
-        }
-        return nil
+    private func checkSession(_ session: Int) throws {
+        guard !Task.isCancelled, store.outgoingSessionMark() == session else { throw CancellationError() }
     }
 
-    private func checkFrom(_ from: EmailAddress) throws(SendError) {
+    private func lookUp(_ messageID: String, session: Int) async throws -> GmailRef? {
+        try checkSession(session)
+        let messages = try await client.messages(matching: "rfc822msgid:\(Self.bare(messageID))", labelID: "SENT")
+        try checkSession(session)
+        return messages.first
+    }
+
+    private func checkFrom(_ from: String) throws(SendError) {
         let sendable: [SendAsAddress]
         do {
             sendable = try store.sendableAddresses()
@@ -199,21 +237,21 @@ struct GmailMailSender: MailSender {
             // With no list to check against, the address can't be shown to be one Gmail will send from.
             throw .refusedAddress
         }
-        guard sendable.contains(where: { $0.address.caseInsensitiveCompare(from.address) == .orderedSame }) else {
+        guard sendable.contains(where: { $0.address.caseInsensitiveCompare(from) == .orderedSame }) else {
             throw .refusedAddress
         }
     }
 
     /// The sent message's `From` against the draft's. A failed read-back leaves the check `unchecked`, since the mail
     /// has gone either way.
-    private func readBack(messageID: String, threadID: String?, from: EmailAddress) async -> SentMail {
+    private func readBack(messageID: String, threadID: String?, from: String) async -> SentMail {
         guard let message = try? await client.message(id: messageID, format: .metadata) else {
             return SentMail(messageID: messageID, threadID: threadID ?? "", fromCheck: .unchecked)
         }
         let header = message.payload?.headers?.first { $0.name.caseInsensitiveCompare("From") == .orderedSame }
         let check: SentMail.FromCheck
         if let sentFrom = header.flatMap({ EmailAddressParser.list($0.value).first })?.address {
-            check = sentFrom.caseInsensitiveCompare(from.address) == .orderedSame
+            check = sentFrom.caseInsensitiveCompare(from) == .orderedSame
                 ? .matches : .differs(sentFrom: sentFrom)
         } else {
             check = .unchecked
@@ -224,14 +262,14 @@ struct GmailMailSender: MailSender {
     private enum Outcome {
         /// Gmail doesn't have the mail.
         case notSent(SendError)
-        /// Gmail may have the mail. The error is the one to give if a look-up shows it doesn't.
-        case unknown(SendError)
+        /// Gmail may have the mail.
+        case unknown
     }
 
     private static func outcome(of error: any Error) -> Outcome {
         switch error {
         case let error as URLError:
-            return neverLeft.contains(error.code) ? .notSent(.noConnection) : .unknown(.noConnection)
+            return neverLeft.contains(error.code) ? .notSent(.noConnection) : .unknown
         case let error as AccessTokenError:
             return .notSent(error == .refreshUnavailable ? .noConnection : .needsSignIn)
         case let error as GmailError:
@@ -245,16 +283,16 @@ struct GmailMailSender: MailSender {
                 return .notSent(.tooLarge)
             case .http(403, let reason?) where reason.kind == .missingScope:
                 return .notSent(.needsSignIn)
-            case .http(let status, let reason) where (500..<600).contains(status):
-                return .unknown(.gmailRefused(status: status, reason: reason))
+            case .http(let status, _) where status == 408 || !(400..<500).contains(status):
+                return .unknown
             case .http(let status, let reason):
                 return .notSent(.gmailRefused(status: status, reason: reason))
             case .invalidResponse:
                 // A success that didn't decode: Gmail may have taken the mail.
-                return .unknown(.unconfirmed)
+                return .unknown
             }
         default:
-            return .unknown(.unconfirmed)
+            return .unknown
         }
     }
 
@@ -300,7 +338,7 @@ public final class FakeMailSender: MailSender {
         state.withLock { $0.outcomes += outcomes }
     }
 
-    public func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SentMail {
+    public func send(_ mail: OutgoingMail, threadID: String?) async throws(SendError) -> SendResult {
         guard sendable.contains(where: { $0.caseInsensitiveCompare(mail.from.address) == .orderedSame }) else {
             throw .refusedAddress
         }
@@ -312,7 +350,7 @@ public final class FakeMailSender: MailSender {
             if case .success = result { state.sent.append(Sent(mail: mail, threadID: threadID)) }
             return result
         }
-        return try result.get()
+        return .sent(try result.get())
     }
 }
 #endif

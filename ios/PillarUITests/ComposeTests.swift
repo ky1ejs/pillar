@@ -294,10 +294,8 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
     }
 
-    /// PILLAR-D45, A: offline, Send says the mail needs a connection, sends nothing and keeps the sheet and the
-    /// draft, which survives a relaunch. Back online nothing goes on its own; a new tap sends it once.
     @MainActor
-    func testOfflineSendRefusesKeepsTheDraftAndSendsOnlyOnANewTap() {
+    func testOfflineSendQueuesAndRelaunchSendsExactlyOnce() {
         var app = start(gmail: "offline")
         openCompose(app)
         XCTAssertTrue(fromPicker(app).holds(NSPredicate(format: "value CONTAINS %@", "sam@example.com"), within: 10))
@@ -305,50 +303,22 @@ final class ComposeTests: XCTestCase {
         sendButton(app).tap()
 
         let status = app.staticTexts["compose-status"]
-        XCTAssertTrue(status.appears(within: 15), "No message after the offline send")
-        XCTAssertTrue(status.label.contains("needs a connection"), "Got: \(status.label)")
-        XCTAssertTrue(element(app, "compose-view").exists, "The sheet closed")
-        XCTAssertEqual(app.textFields["compose-subject"].value as? String, "Lunch on Friday")
-        screenshot(app, "compose-no-connection")
-
+        XCTAssertTrue(status.appears(within: 15), "No queued feedback")
+        XCTAssertTrue(status.label.contains("Mail queued"), "Got: \(status.label)")
+        screenshot(app, "compose-queued")
         app.buttons["compose-cancel"].tap()
-        let keep = app.buttons["Keep Draft"]
-        XCTAssertTrue(keep.appears(within: 5), "Cancel didn't offer to keep the draft")
-        keep.tap()
         XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
-        XCTAssertTrue(sends(app, are: 0), "The fake Gmail took a mail while offline")
+        XCTAssertTrue(sends(app, are: 0), "The fake Gmail took mail while offline")
 
-        // A relaunch on the kept store finds the draft.
         SharedApp.quit(app)
         app = SharedApp.launch(auth: "signed-in", gmail: "offline", keepStore: true)
-        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15))
-        XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed")
-        app.buttons["compose-button"].tap()
-        let carryOn = app.buttons["Continue Draft"]
-        XCTAssertTrue(carryOn.appears(within: 5), "The kept draft wasn't offered after the relaunch")
-        XCTAssertTrue(app.staticTexts["Carry on with your unsent mail?"].exists)
-        carryOn.tap()
-        XCTAssertTrue(element(app, "compose-view").appears(within: 10))
-        XCTAssertEqual(app.textFields["compose-subject"].value as? String, "Lunch on Friday")
-        app.buttons["compose-cancel"].tap()
-        app.buttons["Keep Draft"].tap()
-        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
-
-        // Online: nothing is sent until Send is tapped again, then exactly once.
-        app = SharedApp.start(auth: "signed-in", gmail: "fixture", keepStore: true)
-        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15))
+        XCTAssertTrue(element(app, "outgoing-mail-status").appears(within: 15))
         XCTAssertTrue(sends(app, are: 0))
-        RunLoop.current.run(until: Date().addingTimeInterval(2))
-        XCTAssertTrue(sends(app, are: 0, within: 0), "The draft was sent without a tap")
-        app.buttons["compose-button"].tap()
-        XCTAssertTrue(app.buttons["Continue Draft"].appears(within: 5))
-        app.buttons["Continue Draft"].tap()
-        let send = app.buttons["compose-send"]
-        XCTAssertTrue(send.appears(within: 10))
-        send.tap()
-        XCTAssertTrue(element(app, "compose-view").disappears(within: 15), "The sheet didn't close after the send")
-        XCTAssertTrue(sends(app, are: 1), "The fake Gmail didn't take exactly one mail")
-        RunLoop.current.run(until: Date().addingTimeInterval(2))
-        XCTAssertTrue(sends(app, are: 1, within: 0), "The mail was sent again")
+
+        app = SharedApp.start(auth: "signed-in", service: "unreachable", gmail: "fixture", keepStore: true)
+        XCTAssertTrue(sends(app, are: 1), "Reconnect didn't deliver queued mail")
+        XCTAssertTrue(element(app, "outgoing-mail-status").disappears(within: 15))
+        app.swipeDown()
+        XCTAssertTrue(sends(app, are: 1), "A further refresh sent the mail again")
     }
 }

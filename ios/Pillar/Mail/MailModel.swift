@@ -84,6 +84,8 @@ final class MailModel {
     private(set) var hasSynced: Bool
     private(set) var syncsRunning = 0
 
+    private var outgoingActivity: [MailStore.OutgoingOutcome] = []
+    @ObservationIgnored private var outgoingObservation: AnyDatabaseCancellable?
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
     /// The compose sheet's model made last, which sign-out closes so a photo still loading in it keeps nothing.
@@ -109,6 +111,10 @@ final class MailModel {
             in: store.reader, scheduling: .immediate,
             onError: { [log] error in log.error("inbox observation failed: \(String(describing: error), privacy: .public)") },
             onChange: { [weak self] threads in self?.threads = threads })
+        outgoingObservation = MailStore.outgoingActivity.start(
+            in: store.reader, scheduling: .immediate,
+            onError: { [log] _ in log.error("outgoing mail observation failed") },
+            onChange: { [weak self] activity in self?.outgoingActivity = activity })
     }
 
     #if DEBUG
@@ -191,6 +197,23 @@ final class MailModel {
     var syncNote: String? {
         if case .failed = content { return nil }
         return syncError
+    }
+
+    var outgoingNotes: [String] {
+        var notes: [String] = []
+        if outgoingActivity.contains(.queued) {
+            notes.append("Mail queued until Gmail is reachable.")
+        }
+        if outgoingActivity.contains(.pending) {
+            notes.append("Some mail is awaiting confirmation. Check Sent in Gmail if it stays here.")
+        }
+        if outgoingActivity.contains(.replayRefused) {
+            notes.append("Pillar couldn’t send some queued mail. The messages are saved on this device.")
+        }
+        if outgoingActivity.contains(.deliveredFromAnother) {
+            notes.append("Gmail sent queued mail from another address. Check Sent in Gmail.")
+        }
+        return notes
     }
 
     var content: Content {
@@ -387,6 +410,8 @@ final class ThreadModel {
     let opener: AttachmentOpener
     private(set) var messages: [ThreadMessage] = []
     private(set) var fetchState = Fetch.idle
+    private var outgoingActivity: [MailStore.OutgoingOutcome] = []
+    @ObservationIgnored private var outgoingObservation: AnyDatabaseCancellable?
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private let store: MailStore
     @ObservationIgnored private let fetcher: (any ThreadFetching)?

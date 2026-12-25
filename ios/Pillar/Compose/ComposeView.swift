@@ -264,7 +264,7 @@ struct ComposeView: View {
     }
 
     @ViewBuilder private var leadingButton: some View {
-        if case .sentFromAnother = model.status {
+        if model.status == .queued || model.isSentFromAnother {
             Button("Done", action: close)
                 .accessibilityIdentifier(ID.cancel)
         } else {

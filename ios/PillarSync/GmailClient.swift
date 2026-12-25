@@ -162,20 +162,23 @@ public struct GmailClient: Sendable {
     /// `messages.send`: sends `raw`, a whole RFC 5322 message in base64url, into thread `threadID` when given.
     /// Returns the sent message's id and thread. Never retried after a 5xx or a network error, which leave unknown
     /// whether Gmail took the mail.
-    func send(raw: String, threadID: String?) async throws -> GmailSentMessage {
+    func send(
+        raw: String, threadID: String?, beforeDispatch: (@Sendable () throws -> Void)? = nil
+    ) async throws -> GmailSentMessage {
         var body: [String: String] = ["raw": raw]
         if let threadID { body["threadId"] = threadID }
         return try await call(
-            "messages/send", method: "POST", body: try JSONEncoder().encode(body), retrying: .refusalsOnly)
+            "messages/send", method: "POST", body: try JSONEncoder().encode(body), retrying: .refusalsOnly,
+            beforeDispatch: beforeDispatch)
     }
 
     /// `messages.list` with Gmail search query `query`, such as `rfc822msgid:<id>`: the first page of matches, at most
     /// `maxResults`.
-    func messages(matching query: String, maxResults: Int = 10) async throws -> [GmailRef] {
+    func messages(matching query: String, maxResults: Int = 10, labelID: String? = nil) async throws -> [GmailRef] {
         let list: GmailMessageList = try await get("messages", [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "maxResults", value: String(maxResults)),
-        ])
+        ] + (labelID.map { [URLQueryItem(name: "labelIds", value: $0)] } ?? []))
         return list.messages ?? []
     }
 
@@ -206,9 +209,11 @@ public struct GmailClient: Sendable {
     }
 
     private func call<Response: Decodable>(
-        _ path: String, _ query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil, retrying: Retrying
+        _ path: String, _ query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
+        retrying: Retrying, beforeDispatch: (@Sendable () throws -> Void)? = nil
     ) async throws -> Response {
-        let data = try await request(path, query, method: method, body: body, retrying: retrying)
+        let data = try await request(
+            path, query, method: method, body: body, retrying: retrying, beforeDispatch: beforeDispatch)
         do {
             return try JSONDecoder().decode(Response.self, from: data)
         } catch {
@@ -217,7 +222,8 @@ public struct GmailClient: Sendable {
     }
 
     private func request(
-        _ path: String, _ query: [URLQueryItem] = [], method: String, body: Data?, retrying: Retrying
+        _ path: String, _ query: [URLQueryItem] = [], method: String, body: Data?,
+        retrying: Retrying, beforeDispatch: (@Sendable () throws -> Void)? = nil
     ) async throws -> Data {
         var url = baseURL.appending(path: path)
         if !query.isEmpty { url.append(queryItems: query) }
@@ -241,6 +247,7 @@ public struct GmailClient: Sendable {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             }
 
+            try beforeDispatch?()
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw GmailError.invalidResponse }
             switch http.statusCode {

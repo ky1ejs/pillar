@@ -14,8 +14,6 @@ import UniformTypeIdentifiers
 /// A forward starts with the original's attachments, as parts of the stored message. Their bytes are fetched
 /// through the attachment cache when Send is tapped, each row showing its progress, and kept beside the draft from
 /// then on (decision 0067).
-///
-/// A send still needs a connection while reconnect replay is being built (decision 0081).
 @Observable @MainActor
 final class ComposeModel: Identifiable {
     enum Status: Equatable {
@@ -28,6 +26,8 @@ final class ComposeModel: Identifiable {
         /// A send's outcome is unknown, or the app was killed while one was out: Gmail may have the mail, so this draft
         /// is never sent again.
         case unconfirmed
+        /// The immutable message is stored for automatic delivery on reconnect.
+        case queued
         /// Sent, but Gmail used another From than the one picked (FR-23). The sheet stays to say so.
         case sentFromAnother(String)
         /// Sent, From as picked. The sheet closes.
@@ -126,8 +126,9 @@ final class ComposeModel: Identifiable {
         body = draft.body
         attachments = draft.attachments
         switch try? store.outgoingOutcome(draftID: draft.id) {
-        case .delivered: status = .sent
+        case .delivered, .deliveredFromAnother: status = .sent
         case .refused: status = .editing
+        case .queued, .replayRefused: status = .queued
         case .pending: status = .unconfirmed
         case nil: status = draft.unconfirmed ? .unconfirmed : .editing
         }
@@ -204,6 +205,11 @@ final class ComposeModel: Identifiable {
     /// What the keep-or-discard dialog says while a photo loads, as Keep Draft stops the load.
     var keepDraftNote: String? { loadingPhotos.isEmpty ? nil : "A photo is still loading and won't be kept." }
 
+    var isSentFromAnother: Bool {
+        if case .sentFromAnother = status { return true }
+        return false
+    }
+
     var isSending: Bool { status == .sending }
 
     /// Whether the fields can still change: not while sending, and not once the mail has gone or may have.
@@ -211,7 +217,7 @@ final class ComposeModel: Identifiable {
         guard !isClosed else { return false }
         return switch status {
         case .editing, .failed: true
-        case .sending, .unconfirmed, .sentFromAnother, .sent: false
+        case .sending, .unconfirmed, .queued, .sentFromAnother, .sent: false
         }
     }
 
@@ -227,6 +233,7 @@ final class ComposeModel: Identifiable {
         case .editing, .sending, .sent: nil
         case .failed(let message): message
         case .unconfirmed: Self.message(for: .unconfirmed)
+        case .queued: "Mail queued. Pillar will send it when Gmail is reachable."
         case .sentFromAnother(let message): message
         }
     }
@@ -418,14 +425,19 @@ final class ComposeModel: Identifiable {
             subject: subject, body: body, attachments: files,
             inReplyTo: threading?.inReplyTo, references: threading?.references ?? [])
         do {
-            let sent = try await sender.send(mail, threadID: threading?.threadID)
+            let result = try await sender.send(mail, threadID: threading?.threadID)
             guard !isClosed else { return }
             drafts.delete(id: id)
             drafts.recoverOutgoingSends(in: store)
-            if case .differs(let sentFrom) = sent.fromCheck {
-                status = .sentFromAnother(Self.fromMismatchMessage(picked: picked.address, sentFrom: sentFrom))
-            } else {
-                status = .sent
+            switch result {
+            case .queued:
+                status = .queued
+            case .sent(let sent):
+                if case .differs(let sentFrom) = sent.fromCheck {
+                    status = .sentFromAnother(Self.fromMismatchMessage(picked: picked.address, sentFrom: sentFrom))
+                } else {
+                    status = .sent
+                }
             }
         } catch .unconfirmed {
             guard !isClosed else { return }

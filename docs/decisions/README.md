@@ -87,8 +87,9 @@ Each record cites its source. A "Reopen if" condition marked "(proposed)" is the
 | [0078](0078-redecode-skips-permanent-message-failures.md) | Redecode skips permanent per-message failures while transient failures and cancellation keep the batch owed (partly supersedes 0064) | 2026-12-24 |
 | [0079](0079-inbox-keeps-its-navigation-bar-expanded.md) | The inbox keeps its navigation bar expanded to preserve the scroll position on opening a thread (extends 0074) | 2026-12-24 |
 | [0080](0080-inbox-and-thread-share-inline-navigation-titles.md) | Inbox and thread use inline navigation titles so iOS does not move the visible inbox while it opens a thread (extends 0079) | 2026-12-24 |
-| [0081](0081-store-an-immutable-outgoing-message-before-dispatch.md) | Store the full outgoing message and its identity before dispatch (supersedes 0057) | 2026-12-24 |
+| [0081](0081-store-an-immutable-outgoing-message-before-dispatch.md) | Store the full outgoing message and its identity before dispatch (supersedes 0057, extended by 0088) | 2026-12-24 |
 | [0082](0082-archive-replay-keeps-retry-state-with-the-intent.md) | Archive replay persists backoff and parked state, and the inbox offers a retry after a permanent refusal (PILLAR-162) | 2026-12-24 |
 | [0083](0083-replay-trash-and-label-edits-by-message.md) | Target explicit messages for trash and label replay, preserving replies and cancelling unsent inverses (PILLAR-163) | 2026-12-24 |
 | [0085](0085-inbox-swipes-keep-the-touched-thread.md) | A swipe uses the existing inbox row touch recognizer to keep the thread it started on while sync reorders the inbox (PILLAR-164) | 2026-12-24 |
+| [0088](0088-queue-unsent-mail-and-reconcile-uncertain-delivery.md) | Queue definitely unsent mail for Gmail replay and use Sent receipts to reconcile ambiguous attempts (extends 0081) | 2026-12-25 |
 | [0089](0089-inbox-swipe-commit-follows-release-distance.md) | Inbox swipe commitment follows the release distance at 40% of the row width, and the departure animation runs independently of the durable queue (PILLAR-214, extends 0085) | 2026-12-25 |

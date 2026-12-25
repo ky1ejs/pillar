@@ -311,6 +311,14 @@ enum Schema {
             }
         }
 
+        migrator.registerMigration("v17: queued send address") { db in
+            try db.alter(table: Table.outgoingSend) { t in
+                t.add(column: "fromAddress", .text)
+            }
+            // Older builds could mark an ambiguous attempt refused after a search miss.
+            try db.execute(sql: "UPDATE \(Table.outgoingSend) SET outcome = 0 WHERE outcome = 1")
+        }
+
         return migrator
     }
 }
