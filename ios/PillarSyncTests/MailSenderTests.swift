@@ -33,6 +33,10 @@ struct MailSenderTests {
             attachments: attachments, inReplyTo: inReplyTo, references: inReplyTo.map { [$0] } ?? [])
     }
 
+    private static func outgoingMIME(in store: MailStore) throws -> Data? {
+        try store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") }
+    }
+
     static func sender(
         _ gmail: FakeGmail, store: MailStore? = nil, tokens: any AccessTokenProvider = FixedToken()
     ) throws -> any MailSender {
@@ -73,7 +77,7 @@ struct MailSenderTests {
         guard case .sent(let sent) = result else { Issue.record("Expected Gmail receipt"); return }
 
         #expect(try store.outgoingOutcome(draftID: mail.draftID) == .delivered)
-        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == Data())
+        #expect(try Self.outgoingMIME(in: store) == Data())
         try store.removeSettledOutgoingSends(keeping: nil)
         #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
         #expect(sent == SentMail(messageID: "sent-1", threadID: "t-sent-1", fromCheck: .matches))
@@ -240,7 +244,7 @@ struct MailSenderTests {
         #expect(gmail.calls.isEmpty && gmail.received.isEmpty)
 
         let store = try MailStore(url: url)
-        let raw = try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") }
+        let raw = try Self.outgoingMIME(in: store)
         gmail.goOnline()
         let sender = GmailMailSender(client: gmail.client(), store: store)
         async let first: Void = sender.replay()
@@ -260,14 +264,14 @@ struct MailSenderTests {
         let store = try Self.store()
         let sender = GmailMailSender(client: gmail.client(), store: store)
         #expect(try await sender.send(Self.mail(), threadID: nil) == .queued)
-        let raw = try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") }
+        let raw = try Self.outgoingMIME(in: store)
 
         gmail.goOnline()
         gmail.fail("messages/send", with: [400])
         await sender.replay()
         await sender.replay()
         #expect(try store.outgoingOutcome(draftID: Self.draftID) == .replayRefused)
-        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == raw)
+        #expect(try Self.outgoingMIME(in: store) == raw)
         #expect(gmail.calls.map(\.path) == ["messages", "messages/send"])
         #expect(gmail.received.isEmpty)
     }
