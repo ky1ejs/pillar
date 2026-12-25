@@ -549,4 +549,132 @@ struct ComposeModelTests {
         #expect(draft == Draft(id: id, to: "ada@example.com", subject: "Hi"))
         #expect(draft.kind == nil && draft.threading == nil)
     }
+    // MARK: Cc and Bcc (the Focus layout, decision 0090)
+
+    /// A new mail shows To, the subject and the message, with Cc and Bcc closed and the control reading "Cc/Bcc". A
+    /// tap opens both rows; they close again once both are empty and neither has the cursor, and not before.
+    @Test func ccAndBccOpenOnATapAndCloseOnceEmptyWithoutTheCursor() throws {
+        let model = try model()
+        #expect(!model.showsCopyFields)
+        #expect([ComposeModel.Field.to, .subject, .body].allSatisfy(model.isShown))
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc))
+        #expect(model.copyIndicator == "Cc/Bcc")
+
+        model.toggleCopyFields()
+        #expect(model.isShown(.cc) && model.isShown(.bcc))
+        model.focusMoved(to: .cc)
+        model.focusMoved(to: .bcc)
+        #expect(model.isShown(.cc) && model.isShown(.bcc), "The rows closed while one had the cursor")
+        model.focusMoved(to: .subject)
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc), "Empty rows stayed open with the cursor elsewhere")
+
+        // With an address in one, moving the cursor away leaves them open; a second tap closes them.
+        model.toggleCopyFields()
+        model.cc = "cleo@example.com"
+        model.focusMoved(to: .body)
+        #expect(model.isShown(.cc) && model.isShown(.bcc))
+        model.focusMoved(to: nil)
+        #expect(model.isShown(.cc))
+        model.toggleCopyFields()
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc))
+        #expect(model.copyIndicator == "Cc 1")
+        #expect(model.cc == "cleo@example.com", "Closing the rows changed what they hold")
+    }
+
+    /// The control reads which of Cc and Bcc hold addresses and how many.
+    @Test func theCcBccIndicatorReadsWhichHoldAddressesAndHowMany() throws {
+        let model = try model()
+        model.cc = "cleo@example.com, dev@example.com"
+        #expect(model.copyIndicator == "Cc 2")
+        model.bcc = "eli@example.com"
+        #expect(model.copyIndicator == "Cc 2, Bcc 1")
+        model.cc = ""
+        #expect(model.copyIndicator == "Bcc 1")
+        model.bcc = "  "
+        #expect(model.copyIndicator == "Cc/Bcc", "Spaces count as an address")
+    }
+
+    /// A kept draft with Cc and Bcc filled opens with the rows closed, the control saying what they hold.
+    @Test func aDraftWithCcAndBccOpensClosedAndSaysWhatTheyHold() throws {
+        let draft = Draft(id: UUID(), to: "ada@example.com", cc: "cleo@example.com", bcc: "dev@example.com")
+        let model = try model(draft: draft)
+        #expect(!model.showsCopyFields)
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc))
+        #expect(model.copyIndicator == "Cc 1, Bcc 1")
+    }
+
+    /// A field with an entry that isn't an address shows whatever the control says, so its "Not an address" line is
+    /// never hidden; the other stays closed.
+    @Test func aFieldWithAnEntryThatIsNotAnAddressIsNeverHidden() throws {
+        let model = try model()
+        model.bcc = "dev@"
+        #expect(model.isShown(.bcc), "A Bcc with an entry that isn't an address is hidden")
+        #expect(!model.isShown(.cc))
+        model.toggleCopyFields()
+        model.toggleCopyFields()
+        model.focusMoved(to: .body)
+        #expect(model.isShown(.bcc), "Closing the rows hid the Bcc with an entry that isn't an address")
+        model.bcc = "dev@example.com"
+        #expect(!model.isShown(.bcc), "A valid Bcc stays shown with the rows closed")
+        #expect(model.copyIndicator == "Bcc 1")
+    }
+
+    /// A row shown only for an entry that isn't an address stays while the cursor is in it, as that entry is
+    /// corrected or cleared, and hides once the cursor leaves it empty.
+    @Test func aRowShownForAnInvalidEntryStaysWhileItHasTheCursor() throws {
+        let model = try model()
+        model.bcc = "dev@"
+        model.focusMoved(to: .bcc)
+        model.bcc = "dev@example.com"
+        #expect(model.isShown(.bcc), "Correcting the entry hid the Bcc with the cursor in it")
+        model.bcc = ""
+        #expect(model.isShown(.bcc), "Clearing the entry hid the Bcc with the cursor in it")
+        model.focusMoved(to: .body)
+        #expect(!model.isShown(.bcc), "The empty Bcc stayed with the cursor elsewhere")
+        #expect(!model.isShown(.cc))
+    }
+
+    /// A row with the cursor is never hidden, however the rows close: here the Cc/Bcc control closes them while the
+    /// cursor is already in a Bcc with an entry that isn't an address, so the cursor doesn't move. Correcting or
+    /// clearing that entry keeps the row; it hides once the cursor leaves.
+    @Test func aRowWithTheCursorStaysWhenTheControlClosesTheRowsAroundIt() throws {
+        let model = try model()
+        model.toggleCopyFields()
+        model.focusMoved(to: .bcc)
+        model.bcc = "dev@"
+        model.toggleCopyFields()
+        #expect(model.staysWithoutCursor(.bcc), "The control would move the cursor out of the invalid Bcc")
+        #expect(!model.isShown(.cc), "The control left the empty Cc open")
+        model.bcc = "dev@example.com"
+        #expect(model.isShown(.bcc), "Correcting the entry hid the Bcc with the cursor in it")
+        model.bcc = ""
+        #expect(model.isShown(.bcc), "Clearing the entry hid the Bcc with the cursor in it")
+        model.focusMoved(to: .subject)
+        #expect(!model.isShown(.bcc) && !model.isShown(.cc), "The empty Bcc stayed with the cursor elsewhere")
+    }
+
+    /// A valid Cc with the cursor still closes with the control: the sheet moves the cursor out of it, as
+    /// `staysWithoutCursor(_:)` is false, and the row hides once the cursor has moved.
+    @Test func theControlClosesAValidCcWithTheCursor() throws {
+        let model = try model()
+        model.toggleCopyFields()
+        model.focusMoved(to: .cc)
+        model.cc = "cleo@example.com"
+        model.toggleCopyFields()
+        #expect(!model.staysWithoutCursor(.cc) && !model.staysWithoutCursor(.bcc))
+        #expect(model.isShown(.cc), "The Cc row went before the cursor left it")
+        model.focusMoved(to: .to)
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc))
+        #expect(model.copyIndicator == "Cc 1")
+    }
+
+    /// While the sheet can't be edited the Cc/Bcc control can't be tapped, so a filled Cc or Bcc shows read-only, as
+    /// for a kept draft that opens unconfirmed; an empty one stays closed.
+    @Test func aFilledCcShowsWhileTheSheetCanNotBeEdited() throws {
+        let draft = Draft(id: UUID(), to: "ada@example.com", cc: "cleo@example.com", subject: "Hi", unconfirmed: true)
+        let model = try model(draft: draft)
+        #expect(!model.isEditable && !model.showsCopyFields)
+        #expect(model.isShown(.cc), "The filled Cc is hidden with no way to open it")
+        #expect(!model.isShown(.bcc), "The empty Bcc shows")
+    }
 }
