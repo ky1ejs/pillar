@@ -28,7 +28,7 @@ LABELS="service ios ci"
 # The mapping from paths to targets, in one place. A path selects the targets its first matching pattern lists.
 # A file under scripts/ that no pattern names selects both targets (it may be something a target's tests run, and
 # nobody has said which), so a new script is tested everywhere until it is mapped here. Any other path no pattern
-# matches, such as docs, selects none.
+# matches, such as most of docs/, selects none.
 targets_for() {
   case "$1" in
     # One side's half of api/ (decision 0092). The Go tools module (oapi-codegen and deadcode), the settings of the
@@ -43,9 +43,10 @@ targets_for() {
     # files in either target are checked out. The dead code check, which checks both targets.
     api/* | scripts/generate-api | scripts/ci-changed | .github/workflows/ci.yml | .tool-versions | .gitattributes | scripts/dead-code)
       echo "service ios" ;;
-    # The service and its scripts. scripts/test-dead-code needs Go, so the dead-code-service job is the one that
-    # runs it, for the app's half of the check too. image.yml selects nothing: it only publishes from main.
-    service/* | scripts/test-service | scripts/build | scripts/test-dead-code)
+    # The service and its scripts, and docs/service.md, whose rule examples the service's TestDocsExamples reads.
+    # scripts/test-dead-code needs Go, so the dead-code-service job is the one that runs it, for the app's half of the
+    # check too. image.yml selects nothing: it only publishes from main.
+    service/* | docs/service.md | scripts/test-service | scripts/build | scripts/test-dead-code)
       echo "service" ;;
     # The app, its scripts, its Xcode release, and the workflow that chooses where its macOS jobs run (decision 0050).
     # apple-project doesn't use this mapping: it reads every workflow and files anywhere in the repo, so it runs on

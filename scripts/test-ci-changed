@@ -49,7 +49,7 @@ expect() {
   pass "$name selects ${want:-nothing}"
 }
 
-expect "a docs-only change" "" "$BASE" "$(change README.md docs/service.md)"
+expect "a docs-only change" "" "$BASE" "$(change README.md docs/approvals.md)"
 expect "a service/ change" "service" "$BASE" "$(change service/main.go)"
 expect "a new file in service/" "service" "$BASE" "$(change service/internal/new.go)"
 expect "a change to scripts/test-service" "service" "$BASE" "$(change scripts/test-service)"
@@ -78,6 +78,7 @@ scripts/ci-changed|service ios
 .tool-versions|service ios
 .gitattributes|service ios
 service/main.go|service
+docs/service.md|service
 scripts/test-service|service
 scripts/build|service
 scripts/dead-code|service ios
@@ -149,7 +150,8 @@ expect_both "a contract change with its generated code" "service ios" "service i
 expect_both "a change to the app's generator settings" "ios" "ios" api/swift/openapi-generator-config.yaml
 expect_both "a service-only change" "service" "service" service/main.go
 expect_both "an app-only change" "ios" "ios" ios/App.swift
-expect_both "a docs-only change" "" "" docs/service.md README.md
+expect_both "a docs-only change" "" "" docs/approvals.md README.md
+expect_both "a change to the service's doc, which its tests read" "service" "" docs/service.md
 expect_both "a change to CI's workflow" "service ios" "ci" .github/workflows/ci.yml
 expect_both "a change to another workflow" "" "ci" .github/workflows/testflight.yml
 expect_both "a change to a script both targets use" "service ios" "" scripts/generate-api

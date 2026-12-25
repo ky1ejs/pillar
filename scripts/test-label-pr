@@ -78,7 +78,7 @@ pull service/main.go
 expect "a service change that has its label" $'service\nbug' ""
 pull ios/App.swift .github/workflows/ci.yml
 expect "an app and a workflow change" "service" "-service +ios +ci"
-pull docs/service.md
+pull docs/approvals.md
 expect "a docs-only change" $'ios-later\nenhancement' ""
 
 # Main moved on with an app change after the pull request branched: only the pull request's own files count.
