@@ -78,7 +78,7 @@ Each requirement states an observable check. Source is the decision record's mus
 | --- | --- | --- |
 | FR-17 | Swipe one way archives, the other deletes, "triggering on the first try". Check: a scripted UI test of swipes passes every run; Kyle confirms on a device. | MH-3 |
 | FR-18 | Tapping a row opens that row's mail, never another. Check: tap during a sync; the opened thread id equals the tapped row's id. | CMP, 28 Nov |
-| FR-19 | Bulk triage sends one `messages.batchModify` per action for up to 1,000 ids. Check: archive 250 threads; other clients show it within the NFR-3 target. | DR |
+| FR-19 | Bulk triage sends one `messages.batchModify` for each compatible label change of up to 1,000 message IDs. A new reply can split bulk Trash into two batches: Trash for eligible originals and Archive for originals in the thread with the protected reply (PILLAR-D82 A). Check both payloads and that the reply stays in the inbox. Archive 250 threads and verify other clients show it within the NFR-3 target. | DR |
 | FR-20 | Mail is shown as threads. Check: a reply appears inside its thread, not as a new row. | MH-5 |
 
 ### Aliases and compose

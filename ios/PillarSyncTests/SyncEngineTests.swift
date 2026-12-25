@@ -156,6 +156,24 @@ struct SyncEngineTests {
         if newerReply { #expect(labels["new-reply"] == [Label.inboxID, Label.unreadID]) }
     }
 
+    @Test func bulkTrashSendsOneBatchPerCompatibleLabelChangeWhenAReplyArrives() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        gmail.add("new-reply", thread: "t1", minutes: 60)
+        gmail.clearCalls()
+
+        try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: .trash)
+        await engine.waitForArchiveDelivery()
+
+        let batches = gmail.calls.filter { $0.path == "messages/batchModify" }
+        try #require(batches.count == 2)
+        try expectBatch(batches[0], ids: ["m2"], adding: [Label.trashID], removing: [Label.inboxID])
+        try expectBatch(batches[1], ids: ["m1", "m1b"], adding: [], removing: [Label.inboxID])
+        #expect(!gmail.calls.contains { $0.path.hasSuffix("/trash") })
+        #expect(gmail.labels(inThread: "t1")["new-reply"] == [Label.inboxID, Label.unreadID])
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
     @Test func bulkTrashReplayPreservesNewerRepliesAndSettlesOnlySuccessfulReceipts() async throws {
         let (gmail, store, _) = setUp()
         let clock = Mutex(Date(timeIntervalSince1970: 100))
@@ -220,7 +238,12 @@ struct SyncEngineTests {
     private func expectBatch(_ gmail: FakeGmail, ids: Set<String>, adding: [String], removing: [String]) throws {
         let calls = gmail.calls.filter { $0.path == "messages/batchModify" }
         try #require(calls.count == 1)
-        let data = try #require(calls.first?.body)
+        try expectBatch(calls[0], ids: ids, adding: adding, removing: removing)
+    }
+
+    private func expectBatch(_ call: FakeGmail.Call, ids: Set<String>, adding: [String], removing: [String]) throws {
+        #expect(call.method == "POST")
+        let data = try #require(call.body)
         let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let sent = try #require(body["ids"] as? [String])
         #expect(sent.count == ids.count)
