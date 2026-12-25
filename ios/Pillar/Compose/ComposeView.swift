@@ -329,10 +329,8 @@ struct ComposeView: View {
     @ViewBuilder private var fromControl: some View {
         Group {
             switch model.fromChoice {
-            case .none:
-                fromText("No address yet")
-            case .single(let address):
-                fromText(address.address)
+            case .none, .single:
+                fromText(model.fromText)
             case .menu(let addresses):
                 Menu {
                     Picker("From", selection: $model.from) {
@@ -343,7 +341,7 @@ struct ComposeView: View {
                     .pickerStyle(.inline)
                 } label: {
                     HStack(spacing: 4) {
-                        fromText(model.from ?? "")
+                        fromText(model.fromText)
                         Image(systemName: "chevron.down")
                             .font(.footnote.weight(.semibold))
                     }
@@ -352,18 +350,9 @@ struct ComposeView: View {
             }
         }
         .accessibilityLabel("From")
-        .accessibilityValue(fromValue)
+        .accessibilityValue(model.fromText)
         .accessibilityIdentifier(ID.from)
         .redactedMail()
-    }
-
-    /// What VoiceOver reads as the address: the picked one, or that there is none.
-    private var fromValue: String {
-        switch model.fromChoice {
-        case .none: "No address yet"
-        case .single(let address): address.address
-        case .menu: model.from ?? ""
-        }
     }
 
     private func fromText(_ text: String) -> some View {

@@ -167,6 +167,16 @@ final class ComposeModel: Identifiable {
         }
     }
 
+    /// What the bar shows for the sending address, and what VoiceOver reads as its value: the picked address, the only
+    /// one, or that there is none.
+    var fromText: String {
+        switch fromChoice {
+        case .none: "No address yet"
+        case .single(let address): address.address
+        case .menu: from ?? ""
+        }
+    }
+
     /// How an address shows in the From menu: `Name <address>`, or the address alone.
     static func label(_ address: SendAsAddress) -> String {
         let name = address.displayName.trimmingCharacters(in: .whitespaces)

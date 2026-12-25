@@ -37,6 +37,9 @@ struct ComposeModelTests {
         #expect(model.addresses == [ComposeFixture.primary, ComposeFixture.alias])
         #expect(model.fromChoice == .menu([ComposeFixture.primary, ComposeFixture.alias]))
         #expect(model.from == "sam@example.com")
+        #expect(model.fromText == "sam@example.com")
+        model.from = "sam.alias@example.com"
+        #expect(model.fromText == "sam.alias@example.com")
         #expect(ComposeModel.label(ComposeFixture.alias) == "Sam at Work <sam.alias@example.com>")
 
         fill(model)
@@ -50,6 +53,7 @@ struct ComposeModelTests {
     @Test func fr21OneAddressShowsWithoutAMenu() throws {
         let model = try model(store: ComposeFixture.store([ComposeFixture.primary, ComposeFixture.pending]))
         #expect(model.fromChoice == .single(ComposeFixture.primary))
+        #expect(model.fromText == "sam@example.com")
         #expect(model.from == "sam@example.com")
     }
 
@@ -68,6 +72,7 @@ struct ComposeModelTests {
         let model = try model(store: store)
         fill(model)
         #expect(model.fromChoice == .none)
+        #expect(model.fromText == "No address yet")
         #expect(!model.canSend)
 
         try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
