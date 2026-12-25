@@ -34,47 +34,50 @@ private actor FixtureSnoozeService: SnoozeService {
 @Suite(.timeLimit(.minutes(1)))
 struct SnoozeTests {
     @Test func offlineIntentSurvivesReopeningTheStoreAndIgnoresStaleGmailData() async throws {
-        let gmail = FakeGmail()
-        gmail.add("m1", thread: "t1", minutes: 1)
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appending(path: "mail.sqlite")
-        let service = FixtureSnoozeService()
-        let returnAt = Date(timeIntervalSince1970: 1_790_000_000)
-        gmail.goOffline(paths: ["threads/t1/modify"])
+        // GRDB's pool can hand a connection back at the test's priority. Match the app's store callers.
+        try await Task.detached(priority: .userInitiated) {
+            let gmail = FakeGmail()
+            gmail.add("m1", thread: "t1", minutes: 1)
+            let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let url = directory.appending(path: "mail.sqlite")
+            let service = FixtureSnoozeService()
+            let returnAt = Date(timeIntervalSince1970: 1_790_000_000)
+            gmail.goOffline(paths: ["threads/t1/modify"])
 
-        do {
-            let store = try MailStore(url: url)
-            let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
-                                    archiveNow: { returnAt.addingTimeInterval(-60) }, snoozeService: service)
-            try await engine.sync()
-            try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: returnAt)
-            try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: returnAt)
-            await engine.waitForArchiveDelivery()
-            let edits = try store.pendingArchives(accountID: "fixture")
-            #expect(edits.count == 1)
-            #expect(edits.first?.retryAt != nil)
-            #expect(await service.requests.isEmpty)
-            try await engine.sync()
-            #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == true)
-            #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
-            await engine.cancel()
-        }
+            do {
+                let store = try MailStore(url: url)
+                let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                        archiveNow: { returnAt.addingTimeInterval(-60) }, snoozeService: service)
+                try await engine.sync()
+                try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: returnAt)
+                try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: returnAt)
+                await engine.waitForArchiveDelivery()
+                let edits = try store.pendingArchives(accountID: "fixture")
+                #expect(edits.count == 1)
+                #expect(edits.first?.retryAt != nil)
+                #expect(await service.requests.isEmpty)
+                try await engine.sync()
+                #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == true)
+                #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
+                await engine.cancel()
+            }
 
-        gmail.goOnline()
-        let reopened = try MailStore(url: url)
-        let restarted = SyncEngine(client: gmail.client(), store: reopened, accountID: { "fixture" },
-                                   archiveNow: { returnAt.addingTimeInterval(600) }, snoozeService: service)
-        let observation = MailStore.snoozeReturnTime(threadID: "t1", accountID: "fixture")
-        var times = observation.values(in: reopened.reader).makeAsyncIterator()
-        #expect(try await times.next() == .some(returnAt))
-        try await restarted.sync()
-        await restarted.waitForArchiveDelivery()
-        await restarted.waitForSnoozeDelivery()
-        #expect(await service.requests == [.init(threadID: "t1", returnAt: returnAt)])
-        #expect(try reopened.snoozeServiceIntents(accountID: "fixture").first?.serviceDelivered == true)
-        await restarted.cancel()
+            gmail.goOnline()
+            let reopened = try MailStore(url: url)
+            let restarted = SyncEngine(client: gmail.client(), store: reopened, accountID: { "fixture" },
+                                       archiveNow: { returnAt.addingTimeInterval(600) }, snoozeService: service)
+            let observation = MailStore.snoozeReturnTime(threadID: "t1", accountID: "fixture")
+            var times = observation.values(in: reopened.reader).makeAsyncIterator()
+            #expect(try await times.next() == .some(returnAt))
+            try await restarted.sync()
+            await restarted.waitForArchiveDelivery()
+            await restarted.waitForSnoozeDelivery()
+            #expect(await service.requests == [.init(threadID: "t1", returnAt: returnAt)])
+            #expect(try reopened.snoozeServiceIntents(accountID: "fixture").first?.serviceDelivered == true)
+            await restarted.cancel()
+        }.value
     }
 
     @Test func retriesServiceIndependentlyAndRestoresInboxOnCancellation() async throws {
