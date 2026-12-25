@@ -108,7 +108,7 @@ struct MigrationTests {
             #expect(try db.tableExists(RecipientIndex.table))
             #expect(try db.tableExists(RecipientIndex.nameTable))
             #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientIndexFill") == 1)
-            let snooze = try #require(Row.fetchOne(db, sql: "SELECT * FROM snooze WHERE editId = 'edit-1'"))
+            let snooze = try #require(try Row.fetchOne(db, sql: "SELECT * FROM snooze WHERE editId = 'edit-1'"))
             #expect((snooze["returnAt"] as Double) == 1_900_000_000)
             #expect(snooze["refreshOwed"] as Bool)
             #expect(!(snooze["keepAfterRefresh"] as Bool))
