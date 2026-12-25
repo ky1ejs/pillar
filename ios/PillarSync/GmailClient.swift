@@ -1,4 +1,5 @@
 import Foundation
+import PillarStore
 
 /// What a Gmail call can fail with, besides a `URLError` from the network and `AccessTokenError.refreshUnavailable`
 /// from the token provider, which pass through.
@@ -80,6 +81,37 @@ public struct GmailClient: Sendable {
     public func labels() async throws -> [GmailLabel] {
         let list: GmailLabelList = try await get("labels")
         return list.labels ?? []
+    }
+
+    /// Uses the same Gmail label and thread operation as the service's scheduler.
+    func setSnoozed(threadID: String, snoozed: Bool) async throws -> Label? {
+        func existingLabel() async throws -> GmailLabel? {
+            try await labels().first {
+                $0.type == "user" && $0.name.caseInsensitiveCompare(Label.snoozedName) == .orderedSame
+            }
+        }
+        var snoozedLabel = try await existingLabel()
+        if snoozed, snoozedLabel == nil {
+            do {
+                let body = try JSONEncoder().encode(["name": Label.snoozedName])
+                snoozedLabel = try await call("labels", method: "POST", body: body, retrying: .refusalsOnly)
+            } catch let error as GmailError {
+                guard case .http(status: 409, reason: _) = error,
+                      let existing = try await existingLabel() else { throw error }
+                snoozedLabel = existing
+            }
+        }
+        let snoozedLabels = snoozedLabel.map { [$0.id] } ?? []
+        let body = try JSONEncoder().encode([
+            "addLabelIds": snoozed ? snoozedLabels : [Label.inboxID],
+            "removeLabelIds": snoozed ? [Label.inboxID] : snoozedLabels,
+        ])
+        do {
+            _ = try await request("threads/\(threadID)/modify", method: "POST", body: body, retrying: .all)
+        } catch GmailError.notFound {
+            // The service can still retire an earlier schedule for a thread Gmail has deleted.
+        }
+        return snoozedLabel?.storeLabel
     }
 
     /// `messages.batchModify`: changes the same labels on each distinct message, in batches of at most 1,000.
@@ -204,6 +236,8 @@ public struct GmailClient: Sendable {
     private enum Retrying {
         /// 429, 5xx and a rate-limit 403: for calls that are safe to repeat.
         case all
+        /// Label creation retries only a definitive rate-limit refusal.
+        case refusalsOnly
         /// A send reports even definitive refusals to its caller on the first attempt.
         case sendOnce
     }
@@ -273,8 +307,8 @@ public struct GmailClient: Sendable {
                 throw GmailError.notFound
             case let status where retrying == .sendOnce && isRateLimit(status, data):
                 throw SendRateLimit(retryAfter: retryAfter(http))
-            case let status where retrying == .all && attempt < retry.maxAttempts &&
-                ((500..<600).contains(status) || isRateLimit(status, data)):
+            case let status where retrying != .sendOnce && attempt < retry.maxAttempts &&
+                (isRateLimit(status, data) || (retrying == .all && (500..<600).contains(status))):
                 try await retry.sleep(min(retryAfter(http) ?? delay, retry.maxDelay))
                 attempt += 1
                 delay = min(delay * 2, retry.maxDelay)

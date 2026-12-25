@@ -68,6 +68,10 @@ public actor SyncEngine {
     private var outgoingReplay: Task<Void, Never>?
     private var outgoingReplayOwed = false
     private var outgoingWake: (date: Date, task: Task<Void, Never>)?
+    private var snoozeWorker: Task<Void, Never>?
+    private var snoozeWake: Task<Void, Never>?
+    private var snoozeRestartRequested = false
+    private let snoozeService: (any SnoozeService)?
     private var archiveAuthPaused = Set<String>()
     private let archiveNow: @Sendable () -> Date
     private var accountGeneration = 0
@@ -134,9 +138,10 @@ public actor SyncEngine {
         client: GmailClient, store: MailStore, pageSize: Int = 100, fetchConcurrency: Int = 4,
         labelRefreshInterval: Int = 10, redecodeBatchSize: Int = 50, attachments: (any AttachmentCaching)? = nil,
         accountID: (@MainActor @Sendable () -> String?)? = nil,
-        archiveNow: @escaping @Sendable () -> Date = { Date() }
+        archiveNow: @escaping @Sendable () -> Date = { Date() }, snoozeService: (any SnoozeService)? = nil
     ) {
         self.archiveNow = archiveNow
+        self.snoozeService = snoozeService
         self.attachments = attachments
         self.redecodeBatchSize = max(1, redecodeBatchSize)
         self.labelRefreshInterval = max(1, labelRefreshInterval)
@@ -187,6 +192,157 @@ public actor SyncEngine {
         try await queueMailboxEdit(accountID: accountID) {
             try store.queueBulkEdit(threadIDs: threadIDs, accountID: accountID, edit: edit)
         }
+    }
+
+    public func setSnooze(threadID: String, accountID: String, returnAt: Date?) async throws {
+        guard snoozeService != nil else { throw CocoaError(.featureUnsupported) }
+        try await queueMailboxEdit(accountID: accountID) {
+            [try store.queueSnooze(threadID: threadID, accountID: accountID, returnAt: returnAt)].compactMap { $0 }
+        }
+    }
+
+    private func startSnoozeDelivery() {
+        guard let snoozeService else { return }
+        if let snoozeWorker {
+            if snoozeWorker.isCancelled { snoozeRestartRequested = true }
+            return
+        }
+        snoozeWake?.cancel()
+        snoozeWake = nil
+        snoozeWorker = Task { await deliverSnoozes(using: snoozeService) }
+    }
+
+    private func deliverSnoozes(using service: any SnoozeService) async {
+        defer {
+            snoozeWorker = nil
+            if snoozeRestartRequested {
+                snoozeRestartRequested = false
+                startSnoozeDelivery()
+            }
+        }
+        guard let accountID = await accountID?(), !Task.isCancelled else { return }
+        let log = Logger(subsystem: "dev.kylejs.pillar", category: "snooze")
+        var deferredCancellations = Set<String>()
+        do {
+            while !Task.isCancelled {
+                let intents = try store.snoozeServiceIntents(accountID: accountID).filter {
+                    !deferredCancellations.contains($0.id)
+                }
+                let now = archiveNow()
+                let next = intents.min { snoozeDeadline($0) < snoozeDeadline($1) }
+                guard let next else { return }
+                let deadline = snoozeDeadline(next)
+                if deadline > now {
+                    snoozeWake = Task {
+                        do {
+                            try await Task.sleep(for: .seconds(deadline.timeIntervalSince(now)))
+                            startSnoozeDelivery()
+                        } catch {}
+                    }
+                    return
+                }
+                do {
+                    if next.refreshOwed {
+                        try await refreshReturnedSnooze(next, accountID: accountID)
+                    } else if next.serviceDelivered, let returnAt = next.returnAt, now < returnAt {
+                        try await refreshAppliedSnooze(next, accountID: accountID, returnAt: returnAt, using: service)
+                    } else if next.serviceDelivered {
+                        let cancelling = next.returnAt == nil
+                        let pending = try await service.hasPendingSnoozeWork(threadID: next.threadID, cancelling: cancelling)
+                        try Task.checkCancellation()
+                        guard let pending else {
+                            // Older servers cannot confirm settlement. Retry at the next sync, without a timer.
+                            deferredCancellations.insert(next.id)
+                            continue
+                        }
+                        if pending {
+                            let delay: TimeInterval = cancelling ? 5 : 30
+                            try store.recordSnoozeServiceRetry(next, accountID: accountID,
+                                                               retryAt: archiveNow().addingTimeInterval(delay))
+                        } else {
+                            try store.recordSnoozeServiceDelivery(next, accountID: accountID, refreshOwed: true)
+                        }
+                    } else {
+                        try await service.deliverSnooze(threadID: next.threadID, returnAt: next.returnAt)
+                        try Task.checkCancellation()
+                        try store.recordSnoozeServiceDelivery(next, accountID: accountID, refreshOwed: false)
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    let delay = min(300, 5 * pow(2, Double(min(next.attempts, 6))))
+                    try store.recordSnoozeServiceRetry(next, accountID: accountID,
+                                                       retryAt: archiveNow().addingTimeInterval(delay))
+                    log.error("snooze delivery or Gmail refresh remains queued")
+                }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            log.error("could not update the snooze service queue")
+        }
+    }
+
+    private func refreshAppliedSnooze(
+        _ intent: SnoozeIntent, accountID: String, returnAt: Date, using service: any SnoozeService
+    ) async throws {
+        let applied = try await service.hasAppliedSnooze(threadID: intent.threadID, returnAt: returnAt)
+        try Task.checkCancellation()
+        if applied == true {
+            let mark = store.writeMark()
+            let threads = try await fetchThreads([intent.threadID], format: .full)
+            try Task.checkCancellation()
+            if canReconcileSnooze, try store.reconcileArchive(
+                id: intent.id, accountID: accountID, with: replacing(threads), ifNothingWrittenSince: mark
+            ) {
+                try resumeTriageAfterSnooze(threadID: intent.threadID, accountID: accountID)
+                reconcileDeliveredArchives()
+                return
+            }
+        }
+        // An older service can only confirm when the schedule has left its list after the return.
+        let retryAt = applied == nil ? returnAt : min(returnAt, archiveNow().addingTimeInterval(5))
+        try store.recordSnoozeServiceRetry(intent, accountID: accountID, retryAt: retryAt)
+    }
+
+    /// A write in flight must record its result before we can requeue any edits the scheduler may have overwritten.
+    private var canReconcileSnooze: Bool {
+        !syncMayWrite && archiveWorker == nil && archiveReplay == nil
+    }
+
+    private func refreshReturnedSnooze(_ intent: SnoozeIntent, accountID: String) async throws {
+        let mark = store.writeMark()
+        let threads = try await fetchThreads([intent.threadID], format: .full)
+        try Task.checkCancellation()
+        if canReconcileSnooze, try store.reconcileSnoozeReturn(
+            intent, accountID: accountID, with: replacing(threads), ifNothingWrittenSince: mark
+        ) {
+            try resumeTriageAfterSnooze(threadID: intent.threadID, accountID: accountID)
+            reconcileDeliveredArchives()
+            return
+        }
+        // The read raced another writer. Keep the refresh owed and take a fresh snapshot.
+        try store.recordSnoozeServiceRetry(intent, accountID: accountID,
+                                           retryAt: archiveNow().addingTimeInterval(5))
+    }
+
+    private func resumeTriageAfterSnooze(threadID: String, accountID: String) throws {
+        let pending = try store.pendingArchives(accountID: accountID).filter { $0.threadID == threadID }
+        immediateArchives.append(contentsOf: pending.map { (ids: Set([$0.id]), accountID: accountID) })
+        startImmediateArchives()
+    }
+
+    #if DEBUG
+    func waitForSnoozeDelivery() async {
+        await snoozeWorker?.value
+    }
+    #endif
+
+    private func snoozeDeadline(_ intent: SnoozeIntent) -> Date {
+        let retryAt = intent.retryAt ?? .distantPast
+        if intent.serviceDelivered, !intent.refreshOwed, !intent.needsScheduleRefresh, let returnAt = intent.returnAt {
+            return max(retryAt, returnAt)
+        }
+        return retryAt
     }
 
     private func queueMailboxEdit(accountID: String, _ enqueue: () throws -> [String]) async throws {
@@ -284,6 +440,7 @@ public actor SyncEngine {
             }
             let combined = messageIDs.union(archive.messageIDs)
             if let first = groups.last?.first,
+               !first.isSnooze, !archive.isSnooze,
                first.labelID != Label.trashID || first.bulkActionID != nil,
                first.labelID == archive.labelID, first.addsLabel == archive.addsLabel,
                first.bulkActionID == archive.bulkActionID, combined.count <= 1_000 {
@@ -341,12 +498,19 @@ public actor SyncEngine {
             try await deliverBatchTrash(archives, accountID: accountID)
             return
         }
-        if first.labelID == Label.trashID {
-            try await deliverTrash(first)
+        let snoozedLabel: Label?
+        if first.isSnooze {
+            snoozedLabel = try await client.setSnoozed(threadID: first.threadID, snoozed: !first.addsLabel)
         } else {
-            try await deliverLabelEdits(archives, labelID: first.labelID, add: first.addsLabel)
+            snoozedLabel = nil
+            if first.labelID == Label.trashID {
+                try await deliverTrash(first)
+            } else {
+                try await deliverLabelEdits(archives, labelID: first.labelID, add: first.addsLabel)
+            }
         }
-        try markDelivered(archives, accountID: accountID)
+        try markDelivered(archives, accountID: accountID, snoozedLabel: snoozedLabel)
+        if first.isSnooze { startSnoozeDelivery() }
     }
 
     /// Returns true when the failed intent still blocks later actions on its thread.
@@ -472,9 +636,9 @@ public actor SyncEngine {
         }
     }
 
-    private func markDelivered(_ edits: [QueuedArchive], accountID: String) throws {
+    private func markDelivered(_ edits: [QueuedArchive], accountID: String, snoozedLabel: Label? = nil) throws {
         try Task.checkCancellation()
-        try store.markArchivesDelivered(ids: edits.map(\.id), accountID: accountID)
+        try store.markArchivesDelivered(ids: edits.map(\.id), accountID: accountID, snoozedLabel: snoozedLabel)
         reconcileDeliveredArchives()
     }
 
@@ -691,6 +855,10 @@ public actor SyncEngine {
         outgoingWake = nil
         archiveWake?.cancel()
         archiveWake = nil
+        snoozeWake?.cancel()
+        snoozeWake = nil
+        snoozeRestartRequested = false
+        snoozeWorker?.cancel()
         archiveAuthPaused.removeAll()
         archiveReplay?.cancel()
         archiveWorker?.cancel()
@@ -732,6 +900,7 @@ public actor SyncEngine {
     private func work(_ generation: Int) async {
         defer { onWorkerEnded?() }
         while self.generation == generation, !currentWaiters.isEmpty {
+            startSnoozeDelivery()
             let result: Result<Outcome, any Error>
             requestOutgoingReplay()
             do {

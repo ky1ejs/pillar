@@ -137,6 +137,74 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(app.searchFields.firstMatch.value as? String, "tulip")
     }
 
+    @MainActor
+    func testSnoozeLeavesInboxSearchAndCanBeCancelledFromAllMail() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15))
+        search(app, for: "tulip")
+        let garden = element(app, "search-row-t-garden")
+        XCTAssertTrue(garden.appears(within: 10))
+        garden.tap()
+
+        let menu = app.buttons["thread-more-actions"]
+        XCTAssertTrue(menu.appears(within: 10))
+        menu.tap()
+        let snooze = app.buttons["thread-snooze"]
+        XCTAssertTrue(snooze.appears(within: 5))
+        screenshot(app, "snooze-thread-action")
+        snooze.tap()
+        back(app)
+        XCTAssertTrue(element(app, "search-no-results").appears(within: 10))
+        XCTAssertFalse(garden.exists)
+
+        turnOnAllMail(app)
+        XCTAssertTrue(garden.appears(within: 10))
+        garden.tap()
+        XCTAssertTrue(menu.appears(within: 10))
+        menu.tap()
+        let cancel = app.buttons["thread-cancel-snooze"]
+        XCTAssertTrue(cancel.appears(within: 5))
+        screenshot(app, "cancel-snooze-thread-action")
+        cancel.tap()
+        back(app)
+
+        closeSearch(app)
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10))
+    }
+
+    @MainActor
+    func testGmailSnoozedLabelIsReadOnlyInThreadLabels() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15))
+        search(app, for: "tulip")
+        let garden = element(app, "search-row-t-garden")
+        XCTAssertTrue(garden.appears(within: 10))
+        garden.tap()
+
+        let menu = app.buttons["thread-more-actions"]
+        XCTAssertTrue(menu.appears(within: 10))
+        menu.tap()
+        let snooze = app.buttons["thread-snooze"]
+        XCTAssertTrue(snooze.appears(within: 5))
+        snooze.tap()
+        back(app)
+        XCTAssertTrue(element(app, "search-no-results").appears(within: 10))
+
+        turnOnAllMail(app)
+        XCTAssertTrue(garden.appears(within: 10))
+        garden.tap()
+        XCTAssertTrue(menu.appears(within: 10))
+        menu.tap()
+        let labels = app.buttons["thread-labels"]
+        XCTAssertTrue(labels.appears(within: 5))
+        labels.tap()
+        // SwiftUI exposes the disabled submenu item by its title.
+        let managedLabel = app.buttons["Snoozed"]
+        XCTAssertTrue(managedLabel.appears(within: 5))
+        XCTAssertFalse(managedLabel.isEnabled)
+        screenshot(app, "gmail-snoozed-label-read-only")
+    }
+
     /// Typing finds an inbox thread, its row opens the thread, and back returns to the same results. By default an
     /// archived thread that matches isn't listed (FR-28); with All Mail on it is (FR-29), and the switch is off
     /// again in the next search session.

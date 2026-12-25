@@ -15,6 +15,7 @@ protocol MailSyncing: Sendable {
     func archive(threadID: String, accountID: String) async throws
     func bulkEdit(threadIDs: Set<String>, accountID: String, edit: BulkMailboxEdit) async throws
     func trash(threadID: String, accountID: String, visibleMessageIDs: Set<String>?) async throws
+    func setSnooze(threadID: String, accountID: String, returnAt: Date?) async throws
     func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) async throws
 }
 
@@ -29,6 +30,10 @@ extension MailSyncing {
     }
 
     func trash(threadID: String, accountID: String, visibleMessageIDs: Set<String>?) async throws {
+        throw CancellationError()
+    }
+
+    func setSnooze(threadID: String, accountID: String, returnAt: Date?) async throws {
         throw CancellationError()
     }
 

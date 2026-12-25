@@ -1978,13 +1978,13 @@ internal enum Operations {
                 /// Creates a new `NoContent`.
                 internal init() {}
             }
-            /// Cancelled, whether or not the thread was snoozed.
+            /// Cancellation recorded, whether or not the thread was snoozed.
             ///
             /// - Remark: Generated from `#/paths//v1/snoozes/{threadId}/delete(deleteSnooze)/responses/204`.
             ///
             /// HTTP response code: `204 noContent`.
             case noContent(Operations.DeleteSnooze.Output.NoContent)
-            /// Cancelled, whether or not the thread was snoozed.
+            /// Cancellation recorded, whether or not the thread was snoozed.
             ///
             /// - Remark: Generated from `#/paths//v1/snoozes/{threadId}/delete(deleteSnooze)/responses/204`.
             ///

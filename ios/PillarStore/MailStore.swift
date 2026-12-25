@@ -293,6 +293,7 @@ public final class MailStore: Sendable {
             for label in labels {
                 try label.insert(db)
             }
+            try reapplySnoozedMemberships(db)
         }
     }
 
@@ -334,7 +335,8 @@ public final class MailStore: Sendable {
 
     /// Edits a user label on the currently visible messages, or moves them back to Inbox.
     public func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) throws -> String? {
-        guard !labelID.isEmpty, labelID == Label.inboxID || !Label.isSystemID(labelID) else { return nil }
+        guard !labelID.isEmpty, labelID != Label.localSnoozedID,
+              labelID == Label.inboxID || !Label.isSystemID(labelID) else { return nil }
         guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
         return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add)
     }
@@ -350,7 +352,7 @@ public final class MailStore: Sendable {
         case .trash:
             (labelID, add) = (Label.trashID, true)
         case .label(let id, let addsLabel):
-            guard !id.isEmpty, !Label.isSystemID(id) else { return [] }
+            guard !id.isEmpty, id != Label.localSnoozedID, !Label.isSystemID(id) else { return [] }
             (labelID, add) = (id, addsLabel)
         }
         let bulkActionID = UUID().uuidString
@@ -371,6 +373,8 @@ public final class MailStore: Sendable {
     private func queueLabelEdit(
         threadID: String, accountID: String, labelID: String, add: Bool, visibleMessageIDs: Set<String>? = nil, bulkActionID: String?, _ db: Database
     ) throws -> String? {
+        // Manual label actions can outlive the label list they were opened with.
+        if try Label.fetchOne(db, key: labelID)?.isManagedSnoozed == true { return nil }
         var targets = try String.fetchAll(db, sql: """
             SELECT m.id FROM \(Schema.Table.message) m
             WHERE m.threadId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
@@ -424,13 +428,130 @@ public final class MailStore: Sendable {
         return id
     }
 
+    /// Changes the inbox and the local snooze schedule in one transaction, before either network call.
+    public func queueSnooze(threadID: String, accountID: String, returnAt: Date?) throws -> String? {
+        guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
+        return try writer.write { db in
+            let current = try Row.fetchOne(db, sql: """
+                SELECT returnAt FROM \(Schema.Table.snooze) WHERE accountId = ? AND threadId = ?
+                """, arguments: [accountID, threadID])
+            let seconds = returnAt.map { floor($0.timeIntervalSince1970) }
+            let previous: Double? = current?["returnAt"]
+            if current != nil, previous == seconds { return nil }
+            if returnAt == nil, current == nil { return nil }
+
+            let targets = try String.fetchAll(db, sql: """
+                SELECT m.id FROM \(Schema.Table.message) m
+                WHERE m.threadId = ? AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+                ORDER BY m.internalDate, m.id
+                """, arguments: StatementArguments([threadID]) + StatementArguments(ThreadSummary.hiddenLabelIDs))
+            if targets.isEmpty, current == nil { return nil }
+
+            // A later snooze intent supersedes undelivered snooze edits. The Gmail worker keeps its
+            // mutation lane while an earlier request is in flight, so the new edit always follows it.
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.outbox)
+                WHERE accountId = ? AND threadId = ? AND snoozeEdit = 1
+                """, arguments: [accountID, threadID])
+            let id = UUID().uuidString
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.outbox)
+                    (id, accountId, kind, threadId, messageIds, triageLabel, triageAdd, snoozeEdit)
+                VALUES (?, ?, 'archive', ?, ?, ?, ?, 1)
+                """, arguments: [id, accountID, threadID, try Self.encodeTargets(targets), Label.inboxID, returnAt == nil])
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.snooze) (threadId, accountId, editId, returnAt)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(accountId, threadId) DO UPDATE SET editId = excluded.editId, returnAt = excluded.returnAt,
+                    gmailDelivered = 0, serviceDelivered = 0, refreshOwed = 0, attempts = 0, retryAt = NULL
+                """, arguments: [threadID, accountID, id, seconds])
+            let snoozedID = try storedSnoozedID(db)
+            for messageID in targets {
+                try editLabel(Label.inboxID, messageID: messageID, add: returnAt == nil, db)
+                try setSnoozedMembership(messageID: messageID, labelID: snoozedID, snoozed: returnAt != nil, db)
+            }
+            try ThreadSummary.refresh(threadID, db)
+            mailWrites.withLock { $0 += 1 }
+            return id
+        }
+    }
+
+    public static func snoozeReturnTime(threadID: String, accountID: String) -> ValueObservation<ValueReducers.Fetch<Date?>> {
+        ValueObservation.tracking { db in
+            try Double.fetchOne(db, sql: """
+                SELECT returnAt FROM \(Schema.Table.snooze)
+                WHERE threadId = ? AND accountId = ? AND returnAt IS NOT NULL
+                """, arguments: [threadID, accountID]).map(Date.init(timeIntervalSince1970:))
+        }
+    }
+
+    /// Eligible schedules have reached Gmail, so an overdue service return can't race a late Gmail snooze.
+    public func snoozeServiceIntents(accountID: String) throws -> [SnoozeIntent] {
+        try reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT editId, threadId, returnAt, serviceDelivered, refreshOwed, attempts, retryAt,
+                    EXISTS (SELECT 1 FROM \(Schema.Table.outbox) o WHERE o.id = s.editId) AS needsScheduleRefresh
+                FROM \(Schema.Table.snooze) s
+                WHERE accountId = ? AND gmailDelivered = 1
+                ORDER BY retryAt, returnAt, threadId
+                """, arguments: [accountID]).map { row in
+                SnoozeIntent(id: row["editId"], threadID: row["threadId"],
+                             returnAt: (row["returnAt"] as Double?).map(Date.init(timeIntervalSince1970:)),
+                             serviceDelivered: row["serviceDelivered"], refreshOwed: row["refreshOwed"],
+                             needsScheduleRefresh: row["needsScheduleRefresh"], attempts: row["attempts"],
+                             retryAt: (row["retryAt"] as Double?).map(Date.init(timeIntervalSince1970:)))
+            }
+        }
+    }
+
+    public func recordSnoozeServiceDelivery(_ intent: SnoozeIntent, accountID: String, refreshOwed: Bool) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.snooze)
+                SET serviceDelivered = 1, refreshOwed = ?, attempts = 0, retryAt = NULL
+                WHERE editId = ? AND accountId = ?
+                """, arguments: [refreshOwed, intent.id, accountID])
+        }
+    }
+
+    /// Publishes the returned thread and retires its durable refresh in the same transaction.
+    public func reconcileSnoozeReturn(
+        _ intent: SnoozeIntent, accountID: String, with batch: SyncBatch, ifNothingWrittenSince mark: WriteMark
+    ) throws -> Bool {
+        try writer.write { db in
+            guard mailWrites.withLock({ $0 }) == mark.count else { return false }
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.snooze) WHERE editId = ? AND accountId = ? AND refreshOwed = 1
+                """, arguments: [intent.id, accountID])
+            guard db.changesCount > 0 else { return true }
+            try requeueTriageAfterSnooze(id: intent.id, accountID: accountID, threadID: intent.threadID, db)
+            // The return supersedes the delivered Gmail snooze even if its earlier verification failed.
+            try db.execute(sql: """
+                DELETE FROM \(Schema.Table.outbox)
+                WHERE accountId = ? AND threadId = ? AND kind IN ('deliveredArchive', 'retiredArchive')
+                    AND sequence <= (SELECT sequence FROM \(Schema.Table.outbox) WHERE id = ?)
+                """, arguments: [accountID, intent.threadID, intent.id])
+            try write(batch, db)
+            return true
+        }
+    }
+
+    public func recordSnoozeServiceRetry(_ intent: SnoozeIntent, accountID: String, retryAt: Date) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.snooze) SET attempts = attempts + 1, retryAt = ?
+                WHERE editId = ? AND accountId = ?
+                """, arguments: [retryAt.timeIntervalSince1970, intent.id, accountID])
+        }
+    }
+
     /// Cancel only the overlapping messages of an inverse that has never been claimed. Claimed edits may
     /// already have reached Gmail even if no reply reached the app, so their inverse needs its own delivery.
     private func cancelInverseEdits(
         _ targets: [String], accountID: String, threadID: String, labelID: String, add: Bool, _ db: Database
     ) throws -> Set<String> {
         let rows = try Row.fetchAll(db, sql: """
-            SELECT id, messageIds, triageAdd, triageStarted FROM \(Schema.Table.outbox)
+            SELECT id, messageIds, triageAdd, triageStarted, snoozeEdit FROM \(Schema.Table.outbox)
             WHERE threadId = ? AND accountId = ? AND triageLabel = ? AND kind = 'archive'
             ORDER BY sequence DESC
             """, arguments: [threadID, accountID, labelID])
@@ -441,7 +562,7 @@ public final class MailStore: Sendable {
             let overlap = unmatched.intersection(ids)
             guard !overlap.isEmpty else { continue }
             unmatched.subtract(overlap)
-            let started: Bool = row["triageStarted"]
+            let started: Bool = row["triageStarted"] || row["snoozeEdit"]
             let previousAdd: Bool = row["triageAdd"]
             guard !started, add != previousAdd else { continue }
 
@@ -473,7 +594,7 @@ public final class MailStore: Sendable {
                       trashSnapshotDate: row["trashSnapshotDate"], bulkActionID: row["bulkActionID"],
                       attempts: row["archiveAttempts"],
                       retryAt: (row["archiveRetryAt"] as Double?).map(Date.init(timeIntervalSince1970:)),
-                      isParked: row["archiveParked"])
+                      isParked: row["archiveParked"], isSnooze: row["snoozeEdit"])
     }
 
     /// The current account's pending mailbox edits in enqueue order, oldest first.
@@ -481,7 +602,7 @@ public final class MailStore: Sendable {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT id, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate,
-                       bulkActionID, archiveAttempts, archiveRetryAt, archiveParked
+                       bulkActionID, archiveAttempts, archiveRetryAt, archiveParked, snoozeEdit
                 FROM \(Schema.Table.outbox)
                 WHERE accountId = ? AND kind = 'archive' ORDER BY sequence
                 """, arguments: [accountID]).map(Self.queuedArchive)
@@ -496,7 +617,7 @@ public final class MailStore: Sendable {
                     UPDATE \(Schema.Table.outbox) SET triageStarted = 1
                     WHERE id = ? AND accountId = ? AND kind = 'archive'
                     RETURNING id, threadId, messageIds, triageLabel, triageAdd, trashSnapshotDate,
-                              bulkActionID, archiveAttempts, archiveRetryAt, archiveParked
+                              bulkActionID, archiveAttempts, archiveRetryAt, archiveParked, snoozeEdit
                     """, arguments: [id, accountID])
                 return try row.map(Self.queuedArchive)
             }
@@ -549,23 +670,51 @@ public final class MailStore: Sendable {
     }
 
     /// Records Gmail's acceptance before verification. The overlay still guards against stale sync writes.
-    public func markArchivesDelivered(ids: [String], accountID: String) throws {
+    public func markArchivesDelivered(ids: [String], accountID: String, snoozedLabel: Label? = nil) throws {
         try writer.write { db in
+            if let snoozedLabel {
+                try snoozedLabel.upsert(db)
+                try reapplySnoozedMemberships(db)
+                mailWrites.withLock { $0 += 1 }
+            }
             for id in ids {
                 try db.execute(sql: """
                     UPDATE \(Schema.Table.outbox) SET kind = 'deliveredArchive'
                     WHERE id = ? AND accountId = ? AND kind = 'archive'
                     """, arguments: [id, accountID])
+                try db.execute(sql: """
+                    UPDATE \(Schema.Table.snooze) SET gmailDelivered = 1
+                    WHERE editId = ? AND accountId = ?
+                    """, arguments: [id, accountID])
             }
         }
     }
 
-    /// Delivered or retired archives that need only a fresh read and must never be sent again.
+    /// The scheduler can overwrite Inbox membership after an overlapping Gmail edit succeeded.
+    /// Requeue the original targets in order while retiring the snooze overlay in the same transaction.
+    private func requeueTriageAfterSnooze(id: String, accountID: String, threadID: String, _ db: Database) throws {
+        try db.execute(sql: """
+            UPDATE \(Schema.Table.outbox)
+            SET kind = 'archive'
+            WHERE accountId = ? AND threadId = ? AND kind = 'deliveredArchive'
+              AND triageLabel IN (?, ?)
+              AND sequence > (SELECT sequence FROM \(Schema.Table.outbox) WHERE id = ?)
+            """, arguments: [accountID, threadID, Label.inboxID, Label.trashID, id])
+    }
+
+    /// Delivered or retired archives that need a fresh read after any overlapping snooze work.
     public func archivesAwaitingReconciliation() throws -> [(id: String, accountID: String, threadID: String)] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT id, accountId, threadId FROM \(Schema.Table.outbox)
-                WHERE kind IN ('deliveredArchive', 'retiredArchive') ORDER BY sequence
+                SELECT o.id, o.accountId, o.threadId FROM \(Schema.Table.outbox) o
+                WHERE o.kind IN ('deliveredArchive', 'retiredArchive')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM \(Schema.Table.snooze) s
+                    JOIN \(Schema.Table.outbox) snooze ON snooze.id = s.editId
+                    WHERE s.accountId = o.accountId AND s.threadId = o.threadId
+                      AND snooze.kind != 'retiredArchive' AND snooze.sequence <= o.sequence
+                  )
+                ORDER BY o.sequence
                 """).map { ($0["id"], $0["accountId"], $0["threadId"]) }
         }
     }
@@ -578,11 +727,14 @@ public final class MailStore: Sendable {
         try writer.write { db in
             guard mailWrites.withLock({ $0 }) == mark.count else { return false }
             guard let delivery = try Row.fetchOne(db, sql: """
-                SELECT threadId, sequence FROM \(Schema.Table.outbox)
+                SELECT threadId, sequence, snoozeEdit FROM \(Schema.Table.outbox)
                 WHERE id = ? AND accountId = ? AND kind IN ('deliveredArchive', 'retiredArchive')
                 """, arguments: [id, accountID]) else { return true }
             let threadID: String = delivery["threadId"]
             let sequence: Int64 = delivery["sequence"]
+            if delivery["snoozeEdit"] == true {
+                try requeueTriageAfterSnooze(id: id, accountID: accountID, threadID: threadID, db)
+            }
             // The mutation lane dispatches this thread in sequence. A read started after this delivery
             // covers earlier accepted edits too, including any whose separate verification failed.
             try db.execute(sql: """
@@ -749,6 +901,7 @@ public final class MailStore: Sendable {
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
                 Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox, Schema.Table.outgoingSend,
+                Schema.Table.snooze,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
@@ -771,9 +924,15 @@ public final class MailStore: Sendable {
     }
 
     private static func fetchUserLabels(_ db: Database) throws -> [Label] {
-        try Row.fetchAll(db, sql: """
+        var labels = try Row.fetchAll(db, sql: """
             SELECT id, name FROM \(Schema.Table.label) WHERE kind = ? ORDER BY name COLLATE NOCASE, id
             """, arguments: [Label.Kind.user.rawValue]).map { Label(id: $0["id"], name: $0["name"], kind: .user) }
+        if try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) WHERE labelId = ?)
+            """, arguments: [Label.localSnoozedID]) == true {
+            labels.append(Label(id: Label.localSnoozedID, name: Label.snoozedName, kind: .user))
+        }
+        return labels
     }
 
     /// The Gmail history id the next incremental sync starts from, or nil before the first full sync.
@@ -1098,14 +1257,48 @@ public final class MailStore: Sendable {
 
     private func applyQueuedLabels(messageID: String, _ db: Database) throws {
         let rows = try Row.fetchAll(db, sql: """
-            SELECT o.triageLabel, o.triageAdd
+            SELECT o.triageLabel, o.triageAdd, o.snoozeEdit
             FROM \(Schema.Table.message) m JOIN \(Schema.Table.outbox) o ON o.threadId = m.threadId
             JOIN json_each(o.messageIds)
             WHERE m.id = ? AND json_each.value = m.id AND o.kind IN ('archive', 'deliveredArchive', 'retiredArchive')
             ORDER BY o.sequence
             """, arguments: [messageID])
         for row in rows {
-            try editLabel(row["triageLabel"], messageID: messageID, add: row["triageAdd"], db)
+            let addsLabel: Bool = row["triageAdd"]
+            try editLabel(row["triageLabel"], messageID: messageID, add: addsLabel, db)
+            if row["snoozeEdit"] == true {
+                try setSnoozedMembership(messageID: messageID, labelID: storedSnoozedID(db), snoozed: !addsLabel, db)
+            }
+        }
+    }
+
+    private func storedSnoozedID(_ db: Database) throws -> String {
+        try String.fetchOne(db, sql: """
+            SELECT id FROM \(Schema.Table.label) WHERE kind = ? AND name = ? COLLATE NOCASE ORDER BY id LIMIT 1
+            """, arguments: [Label.Kind.user.rawValue, Label.snoozedName]) ?? Label.localSnoozedID
+    }
+
+    private func setSnoozedMembership(messageID: String, labelID: String, snoozed: Bool, _ db: Database) throws {
+        if labelID != Label.localSnoozedID {
+            try editLabel(Label.localSnoozedID, messageID: messageID, add: false, db)
+        }
+        try editLabel(labelID, messageID: messageID, add: snoozed, db)
+    }
+
+    /// A label listing can supply the remote ID or omit a label still being created.
+    private func reapplySnoozedMemberships(_ db: Database) throws {
+        let labelID = try storedSnoozedID(db)
+        let edits = try Row.fetchAll(db, sql: """
+            SELECT m.id, o.triageAdd, o.snoozeEdit
+            FROM \(Schema.Table.outbox) o JOIN json_each(o.messageIds) j JOIN \(Schema.Table.message) m ON m.id = j.value
+            WHERE (o.snoozeEdit = 1 OR o.triageLabel = ?)
+              AND o.kind IN ('archive', 'deliveredArchive', 'retiredArchive')
+            ORDER BY o.sequence
+            """, arguments: [labelID])
+        for edit in edits {
+            let addsLabel: Bool = edit["triageAdd"]
+            let isSnooze: Bool = edit["snoozeEdit"]
+            try setSnoozedMembership(messageID: edit["id"], labelID: labelID, snoozed: isSnooze ? !addsLabel : addsLabel, db)
         }
     }
 

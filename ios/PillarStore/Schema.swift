@@ -18,6 +18,7 @@ enum Schema {
         static let textRedecode = "textRedecode"
         static let outbox = "outbox"
         static let outgoingSend = "outgoingSend"
+        static let snooze = "snooze"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -332,6 +333,25 @@ enum Schema {
                 t.add(column: "bulkActionID", .text)
             }
         }
+
+        migrator.registerMigration("v21: durable snooze and service delivery") { db in
+            try db.alter(table: Table.outbox) { t in
+                t.add(column: "snoozeEdit", .boolean).notNull().defaults(to: false)
+            }
+            try db.create(table: Table.snooze) { t in
+                t.column("threadId", .text).notNull()
+                t.column("accountId", .text).notNull()
+                t.column("editId", .text).notNull().unique()
+                t.column("returnAt", .double)
+                t.column("gmailDelivered", .boolean).notNull().defaults(to: false)
+                t.column("serviceDelivered", .boolean).notNull().defaults(to: false)
+                t.column("attempts", .integer).notNull().defaults(to: 0)
+                t.column("retryAt", .double)
+                t.column("refreshOwed", .boolean).notNull().defaults(to: false)
+                t.primaryKey(["accountId", "threadId"])
+            }
+        }
+
         return migrator
     }
 }
