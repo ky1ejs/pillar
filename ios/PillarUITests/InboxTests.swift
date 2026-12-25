@@ -140,6 +140,30 @@ final class InboxTests: XCTestCase {
     }
 
     @MainActor
+    func testPartialSwipesInBothDirectionsLeaveTheCachedInboxIntact() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let row = element(app, "inbox-row-t-lunch")
+        let left = row.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.5))
+        let right = row.coordinate(withNormalizedOffset: CGVector(dx: 0.66, dy: 0.5))
+
+        for velocity in [XCUIGestureVelocity.slow, .fast] {
+            left.press(forDuration: 0, thenDragTo: right, withVelocity: velocity, thenHoldForDuration: 0)
+            XCTAssertTrue(row.exists)
+            XCTAssertFalse(element(app, "thread-t-lunch").exists)
+            right.press(forDuration: 0, thenDragTo: left, withVelocity: velocity, thenHoldForDuration: 0)
+            XCTAssertTrue(row.exists)
+            XCTAssertFalse(element(app, "thread-t-lunch").exists)
+        }
+
+        let reopened = start(auth: "signed-in", gmail: "held", keepStore: true)
+        XCTAssertTrue(element(reopened, "inbox-row-t-lunch").appears(within: 10),
+                      "A partial swipe changed the persisted inbox")
+    }
+
+    @MainActor
     func testSwipeKeepsItsThreadWhenHistoryInsertsAndReordersRows() {
         let first = start(auth: "signed-in", gmail: "fixture")
         XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))

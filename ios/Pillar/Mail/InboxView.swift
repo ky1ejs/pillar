@@ -32,6 +32,9 @@ struct InboxView: View {
     @Environment(\.threadTriage) private var triage
     @State private var pressedRow: PressedRow?
     @State private var swipeOffset: CGFloat = 0
+    @State private var swipeArmed = false
+    @State private var dismissal: SwipeDismissal?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var triageFailed = false
     @State private var selectedRoute: ThreadRoute?
     #if DEBUG
@@ -47,6 +50,14 @@ struct InboxView: View {
         let offersGmailAccess: Bool
     }
 
+    private struct SwipeDismissal {
+        let id = UUID()
+        let thread: InboxThread
+        let index: Int
+        var offset: CGFloat
+        var height: CGFloat
+    }
+
     private enum RowAction {
         case archive, trash
 
@@ -55,6 +66,7 @@ struct InboxView: View {
         }
 
         var title: String { self == .archive ? "Archive" : "Move to Trash" }
+        var shortTitle: String { self == .archive ? "Archive" : "Trash" }
         var icon: String { self == .archive ? "archivebox" : "trash" }
         var tint: Color { self == .archive ? Theme.tintFill : Theme.error }
         var foreground: Color { self == .archive ? Theme.onTint : .white }
@@ -115,7 +127,12 @@ struct InboxView: View {
     }
 
     private var inbox: some View {
-        let threads = pressedRow?.threads ?? mail.threads
+        var threads = pressedRow?.threads ?? mail.threads
+        // Keep just the departing row in its original slot. Other rows keep receiving live observations.
+        if let dismissal {
+            threads.removeAll { $0.id == dismissal.thread.id }
+            threads.insert(dismissal.thread, at: min(dismissal.index, threads.count))
+        }
         let syncNote = if let pressedRow { pressedRow.syncNote } else { mail.syncNote }
         let offersGmailAccess = pressedRow?.offersGmailAccess ?? mail.offersGmailAccess
         let triage = if let pressedRow { pressedRow.triage } else { self.triage }
@@ -137,7 +154,10 @@ struct InboxView: View {
             // A reorder or banner can move the touched row. Hold its layout through the swipe or the thread push.
             ForEach(threads) { thread in
                 let route = ThreadRoute(threadID: thread.id)
-                let offset = pressedRow?.route == route ? swipeOffset : 0
+                let departing = dismissal.flatMap { $0.thread.id == thread.id ? $0 : nil }
+                let pressed = pressedRow?.route == route
+                let offset = departing?.offset ?? (pressed ? swipeOffset : 0)
+                let armed = departing != nil || (pressed && swipeArmed)
                 Button { selectedRoute = route } label: {
                     HStack(spacing: 8) {
                         // Black in a bug report's screenshot: senders, subject and snippet are mail.
@@ -147,27 +167,23 @@ struct InboxView: View {
                             .foregroundStyle(.tertiary)
                             .accessibilityHidden(true)
                     }
-                    .background(offset == 0 ? .clear : Theme.background)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .background(Theme.background)
                     .offset(x: offset)
                     .background {
                         if offset != 0 {
-                            let action = RowAction(offset: offset)
-                            SwiftUI.Label(action.title, systemImage: action.icon)
-                                .labelStyle(.iconOnly)
-                                .foregroundStyle(action.foreground)
-                                .frame(width: min(abs(offset), 76))
-                                .frame(maxHeight: .infinity)
-                                .frame(maxWidth: .infinity, alignment: offset > 0 ? .leading : .trailing)
-                                .background(action.tint)
-                                // Swipe directions are physical, including with a right-to-left interface.
-                                .environment(\.layoutDirection, .leftToRight)
-                                .accessibilityHidden(true)
+                            swipeBackground(offset: offset, armed: armed)
                         }
                     }
+                    .frame(height: departing?.height)
                     .clipped()
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets())
+                .accessibilityHidden(departing != nil)
                 .accessibilityIdentifier(ID.row(thread.id))
                 .accessibilityActions {
                     if let triage {
@@ -177,7 +193,7 @@ struct InboxView: View {
                 }
                 .overlay {
                     InboxRowTouch {
-                        guard pressedRow == nil, selectedRoute == nil else { return false }
+                        guard pressedRow == nil, selectedRoute == nil, departing == nil else { return false }
                         pressedRow = PressedRow(
                             route: route, thread: thread, triage: triage, threads: threads,
                             syncNote: syncNote, offersGmailAccess: offersGmailAccess)
@@ -185,12 +201,14 @@ struct InboxView: View {
                         FakeGmailServer.releaseHeldHistoryOnInboxTouch()
                         #endif
                         return true
-                    } onSwipe: { offset in
+                    } onSwipe: { offset, armed in
                         if let pressedRow, let triage = pressedRow.triage, triage == self.triage,
-                           pressedRow.route == route { swipeOffset = offset }
+                           pressedRow.route == route {
+                            swipeOffset = offset
+                            swipeArmed = armed
+                        }
                     } onFinish: { result in
                         guard let pressed = pressedRow, pressed.route == route else { return }
-                        swipeOffset = 0
                         #if DEBUG
                         if result.isActivation, FakeGmailServer.holdsHistoryUntilInboxTouch {
                             let order = mail.threads.map(\.id).joined(separator: ",")
@@ -200,13 +218,14 @@ struct InboxView: View {
                         switch result {
                         case .tap:
                             selectedRoute = route
-                        case .swipe(let offset):
-                            pressedRow = nil
+                        case .swipe(let offset, let size):
                             if let triage = pressed.triage, triage == self.triage {
                                 apply(RowAction(offset: offset), to: pressed.thread, using: triage)
+                                dismissSwipedRow(pressed, offset: offset, size: size)
                             }
+                            finishSwipe()
                         case .cancelled:
-                            pressedRow = nil
+                            finishSwipe()
                         }
                     }
                     .accessibilityHidden(true)
@@ -214,6 +233,7 @@ struct InboxView: View {
             }
         }
         .listStyle(.plain)
+        .environment(\.defaultMinListRowHeight, 0)
         .accessibilityIdentifier(ID.list)
         #if DEBUG
         // The held-history fixtures also record what the model had received at finger-up.
@@ -224,11 +244,13 @@ struct InboxView: View {
         .onDisappear {
             pressedRow = nil
             swipeOffset = 0
+            swipeArmed = false
+            dismissal = nil
         }
         .alert("Conversation Couldn't Be Updated", isPresented: $triageFailed) {
             Button("OK", role: .cancel) {}
         }
-        .overlay { if pressedRow == nil { placeholder } }
+        .overlay { if pressedRow == nil, dismissal == nil { placeholder } }
         .safeAreaInset(edge: .bottom) {
             if let accountID, parkedArchives > 0 {
                 VStack(alignment: .leading, spacing: 8) {
@@ -265,6 +287,62 @@ struct InboxView: View {
             }
         }
         .refreshable { await (onRefresh ?? mail.refresh)() }
+    }
+
+    private func swipeBackground(offset: CGFloat, armed: Bool) -> some View {
+        let action = RowAction(offset: offset)
+        return GeometryReader { geometry in
+            let reveal = min(abs(offset), geometry.size.width)
+            let labelWidth = min(reveal, 132)
+            VStack(spacing: 3) {
+                Image(systemName: armed ? "checkmark.circle.fill" : action.icon)
+                    .font(.body.weight(.semibold))
+                Text(action.shortTitle)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(action.foreground)
+            .padding(.horizontal, 5)
+            .frame(width: max(0, labelWidth))
+            .frame(maxHeight: .infinity)
+            .opacity(min(1, max(0, (reveal - 24) / 44)))
+            .frame(width: reveal, alignment: offset > 0 ? .trailing : .leading)
+            .frame(maxWidth: .infinity, alignment: offset > 0 ? .leading : .trailing)
+            .background(action.tint)
+        }
+        // Swipe directions are physical, including with a right-to-left interface.
+        .environment(\.layoutDirection, .leftToRight)
+        .accessibilityHidden(true)
+    }
+
+    private func finishSwipe() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.19)) {
+            swipeOffset = 0
+            swipeArmed = false
+        }
+        pressedRow = nil
+    }
+
+    private func dismissSwipedRow(_ pressed: PressedRow, offset: CGFloat, size: CGSize) {
+        guard !reduceMotion,
+              let index = pressed.threads.firstIndex(where: { $0.id == pressed.thread.id }) else { return }
+        // Trash can leave a conversation in the inbox when a new reply was already observed.
+        if offset < 0, let live = mail.threads.first(where: { $0.id == pressed.thread.id }),
+           !live.visibleMessageIDs.isSubset(of: pressed.thread.visibleMessageIDs) { return }
+
+        let departing = SwipeDismissal(thread: pressed.thread, index: index, offset: offset, height: size.height)
+        dismissal = departing
+        withAnimation(.easeOut(duration: 0.18), completionCriteria: .logicallyComplete) {
+            dismissal?.offset = offset > 0 ? size.width : -size.width
+        } completion: {
+            guard dismissal?.id == departing.id else { return }
+            withAnimation(.easeInOut(duration: 0.19), completionCriteria: .logicallyComplete) {
+                dismissal?.height = 0
+            } completion: {
+                if dismissal?.id == departing.id { dismissal = nil }
+            }
+        }
     }
 
     private func apply(_ action: RowAction, to thread: InboxThread, using triage: ThreadTriageActions) {
@@ -330,8 +408,15 @@ struct InboxView: View {
     }
 }
 
+enum InboxSwipe {
+    /// The release uses the same threshold as the drag feedback. Crossing it earlier cannot commit the action.
+    static func isArmed(_ movement: CGVector, rowWidth: CGFloat) -> Bool {
+        rowWidth > 0 && abs(movement.dx) >= rowWidth * 0.4 && abs(movement.dx) > 2 * abs(movement.dy)
+    }
+}
+
 private enum RowTouchResult {
-    case tap, swipe(CGFloat), cancelled
+    case tap, swipe(CGFloat, CGSize), cancelled
 
     #if DEBUG
     var isActivation: Bool {
@@ -347,7 +432,7 @@ private enum RowTouchResult {
 /// overlay so the pressed row survives an observation without taking the scroll view's pan gesture.
 private struct InboxRowTouch: UIViewRepresentable {
     let onBegin: () -> Bool
-    let onSwipe: (CGFloat) -> Void
+    let onSwipe: (CGFloat, Bool) -> Void
     let onFinish: (RowTouchResult) -> Void
 
     func makeUIView(context: Context) -> UIView {
@@ -394,7 +479,7 @@ private final class RowTouchView: UIView {
 
 private final class RowTouchRecognizer: UIGestureRecognizer {
     var onBegin: (() -> Bool)?
-    var onSwipe: ((CGFloat) -> Void)?
+    var onSwipe: ((CGFloat, Bool) -> Void)?
     var onFinish: ((RowTouchResult) -> Void)?
     private var activeTouch: UITouch?
     private var origin = CGPoint.zero
@@ -424,14 +509,14 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
             }
             isSwiping = true
         }
-        onSwipe?(movement.dx)
+        onSwipe?(movement.dx, canCommit(movement))
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let activeTouch, touches.contains(activeTouch) else { return }
         let movement = displacement(activeTouch)
-        if abs(movement.dx) >= 76, abs(movement.dx) > 2 * abs(movement.dy) {
-            finish(.swipe(movement.dx))
+        if let size = view?.bounds.size, canCommit(movement) {
+            finish(.swipe(movement.dx, size))
         } else {
             let inside = view.map { $0.bounds.contains(activeTouch.location(in: $0)) } ?? false
             finish(!isSwiping && inside && hypot(movement.dx, movement.dy) <= 10 ? .tap : .cancelled)
@@ -449,6 +534,10 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
         }
         isSwiping = false
         super.reset()
+    }
+
+    private func canCommit(_ movement: CGVector) -> Bool {
+        InboxSwipe.isArmed(movement, rowWidth: view?.bounds.width ?? 0)
     }
 
     private func displacement(_ touch: UITouch) -> CGVector {
