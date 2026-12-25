@@ -157,7 +157,7 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(element(app, "search-no-results").appears(within: 10))
         XCTAssertFalse(garden.exists)
 
-        allMail(app).tap()
+        turnOnAllMail(app)
         XCTAssertTrue(garden.appears(within: 10))
         garden.tap()
         XCTAssertTrue(menu.appears(within: 10))
@@ -168,8 +168,8 @@ final class SearchTests: XCTestCase {
         cancel.tap()
         back(app)
 
-        allMail(app).tap()
-        XCTAssertTrue(garden.appears(within: 10))
+        closeSearch(app)
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10))
     }
 
     /// Typing finds an inbox thread, its row opens the thread, and back returns to the same results. By default an
