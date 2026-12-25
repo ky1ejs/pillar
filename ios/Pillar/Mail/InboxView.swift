@@ -33,30 +33,34 @@ struct InboxView: View {
     @State private var pressedRow: PressedRow?
     @State private var swipeOffset: CGFloat = 0
     @State private var swipeArmed = false
-    @State private var dismissal: SwipeDismissal?
+    @State private var departures: [SwipeDeparture] = []
+    @State private var lastRemovedDeparture: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var triageFailed = false
     @State private var selectedRoute: ThreadRoute?
     #if DEBUG
     @State private var inboxTouchRelease = ""
+    @State private var swipeTestTransitions: [String] = []
+    private let testsOverlappingSwipes = ProcessInfo.processInfo.arguments.contains("--pillar-test-overlapping-swipes")
     #endif
 
     private struct PressedRow {
         let route: ThreadRoute
         let thread: InboxThread
         let triage: ThreadTriageActions?
-        let threads: [InboxThread]
+        var threads: [InboxThread]
         let syncNote: String?
         let offersGmailAccess: Bool
     }
 
-    private struct SwipeDismissal {
+    private struct SwipeDeparture {
         let id = UUID()
         let thread: InboxThread
-        let index: Int
+        var index: Int
         let width: CGFloat
         var offset: CGFloat
-        var height: CGFloat
+        var didSlide = false
+        var expectsRemoval: Bool?
     }
 
     private enum RowAction {
@@ -128,11 +132,14 @@ struct InboxView: View {
     }
 
     private var inbox: some View {
-        var threads = pressedRow?.threads ?? mail.threads
-        // Keep just the departing row in its original slot. Other rows keep receiving live observations.
-        if let dismissal {
-            threads.removeAll { $0.id == dismissal.thread.id }
-            threads.insert(dismissal.thread, at: min(dismissal.index, threads.count))
+        let liveRows = pressedRow?.threads ?? mail.threads
+        var threads = liveRows
+        // Keep the sliding rows stable until each can be removed from the List's data.
+        for departure in departures {
+            threads.removeAll { $0.id == departure.thread.id }
+        }
+        for departure in departures.sorted(by: { $0.index < $1.index }) {
+            threads.insert(departure.thread, at: min(departure.index, threads.count))
         }
         let syncNote = if let pressedRow { pressedRow.syncNote } else { mail.syncNote }
         let offersGmailAccess = pressedRow?.offersGmailAccess ?? mail.offersGmailAccess
@@ -155,7 +162,7 @@ struct InboxView: View {
             // A reorder or banner can move the touched row. Hold its layout through the swipe or the thread push.
             ForEach(threads) { thread in
                 let route = ThreadRoute(threadID: thread.id)
-                let departing = dismissal.flatMap { $0.thread.id == thread.id ? $0 : nil }
+                let departing = departures.first { $0.thread.id == thread.id }
                 let pressed = pressedRow?.route == route
                 let offset = departing?.offset ?? (pressed ? swipeOffset : 0)
                 let armed = departing != nil || (pressed && swipeArmed)
@@ -180,7 +187,6 @@ struct InboxView: View {
                                 .opacity(reachedEdge ? 0 : 1)
                         }
                     }
-                    .frame(height: departing?.height)
                     .clipped()
                     .contentShape(Rectangle())
                 }
@@ -198,7 +204,7 @@ struct InboxView: View {
                     InboxRowTouch {
                         guard pressedRow == nil, selectedRoute == nil, departing == nil else { return false }
                         pressedRow = PressedRow(
-                            route: route, thread: thread, triage: triage, threads: threads,
+                            route: route, thread: thread, triage: triage, threads: liveRows,
                             syncNote: syncNote, offersGmailAccess: offersGmailAccess)
                         #if DEBUG
                         FakeGmailServer.releaseHeldHistoryOnInboxTouch()
@@ -221,10 +227,16 @@ struct InboxView: View {
                         switch result {
                         case .tap:
                             selectedRoute = route
-                        case .swipe(let offset, let size):
+                        case .swipe(let offset, let width):
                             if let triage = pressed.triage, triage == self.triage {
-                                apply(RowAction(offset: offset), to: pressed.thread, using: triage)
-                                dismissSwipedRow(pressed, offset: offset, size: size)
+                                let departureID = beginDeparture(pressed, offset: offset, width: width, rows: threads)
+                                apply(RowAction(offset: offset), to: pressed.thread, using: triage, departureID: departureID)
+                                if departureID != nil {
+                                    swipeOffset = 0
+                                    swipeArmed = false
+                                    pressedRow = nil
+                                    return
+                                }
                             }
                             finishSwipe()
                         case .cancelled:
@@ -236,25 +248,30 @@ struct InboxView: View {
             }
         }
         .listStyle(.plain)
+        // Scope the native layout animation to a swipe that removes an actual list item.
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: lastRemovedDeparture)
         .environment(\.defaultMinListRowHeight, 0)
         .accessibilityIdentifier(ID.list)
         #if DEBUG
         // The held-history fixtures also record what the model had received at finger-up.
-        .accessibilityValue(launchToInbox + inboxTouchRelease)
+        .accessibilityValue(launchToInbox + inboxTouchRelease + swipeTestTransitions.joined())
         #endif
         .onAppear(perform: markLaunch)
-        .onChange(of: dismissal?.id) { animateDismissal() }
+        .onChange(of: departures.map(\.id)) { previous, current in
+            for id in current where !previous.contains(id) { slideDeparture(id) }
+        }
+        .onChange(of: mail.threads) { finishDepartures() }
         .onChange(of: mail.threads.isEmpty) { markLaunch() }
         .onDisappear {
             pressedRow = nil
             swipeOffset = 0
             swipeArmed = false
-            dismissal = nil
+            departures = []
         }
         .alert("Conversation Couldn't Be Updated", isPresented: $triageFailed) {
             Button("OK", role: .cancel) {}
         }
-        .overlay { if pressedRow == nil, dismissal == nil { placeholder } }
+        .overlay { if pressedRow == nil, departures.isEmpty { placeholder } }
         .safeAreaInset(edge: .bottom) {
             if let accountID, parkedArchives > 0 {
                 VStack(alignment: .leading, spacing: 8) {
@@ -328,43 +345,87 @@ struct InboxView: View {
         pressedRow = nil
     }
 
-    private func dismissSwipedRow(_ pressed: PressedRow, offset: CGFloat, size: CGSize) {
-        guard !reduceMotion,
-              let index = pressed.threads.firstIndex(where: { $0.id == pressed.thread.id }) else { return }
-        // Trash can leave a conversation in the inbox when a new reply was already observed.
+    private func beginDeparture(_ pressed: PressedRow, offset: CGFloat, width: CGFloat, rows: [InboxThread]) -> UUID? {
+        guard !reduceMotion, let index = rows.firstIndex(where: { $0.id == pressed.thread.id }) else { return nil }
+        // A reply already in the inbox can keep the conversation visible after Trash.
         if offset < 0, let live = mail.threads.first(where: { $0.id == pressed.thread.id }),
-           !live.visibleMessageIDs.isSubset(of: pressed.thread.visibleMessageIDs) { return }
-
-        dismissal = SwipeDismissal(
-            thread: pressed.thread, index: index, width: size.width, offset: offset, height: size.height)
+           !live.visibleMessageIDs.isSubset(of: pressed.thread.visibleMessageIDs) { return nil }
+        let departure = SwipeDeparture(thread: pressed.thread, index: index, width: width, offset: offset)
+        #if DEBUG
+        if testsOverlappingSwipes, let earlier = departures.last {
+            swipeTestTransitions.append(";committed=\(departure.thread.id);departing=\(earlier.thread.id)")
+        }
+        #endif
+        departures.append(departure)
+        return departure.id
     }
 
-    private func animateDismissal() {
-        guard let departing = dismissal else { return }
-        // Start after the retained row has rendered at the release offset.
-        withAnimation(.easeOut(duration: 0.18), completionCriteria: .removed) {
-            dismissal?.offset = departing.offset > 0 ? departing.width : -departing.width
+    private func slideDeparture(_ id: UUID) {
+        guard let index = departures.firstIndex(where: { $0.id == id }) else { return }
+        let departure = departures[index]
+        var duration = 0.16
+        #if DEBUG
+        if testsOverlappingSwipes { duration = 3 }
+        #endif
+        withAnimation(.easeOut(duration: duration), completionCriteria: .removed) {
+            departures[index].offset = departure.offset > 0 ? departure.width : -departure.width
         } completion: {
-            guard dismissal?.id == departing.id else { return }
-            withAnimation(.easeInOut(duration: 0.19), completionCriteria: .removed) {
-                dismissal?.height = 0
-            } completion: {
-                if dismissal?.id == departing.id { dismissal = nil }
+            guard let index = departures.firstIndex(where: { $0.id == id }) else { return }
+            departures[index].didSlide = true
+            finishDepartures()
+        }
+    }
+
+    private func finishDepartures() {
+        for id in departures.map(\.id) {
+            guard let departure = departures.first(where: { $0.id == id }), departure.didSlide,
+                  let expectsRemoval = departure.expectsRemoval else { continue }
+            let live = mail.threads.first { $0.id == departure.thread.id }
+            // The store read may finish before the inbox observation publishes its result.
+            if expectsRemoval, live?.visibleMessageIDs == departure.thread.visibleMessageIDs { continue }
+            // A second finger can hold a snapshot while the first row slides. Apply the
+            // same deletion to that snapshot so the List sees one removal of this ID.
+            #if DEBUG
+            if testsOverlappingSwipes, let pressedRow, live == nil {
+                swipeTestTransitions.append(";removed=\(departure.thread.id);holding=\(pressedRow.thread.id)")
+            }
+            #endif
+            if let index = pressedRow?.threads.firstIndex(where: { $0.id == departure.thread.id }) {
+                if let live {
+                    pressedRow?.threads[index] = live
+                } else {
+                    pressedRow?.threads.remove(at: index)
+                }
+            }
+            departures.removeAll { $0.id == departure.id }
+            if live == nil {
+                lastRemovedDeparture = departure.id
+                for index in departures.indices where departures[index].index > departure.index {
+                    departures[index].index -= 1
+                }
             }
         }
     }
 
-    private func apply(_ action: RowAction, to thread: InboxThread, using triage: ThreadTriageActions) {
+    private func apply(
+        _ action: RowAction, to thread: InboxThread, using triage: ThreadTriageActions, departureID: UUID? = nil
+    ) {
         Task {
             do {
                 switch action {
                 case .archive: try await triage.archive(thread.id)
                 case .trash: try await triage.moveToTrash(thread.id, visibleMessageIDs: thread.visibleMessageIDs)
                 }
-            } catch is CancellationError {
-                // The account changed while the action was pending.
+                if let departureID, departures.contains(where: { $0.id == departureID }) {
+                    let expectsRemoval = (try? await mail.store.containsInboxThread(thread.id)) == false
+                    if let index = departures.firstIndex(where: { $0.id == departureID }) {
+                        departures[index].expectsRemoval = expectsRemoval
+                        finishDepartures()
+                    }
+                }
             } catch {
-                triageFailed = true
+                departures.removeAll { $0.id == departureID }
+                if !(error is CancellationError) { triageFailed = true }
             }
         }
     }
@@ -425,7 +486,7 @@ enum InboxSwipe {
 }
 
 private enum RowTouchResult {
-    case tap, swipe(CGFloat, CGSize), cancelled
+    case tap, swipe(CGFloat, CGFloat), cancelled
 
     #if DEBUG
     var isActivation: Bool {
@@ -492,6 +553,7 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
     var onFinish: ((RowTouchResult) -> Void)?
     private var activeTouch: UITouch?
     private var origin = CGPoint.zero
+    private var initialBounds = CGRect.zero
     private var isSwiping = false
 
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
@@ -505,6 +567,7 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
         }
         activeTouch = touch
         origin = touch.location(in: nil)
+        initialBounds = row.convert(row.bounds, to: nil)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -524,10 +587,11 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let activeTouch, touches.contains(activeTouch) else { return }
         let movement = displacement(activeTouch)
-        if let size = view?.bounds.size, canCommit(movement) {
-            finish(.swipe(movement.dx, size))
+        if let width = view?.bounds.width, canCommit(movement) {
+            finish(.swipe(movement.dx, width))
         } else {
-            let inside = view.map { $0.bounds.contains(activeTouch.location(in: $0)) } ?? false
+            // A prior deletion can move this cell while the finger is held.
+            let inside = initialBounds.contains(activeTouch.location(in: nil))
             finish(!isSwiping && inside && hypot(movement.dx, movement.dy) <= 10 ? .tap : .cancelled)
         }
     }

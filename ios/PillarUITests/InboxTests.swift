@@ -141,7 +141,7 @@ final class InboxTests: XCTestCase {
 
     /// A dedicated fixture launch keeps animations enabled, so the list's animated layout path is exercised.
     @MainActor
-    func testAnimatedSwipesCloseTheGapInBothDirections() {
+    func testAnimatedSwipesCloseTheGapInBothDirections() async throws {
         SharedApp.endLaunch()
         let app = XCUIApplication()
         app.launchArguments = [
@@ -164,7 +164,53 @@ final class InboxTests: XCTestCase {
             XCTAssertTrue(row.disappears(within: 5))
             XCTAssertTrue(eventually(within: 5) { next.exists && abs(next.frame.minY - originalTop) < 3 },
                           "The following row didn't close the gap")
+            // XCTest exposes final accessibility frames before the animation finishes rendering.
+            try await Task.sleep(for: .milliseconds(400))
         }
+    }
+
+    @MainActor
+    func testASecondSwipeCanStayHeldWhileTheFirstRowIsRemoved() {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=fixture",
+            "--pillar-test-overlapping-swipes",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let first = element(app, "inbox-row-t-lunch")
+        let second = element(app, "inbox-row-t-alias")
+        XCTAssertTrue(first.exists)
+        XCTAssertTrue(second.exists)
+
+        // Resolve the screen locations before committing the first swipe. The second
+        // finger starts on the old second slot, then holds through the first removal.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let secondFrame = second.frame
+        let secondStart = origin.withOffset(CGVector(dx: secondFrame.minX + 0.8 * secondFrame.width, dy: secondFrame.midY))
+        let secondEnd = origin.withOffset(CGVector(dx: secondFrame.minX + 0.2 * secondFrame.width, dy: secondFrame.midY))
+        swipe(first, right: true)
+        secondStart.press(forDuration: 3.5, thenDragTo: secondEnd, withVelocity: .fast, thenHoldForDuration: 0)
+
+        let transitions = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(transitions.contains(";removed=t-lunch;holding=t-alias"), transitions)
+        XCTAssertTrue(first.disappears(within: 5))
+        XCTAssertTrue(second.disappears(within: 5))
+        XCTAssertFalse(element(app, "thread-t-alias").exists)
+
+        let third = element(app, "inbox-row-t-news")
+        let fourth = element(app, "inbox-row-t-garden")
+        XCTAssertTrue(third.exists)
+        XCTAssertTrue(fourth.exists)
+        swipe(third, right: true)
+        swipe(fourth, right: false)
+        let rapid = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(rapid.contains(";committed=t-garden;departing=t-news"), rapid)
+        XCTAssertTrue(third.disappears(within: 5))
+        XCTAssertTrue(fourth.disappears(within: 5))
+        XCTAssertTrue(element(app, "inbox-row-t-receipt").exists)
     }
 
     @MainActor
