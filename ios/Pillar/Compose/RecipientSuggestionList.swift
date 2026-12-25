@@ -7,9 +7,9 @@ import SwiftUI
 /// from it. Each row is one button, and mail in a bug report's screenshot (`redactedMail()`).
 struct RecipientSuggestionList: View {
     let suggestions: [RecipientSuggestion]
-    let pick: (RecipientSuggestion) -> Void
     /// The rows' inset from the sheet's edges, as the sheet's other rows have.
     var margin: CGFloat = 16
+    let pick: (RecipientSuggestion) -> Void
     /// The circle's size, which grows with the text size.
     @ScaledMetric(relativeTo: .body) private var circle = 40
 

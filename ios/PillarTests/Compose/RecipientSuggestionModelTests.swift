@@ -1,5 +1,6 @@
 import Foundation
 import PillarStore
+import PillarSync
 import Synchronization
 import Testing
 @testable import Pillar
