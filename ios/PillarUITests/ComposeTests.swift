@@ -254,20 +254,23 @@ final class ComposeTests: XCTestCase {
             XCTAssertTrue(from.isHittable, "The address isn't on screen at \(size)")
             let window = app.windows.firstMatch.frame
             XCTAssertLessThanOrEqual(send.frame.maxX, window.maxX, "Send is off the bar at \(size)")
+            // The bar's width inside its margins, from Cancel's start to Send's end. The sheet can be narrower than
+            // the window, so the window is no measure of it.
+            let bar = send.frame.maxX - cancel.frame.minX
             if size.contains("Accessibility") {
                 // PILLAR-213: beside the buttons the address had room for one character (`s… ⌄`). It is on its own
                 // line under Cancel and Send instead, across most of the bar, so its start and its domain's end show.
                 XCTAssertGreaterThanOrEqual(from.frame.minY, cancel.frame.maxY - 1,
                                             "The address isn't under Cancel at \(size)")
                 XCTAssertGreaterThanOrEqual(from.frame.minY, send.frame.maxY - 1, "The address isn't under Send at \(size)")
-                XCTAssertGreaterThanOrEqual(from.frame.width, window.width * 0.75,
-                                            "The address has \(from.frame.width) pt of \(window.width) at \(size)")
+                XCTAssertGreaterThanOrEqual(from.frame.width, bar * 0.75,
+                                            "The address has \(from.frame.width) pt of the bar's \(bar) at \(size)")
             } else {
                 // The address sits between them, on their line, and pushes neither off the bar.
                 XCTAssertLessThanOrEqual(cancel.frame.maxX, from.frame.minX + 1, "The address overlaps Cancel at \(size)")
                 XCTAssertLessThanOrEqual(from.frame.maxX, send.frame.minX + 1, "The address overlaps Send at \(size)")
-                XCTAssertGreaterThanOrEqual(from.frame.width, window.width / 3,
-                                            "The address has \(from.frame.width) pt of \(window.width) at \(size)")
+                XCTAssertGreaterThanOrEqual(from.frame.width, bar / 3,
+                                            "The address has \(from.frame.width) pt of the bar's \(bar) at \(size)")
             }
             cancel.tap()
             let discard = app.buttons["Discard Draft"]
