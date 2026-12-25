@@ -254,7 +254,7 @@ func TestSnoozeWithTheFeedAlertsOncePerEvent(t *testing.T) {
 	h.step()
 	h.advance(time.Hour)
 	vip("e2", "te")
-	h.gmail.FailNext(0, http.StatusBadRequest) // threads.get passes, the modify is refused
+	h.gmail.FailNext(0, 0, http.StatusBadRequest) // thread and label lookups pass, the modify is refused
 	h.step()
 	poll()
 	h.s.Cancel(ctx, "te")

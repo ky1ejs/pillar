@@ -187,6 +187,24 @@ func TestSnoozeLabelsTheThreadAndCreatesTheLabel(t *testing.T) {
 	}
 }
 
+func TestReturnRemovesRecreatedSnoozedLabel(t *testing.T) {
+	h := newHarness(t)
+	h.deliver("t1", "m1")
+	h.snooze("t1", start.Add(time.Hour))
+	h.step()
+	h.gmail.RenameLabel(h.snoozedLabel(), "Old Snoozed")
+	label, err := h.gmail.GmailClient().CreateLabel(context.Background(), Label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app("t1", []string{label.ID}, nil)
+	h.advance(time.Hour)
+	h.step()
+	if !h.inInbox("m1") {
+		t.Errorf("labels = %v, want INBOX without %s", h.gmail.Labels("m1"), label.ID)
+	}
+}
+
 func TestReturnsAtItsTimeAndAlertsOnceWithTheNewestMessage(t *testing.T) {
 	h := newHarness(t)
 	h.deliver("t1", "m1", "m2")
@@ -370,7 +388,7 @@ func TestGmailFailureRetriesAndAppliesOnce(t *testing.T) {
 	h.snooze("t1", start.Add(time.Hour))
 	h.step()
 	h.advance(time.Hour)
-	h.gmail.FailNext(http.StatusServiceUnavailable, 0, http.StatusTooManyRequests)
+	h.gmail.FailNext(http.StatusServiceUnavailable, 0, 0, http.StatusTooManyRequests)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var waits []time.Duration
@@ -412,8 +430,8 @@ func TestRefusedChangeWaitsOnItsOwn(t *testing.T) {
 	h.snooze("t2", start.Add(time.Hour))
 	h.step()
 	h.advance(time.Hour)
-	// t1: threads.get passes, the modify is refused. t2 goes through.
-	h.gmail.FailNext(0, http.StatusBadRequest)
+	// t1: thread and label lookups pass, the modify is refused. t2 goes through.
+	h.gmail.FailNext(0, 0, http.StatusBadRequest)
 	h.s.MinBackoff = time.Minute
 	if wait := h.step(); wait != time.Minute {
 		t.Errorf("wait = %v, want t1's minute", wait)
@@ -432,7 +450,7 @@ func TestRefusedChangeWaitsOnItsOwn(t *testing.T) {
 	if wait := h.step(); wait != 30*time.Second || len(h.gmail.Calls()) != calls {
 		t.Errorf("retried inside its wait (wait %v)", wait)
 	}
-	h.gmail.FailNext(0, http.StatusForbidden)
+	h.gmail.FailNext(0, 0, http.StatusForbidden)
 	h.advance(30 * time.Second)
 	if wait := h.step(); wait != 2*time.Minute {
 		t.Errorf("wait = %v, want the doubled two minutes", wait)

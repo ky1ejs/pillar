@@ -92,8 +92,7 @@ type Scheduler struct {
 	wake     chan struct{}
 
 	// Touched by Step alone.
-	labelID string
-	held    map[string]hold
+	held map[string]hold
 }
 
 // hold is one snooze waiting after Gmail refused it.
@@ -431,10 +430,6 @@ func (s *Scheduler) modify(ctx context.Context, z store.Snooze, add, remove []st
 	if gmail.IsNotFound(err) {
 		return true, s.drop(ctx, z)
 	}
-	var api *gmail.APIError
-	if errors.As(err, &api) && api.Status == http.StatusBadRequest {
-		s.labelID = "" // the label may have been deleted: look it up again
-	}
 	return false, err
 }
 
@@ -444,12 +439,9 @@ func (s *Scheduler) drop(ctx context.Context, z store.Snooze) error {
 	return s.Store.DropSnooze(ctx, z)
 }
 
-// label returns the Snoozed label's id. If Gmail lacks the label, it makes
+// label resolves the current Snoozed label by name. If Gmail lacks it, it makes
 // it when create is set, and otherwise returns "".
 func (s *Scheduler) label(ctx context.Context, create bool) (string, error) {
-	if s.labelID != "" {
-		return s.labelID, nil
-	}
 	for try := 0; ; try++ {
 		labels, err := s.Gmail.Labels(ctx)
 		if err != nil {
@@ -457,7 +449,6 @@ func (s *Scheduler) label(ctx context.Context, create bool) (string, error) {
 		}
 		for _, l := range labels {
 			if l.Type == "user" && strings.EqualFold(l.Name, Label) {
-				s.labelID = l.ID
 				return l.ID, nil
 			}
 		}
@@ -473,7 +464,6 @@ func (s *Scheduler) label(ctx context.Context, create bool) (string, error) {
 			return "", err
 		}
 		s.Log.Info("created the Snoozed label")
-		s.labelID = l.ID
 		return l.ID, nil
 	}
 }
