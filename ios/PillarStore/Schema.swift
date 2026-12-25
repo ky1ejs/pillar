@@ -39,6 +39,7 @@ enum Schema {
     static let v12 = "v12: settle outgoing mail"
     static let v14 = "v14: trash and label outbox"
     static let archiveRetry = "v13: archive replay recovery"
+    static let recipientIndex = "recipient index: every address in stored mail"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -350,6 +351,15 @@ enum Schema {
                 t.column("refreshOwed", .boolean).notNull().defaults(to: false)
                 t.primaryKey(["accountId", "threadId"])
             }
+        }
+
+        migrator.registerMigration(recipientIndex) { db in
+            // Every address in stored mail, for compose's recipient suggestions (`RecipientIndex`, decision 0093).
+            // Nothing here reads a message: mail already stored is indexed after launch, in batches, by
+            // `MailStore.fillRecipientIndex` (`RecipientIndexFillTests`), which this records as owed. From here
+            // `MailStore.apply` keeps the index in step.
+            try RecipientIndex.createTables(db)
+            try RecipientIndex.recordFillOwed(db)
         }
 
         return migrator

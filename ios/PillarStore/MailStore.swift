@@ -108,6 +108,8 @@ public final class MailStore: Sendable {
             for labelID in message.labelIDs {
                 try insertLabel(labelID, messageID: message.id, db)
             }
+            // The message's addresses, for recipient suggestions; its rows go with it if a later step deletes it.
+            try RecipientIndex.reindex(message, db)
             touchedThreads.insert(message.threadID)
             reindexed.insert(message.id)
             relabelledMessages.insert(message.id)
@@ -220,6 +222,27 @@ public final class MailStore: Sendable {
             after = Int64.min
         }
     }
+
+    /// Indexes, for recipient suggestions, the mail stored before the recipient index existed, if its migration
+    /// recorded that as owed (decision 0093), and clears the record when it is done. Does nothing once the fill is
+    /// done. Call it after launch, off the main thread, as `fillSearchIndex` is: on a large store with ordinary
+    /// headers it takes seconds.
+    ///
+    /// Each batch of `recipientFillBatchSize` messages is one write transaction that writes their rows and how far
+    /// the fill got, so a fill that stops partway keeps what it wrote and the next one carries on after it. The
+    /// index answers from what is filled so far. It runs at GRDB's own priority, for the reason `fillSearchIndex`
+    /// gives.
+    public func fillRecipientIndex() async throws {
+        try await Task.detached(priority: .userInitiated) { [self] in
+            while try await !writer.write({ db in
+                try RecipientIndex.fillNextBatch(limit: Self.recipientFillBatchSize, db)
+            }) {}
+        }.value
+    }
+
+    /// Messages per batch of `fillRecipientIndex`. At about 5 µs an address row on the mac studio's simulator and six
+    /// addresses a message, a batch holds the writer for about 15 ms there.
+    static let recipientFillBatchSize = 500
 
     /// The next batch of stored messages that `SyncEngine.redecodeStoredText` owes a fetch (decision 0064): up to
     /// `limit` ids of messages migration v8 listed whose parts no sync has stored since, whatever their labels.
@@ -896,7 +919,7 @@ public final class MailStore: Sendable {
         try writer.write { db in
             defer { mailWrites.withLock { $0 += 1 } }
             outgoingSession.withLock { $0 += 1 }
-            // Messages cascade to their labels and body parts.
+            // Messages cascade to their labels, body parts and recipient index rows.
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
