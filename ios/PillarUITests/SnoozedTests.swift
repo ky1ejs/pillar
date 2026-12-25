@@ -60,7 +60,7 @@ final class SnoozedTests: XCTestCase {
 
         SharedApp.releaseGmail()
         openSnoozed(app)
-        XCTAssertTrue(app.staticTexts["No Snoozed Conversations"].appears(within: 5))
+        XCTAssertTrue(element(app, "snoozed-empty").appears(within: 5))
         XCTAssertFalse(row.exists)
     }
 
@@ -71,8 +71,9 @@ final class SnoozedTests: XCTestCase {
         schedule("t-lunch", in: app, preset: "snooze-one-hour")
         openSnoozed(app)
         XCTAssertTrue(element(app, "snoozed-row-t-lunch").appears(within: 5))
+        let visibleRow = try XCTUnwrap(BlackBars.longestRun(in: app.screenshot().image))
         let report = try reportScreenshot(app, named: "snoozed-report-redacted")
-        XCTAssertGreaterThan(try XCTUnwrap(BlackBars.longestRun(in: report)), 0.5)
+        XCTAssertGreaterThan(try XCTUnwrap(BlackBars.longestRun(in: report)), visibleRow + 0.20)
     }
 
     @MainActor

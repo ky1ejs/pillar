@@ -20,17 +20,18 @@ struct SnoozedView: View {
         List {
             ForEach(conversations, content: row)
         }
+        .accessibilityIdentifier("snoozed-list")
         .environment(\.mailIsCovered, coveredFromAbove || pickerCoversMail)
         .overlay {
             if readsFailed {
                 ContentUnavailableView("Couldn't Load Snoozed Mail", systemImage: "exclamationmark.circle")
             } else if conversations.isEmpty {
                 ContentUnavailableView("No Snoozed Conversations", systemImage: "clock")
+                    .accessibilityIdentifier("snoozed-empty")
             }
         }
         .navigationTitle("Snoozed")
         .navigationBarTitleDisplayMode(.inline)
-        .accessibilityIdentifier("snoozed-list")
         .refreshable { await onRefresh?() }
         .task(id: actions.accountID) {
             conversations = []
@@ -85,6 +86,7 @@ struct SnoozedView: View {
                     .accessibilityIdentifier("snoozed-cancel")
             }
             .buttonStyle(.borderless)
+            .labelStyle(.iconOnly)
             .disabled(cancelling.contains(conversation.id))
             .accessibilityIdentifier("snoozed-actions-\(conversation.id)")
         }
