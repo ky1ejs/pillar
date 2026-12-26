@@ -195,19 +195,15 @@ final class RecipientSuggestionTests: XCTestCase {
             .compactMap { $0.value as? String }
     }
 
-    /// Pastes the pasteboard into `field` through its edit menu, and allows the system's paste prompt, which a paste
-    /// from the test runner's pasteboard brings.
+    /// Pastes the pasteboard into `field`, which has the cursor, with Command-V: UIKit's own `paste(_:)` on the
+    /// field's text view, the path the edit menu's Paste takes too. The edit menu itself came up only some of the
+    /// time in the full run, after a long press. Allows the system's paste prompt, should a paste from the test
+    /// runner's pasteboard bring one.
     @MainActor
     private func paste(_ app: XCUIApplication, into field: XCUIElement) {
-        // The menu can miss the first press, while the keyboard is still coming up: press again, a few times.
-        var item = app.menuItems["Paste"]
-        for _ in 0..<3 {
-            field.press(forDuration: 1.2)
-            item = app.menuItems["Paste"].exists ? app.menuItems["Paste"] : app.buttons["Paste"]
-            if item.appears(within: 3) { break }
-        }
-        XCTAssertTrue(item.exists, "No Paste in the field's menu")
-        item.tap()
+        XCTAssertTrue(field.holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5),
+                      "The field hasn't the cursor to paste into")
+        field.typeKey("v", modifierFlags: .command)
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
         if allow.appears(within: 3) { allow.tap() }
     }
