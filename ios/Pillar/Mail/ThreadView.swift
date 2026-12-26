@@ -56,6 +56,11 @@ struct ThreadView: View {
     @State private var archiving = false
     @State private var archiveFailed = false
     @Environment(\.mailIsCovered) private var coveredFromAbove
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// The messages open in front of the user that Gmail verified: none while the app isn't in use, when a push can
+    /// sync mail nobody has seen into the thread left on screen.
+    private var openedMessageIDs: [String] { scenePhase == .active ? model.verifiedMessageIDs : [] }
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -143,7 +148,13 @@ struct ThreadView: View {
             Button("OK", role: .cancel) {}
         }
         // Opened from search, a thread out of the inbox is fetched from Gmail as it opens (decision 0070).
-        .task { await model.fetchIfOutOfInbox() }
+        .task {
+            await model.fetchIfOutOfInbox()
+            await model.fetchMissingVerdicts()
+        }
+        // An open is what puts a company's domain on the list of opened ones (decision 0099), and nothing else is. It
+        // runs again when a message or its verdict arrives while the thread is up.
+        .task(id: openedMessageIDs) { await model.recordOpenedDomains(of: openedMessageIDs) }
         .sheet(item: $snoozePicker, onDismiss: { snoozePickerCoversMail = false }) { request in
             SnoozeTimePicker(returnAt: request.returnAt) { returnAt in
                 guard let triage else { throw CancellationError() }

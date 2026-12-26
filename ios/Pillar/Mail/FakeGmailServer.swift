@@ -36,7 +36,7 @@ import Synchronization
 ///
 /// In every mode that answers, `threads.list` with a `q` is a search, matched simply: every word of it in a mail's
 /// subject, sender or text, ignoring case, over all mail but Trash and Spam, newest first. `threads.get` in metadata
-/// format leaves out the body parts.
+/// format leaves out the body parts, and `messages.get` with `metadataHeaders` answers with that header alone.
 ///
 /// In every mode that answers, `messages.send` takes a raw message: the server keeps its bytes (`received`) and
 /// serves it from then on as a sent mail, in the thread the send named or a new one, with a history record, so the
@@ -205,6 +205,8 @@ final class FakeGmailServer: Sendable {
         var messageID: String?
         /// The `References` header's value, if it has one.
         var references: String?
+        /// The `Authentication-Results` header's value as Gmail adds it on receipt, if it has one.
+        var authenticationResults: String?
 
         /// Gmail's snippets are text, with entities escaped.
         var snippet: String {
@@ -241,8 +243,10 @@ final class FakeGmailServer: Sendable {
              labels: ["INBOX", "UNREAD"],
              html: "<div><p>Count me in.</p><p>I&#39;ll book a table for <b>three</b> at 12:15.</p></div>"),
         // An HTML newsletter (FR-25, FR-26): its tracking pixel, declared 1 by 1, and its remote stylesheet must
-        // never load, and its script must never run, so the thread reads the same with or without them.
-        Mail(id: "m-news-1", thread: "t-news", minutesAgo: 60 * 5, from: "Hollow Lane Gazette <news@example.com>",
+        // never load, and its script must never run, so the thread reads the same with or without them. Gmail verified
+        // this company sender (decision 0099); the receipt's fails, and the garden club's carries no result.
+        Mail(id: "m-news-1", thread: "t-news", minutesAgo: 60 * 5,
+             from: "Hollow Lane Gazette <news@gazette.example.com>",
              to: "sam@example.com", subject: "This week on Hollow Lane",
              labels: ["INBOX"],
              html: """
@@ -262,7 +266,13 @@ final class FakeGmailServer: Sendable {
                  """,
              attachments: [Attachment(
                 partID: "2", id: "att-news-logo", mimeType: "image/png", filename: "logo.png", bytes: logo,
-                contentID: "logo.hollow-lane@example.com")]),
+                contentID: "logo.hollow-lane@example.com")],
+             authenticationResults: """
+                 mx.google.com; dkim=pass header.i=@gazette.example.com header.s=s1 header.b=AbCdEf12; \
+                 spf=pass (google.com: domain of news@gazette.example.com designates 192.0.2.1 as permitted sender) \
+                 smtp.mailfrom=news@gazette.example.com; \
+                 dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=gazette.example.com
+                 """),
         // Sent to the alias, with a thread before it: a reply goes from the alias (FR-22) and carries this mail's
         // `References` with its `Message-ID` after them.
         Mail(id: "m-alias-1", thread: "t-alias", minutesAgo: 60 * 3, from: "Ada Fernsby <ada@example.com>",
@@ -270,11 +280,11 @@ final class FakeGmailServer: Sendable {
              subject: "Plans for the spring fair", labels: ["INBOX"],
              plain: "Could you send me the stall list by Thursday?\nThe hall needs it a week ahead.\n\nAda",
              references: "<plans-0@mail.example.com>"),
-        Mail(id: "m-garden-1", thread: "t-garden", minutesAgo: 60 * 26, from: "Cleo Marsh <cleo@example.com>",
+        Mail(id: "m-garden-1", thread: "t-garden", minutesAgo: 60 * 26, from: "Cleo Marsh <cleo@garden.example.com>",
              to: "Garden Club <garden@example.com>", subject: "Garden club minutes",
              labels: ["INBOX"],
              plain: "Minutes from Tuesday: the tulip bulbs arrive next week, and the shed key is with Dev."),
-        Mail(id: "m-receipt-1", thread: "t-receipt", minutesAgo: 60 * 24 * 9, from: "Billing <billing@example.com>",
+        Mail(id: "m-receipt-1", thread: "t-receipt", minutesAgo: 60 * 24 * 9, from: "Billing <billing@shop.example.com>",
              to: "sam@example.com", subject: "Your receipt for December",
              labels: ["INBOX", "UNREAD"],
              plain: "Thanks for your order. Total: $18.00. This is a made-up receipt.",
@@ -285,7 +295,11 @@ final class FakeGmailServer: Sendable {
                 // An image the plain text body can't show inline, so it is listed and opens in Quick Look.
                 Attachment(
                     partID: "2", id: "att-receipt-2", mimeType: "image/png", filename: "voucher.png", bytes: logo),
-             ]),
+             ],
+             authenticationResults: """
+                 mx.google.com; spf=softfail smtp.mailfrom=billing@shop.example.com; \
+                 dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=shop.example.com
+                 """),
         // Archived before the app was installed: never in the inbox, so no sync stores it (FR-29).
         Mail(id: "m-pottery-1", thread: "t-pottery", minutesAgo: 60 * 24 * 40, from: "Mara Lind <mara@example.com>",
              to: "Sam Tester <sam@example.com>", subject: "Pottery class moves to Thursday", labels: [],
@@ -512,7 +526,13 @@ final class FakeGmailServer: Sendable {
                 return messages.isEmpty ? nil : ["id": parts[1], "messages": messages]
             }
             if parts[0] == "messages" {
-                return mail.first { $0.id == parts[1] }.map(json)
+                guard var message = mail.first(where: { $0.id == parts[1] }).map(json) else { return nil }
+                if let wanted = query["metadataHeaders"], var payload = message["payload"] as? [String: Any] {
+                    payload["parts"] = nil
+                    payload["headers"] = (payload["headers"] as? [[String: String]] ?? []).filter { $0["name"] == wanted }
+                    message["payload"] = payload
+                }
+                return message
             }
             return nil
         }
@@ -614,6 +634,9 @@ final class FakeGmailServer: Sendable {
         var headers = [["name": "From", "value": mail.from], ["name": "To", "value": mail.to],
                        ["name": "Subject", "value": mail.subject],
                        ["name": "Message-ID", "value": messageIDHeader(mail)]]
+        if let results = mail.authenticationResults {
+            headers.insert(["name": "Authentication-Results", "value": results], at: 0)
+        }
         if let cc = mail.cc { headers.append(["name": "Cc", "value": cc]) }
         if let references = mail.references { headers.append(["name": "References", "value": references]) }
         func part(_ id: String, _ type: String, _ text: String) -> [String: Any] {

@@ -40,6 +40,8 @@ final class FakeGmail: @unchecked Sendable {
         var textBytes: Data?
         /// The `Message-ID` header's value, angle brackets included; nil for `<id@mail.example.com>`.
         var messageIDHeader: String?
+        /// The `Authentication-Results` headers' values, topmost first, above every other header.
+        var authenticationResults: [String] = []
 
         var messageIDValue: String { messageIDHeader ?? "<\(id)@mail.example.com>" }
 
@@ -216,6 +218,11 @@ final class FakeGmail: @unchecked Sendable {
             mail[id] = message
             record(["messagesAdded": [["message": ref(message)]]])
         }
+    }
+
+    /// Sets the message's `Authentication-Results` headers, topmost first.
+    func setAuthenticationResults(_ values: [String], of id: String) {
+        locked { mail[id]?.authenticationResults = values }
     }
 
     func addLabels(_ labels: [String], to id: String) {
@@ -569,11 +576,15 @@ final class FakeGmail: @unchecked Sendable {
         ["id": message.id, "threadId": message.threadID, "labelIds": message.labels.sorted()]
     }
 
-    /// The message in the request's `format`: `metadata` leaves out the body parts.
+    /// The message in the request's `format`: `metadata` leaves out the body parts, and every header but the one
+    /// `metadataHeaders` names, if it names one.
     private func format(_ message: Mail, _ query: [String: String]) -> [String: Any] {
         var body = full(message)
         if query["format"] == "metadata", var payload = body["payload"] as? [String: Any] {
             payload["parts"] = nil
+            if let wanted = query["metadataHeaders"] {
+                payload["headers"] = (payload["headers"] as? [[String: String]] ?? []).filter { $0["name"] == wanted }
+            }
             body["payload"] = payload
         }
         return body
@@ -584,7 +595,7 @@ final class FakeGmail: @unchecked Sendable {
     /// attachment has part id `""` is single-part, as Gmail sends a message whose whole body is a file: the payload
     /// is that attachment, with no text parts.
     private func full(_ message: Mail) -> [String: Any] {
-        let headers = [
+        let headers = message.authenticationResults.map { ["name": "Authentication-Results", "value": $0] } + [
             ["name": "From", "value": "\"\(message.from.name)\" <\(message.from.address)>"],
             ["name": "To", "value": "\(Self.me.name) <\(Self.me.address)>"],
             ["name": "Subject", "value": message.subject],

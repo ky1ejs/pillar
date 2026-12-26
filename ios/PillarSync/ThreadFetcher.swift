@@ -57,6 +57,22 @@ public struct ThreadFetcher: Sendable {
         throw StoreKeptChanging()
     }
 
+    /// Asks Gmail for the `Authentication-Results` headers of each message thread `threadID` shows that was stored
+    /// before the app read them, and stores the verdict (decision 0099). A message with no such header is stored as
+    /// unknown, so each is asked for once. A message Gmail no longer has is passed over; any other failure throws,
+    /// leaving that message and those after it to the next open.
+    public func fetchMissingVerdicts(threadID: String) async throws {
+        for message in try store.messagesWithoutVerdict(inThread: threadID) {
+            do {
+                let headers = try await client.authenticationResults(messageID: message.id)
+                try store.storeVerdict(
+                    AuthenticationResults.dmarcVerdict(headers: headers, from: message.from), messageID: message.id)
+            } catch GmailError.notFound {
+                continue
+            }
+        }
+    }
+
     /// The store was written by something else, such as a sync, during every fetch, so no copy was stored.
     public struct StoreKeptChanging: Error, Equatable {
         public init() {}

@@ -179,6 +179,15 @@ public struct GmailClient: Sendable {
         try await get("messages/\(id)", [URLQueryItem(name: "format", value: format.rawValue)])
     }
 
+    /// `messages.get` for the message's `Authentication-Results` headers alone, in the order Gmail gives them.
+    func authenticationResults(messageID: String) async throws -> [GmailMessagePart.Header] {
+        let message: GmailMessage = try await get("messages/\(messageID)", [
+            URLQueryItem(name: "format", value: MessageFormat.metadata.rawValue),
+            URLQueryItem(name: "metadataHeaders", value: AuthenticationResults.headerName),
+        ])
+        return message.payload?.headers ?? []
+    }
+
     /// `messages.attachments.get`: the bytes of the part of message `messageID` that Gmail keeps behind
     /// `attachmentID`. Throws `GmailError.notFound` when the message or the attachment is gone.
     public func attachment(messageID: String, attachmentID: String) async throws -> Data {

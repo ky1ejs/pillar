@@ -569,9 +569,7 @@ struct InboxView: View {
 
     private func destination(_ route: ThreadRoute) -> some View {
         ThreadView(
-            model: ThreadModel(
-                threadID: route.threadID, store: mail.store, attachments: mail.attachments,
-                fetcher: route.fromSearch ? mail.threadFetcher : nil),
+            model: mail.thread(for: route),
             remoteImageCache: mail.remoteImageCache, onReply: onReply)
     }
 
