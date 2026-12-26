@@ -146,8 +146,8 @@ struct InboxSwipeTests {
         var arming = InboxSwipe.Arming(timestamp: 0)
         let floor = width * 0.26
         let samples: [(travel: CGFloat, time: TimeInterval, armed: Bool)] = [
-            (floor - 20, 0.01, false),
-            (floor, 0.03, true),
+            (floor - 12, 0.01, false),
+            (floor, 0.06, true),
             (floor, 1, true),
             (floor - 1, 1.01, false),
             (floor, 1.05, false),
@@ -160,6 +160,19 @@ struct InboxSwipeTests {
                                       timestamp: sample.time)
             #expect(armed == sample.armed, "Travel \(sample.travel) at t=\(sample.time)")
         }
+    }
+
+    @Test(arguments: [CGFloat(-1), 1], [false, true])
+    func pauseOrReversalBeforeTheFloorClearsFastEligibility(direction: CGFloat, reverse: Bool) {
+        var arming = InboxSwipe.Arming(timestamp: 0)
+        let fast = arming.update(horizontalTravel: direction * 92, rowWidth: 360, timestamp: 0.02)
+        let intermediate = arming.update(horizontalTravel: direction * (reverse ? 90 : 92), rowWidth: 360,
+                                         timestamp: reverse ? 0.04 : 0.2)
+        let crossing = arming.update(horizontalTravel: direction * 95, rowWidth: 360,
+                                     timestamp: reverse ? 0.06 : 0.24)
+        #expect(!fast)
+        #expect(!intermediate)
+        #expect(!crossing)
     }
 
     @MainActor

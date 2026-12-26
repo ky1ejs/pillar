@@ -620,8 +620,12 @@ enum InboxSwipe {
     }
 
     struct Arming {
+        private static let sampleWindow: TimeInterval = 0.08
+        private static let fastSpeed: CGFloat = 280
+
         private var previousTravel: CGFloat = 0
         private var previousTime: TimeInterval
+        private var lastFastTime: TimeInterval?
         private var fastDirection: FloatingPointSign?
 
         init(timestamp: TimeInterval) {
@@ -633,19 +637,26 @@ enum InboxSwipe {
         mutating func update(horizontalTravel: CGFloat, rowWidth: CGFloat, timestamp: TimeInterval) -> Bool {
             let elapsed = timestamp - previousTime
             let delta = horizontalTravel - previousTravel
+            let direction = horizontalTravel.sign
+            if previousTravel.sign != direction || (delta != 0 && delta.sign != direction) {
+                lastFastTime = nil
+            }
             previousTime = timestamp
             previousTravel = horizontalTravel
 
             let travel = abs(horizontalTravel)
+            let outwardTravel = min(abs(delta), travel)
+            if elapsed > 0, elapsed <= Self.sampleWindow, delta.sign == direction,
+               outwardTravel >= Self.fastSpeed * elapsed {
+                lastFastTime = timestamp
+            }
             guard rowWidth > 0, travel >= rowWidth * 0.26 else {
                 fastDirection = nil
                 return false
             }
-
-            let direction = horizontalTravel.sign
             if fastDirection != direction { fastDirection = nil }
-            let outwardTravel = min(abs(delta), travel)
-            if elapsed > 0, elapsed <= 0.08, delta.sign == direction, outwardTravel >= 650 * elapsed {
+            // A sample may cross the floor while the finger is already easing off its peak speed.
+            if let lastFastTime, timestamp - lastFastTime <= Self.sampleWindow {
                 fastDirection = direction
             }
             return fastDirection != nil || travel >= rowWidth * 0.30
