@@ -339,7 +339,7 @@ struct RecipientRankingTests {
         do {
             let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
             try Schema.migrator.migrate(queue, upTo: migrations[index - 1])
-            try queue.write { db in
+            try await queue.write { db in
                 try db.execute(sql: """
                     INSERT INTO sendAs (address, displayName, isPrimary, isDefault, verificationStatus, position)
                     VALUES ('sam@example.com', 'Sam Tester', 1, 1, NULL, 0);
