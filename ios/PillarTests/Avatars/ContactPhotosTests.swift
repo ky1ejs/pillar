@@ -44,11 +44,11 @@ struct ContactPhotosTests {
     }
 
     /// Two avatars of one sender ask at once: one lookup answers both.
-    @Test func avatarsOfOneSenderShareALookup() async {
+    @Test func avatarsOfOneSenderShareALookup() async throws {
         let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
         let first = Task { await photos.photo(for: "bruno@example.com") }
         let second = Task { await photos.photo(for: "Bruno@example.com") }
-        await contacts.waitForReads(1)
+        try await contacts.waitForReads(1)
         for _ in 0..<20 { await Task.yield() }
         contacts.answer(Self.picture)
         #expect(await first.value != nil)
@@ -113,7 +113,7 @@ struct ContactPhotosTests {
     // MARK: Changes
 
     /// iOS says that Contacts changed: a photo and a "none" are both looked up again.
-    @Test func aChangeInContactsDropsTheKeptResults() async {
+    @Test func aChangeInContactsDropsTheKeptResults() async throws {
         let contacts = FakeContacts(access: .allowed), photos = ContactPhotos(contacts: contacts)
         #expect(await photos.photo(for: "bruno@example.com") != nil)
         #expect(await photos.photo(for: "ada@example.com") == nil)
@@ -122,24 +122,24 @@ struct ContactPhotosTests {
             .init(name: "Ada Fernsby", addresses: ["ada@example.com"], photo: "contact-photo-maya"),
             .init(name: "Bruno Quill", addresses: ["bruno@example.com"]),
         ])
-        while photos.version == before { await Task.yield() }
+        try await wait("the kept results to be dropped") { photos.version != before }
         #expect(photos.photoInMemory(for: "bruno@example.com") == nil)
         #expect(await photos.photo(for: "bruno@example.com") == nil)
         #expect(await photos.photo(for: "ada@example.com") != nil)
     }
 
     /// A lookup that began before a drop answers after it: what it found isn't kept.
-    @Test func aLookupFromBeforeADropIsNotKept() async {
+    @Test func aLookupFromBeforeADropIsNotKept() async throws {
         let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
         let old = Task { await photos.photo(for: "bruno@example.com") }
-        await contacts.waitForReads(1)
+        try await contacts.waitForReads(1)
         photos.drop()
         contacts.answer(Self.picture)
         #expect(await old.value == nil)
         #expect(photos.photoInMemory(for: "bruno@example.com") == nil)
 
         let new = Task { await photos.photo(for: "bruno@example.com") }
-        await contacts.waitForReads(2)
+        try await contacts.waitForReads(2)
         contacts.answer(nil)
         #expect(await new.value == nil)
     }
@@ -243,7 +243,7 @@ struct ContactPhotosTests {
         }
         let initials = InitialsAvatar(sender: Self.bruno).color
 
-        await contacts.waitForReads(1)
+        try await contacts.waitForReads(1)
         let waiting = try await shot(of: window) { $0.count(initials) > 500 }
         #expect(waiting.count(initials) > 500, "No initials while the lookup is out")
         #expect(waiting.count(Self.green) == 0)
@@ -295,7 +295,7 @@ struct ContactPhotosTests {
 
     private func answer(_ contacts: HeldContacts, _ photos: ContactPhotos, with picture: Data) async throws {
         let lookup = Task { await photos.photo(for: Self.bruno.address) }
-        await contacts.waitForReads(1)
+        try await contacts.waitForReads(1)
         contacts.answer(picture)
         try #require(await lookup.value != nil)
     }
@@ -364,9 +364,16 @@ private final class HeldContacts: ContactsProviding {
         for continuation in waiting { continuation.resume(returning: data) }
     }
 
-    func waitForReads(_ count: Int) async {
-        while reads < count { try? await Task.sleep(for: .milliseconds(5)) }
+    func waitForReads(_ count: Int) async throws {
+        try await wait("photo read \(count)") { @MainActor in reads >= count }
     }
+}
+
+/// Waits for `condition`, and fails the test after about 10 seconds without it.
+@MainActor
+private func wait(_ what: Comment, until condition: @MainActor () -> Bool) async throws {
+    for _ in 0..<1_000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(condition(), "Waited in vain for \(what)")
 }
 
 /// An image's pixels, to find a colour in.
