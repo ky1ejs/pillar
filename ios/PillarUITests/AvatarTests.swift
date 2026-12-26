@@ -77,8 +77,11 @@ final class AvatarTests: XCTestCase {
         XCTAssertTrue(back.appears(within: 5), "No back button")
         back.tap()
 
+        // The search shows only once the inbox has slid back in: as a field, or on some devices a button.
         let field = app.searchFields.firstMatch
-        if !field.exists { app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch.tap() }
+        let search = app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch
+        XCTAssertTrue(eventually(within: 10) { field.exists || search.exists }, "No search in the inbox")
+        if !field.exists { search.tap() }
         XCTAssertTrue(field.appears(within: 5), "No native search field")
         field.tap()
         field.typeText("lunch")
