@@ -87,6 +87,10 @@ struct MainView: View {
     /// dialog closes, with or without a choice; the buttons read the offer the dialog was presented with.
     @State private var draftOffer: DraftOffer?
     @State private var showsDiscardError = false
+    #if DEBUG
+    @State private var swipeFeedback = ProcessInfo.processInfo.arguments.contains("--pillar-record-inbox-swipe-feedback")
+        ? RecordingInboxSwipeFeedback() : nil
+    #endif
 
     static let settingsButton = "settings-button"
     static let composeButton = "compose-button"
@@ -123,6 +127,11 @@ struct MainView: View {
                 }
         }
         .environment(\.threadTriage, triage)
+        #if DEBUG
+        .transformEnvironment(\.inboxSwipeFeedback) { feedback in
+            if let swipeFeedback { feedback = swipeFeedback }
+        }
+        #endif
         .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
         .confirmationDialog(
             DraftOffer.title(unconfirmed: mail.drafts.load(in: mail.store)?.unconfirmed == true),

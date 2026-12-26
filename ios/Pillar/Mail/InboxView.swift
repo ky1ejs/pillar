@@ -30,6 +30,7 @@ struct InboxView: View {
     @State private var launchToInbox = ""
     @FocusState private var searchFieldFocused: Bool
     @Environment(\.threadTriage) private var triage
+    @Environment(\.inboxSwipeFeedback) private var swipeFeedback
     @State private var pressedRow: PressedRow?
     @State private var swipeOffset: CGFloat = 0
     @State private var swipeArmed = false
@@ -47,6 +48,12 @@ struct InboxView: View {
     @State private var inboxTouchRelease = ""
     @State private var swipeTestTransitions: [String] = []
     private let testsOverlappingSwipes = ProcessInfo.processInfo.arguments.contains("--pillar-test-overlapping-swipes")
+
+    private var recordedSwipeFeedback: String {
+        guard let recorder = swipeFeedback as? RecordingInboxSwipeFeedback else { return "" }
+        let styles = recorder.requests.map { String($0.rawValue) }.joined(separator: ",")
+        return ";swipe-feedback=[\(styles)]"
+    }
     #endif
 
     private struct PressedRow {
@@ -279,7 +286,7 @@ struct InboxView: View {
                             swipeOffset = offset
                             swipeArmed = armed
                             if self.pressedRow?.swipeFeedback.shouldPlay(isArmed: armed) == true {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                swipeFeedback.impact(.light)
                             }
                         }
                     } onFinish: { result in
@@ -320,7 +327,7 @@ struct InboxView: View {
         .accessibilityIdentifier(ID.list)
         #if DEBUG
         // The held-history fixtures also record what the model had received at finger-up.
-        .accessibilityValue(launchToInbox + inboxTouchRelease + swipeTestTransitions.joined())
+        .accessibilityValue(launchToInbox + inboxTouchRelease + swipeTestTransitions.joined() + recordedSwipeFeedback)
         #endif
         .onAppear(perform: markLaunch)
         .onChange(of: departures.map(\.id)) { previous, current in

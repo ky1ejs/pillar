@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// The inbox and thread views on the fake Google client, the fake mail service and the fake Gmail
@@ -244,6 +245,58 @@ final class InboxTests: XCTestCase {
     }
 
     @MainActor
+    func testInboxSwipesRequestOneLightImpactPerArmedGesture() throws {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=fixture",
+            "--pillar-record-inbox-swipe-feedback",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let list = element(app, "root-view")
+        let lunch = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(lunch.appears(within: 15))
+
+        func assertRequests(_ styles: [UIImpactFeedbackGenerator.FeedbackStyle],
+                            file: StaticString = #filePath, line: UInt = #line) {
+            let expected = styles.map { String($0.rawValue) }.joined(separator: ",")
+            let value = list.value as? String ?? ""
+            XCTAssertTrue(value.hasSuffix(";swipe-feedback=[\(expected)]"), value, file: file, line: line)
+        }
+
+        assertRequests([])
+        let target = try swipeTarget(for: lunch, in: app)
+        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        left.press(forDuration: 0, thenDragTo: right, withVelocity: .slow, thenHoldForDuration: 0)
+        right.press(forDuration: 0, thenDragTo: left, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(lunch.exists)
+        assertRequests([])
+
+        let select = app.buttons["inbox-select"]
+        select.tap()
+        XCTAssertEqual(select.label, "Done")
+        // A swipe of sufficient length is rejected while selecting threads.
+        swipe(lunch, right: true)
+        swipe(lunch, right: false)
+        XCTAssertTrue(lunch.exists)
+        assertRequests([])
+        select.tap()
+
+        swipe(lunch, right: true, velocity: .slow)
+        XCTAssertTrue(lunch.disappears(within: 5))
+        assertRequests([.light])
+
+        let news = element(app, "inbox-row-t-news")
+        XCTAssertTrue(news.exists)
+        swipe(news, right: false, velocity: .slow)
+        XCTAssertTrue(news.disappears(within: 5))
+        assertRequests([.light, .light])
+    }
+
+    @MainActor
     func testSwipeKeepsItsThreadWhenHistoryInsertsAndReordersRows() {
         let first = start(auth: "signed-in", gmail: "fixture")
         XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
@@ -317,10 +370,11 @@ final class InboxTests: XCTestCase {
     }
 
     @MainActor
-    private func swipe(_ row: XCUIElement, right: Bool, pressing duration: TimeInterval = 0) {
+    private func swipe(_ row: XCUIElement, right: Bool, pressing duration: TimeInterval = 0,
+                       velocity: XCUIGestureVelocity = .fast) {
         let start = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.2 : 0.8, dy: 0.5))
         let end = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.8 : 0.2, dy: 0.5))
-        start.press(forDuration: duration, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        start.press(forDuration: duration, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0)
     }
 
     /// The first static text in `webView` whose label contains `text`.
