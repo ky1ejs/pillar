@@ -377,7 +377,7 @@ final class InboxTests: XCTestCase {
             let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
                 CGVector(dx: bounds.midX - horizontal * bounds.width / 4, dy: bounds.midY))
             let end = start.withOffset(
-                CGVector(dx: horizontal * bounds.width * 0.44, dy: vertical * bounds.width * 0.308))
+                CGVector(dx: horizontal * bounds.width * 0.44, dy: vertical * bounds.width * 0.3692))
             start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
             let trace = try XCTUnwrap((list.value as? String)?.components(separatedBy: ";scroll-pan=").dropFirst().last,
                                       "The diagonal drag never claimed the list pan")

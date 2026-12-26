@@ -722,7 +722,7 @@ final class RowTouchView: UIView {
 
 final class RowTouchRecognizer: UIGestureRecognizer {
     private static let touchSlop: CGFloat = 10
-    private static let directionMargin: CGFloat = 3
+    private static let directionRatio: CGFloat = 1.125
     private static let ambiguousDragLimit: CGFloat = 18
 
     var onBegin: (() -> Bool)?
@@ -763,10 +763,10 @@ final class RowTouchRecognizer: UIGestureRecognizer {
             let distance = hypot(horizontal, vertical)
             guard distance > Self.touchSlop else { return }
             leftTapSlop = true
-            guard horizontal >= vertical + Self.directionMargin else {
+            guard horizontal > vertical * Self.directionRatio else {
                 // Give a near-diagonal first sample room to settle. Yield to vertical and
                 // persistently ambiguous drags before they can turn into mail actions.
-                if vertical >= horizontal + Self.directionMargin || distance >= Self.ambiguousDragLimit {
+                if vertical > horizontal * Self.directionRatio || distance >= Self.ambiguousDragLimit {
                     finish(.cancelled)
                 }
                 return

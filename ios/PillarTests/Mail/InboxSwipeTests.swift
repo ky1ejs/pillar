@@ -85,8 +85,11 @@ struct InboxSwipeTests {
     }
 
     @MainActor
-    @Test(arguments: [CGPoint(x: 1, y: 14), CGPoint(x: 13, y: 13)])
-    func yieldingToScrollStaysCancelledIfTheFingerTurnsHorizontal(firstMove: CGPoint) {
+    @Test(arguments: [CGFloat(-1), 1], [40, 44, 50].flatMap { angle in [(angle, false), (angle, true)] })
+    func directionLockIsIndependentOfSampleSpacing(direction: CGFloat, trajectory: (Int, Bool)) {
+        let (angle, sparse) = trajectory
+        let radians = CGFloat(angle) * .pi / 180
+        let shouldSwipe = angle == 40
         let scroll = UIScrollView()
         let row = RowTouchView(frame: CGRect(x: 0, y: 0, width: 360, height: 44))
         scroll.addSubview(row)
@@ -94,20 +97,26 @@ struct InboxSwipeTests {
         row.addGestureRecognizer(recognizer)
         var result: RowTouchResult?
         recognizer.onBegin = { true }
-        recognizer.onSwipe = { _, _ in Issue.record("The drag was already yielded to scroll"); return true }
+        recognizer.onSwipe = { _, _ in #expect(shouldSwipe); return true }
         recognizer.onFinish = { result = $0 }
         let touch = FixtureTouch()
         let event = UIEvent()
         recognizer.touchesBegan([touch], with: event)
-        touch.point = CGPoint(x: 180 + firstMove.x, y: 22 + firstMove.y)
-        recognizer.touchesMoved([touch], with: event)
-        touch.point.x = 320
+        let distances: [CGFloat] = sparse ? [25] : [12, 18, 25]
+        for distance in distances {
+            touch.point = CGPoint(x: 180 + direction * distance * cos(radians), y: 22 + distance * sin(radians))
+            recognizer.touchesMoved([touch], with: event)
+        }
+        #expect(scroll.panGestureRecognizer.isEnabled != shouldSwipe)
+        // Turn horizontally. Only the drag that already locked may commit.
+        touch.point.x = 180 + direction * 140
         recognizer.touchesMoved([touch], with: event)
         recognizer.touchesEnded([touch], with: event)
 
-        guard case .cancelled = result else {
-            Issue.record("A vertical or ambiguous drag should cancel")
-            return
+        switch result {
+        case .swipe: #expect(shouldSwipe)
+        case .cancelled: #expect(!shouldSwipe)
+        default: Issue.record("Expected a swipe or a cancellation")
         }
         #expect(scroll.panGestureRecognizer.isEnabled)
     }
