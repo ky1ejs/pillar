@@ -1,11 +1,11 @@
 import Foundation
 import GRDB
 import PillarStore
-import PillarSync
 import SwiftUI
 import Testing
 import UIKit
 @testable import Pillar
+@testable import PillarSync
 
 /// The bundled list of domains where anyone can have an address (decision 0099).
 struct SharedMailboxDomainsTests {
@@ -181,7 +181,11 @@ extension MailModelTests {
         let url = folder.appending(path: "Mail.sqlite")
         let client = fakeClient()
         let store = try MailStore(url: url)
-        try await SyncEngine(client: client, store: store).sync()
+        let engine = SyncEngine(client: client, store: store)
+        try await engine.sync()
+        // The sync leaves the send-as refresh running, and it writes the store. Wait for it to end: the queue below
+        // sets no busy timeout, so it would fail with "database is locked" if the refresh were writing.
+        await engine.sendAsRefreshEnded()
         let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
         try await queue.write { try $0.execute(sql: "UPDATE message SET dmarcVerdict = NULL") }
         try queue.close()
