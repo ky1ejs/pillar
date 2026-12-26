@@ -158,15 +158,17 @@ struct SenderDomainTests {
         #expect(try !store.claimIconRequest(domain: "gazette.example.com", at: Fixtures.start))
     }
 
-    /// A domain opened before the app fetched icons is asked at the next open of its mail.
-    @Test func aDomainRecordedBeforeTheMigrationCanBeClaimed() throws {
+    /// A domain opened before the app fetched icons is asked at the next open of its mail, whichever of the two versions
+    /// before that wrote the store.
+    @Test(arguments: [Schema.senderDomains, Schema.recipientRanking])
+    func aDomainRecordedBeforeTheMigrationCanBeClaimed(newest: String) throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "Before.sqlite")
         do {
             let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
-            try Schema.migrator.migrate(queue, upTo: Schema.senderDomains)
+            try Schema.migrator.migrate(queue, upTo: newest)
             try queue.write { db in
                 try db.execute(sql: "INSERT INTO openedDomain (domain, openedAt) VALUES ('shop.example.com', 5)")
             }
