@@ -140,9 +140,10 @@ extension InboxThread: FetchableRecord {
         """
     }
 
-    /// The thread's avatar sender, as its message's DMARC verdict, the address and the name, with
-    /// `ThreadSummary.separator` between them: the sender of the newest
-    /// message the thread shows that the account didn't send, or of the newest it shows when the account sent them
+    /// The thread's avatar sender, as its message's DMARC verdict, the address's bytes in hex and the name, with
+    /// `ThreadSummary.separator` between them. The address is in hex because its sender chose every byte of it: one
+    /// that held the separator would otherwise be cut there, and the row would show another domain than the one the
+    /// verdict is for. It is the sender of the newest message the thread shows that the account didn't send, or of the newest it shows when the account sent them
     /// all. Read with the row, so it follows the messages, their labels and the send-as list with no write of its
     /// own (decision 0098). As in decision 0093, the account sent a message that has the `SENT` label or is from a
     /// sendable address (`MailStore.fetchSendableAddresses`'s rule).
@@ -162,7 +163,7 @@ extension InboxThread: FetchableRecord {
                       SELECT lower(address) FROM \(Schema.Table.sendAs)
                       WHERE isPrimary = 1 OR verificationStatus = '\(SendAsAddress.acceptedStatus)'),
                     shown.internalDate, shown.id)) IS NULL,
-                '', ifnull(shown.dmarcVerdict, '') || char(31) || shown.fromAddress || char(31) || shown.fromName)
+                '', ifnull(shown.dmarcVerdict, '') || char(31) || hex(shown.fromAddress) || char(31) || shown.fromName)
          FROM \(Schema.Table.message) shown
          WHERE shown.threadId = \(thread).id
            AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) hidden
@@ -174,8 +175,25 @@ extension InboxThread: FetchableRecord {
     private static func avatarSender(column: String) -> (sender: EmailAddress, verdict: DMARCVerdict) {
         let parts = column.split(separator: ThreadSummary.separator, maxSplits: 2, omittingEmptySubsequences: false)
         guard parts.count == 3 else { return (EmailAddress(address: ""), .unknown) }
-        return (EmailAddress(name: String(parts[2]), address: String(parts[1])),
+        return (EmailAddress(name: String(parts[2]), address: text(hex: parts[1])),
                 DMARCVerdict(rawValue: String(parts[0])) ?? .unknown)
+    }
+
+    /// The text whose UTF-8 bytes SQLite's `hex` wrote as `hex`.
+    private static func text(hex: Substring) -> String {
+        func value(_ digit: UInt8) -> UInt8 { digit <= UInt8(ascii: "9") ? digit - 48 : digit - 55 }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(hex.utf8.count / 2)
+        var high: UInt8?
+        for digit in hex.utf8 {
+            if let first = high {
+                bytes.append(value(first) << 4 | value(digit))
+                high = nil
+            } else {
+                high = digit
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// Reads the scope in the same database snapshot as the summary. Bind the hidden label IDs.

@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 import UIKit
+import UniformTypeIdentifiers
 @testable import Pillar
 
 /// Made-up sites that answer from a closure and record every request made of them. No test reaches the network.
@@ -64,6 +65,17 @@ enum TestIcon {
         }
     }
 
+    /// A square image `side` pixels wide as a file of `type`; a PNG is interlaced, which takes the most memory to read.
+    static func file(_ type: UTType, side: Int) throws -> Data {
+        let image = try #require(UIImage(data: png(side, side))?.cgImage)
+        let file = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(file, type.identifier as CFString, 1, nil))
+        let interlaced = [kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGInterlaceType: 1]]
+        CGImageDestinationAddImage(destination, image, type == .png ? interlaced as CFDictionary : nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return file as Data
+    }
+
     /// An `.ico` file holding a square PNG of each of `sides` pixels.
     static func ico(_ sides: [Int]) -> Data {
         func bytes(_ value: Int, _ count: Int) -> Data { Data((0..<count).map { UInt8(value >> (8 * $0) & 0xFF) }) }
@@ -71,7 +83,9 @@ enum TestIcon {
         var file = bytes(0, 2) + bytes(1, 2) + bytes(images.count, 2)
         var offset = 6 + 16 * images.count
         for (side, image) in zip(sides, images) {
-            file += bytes(side, 1) + bytes(side, 1) + bytes(0, 2) + bytes(1, 2) + bytes(32, 2)
+            // The format gives a side of 256 or more as 0.
+            let listed = side < 256 ? side : 0
+            file += bytes(listed, 1) + bytes(listed, 1) + bytes(0, 2) + bytes(1, 2) + bytes(32, 2)
             file += bytes(image.count, 4) + bytes(offset, 4)
             offset += image.count
         }
@@ -136,7 +150,7 @@ struct DomainIconFetcherTests {
     /// A tracker's host or a subdomain of one, and anything in a mail's header that isn't a public host name.
     @Test(arguments: [
         "tracker.example", "mail.tracker.example", "localhost", "192.0.2.1", "shop.example.com:8443",
-        "shop.example.com/x", "user@shop.example.com", "shop..example.com", "sh\u{F6}p.example.com", "",
+        "127.0.0.0x1", "127.0x1", "192.168.0x101", "shop.example.com/x", "user@shop.example.com", "shop..example.com", "sh\u{F6}p.example.com", "",
     ])
     func aDomainThatMayNotBeAskedIsNot(domain: String) async throws {
         let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
@@ -251,14 +265,63 @@ struct DomainIconFetcherTests {
         for (width, height, kept) in [(180, 180, "120x120"), (400, 200, "120x60"), (100, 50, "100x50")] {
             #expect(TestIcon.size(DomainIconImage.png(from: TestIcon.png(width, height))) == kept)
         }
-        #expect(DomainIconImage.png(from: TestIcon.png(4_097, 40)) == nil)
+    }
+
+    // MARK: What a decode may cost
+
+    /// An interlaced PNG is unpacked whole however small it is wanted, so an image over 1024 pixels is never decoded.
+    @Test func anImageOver1024PixelsIsNoIcon() throws {
+        #expect(TestIcon.size(DomainIconImage.png(from: try TestIcon.file(.png, side: 1_024))) == "120x120")
+        #expect(DomainIconImage.png(from: try TestIcon.file(.png, side: 1_025)) == nil)
+        #expect(DomainIconImage.png(from: TestIcon.png(1_025, 40)) == nil)
+        #expect(DomainIconImage.png(from: TestIcon.ico([1_025])) == nil, "In an .ico file")
+    }
+
+    /// A TIFF can hold thousands of images that take seconds to read.
+    @Test func onlyTheTypesIconsComeInAreDecoded() throws {
+        for type in [UTType.png, .jpeg, .gif] {
+            #expect(DomainIconImage.png(from: try TestIcon.file(type, side: 64)) != nil, "\(type)")
+        }
+        for type in [UTType.tiff, .bmp] {
+            #expect(DomainIconImage.png(from: try TestIcon.file(type, side: 64)) == nil, "\(type)")
+        }
+    }
+
+    /// The system lists an `.ico` file's images largest first, so those before the usable one here are too large.
+    @Test func onlyTheFirst32ImagesInAFileAreLookedAt() {
+        let large = Array(repeating: 1_025, count: 31)
+        #expect(TestIcon.size(DomainIconImage.png(from: TestIcon.ico(large + [48]))) == "48x48")
+        #expect(DomainIconImage.png(from: TestIcon.ico(large + [1_025, 48])) == nil)
+    }
+
+    @Test func oneIconIsDecodedAtATime() async {
+        let running = Mutex((now: 0, most: 0))
+        await withTaskGroup { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    _ = await DomainIconImage.decoded(from: Data()) { _ in
+                        running.withLock {
+                            $0.now += 1
+                            $0.most = max($0.most, $0.now)
+                        }
+                        Thread.sleep(forTimeInterval: 0.01)
+                        running.withLock { $0.now -= 1 }
+                        return nil
+                    }
+                }
+            }
+        }
+        #expect(running.withLock { $0.most } == 1)
     }
 
     // MARK: No answer
 
-    /// The network or the site failing isn't an answer, and the second path isn't tried after it.
+    /// The network or the site failing isn't an answer, and the second path isn't tried after it. A failed handshake or
+    /// a bad certificate may be a hotel's sign-in page.
     @Test func aFailureOfTheNetworkIsNoAnswer() async {
-        for code in [URLError.notConnectedToInternet, .timedOut, .cannotFindHost, .networkConnectionLost] {
+        for code in [URLError.notConnectedToInternet, .timedOut, .cannotFindHost, .networkConnectionLost,
+                     .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+                     .serverCertificateHasBadDate, .serverCertificateNotYetValid] {
             let sites = RecordingSites { _ in throw URLError(code) }
             await #expect(throws: DomainIconFetcher.NoAnswer.self, "\(code)") { try await icon(sites) }
             #expect(sites.urls == [Self.first])
@@ -270,8 +333,17 @@ struct DomainIconFetcherTests {
         }
     }
 
-    @Test func aBadCertificateOrACompressedAnswerIsAnAnswer() async throws {
-        #expect(try await icon(RecordingSites { _ in throw URLError(.serverCertificateUntrusted) }) == nil)
+    @Test func aCompressedAnswerIsAnAnswer() async throws {
         #expect(try await icon(RecordingSites { _ in throw RemoteImageFetcher.Failure.encoded }) == nil)
+    }
+
+    /// Sign-out cancels a request. That says nothing of the domain, and the second path isn't asked.
+    @Test func ourOwnCancellationIsNoAnswer() async throws {
+        let sites = RecordingSites { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw URLError(.cancelled)
+        }
+        await #expect(throws: CancellationError.self) { try await Task { try await icon(sites) }.value }
+        #expect(sites.urls == [Self.first])
     }
 }

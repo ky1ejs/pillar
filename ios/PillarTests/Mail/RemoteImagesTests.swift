@@ -257,6 +257,45 @@ struct RemoteImagesTests {
         #expect(read <= DomainIconFetcher.byteLimit, "Passed on \(read) bytes")
     }
 
+    /// The icons' fetch on the app's own transport, sent to a server on the loopback in place of the domain's site.
+    private struct LoopbackSite: RemoteImageTransport {
+        let base: String
+        private let transport = RemoteImageFetcher.SessionTransport(
+            timeLimit: DomainIconFetcher.timeLimit, byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false)
+
+        init(base: String) { self.base = base }
+
+        func open(_ request: URLRequest, trackers: TrackerHosts) async throws
+            -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
+            var request = request
+            request.url = URL(string: base + (request.url?.path() ?? ""))
+            return try await transport.open(request, trackers: trackers)
+        }
+    }
+
+    /// Decision 0106: a site that asks for a password has answered that it has no icon. The transport cancels the
+    /// request to refuse, which isn't the app cancelling it.
+    @Test(arguments: ["Basic realm=\"x\"", "Digest realm=\"x\", nonce=\"abc\"", "Negotiate"])
+    func aSiteThatAsksForAPasswordHasNoIcon(challenge: String) async throws {
+        let listener = try await BodyListener(
+            status: "401 Unauthorized", headers: "WWW-Authenticate: \(challenge)\r\n", body: Data())
+        defer { listener.stop() }
+        let fetcher = DomainIconFetcher(
+            transport: LoopbackSite(base: "http://127.0.0.1:\(listener.port)"), trackers: trackers)
+        #expect(try await fetcher.icon(for: "shop.example.com") == nil)
+        #expect(listener.asked.hasPrefix("GET /favicon.ico "), "The second path wasn't asked: \(listener.asked)")
+    }
+
+    /// Decision 0106: a server that breaks off the TLS handshake, here with a plain answer as a sign-in page may, hasn't
+    /// answered for the domain.
+    @Test func aBrokenTLSHandshakeIsNoAnswer() async throws {
+        let listener = try await BodyListener(headers: "Content-Type: text/html\r\n", body: Data())
+        defer { listener.stop() }
+        let fetcher = DomainIconFetcher(
+            transport: LoopbackSite(base: "https://127.0.0.1:\(listener.port)"), trackers: trackers)
+        await #expect(throws: DomainIconFetcher.NoAnswer.self) { try await fetcher.icon(for: "shop.example.com") }
+    }
+
     // MARK: The list
 
     @Test func theListSkipsCommentsAndAnythingButPlainHosts() {

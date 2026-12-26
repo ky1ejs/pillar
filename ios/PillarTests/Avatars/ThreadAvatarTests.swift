@@ -167,6 +167,42 @@ struct ThreadAvatarTests {
         #expect(sites.requests.count == 1)
     }
 
+    /// A sender whose own domain passed puts a company's address inside theirs, with the character the store's row
+    /// joins its fields with. Neither their row nor their thread shows the company's icon.
+    @Test(arguments: ["x@example.com\u{1F}_@sender.example", "\"x@example.com\u{1F}\"@sender.example"])
+    func anAddressInsideAnAddressBorrowsNoIcon(address: String) async throws {
+        let store = try MailStore.inMemory()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "BorrowedIcon-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sender = EmailAddress(name: "Example", address: address)
+        func stored(_ id: String, from: EmailAddress) -> Message {
+            Message(id: id, threadID: id, internalDate: Date(timeIntervalSince1970: 1_797_000_000),
+                    labelIDs: [PillarStore.Label.inboxID], snippet: "",
+                    headers: MessageHeaders(subject: "Lunch", from: from, to: [Self.me]), dmarcVerdict: .pass)
+        }
+        try store.apply(SyncBatch(messages: [stored("real", from: Self.ada), stored("t", from: sender)]))
+        let sites = RecordingSites { $0.host() == "example.com" ? .image(TestIcon.png(180, 180)) : .missing }
+        let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+                                folder: folder, isOnline: { true })
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["real"], at: .now) { _ in false })
+        for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await icons.icon(for: "example.com") != nil)
+
+        func row(_ id: String) throws -> UIImage {
+            let thread = try #require(try store.threadRows(ids: [id]).first)
+            return try image(of: InboxRow(thread: thread).environment(\.domainIcons, icons), .large)
+        }
+        let iconColor = Color(TestIcon.color), initials = InitialsAvatar(sender: sender).color
+        #expect(try bounds(of: iconColor, in: row("real")) != nil)
+        #expect(try bounds(of: iconColor, in: row("t")) == nil, "The row shows the company's icon")
+
+        let thread = try OpenThread(store: store, icons: icons)
+        defer { thread.close() }
+        let opened = try await thread.image { _ in sites.urls.contains("https://sender.example/favicon.ico") }
+        #expect(try bounds(of: initials, in: opened) != nil)
+        #expect(try bounds(of: iconColor, in: opened) == nil, "The thread shows the company's icon")
+    }
+
     /// `ThreadView` in a window, as the app shows it.
     @MainActor
     private final class OpenThread {

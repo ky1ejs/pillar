@@ -19,7 +19,11 @@ final class DomainIcons {
     @ObservationIgnored private let cache: RemoteImageCache
     @ObservationIgnored private let isOnline: @Sendable () async -> Bool
     @ObservationIgnored private let now: @Sendable () -> Date
+    /// The domains being asked, at most `limit` at once, and those waiting for a place, in order. One thread can hold
+    /// mail from many domains.
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var waiting: [String] = []
+    private static let limit = 3
     /// Icons read from disk already.
     @ObservationIgnored private let inMemory = NSCache<NSString, UIImage>()
 
@@ -37,13 +41,22 @@ final class DomainIcons {
     /// The user has opened verified mail from `domains`, which the store has recorded: asks each that hasn't answered
     /// yet for its icon. The one thing that starts a request.
     func opened(_ domains: Set<String>) {
-        for domain in domains where requests[domain] == nil && fetcher.mayAsk(domain) {
-            let generation = cache.generation
+        for domain in domains
+        where requests[domain] == nil && !waiting.contains(domain) && fetcher.mayAsk(domain) {
+            waiting.append(domain)
+        }
+        startWaiting()
+    }
+
+    private func startWaiting() {
+        while requests.count < Self.limit, !waiting.isEmpty {
+            let domain = waiting.removeFirst(), generation = cache.generation
             requests[domain] = Task {
                 let found = await ask(domain, generation: generation)
                 guard cache.generation == generation, !Task.isCancelled else { return }
                 requests[domain] = nil
                 if found { version += 1 }
+                startWaiting()
             }
         }
     }
@@ -96,8 +109,9 @@ final class DomainIcons {
 
     // MARK: Sign-out
 
-    /// Stops every request under way.
+    /// Stops every request under way or waiting.
     func cancelRequests() {
+        waiting = []
         for request in requests.values { request.cancel() }
         requests = [:]
     }
@@ -106,6 +120,8 @@ final class DomainIcons {
     func removeAll() async throws {
         cancelRequests()
         defer {
+            // Any begun while the files went has the old generation, so it would never give its place back.
+            cancelRequests()
             inMemory.removeAllObjects()
             version += 1
         }

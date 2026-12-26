@@ -36,7 +36,8 @@ struct DomainIconFetcher: Sendable {
     func mayAsk(_ domain: String) -> Bool {
         guard let trackers, TrackerHosts.isPlainHost(domain), !trackers.contains(host: domain) else { return false }
         let labels = domain.split(separator: ".")
-        return labels.count > 1 && labels.last?.contains(where: \.isLetter) == true
+        // No top-level domain starts with a digit, and the last part of an IP address always does, in hex too (`0x1`).
+        return labels.count > 1 && labels.last?.first?.isLetter == true
     }
 
     /// The domain's icon as `DomainIconImage` keeps it, or nil when it has none. Throws `NoAnswer` when that isn't
@@ -46,7 +47,7 @@ struct DomainIconFetcher: Sendable {
         for path in Self.paths {
             guard let url = URL(string: "https://\(domain)\(path)") else { continue }
             if let body = try await body(at: url, domain: domain, trackers: trackers),
-               let icon = DomainIconImage.png(from: body) {
+               let icon = await DomainIconImage.decoded(from: body) {
                 return icon
             }
         }
@@ -75,7 +76,9 @@ struct DomainIconFetcher: Sendable {
                     return nil
                 }
             } catch let error as URLError {
-                if error.code == .cancelled { throw CancellationError() }
+                // The transport also cancels a request itself, to refuse a site's request for a password. That is an
+                // answer: no icon.
+                if error.code == .cancelled { try Task.checkCancellation() }
                 guard Self.networkFailures.contains(error.code) else { return nil }
                 throw NoAnswer()
             } catch is RemoteImageFetcher.Failure {
@@ -108,26 +111,47 @@ struct DomainIconFetcher: Sendable {
         return next
     }
 
-    /// The errors that mean the site wasn't reached or didn't finish. Any other, such as a bad certificate, is the
-    /// site's answer: it has no icon to give.
+    /// The errors that mean the site wasn't reached or didn't finish. Any other is the site's answer: it has no icon to
+    /// give. A failed TLS handshake or a bad certificate is here too, since a network's sign-in page causes both.
     private static let networkFailures: Set<URLError.Code> = [
         .notConnectedToInternet, .timedOut, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
         .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff, .callIsActive,
+        .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+        .serverCertificateHasBadDate, .serverCertificateNotYetValid,
     ]
 }
 
-/// Turns what a site sent into the icon the app keeps.
+/// Turns what a site sent into the icon the app keeps. A small file can unpack to a huge image, or hold thousands, so
+/// what is decoded is limited, and only one file is at a time (decision 0106).
 enum DomainIconImage {
     private static let shortestSide = 32
-    /// A small file can unpack to a huge image. No site's icon is near this.
-    private static let longestSide = 4096
+    /// No site's icon is near this.
+    private static let longestSide = 1024
     private static let keptSide = 120
+    /// The types sites' icons come in. Others, such as TIFF, are never decoded.
+    private static let types: Set<String> = [
+        UTType.png, .ico, .jpeg, .gif, .webP,
+    ].reduce(into: []) { $0.insert($1.identifier) }
+    /// The most images looked at in an `.ico` file. Of any other type, only the first is.
+    private static let imagesInFile = 32
+
+    /// A thread of its own, one decode at a time: a slow one holds up other icons only, and none of Swift's own threads.
+    private static let queue = DispatchQueue(label: "dev.kylejs.pillar.domain-icons", qos: .utility)
+
+    /// `png(from:)`, or what a test gives for it, off the caller's thread and after any decode already asked for.
+    static func decoded(from data: Data, by decode: @escaping @Sendable (Data) -> Data? = png) async -> Data? {
+        await withCheckedContinuation { decoded in
+            queue.async { decoded.resume(returning: autoreleasepool { decode(data) }) }
+        }
+    }
 
     /// `data`'s largest image as a PNG of at most 120 pixels a side. Nil unless it decodes whole and its shorter side
     /// is at least 32 pixels. An `.ico` file holds several.
     static func png(from data: Data) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let best = (0..<CGImageSourceGetCount(source)).compactMap({ size(of: $0, in: source) })
+              let type = CGImageSourceGetType(source) as String?, types.contains(type),
+              let best = (0..<min(CGImageSourceGetCount(source), type == UTType.ico.identifier ? imagesInFile : 1))
+                .compactMap({ size(of: $0, in: source) })
                 .max(by: { $0.shorter < $1.shorter }),
               CGImageSourceGetStatusAtIndex(source, best.index) == .statusComplete,
               let image = CGImageSourceCreateThumbnailAtIndex(source, best.index, [

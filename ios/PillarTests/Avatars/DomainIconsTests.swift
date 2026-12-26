@@ -174,6 +174,49 @@ struct DomainIconsTests {
         #expect(fixture.sites.requests.count == 1)
     }
 
+    /// One thread can hold mail from many domains: three are asked at once, and the rest as those answer. Sign-out also
+    /// drops those still waiting.
+    @Test(arguments: [false, true])
+    func threeDomainsAreAskedAtOnce(signsOut: Bool) async throws {
+        let held = Mutex(true)
+        let running = Mutex((now: 0, most: 0))
+        let fixture = try Fixture(at: start) { _ in
+            running.withLock {
+                $0.now += 1
+                $0.most = max($0.most, $0.now)
+            }
+            while held.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+            running.withLock { $0.now -= 1 }
+            return .image(TestIcon.png(64, 64))
+        }
+        defer { fixture.remove() }
+        let ids = (0..<10).map { "many\($0)" }
+        try fixture.store.apply(SyncBatch(messages: ids.map { id in
+            Message(id: id, threadID: "t2", internalDate: start, labelIDs: [Label.inboxID], snippet: "",
+                    headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@\(id).example.com")),
+                    dmarcVerdict: .pass)
+        }))
+        let domains = try fixture.store.recordOpenedDomains(messageIDs: ids, at: start) { _ in false }
+        #expect(domains.count == 10)
+        fixture.icons.opened(domains)
+        fixture.icons.opened(domains)
+        try await wait("Nothing was asked") { fixture.sites.requests.count >= 3 }
+        try await settle()
+        #expect(fixture.sites.requests.count == 3)
+
+        if signsOut { try await fixture.icons.removeAll() }
+        held.withLock { $0 = false }
+        try await wait("Requests are still held") { running.withLock { $0.now } == 0 }
+        if signsOut {
+            try await settle()
+            #expect(fixture.sites.requests.count == 3)
+        } else {
+            try await wait("Not every icon came") { fixture.files.count == 10 }
+            #expect(fixture.sites.requests.count == 10)
+        }
+        #expect(running.withLock { $0.most } == 3)
+    }
+
     @Test func aTrackersDomainIsNeverAsked() async throws {
         let fixture = try Fixture(at: start) { _ in .image(TestIcon.png(64, 64)) }
         defer { fixture.remove() }
