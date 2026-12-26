@@ -299,7 +299,6 @@ struct InboxView: View {
                             activate(route)
                         case .swipe(let offset, let width):
                             if !isSelecting, let triage = pressed.triage, triage == self.triage {
-                                swipeOffset = offset
                                 let departureID = beginDeparture(pressed, offset: offset, width: width, rows: threads)
                                 apply(RowAction(offset: offset), to: pressed.thread, using: triage, departureID: departureID)
                                 if departureID != nil {
@@ -780,6 +779,7 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
         guard let activeTouch, touches.contains(activeTouch) else { return }
         let movement = displacement(activeTouch)
         if let width = view?.bounds.width, canCommit(movement) {
+            _ = onSwipe?(movement.dx, true)
             finish(.swipe(movement.dx, width))
         } else {
             // A prior deletion can move this cell while the finger is held.

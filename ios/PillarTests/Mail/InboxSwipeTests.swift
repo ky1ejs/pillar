@@ -14,8 +14,8 @@ struct InboxSwipeTests {
     }
 
     @MainActor
-    @Test(arguments: [CGFloat(-1), 1])
-    func feedbackFiresOnEachTransitionWithinOneGesture(direction: CGFloat) {
+    @Test(arguments: [CGFloat(-1), 1], [false, true])
+    func feedbackFiresOnEachTransitionWithinOneGesture(direction: CGFloat, releaseArmed: Bool) {
         let width: CGFloat = 360
         var feedback = InboxSwipe.Feedback()
         let recorder = RecordingInboxSwipeFeedback()
@@ -39,11 +39,11 @@ struct InboxSwipeTests {
             #expect(recorder.requests == sample.requests)
         }
 
-        // Release checks the final movement and discards this gesture's feedback state.
-        let finalMovement = CGVector(dx: direction * 105, dy: 0)
-        #expect(!InboxSwipe.isArmed(finalMovement, rowWidth: width))
-        feedback = InboxSwipe.Feedback()
-        #expect(!feedback.isArmed)
-        #expect(recorder.requests == [.light, .soft, .light, .soft])
+        // The recognizer reports a final sample only when the release qualifies.
+        let finalMovement = CGVector(dx: direction * (releaseArmed ? 130 : 105), dy: 0)
+        let canCommit = InboxSwipe.isArmed(finalMovement, rowWidth: width)
+        #expect(canCommit == releaseArmed)
+        if canCommit { feedback.update(isArmed: true, using: recorder) }
+        #expect(recorder.requests == [.light, .soft, .light, .soft] + (releaseArmed ? [.light] : []))
     }
 }
