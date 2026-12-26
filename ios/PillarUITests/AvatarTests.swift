@@ -78,6 +78,44 @@ final class AvatarTests: XCTestCase {
         attach(app, named: "domain-icon-search")
     }
 
+    /// The newsletter's sender is a contact with a photo, but Contacts was never asked: its row shows the company's icon
+    /// once its mail is opened. Allowing Contacts puts the photo in the icon's place, in the inbox, in the thread and in a
+    /// search (decisions 0106 and 0108).
+    @MainActor
+    func testAContactsPhotoReplacesTheirCompanysIcon() {
+        let app = SharedApp.launch(auth: "signed-in", gmail: "fixture", arguments: ["--pillar-fake-contacts=not-asked-company"])
+        defer { SharedApp.endLaunch() }
+        let news = app.descendants(matching: .any)["inbox-row-t-news"]
+        XCTAssertTrue(news.appears(within: 15), "The newsletter didn't appear")
+        openAndGoBack("t-news", avatar: "sender-domain-icon", in: app)
+        XCTAssertTrue(avatars("sender-domain-icon", in: news).firstMatch.appears(within: 10), "The row shows no icon")
+
+        app.buttons["settings-button"].tap()
+        let ask = app.buttons["show-contact-photos"]
+        XCTAssertTrue(ask.appears(within: 5), "No Show contact photos row")
+        ask.tap()
+        XCTAssertTrue(ask.disappears(within: 5), "The row stayed once Contacts was allowed")
+        app.buttons["Done"].tap()
+        checkPhoto(in: news)
+        XCTAssertEqual(avatars("sender-domain-icon", in: news).count, 0, "The icon stayed beside the photo")
+        attach(app, named: "photo-over-icon-inbox")
+
+        openAndGoBack("t-news", avatar: "sender-contact-photo", in: app)
+
+        // The search shows only once the inbox has slid back in: as a field, or on some devices a button.
+        let field = app.searchFields.firstMatch
+        let search = app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch
+        XCTAssertTrue(eventually(within: 10) { field.exists || search.exists }, "No search in the inbox")
+        if !field.exists { search.tap() }
+        XCTAssertTrue(field.appears(within: 5), "No native search field")
+        field.tap()
+        field.typeText("hollow")
+        let result = app.descendants(matching: .any)["search-row-t-news"]
+        XCTAssertTrue(result.appears(within: 15), "The search found nothing")
+        checkPhoto(in: result)
+        XCTAssertEqual(avatars("sender-domain-icon", in: result).count, 0, "The icon shows in the search")
+    }
+
     /// Opens a thread of one message, checks that its header comes to show `avatar` and only that, and goes back.
     @MainActor
     private func openAndGoBack(_ threadID: String, avatar id: String, in app: XCUIApplication) {
@@ -87,7 +125,8 @@ final class AvatarTests: XCTestCase {
         let avatar = avatars(id, in: thread).firstMatch
         XCTAssertTrue(avatar.appears(within: 10), "No \(id) in \(threadID)")
         XCTAssertEqual(avatar.frame.width, 40, accuracy: 0.5)
-        let shown = avatars("sender-domain-icon", in: thread).count + avatars("sender-avatar", in: thread).count
+        let shown = ["sender-domain-icon", "sender-avatar", "sender-contact-photo"]
+            .reduce(0) { $0 + avatars($1, in: thread).count }
         XCTAssertEqual(shown, 1, "More than one avatar in \(threadID)")
         attach(app, named: "domain-icon-\(threadID)")
         let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch

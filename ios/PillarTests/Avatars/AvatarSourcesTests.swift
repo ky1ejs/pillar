@@ -1,0 +1,236 @@
+import PillarStore
+import PillarSync
+import SwiftUI
+import Testing
+import UIKit
+@testable import Pillar
+
+/// Which of its three pictures an avatar shows, and when it changes on screen: a contact's photo (decision 0108), then
+/// the domain's icon (decision 0106), then initials.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+final class AvatarSourcesTests {
+    private static let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
+    private static let bruno = EmailAddress(name: "Bruno Quill", address: "bruno@example.com")
+    private static let sam = EmailAddress(name: "Sam Tester", address: "sam@example.net")
+    private static let icon = Color(TestIcon.color)
+    private static let green = Color(hex: 0x00C800)
+    /// The sky in Bruno's picture, which fills most of it.
+    private static let sky = Color(hex: 0x00C8E6)
+
+    private let folder = FileManager.default.temporaryDirectory.appending(path: "AvatarSources-\(UUID().uuidString)")
+    private let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    // MARK: Changes
+
+    /// In a row that stays on screen: the photo replaces the icon once it is found. Contacts having none any more gives
+    /// back the icon, or the initials where the message didn't pass, and so does access being taken away.
+    @Test(arguments: [DMARCVerdict.pass, .notPass, .unknown])
+    func aPhotoReplacesWhatWasThereAndGivesItBack(verdict: DMARCVerdict) async throws {
+        let icons = try await iconsOnDisk()
+        let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
+        let screen = try Screen(
+            InboxRow(thread: thread(from: Self.ada, verdict)).padding(40)
+                .environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+        defer { screen.close() }
+        let initials = InitialsAvatar(sender: Self.ada).color
+        let without = verdict == .pass ? Self.icon : initials
+        let every = [Self.icon, initials, Self.green]
+        func expect(_ color: Color, _ when: Comment) async throws {
+            let image = try await screen.shot { image in image.count(color) > 500 }
+            #expect(image.count(color) > 500, when)
+            for other in every where other != color { #expect(image.count(other) == 0, when) }
+        }
+
+        try await contacts.waitForReads(1)
+        try await expect(without, "While the photo is looked up")
+        contacts.answer(try Self.picture)
+        try await expect(Self.green, "Once the photo is found")
+
+        photos.drop()
+        try await contacts.waitForReads(2)
+        contacts.answer(nil)
+        try await expect(without, "Once the contact has no photo")
+
+        photos.drop()
+        try await contacts.waitForReads(3)
+        contacts.answer(try Self.picture)
+        try await expect(Self.green, "Once the photo is back")
+        contacts.setAccess(.denied)
+        photos.checkAccess()
+        try await expect(without, "Once access is gone")
+    }
+
+    /// In a real thread of two messages from one address, of which one passed: both show the photo, then the icon and
+    /// the initials come back, each beside its own message. The site is asked once, photo or not.
+    @Test func aThreadsMessagesShowThePhotoAndThenTheirOwnPictures() async throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [message("m1", from: Self.ada, .pass), message("m2", from: Self.ada, .notPass)]))
+        let icons = icons(store)
+        let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
+        let looked = Task { await photos.photo(for: Self.ada.address) }
+        try await contacts.waitForReads(1)
+        contacts.answer(try Self.picture)
+        #expect(await looked.value != nil)
+
+        let model = ThreadModel(threadID: "t", store: store, attachments: FakeAttachmentCache(), domainIcons: icons)
+        let screen = try Screen(
+            NavigationStack { ThreadView(model: model) }.environment(\.scenePhase, .active)
+                .environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+        defer { screen.close() }
+        let initials = InitialsAvatar(sender: Self.ada).color
+
+        for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(icons.version > 0, "The domain wasn't asked for its icon")
+        let photo = try await screen.shot { $0.count(Self.green) > 1_500 }
+        #expect(photo.count(Self.green) > 1_500, "Not both messages show the photo")
+        #expect(photo.count(Self.icon) == 0 && photo.count(initials) == 0)
+
+        photos.drop()
+        try await contacts.waitForReads(2)
+        contacts.answer(nil)
+        let after = try await screen.shot { $0.count(Self.icon) > 500 && $0.count(initials) > 500 }
+        Attachment.record(try #require(after.image.pngData()), named: "thread-after-the-photo.png")
+        #expect(after.count(Self.green) == 0, "The photo stayed")
+        let passed = try #require(after.bounds(Self.icon), "No icon beside the message that passed")
+        let failed = try #require(after.bounds(initials), "No initials beside the message that didn't")
+        #expect(passed.maxY <= failed.minY, "The icon \(passed) isn't beside the first message, above \(failed)")
+        #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
+    }
+
+    // MARK: Reuse
+
+    /// One row comes to show other senders while pictures are shown or on their way. In no frame does a sender have a
+    /// picture of another's.
+    @Test func aReusedRowNeverShowsAnothersPicture() async throws {
+        let icons = try await iconsOnDisk()
+        // Slow, so a lookup is out as the row changes hands. Bruno has a photo, Ada is a contact without one.
+        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed, delay: .milliseconds(150)))
+        let row = Shown(thread(from: Self.bruno, .notPass))
+        let screen = try Screen(
+            ReusedRow(shown: row).environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+        defer { screen.close() }
+
+        /// Draws the row for `sender` for half a second, longer than a lookup takes.
+        func watch(_ sender: EmailAddress, _ verdict: DMARCVerdict, ends: Color, never: [Color], _ when: Comment) async throws {
+            row.thread = thread(from: sender, verdict)
+            let start = ContinuousClock.now
+            var last = try screen.draw()
+            while ContinuousClock.now - start < .milliseconds(500) {
+                for color in never { #expect(last.count(color) == 0, when) }
+                try await Task.sleep(for: .milliseconds(20))
+                last = try screen.draw()
+            }
+            #expect(last.count(ends) > 500, when)
+        }
+
+        let ada = InitialsAvatar(sender: Self.ada).color, sam = InitialsAvatar(sender: Self.sam).color
+        // Bruno's lookup is still out.
+        try await watch(Self.sam, .pass, ends: sam, never: [Self.sky, Self.icon], "From Bruno's lookup to Sam")
+        try await watch(Self.bruno, .notPass, ends: Self.sky, never: [Self.icon, sam], "To Bruno")
+        try await watch(Self.ada, .pass, ends: Self.icon, never: [Self.sky], "From Bruno's photo to Ada")
+        try await watch(Self.sam, .pass, ends: sam, never: [Self.sky, Self.icon], "From Ada's icon to Sam")
+        try await watch(Self.ada, .pass, ends: Self.icon, never: [Self.sky, sam], "Back to Ada")
+        try await watch(Self.ada, .notPass, ends: ada, never: [Self.sky, Self.icon], "To Ada's mail that didn't pass")
+        try await watch(Self.bruno, .pass, ends: Self.sky, never: [ada, sam], "To Bruno's mail that passed")
+    }
+
+    // MARK: Helpers
+
+    private static var picture: Data {
+        get throws {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: CGSize(width: 120, height: 120), format: format).pngData { context in
+                UIColor(green).setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
+            }
+        }
+    }
+
+    private func icons(_ store: MailStore) -> DomainIcons {
+        DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+                    folder: folder, isOnline: { true })
+    }
+
+    /// The icon of `example.com` is on disk and in memory, as after an open of its mail.
+    private func iconsOnDisk() async throws -> DomainIcons {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [message("m", from: Self.ada, .pass)]))
+        let icons = icons(store)
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
+        for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(await icons.icon(for: "example.com") != nil, "The icon never came")
+        return icons
+    }
+
+    private func message(_ id: String, from sender: EmailAddress, _ verdict: DMARCVerdict) -> Message {
+        Message(
+            id: id, threadID: "t", internalDate: Date(timeIntervalSince1970: id == "m2" ? 1_797_000_060 : 1_797_000_000),
+            labelIDs: [PillarStore.Label.inboxID], snippet: "",
+            headers: MessageHeaders(subject: "Lunch", from: sender, to: [Self.sam]), dmarcVerdict: verdict)
+    }
+
+    private func thread(from sender: EmailAddress, _ verdict: DMARCVerdict) -> InboxThread {
+        var thread = InboxThread(
+            id: "t", subject: "Lunch on Friday", snippet: "Hi", senderNames: [sender.name],
+            lastMessageDate: Date(timeIntervalSince1970: 1_797_000_000), messageCount: 1, isUnread: true,
+            avatarSender: sender)
+        thread.avatarVerdict = verdict
+        return thread
+    }
+}
+
+/// The thread a row shows, for a test to change.
+@Observable @MainActor
+private final class Shown {
+    var thread: InboxThread
+
+    init(_ thread: InboxThread) { self.thread = thread }
+}
+
+private struct ReusedRow: View {
+    let shown: Shown
+
+    var body: some View { InboxRow(thread: shown.thread).padding(40) }
+}
+
+/// A view in a window of the app's.
+@MainActor
+private final class Screen {
+    private let window: UIWindow
+
+    init(_ view: some View) throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.isHidden = false
+    }
+
+    func close() {
+        window.isHidden = true
+        window.rootViewController = nil
+    }
+
+    /// Draws until `accept` takes it, or about 5 seconds pass; returns the last drawing.
+    func shot(until accept: (Pixels) -> Bool) async throws -> Pixels {
+        for _ in 0..<50 {
+            let pixels = try draw()
+            if accept(pixels) { return pixels }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return try draw()
+    }
+
+    func draw() throws -> Pixels {
+        window.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        return try Pixels(UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        })
+    }
+}

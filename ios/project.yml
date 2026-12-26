@@ -144,7 +144,7 @@ targets:
       configs:
         Debug:
           # Xcode would rewrite the fake-data mode's domain icons in a form of PNG no site serves, which the app
-          # refuses from one (decision 0106).
+          # refuses from one (decision 0106). The fake Contacts' photos are read in either form.
           COMPRESS_PNG_FILES: "NO"
           STRIP_PNG_TEXT: "NO"
         Release:
