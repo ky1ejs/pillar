@@ -17,7 +17,8 @@
 # Environment:
 #   PILLAR_TEST_SIMULATOR  Name of the simulator to test on (default: "Pillar Tests"). If an available simulator
 #                          has this name, on an iOS version from the app's deployment target to the selected
-#                          Xcode's simulator SDK, the script uses it and leaves it alone. If the only ones with
+#                          Xcode's simulator SDK, the script uses it and leaves it alone, but for granting the app
+#                          paste permission (see the boot below). If the only ones with
 #                          the name run some other iOS version, it stops. Otherwise it creates one with that name
 #                          on the iOS runtime that matches the SDK (or the newest one between the deployment
 #                          target and the SDK), as the newest iPhone that runtime supports, and deletes it when
@@ -295,6 +296,13 @@ run_tests() {
     wait "$release_pid" 2>/dev/null || true
     die "the simulator \"$SIM_NAME\" didn't finish booting."
   fi
+
+  # Paste permission for the app (PILLAR-209): a UI test puts a list on the pasteboard from its runner, and the app's
+  # read of another app's pasteboard from code (its UI-test paste hook) needs it. Without it the system asks, a test
+  # can't answer, and the paste is denied silently. simctl's help doesn't list the service, but takes "pasteboard".
+  # The only change the script makes to a simulator it didn't create.
+  xcrun simctl privacy "$SIM_UDID" grant pasteboard dev.kylejs.pillar \
+    || log "warning: couldn't grant the app paste permission; the paste UI test will fail"
 
   # Unit tests run once: a failure there is real. The UI tests drive the app through the runner's simulator and can
   # fail to launch or terminate it with no assertion of their own failing, so they get one retry: a test that fails

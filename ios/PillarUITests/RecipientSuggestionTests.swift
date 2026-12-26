@@ -195,17 +195,17 @@ final class RecipientSuggestionTests: XCTestCase {
             .compactMap { $0.value as? String }
     }
 
-    /// Pastes the pasteboard into `field`, which has the cursor, with Command-V: UIKit's own `paste(_:)` on the
-    /// field's text view, the path the edit menu's Paste takes too. The edit menu itself came up only some of the
-    /// time in the full run, after a long press. Allows the system's paste prompt, should a paste from the test
-    /// runner's pasteboard bring one.
+    /// Pastes the pasteboard into `field`, which has the cursor, through the app's UI-test hook
+    /// (`SharedApp.paste()`): UIKit's own `paste(_:)` on the field's text view, the path the edit menu's Paste and
+    /// Command-V take too, once the field's key handler is in front of it. Neither gesture was steady: the edit menu
+    /// didn't come up in some full runs, and Command-V's paste of the runner's pasteboard was, in some runs alone,
+    /// sent for the system's paste permission, which a test can't answer, and denied silently. `scripts/test-ios`
+    /// grants the app paste permission instead.
     @MainActor
     private func paste(_ app: XCUIApplication, into field: XCUIElement) {
         XCTAssertTrue(field.holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5),
                       "The field hasn't the cursor to paste into")
-        field.typeKey("v", modifierFlags: .command)
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
-        if allow.appears(within: 3) { allow.tap() }
+        SharedApp.paste()
     }
 
     /// PILLAR-209: a pasted list with a repeat and a malformed entry makes chips for the rest, in order; the repeat
