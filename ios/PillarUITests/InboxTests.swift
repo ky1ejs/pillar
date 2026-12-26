@@ -298,19 +298,47 @@ final class InboxTests: XCTestCase {
 
     @MainActor
     func testHorizontalSwipePausesVerticalPanUntilRelease() throws {
-        let app = start(auth: "signed-in", gmail: "scrolling")
-        let row = element(app, "inbox-row-t-scroll-3")
-        XCTAssertTrue(row.appears(within: 15))
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=scrolling",
+            "--pillar-test-scroll-pan",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let list = element(app, "root-view")
+        let first = element(app, "inbox-row-t-scroll-1")
+        XCTAssertTrue(first.appears(within: 15))
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
+        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        lower.press(forDuration: 0, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.4)
+        XCTAssertTrue(eventually(within: 5) { !first.exists || first.frame.maxY < list.frame.minY })
+
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'inbox-row-t-scroll-'"))
+        let center = list.frame.midY
+        let visibleRow = try XCTUnwrap(rows.allElementsBoundByIndex.first { abs($0.frame.midY - center) < 40 })
+        let row = element(app, visibleRow.identifier)
         let target = try swipeTarget(for: row, in: app)
         let bounds = target.frame
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let start = origin.withOffset(CGVector(dx: bounds.minX + bounds.width * 0.3, dy: bounds.midY))
-        let drift = start.withOffset(CGVector(dx: bounds.width * 0.29, dy: -bounds.width * 0.1))
+        let drift = start.withOffset(CGVector(dx: bounds.width * 0.32, dy: -bounds.width * 0.145))
         let top = row.frame.minY
         start.press(forDuration: 0, thenDragTo: drift, withVelocity: .slow, thenHoldForDuration: 0.15)
         XCTAssertTrue(row.exists, "The short swipe should cancel on release")
         XCTAssertEqual(row.frame.minY, top, accuracy: 1, "Vertical drift should leave the list in place")
+        let trace = try XCTUnwrap((list.value as? String)?.components(separatedBy: ";scroll-pan=")
+            .dropFirst().last)
+        let fields = trace.split(separator: ",")
+        XCTAssertEqual(fields.count, 3, trace)
+        XCTAssertGreaterThan(try XCTUnwrap(Int(fields[0])), 1, "Expected multiple in-flight samples")
+        XCTAssertEqual(try XCTUnwrap(Int(fields[1])), 0, "The native pan was enabled during the swipe")
+        XCTAssertLessThanOrEqual(try XCTUnwrap(Double(fields[2])), 1, "The list moved during the swipe")
+        let motion = XCTAttachment(string: "Move samples: \(fields[0]), pan enabled: \(fields[1]), maximum drift: \(fields[2]) pt")
+        motion.name = "inbox-horizontal-drift"
+        motion.lifetime = .keepAlways
+        add(motion)
         screenshot(app, "inbox-after-horizontal-drift")
 
         let vertical = start.withOffset(CGVector(dx: bounds.width * 0.12, dy: -bounds.width * 0.38))

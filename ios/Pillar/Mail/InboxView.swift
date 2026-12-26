@@ -47,6 +47,7 @@ struct InboxView: View {
     @State private var inboxTouchRelease = ""
     @State private var swipeTestTransitions: [String] = []
     private let testsOverlappingSwipes = ProcessInfo.processInfo.arguments.contains("--pillar-test-overlapping-swipes")
+    private let recordsScrollPan = ProcessInfo.processInfo.arguments.contains("--pillar-test-scroll-pan")
 
     private var recordedSwipeFeedback: String {
         guard let recorder = swipeFeedback as? RecordingInboxSwipeFeedback else { return "" }
@@ -311,6 +312,9 @@ struct InboxView: View {
                             finishSwipe()
                         }
                     }
+                    #if DEBUG
+                    .tracingScrollPan(recordsScrollPan ? { swipeTestTransitions.append($0) } : nil)
+                    #endif
                     .accessibilityHidden(true)
                 }
             }
@@ -652,6 +656,15 @@ private struct InboxRowTouch: UIViewRepresentable {
     let onBegin: () -> Bool
     let onSwipe: (CGFloat, Bool) -> Bool
     let onFinish: (RowTouchResult) -> Void
+    #if DEBUG
+    var onScrollPanTrace: ((String) -> Void)?
+
+    func tracingScrollPan(_ trace: ((String) -> Void)?) -> Self {
+        var touch = self
+        touch.onScrollPanTrace = trace
+        return touch
+    }
+    #endif
 
     func makeUIView(context: Context) -> UIView {
         let view = RowTouchView()
@@ -668,6 +681,9 @@ private struct InboxRowTouch: UIViewRepresentable {
         touch.onBegin = onBegin
         touch.onSwipe = onSwipe
         touch.onFinish = onFinish
+        #if DEBUG
+        touch.onScrollPanTrace = onScrollPanTrace
+        #endif
     }
 
     static func dismantleUIView(_ view: UIView, coordinator: ()) {
@@ -678,7 +694,7 @@ private struct InboxRowTouch: UIViewRepresentable {
 private final class RowTouchView: UIView {
     private var momentumEventTime: TimeInterval?
 
-    private var scrollView: UIScrollView? {
+    var scrollView: UIScrollView? {
         sequence(first: self as UIView, next: { $0.superview })
             .first { $0 is UIScrollView } as? UIScrollView
     }
@@ -698,8 +714,6 @@ private final class RowTouchView: UIView {
         return !scrollView.isDecelerating && !scrollView.isDragging
     }
 
-    var scrollPan: UIPanGestureRecognizer? { scrollView?.panGestureRecognizer }
-
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
@@ -717,6 +731,10 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
     private var initialBounds = CGRect.zero
     private var isSwiping = false
     private weak var pausedScrollPan: UIPanGestureRecognizer?
+    #if DEBUG
+    var onScrollPanTrace: ((String) -> Void)?
+    private var scrollPanSamples: [(offset: CGFloat, enabled: Bool)] = []
+    #endif
 
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
@@ -745,11 +763,18 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
             isSwiping = true
         }
         let accepted = onSwipe?(movement.dx, canCommit(movement)) == true
-        if isBeginningSwipe, accepted, let pan = (view as? RowTouchView)?.scrollPan, pan.isEnabled {
+        guard accepted, let scroll = (view as? RowTouchView)?.scrollView else { return }
+        let pan = scroll.panGestureRecognizer
+        if isBeginningSwipe, pan.isEnabled {
             // Disable only the touch pan, so the list can still maintain its layout and scroll anchor.
             pausedScrollPan = pan
             pan.isEnabled = false
         }
+        #if DEBUG
+        if onScrollPanTrace != nil {
+            scrollPanSamples.append((scroll.contentOffset.y, pan.isEnabled))
+        }
+        #endif
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -790,6 +815,13 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
     }
 
     private func finish(_ result: RowTouchResult) {
+        #if DEBUG
+        if let first = scrollPanSamples.first {
+            let enabledCount = scrollPanSamples.filter { $0.enabled }.count
+            let maxDrift = scrollPanSamples.map { abs($0.offset - first.offset) }.max() ?? 0
+            onScrollPanTrace?(";scroll-pan=\(scrollPanSamples.count),\(enabledCount),\(maxDrift)")
+        }
+        #endif
         releaseScrollPan()
         if activeTouch != nil {
             activeTouch = nil
@@ -802,6 +834,9 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
     }
 
     func releaseScrollPan() {
+        #if DEBUG
+        scrollPanSamples.removeAll()
+        #endif
         let pan = pausedScrollPan
         pausedScrollPan = nil
         pan?.isEnabled = true
