@@ -165,14 +165,22 @@ final class ComposeModel: Identifiable {
         }
     }
 
-    /// What a recipient field holds after an edit from `old`, and whether the edit was a press of Return (a lone
-    /// line break typed anywhere, so `old` stays). Line breaks in a paste, as one address a line brings, become commas
-    /// so the addresses stay apart.
-    static func recipientEdit(from old: String, to text: String) -> (text: String, submitted: Bool) {
-        guard text.contains(where: \.isNewline) else { return (text, false) }
-        if text.count == old.count + 1, text.filter({ !$0.isNewline }) == old { return (old, true) }
-        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-        return (lines.filter { !$0.isEmpty }.joined(separator: ", "), false)
+    /// What a key or a paste in To does, judged from the text it would put in, before it goes in. A lone line break,
+    /// the Return key's, is the Next key: it moves on and puts nothing in, so the text stays as it was, a selection
+    /// too. A paste with line breaks, as one address a line brings, goes in with commas between its lines, so the
+    /// addresses stay apart. Anything else goes in as it is.
+    enum RecipientInput: Equatable {
+        case next
+        case insert(String)
+        case asTyped
+    }
+
+    static func recipientInput(_ replacement: String) -> RecipientInput {
+        guard replacement.contains(where: \.isNewline) else { return .asTyped }
+        let lines = replacement.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return lines.isEmpty ? .next : .insert(lines.joined(separator: ", "))
     }
 
     /// The field the Next key moves to from `field`: the next one in the order To, Cc, Bcc, Subject, Message that is in

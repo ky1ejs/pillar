@@ -148,6 +148,24 @@ final class ComposeTests: XCTestCase {
         discardCompose(app)
     }
 
+    /// PILLAR-204: Next with an address selected in To, as a double-tap selects it, keeps the address and moves on.
+    @MainActor
+    func testNextWithToSelectedKeepsItsAddress() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let to = field(app, "compose-to")
+        XCTAssertTrue(to.holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5), "To has no focus")
+        app.typeText("ada@example.com")
+        to.doubleTap()
+        app.typeText("\n")
+        XCTAssertTrue(field(app, "compose-subject").holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5),
+                      "Next didn't move on to the subject")
+        let summary = app.buttons["compose-to-summary"]
+        XCTAssertTrue(summary.appears(within: 5), "To didn't collapse to its summary")
+        XCTAssertEqual(summary.value as? String, "ada@example.com", "To lost its address")
+        discardCompose(app)
+    }
+
     /// Fills a mail to Ada and Bruno, Cc Cleo, Bcc Dev, opening the Cc and Bcc rows with the Cc/Bcc control.
     @MainActor
     private func fill(_ app: XCUIApplication) {

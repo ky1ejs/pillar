@@ -2,6 +2,7 @@ import Foundation
 import PillarStore
 import PillarSync
 import Testing
+import UIKit
 @testable import Pillar
 
 /// The compose sheet's logic (`ComposeModel`) on the fake sender, and its draft (`DraftStore`). Made-up people on
@@ -421,21 +422,52 @@ struct ComposeModelTests {
         }
     }
 
-    /// PILLAR-204: Return in To, even mid-address, moves on and keeps the text; a paste keeps its addresses apart.
-    @Test func aLoneLineBreakInToIsAReturnWhereverTheCursorIs() {
-        let typed = ComposeModel.recipientEdit(from: "ada@example.com", to: "ada@example.com\n")
-        #expect(typed.text == "ada@example.com")
-        #expect(typed.submitted)
-        let pasted = ComposeModel.recipientEdit(from: "", to: "ada@example.com\nbruno@example.com\ncleo@example.com\n")
-        #expect(pasted.text == "ada@example.com, bruno@example.com, cleo@example.com")
-        #expect(!pasted.submitted)
-        #expect(ComposeModel.entries(pasted.text) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
-        let mid = ComposeModel.recipientEdit(from: "ada@example.com", to: "ada@\nexample.com")
-        #expect(mid.text == "ada@example.com")
-        #expect(mid.submitted)
-        let plain = ComposeModel.recipientEdit(from: "ada@example.co", to: "ada@example.com")
-        #expect(plain.text == "ada@example.com")
-        #expect(!plain.submitted)
+    /// PILLAR-204: Return in To is the Next key and puts nothing in; a paste keeps its addresses apart.
+    @Test func aLoneLineBreakInToIsTheNextKey() {
+        #expect(ComposeModel.recipientInput("\n") == .next)
+        #expect(ComposeModel.recipientInput("\r\n") == .next)
+        #expect(ComposeModel.recipientInput("a") == .asTyped)
+        #expect(ComposeModel.recipientInput("ada@example.com, bruno@example.com") == .asTyped)
+        let pasted = ComposeModel.recipientInput("ada@example.com\nbruno@example.com\n cleo@example.com \n")
+        #expect(pasted == .insert("ada@example.com, bruno@example.com, cleo@example.com"))
+        #expect(ComposeModel.recipientInput("ada@example.com\n") == .insert("ada@example.com"))
+    }
+
+    /// PILLAR-204: on To's text view, Return leaves the text and its selection as they were and moves on, whatever
+    /// is selected; a pasted list goes in, in place of the selection, with commas between its lines. Other typing
+    /// goes to SwiftUI's delegate.
+    @Test func toHandlesReturnAndPasteAsTheyArrive() {
+        let textView = UITextView()
+        let swiftUI = RecordingTextViewDelegate()
+        textView.delegate = swiftUI
+        let handler = RecipientKeyHandler()
+        var returns = 0
+        handler.onReturn = { returns += 1 }
+        handler.attach(to: textView)
+        #expect(textView.delegate === handler)
+        textView.text = "ada@example.com"
+
+        // A double-tap selects the whole address; Return over it, as over a cursor mid-address, keeps it.
+        let whole = NSRange(location: 0, length: 15)
+        textView.selectedRange = whole
+        #expect(!handler.textView(textView, shouldChangeTextIn: whole, replacementText: "\n"))
+        #expect(textView.text == "ada@example.com")
+        #expect(textView.selectedRange == whole)
+        #expect(!handler.textView(textView, shouldChangeTextIn: NSRange(location: 4, length: 0), replacementText: "\n"))
+        #expect(textView.text == "ada@example.com")
+        #expect(returns == 2)
+
+        #expect(handler.textView(textView, shouldChangeTextIn: NSRange(location: 15, length: 0), replacementText: ","))
+        #expect(swiftUI.asked == [","])
+
+        textView.selectedRange = NSRange(location: 15, length: 0)
+        #expect(!handler.textView(
+            textView, shouldChangeTextIn: NSRange(location: 15, length: 0),
+            replacementText: ", bruno@example.com\ncleo@example.com\n"))
+        #expect(textView.text == "ada@example.com, bruno@example.com, cleo@example.com")
+        #expect(ComposeModel.entries(textView.text) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
+        #expect(returns == 2)
+        #expect(swiftUI.changes > 0, "SwiftUI's delegate didn't hear of the paste")
     }
 
     /// PILLAR-204: a kept draft of a new mail opens with no field chosen, as before; a new mail opens in To.
@@ -842,5 +874,22 @@ struct ComposeModelTests {
         #expect(!model.isEditable && !model.showsCopyFields)
         #expect(model.isShown(.cc), "The filled Cc is hidden with no way to open it")
         #expect(!model.isShown(.bcc), "The empty Bcc shows")
+    }
+}
+
+/// Stands in for the delegate SwiftUI gives a text field's text view: it records what it was asked to let in, and
+/// each change.
+@MainActor
+private final class RecordingTextViewDelegate: NSObject, UITextViewDelegate {
+    var asked: [String] = []
+    var changes = 0
+
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        asked.append(text)
+        return true
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        changes += 1
     }
 }
