@@ -536,7 +536,7 @@ final class ComposeTests: XCTestCase {
         app.buttons["settings-button"].tap()
         let handOff = element(app, "service-hand-off")
         XCTAssertTrue(handOff.holds(NSPredicate(format: "label CONTAINS %@", "keeps trying"), within: 10))
-        app.buttons["Done"].tap()
+        app.buttons["settings-close"].tap()
         XCTAssertTrue(element(app, "settings-view").disappears(within: 5))
 
         openCompose(app)

@@ -62,7 +62,7 @@ final class AvatarTests: XCTestCase {
         ask.tap()
         XCTAssertTrue(ask.disappears(within: 5), "The row stayed once Contacts was allowed")
         XCTAssertFalse(app.descendants(matching: .any)["contact-photos-off"].exists)
-        app.buttons["Done"].tap()
+        app.buttons["settings-close"].tap()
 
         checkPhoto(in: lunch)
         XCTAssertTrue(lunch.label.hasPrefix("Ada Fernsby, Bruno Quill"), "Got: \(lunch.label)")
@@ -108,7 +108,7 @@ final class AvatarTests: XCTestCase {
         XCTAssertFalse(ask.exists, "The row still offers to ask")
         XCTAssertEqual(app.alerts.count, 0)
         attach(app, named: "contact-photos-denied")
-        app.buttons["Done"].tap()
+        app.buttons["settings-close"].tap()
         XCTAssertTrue(off.disappears(within: 5))
         XCTAssertEqual(avatars("sender-avatar", in: lunch).count, 1)
         XCTAssertEqual(avatars("sender-contact-photo", in: lunch).count, 0)
