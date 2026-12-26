@@ -1101,6 +1101,139 @@ struct MailWebPageTests {
         #expect(CGFloat(scrollWidth) * zoom <= view + 1, "Content \(scrollWidth) at zoom \(zoom), view \(view)")
     }
 
+    /// FR-27 (decision 0121, PILLAR-251): a mail made for the device's width, in a box wider than the screen, is shown
+    /// at full size with its layout for phones, not zoomed out into its layout for wide screens. Again after the view
+    /// is widened, where its rules for wide screens apply and its box is as wide as its sender made it, and narrowed.
+    @Test func aMailMadeForTheDevicesWidthKeepsItsPhoneLayout() async throws {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { height in
+            heights.all.append(height)
+            page.webView.frame.size.height = height
+        }
+        host.show(page.webView)
+        let inset = "getComputedStyle(document.getElementById('inset')).marginLeft"
+        let outer = "String(document.getElementById('outer').getBoundingClientRect().width)"
+        try await page.load(OddMail.responsiveNewsletter)
+        #expect(await eventually { !heights.all.isEmpty })
+        #expect(page.webView.pageZoom == 1, "Zoom \(page.webView.pageZoom)")
+        #expect(try await page.evaluate(inset) == "25px")
+        #expect(try await page.evaluate(outer) == "390")
+
+        for (width, margin, box) in [(CGFloat(800), "75px", "650"), (390, "25px", "390")] {
+            let measured = heights.all.count
+            page.webView.frame.size.width = width
+            #expect(await eventually { heights.all.count > measured }, "Not measured at \(width)")
+            try await Task.sleep(for: .seconds(1))
+            #expect(page.webView.pageZoom == 1, "Zoom \(page.webView.pageZoom) at \(width)")
+            #expect(try await page.evaluate(inset) == margin)
+            #expect(try await page.evaluate(outer) == box)
+        }
+    }
+
+    /// The boxes that are capped: with padding and margins outside their width, one in another, one inside padding
+    /// that is narrower than the page, a flex item, and one in a mail whose names collide with what the script uses.
+    @Test(arguments: [
+        #"<div style="width:600px;padding:0 20px;margin:0 10px;border:1px solid">BODY</div>"#,
+        #"<div style="width:650px"><div style="width:600px">BODY</div></div>"#,
+        #"<div style="padding:0 30px"><div style="width:380px">BODY</div></div>"#,
+        #"<div style="display:flex"><div style="flex:0 0 600px">BODY</div></div>"#,
+        #"<form><input name="style"><input name="parentElement"></form><img name="body" src="data:,">"#
+            + #"<div id="pillar.deviceWidth" style="width:650px">BODY</div>"#,
+    ])
+    func aBoxTooWideForThePhoneIsCapped(shape: String) async throws {
+        let (page, zoom) = try await Self.fitted(shape, viewport: "width=device-width")
+        #expect(zoom == 1, "Zoom \(zoom)")
+        #expect(try await page.evaluate("String(document.documentElement.scrollWidth <= window.innerWidth)") == "true")
+    }
+
+    /// Mails of a box 650 pixels wide that is never capped, or not for good: each one's viewport and markup.
+    private nonisolated static let zoomedMails: [(viewport: String, shape: String)] = {
+        let table = #"<table width="650"><tr><td>BODY</td></tr></table>"#
+        let box = { (content: String) in #"<div id="box" style="width:650px">\#(content)</div>"# }
+        let phone = "width=device-width"
+        return [
+            ("", box("BODY")),
+            ("width=650", box("BODY")),
+            (phone, box(table)),
+            // Capped, these fit the page but hide part of the mail: in the capped box itself, or in one inside it.
+            (phone, "<style>#box{overflow:hidden}</style>" + box(table)),
+            (phone, box(#"<div style="overflow:hidden">\#(table)</div>"#)),
+            (phone, "<style>#box{overflow:hidden;display:flex}p{flex:0 0 325px}</style>" + box("<p>BODY</p><p>BODY</p>")),
+            (phone, "<style>#box{overflow:hidden;position:relative;height:90px}"
+                + "p{position:absolute;left:400px;width:250px}</style>" + box("<p>BODY</p>")),
+            (phone, "<style>#box{overflow:hidden;text-overflow:ellipsis}</style>" + box(table)),
+            // Or past its left edge, which the page's scroll width doesn't count.
+            (phone, #"<style>table{direction:ltr}#box{direction:rtl}</style>"# + box(table)),
+            (phone, box(#"<table width="600" align="right"><tr><td>BODY</td></tr></table>"#)),
+            // Or below a fixed height, clipped or drawn over the next paragraph.
+            (phone, "<style>#box{height:90px;overflow:hidden}</style>" + box("BODY")),
+            (phone, "<style>#box{height:90px}</style>" + box("BODY") + "<p>Next</p>"),
+        ]
+    }()
+
+    /// A mail is zoomed out as before, with its sender's styles untouched, when it isn't made for the device's width,
+    /// or when it is and capping its boxes wouldn't make it fit, or would hide part of it.
+    @Test(arguments: zoomedMails)
+    func aMailThatCappingDoesntFitIsZoomed(viewport: String, shape: String) async throws {
+        let (page, zoom) = try await Self.fitted(shape, viewport: viewport)
+        #expect(abs(zoom - page.webView.bounds.width / 650) < 0.02, "Zoom \(zoom)")
+        #expect(try await page.evaluate("document.getElementById('box').getAttribute('style')") == "width:650px")
+    }
+
+    /// Images that arrive after the first measurement can undo the caps: one wider than the screen leaves the mail
+    /// zoomed out with its sender's styles as they were, also when it is in a box that would clip it.
+    @Test(arguments: ["", "overflow:hidden"])
+    func anImageThatLoadsLaterUndoesTheCaps(clip: String) async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let wide = UIGraphicsImageRenderer(size: CGSize(width: 650, height: 60), format: format).pngData { context in
+            context.fill(CGRect(x: 0, y: 0, width: 650, height: 60))
+        }
+        let cache = CountingCache(remote: ["2": wide], network: .held)
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(
+            open: { _ in },
+            images: MailImages(messageID: InlineFixture.messageID, parts: InlineFixture.parts, cache: cache))
+        let heights = Heights()
+        page.onHeight = { heights.all.append($0) }
+        host.show(page.webView)
+        let style = "width:650px;\(clip)"
+        let loading = Task {
+            try await page.load(#"<!doctype html><html><head><meta name="viewport" content="width=device-width">"#
+                + "<style>body{margin:0}</style></head><body><div id='box' style='\(style)'><p>Hello</p>"
+                + "<img src='cid:\(InlineFixture.contentID)' alt='' style='max-width:none'></div></body></html>")
+        }
+        #expect(await eventually { !heights.all.isEmpty }, "The mail was never measured")
+        #expect(page.webView.pageZoom == 1, "Zoomed before the image arrived: \(page.webView.pageZoom)")
+        #expect(try await page.evaluate("String(document.getElementById('box').offsetWidth)") == "390")
+        await cache.release()
+        _ = await loading.result
+        let view = page.webView.bounds.width
+        #expect(await eventually { abs(page.webView.pageZoom - view / 650) < 0.02 }, "Zoom \(page.webView.pageZoom)")
+        #expect(try await page.evaluate("document.getElementById('box').getAttribute('style')") == style)
+    }
+
+    /// A page showing `shape`, `BODY` in it filled with text, under the mail's own `viewport`, and the zoom it settles at.
+    private static func fitted(_ shape: String, viewport: String) async throws -> (MailWebPage, CGFloat) {
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        let heights = Heights()
+        page.onHeight = { heights.all.append($0) }
+        host.show(page.webView)
+        let meta = viewport.isEmpty ? "" : #"<meta name="viewport" content="\#(viewport)">"#
+        let text = "A paragraph of a newsletter that wraps on a phone. "
+        try await page.load("<!doctype html><html><head>\(meta)<style>body{margin:0}</style></head><body>"
+            + shape.replacingOccurrences(of: "BODY", with: String(repeating: text, count: 5)) + "</body></html>")
+        #expect(await eventually { !heights.all.isEmpty })
+        try await Task.sleep(for: .seconds(1))
+        return (page, page.webView.pageZoom)
+    }
+
     /// The mail can't steer the app's script or hide from it: an `id` or `name` that names what the script uses
     /// (one such element, two, a `document.body`, a form's field), a scrolling wrapper as tall as the view, and a
     /// body laid out bottom to top. Each is as tall as its 20 paragraphs, and no element of the mail is restyled.
