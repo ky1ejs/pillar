@@ -80,7 +80,20 @@ struct ThreadAvatarTests {
         let without = try image(of: MessageHeader(message: msg).lines, size, width: 350 - AvatarView.size - 12).size.height
         let alone = try image(of: MessageHeader(message: msg).lines, size).size.height
         let values = "\(size), address line \(withAddressLine): \(with) pt with the avatar, \(without) pt lines beside it, \(alone) pt lines alone at full width"
-        Attachment.record(values, named: "header-heights.txt")
+        // Which line wraps: the name and date row, or the To line, at each width.
+        let row = { (width: CGFloat) throws -> CGFloat in
+            try image(of: HStack(alignment: .firstTextBaseline) {
+                Text(sender.displayName).font(.headline)
+                Spacer()
+                Text(msg.internalDate.formatted(date: .abbreviated, time: .shortened)).font(.footnote)
+            }, size, width: width).size.height
+        }
+        let toLine = { (width: CGFloat) throws -> CGFloat in
+            try image(of: Text("To: \(MessageText.names(msg.headers.to))").font(.footnote), size, width: width).size.height
+        }
+        let narrow = 350 - AvatarView.size - 12
+        let wraps = "name and date row \(try row(350)) pt at 350 pt wide, \(try row(narrow)) pt at \(narrow); To line \(try toLine(350)) pt, \(try toLine(narrow)) pt"
+        Attachment.record("\(values); \(wraps)", named: "header-heights.txt")
         #expect(with == max(without, AvatarView.size), "\(values)")
     }
 

@@ -175,25 +175,16 @@ struct ThreadView: View {
 }
 
 /// A message's header: its sender's name, date, address and To and Cc lines, with the sender's avatar beside them.
-/// Where the avatar sits is `avatarIsLeading`, the only place that says, so moving it is one change.
+/// It is at the leading edge.
 struct MessageHeader: View {
     let message: Message
 
-    /// Kyle asked whether the thread's avatar should sit on the right, as the inbox's does; unanswered, it leads
-    /// as PILLAR-239 asks.
-    static let avatarIsLeading = true
-
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            if Self.avatarIsLeading { avatar }
+            AvatarView(sender: message.headers.from)
+                .frame(width: AvatarView.size, height: AvatarView.size)
             lines
-            if !Self.avatarIsLeading { avatar }
         }
-    }
-
-    private var avatar: some View {
-        AvatarView(sender: message.headers.from)
-            .frame(width: AvatarView.size, height: AvatarView.size)
     }
 
     /// The header's text, as it was before it had an avatar.
