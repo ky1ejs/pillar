@@ -68,9 +68,9 @@ final class ComposeModel: Identifiable {
     private(set) var addresses: [SendAsAddress] = []
     /// The address picked, from `addresses`.
     var from: String? { didSet { keep() } }
-    var to: String { didSet { keep() } }
-    var cc: String { didSet { keep() } }
-    var bcc: String { didSet { keep() } }
+    var to: String { didSet { keep(); recipientsChanged(.to) } }
+    var cc: String { didSet { keep(); recipientsChanged(.cc) } }
+    var bcc: String { didSet { keep(); recipientsChanged(.bcc) } }
     var subject: String { didSet { keep() } }
     var body: String { didSet { keep() } }
     /// The files attached, in the order they were added; a forward's original attachments first.
@@ -103,20 +103,31 @@ final class ComposeModel: Identifiable {
     @ObservationIgnored private(set) var isClosed = false
     /// The photo loads still out, one task per pick, by an id of the pick's own.
     @ObservationIgnored private var photoLoads: [UUID: Task<Void, Never>] = [:]
+    /// Finds the people matching a recipient field's current entry: the store's local lookup
+    /// (`MailStore.recipientSuggestions(matching:)`) unless a test gives another.
+    @ObservationIgnored private let suggest: @Sendable (String) async -> [RecipientSuggestion]
+    /// The recipient lookup under way, and a count of the lookups started: a result is shown only while its count is
+    /// the latest, so an older keystroke's never replaces a newer one's.
+    @ObservationIgnored private var lookup: Task<Void, Never>?
+    @ObservationIgnored private var lookupCount = 0
 
     /// - Parameters:
     ///   - draft: the kept draft to carry on with, or nil for a new mail.
     ///   - prefilled: with no kept draft, a reply or forward as `ReplyRules` filled it in.
     ///   - pickFrom: for `prefilled`, its From rule; nil for the default address.
     ///   - cache: fetches the bytes of a forward's original attachments.
+    ///   - suggest: finds the people matching a recipient entry; nil for the store's lookup.
     init(
         store: MailStore, sender: any MailSender, drafts: DraftStore, cache: any AttachmentCaching,
-        draft: Draft? = nil, prefilled: Draft? = nil, pickFrom: (([SendAsAddress]) -> String?)? = nil
+        draft: Draft? = nil, prefilled: Draft? = nil, pickFrom: (([SendAsAddress]) -> String?)? = nil,
+        suggest: (@Sendable (String) async -> [RecipientSuggestion])? = nil
     ) {
         let isPrefilled = draft == nil && prefilled != nil
+        let kept = draft
         let draft = draft ?? prefilled ?? Draft(id: UUID())
         id = draft.id
         kind = draft.kind
+        isKeptDraft = kept != nil
         threading = draft.threading
         from = draft.from
         to = draft.to
@@ -136,6 +147,7 @@ final class ComposeModel: Identifiable {
         self.sender = sender
         self.drafts = drafts
         self.cache = cache
+        self.suggest = suggest ?? { text in (try? await store.recipientSuggestions(matching: text)) ?? [] }
         self.pickFrom = pickFrom ?? { addresses in (addresses.first(where: \.isDefault) ?? addresses.first)?.address }
         // Immediate: the picker is filled on the sheet's first frame, and again when a sync replaces the list.
         observation = MailStore.sendableAddressList.start(
@@ -150,14 +162,48 @@ final class ComposeModel: Identifiable {
         isOpening = false
     }
 
-    /// Where the cursor starts: a reply's body, at its start above the quote; a forward's To. A new mail opens with
-    /// no field chosen.
+    /// Whether this opened a kept draft, not a new mail.
+    let isKeptDraft: Bool
+
+    /// Where the cursor starts: a reply's body, at its start above the quote; a forward's To, and a new mail's, ready
+    /// to be addressed. A kept draft of a new mail opens with no field chosen, as it always has.
     var openingField: Field? {
         switch kind {
         case .reply, .replyAll: .body
         case .forward: .to
-        case nil: nil
+        case nil: isKeptDraft ? nil : .to
         }
+    }
+
+    /// What a key or a paste in To does, judged from the text it would put in, before it goes in. A lone line break,
+    /// the Return key's, is the Next key: it moves on and puts nothing in, so the text stays as it was, a selection
+    /// too. A paste with line breaks, as one address a line brings, goes in with commas between its lines, so the
+    /// addresses stay apart. Anything else goes in as it is.
+    enum RecipientInput: Equatable {
+        case next
+        case insert(String)
+        case asTyped
+    }
+
+    static func recipientInput(_ replacement: String) -> RecipientInput {
+        guard replacement.contains(where: \.isNewline) else { return .asTyped }
+        let lines = replacement.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return lines.isEmpty ? .next : .insert(lines.joined(separator: ", "))
+    }
+
+    /// The field the Next key moves to from `field`: the next one in the order To, Cc, Bcc, Subject, Message that is in
+    /// `showing`. The message is the end of the order, and always the answer when no later field shows.
+    static func nextField(after field: Field, showing: Set<Field>) -> Field {
+        let order: [Field] = [.to, .cc, .bcc, .subject, .body]
+        guard let index = order.firstIndex(of: field) else { return .body }
+        return order[(index + 1)...].first { showing.contains($0) } ?? .body
+    }
+
+    /// The field Next moves to from `field`, among the rows the sheet shows now.
+    func nextField(after field: Field) -> Field {
+        Self.nextField(after: field, showing: Set([Field.to, .cc, .bcc, .subject, .body].filter { isShown($0) }))
     }
 
     var fromChoice: FromChoice {
@@ -302,9 +348,104 @@ final class ComposeModel: Identifiable {
     func focusMoved(to field: Field?) {
         focused = field
         if field != .to, field != .cc, field != .bcc { expandsTo = false }
+        lookUpSuggestions()
         guard showsCopyFields, field != .cc, field != .bcc, Self.entries(cc).isEmpty, Self.entries(bcc).isEmpty
         else { return }
         showsCopyFields = false
+    }
+
+    // MARK: Recipient suggestions
+
+    /// The most suggestions the list shows.
+    static let suggestionLimit = 8
+
+    /// The people matching the current entry of the recipient field with the cursor, in the lookup's order, at most
+    /// `suggestionLimit`; empty while there is no such entry or no one matches.
+    private(set) var suggestions: [RecipientSuggestion] = []
+    /// The field whose row the suggestions show under, or nil while there are none.
+    private(set) var suggestionsField: Field?
+
+    /// Whether `field`'s row is under the suggestion list, which shows in place of the rows below its field: Cc, Bcc,
+    /// the subject, the attachments and the message are hidden under To's list, as the mockup draws it.
+    func isUnderSuggestions(_ field: Field) -> Bool {
+        guard let suggestionsField else { return false }
+        let order: [Field] = [.to, .cc, .bcc, .subject, .body]
+        return order.firstIndex(of: field)! > order.firstIndex(of: suggestionsField)!
+    }
+
+    /// The text after the last separator (a comma, a semicolon or white space) of a recipient field: the entry being
+    /// typed, empty just after a separator.
+    static func currentEntry(_ text: String) -> String {
+        let separators = CharacterSet(charactersIn: ",;").union(.whitespacesAndNewlines)
+        let scalars = text.unicodeScalars
+        guard let last = scalars.lastIndex(where: separators.contains) else { return text }
+        return String(scalars[scalars.index(after: last)...])
+    }
+
+    /// A tap on a suggestion: its address takes the place of the current entry, followed by a separator, so the next
+    /// can be typed in the same field, which keeps the cursor. The list goes, its entry now empty.
+    func pick(_ suggestion: RecipientSuggestion) {
+        guard isEditable, let field = suggestionsField else { return }
+        let text = recipients(field)
+        let entry = Self.currentEntry(text).unicodeScalars.count
+        let kept = String(String.UnicodeScalarView(text.unicodeScalars.dropLast(entry)))
+        setRecipients(field, kept + suggestion.address + ", ")
+    }
+
+    private func recipients(_ field: Field) -> String {
+        switch field {
+        case .to: to
+        case .cc: cc
+        case .bcc: bcc
+        case .subject, .body: ""
+        }
+    }
+
+    private func setRecipients(_ field: Field, _ text: String) {
+        switch field {
+        case .to: to = text
+        case .cc: cc = text
+        case .bcc: bcc = text
+        case .subject, .body: break
+        }
+    }
+
+    private func recipientsChanged(_ field: Field) {
+        guard field == focused else { return }
+        lookUpSuggestions()
+    }
+
+    /// Looks up the people matching the current entry of the field with the cursor, off the main thread, and shows
+    /// them once found, unless a later lookup has started by then. With no entry, no recipient field with the cursor,
+    /// or a mail that can't change, the list goes at once. A list under another field goes at once too; one under
+    /// this field stays until the new lookup answers, so it doesn't flicker as each letter is typed. The person whose
+    /// address the entry already is isn't suggested.
+    private func lookUpSuggestions() {
+        lookupCount += 1
+        lookup?.cancel()
+        lookup = nil
+        let entry = focused.map { Self.currentEntry(recipients($0)) } ?? ""
+        guard !isClosed, isEditable, let field = focused, [.to, .cc, .bcc].contains(field), !entry.isEmpty else {
+            showSuggestions([], under: nil)
+            return
+        }
+        if suggestionsField != field { showSuggestions([], under: nil) }
+        let count = lookupCount
+        let suggest = suggest
+        lookup = Task { [weak self] in
+            let found = await suggest(entry)
+            guard let self, !Task.isCancelled, count == self.lookupCount, !self.isClosed else { return }
+            // An entry already typed in full is no one to suggest: without this, typing a whole address left the
+            // list over the rows below until a separator, and a tap on the subject then missed it.
+            let shown = Array(found.filter { $0.address.lowercased() != entry.lowercased() }
+                .prefix(Self.suggestionLimit))
+            self.showSuggestions(shown, under: shown.isEmpty ? nil : field)
+        }
+    }
+
+    private func showSuggestions(_ found: [RecipientSuggestion], under field: Field?) {
+        if suggestions != found { suggestions = found }
+        if suggestionsField != field { suggestionsField = field }
     }
 
     /// Whether the mail has anything written in it worth keeping: a reply or forward as it opened has not.
@@ -600,6 +741,8 @@ final class ComposeModel: Identifiable {
     /// changes the mail or its kept draft. A draft already kept stays as it is.
     func close() {
         isClosed = true
+        lookup?.cancel()
+        lookup = nil
         for load in photoLoads.values { load.cancel() }
         photoLoads = [:]
         loadingPhotos = []

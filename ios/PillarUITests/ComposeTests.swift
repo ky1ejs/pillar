@@ -75,6 +75,97 @@ final class ComposeTests: XCTestCase {
         field.typeText(text)
     }
 
+    /// The compose field `id`, a text field or, for the message, a text view.
+    @MainActor
+    private func field(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.textFields[id].exists ? app.textFields[id] : app.textViews[id]
+    }
+
+    /// PILLAR-204: a new mail opens with the keyboard up and the cursor in To.
+    @MainActor
+    func testANewMailOpensWithTheCursorInTo() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        XCTAssertTrue(field(app, "compose-to").holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5),
+                      "To has no keyboard focus on open")
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "No keyboard on open")
+        discardCompose(app)
+    }
+
+    /// PILLAR-204: Next walks To, Subject and Message with Cc and Bcc hidden, and To, Cc, Bcc, Subject and Message
+    /// with them shown, and keeps what was typed. Return in the message adds a line and stays there.
+    @MainActor
+    func testNextMovesThroughTheVisibleFieldsAndKeepsWhatWasTyped() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        func focused(_ id: String) {
+            XCTAssertTrue(field(app, id).holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5),
+                          "\(id) has no focus")
+            XCTAssertTrue(id == "compose-body" || app.keyboards.buttons["Next"].exists
+                          || app.keyboards.buttons["next"].exists, "The return key in \(id) doesn't read next")
+        }
+        focused("compose-to")
+        app.typeText("ada@example.com")
+        field(app, "compose-to").coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: 40, dy: 0)).tap()
+        app.typeText("\n")
+        focused("compose-subject")
+        app.typeText("Lunch\n")
+        focused("compose-body")
+        app.typeText("one\ntwo")
+        focused("compose-body")
+        XCTAssertEqual(field(app, "compose-body").value as? String, "one\ntwo")
+        XCTAssertEqual(field(app, "compose-subject").value as? String, "Lunch")
+
+        let summary = app.buttons["compose-to-summary"]
+        XCTAssertTrue(summary.appears(within: 5), "To didn't collapse to its summary")
+        XCTAssertEqual(summary.value as? String, "ada@example.com", "To lost its text")
+        summary.tap()
+        focused("compose-to")
+        // The Cc/Bcc control only opens the rows; Next in To is what moves on to Cc.
+        copyFieldsControl(app).tap()
+        focused("compose-cc")
+        app.typeText("cleo@example.com\n")
+        focused("compose-bcc")
+        XCTAssertEqual(field(app, "compose-cc").value as? String, "cleo@example.com")
+        app.typeText("dev@example.com\n")
+        focused("compose-subject")
+        XCTAssertEqual(field(app, "compose-bcc").value as? String, "dev@example.com")
+        // Back in To, with Cc and Bcc filled so they stay shown: Next goes to Cc, and To keeps its address.
+        summary.tap()
+        focused("compose-to")
+        app.typeText("\n")
+        focused("compose-cc")
+        XCTAssertEqual(field(app, "compose-cc").value as? String, "cleo@example.com", "Cc lost its text")
+        app.typeText("\n")
+        focused("compose-bcc")
+        XCTAssertEqual(field(app, "compose-bcc").value as? String, "dev@example.com", "Bcc lost its text")
+        app.typeText("\n")
+        focused("compose-subject")
+        app.typeText("\n")
+        focused("compose-body")
+        XCTAssertEqual(app.buttons["compose-to-summary"].value as? String, "ada@example.com")
+        discardCompose(app)
+    }
+
+    /// PILLAR-204: Next with an address selected in To, as a double-tap selects it, keeps the address and moves on.
+    @MainActor
+    func testNextWithToSelectedKeepsItsAddress() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let to = field(app, "compose-to")
+        XCTAssertTrue(to.holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5), "To has no focus")
+        app.typeText("ada@example.com")
+        to.doubleTap()
+        app.typeText("\n")
+        XCTAssertTrue(field(app, "compose-subject").holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5),
+                      "Next didn't move on to the subject")
+        let summary = app.buttons["compose-to-summary"]
+        XCTAssertTrue(summary.appears(within: 5), "To didn't collapse to its summary")
+        XCTAssertEqual(summary.value as? String, "ada@example.com", "To lost its address")
+        discardCompose(app)
+    }
+
     /// Fills a mail to Ada and Bruno, Cc Cleo, Bcc Dev, opening the Cc and Bcc rows with the Cc/Bcc control.
     @MainActor
     private func fill(_ app: XCUIApplication) {
@@ -859,14 +950,15 @@ final class ComposeTests: XCTestCase {
         let app = start(gmail: "fixture")
         openCompose(app)
         let (photos, files, dismiss) = barControls(app)
-        for field in ["compose-to", "compose-subject"] {
-            type(app, "a", into: field)
+        // Each recipient ends in a separator, so no suggestion list (PILLAR-205) covers the rows under it.
+        for (field, text) in [("compose-to", "ada@example.com, "), ("compose-subject", "a")] {
+            type(app, text, into: field)
             XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The keyboard isn't up in \(field)")
             XCTAssertTrue(photos.disappears(within: 5), "The bar shows above the keyboard in \(field)")
             XCTAssertFalse(files.exists || dismiss.exists, "The bar shows above the keyboard in \(field)")
         }
         copyFieldsControl(app).tap()
-        type(app, "a", into: "compose-cc")
+        type(app, "sam@example.com, ", into: "compose-cc")
         XCTAssertFalse(photos.exists, "The bar shows above the keyboard in Cc")
         // Back in the message, it is there again.
         type(app, "b", into: "compose-body")

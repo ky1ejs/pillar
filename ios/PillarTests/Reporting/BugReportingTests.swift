@@ -71,9 +71,9 @@ struct BugReportingTests {
         #expect(BugReporting.make(arguments: fakes, info: [:], environment: [:]) != nil)
     }
 
-    /// Bugger links Apple's speech, microphone and photo-library code even with those features off, and App Store
-    /// Connect checks for these keys from what the binary links (ios/project.yml).
-    @Test func theAppCarriesThePurposeStringsForBuggersLinkedFeatures() {
+    /// iOS ends the app when dictation asks for a permission whose key is missing, and App Store Connect checks for
+    /// the photo library's (ios/project.yml).
+    @Test func theAppCarriesThePurposeStringsForPhotosAndDictation() {
         let info = Bundle.main.infoDictionary ?? [:]
         for key in ["NSSpeechRecognitionUsageDescription", "NSMicrophoneUsageDescription",
                     "NSPhotoLibraryUsageDescription"] {

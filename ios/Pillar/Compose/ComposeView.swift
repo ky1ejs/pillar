@@ -115,9 +115,11 @@ struct ComposeView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         fields
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldsHeight = $0 }
-                        message
-                        attachmentPreviews
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { attachmentsHeight = $0 }
+                        if !model.isUnderSuggestions(.body) {
+                            message
+                            attachmentPreviews
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { attachmentsHeight = $0 }
+                        }
                     }
                     .foregroundStyle(Theme.textPrimary)
                     .coordinateSpace(.named(ID.view))
@@ -241,19 +243,24 @@ struct ComposeView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier(ID.toRow)
             separator
-            if model.isShown(.cc) {
+            suggestions(under: .to)
+            if model.isShown(.cc), !model.isUnderSuggestions(.cc) {
                 recipients("Cc", text: $model.cc, id: ID.cc, field: .cc, collapsed: false) { EmptyView() }
                 separator
+                suggestions(under: .cc)
             }
-            if model.isShown(.bcc) {
+            if model.isShown(.bcc), !model.isUnderSuggestions(.bcc) {
                 recipients("Bcc", text: $model.bcc, id: ID.bcc, field: .bcc, collapsed: false) { EmptyView() }
                 separator
+                suggestions(under: .bcc)
             }
-            if model.isShown(.subject) {
+            if model.isShown(.subject), !model.isUnderSuggestions(.subject) {
                 // No label: the placeholder says what it is, and the heavier style sets it apart from the message.
                 TextField("Subject", text: $model.subject, prompt: Text("Subject").foregroundStyle(Theme.textSecondary))
                     .font(.title3.weight(.semibold))
                     .focused($focus, equals: .subject)
+                    .submitLabel(.next)
+                    .onSubmit { moveToNextField(from: .subject) }
                     .accessibilityIdentifier(ID.subject)
                     .redactedMail()
                     .padding(.horizontal, margin)
@@ -262,6 +269,14 @@ struct ComposeView: View {
                     .accessibilityIdentifier(ID.subjectRow)
                 separator
             }
+        }
+    }
+
+    /// The people matching `field`'s current entry, under its row, while it has the cursor and any match. They show
+    /// in place of the rows below it (`ComposeModel.isUnderSuggestions(_:)`), above the keyboard.
+    @ViewBuilder private func suggestions(under field: ComposeModel.Field) -> some View {
+        if model.suggestionsField == field {
+            RecipientSuggestionList(suggestions: model.suggestions, margin: margin) { model.pick($0) }
         }
     }
 
@@ -630,7 +645,7 @@ struct ComposeView: View {
         }
     }
 
-    /// A reply opens with the cursor at the start of its body, above the quote, and a forward in To. Only while the
+    /// A reply opens with the cursor at the start of its body, above the quote, and a forward or new mail in To. Only while the
     /// mail can still be written: a kept draft whose send may have gone opens with no keyboard.
     private func placeCursor() {
         guard model.isEditable, let field = model.openingField else { return }
@@ -642,6 +657,15 @@ struct ComposeView: View {
             await Task.yield()
             bodySelection = TextSelection(insertionPoint: model.body.startIndex)
         }
+    }
+
+    /// The Next key: the cursor moves on to the next field the sheet shows, with what was typed left in place.
+    private func moveToNextField(from field: ComposeModel.Field) {
+        let next = model.nextField(after: field)
+        // The row Next moves to may be under the suggestion list: the list goes first, so the row is there for the
+        // cursor.
+        if model.isUnderSuggestions(next) { model.focusMoved(to: next) }
+        focus = next
     }
 
     /// An empty mail closes at once; one with text, or a photo still loading, asks whether to keep it.
@@ -717,6 +741,15 @@ struct ComposeView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .focused($focus, equals: field)
+            .submitLabel(.next)
+            .onSubmit { moveToNextField(from: field) }
+            // To wraps over lines (a vertical axis), where Return would type a line break rather than submit: its
+            // Return key moves on as Next does in the other fields, and a pasted list keeps its addresses apart.
+            .background {
+                if field == .to {
+                    RecipientKeys(isActive: focus == .to) { moveToNextField(from: .to) }
+                }
+            }
             .accessibilityIdentifier(id)
             .redactedMail()
         // While To isn't edited it is one line: the first recipient and the count of the others, then a chevron. A tap
@@ -767,7 +800,8 @@ struct ComposeView: View {
                 }
             }
             let invalid = ComposeModel.invalidEntries(text.wrappedValue)
-            if !invalid.isEmpty {
+            // Not while the suggestions show under the field: the entry being typed isn't an address yet.
+            if !invalid.isEmpty, model.suggestionsField != field {
                 Text("Not an address: " + invalid.joined(separator: ", "))
                     .font(.footnote)
                     .foregroundStyle(Theme.error)
