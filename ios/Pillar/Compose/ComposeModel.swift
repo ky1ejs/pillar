@@ -44,6 +44,17 @@ final class ComposeModel: Identifiable {
     /// The field the sheet puts the cursor in when it opens.
     enum Field: Hashable {
         case to, cc, bcc, subject, body
+
+        /// The field's name as the sheet says it, such as in "maya@example.com is already in To".
+        var title: String {
+            switch self {
+            case .to: "To"
+            case .cc: "Cc"
+            case .bcc: "Bcc"
+            case .subject: "Subject"
+            case .body: "Message"
+            }
+        }
     }
 
     /// Where a forward's attachment is while a send fetches it. One with no state has its bytes, or hasn't been
@@ -265,6 +276,61 @@ final class ComposeModel: Identifiable {
             .filter { !$0.isEmpty }
     }
 
+    /// One entry of a pasted list: the chip's text, and the name given with its address (`Name <address>`), if any.
+    struct PastedRecipient: Equatable {
+        /// The address; for an entry that isn't one, the entry as pasted.
+        let text: String
+        let name: String?
+    }
+
+    /// The entries of a pasted list, in order. They are separated by commas, semicolons, white space and line breaks,
+    /// except inside double quotes and angle brackets. An entry is a plain address, `Name <address>` or
+    /// `"Name" <address>`, where the name may hold commas, spaces and other words; the name is kept apart from the
+    /// address. An entry that isn't an address, and a `Name <text>` whose text isn't one, is kept as pasted.
+    nonisolated static func pastedRecipients(_ text: String) -> [PastedRecipient] {
+        let chars = Array(text)
+        var found: [PastedRecipient] = []
+        // The words since the last entry, each as shown (a quoted one without its quotes) and as pasted.
+        var words: [(shown: String, raw: String)] = []
+        func flush() {
+            found += words.map { PastedRecipient(text: $0.raw, name: nil) }
+            words = []
+        }
+        func isBreak(_ c: Character) -> Bool { c == "," || c == ";" || c.isNewline }
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if isBreak(c) {
+                flush()
+                i += 1
+            } else if c.isWhitespace {
+                i += 1
+            } else if c == "<", let close = chars[i...].firstIndex(of: ">") {
+                let address = String(chars[(i + 1)..<close]).trimmingCharacters(in: .whitespaces)
+                let name = words.map(\.shown).joined(separator: " ")
+                if OutgoingMail.isValidAddress(address) {
+                    found.append(PastedRecipient(text: address, name: name.isEmpty ? nil : name))
+                } else {
+                    let raw = words.map(\.raw) + [String(chars[i...close])]
+                    found.append(PastedRecipient(text: raw.joined(separator: " "), name: nil))
+                }
+                words = []
+                i = close + 1
+            } else if c == "\"", let close = chars[(i + 1)...].firstIndex(of: "\"") {
+                words.append((String(chars[(i + 1)..<close]), String(chars[i...close])))
+                i = close + 1
+            } else {
+                var end = i + 1
+                while end < chars.count, !isBreak(chars[end]), !chars[end].isWhitespace, chars[end] != "<" { end += 1 }
+                let word = String(chars[i..<end])
+                words.append((word, word))
+                i = end
+            }
+        }
+        flush()
+        return found
+    }
+
     /// The entries of `field` that aren't one plain address, as typed: its chips in the error style, and the entry
     /// being typed. The field marks them, and Send is off while any field has one.
     func invalidRecipients(_ field: Field) -> [String] {
@@ -427,14 +493,12 @@ final class ComposeModel: Identifiable {
     func pick(_ suggestion: RecipientSuggestion) {
         guard isEditable, let field = suggestionsField else { return }
         let name = suggestion.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty {
-            names[suggestion.address.lowercased()] = name
-            namesAsked.insert(suggestion.address.lowercased())
-        }
-        updateList(field) { list in
+        if !name.isEmpty { namesAsked.insert(suggestion.address.lowercased()) }
+        let refused = updateList(field) { list, placement in
             list.entry = ""
-            list.insertChip(suggestion.address)
+            return list.insertChip(suggestion.address, placement: placement).map { [$0] } ?? []
         }
+        if refused.isEmpty, !name.isEmpty { names[suggestion.address.lowercased()] = name }
     }
 
     // MARK: Chips
@@ -454,14 +518,55 @@ final class ComposeModel: Identifiable {
     }
 
     private func updateList(_ field: Field, _ change: (inout RecipientList) -> Void) {
-        guard isEditable else { return }
-        switch field {
-        case .to: change(&toList)
-        case .cc: change(&ccList)
-        case .bcc: change(&bccList)
-        case .subject, .body: break
+        updateList(field) { list, _ in
+            change(&list)
+            return []
         }
     }
+
+    /// Changes `field`'s list, given where every other address in the mail is, and says (`notice`) for each address
+    /// the change refused because the mail already had it. The message before it goes: it lasts until the next change.
+    @discardableResult
+    private func updateList(
+        _ field: Field, _ change: (inout RecipientList, RecipientList.Placement) -> [RecipientList.Refusal]
+    ) -> [RecipientList.Refusal] {
+        guard isEditable else { return [] }
+        var elsewhere: [String: Field] = [:]
+        for other in [Field.to, .cc, .bcc] where other != field {
+            for chip in list(other).chips where chip.isAddress {
+                elsewhere[chip.text.lowercased()] = elsewhere[chip.text.lowercased()] ?? other
+            }
+        }
+        let placement = RecipientList.Placement(field: field, elsewhere: elsewhere)
+        var refused: [RecipientList.Refusal] = []
+        switch field {
+        case .to: refused = change(&toList, placement)
+        case .cc: refused = change(&ccList, placement)
+        case .bcc: refused = change(&bccList, placement)
+        case .subject, .body: break
+        }
+        let next = refused.first.map {
+            RecipientNotice(field: field, text: "\($0.address) is already in \($0.field.title)")
+        }
+        if notice != next { notice = next }
+        return refused
+    }
+
+    /// The addresses in the mail's chips, lowercased: what a suggestion must not repeat.
+    private func addressesInMail() -> Set<String> {
+        Set([toList, ccList, bccList].flatMap(\.chips).filter(\.isAddress).map { $0.text.lowercased() })
+    }
+
+    /// What the sheet says beside a recipient field it refused an address in, because the mail already has it, and
+    /// where: "maya@example.com is already in To". Not an error, so it doesn't turn Send off. It goes with the next
+    /// change to any recipient field. A draft that opens holding a duplicate says nothing.
+    struct RecipientNotice: Equatable {
+        /// The field being edited, which shows the message.
+        let field: Field
+        let text: String
+    }
+
+    private(set) var notice: RecipientNotice?
 
     /// A tap on "Suggest from Contacts": shows the system prompt, and, once allowed fully or for a limited set,
     /// looks the entry up again with contacts. Denied, the row goes and nothing else changes.
@@ -490,15 +595,34 @@ final class ComposeModel: Identifiable {
 
     /// The entry of `field` as it is typed: text up to a comma, a semicolon or white space becomes a chip, and the
     /// text after it stays the entry. Typing takes any chip's selection away.
-    func setEntry(_ field: Field, _ text: String) {
+    ///
+    /// With `pasted`, the text holds a pasted list, whole: every entry in it becomes a chip, the last too, and a name
+    /// given with an address (`Name <address>`) is the chip's name (`pastedRecipients(_:)`). An address the mail
+    /// already has, in any field, is refused in either case, and `notice` says where it is.
+    func setEntry(_ field: Field, _ text: String, pasted: Bool = false) {
         guard text != list(field).entry else { return }
         selectedChip = nil
-        updateList(field) { $0.type(text) }
+        guard pasted else {
+            updateList(field) { list, placement in list.type(text, placement: placement) }
+            return
+        }
+        let people = Self.pastedRecipients(text)
+        let refused = updateList(field) { list, placement in
+            list.entry = ""
+            return people.compactMap { list.insertChip($0.text, placement: placement) }
+        }
+        for person in people {
+            guard let name = person.name, !refused.contains(where: { $0.address.lowercased() == person.text.lowercased() })
+            else { continue }
+            names[person.text.lowercased()] = name
+            namesAsked.insert(person.text.lowercased())
+        }
     }
 
     /// Return, Next, or the cursor leaving: `field`'s entry, if any, becomes a chip, and the entry moves to the end.
+    /// An address the mail already has isn't added (`notice`).
     func commitEntry(_ field: Field) {
-        updateList(field) { $0 = $0.committed() }
+        updateList(field) { list, placement in list.commit(placement: placement).map { [$0] } ?? [] }
     }
 
     /// Backspace in `field`'s empty entry: the first selects the chip before the entry, and a second removes it. A
@@ -605,14 +729,19 @@ final class ComposeModel: Identifiable {
             guard let self, !Task.isCancelled, count == self.lookupCount, !self.isClosed else { return }
             // An entry already typed in full is no one to suggest: without this, typing a whole address left the
             // list over the rows below until a separator, and a tap on the subject then missed it.
-            let stored = found.filter(notTheEntry)
+            // Nor is anyone already in the mail, in any field: read now, since chips may have been made meanwhile.
+            let inMail = self.addressesInMail()
+            let notInMail = { (person: RecipientSuggestion) in !inMail.contains(person.address.lowercased()) }
+            let stored = found.filter(notTheEntry).filter(notInMail)
             let offers = asks && !stored.isEmpty
+            let kept = kept.filter(notInMail)
             self.contactRows = kept
             self.showSuggestions(Self.merge(stored: stored, contacts: kept, limit: limit), offering: offers,
                                  under: field)
             guard let people = await read else { return }
             guard !Task.isCancelled, count == self.lookupCount, !self.isClosed else { return }
-            self.contactRows = people.filter(notTheEntry)
+            let nowInMail = self.addressesInMail()
+            self.contactRows = people.filter(notTheEntry).filter { !nowInMail.contains($0.address.lowercased()) }
             self.showSuggestions(Self.merge(stored: stored, contacts: self.contactRows, limit: limit),
                                  offering: offers, under: field)
         }
@@ -1106,34 +1235,71 @@ struct RecipientList: Equatable {
     /// The field as the draft keeps it: its entries with a comma and a space between.
     var text: String { entries.joined(separator: ", ") }
 
+    /// Where the mail's addresses are, for a change that must not add one twice: the field this list is, and the
+    /// fields' other chips by address, lowercased.
+    struct Placement {
+        let field: ComposeModel.Field
+        let elsewhere: [String: ComposeModel.Field]
+    }
+
+    /// An address a change left out because the mail already has it, in `field`.
+    struct Refusal: Equatable {
+        let address: String
+        let field: ComposeModel.Field
+    }
+
     /// This list with the entry, if any, a chip at its place, and the entry, empty, at the end.
     func committed() -> RecipientList {
         var list = self
-        if !list.entry.isEmpty {
-            list.chips.insert(RecipientChip(list.entry), at: list.entryIndex)
-            list.entry = ""
-        }
-        list.entryIndex = list.chips.count
+        list.commit()
         return list
+    }
+
+    /// Makes the entry, if any, a chip at its place, and leaves the entry, empty, at the end. With `placement`, an
+    /// address the mail already has isn't added, and is returned.
+    @discardableResult
+    mutating func commit(placement: Placement? = nil) -> Refusal? {
+        var refusal: Refusal?
+        if !entry.isEmpty {
+            let text = entry
+            entry = ""
+            refusal = insertChip(text, placement: placement)
+        }
+        entryIndex = chips.count
+        return refusal
     }
 
     /// Takes `text` as the entry's new text: each entry in it before its last separator becomes a chip, in order,
     /// and what follows the last separator stays the entry.
-    mutating func type(_ text: String) {
+    /// With `placement`, an address the mail already has isn't added, and is returned.
+    @discardableResult
+    mutating func type(_ text: String, placement: Placement? = nil) -> [Refusal] {
         let separators = CharacterSet(charactersIn: ",;").union(.whitespacesAndNewlines)
         let scalars = text.unicodeScalars
         guard let last = scalars.lastIndex(where: separators.contains) else {
             entry = text
-            return
+            return []
         }
-        for piece in ComposeModel.entries(String(scalars[..<last])) { insertChip(piece) }
+        let refused = ComposeModel.entries(String(scalars[..<last])).compactMap { insertChip($0, placement: placement) }
         entry = String(scalars[scalars.index(after: last)...])
+        return refused
     }
 
-    /// Puts a chip of `text` at the entry's place, before the entry.
-    mutating func insertChip(_ text: String) {
+    /// Puts a chip of `text` at the entry's place, before the entry, unless `text` is an address the mail already
+    /// has, ignoring case, in this list or in another (`placement`): then nothing is added, and the refusal says where
+    /// it is. Text that isn't an address is always added, as typed.
+    @discardableResult
+    mutating func insertChip(_ text: String, placement: Placement? = nil) -> Refusal? {
+        if let placement, OutgoingMail.isValidAddress(text) {
+            let key = text.lowercased()
+            if chips.contains(where: { $0.isAddress && $0.text.lowercased() == key }) {
+                return Refusal(address: text, field: placement.field)
+            }
+            if let field = placement.elsewhere[key] { return Refusal(address: text, field: field) }
+        }
         chips.insert(RecipientChip(text), at: entryIndex)
         entryIndex += 1
+        return nil
     }
 
     /// Turns chip `id` back into the entry's text, at its place. An entry being typed becomes a chip first.
