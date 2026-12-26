@@ -1,5 +1,6 @@
 // Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the tests are built before the
-// simulator boots, the boot is awaited before any test, unit tests run once, only the UI test target is retried, and
+// simulator boots, the boot is awaited before any test, unit tests run once, only the UI test target is retried,
+// neither test run collects diagnostics, the UI tests run on clones of the simulator on CI or when asked, and
 // the launch check's Release build starts in the background before the Debug build.
 const { test } = require('node:test');
 const assert = require('node:assert');
@@ -34,7 +35,20 @@ function otherScripts(dir = realScripts, rel = '') {
   });
 }
 
-function run(uiFailsTwice, withRetry = false, withAttachment = false) {
+// What `simctl --set testing list devices -j` prints with clones left behind: two of the simulator "Pillar Tests", one
+// of a simulator whose name only ends the same way, and a device that is no clone.
+const CLONES = JSON.stringify({
+  devices: { 'rt.iOS-27-1': [
+    { name: 'Clone 1 of Pillar Tests', udid: 'CLONE-1' },
+    { name: 'Clone 2 of Pillar Tests', udid: 'CLONE-2' },
+    { name: 'Clone 1 of Other Pillar Tests', udid: 'OTHER-CLONE' },
+    { name: 'Clone of Pillar Tests', udid: 'NOT-NUMBERED' },
+    { name: 'Pillar Tests', udid: 'NOT-A-CLONE' },
+  ] },
+});
+
+// env: variables for the run, over the defaults below. clones: what the parallel testing device set holds.
+function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
   fs.mkdirSync(path.join(dir, 'root', 'scripts'), { recursive: true });
@@ -45,6 +59,8 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false) {
   fs.copyFileSync(realResolved, path.join(dir, 'root', 'ios', 'Package.resolved'));
   const results = path.join(dir, 'results.json');
   fs.writeFileSync(results, withRetry ? RESULTS : '{}');
+  const cloneList = path.join(dir, 'clones.json');
+  fs.writeFileSync(cloneList, clones);
   const calls = path.join(dir, 'calls.log');
   fs.writeFileSync(calls, '');
   // Every other script test-ios can call (the project generator, the generated API check, the Release launch
@@ -63,6 +79,7 @@ if [ "$1" = test-without-building ] && [[ "$*" == *-only-testing:PillarUITests* 
 case "$*" in
   *--show-sdk-version*) echo 27.1 ;;
   "simctl list devices available -j") echo '{"devices":{}}' ;;
+  "simctl --set testing list devices -j") cat "${cloneList}" ;;
   "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone"}]}]}' ;;
   "simctl create"*) echo FAKE-UDID ;;
   "xcresulttool get test-results tests"*) cat "${results}" ;;
@@ -76,8 +93,9 @@ case "$*" in
   "simctl bootstatus"*) echo "booted" >> "${calls}" ;;
 esac
 exit 0`);
+  // Off CI and with no worker count unless the test gives one, whatever the machine running these tests sets.
   const result = spawnSync('bash', [script], {
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CI: '', PILLAR_FETCH_XCODEGEN: '0' },
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CI: '', PILLAR_FETCH_XCODEGEN: '0', PILLAR_UI_TEST_WORKERS: '', ...env },
     encoding: 'utf8',
   });
   const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
@@ -103,19 +121,94 @@ test('builds before booting the simulator, and waits for the boot before any tes
   assert.ok(boot < firstTest, 'bootstatus must come before the first test');
 });
 
-test('unit tests run once, without a retry, and UI tests get one retry', () => {
+const unitRuns = (log) => log.filter((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-skip-testing:PillarUITests'));
+const uiRuns = (log) => log.filter((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-only-testing:PillarUITests'));
+// Whether the simulator was shut down before the launch check, which needs it booted. The script also shuts down the
+// simulator it made as it ends, after the launch check, whatever the UI tests ran on.
+const shutDownBeforeTheLaunch = (log) => {
+  const shutdown = log.indexOf('xcrun simctl shutdown FAKE-UDID');
+  return shutdown >= 0 && shutdown < log.indexOf('check-ios-launch FAKE-UDID');
+};
+
+test('unit tests run once, without a retry, UI tests get one retry, and neither collects diagnostics', () => {
   const { result, log } = run(0);
   assert.strictEqual(result.status, 0, result.stderr);
-  const unit = log.filter((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-skip-testing:PillarUITests'));
-  const ui = log.filter((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-only-testing:PillarUITests'));
+  const unit = unitRuns(log);
+  const ui = uiRuns(log);
   assert.strictEqual(unit.length, 1);
   assert.ok(!unit[0].includes('-retry-tests-on-failure'), 'unit tests must not be retried');
   // PILLAR-110: a passing unit-test run waited 10 minutes for diagnostics that never came.
   assert.ok(unit[0].includes('-collect-test-diagnostics never'), 'unit tests must not wait to collect diagnostics');
   assert.strictEqual(ui.length, 1);
   assert.ok(ui[0].includes('-retry-tests-on-failure'));
-  assert.ok(!ui[0].includes('-collect-test-diagnostics'), 'UI tests keep the default');
+  // Decision 0101: every CI run with a failed UI test waited 10 minutes for them after the last test.
+  assert.ok(ui[0].includes('-collect-test-diagnostics never'), 'UI tests must not wait to collect diagnostics');
   assert.ok(ui[0].includes('-test-iterations 2'), 'exactly one retry');
+});
+
+test('off CI the UI tests run on the one simulator, which stays booted', () => {
+  const { result, log } = run(0);
+  assert.strictEqual(result.status, 0, result.stderr);
+  const ui = uiRuns(log);
+  assert.ok(ui[0].includes('-parallel-testing-enabled NO'), ui[0]);
+  assert.ok(!ui[0].includes('-parallel-testing-worker-count'), ui[0]);
+  assert.ok(!shutDownBeforeTheLaunch(log), 'the simulator was shut down for a run with no clones');
+  assert.ok(!log.some((l) => l.startsWith('xcrun simctl --set testing')), 'a run with no clones looked for clones to delete');
+  assert.ok(result.stderr.includes('test-ios: UI tests took '), result.stderr);
+});
+
+test('on CI the UI tests run on three clones of the simulator, which is shut down for them', () => {
+  const { result, log } = run(0, false, false, { env: { CI: 'true' } });
+  assert.strictEqual(result.status, 0, result.stderr);
+  const ui = uiRuns(log);
+  assert.strictEqual(ui.length, 1);
+  assert.ok(ui[0].includes('-parallel-testing-enabled YES -parallel-testing-worker-count 3'), ui[0]);
+  assert.ok(ui[0].includes('-retry-tests-on-failure') && ui[0].includes('-collect-test-diagnostics never'), ui[0]);
+  // The unit tests keep the one simulator, booted: only the UI tests' run names the clones.
+  assert.ok(!unitRuns(log)[0].includes('-parallel-testing'), unitRuns(log)[0]);
+  const shutdown = log.indexOf('xcrun simctl shutdown FAKE-UDID');
+  const unitAt = log.indexOf(unitRuns(log)[0]);
+  const uiAt = log.indexOf(ui[0]);
+  const launch = log.indexOf('check-ios-launch FAKE-UDID');
+  assert.ok(shutdown >= 0, log.join('\n'));
+  assert.ok(unitAt < shutdown && shutdown < uiAt, 'the simulator is shut down after the unit tests and before the UI tests');
+  assert.ok(uiAt < launch, 'the launch check, which boots the simulator again, comes after the UI tests');
+  assert.ok(/test-ios: UI tests took \d+ s on 3 clones \(lowest memory free /.test(result.stderr), result.stderr);
+});
+
+test('PILLAR_UI_TEST_WORKERS sets the number of clones, on CI and off it', () => {
+  const two = run(0, false, false, { env: { CI: 'true', PILLAR_UI_TEST_WORKERS: '2' } });
+  assert.strictEqual(two.result.status, 0, two.result.stderr);
+  assert.ok(uiRuns(two.log)[0].includes('-parallel-testing-enabled YES -parallel-testing-worker-count 2'), uiRuns(two.log)[0]);
+  const one = run(0, false, false, { env: { CI: 'true', PILLAR_UI_TEST_WORKERS: '1' } });
+  assert.strictEqual(one.result.status, 0, one.result.stderr);
+  assert.ok(uiRuns(one.log)[0].includes('-parallel-testing-enabled NO'), uiRuns(one.log)[0]);
+  assert.ok(!shutDownBeforeTheLaunch(one.log), 'one worker still shut the simulator down');
+  const local = run(0, false, false, { env: { PILLAR_UI_TEST_WORKERS: '3' } });
+  assert.strictEqual(local.result.status, 0, local.result.stderr);
+  assert.ok(uiRuns(local.log)[0].includes('-parallel-testing-enabled YES -parallel-testing-worker-count 3'), uiRuns(local.log)[0]);
+});
+
+test('a PILLAR_UI_TEST_WORKERS that is no count from 1 up stops the run before anything is built', () => {
+  for (const workers of ['0', 'three', '-1', '2.5', '03']) {
+    const { result, log } = run(0, false, false, { env: { PILLAR_UI_TEST_WORKERS: workers } });
+    assert.strictEqual(result.status, 1, `${workers}: ${result.stderr}`);
+    assert.ok(result.stderr.includes('PILLAR_UI_TEST_WORKERS must be a whole number'), result.stderr);
+    assert.ok(!log.some((l) => l.startsWith('xcodebuild')), `${workers}: xcodebuild ran`);
+  }
+});
+
+test('deletes the clones of its own simulator that a stopped UI run left, and no other device', () => {
+  const { result, log } = run(1, false, false, { env: { CI: 'true' }, clones: CLONES });
+  assert.strictEqual(result.status, 65, result.stderr);
+  for (const udid of ['CLONE-1', 'CLONE-2']) {
+    const shutdown = log.indexOf(`xcrun simctl --set testing shutdown ${udid}`);
+    const deleted = log.indexOf(`xcrun simctl --set testing delete ${udid}`);
+    assert.ok(shutdown >= 0 && shutdown < deleted, `${udid} wasn't shut down and then deleted:\n${log.join('\n')}`);
+  }
+  for (const udid of ['OTHER-CLONE', 'NOT-NUMBERED', 'NOT-A-CLONE']) {
+    assert.ok(!log.some((l) => l.includes(udid)), `${udid} was touched:\n${log.join('\n')}`);
+  }
 });
 
 test('builds the Release launch check in the background from before the Debug build, and launches it after the tests', () => {
