@@ -3,7 +3,9 @@
 # status comes back, it builds before it boots the simulator and waits for the boot before any test, a failed
 # background Release build (scripts/check-ios-launch --build) fails it, a cancelled run stops the whole test run, the
 # background build too, at once and deletes the simulator it made, and, with the real
-# scripts/check-ios-launch, that nothing regenerates the project while the tests' xcodebuild runs.
+# scripts/check-ios-launch, that nothing regenerates the project while the tests' xcodebuild runs. Every run here has
+# the UI tests on two clones of the simulator: that run has the most processes to stop.
+# scripts/test-ios.test.cjs checks the arguments of both that run and the one on a single simulator.
 # When CI cancels a job, a test-ios that left xcodebuild running held the runner and the CI concurrency group
 # for minutes. It can't check that the real xcodebuild stops on SIGTERM as the stand-in does.
 #
@@ -72,6 +74,9 @@ fake="$tmp/bin"
 mkdir -p "$fake"
 export PATH="$fake:$PATH" FAKE="$tmp/fake" CALLS="$tmp/calls"
 unset GITHUB_ACTIONS
+# The UI tests on two clones, which is not the script's default: the script then also shuts the simulator down for
+# them and looks for clones to delete as it ends, beside sampling the host while they run, as every run does.
+export PILLAR_UI_TEST_WORKERS=2
 
 # No simulator named "Pillar Tests" yet, and one iOS 27.0 runtime, so test-ios makes a simulator and must delete it.
 cat >"$fake/xcrun" <<'EOF'
@@ -465,9 +470,16 @@ for signal in TERM INT; do
       fail "SIG$signal during the UI tests left $name running"
     fi
   done
+  # No part of test-ios itself is left either: the host sampler beside the UI tests is a copy of the script's shell.
+  left=$(pgrep -f "$repo/scripts/test-ios" || true)
+  if [ -n "$left" ]; then
+    # shellcheck disable=SC2086 # one process ID a word
+    kill -KILL $left 2>/dev/null || true
+    fail "SIG$signal during the UI tests left part of test-ios running: $left"
+  fi
   grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "SIG$signal during the UI tests still launched the Release build"
   grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "SIG$signal during the UI tests left the simulator"
-  pass "SIG$signal during the UI tests stops them and the background Release build, with its child, and deletes the simulator"
+  pass "SIG$signal during the UI tests stops them, the host sampler and the background Release build, with its child, and deletes the simulator"
 done
 
 # --- no regeneration during the tests -----------------------------------------------------------------------------
