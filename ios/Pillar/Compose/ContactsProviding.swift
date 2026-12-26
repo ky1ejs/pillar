@@ -141,7 +141,7 @@ final class FakeContacts: ContactsProviding {
     }
 
     /// The fake-data mode's Contacts, from the launch arguments.
-    convenience init(arguments: [String]) {
+    @MainActor convenience init(arguments: [String]) {
         switch AppEnvironment.value(of: Self.argument, in: arguments) {
         case "not-asked-denies": self.init(answer: .denied)
         case "allowed": self.init(access: .allowed)

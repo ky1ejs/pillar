@@ -151,7 +151,7 @@ struct ContactsSuggestionTests {
 
     /// A pick of a contact's address puts it in the field like any typed one.
     @Test func aContactIsPickedLikeAnyone() async throws {
-        let model = try model(FakeContacts(access: .allowed))
+        let model = try model(FakeContacts(access: .allowed), stored: [])
         model.focusMoved(to: .to)
         model.to = "theo"
         #expect(try await settle { !model.suggestions.isEmpty })
