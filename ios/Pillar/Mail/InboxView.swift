@@ -854,7 +854,7 @@ struct InboxRow: View {
                 .padding(.top, 6)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .top, spacing: 8) {
+                AvatarBesideLines {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline) {
                             Text(thread.senderNames.joined(separator: ", "))

@@ -31,15 +31,52 @@ struct InboxRowAvatarTests {
         #expect(long.image.size.height - short.image.size.height > line * 0.8, "The snippet didn't wrap")
     }
 
-    private func rendered(snippet: String, _ size: DynamicTypeSize) throws -> (image: UIImage, avatar: CGRect?) {
-        let thread = InboxThread(
+    /// A row is as tall as the same row without its avatar, whose snippet wraps at the same width. Below the default
+    /// text size the circle shrinks to the height of the sender and subject lines to allow that.
+    @Test(arguments: [DynamicTypeSize.xSmall, .small, .medium, .large, .accessibility5], [1, 2])
+    func theAvatarAddsNoHeight(size: DynamicTypeSize, snippetLines: Int) throws {
+        let snippet = snippetLines == 1 ? "Hi" : String(repeating: "Are we still on for Friday? ", count: 10)
+        let row = try rendered(snippet: snippet, size)
+        let plain = try image(of: RowWithoutAvatar(thread: thread(snippet: snippet)), size)
+        #expect(row.image.size.height == plain.size.height)
+
+        let lines = try image(of: RowWithoutAvatar.Lines(thread: thread(snippet: snippet)), size).size.height
+        let circle = try #require(row.avatar, "No avatar in the row")
+        let expected = size < .large ? lines : AvatarView.size
+        #expect(size >= .large || lines < AvatarView.size, "The lines have room for the full circle: \(lines)")
+        #expect(abs(circle.width - expected) <= 1 && abs(circle.height - expected) <= 1, "\(circle), lines \(lines)")
+        #expect(circle.maxY <= lines + 0.5, "The avatar reaches the snippet: \(circle), lines \(lines)")
+        Attachment.record(try #require(row.image.pngData()), named: "inbox-row-\(size)-\(snippetLines).png")
+    }
+
+    /// A snippet that just fits the row's full width stays on one line, as it does without the avatar.
+    @Test func theSnippetKeepsTheRowsFullWidth() throws {
+        let words = Array(repeating: "Friday", count: 20)
+        let heights = try (1...20).map { count in
+            let snippet = words.prefix(count).joined(separator: " ")
+            return (row: try rendered(snippet: snippet, .large).image.size.height,
+                    plain: try image(of: RowWithoutAvatar(thread: thread(snippet: snippet)), .large).size.height)
+        }
+        #expect(heights.allSatisfy { $0.row == $0.plain }, "\(heights)")
+        #expect(Set(heights.map(\.row)).count == 2, "The snippets don't cover both one line and two: \(heights)")
+    }
+
+    private func thread(snippet: String) -> InboxThread {
+        InboxThread(
             id: "t1", subject: "Lunch on Friday", snippet: snippet, senderNames: ["Ada Fernsby"],
             lastMessageDate: Date(timeIntervalSince1970: 1_797_000_000), messageCount: 1, isUnread: true,
             avatarSender: Self.ada)
-        let renderer = ImageRenderer(content: InboxRow(thread: thread).frame(width: 350).environment(\.dynamicTypeSize, size))
-        renderer.scale = 2
-        let image = try #require(renderer.uiImage)
+    }
+
+    private func rendered(snippet: String, _ size: DynamicTypeSize) throws -> (image: UIImage, avatar: CGRect?) {
+        let image = try image(of: InboxRow(thread: thread(snippet: snippet)), size)
         return (image, try bounds(of: InitialsAvatar(sender: Self.ada).color, in: image))
+    }
+
+    private func image(of view: some View, _ size: DynamicTypeSize) throws -> UIImage {
+        let renderer = ImageRenderer(content: view.frame(width: 350).environment(\.dynamicTypeSize, size))
+        renderer.scale = 3
+        return try #require(renderer.uiImage)
     }
 
     /// The box around the pixels in `color`, in points.
@@ -63,5 +100,36 @@ struct InboxRowAvatarTests {
             }
         }
         return box.map { $0.applying(CGAffineTransform(scaleX: 1 / image.scale, y: 1 / image.scale)) }
+    }
+}
+
+/// The inbox row as it was before it had an avatar, to compare heights with.
+private struct RowWithoutAvatar: View {
+    let thread: InboxThread
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Circle().frame(width: 8, height: 8).padding(.top, 6)
+            VStack(alignment: .leading, spacing: 2) {
+                Lines(thread: thread)
+                Text(thread.snippet).font(.subheadline).lineLimit(2)
+            }
+        }
+    }
+
+    /// The sender and subject lines.
+    struct Lines: View {
+        let thread: InboxThread
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(thread.senderNames.joined(separator: ", ")).fontWeight(.semibold).lineLimit(1)
+                    Spacer()
+                    Text(MessageText.listDate(thread.lastMessageDate)).font(.footnote)
+                }
+                Text(thread.subject).font(.subheadline).fontWeight(.semibold).lineLimit(1)
+            }
+        }
     }
 }
