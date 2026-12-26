@@ -98,11 +98,14 @@ final class RecipientSuggestionTests: XCTestCase {
         XCTAssertEqual(to.value as? String ?? "", "", "The entry kept text after the pick")
         XCTAssertFalse(element(app, "compose-invalid-to").exists, "The picked address isn't taken as one")
 
-        // The other Maya Chen: two chips of one name each show their address.
+        // The other Maya Chen: two chips of one name each show their address. The first is in the mail now, so the
+        // list leaves her out (PILLAR-209): the other Maya Chen leads it.
         to.typeText("may")
-        XCTAssertTrue(row(app, 1).holds(NSPredicate(format: "label == %@", "Maya Chen, mchen@studio.example.com")),
-                      "Got: \(row(app, 1).label)")
-        row(app, 1).tap()
+        XCTAssertTrue(row(app, 0).holds(NSPredicate(format: "label == %@", "Maya Chen, mchen@studio.example.com")),
+                      "Got: \(row(app, 0).label)")
+        XCTAssertEqual(row(app, 1).label, "May Patel, may@example.com")
+        XCTAssertFalse(row(app, 2).exists, "A person already in To was suggested")
+        row(app, 0).tap()
         XCTAssertTrue(row(app, 0).disappears(within: 5), "The suggestions stayed after a tap")
         XCTAssertEqual(chips(app), ["maya@example.com", "mchen@studio.example.com"])
         XCTAssertEqual(chip(app, 0).label, "maya@example.com")
@@ -183,6 +186,97 @@ final class RecipientSuggestionTests: XCTestCase {
         if discard.appears(within: 3) { discard.tap() }
         XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
         SharedApp.endLaunch()
+    }
+
+    /// To's, Cc's or Bcc's chips, in order, each read as the address VoiceOver reads as its value.
+    @MainActor
+    private func chips(_ app: XCUIApplication, in field: String) -> [String] {
+        Array((0..<12).lazy.map { self.element(app, "compose-\(field)-chip-\($0)") }.prefix { $0.exists })
+            .compactMap { $0.value as? String }
+    }
+
+    /// Pastes the pasteboard into `field`, which has the cursor, through the app's UI-test hook
+    /// (`SharedApp.paste()`): UIKit's own `paste(_:)` on the field's text view, the path the edit menu's Paste and
+    /// Command-V take too, once the field's key handler is in front of it. Neither gesture was steady: the edit menu
+    /// didn't come up in some full runs, and Command-V's paste of the runner's pasteboard was, in some runs alone,
+    /// sent for the system's paste permission, which a test can't answer, and denied silently. `scripts/test-ios`
+    /// grants the app paste permission instead.
+    @MainActor
+    private func paste(_ app: XCUIApplication, into field: XCUIElement) {
+        XCTAssertTrue(field.holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5),
+                      "The field hasn't the cursor to paste into")
+        SharedApp.paste()
+    }
+
+    /// PILLAR-209: a pasted list with a repeat and a malformed entry makes chips for the rest, in order; the repeat
+    /// is refused with a message in the secondary style naming where it is, and the malformed entry stays, with Send
+    /// off. An address added to Cc and one to Bcc, then the malformed entry corrected, turns Send on; the kept draft,
+    /// reopened, reads the same in all three fields.
+    @MainActor
+    func testAPastedListDropsADuplicateKeepsAMalformedEntryAndSurvivesReopen() {
+        let app = SharedApp.launch(auth: "signed-in", gmail: "recipients")
+        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The recipients mail didn't sync")
+        app.buttons["compose-button"].tap()
+        let to = app.textFields["compose-to"]
+        XCTAssertTrue(to.appears(within: 10), "The compose sheet didn't open")
+        // The sheet opens with the cursor in To. A tap on it then would bring up the edit menu, over the message.
+        if !to.holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 3) { to.tap() }
+        UIPasteboard.general.string = "ada@example.com\nbruno@example.com\nADA@example.com\nnot-an-address\n"
+        paste(app, into: to)
+
+        XCTAssertTrue(element(app, "compose-to-chip-2").appears(within: 10), "The pasted list made no chips")
+        XCTAssertEqual(chips(app, in: "to"), ["ada@example.com", "bruno@example.com", "not-an-address"])
+        let notice = element(app, "compose-notice-to")
+        XCTAssertTrue(notice.appears(within: 5), "No message for the repeated address")
+        XCTAssertEqual(notice.label, "ADA@example.com is already in To")
+        XCTAssertTrue(element(app, "compose-invalid-to").exists, "The malformed entry isn't marked")
+        let send = app.buttons["compose-send"]
+        XCTAssertFalse(send.isEnabled, "Send is on with a malformed entry")
+        screenshot(app, "pasted-list-duplicate-and-malformed")
+
+        app.buttons["compose-copy-fields"].tap()
+        let cc = app.textFields["compose-cc"]
+        XCTAssertTrue(cc.appears(within: 5), "Cc didn't open")
+        cc.tap()
+        cc.typeText("cleo@example.com,")
+        let bcc = app.textFields["compose-bcc"]
+        bcc.tap()
+        bcc.typeText("dev@example.com,")
+        XCTAssertEqual(chips(app, in: "cc"), ["cleo@example.com"])
+        XCTAssertEqual(chips(app, in: "bcc"), ["dev@example.com"])
+        // An address in another field is refused too, and says where it is.
+        bcc.typeText("cleo@example.com,")
+        XCTAssertEqual(chips(app, in: "bcc"), ["dev@example.com"])
+        XCTAssertEqual(element(app, "compose-notice-bcc").label, "cleo@example.com is already in Cc")
+        XCTAssertFalse(send.isEnabled, "Send turned on before the malformed entry was corrected")
+
+        // Correct it: a tap selects the chip, a second makes it text again.
+        let bad = element(app, "compose-to-chip-2")
+        bad.tap()
+        bad.tap()
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "not-an-address".count))
+        app.typeText("dana@example.com,")
+        XCTAssertEqual(chips(app, in: "to"), ["ada@example.com", "bruno@example.com", "dana@example.com"])
+        XCTAssertTrue(send.holds(NSPredicate(format: "isEnabled == true"), within: 10), "Send stayed off")
+
+        app.buttons["compose-cancel"].tap()
+        app.buttons["Keep Draft"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
+        app.buttons["compose-button"].tap()
+        let carryOn = app.buttons["Continue Draft"]
+        XCTAssertTrue(carryOn.appears(within: 5), "The kept draft wasn't offered")
+        carryOn.tap()
+        let summary = app.buttons["compose-to-summary"]
+        XCTAssertTrue(summary.appears(within: 10), "The reopened draft's To isn't a summary")
+        summary.tap()
+        XCTAssertTrue(element(app, "compose-to-chip-2").appears(within: 5), "To didn't expand")
+        if !app.textFields["compose-cc"].exists { app.buttons["compose-copy-fields"].tap() }
+        XCTAssertTrue(app.textFields["compose-bcc"].appears(within: 5), "Cc and Bcc didn't open")
+        XCTAssertEqual(chips(app, in: "to"), ["ada@example.com", "bruno@example.com", "dana@example.com"])
+        XCTAssertEqual(chips(app, in: "cc"), ["cleo@example.com"])
+        XCTAssertEqual(chips(app, in: "bcc"), ["dev@example.com"])
+        XCTAssertFalse(element(app, "compose-notice-to").exists, "A reopened draft showed a message")
+        closeWithoutKeeping(app)
     }
 
     /// Contacts never asked (PILLAR-207): the list ends with "Suggest from Contacts"; a tap on it asks, and with the

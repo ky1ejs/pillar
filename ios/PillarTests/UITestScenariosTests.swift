@@ -32,6 +32,7 @@ struct UITestScenariosTests {
     @Test func aScenarioCanNameTheFakeGmailAndKeepTheStore() {
         #expect(UITestScenarios.releaseName == "dev.kylejs.pillar.ui-tests.release-gmail")
         #expect(UITestScenarios.quitName == "dev.kylejs.pillar.ui-tests.quit")
+        #expect(UITestScenarios.pasteName == "dev.kylejs.pillar.ui-tests.paste")
         #expect(UITestScenarios.gmailModes.sorted() == [
             "api-disabled", "archive-refused-once", "archived", "arriving", "arriving-held",
             "company-subdomain", "empty", "fixture", "held", "history-failure-held", "inherited-sender-name", "long-address", "odd-mail", "offline", "recipients",

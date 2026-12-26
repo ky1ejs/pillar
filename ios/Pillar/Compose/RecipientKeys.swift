@@ -7,7 +7,7 @@ import UIKit
 /// delegate SwiftUI gave it: Return puts nothing in and calls `onReturn`, a Backspace in the empty entry calls
 /// `onBackspaceInEmpty` (PILLAR-208), and a change with a separator in it, a paste with line breaks too (with commas
 /// between its lines, `ComposeModel.recipientInput`), goes to `onSeparated` with the text it would leave, for the
-/// field to make chips of. Every other call goes on to SwiftUI's delegate as it is.
+/// field to make chips of, or, as a paste, to `onPasted` (PILLAR-209). Every other call goes on to SwiftUI's delegate as it is.
 struct RecipientKeys: UIViewRepresentable {
     /// Whether the field has the cursor, so its text view is the first responder.
     let isActive: Bool
@@ -17,6 +17,9 @@ struct RecipientKeys: UIViewRepresentable {
     /// A change that puts a separator in (a comma, a semicolon or white space), with the text it would leave. It
     /// doesn't go into the text view: the field makes chips of it, and returns what is left for the text view.
     let onSeparated: (String) -> String
+    /// A paste, or any change of more than one character with a separator in it, with the text it would leave. The
+    /// field makes a chip of every entry in it, the last too, and returns what is left for the text view (PILLAR-209).
+    let onPasted: (String) -> String
 
     func makeCoordinator() -> RecipientKeyHandler { RecipientKeyHandler() }
 
@@ -32,6 +35,7 @@ struct RecipientKeys: UIViewRepresentable {
         handler.onReturn = onReturn
         handler.onBackspaceInEmpty = onBackspaceInEmpty
         handler.onSeparated = onSeparated
+        handler.onPasted = onPasted
         handler.isActive = isActive
         guard isActive else { return }
         // On the next turns, once the field's own text view has become the first responder: focus moves after this
@@ -73,6 +77,7 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
     var onReturn: () -> Void = {}
     var onBackspaceInEmpty: () -> Void = {}
     var onSeparated: (String) -> String = { $0 }
+    var onPasted: (String) -> String = { $0 }
     /// Whether its field has the cursor. While it hasn't, every change goes on to SwiftUI's delegate as it is, so a
     /// text view this was put in front of by a race with a focus change, such as the message's, types as ever.
     var isActive = true
@@ -99,7 +104,7 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
             return false
         case .insert(let joined):
             // In place of the selection, handed to the field, which makes chips of the addresses (PILLAR-208).
-            separated(textView, ranges, joined)
+            separated(textView, ranges, joined, pasted: true)
             return false
         case .asTyped:
             if isActive, text.isEmpty, textView.text.isEmpty {
@@ -109,7 +114,7 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
             // Handed to the field rather than typed: a text view that typed it and then had its text replaced by
             // the field's could report the typed text again, which made the chip twice.
             if isActive, text.unicodeScalars.contains(where: Self.separators.contains) {
-                separated(textView, ranges, text)
+                separated(textView, ranges, text, pasted: text.count > 1)
                 return false
             }
             guard let swiftUIDelegate else { return true }
@@ -123,11 +128,12 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
 
     /// Hands the field the text view's text with `text` in place of `ranges`, and gives the text view what the field
     /// leaves at once, so the next key is judged against it rather than against the text just made chips.
-    private func separated(_ textView: UITextView, _ ranges: [NSValue], _ text: String) {
+    private func separated(_ textView: UITextView, _ ranges: [NSValue], _ text: String, pasted: Bool = false) {
         let union = ranges.map(\.rangeValue).reduce(ranges.first?.rangeValue ?? NSRange()) { NSUnionRange($0, $1) }
         let current = textView.text as NSString
         guard union.location != NSNotFound, NSMaxRange(union) <= current.length else { return }
-        textView.text = onSeparated(current.replacingCharacters(in: union, with: text))
+        let whole = current.replacingCharacters(in: union, with: text)
+        textView.text = pasted ? onPasted(whole) : onSeparated(whole)
     }
 
     private static let separators = CharacterSet(charactersIn: ",;").union(.whitespacesAndNewlines)
@@ -140,3 +146,32 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
         swiftUIDelegate
     }
 }
+
+#if DEBUG
+extension RecipientKeyHandler {
+    /// UI tests only (`UITestScenarios.pasteName`, PILLAR-209): pastes the general pasteboard into the recipient field
+    /// that has the cursor, through UIKit's own `paste(_:)` on its text view, which asks this handler about the change
+    /// as a paste from the edit menu or Command-V does. It waits, for up to two seconds, until the field's handler is
+    /// in front of the text view. A read of another app's pasteboard from code needs the app's paste permission, which
+    /// `scripts/test-ios` grants the simulator (`simctl privacy grant pasteboard`): without it, the system's prompt
+    /// can't be answered from a test, and the paste is denied silently.
+    static func pasteForUITests() async {
+        for _ in 0..<40 {
+            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            if let textView = windows.lazy.compactMap({ focusedRecipientTextView(in: $0) }).first {
+                textView.paste(nil)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private static func focusedRecipientTextView(in view: UIView) -> UITextView? {
+        if let textView = view as? UITextView, textView.isFirstResponder,
+           let handler = textView.delegate as? RecipientKeyHandler, handler.isActive {
+            return textView
+        }
+        return view.subviews.lazy.compactMap(focusedRecipientTextView(in:)).first
+    }
+}
+#endif

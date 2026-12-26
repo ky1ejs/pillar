@@ -21,6 +21,7 @@ import UIKit
 ///
 /// The notification `releaseName` lets the fake Gmail's held answers go (`FakeGmailServer.releaseHeldAnswers()`), and
 /// `quitName` ends the app, as XCTest's `terminate()` would but without its wait, for a test that times a cold launch.
+/// `pasteName` pastes the pasteboard into the recipient field that has the cursor (`RecipientKeyHandler.pasteForUITests()`).
 ///
 /// With the flag, the app turns animations off too (`PillarApp`): the tests wait for each one to finish, and none
 /// is under test.
@@ -34,6 +35,7 @@ final class UITestScenarios {
     static let reportName = "dev.kylejs.pillar.ui-tests.report"
     static let reportRequested = Notification.Name(reportName)
     static let quitName = "dev.kylejs.pillar.ui-tests.quit"
+    static let pasteName = "dev.kylejs.pillar.ui-tests.paste"
     static let keepStore = "keep-store"
 
     static let authModes = [
@@ -116,6 +118,10 @@ final class UITestScenarios {
             return
         }
         if name == Self.quitName { exit(0) }
+        if name == Self.pasteName {
+            await RecipientKeyHandler.pasteForUITests()
+            return
+        }
         guard name.hasPrefix(Self.scenarioPrefix) else { return }
         let scenario = String(name.dropFirst(Self.scenarioPrefix.count))
         guard let arguments = Self.arguments(for: scenario) else { return }
@@ -135,7 +141,7 @@ final class UITestScenarios {
     private func observe() {
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let observer = Unmanaged.passUnretained(self).toOpaque()
-        for name in Self.scenarios.map({ Self.scenarioPrefix + $0 }) + [Self.releaseName, Self.quitName, Self.reportName] {
+        for name in Self.scenarios.map({ Self.scenarioPrefix + $0 }) + [Self.releaseName, Self.quitName, Self.reportName, Self.pasteName] {
             CFNotificationCenterAddObserver(
                 center,
                 observer,

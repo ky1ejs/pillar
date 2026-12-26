@@ -96,6 +96,7 @@ struct ComposeView: View {
         /// Where the sheet scrolls to when an attachment or a loading photo is added: its preview.
         static func preview(_ id: UUID) -> String { "compose-preview-\(id.uuidString)" }
         static func invalid(_ field: String) -> String { "compose-invalid-\(field)" }
+        static func notice(_ field: String) -> String { "compose-notice-\(field)" }
     }
 
     var body: some View {
@@ -764,6 +765,9 @@ struct ComposeView: View {
                 } onSeparated: { text in
                     model.setEntry(field, text)
                     return model.list(field).entry
+                } onPasted: { text in
+                    model.setEntry(field, text, pasted: true)
+                    return model.list(field).entry
                 }
             }
             .accessibilityIdentifier(id)
@@ -830,8 +834,20 @@ struct ComposeView: View {
                     .accessibilityIdentifier(ID.invalid(label.lowercased()))
                     .redactedMail()
             }
+            // An address the mail already had (PILLAR-209): said in the secondary style, as it isn't an error, and
+            // announced to VoiceOver once, when it comes.
+            if let notice = model.notice, notice.field == field {
+                Text(notice.text)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .accessibilityIdentifier(ID.notice(label.lowercased()))
+                    .redactedMail()
+            }
         }
         .padding(.horizontal, margin)
         .padding(.vertical, rowPadding)
+        .onChange(of: model.notice) { _, notice in
+            if let notice, notice.field == field { AccessibilityNotification.Announcement(notice.text).post() }
+        }
     }
 }
