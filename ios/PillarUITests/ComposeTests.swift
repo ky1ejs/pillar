@@ -950,14 +950,15 @@ final class ComposeTests: XCTestCase {
         let app = start(gmail: "fixture")
         openCompose(app)
         let (photos, files, dismiss) = barControls(app)
-        for field in ["compose-to", "compose-subject"] {
-            type(app, "a", into: field)
+        // Each recipient ends in a separator, so no suggestion list (PILLAR-205) covers the rows under it.
+        for (field, text) in [("compose-to", "ada@example.com, "), ("compose-subject", "a")] {
+            type(app, text, into: field)
             XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The keyboard isn't up in \(field)")
             XCTAssertTrue(photos.disappears(within: 5), "The bar shows above the keyboard in \(field)")
             XCTAssertFalse(files.exists || dismiss.exists, "The bar shows above the keyboard in \(field)")
         }
         copyFieldsControl(app).tap()
-        type(app, "a", into: "compose-cc")
+        type(app, "sam@example.com, ", into: "compose-cc")
         XCTAssertFalse(photos.exists, "The bar shows above the keyboard in Cc")
         // Back in the message, it is there again.
         type(app, "b", into: "compose-body")
