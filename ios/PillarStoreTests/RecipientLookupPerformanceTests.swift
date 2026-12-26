@@ -104,7 +104,7 @@ extension InboxPerformanceTests {
                 // indexed before the ranking (`RecipientIndex.rebuildRankingIfOwed`); the answers stay the same.
                 do {
                     let pool = try DatabasePool(path: url.path(percentEncoded: false))
-                    try pool.write { db in
+                    try await pool.write { db in
                         try db.execute(sql: "INSERT INTO \(RecipientIndex.rankingFillTable) (id) VALUES (1)")
                     }
                     try pool.close()
