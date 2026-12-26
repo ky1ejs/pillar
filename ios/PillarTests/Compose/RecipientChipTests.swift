@@ -10,9 +10,9 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct RecipientChipTests {
-    static let mayaChen = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
-    static let studioMaya = RecipientSuggestion(name: "Maya Chen", address: "mchen@studio.example.com")
-    static let mayPatel = RecipientSuggestion(name: "May Patel", address: "may@example.com")
+    nonisolated static let mayaChen = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
+    nonisolated static let studioMaya = RecipientSuggestion(name: "Maya Chen", address: "mchen@studio.example.com")
+    nonisolated static let mayPatel = RecipientSuggestion(name: "May Patel", address: "may@example.com")
 
     private func model(
         draft: Draft? = nil, prefilled: Draft? = nil, sender: any MailSender = FakeMailSender(),
