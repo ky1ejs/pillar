@@ -17,7 +17,8 @@ struct DomainIconFetcher: Sendable {
 
     /// The app's own, which hands redirects back for `redirect(_:from:domain:)` to judge.
     static let live = DomainIconFetcher(transport: RemoteImageFetcher.SessionTransport(
-        timeLimit: timeLimit, byteLimit: byteLimit, followsRedirects: false))
+        configuration: RemoteImageFetcher.configuration(timeLimit: timeLimit), byteLimit: byteLimit,
+        followsRedirects: false))
 
     private let transport: any RemoteImageTransport
     /// The hosts never asked. With no list, no domain is.
@@ -40,8 +41,9 @@ struct DomainIconFetcher: Sendable {
         return labels.count > 1 && labels.last?.first?.isLetter == true
     }
 
-    /// The domain's icon as `DomainIconImage` keeps it, or nil when it has none. Throws `NoAnswer` when that isn't
-    /// known, and `CancellationError` when cancelled; either ends it with no further request.
+    /// The domain's icon as `DomainIconImage` keeps it, or nil when it has none. Throws when that isn't known: `NoAnswer`,
+    /// or an error of the system's own, such as a proxy's refusal; and `CancellationError` when cancelled. Any of them
+    /// ends it with no further request.
     func icon(for domain: String) async throws -> Data? {
         guard mayAsk(domain), let trackers else { return nil }
         for path in Self.paths {
@@ -80,6 +82,9 @@ struct DomainIconFetcher: Sendable {
                 // answer: no icon.
                 if error.code == .cancelled { try Task.checkCancellation() }
                 guard Self.networkFailures.contains(error.code) else { return nil }
+                throw NoAnswer()
+            } catch RemoteImageFetcher.Failure.proxyAuthentication {
+                // The network's proxy refused, so the site was never reached.
                 throw NoAnswer()
             } catch is RemoteImageFetcher.Failure {
                 return nil
@@ -121,19 +126,10 @@ struct DomainIconFetcher: Sendable {
     ]
 }
 
-/// Turns what a site sent into the icon the app keeps. A small file can unpack to a huge image, or hold thousands, so
-/// what is decoded is limited, and only one file is at a time (decision 0106).
+/// Turns what a site sent into the icon the app keeps. A small file can cost far more to read than its size, so only the
+/// parts `DomainIconFile` rebuilt are decoded, and only one file is at a time (decision 0106).
 enum DomainIconImage {
-    private static let shortestSide = 32
-    /// No site's icon is near this.
-    private static let longestSide = 1024
     private static let keptSide = 120
-    /// The types sites' icons come in. Others, such as TIFF, are never decoded.
-    private static let types: Set<String> = [
-        UTType.png, .ico, .jpeg, .gif, .webP,
-    ].reduce(into: []) { $0.insert($1.identifier) }
-    /// The most images looked at in an `.ico` file. Of any other type, only the first is.
-    private static let imagesInFile = 32
 
     /// A thread of its own, one decode at a time: a slow one holds up other icons only, and none of Swift's own threads.
     private static let queue = DispatchQueue(label: "dev.kylejs.pillar.domain-icons", qos: .utility)
@@ -145,32 +141,20 @@ enum DomainIconImage {
         }
     }
 
-    /// `data`'s largest image as a PNG of at most 120 pixels a side. Nil unless it decodes whole and its shorter side
-    /// is at least 32 pixels. An `.ico` file holds several.
+    /// `data`'s largest image as a PNG of at most 120 pixels a side. Nil unless it is one `DomainIconFile` takes and it
+    /// decodes whole.
     static func png(from data: Data) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let type = CGImageSourceGetType(source) as String?, types.contains(type),
-              let best = (0..<min(CGImageSourceGetCount(source), type == UTType.ico.identifier ? imagesInFile : 1))
-                .compactMap({ size(of: $0, in: source) })
-                .max(by: { $0.shorter < $1.shorter }),
-              CGImageSourceGetStatusAtIndex(source, best.index) == .statusComplete,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, best.index, [
+        guard let file = DomainIconFile(rebuilding: data),
+              let source = CGImageSourceCreateWithData(file.data as CFData, nil),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: min(keptSide, best.longer),
+                kCGImageSourceThumbnailMaxPixelSize: min(keptSide, file.longerSide),
               ] as CFDictionary) else { return nil }
         let png = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil)
         else { return nil }
         CGImageDestinationAddImage(destination, image, nil)
         return CGImageDestinationFinalize(destination) ? png as Data : nil
-    }
-
-    private static func size(of index: Int, in source: CGImageSource) -> (index: Int, shorter: Int, longer: Int)? {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              min(width, height) >= shortestSide, max(width, height) <= longestSide else { return nil }
-        return (index, min(width, height), max(width, height))
     }
 }

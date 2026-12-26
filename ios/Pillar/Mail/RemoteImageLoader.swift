@@ -50,6 +50,8 @@ struct RemoteImageFetcher: RemoteImageFetching {
         case tooLarge
         /// The answer came compressed, which would be unpacked to an unknown size before it could be counted.
         case encoded
+        /// The network's proxy asked for a password, so the server was never reached.
+        case proxyAuthentication
     }
 
     /// Whether `response` names a `Content-Encoding` other than `identity`.
@@ -130,9 +132,9 @@ struct RemoteImageFetcher: RemoteImageFetching {
         private let byteLimit: Int
         private let followsRedirects: Bool
 
-        init(timeLimit: TimeInterval = RemoteImageFetcher.timeLimit, byteLimit: Int = RemoteImageFetcher.byteLimit,
-             followsRedirects: Bool = true) {
-            session = URLSession(configuration: RemoteImageFetcher.configuration(timeLimit: timeLimit))
+        init(configuration: URLSessionConfiguration = RemoteImageFetcher.configuration(),
+             byteLimit: Int = RemoteImageFetcher.byteLimit, followsRedirects: Bool = true) {
+            session = URLSession(configuration: configuration)
             self.byteLimit = byteLimit
             self.followsRedirects = followsRedirects
         }
@@ -197,8 +199,12 @@ struct RemoteImageFetcher: RemoteImageFetching {
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge)
             async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-            challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
-                ? (.performDefaultHandling, nil) : (.cancelAuthenticationChallenge, nil)
+            if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+                return (.performDefaultHandling, nil)
+            }
+            // Cancelling ends the request with the same error for a proxy as for a server, so the caller is told first.
+            if challenge.protectionSpace.isProxy() { answer(.failure(Failure.proxyAuthentication)) }
+            return (.cancelAuthenticationChallenge, nil)
         }
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse)

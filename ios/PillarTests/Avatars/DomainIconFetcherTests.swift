@@ -277,21 +277,14 @@ struct DomainIconFetcherTests {
         #expect(DomainIconImage.png(from: TestIcon.ico([1_025])) == nil, "In an .ico file")
     }
 
-    /// A TIFF can hold thousands of images that take seconds to read.
-    @Test func onlyTheTypesIconsComeInAreDecoded() throws {
-        for type in [UTType.png, .jpeg, .gif] {
+    /// Each other type has costs of its own: a TIFF can hold thousands of images that take seconds to read.
+    @Test func onlyPNGAndICOAreDecoded() throws {
+        for type in [UTType.png, .ico] {
             #expect(DomainIconImage.png(from: try TestIcon.file(type, side: 64)) != nil, "\(type)")
         }
-        for type in [UTType.tiff, .bmp] {
+        for type in [UTType.jpeg, .gif, .tiff, .bmp] {
             #expect(DomainIconImage.png(from: try TestIcon.file(type, side: 64)) == nil, "\(type)")
         }
-    }
-
-    /// The system lists an `.ico` file's images largest first, so those before the usable one here are too large.
-    @Test func onlyTheFirst32ImagesInAFileAreLookedAt() {
-        let large = Array(repeating: 1_025, count: 31)
-        #expect(TestIcon.size(DomainIconImage.png(from: TestIcon.ico(large + [48]))) == "48x48")
-        #expect(DomainIconImage.png(from: TestIcon.ico(large + [1_025, 48])) == nil)
     }
 
     @Test func oneIconIsDecodedAtATime() async {

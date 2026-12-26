@@ -233,7 +233,8 @@ struct RemoteImagesTests {
     /// referrer.
     @Test func theDomainIconsTransportFollowsNoRedirectAndStopsSooner() async throws {
         let transport = RemoteImageFetcher.SessionTransport(
-            timeLimit: DomainIconFetcher.timeLimit, byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false)
+            configuration: RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit),
+            byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false)
         let target = try await BodyListener(headers: "Content-Type: image/png\r\n", body: Data(count: 4))
         defer { target.stop() }
         let redirect = try await BodyListener(
@@ -261,7 +262,8 @@ struct RemoteImagesTests {
     private struct LoopbackSite: RemoteImageTransport {
         let base: String
         private let transport = RemoteImageFetcher.SessionTransport(
-            timeLimit: DomainIconFetcher.timeLimit, byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false)
+            configuration: RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit),
+            byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false)
 
         init(base: String) { self.base = base }
 
@@ -294,6 +296,31 @@ struct RemoteImagesTests {
         let fetcher = DomainIconFetcher(
             transport: LoopbackSite(base: "https://127.0.0.1:\(listener.port)"), trackers: trackers)
         await #expect(throws: DomainIconFetcher.NoAnswer.self) { try await fetcher.icon(for: "shop.example.com") }
+    }
+
+    /// Decision 0106: a network's proxy that asks for a password, or refuses, never reached the site, so the domain
+    /// hasn't answered. It is refused as a site's request for a password is, but isn't one.
+    @Test(arguments: [
+        ("407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"x\"\r\n"),
+        ("407 Proxy Authentication Required", "Proxy-Authenticate: Digest realm=\"x\", nonce=\"abc\"\r\n"),
+        ("407 Proxy Authentication Required", "Proxy-Authenticate: Negotiate\r\n"),
+        ("407 Proxy Authentication Required", "Proxy-Authenticate: NTLM\r\n"),
+        ("407 Proxy Authentication Required", ""), ("403 Forbidden", ""), ("502 Bad Gateway", ""),
+    ])
+    func aProxyThatRefusesIsNoAnswer(status: String, headers: String) async throws {
+        let proxy = try await BodyListener(status: status, headers: headers, body: Data())
+        defer { proxy.stop() }
+        let configuration = RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit)
+        configuration.connectionProxyDictionary = [
+            "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": Int(proxy.port),
+        ]
+        let fetcher = DomainIconFetcher(
+            transport: RemoteImageFetcher.SessionTransport(
+                configuration: configuration, byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false),
+            trackers: trackers)
+        // Anything thrown leaves the domain with no result. The system has an error of its own for some of these.
+        await #expect(throws: (any Error).self) { try await fetcher.icon(for: "shop.example.com") }
+        #expect(proxy.asked.hasPrefix("CONNECT shop.example.com:443 "), "\(proxy.asked)")
     }
 
     // MARK: The list
