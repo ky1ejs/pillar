@@ -117,11 +117,14 @@ struct ContactPhotosTests {
         for number in [1, 2, 4] { #expect(await waiting[number - 1].value == number) }
         #expect(ran.withLock { $0 } == [4, 2, 1])
 
+        // Many reads, each on an idle queue: one alone seldom shows a queue that takes the read before it is cancelled.
         let late = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
-            return await reads.read { ran.withLock { $0.append(5) }; return 5 }
+            var found = 0
+            for _ in 1...1000 where await reads.read({ ran.withLock { $0.append(5) }; return 5 }) != nil { found += 1 }
+            return found
         }
-        #expect(await late.value == nil)
+        #expect(await late.value == 0)
         #expect(ran.withLock { $0 } == [4, 2, 1], "A read of a task cancelled beforehand ran")
     }
 
