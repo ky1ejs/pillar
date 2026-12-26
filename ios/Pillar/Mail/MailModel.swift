@@ -135,6 +135,12 @@ final class MailModel {
             onChange: { [weak self] labels in self?.userLabels = labels })
     }
 
+    /// The model of the thread `route` opens.
+    func thread(for route: ThreadRoute) -> ThreadModel {
+        ThreadModel(threadID: route.threadID, store: store, attachments: attachments,
+                    fetcher: route.fromSearch ? threadFetcher : nil, verdictFetcher: threadFetcher)
+    }
+
     #if DEBUG
     /// For tests and previews: a model whose part bytes come from an empty `FakeAttachmentCache`, sends to a
     /// `FakeMailSender` and a draft file of its own.

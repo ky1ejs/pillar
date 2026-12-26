@@ -7,6 +7,25 @@ googlemail.com
 
 # Microsoft
 outlook.com
+outlook.at
+outlook.be
+outlook.cl
+outlook.co.id
+outlook.co.th
+outlook.com.ar
+outlook.com.au
+outlook.com.br
+outlook.com.tr
+outlook.de
+outlook.dk
+outlook.es
+outlook.fr
+outlook.ie
+outlook.in
+outlook.it
+outlook.jp
+outlook.kr
+outlook.pt
 hotmail.com
 hotmail.co.uk
 hotmail.de
@@ -14,6 +33,7 @@ hotmail.es
 hotmail.fr
 hotmail.it
 live.com
+live.ca
 live.co.uk
 live.fr
 live.nl
@@ -22,6 +42,7 @@ msn.com
 # Yahoo and AOL
 yahoo.com
 yahoo.ca
+yahoo.co.id
 yahoo.co.in
 yahoo.co.jp
 yahoo.co.uk

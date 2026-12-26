@@ -185,10 +185,10 @@ extension MailModelTests {
         let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
         try await queue.write { try $0.execute(sql: "UPDATE message SET dmarcVerdict = NULL") }
         try queue.close()
-        let fetcher = ThreadFetcher(client: client, store: store)
-        func open() -> ThreadModel {
-            ThreadModel(threadID: "t-news", store: store, attachments: FakeAttachmentCache(), verdictFetcher: fetcher)
-        }
+        let mail = MailModel(
+            store: store, syncer: SyncEngine(client: client, store: store), attachments: FakeAttachmentCache(),
+            sender: FakeMailSender(), drafts: .temporary(), threadFetcher: ThreadFetcher(client: client, store: store))
+        func open() -> ThreadModel { mail.thread(for: ThreadRoute(threadID: "t-news")) }
 
         FakeGmailServer.serve(.offline)
         let offline = open()
