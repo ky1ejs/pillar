@@ -219,7 +219,8 @@ final class RecipientSuggestionTests: XCTestCase {
         app.buttons["compose-button"].tap()
         let to = app.textFields["compose-to"]
         XCTAssertTrue(to.appears(within: 10), "The compose sheet didn't open")
-        to.tap()
+        // The sheet opens with the cursor in To. A tap on it then would bring up the edit menu, over the message.
+        if !to.holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 3) { to.tap() }
         UIPasteboard.general.string = "ada@example.com\nbruno@example.com\nADA@example.com\nnot-an-address\n"
         paste(app, into: to)
 
