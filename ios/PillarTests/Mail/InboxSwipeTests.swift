@@ -85,10 +85,15 @@ struct InboxSwipeTests {
     }
 
     @MainActor
-    @Test(arguments: [CGFloat(-1), 1], [40, 44, 50].flatMap { angle in [(angle, false), (angle, true)] })
-    func directionLockIsIndependentOfSampleSpacing(direction: CGFloat, trajectory: (Int, Bool)) {
-        let (angle, sparse) = trajectory
-        let radians = CGFloat(angle) * .pi / 180
+    @Test(arguments: [CGFloat(-1), 1], [CGFloat(40), 44, 50])
+    func directionLockIsIndependentOfSampleSpacing(direction: CGFloat, angle: CGFloat) {
+        checkDirectionLock(direction: direction, angle: angle, distances: [12, 18, 25])
+        checkDirectionLock(direction: direction, angle: angle, distances: [25])
+    }
+
+    @MainActor
+    private func checkDirectionLock(direction: CGFloat, angle: CGFloat, distances: [CGFloat]) {
+        let radians = angle * .pi / 180
         let shouldSwipe = angle == 40
         let scroll = UIScrollView()
         let row = RowTouchView(frame: CGRect(x: 0, y: 0, width: 360, height: 44))
@@ -102,7 +107,6 @@ struct InboxSwipeTests {
         let touch = FixtureTouch()
         let event = UIEvent()
         recognizer.touchesBegan([touch], with: event)
-        let distances: [CGFloat] = sparse ? [25] : [12, 18, 25]
         for distance in distances {
             touch.point = CGPoint(x: 180 + direction * distance * cos(radians), y: 22 + distance * sin(radians))
             recognizer.touchesMoved([touch], with: event)
