@@ -54,7 +54,9 @@ jobs:
           # its macOS jobs ran on before the Studio, such as a larger
           # runner's (ky1ejs/pillar's is xcode-27), or macos-latest.
           HOSTED_RUNNER: xcode-27
-          OVERRIDE: ${{ vars.MAC_CI_RUNNER }}
+          # MEASUREMENT ONLY, NEVER MERGE: as if the repository variable MAC_CI_RUNNER were github, so this pull
+          # request's macOS jobs run on GitHub's runner and their time there can be read. Main reads the variable.
+          OVERRIDE: github
           EVENT: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
