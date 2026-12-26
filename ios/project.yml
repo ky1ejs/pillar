@@ -142,6 +142,11 @@ targets:
         # contact photos" row (decision 0108) first asks for Contacts; nothing else asks. Contacts needs no entitlement.
         INFOPLIST_KEY_NSContactsUsageDescription: Pillar suggests people from your contacts when you address a mail, and shows their photos beside their mail. Contacts stay on this iPhone.
       configs:
+        Debug:
+          # Xcode would rewrite the fake-data mode's domain icons in a form of PNG no site serves, which the app
+          # refuses from one (decision 0106).
+          COMPRESS_PNG_FILES: "NO"
+          STRIP_PNG_TEXT: "NO"
         Release:
           # The odd-mail fixtures (Pillar/Mail/OddMail/) are for the Debug build's fake Gmail only, as is the
           # code that reads them (#if DEBUG), so the Release app doesn't carry them. Likewise the fake
