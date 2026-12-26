@@ -335,8 +335,11 @@ struct RecipientChipTests {
     }
 
     /// The field renders with chips of every kind, a selected one too, at Accessibility Large and the default size.
+    /// A long address's chip stays one line at the default size, and wraps rather than being cut at Accessibility Large.
     @Test(arguments: [DynamicTypeSize.large, .accessibility3])
     func theChipFieldRenders(_ size: DynamicTypeSize) throws {
+        let short = try height(of: "a@example.com", size), long = try height(of: "spring.fair.team@example.com", size)
+        #expect(size.isAccessibilitySize ? long > short : long == short, "\(size): \(short) and \(long) pt")
         let model = try model()
         model.focusMoved(to: .to)
         model.setEntry(.to, "ada@example.com, a.very.long.address.for.the.spring.fair@studio.example.com, cleo, ")
@@ -345,5 +348,14 @@ struct RecipientChipTests {
             RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { TextField("To", text: .constant("")) }
                 .environment(\.dynamicTypeSize, size))
         try render(ComposeView(model: model, onClose: {}).environment(\.dynamicTypeSize, size))
+    }
+
+    /// The height of a 350-pt field holding one chip of `address`.
+    private func height(of address: String, _ size: DynamicTypeSize) throws -> CGFloat {
+        let model = try model()
+        model.setEntry(.to, "\(address), ")
+        let field = RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() }
+        return try #require(ImageRenderer(content: field.frame(width: 350).environment(\.dynamicTypeSize, size)).uiImage)
+            .size.height
     }
 }

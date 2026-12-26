@@ -15,6 +15,8 @@ struct RecipientChipField<Entry: View>: View {
     let tap: (RecipientChip.ID) -> Void
     /// The text entry, which the field places among its chips.
     @ViewBuilder let entry: () -> Entry
+    /// At accessibility sizes a chip's label wraps onto more lines rather than cutting the address.
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -42,17 +44,18 @@ struct RecipientChipField<Entry: View>: View {
         let fill: Color = selected
             ? Theme.tintFill : chip.isAddress ? Theme.surface : Theme.error.opacity(0.12)
         return Button { tap(chip.id) } label: {
+            let shape = typeSize.isAccessibilitySize ? AnyShape(.rect(cornerRadius: 12)) : AnyShape(.capsule)
             Text(label)
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 .truncationMode(.middle)
                 .foregroundStyle(foreground)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2)
-                .background(Capsule().fill(fill))
+                .background(shape.fill(fill))
                 .overlay {
-                    if !chip.isAddress { Capsule().strokeBorder(Theme.error, lineWidth: 1) }
+                    if !chip.isAddress { shape.stroke(Theme.error, lineWidth: 1) }
                 }
-                .contentShape(Capsule())
+                .contentShape(shape)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)

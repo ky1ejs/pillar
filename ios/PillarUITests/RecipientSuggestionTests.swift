@@ -213,15 +213,18 @@ final class RecipientSuggestionTests: XCTestCase {
         closeWithoutKeeping(app)
     }
 
-    /// Next from Cc and from Bcc with the list and its "Suggest from Contacts" row showing moves on to the row the
+    /// Next from To, Cc and Bcc with the list and its "Suggest from Contacts" row showing moves on to the row the
     /// list covers, and keeps the entry as typed, as the field's chip.
     @MainActor
-    func testNextFromCcAndBccWithTheListShowingMovesOn() {
+    func testNextFromEachFieldWithTheListShowingMovesOn() {
         let app = typeMay(contacts: "not-asked")
         let copyFields = app.buttons["compose-copy-fields"]
         XCTAssertTrue(copyFields.appears(within: 5), "No Cc/Bcc control")
-        app.textFields["compose-to"].typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3))
-        XCTAssertTrue(row(app, 0).disappears(within: 5), "Clearing the entry left the suggestions")
+        app.typeText("\n")
+        XCTAssertTrue(app.textFields["compose-subject"].holds(NSPredicate(format: "hasKeyboardFocus == true")),
+                      "Next in To didn't move on to the subject")
+        XCTAssertFalse(row(app, 0).exists, "The suggestions stayed after Next in To")
+        XCTAssertEqual(chips(app), ["may"], "To lost its entry")
         copyFields.tap()
         for (id, next) in [("compose-cc", "compose-bcc"), ("compose-bcc", "compose-subject")] {
             let field = app.textFields[id]
