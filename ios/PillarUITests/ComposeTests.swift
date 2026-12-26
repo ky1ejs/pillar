@@ -272,6 +272,56 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(element(app, "compose-view").disappears(within: 5), "An untouched link's mail asked to be kept")
     }
 
+    /// Opens `link` through the system, which hands it to the running app.
+    @MainActor
+    private func openLink(_ link: String) throws {
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: link)))
+    }
+
+    @MainActor
+    private func composeIsTo(_ app: XCUIApplication, _ address: String) -> Bool {
+        app.buttons["compose-to-summary"].holds(NSPredicate(format: "value == %@", address), within: 10)
+    }
+
+    /// A link closes Settings, and one that arrives with the kept-draft dialog up takes the dialog over.
+    @MainActor
+    func testAMailtoLinkOpensOverSettingsAndTheDraftDialog() throws {
+        let app = start(gmail: "fixture")
+        app.buttons["settings-button"].tap()
+        XCTAssertTrue(element(app, "sign-out-button").appears(within: 10), "Settings didn't open")
+        try openLink("mailto:ada@example.com")
+        XCTAssertTrue(composeIsTo(app, "ada@example.com"), "The link didn't open over Settings")
+
+        type(app, "Hello", into: "compose-body")
+        app.buttons["compose-cancel"].tap()
+        app.buttons["Keep Draft"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
+        app.buttons["compose-button"].tap()
+        XCTAssertTrue(app.buttons["Discard Draft"].appears(within: 10), "The kept draft wasn't offered")
+        try openLink("mailto:bruno@example.com")
+        XCTAssertTrue(app.buttons["Discard Draft"].appears(within: 10), "The dialog went")
+        app.buttons["Discard Draft"].tap()
+        XCTAssertTrue(composeIsTo(app, "bruno@example.com"), "The dialog didn't take the newer link")
+        app.buttons["compose-cancel"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
+    }
+
+    /// A link closes an attachment's preview, and a second one straight after isn't lost.
+    @MainActor
+    func testMailtoLinksOpenOverAnAttachmentPreview() throws {
+        let app = start(gmail: "fixture")
+        element(app, "inbox-row-t-receipt").tap()
+        let attachment = element(app, "attachment-m-receipt-1-2")
+        XCTAssertTrue(attachment.appears(within: 10), "The receipt's attachment isn't listed")
+        attachment.tap()
+        XCTAssertTrue(element(app, "attachment-preview").appears(within: 10), "Quick Look didn't open")
+        try openLink("mailto:ada@example.com")
+        try openLink("mailto:bruno@example.com")
+        XCTAssertTrue(composeIsTo(app, "bruno@example.com"), "The second link was lost")
+        app.buttons["compose-cancel"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
+    }
+
     /// FR-21: the picker lists the fake's primary address and accepted alias, and not its pending alias, with the
     /// primary (the default) chosen.
     @MainActor

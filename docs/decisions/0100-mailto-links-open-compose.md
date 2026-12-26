@@ -8,7 +8,7 @@
 **Choice.**
 
 - The app declares `mailto` and opens such a link in compose (`MailtoLink`): To, Cc, Bcc, subject and body are filled in. `from`, attachments and every other field are dropped, and nothing is sent without a tap on Send.
-- A link follows 0062's one draft: a kept draft is offered first. An open compose sheet closes with its draft kept, unless it is sending or loading a photo; the link then waits for it. A link tapped while signed out waits for the sign-in.
+- A link follows 0062's one draft: a kept draft is offered first. Settings, an attachment preview and the snooze picker close for it. An open compose sheet closes with its draft kept, unless it is sending or loading a photo; the link then waits for it. A link tapped while signed out waits for the sign-in.
 - The entitlement is not in `Pillar.entitlements` yet. `docs/testflight.md`, "Default mail app", has the steps to add it once Apple grants it.
 
 **Reason.** Apple asks for the `mailto` scheme in the app that applies, so the handling ships first, and main keeps reaching TestFlight meanwhile. Any web page can write a link, so it may fill in only what the sheet shows.

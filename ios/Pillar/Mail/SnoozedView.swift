@@ -8,6 +8,7 @@ struct SnoozedView: View {
     var onRefresh: (() async -> Void)?
 
     @Environment(\.mailIsCovered) private var coveredFromAbove
+    @Environment(\.mailtoArrivals) private var mailtoArrivals
     @State private var pickerCoversMail = false
     @State private var conversations: [MailStore.SnoozedConversation] = []
     @State private var readsFailed = false
@@ -54,6 +55,7 @@ struct SnoozedView: View {
             }
             .onSheetCovering { pickerCoversMail = $0 }
         }
+        .onChange(of: mailtoArrivals) { reschedule = nil }
         .alert("Conversation Couldn't Be Updated", isPresented: $editFailed) {
             Button("OK", role: .cancel) {}
         }

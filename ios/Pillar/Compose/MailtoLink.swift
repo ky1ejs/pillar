@@ -1,4 +1,10 @@
-import Foundation
+import SwiftUI
+
+extension EnvironmentValues {
+    /// Changes each time a `mailto:` link arrives (`MailModel.mailtoArrivals`): a view with a sheet of its own up
+    /// closes it, as compose can't show over it.
+    @Entry var mailtoArrivals = 0
+}
 
 /// A `mailto:` link iOS handed the app, read as RFC 6068 has it: recipients in its path and `to`, then `cc`, `bcc`,
 /// `subject` and `body`. Any website or app can write one, so it only fills in a mail Kyle sees before it is sent, and

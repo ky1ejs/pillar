@@ -65,9 +65,19 @@ struct MailtoLinkTests {
         #expect(compose.canStepAside)
     }
 
+    @Test func theSameLinkAgainIsANewArrival() throws {
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
+        let link = try parse("mailto:ada@example.com")
+        mail.open(link)
+        mail.open(link)
+        #expect(mail.mailtoArrivals == 2)
+        #expect(mail.takePendingMailto() == link)
+        #expect(mail.takePendingMailto() == nil)
+    }
+
     @Test func signOutForgetsAWaitingLink() async throws {
         let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        mail.pendingMailto = try parse("mailto:ada@example.com")
+        mail.open(try parse("mailto:ada@example.com"))
         try await mail.eraseAll()
         #expect(mail.pendingMailto == nil)
     }
