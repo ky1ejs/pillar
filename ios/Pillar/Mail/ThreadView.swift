@@ -174,19 +174,21 @@ struct ThreadView: View {
     }
 }
 
-/// One message of a thread.
-struct MessageView: View {
-    let item: ThreadMessage
-    /// Where the message's inline images come from.
-    let attachments: any AttachmentCaching
-    /// Opens the message's attachments.
-    let opener: AttachmentOpener
-    /// Opens a Reply, Reply All or Forward of the message; nil shows no actions.
-    var remoteImageCache: RemoteImageCache?
-    var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
+/// A message's header: its sender's name, date, address and To and Cc lines, with the sender's avatar at the leading
+/// edge, beside them.
+struct MessageHeader: View {
+    let message: Message
 
     var body: some View {
-        let message = item.message
+        HStack(alignment: .top, spacing: 12) {
+            AvatarView(sender: message.headers.from)
+                .frame(width: AvatarView.size, height: AvatarView.size)
+            lines
+        }
+    }
+
+    /// The header's text, beside the avatar.
+    var lines: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(message.headers.from.displayName).font(.headline)
@@ -208,6 +210,25 @@ struct MessageView: View {
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// One message of a thread.
+struct MessageView: View {
+    let item: ThreadMessage
+    /// Where the message's inline images come from.
+    let attachments: any AttachmentCaching
+    /// Opens the message's attachments.
+    let opener: AttachmentOpener
+    /// Opens a Reply, Reply All or Forward of the message; nil shows no actions.
+    var remoteImageCache: RemoteImageCache?
+    var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
+
+    var body: some View {
+        let message = item.message
+        VStack(alignment: .leading, spacing: 6) {
+            MessageHeader(message: message)
             let content = MessageContent(item)
             switch content.body {
             case .html(let html):
