@@ -245,7 +245,7 @@ final class InboxTests: XCTestCase {
     }
 
     @MainActor
-    func testInboxSwipesRequestOneLightImpactPerArmedGesture() throws {
+    func testInboxSwipesRequestLightImpactInBothDirections() throws {
         SharedApp.endLaunch()
         let app = XCUIApplication()
         app.launchArguments = [
@@ -294,6 +294,30 @@ final class InboxTests: XCTestCase {
         swipe(news, right: false, velocity: .slow)
         XCTAssertTrue(news.disappears(within: 5))
         assertRequests([.light, .light])
+    }
+
+    @MainActor
+    func testHorizontalSwipePausesVerticalPanUntilRelease() throws {
+        let app = start(auth: "signed-in", gmail: "scrolling")
+        let row = element(app, "inbox-row-t-scroll-3")
+        XCTAssertTrue(row.appears(within: 15))
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let target = try swipeTarget(for: row, in: app)
+        let bounds = target.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: bounds.minX + bounds.width * 0.3, dy: bounds.midY))
+        let drift = start.withOffset(CGVector(dx: bounds.width * 0.29, dy: -bounds.width * 0.1))
+        let top = row.frame.minY
+        start.press(forDuration: 0, thenDragTo: drift, withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertTrue(row.exists, "The short swipe should cancel on release")
+        XCTAssertEqual(row.frame.minY, top, accuracy: 1, "Vertical drift should leave the list in place")
+        screenshot(app, "inbox-after-horizontal-drift")
+
+        let vertical = start.withOffset(CGVector(dx: bounds.width * 0.12, dy: -bounds.width * 0.38))
+        start.press(forDuration: 0, thenDragTo: vertical, withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertTrue(eventually(within: 5) { !row.exists || row.frame.minY < top - 20 },
+                      "A vertical-first drag should scroll after the cancelled swipe")
+        screenshot(app, "inbox-after-vertical-scroll")
     }
 
     @MainActor
