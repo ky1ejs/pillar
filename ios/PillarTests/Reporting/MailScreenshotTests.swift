@@ -35,78 +35,61 @@ struct MailScreenshotTests {
         #expect(uncovered.longestBlackRun > 0.5, "The rows aren't black again once the sheet goes")
     }
 
-    /// The rows' avatars are under the same marks: their colours are in the shot only while a sheet covers them.
-    @Test func theInboxRowsAvatarsAreBlack() async throws {
-        let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
-        let screen = try Screen(InboxHost(mail: mail, cover: cover))
-        defer { screen.close() }
-        cover.isCovered = true
-        // Three avatars, each at least half of a 40-point circle in its own colour at one pixel a point.
-        let covered = try await screen.capture(until: { $0.avatarPixels > 1_800 })
-        #expect(covered.avatarPixels > 1_800, "The avatars don't show without the marks, so this can't tell them black")
+    enum AvatarScreen: CaseIterable { case inbox, search, thread }
 
-        cover.isCovered = false
-        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
-        Attachment.record(shown.data, named: "inbox-avatars-capture.png")
-        #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
-        #expect(shown.avatarPixels == 0, "An avatar shows in the shot")
-    }
-
-    /// So is a contact's photo in the avatar's place (decision 0108), in the inbox and in a thread.
-    @Test func aContactPhotoIsBlack() async throws {
+    /// The avatars are mail too (decisions 0098, 0106 and 0108): on each screen that has them, initials, a contact's
+    /// photo and a company's icon all show while a sheet covers the mail, and none does in the shot.
+    @Test(arguments: AvatarScreen.allCases)
+    func everyAvatarIsBlack(place: AvatarScreen) async throws {
         let store = try Fixture.store()
-        let mail = MailModel(
-            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
-            drafts: .temporary(), contacts: FakeContacts(access: .allowed))
-        let thread = ThreadModel(threadID: "t-lunch", store: store, attachments: FakeAttachmentCache())
-        for name in ["inbox", "thread"] {
-            let cover = Cover()
-            cover.isCovered = true
-            let host = name == "inbox"
-                ? AnyView(InboxHost(mail: mail, cover: cover)) : AnyView(ThreadHost(thread: thread, cover: cover))
-            let screen = try Screen(host.environment(\.contactPhotos, mail.contactPhotos))
-            defer { screen.close() }
-            // The sky fills more than half of Bruno's 40-point circle, at one pixel a point.
-            let covered = try await screen.capture(until: { $0.photoPixels > 600 })
-            #expect(covered.photoPixels > 600, "\(name): no photo without the marks, so this can't tell it black: \(covered.photoPixels) px")
-
-            cover.isCovered = false
-            let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
-            Attachment.record(shown.data, named: "\(name)-contact-photo-capture.png")
-            #expect(shown.longestBlackRun > 0.5, "\(name): the mail isn't black")
-            #expect(shown.photoPixels == 0, "\(name): the photo shows in the shot: \(shown.photoPixels) px")
-        }
-    }
-
-    /// So is a company's icon in the avatar's place (decision 0106).
-    @Test func aDomainIconIsBlack() async throws {
-        let store = try Fixture.store()
+        let shop = EmailAddress(name: "Shop", address: "news@shop.example.com")
+        var news = Fixture.message("m-sale", thread: "t-sale", minutes: 60, from: shop, subject: "Lunch sale")
+        var reply = Fixture.message("m-all", thread: "t-lunch", minutes: -10, from: shop, subject: "Lunch on Friday")
+        (news.dmarcVerdict, reply.dmarcVerdict) = (.pass, .pass)
+        // With the lunch thread's Bruno and the shop's icon, Ada's initials make the third in a search for lunch.
+        let menu = Fixture.message("m-menu", thread: "t-menu", minutes: 70, from: Fixture.ada, subject: "Lunch menu")
+        try store.apply(SyncBatch(messages: [news, reply, menu]))
         let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotIcon-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
-        try store.apply(SyncBatch(messages: [Message(
-            id: "m5", threadID: "t-shop", internalDate: Date(timeIntervalSince1970: 1_797_009_000),
-            labelIDs: [Label.inboxID], snippet: "Sale",
-            headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@shop.example.com")),
-            dmarcVerdict: .pass)]))
         let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
         let mail = MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
-            drafts: .temporary(), domainIcons: DomainIcons(
+            drafts: .temporary(), contacts: FakeContacts(access: .allowed), domainIcons: DomainIcons(
                 store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true }))
-        mail.domainIcons?.opened(try store.recordOpenedDomains(messageIDs: ["m5"], at: .now) { _ in false })
+        mail.domainIcons?.opened(try store.recordOpenedDomains(messageIDs: ["m-sale"], at: .now) { _ in false })
+
         let cover = Cover()
-        let screen = try Screen(InboxHost(mail: mail, cover: cover))
-        defer { screen.close() }
         cover.isCovered = true
-        // At least half of a 40-point circle, at one pixel a point.
-        let covered = try await screen.capture(until: { $0.iconPixels > 600 })
-        #expect(covered.iconPixels > 600, "The icon doesn't show without the marks, so this can't tell it black")
+        let host = place == .thread
+            ? AnyView(ThreadHost(thread: mail.thread(for: ThreadRoute(threadID: "t-lunch")), cover: cover))
+            : AnyView(InboxHost(mail: mail, cover: cover))
+        let screen = try Screen(host
+            .environment(\.contactPhotos, mail.contactPhotos).environment(\.domainIcons, mail.domainIcons))
+        defer { screen.close() }
+        if place == .search {
+            mail.search.setEditing(true)
+            mail.search.text = "lunch"
+        }
+        // Each at least half of one 40-point circle, at one pixel a point.
+        let covered = try await screen.capture(until: {
+            $0.avatarPixels > 600 && $0.photoPixels > 600 && $0.iconPixels > 600
+                && (place != .search || mail.search.phase == .results)
+        })
+        Attachment.record(covered.data, named: "\(place)-avatars-unmarked-capture.png")
+        #expect(place != .search || mail.search.phase == .results, "The search found nothing")
+        #expect(
+            covered.avatarPixels > 600 && covered.photoPixels > 600 && covered.iconPixels > 600, """
+                Not all three show without the marks, so this can't tell them black: initials \(covered.avatarPixels), \
+                photo \(covered.photoPixels), icon \(covered.iconPixels) px
+                """)
 
         cover.isCovered = false
         let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
-        Attachment.record(shown.data, named: "inbox-domain-icon-capture.png")
-        #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
-        #expect(shown.iconPixels == 0, "The icon shows in the shot")
+        Attachment.record(shown.data, named: "\(place)-avatars-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The mail isn't black")
+        #expect(
+            shown.avatarPixels == 0 && shown.photoPixels == 0 && shown.iconPixels == 0,
+            "In the shot: initials \(shown.avatarPixels), photo \(shown.photoPixels), icon \(shown.iconPixels) px")
     }
 
     /// A real sheet with `onSheetCovering` alone: the marks come off once it is up, and are back as it starts to go.
@@ -218,26 +201,6 @@ struct MailScreenshotTests {
         let inbox = try await screen.capture(until: { $0.longestBlackRun > 0.5 && $0.blackRows < 0.5 })
         #expect(inbox.longestBlackRun > 0.5, "The inbox is missing its mail redaction")
         #expect(inbox.blackRows < 0.5, "The search mark stays after the session ends")
-    }
-
-    /// The avatar beside each message's sender is mail: a circle in a sender's colour shows with the marks off, and
-    /// not at all in the shot.
-    @Test func theThreadsAvatarsAreBlack() async throws {
-        let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store(), attachments: FakeAttachmentCache())
-        #expect(thread.messages.count == 2)
-        let cover = Cover()
-        cover.isCovered = true
-        let screen = try Screen(ThreadHost(thread: thread, cover: cover))
-        defer { screen.close() }
-        // Two avatars, each at least half of a 40-point circle in its own colour at one pixel a point.
-        let covered = try await screen.capture(until: { $0.avatarPixels > 1_200 })
-        #expect(covered.avatarPixels > 1_200, "The avatars don't show without the marks, so this can't tell them black: \(covered.avatarPixels) px")
-
-        cover.isCovered = false
-        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
-        Attachment.record(shown.data, named: "thread-avatars-capture.png")
-        #expect(shown.longestBlackRun > 0.5, "The thread isn't black")
-        #expect(shown.avatarPixels == 0, "An avatar shows in the shot: \(shown.avatarPixels) px")
     }
 
     /// An HTML mail's web view is black like any mail view, and shows once a sheet covers it.

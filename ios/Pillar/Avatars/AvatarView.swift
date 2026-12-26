@@ -1,6 +1,17 @@
 import PillarStore
 import SwiftUI
 
+/// What an avatar shows: a contact's photo, or else the company's icon, or else initials (decisions 0106 and 0108).
+enum AvatarPicture: Equatable {
+    case photo(UIImage)
+    case icon(UIImage)
+    case initials
+
+    init(photo: UIImage?, icon: UIImage?) {
+        self = if let photo { .photo(photo) } else if let icon { .icon(icon) } else { .initials }
+    }
+}
+
 /// A sender's avatar: a circle with the photo of the iPhone contact who has their address, or else their company's icon,
 /// or else their initials, 40 points across, or smaller where it is offered less room. It is hidden from accessibility,
 /// since what it stands beside names the sender.
@@ -40,12 +51,16 @@ struct AvatarView: View {
     }
 
     var body: some View {
-        let photo = photo, icon = icon
+        let picture = AvatarPicture(photo: photo, icon: icon)
         Group {
-            if let photo { photoCircle(photo) } else if let icon { iconCircle(icon) } else { initialsCircle }
+            switch picture {
+            case .photo(let photo): photoCircle(photo)
+            case .icon(let icon): iconCircle(icon)
+            case .initials: initialsCircle
+            }
         }
         .frame(maxWidth: Self.size, maxHeight: Self.size)
-        .accessibilityIdentifier(photo != nil ? Self.photoID : icon != nil ? Self.iconID : Self.id)
+        .accessibilityIdentifier(Self.id(of: picture))
         .accessibilityHidden(true)
         // Looks again when the row shows another sender, or when Contacts or the access to it changes.
         .task(id: "\(sender.address) \(photos?.version ?? 0)") {
@@ -60,6 +75,14 @@ struct AvatarView: View {
             let icon = if let domain { await icons?.icon(for: domain) } else { UIImage?.none }
             guard !Task.isCancelled else { return }
             loaded = if let domain, let icon { (domain, icon) } else { nil }
+        }
+    }
+
+    private static func id(of picture: AvatarPicture) -> String {
+        switch picture {
+        case .photo: photoID
+        case .icon: iconID
+        case .initials: id
         }
     }
 

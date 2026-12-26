@@ -1,6 +1,7 @@
 import PillarStore
 import PillarSync
 import SwiftUI
+import Synchronization
 import Testing
 import UIKit
 @testable import Pillar
@@ -22,6 +23,17 @@ final class AvatarSourcesTests {
     private let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
 
     deinit { try? FileManager.default.removeItem(at: folder) }
+
+    // MARK: Order
+
+    /// Every combination of what there is to show: the photo, or else the icon, or else initials.
+    @Test func aPhotoGoesBeforeAnIconAndAnIconBeforeInitials() {
+        let photo = UIImage(), icon = UIImage()
+        #expect(AvatarPicture(photo: photo, icon: icon) == .photo(photo))
+        #expect(AvatarPicture(photo: photo, icon: nil) == .photo(photo))
+        #expect(AvatarPicture(photo: nil, icon: icon) == .icon(icon))
+        #expect(AvatarPicture(photo: nil, icon: nil) == .initials)
+    }
 
     // MARK: Changes
 
@@ -98,6 +110,53 @@ final class AvatarSourcesTests {
         let failed = try #require(after.bounds(initials), "No initials beside the message that didn't")
         #expect(passed.maxY <= failed.minY, "The icon \(passed) isn't beside the first message, above \(failed)")
         #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
+    }
+
+    /// Kyle signs out with the inbox on screen while Contacts and a company's site are both still to answer: neither
+    /// answer is kept, and no avatar looks again.
+    @Test func signingOutWithBothLookupsOutKeepsNeitherAnswer() async throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [message("m1", from: Self.ada, .pass)], historyID: "100"))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let answered = Mutex(false)
+        let sites = RecordingSites { _ in
+            // Ignores its cancellation, as an answer already on its way would.
+            await Task { for await _ in gate { break } }.value
+            answered.withLock { $0 = true }
+            return .image(TestIcon.png(180, 180))
+        }
+        let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+                                folder: folder, isOnline: { true })
+        let contacts = HeldContacts()
+        let mail = MailModel(
+            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary(), contacts: contacts, domainIcons: icons)
+        let auth = AppEnvironment.makeAuth(
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
+            onSignOut: { try await mail.eraseAll() })
+        await auth.start()
+        let screen = try Screen(RootView(auth: auth, mail: mail))
+        defer { screen.close() }
+        try await contacts.waitForReads(1)
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["m1"], at: .now) { _ in false })
+        for _ in 0..<500 where sites.requests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(sites.requests.count == 1)
+        let reads = contacts.reads
+
+        await auth.signOut()
+        contacts.answer(try Self.picture)
+        release.yield()
+        for _ in 0..<500 where !answered.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(answered.withLock { $0 }, "The held answer never came")
+        // Long enough for an answer that is kept after all to have been.
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(!auth.isSignedIn)
+        #expect(mail.contactPhotos?.photoInMemory(for: Self.ada.address) == nil, "The photo was kept")
+        #expect(await icons.icon(for: "example.com") == nil, "The icon was kept")
+        #expect(!FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)), "The icon's file was kept")
+        #expect(contacts.reads == reads, "An avatar looked again")
+        #expect(sites.requests.count == 1)
     }
 
     // MARK: Reuse

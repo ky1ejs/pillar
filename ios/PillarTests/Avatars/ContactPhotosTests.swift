@@ -595,6 +595,19 @@ struct Pixels {
             .applying(CGAffineTransform(scaleX: 1 / image.scale, y: 1 / image.scale))
     }
 
+    /// How many pixels of `box` have anything drawn on them, leaving out the circle that fills `circle` and its edge.
+    /// Both are in points; what of `box` is outside the image counts for nothing.
+    func drawn(in box: CGRect, outside circle: CGRect) -> Int {
+        let toPixels = CGAffineTransform(scaleX: image.scale, y: image.scale)
+        let box = box.applying(toPixels), circle = circle.applying(toPixels)
+        let radius = max(circle.width, circle.height) / 2 + 1.5
+        return (0..<data.count / 4).filter { pixel in
+            let center = CGPoint(x: Double(pixel % width) + 0.5, y: Double(pixel / width) + 0.5)
+            return data[pixel * 4 + 3] > 0 && box.contains(center)
+                && hypot(center.x - circle.midX, center.y - circle.midY) > radius
+        }.count
+    }
+
     private func matches(_ color: Color) -> [Int] {
         let resolved = color.resolve(in: EnvironmentValues())
         let target = [resolved.red, resolved.green, resolved.blue].map { Int(($0 * 255).rounded()) }

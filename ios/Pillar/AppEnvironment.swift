@@ -106,7 +106,7 @@ enum AppEnvironment {
                         attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory),
                         draftURL: folder?.appending(path: "Draft.json"), snoozeService: snoozeService,
                         contacts: FakeContacts(arguments: arguments),
-                        iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport()), isOnline: { true })
+                        iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)), isOnline: { true })
         }
         #endif
         let snoozeService = try? AppConfig.load(from: info).get()

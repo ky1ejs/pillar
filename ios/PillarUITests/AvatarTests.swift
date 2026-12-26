@@ -1,95 +1,213 @@
 import XCTest
 
-/// The sender's avatar in inbox rows and search results, on the fake Gmail. XCTest lists the parts of a row that
-/// accessibility reads as one element, so it finds the avatar by its identifier though VoiceOver doesn't; the row's
-/// own label is what is read.
+/// The sender's avatar in inbox rows, search results and threads, on the fake Gmail. XCTest lists the parts of a row
+/// that accessibility reads as one element, so it finds the avatar by its identifier though VoiceOver doesn't;
+/// `AvatarAccessibilityTests` checks what is read.
 final class AvatarTests: XCTestCase {
+    private static let photo = "sender-contact-photo"
+    private static let icon = "sender-domain-icon"
+    private static let initials = "sender-avatar"
+
+    /// A thread of the `avatars` mailbox: what its row shows until its mail is opened and from then on, and what its
+    /// messages show once open.
+    private struct Conversation {
+        let id: String
+        let before: String
+        let after: String
+        let messages: [String]
+    }
+
+    /// The companies come last, so a request any other sender started would be on the list by the time theirs are.
+    private static let conversations = [
+        // Bruno, a contact with a photo, answered Ada, a contact without one.
+        Conversation(id: "t-lunch", before: photo, after: photo, messages: [initials, photo]),
+        Conversation(id: "t-alias", before: initials, after: initials, messages: [initials]),
+        // Maya has a photo. The newest message is Sam's own, and he has none, so the row's photo is hers.
+        Conversation(id: "t-picnic", before: photo, after: photo, messages: [photo, initials]),
+        // No DMARC result, a failed one, and a pass from a shared mailbox.
+        Conversation(id: "t-garden", before: initials, after: initials, messages: [initials]),
+        Conversation(id: "t-receipt", before: initials, after: initials, messages: [initials]),
+        Conversation(id: "t-shared", before: initials, after: initials, messages: [initials]),
+        // Verified companies. The second writes from a subdomain with no icon of its own.
+        Conversation(id: "t-news", before: initials, after: icon, messages: [icon]),
+        Conversation(id: "t-fernway", before: initials, after: icon, messages: [icon]),
+    ]
+
     override func setUp() {
         continueAfterFailure = false
     }
 
+    /// Every kind of sender, through the inbox, a search, each thread and a relaunch, with the picture each avatar shows
+    /// (decisions 0098, 0106, 0108 and 0109). The fake sites record every request: none until a company's verified mail
+    /// is opened, then one to each host on the way to its icon, and never another, in a second open or after a relaunch.
     @MainActor
-    func testAnInboxRowAndASearchResultShowTheAvatar() {
-        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
-        checkAvatar(in: "inbox-row-t-garden", of: app)
-        attach(app, named: "avatars-inbox")
+    func testEverySenderShowsTheirPictureAndOnlyAnOpenedCompanyIsAsked() {
+        let contacts = ["--pillar-fake-contacts=allowed"]
+        var app = SharedApp.launch(auth: "signed-in", gmail: "avatars", arguments: contacts)
+        defer { SharedApp.endLaunch() }
+        let none = "icons="
 
-        let field = app.searchFields.firstMatch
-        if !field.exists { app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch.tap() }
-        XCTAssertTrue(field.appears(within: 5), "No native search field")
-        field.tap()
-        // In four of the fixture's mails, from three people.
-        field.typeText("the")
-        checkAvatar(in: "search-row-t-garden", of: app)
-        attach(app, named: "avatars-search")
-    }
-
-    /// Each message of an opened thread has its sender's avatar, 40 points across.
-    @MainActor
-    func testEachMessageInAThreadShowsTheAvatar() {
-        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
-        let row = app.descendants(matching: .any)["inbox-row-t-lunch"]
-        XCTAssertTrue(row.appears(within: 15), "The fixture inbox didn't sync")
-        row.tap()
-        let thread = app.descendants(matching: .any)["thread-t-lunch"]
-        XCTAssertTrue(thread.appears(within: 10), "The thread didn't open")
-        let bodies = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'message-body-'"))
-        XCTAssertTrue(bodies.firstMatch.appears(within: 10), "No message body")
-        let avatars = thread.descendants(matching: .any).matching(identifier: "sender-avatar")
-        XCTAssertEqual(avatars.count, bodies.count, "Not one avatar for each of the \(bodies.count) messages")
-        XCTAssertGreaterThanOrEqual(avatars.count, 2)
-        for index in 0..<avatars.count {
-            XCTAssertEqual(avatars.element(boundBy: index).frame.width, 40, accuracy: 0.5)
+        XCTAssertTrue(row("t-lunch", in: app).appears(within: 15), "The avatars mailbox didn't sync")
+        for conversation in Self.conversations {
+            check(reveal(conversation.id, in: app), shows: [conversation.before], conversation.id)
         }
-        attach(app, named: "avatars-thread")
+        reveal("t-lunch", in: app)
+        attach(app, named: "walk-inbox-before")
+        search(in: app, shows: ["t-lunch": Self.photo, "t-alias": Self.initials, "t-news": Self.initials])
+        XCTAssertEqual(iconRequests(in: app), none, "The inbox or the search asked for an icon")
+
+        for conversation in Self.conversations {
+            open(conversation, in: app)
+            check(reveal(conversation.id, in: app), shows: [conversation.after], conversation.id)
+            if conversation.after != Self.icon {
+                XCTAssertEqual(iconRequests(in: app), none, "Opening \(conversation.id) asked for an icon")
+            }
+        }
+        for conversation in Self.conversations where conversation.after == Self.icon { open(conversation, in: app) }
+        reveal("t-lunch", in: app)
+        attach(app, named: "walk-inbox")
+        search(in: app, shows: ["t-lunch": Self.photo, "t-alias": Self.initials, "t-news": Self.icon])
+        XCTAssertEqual(iconRequests(in: app), none + [
+            "https://gazette.example.com/apple-touch-icon.png",
+            "https://news.fernway.example/apple-touch-icon.png", "https://news.fernway.example/favicon.ico",
+            "https://fernway.example/apple-touch-icon.png",
+        ].joined(separator: " "))
+
+        SharedApp.endLaunch()
+        app = SharedApp.launch(auth: "signed-in", gmail: "avatars", keepStore: true, arguments: contacts)
+        XCTAssertTrue(row("t-lunch", in: app).appears(within: 15), "The kept mail didn't show")
+        for conversation in Self.conversations {
+            check(reveal(conversation.id, in: app), shows: [conversation.after], "\(conversation.id), relaunched")
+        }
+        // Another thread last, so a request from the companies' would be on the list by then.
+        for conversation in Self.conversations.reversed().prefix(3) { open(conversation, in: app) }
+        XCTAssertEqual(iconRequests(in: app), none, "The relaunched app asked again")
     }
 
-    /// Opening a company's verified mail gets its icon, which shows in the open thread, then on its row, in the inbox
-    /// and in a search (decision 0106). A mail that failed the check keeps its initials, opened or not.
+    /// Contacts denied, no icon kept and every site out of reach, then Gmail too: initials as soon as a row or a message
+    /// is there, and no error but the inbox's own note once Gmail can't be reached.
     @MainActor
-    func testACompanysIconShowsOnceItsMailIsOpened() {
-        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
-        let news = app.descendants(matching: .any)["inbox-row-t-news"]
-        XCTAssertTrue(news.appears(within: 15), "The newsletter didn't appear")
-        XCTAssertEqual(avatars("sender-avatar", in: news).count, 1)
-        XCTAssertEqual(avatars("sender-domain-icon", in: news).count, 0, "The icon shows before the mail is opened")
+    func testWithNoContactsAndNoNetworkEveryAvatarShowsInitials() {
+        var app = SharedApp.launch(auth: "signed-in", gmail: "avatars", arguments: [
+            "--pillar-fake-contacts=denied", "--pillar-fake-icons=unreachable",
+        ])
+        defer { SharedApp.endLaunch() }
+        XCTAssertTrue(row("t-lunch", in: app).appears(within: 15), "The avatars mailbox didn't sync")
 
-        openAndGoBack("t-news", avatar: "sender-domain-icon", in: app)
-        let icon = avatars("sender-domain-icon", in: news).firstMatch
-        XCTAssertTrue(icon.appears(within: 10), "The row shows no icon")
-        XCTAssertEqual(icon.frame.width, 40, accuracy: 0.5)
-        XCTAssertEqual(avatars("sender-avatar", in: news).count, 0)
-        XCTAssertTrue(news.label.hasPrefix("Hollow Lane Gazette"), "Got: \(news.label)")
-        attach(app, named: "domain-icon-inbox")
+        for gmailIsReachable in [true, false] {
+            if !gmailIsReachable {
+                app = SharedApp.start(auth: "offline", gmail: "offline", keepStore: true)
+                XCTAssertTrue(row("t-lunch", in: app).appears(within: 15), "The kept mail didn't show")
+            }
+            for conversation in Self.conversations {
+                check(reveal(conversation.id, in: app), shows: [Self.initials], conversation.id, atOnce: true)
+            }
+            attach(app, named: "no-contacts-no-network-\(gmailIsReachable ? "gmail" : "offline")")
+            for conversation in Self.conversations.reversed().prefix(2) {
+                open(Conversation(id: conversation.id, before: Self.initials, after: Self.initials,
+                                  messages: [Self.initials]), in: app, atOnce: true)
+            }
+            XCTAssertEqual(app.alerts.count, 0)
+            let note = app.descendants(matching: .any)["inbox-sync-error"]
+            if gmailIsReachable {
+                XCTAssertTrue(iconRequests(in: app).contains("https://gazette.example.com/"), "No site was tried")
+                XCTAssertFalse(note.exists, "Got: \(note.label)")
+            }
+        }
+    }
 
-        openAndGoBack("t-receipt", avatar: "sender-avatar", in: app)
-        let receipt = app.descendants(matching: .any)["inbox-row-t-receipt"]
-        XCTAssertEqual(avatars("sender-avatar", in: receipt).count, 1)
-        XCTAssertEqual(avatars("sender-domain-icon", in: receipt).count, 0)
+    @MainActor
+    private func row(_ threadID: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["inbox-row-\(threadID)"]
+    }
 
+    /// The thread's row, once the inbox is scrolled to where it can be tapped.
+    @MainActor @discardableResult
+    private func reveal(_ threadID: String, in app: XCUIApplication) -> XCUIElement {
+        let row = row(threadID, in: app)
+        for goesDown in [true, true, false, false, false] where !(row.exists && row.isHittable) {
+            if goesDown { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: .slow) }
+            // The inbox ignores a tap while it still scrolls.
+            var last = CGRect.null, repeats = 0
+            _ = eventually(within: 5) {
+                let now = app.descendants(matching: .any).matching(
+                    NSPredicate(format: "identifier BEGINSWITH 'inbox-row-'")).firstMatch.frame
+                repeats = now == last ? repeats + 1 : 0
+                last = now
+                return repeats >= 3
+            }
+        }
+        XCTAssertTrue(row.holds(NSPredicate(format: "hittable == true"), within: 5), "\(threadID) isn't in the inbox")
+        return row
+    }
+
+    /// `element` comes to show these pictures and no other, each 40 points across; or shows them already, `atOnce`.
+    @MainActor
+    private func check(
+        _ element: XCUIElement, shows pictures: [String], _ what: String, atOnce: Bool = false
+    ) {
+        func shown() -> [String: Int] {
+            Dictionary(uniqueKeysWithValues: [Self.photo, Self.icon, Self.initials].map {
+                ($0, avatars($0, in: element).count)
+            }).filter { $0.value > 0 }
+        }
+        let expected = Dictionary(grouping: pictures) { $0 }.mapValues(\.count)
+        XCTAssertTrue(eventually(within: atOnce ? 0 : 10) { shown() == expected }, "\(what) shows \(shown()), not \(expected)")
+        for picture in expected.keys {
+            XCTAssertEqual(avatars(picture, in: element).firstMatch.frame.width, 40, accuracy: 0.5, what)
+        }
+    }
+
+    /// Opens the thread, checks its messages' pictures and goes back.
+    @MainActor
+    private func open(_ conversation: Conversation, in app: XCUIApplication, atOnce: Bool = false) {
+        // Near its top, since the search bar takes taps over the lower part of the last row.
+        reveal(conversation.id, in: app).coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.2)).tap()
+        let thread = app.descendants(matching: .any)["thread-\(conversation.id)"]
+        XCTAssertTrue(thread.appears(within: 10), "\(conversation.id) didn't open")
+        check(thread, shows: conversation.messages, "\(conversation.id), open", atOnce: atOnce)
+        attach(app, named: "walk-\(conversation.id)")
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5), "No back button")
+        back.tap()
+        XCTAssertTrue(row(conversation.id, in: app).appears(within: 5), "The inbox didn't come back")
+    }
+
+    /// Searches for a word several of the mails hold, checks these results' pictures, and closes the search.
+    @MainActor
+    private func search(in app: XCUIApplication, shows pictures: [String: String]) {
         let field = app.searchFields.firstMatch
-        if !field.exists { app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch.tap() }
+        let search = app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch
+        XCTAssertTrue(eventually(within: 10) { field.exists || search.exists }, "No search in the inbox")
+        if search.exists { search.tap() } else { field.tap() }
         XCTAssertTrue(field.appears(within: 5), "No native search field")
-        field.tap()
-        field.typeText("hollow")
-        let result = app.descendants(matching: .any)["search-row-t-news"]
-        XCTAssertTrue(result.appears(within: 15), "The search found nothing")
-        XCTAssertTrue(avatars("sender-domain-icon", in: result).firstMatch.appears(within: 5), "The result shows no icon")
-        attach(app, named: "domain-icon-search")
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "Search didn't open the keyboard")
+        field.typeText("the")
+        for (id, picture) in pictures {
+            let result = app.descendants(matching: .any)["search-row-\(id)"]
+            XCTAssertTrue(result.appears(within: 15), "The search didn't find \(id)")
+            check(result, shows: [picture], "\(id), found")
+        }
+        attach(app, named: "walk-search")
+        let close = app.buttons["close"]
+        XCTAssertTrue(close.holds(NSPredicate(format: "hittable == true"), within: 5), "No search close button")
+        close.tap()
+        XCTAssertTrue(close.disappears(within: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 5))
     }
 
-    /// Mail from a company's subdomain, which has no icon of its own, shows the main domain's once opened, in the thread
-    /// and on its row (decision 0109).
+    /// The URLs the app asked for an icon since its launch, as `FakeIconRequestsLabel` lists them, once the list has
+    /// stood still for a second: it is read four times in that.
     @MainActor
-    func testACompanysSubdomainShowsTheMainDomainsIcon() {
-        let app = SharedApp.start(auth: "signed-in", gmail: "company-subdomain")
-        let row = app.descendants(matching: .any)["inbox-row-t-fernway"]
-        XCTAssertTrue(row.appears(within: 15), "The subdomain's mail didn't appear")
-        XCTAssertEqual(avatars("sender-domain-icon", in: row).count, 0, "The icon shows before the mail is opened")
-        openAndGoBack("t-fernway", avatar: "sender-domain-icon", in: app)
-        XCTAssertTrue(avatars("sender-domain-icon", in: row).firstMatch.appears(within: 10), "The row shows no icon")
-        XCTAssertEqual(avatars("sender-avatar", in: row).count, 0)
-        attach(app, named: "domain-icon-subdomain-inbox")
+    private func iconRequests(in app: XCUIApplication) -> String {
+        let label = app.descendants(matching: .any)["fake-icon-requests"]
+        var last = label.label, since = Date()
+        _ = eventually(within: 10) {
+            let now = label.label
+            if now != last { (last, since) = (now, Date()) }
+            return Date().timeIntervalSince(since) >= 1
+        }
+        return last
     }
 
     /// The newsletter's sender is a contact with a photo, but Contacts was never asked: its row shows the company's icon
@@ -255,18 +373,6 @@ final class AvatarTests: XCTestCase {
     @MainActor
     private func avatars(_ id: String, in element: XCUIElement) -> XCUIElementQuery {
         element.descendants(matching: .any).matching(identifier: id)
-    }
-
-    /// The row holds one avatar, 40 points across, and is read without the avatar's initials.
-    @MainActor
-    private func checkAvatar(in rowID: String, of app: XCUIApplication) {
-        let row = app.descendants(matching: .any)[rowID]
-        XCTAssertTrue(row.appears(within: 15), "\(rowID) didn't appear")
-        let avatars = row.descendants(matching: .any).matching(identifier: "sender-avatar")
-        XCTAssertEqual(avatars.count, 1, "\(rowID) has no avatar")
-        XCTAssertEqual(avatars.firstMatch.frame.width, 40, accuracy: 0.5)
-        XCTAssertTrue(row.label.hasPrefix("Cleo Marsh"), "Got: \(row.label)")
-        XCTAssertFalse(row.label.contains("CM"), "The row reads the avatar's initials: \(row.label)")
     }
 
     @MainActor

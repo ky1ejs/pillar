@@ -213,4 +213,22 @@ struct FakeGmailAttachmentsLabel: View {
         }
     }
 }
+
+/// The element the UI tests read the requests for companies' icons from: its label is `icons=` and each URL asked for
+/// since launch, in order, joined by spaces (`FakeDomainIconTransport.requests`). Read every quarter second, since the
+/// transport isn't observable.
+struct FakeIconRequestsLabel: View {
+    static let id = "fake-icon-requests"
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            Text("icons=" + FakeDomainIconTransport.requests.joined(separator: " "))
+                .font(.system(size: 1))
+                .foregroundStyle(.clear)
+                .lineLimit(1)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier(Self.id)
+        }
+    }
+}
 #endif

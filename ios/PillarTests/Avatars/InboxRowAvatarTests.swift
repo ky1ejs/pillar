@@ -216,8 +216,10 @@ struct InboxRowAvatarTests {
     }
 }
 
-/// The inbox row as it was before it had an avatar, to compare heights with.
-private struct RowWithoutAvatar: View {
+/// The inbox row as it was before it had an avatar, to compare heights with, but with its count and date on one line, as
+/// decision 0098 has them. They wrapped at the largest text sizes, and a date of an earlier year is a long one, so with
+/// them wrapping the heights would stop matching at New Year.
+struct RowWithoutAvatar: View {
     let thread: InboxThread
 
     var body: some View {
@@ -238,9 +240,11 @@ private struct RowWithoutAvatar: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(thread.senderNames.joined(separator: ", ")).fontWeight(.semibold).lineLimit(1)
-                    if thread.messageCount > 1 { Text("\(thread.messageCount)").font(.footnote) }
+                    if thread.messageCount > 1 {
+                        Text("\(thread.messageCount)").font(.footnote).lineLimit(1).minimumScaleFactor(0.4)
+                    }
                     Spacer()
-                    Text(MessageText.listDate(thread.lastMessageDate)).font(.footnote)
+                    Text(MessageText.listDate(thread.lastMessageDate)).font(.footnote).lineLimit(1).minimumScaleFactor(0.4)
                 }
                 Text(thread.subject).font(.subheadline).fontWeight(.semibold).lineLimit(1)
             }

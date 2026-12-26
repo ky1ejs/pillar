@@ -26,8 +26,9 @@ import Synchronization
 ///   compose bar's truncation.
 /// - `recipients`: as `fixture`, plus three inbox threads from people compose's recipient suggestions find by "may":
 ///   two named Maya Chen, at `maya@example.com` and `mchen@studio.example.com`, and May Patel at `may@example.com`.
-/// - `company-subdomain`: as `fixture`, plus verified mail from a company's subdomain, `news.fernway.example`. Only its
-///   main domain has an icon in the fake-data mode (decision 0109).
+/// - `avatars`: as `fixture`, plus the senders it lacks for the avatars: verified mail from a company's subdomain,
+///   `news.fernway.example`, of which only the main domain has an icon in the fake-data mode (decision 0109); verified
+///   mail from a shared mailbox; and a thread with Maya, a contact with a photo, that the account wrote in last.
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
@@ -59,7 +60,7 @@ final class FakeGmailServer: Sendable {
         case longAddress = "long-address"
         case scrolling
         case recipients
-        case companySubdomain = "company-subdomain"
+        case avatars
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
         case reorderingHeld = "reordering-held"
@@ -345,12 +346,26 @@ final class FakeGmailServer: Sendable {
              plain: "Next month's book is on the shelf by the door."),
     ]
 
-    /// `company-subdomain` mode's mail, which Gmail verified.
-    private static let subdomainMail = Mail(
-        id: "m-fernway-1", thread: "t-fernway", minutesAgo: 60, from: "Fernway Outfitters <hello@news.fernway.example>",
-        to: "Sam Tester <sam@example.com>", subject: "Your boots are on their way", labels: ["INBOX"],
-        plain: "Your walking boots left our workshop this morning. They should reach you on Tuesday.",
-        authenticationResults: "mx.google.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=news.fernway.example")
+    /// `avatars` mode's mail beside the fixture's. Gmail verified the company's and the shared mailbox's. The latter's
+    /// domain is a made-up one below a listed domain, so the address is nobody's.
+    private static let avatarMail: [Mail] = [
+        Mail(id: "m-fernway-1", thread: "t-fernway", minutesAgo: 60,
+             from: "Fernway Outfitters <hello@news.fernway.example>",
+             to: "Sam Tester <sam@example.com>", subject: "Your boots are on their way", labels: ["INBOX"],
+             plain: "Your walking boots left our workshop this morning. They should reach you on Tuesday.",
+             authenticationResults:
+                "mx.google.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=news.fernway.example"),
+        Mail(id: "m-shared-1", thread: "t-shared", minutesAgo: 60 * 8, from: "Noor Haddad <noor@example.gmail.com>",
+             to: "Sam Tester <sam@example.com>", subject: "Spare bicycle", labels: ["INBOX"],
+             plain: "Do you still have the spare bicycle?",
+             authenticationResults: "mx.google.com; dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=example.gmail.com"),
+        Mail(id: "m-picnic-1", thread: "t-picnic", minutesAgo: 50, from: "Maya Chen <maya@example.com>",
+             to: "Sam Tester <sam@example.com>", subject: "Picnic by the river", labels: ["INBOX"],
+             plain: "Shall we meet at the bridge on Sunday?"),
+        Mail(id: "m-picnic-2", thread: "t-picnic", minutesAgo: 40, from: "Sam Tester <sam@example.com>",
+             to: "Maya Chen <maya@example.com>", subject: "Re: Picnic by the river", labels: ["SENT"],
+             plain: "Yes, and I will bring sandwiches."),
+    ]
 
     /// Enough plain-text mail to flick the inbox without hitting either end.
     private static let scrollingMailbox: [Mail] = (1...60).map { number in
@@ -385,7 +400,7 @@ final class FakeGmailServer: Sendable {
         case .fixture, .inheritedSenderName, .longAddress, .held, .historyFailureHeld, .snoozeMutationHeld: return Self.mailbox + sentMail
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .recipients: return Self.mailbox + Self.recipientMail + sentMail
-        case .companySubdomain: return Self.mailbox + [Self.subdomainMail] + sentMail
+        case .avatars: return Self.mailbox + Self.avatarMail + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }
