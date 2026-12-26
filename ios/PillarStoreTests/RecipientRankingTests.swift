@@ -107,6 +107,22 @@ struct RecipientRankingTests {
             == ["milo@example.com", "mara@example.com", "mabel@example.com", "mina@example.com"])
     }
 
+    /// A draft from the primary address wasn't sent, so its To and Cc aren't emailed; once Gmail sends it, taking
+    /// `DRAFT` off and putting `SENT` on, they are.
+    @Test func aDraftIsNotASendUntilItIsSent() async throws {
+        let store = try Self.store([
+            Self.message("d1", minutes: 1, from: Self.me, to: [Self.mara], cc: [Self.mina], labels: [Label.draftID]),
+            Self.message("m2", minutes: 20, from: Self.milo),
+        ])
+        #expect(try await Self.addresses(store, "m")
+            == ["milo@example.com", "mara@example.com", "mina@example.com"])
+        try store.apply(SyncBatch(labelChanges: [
+            LabelChange(messageID: "d1", added: [Label.sentID], removed: [Label.draftID]),
+        ]))
+        #expect(try await Self.addresses(store, "m")
+            == ["mara@example.com", "mina@example.com", "milo@example.com"])
+    }
+
     /// Being the sender or the Reply-To of sent mail isn't being emailed, and nor is being in the To of mail
     /// received.
     @Test func onlyToAndCcOfSentMailCount() async throws {
@@ -260,14 +276,18 @@ struct RecipientRankingTests {
 
     /// The ranking's one row per address, kept by triggers, always equals what the index's rows give when worked
     /// out from scratch (`recipientSummaries`, decision 0093's query), through every kind of write: new mail, a
-    /// message written again with other people, a relabel, a send-as change, and deletes.
+    /// message written again with other people, a draft sent, a relabel, a send-as change, and deletes.
     @Test func theRankingAlwaysMatchesTheIndexsRows() throws {
         let store = try Self.store([
             Self.sent("s1", minutes: 1, to: [Self.mara, Self.milo], cc: [Self.mara]),
             Self.sent("s2", minutes: 2, to: [Self.mara]),
             Self.message("m3", minutes: 3, from: Self.milo, cc: [Self.mina], replyTo: [Self.mabel]),
             Self.message("a4", minutes: 4, from: Self.pendingAlias, to: [Self.mabel]),
+            Self.message("d5", minutes: 5, from: Self.me, to: [Self.mina], labels: [Label.draftID]),
         ])
+        try Self.expectRankingMatchesRows(store)
+        // The draft sent, written again with `SENT` in place of `DRAFT`.
+        try store.apply(SyncBatch(messages: [Self.sent("d5", minutes: 5, to: [Self.mina])]))
         try Self.expectRankingMatchesRows(store)
         // s2 written again, now to Milo.
         try store.apply(SyncBatch(messages: [Self.sent("s2", minutes: 2, to: [Self.milo], cc: [Self.mina])]))

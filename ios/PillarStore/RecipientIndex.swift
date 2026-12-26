@@ -12,14 +12,10 @@ import GRDB
 /// on a word of a name is an FTS5 prefix query. A prefix match on the address or the domain is a range over the
 /// `(address, internalDate)` or `(domain)` index.
 ///
-/// What a suggestion's ranking needs is worked out from those rows by one query, grouped by address:
-/// - the newest non-empty name: the name of the newest row with one;
-/// - the mail the account sent naming it in To or Cc, and the newest of those: the rows in `to` or `cc` whose message
-///   has the `SENT` label or was sent from a sendable address (`MailStore.fetchSendableAddresses`'s rule),
-///   counted by message;
-/// - the newest stored mail naming it at all: the newest row's date.
-/// Whether mail was sent is read from the message's labels and the send-as table when the query runs, so a
-/// relabel, or a new send-as listing, needs no write here.
+/// What a suggestion's ranking reads is not worked out from these rows when the lookup runs, as decision 0093 first
+/// planned: each row's `isSend` and the per-address `recipientPerson` and `recipientPersonName` tables hold it, kept
+/// by triggers, so a relabel of `SENT` or `DRAFT`, or a change of the sendable addresses, writes the rows whose
+/// answer changes (the "Ranking" extension below, decision 0103).
 ///
 /// `MailStore.apply` rewrites a message's rows in the transaction that writes the message; a message's rows go with
 /// it by the foreign key's cascade, and the trigger takes their names out of `recipientName`. Mail stored before the
@@ -172,9 +168,10 @@ enum RecipientIndex {
 /// `Schema.recipientRanking`, decision 0103), so a lookup ranks the matching addresses without reading their rows.
 ///
 /// - `recipientAddress.isSend` is 1 on the row that counts a message as a send to its address: a `to` or `cc` row
-///   whose message has the `SENT` label or is from a sendable address (the primary address or an accepted alias,
-///   `MailStore.fetchSendableAddresses`'s rule, compared without case), and of a message naming the address in both
-///   To and Cc only the first row. `sendSQL` is that rule, the one place it is written.
+///   whose message has no `DRAFT` label, since a draft wasn't sent, and has the `SENT` label or is from a sendable
+///   address (the primary address or an accepted alias, `MailStore.fetchSendableAddresses`'s rule, compared without
+///   case), and of a message naming the address in both To and Cc only the first row. `sendSQL` is that rule, the one
+///   place it is written.
 /// - `recipientPerson` holds each address once: its domain, how many index rows name it, how many messages sent to
 ///   it (`sentCount`, the rows with `isSend`), the newest of those (`lastSent`) and the newest message naming it at
 ///   all (`lastSeen`). An address with no row left has no person.
@@ -183,9 +180,10 @@ enum RecipientIndex {
 ///
 /// Triggers keep them in step with every write of the index: a row's insert counts it and works out its `isSend`, a
 /// change of `isSend` moves the address's sends, and a delete, by `apply`'s rewrite of a message or by the cascade
-/// of a deleted message, takes it out. A `SENT` label added or removed works out its message's rows again; a change
-/// of the sendable addresses works out every row again (`MailStore.replaceSendAs`, `resyncSends`). Rows stored before
-/// the migration are ranked after launch, all at once, by `rebuildRanking`, which the migration records as owed.
+/// of a deleted message, takes it out. A `SENT` or `DRAFT` label added or removed works out its message's rows
+/// again; a change of the sendable addresses works out every row again (`MailStore.replaceSendAs`, `resyncSends`).
+/// Rows stored before the migration are ranked after launch, all at once, by `rebuildRanking`, which the migration
+/// records as owed.
 extension RecipientIndex {
     static let personTable = "recipientPerson"
     static let personNameTable = "recipientPersonName"
@@ -198,6 +196,8 @@ extension RecipientIndex {
     static func sendSQL(_ row: String) -> String {
         """
         CASE WHEN \(row).role IN ('to', 'cc')
+          AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) d
+                          WHERE d.messageId = \(row).messageId AND d.labelId = '\(Label.draftID)')
           AND (EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) l
                        WHERE l.messageId = \(row).messageId AND l.labelId = '\(Label.sentID)')
                OR (SELECT lower(m.fromAddress) FROM \(Schema.Table.message) m WHERE m.id = \(row).messageId)
@@ -282,13 +282,13 @@ extension RecipientIndex {
                 AND rowCount <= 0;
             END;
 
-            CREATE TRIGGER \(Schema.Table.messageLabel)_sent_insert AFTER INSERT ON \(Schema.Table.messageLabel)
-            WHEN new.labelId = '\(Label.sentID)'
+            CREATE TRIGGER \(Schema.Table.messageLabel)_send_insert AFTER INSERT ON \(Schema.Table.messageLabel)
+            WHEN new.labelId IN ('\(Label.sentID)', '\(Label.draftID)')
             BEGIN
               \(resyncSQL(messageID: "new.messageId"));
             END;
-            CREATE TRIGGER \(Schema.Table.messageLabel)_sent_delete AFTER DELETE ON \(Schema.Table.messageLabel)
-            WHEN old.labelId = '\(Label.sentID)'
+            CREATE TRIGGER \(Schema.Table.messageLabel)_send_delete AFTER DELETE ON \(Schema.Table.messageLabel)
+            WHEN old.labelId IN ('\(Label.sentID)', '\(Label.draftID)')
             BEGIN
               \(resyncSQL(messageID: "old.messageId"));
             END;

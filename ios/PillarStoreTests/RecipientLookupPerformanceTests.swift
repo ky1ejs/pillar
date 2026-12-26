@@ -139,7 +139,8 @@ private struct ExpectedRanking {
 
     init(_ messages: [Message], own: String) {
         for message in messages {
-            let isSent = message.labelIDs.contains(Label.sentID) || message.headers.from.address.lowercased() == own
+            let isSent = !message.labelIDs.contains(Label.draftID)
+                && (message.labelIDs.contains(Label.sentID) || message.headers.from.address.lowercased() == own)
             for (role, addresses) in [
                 ("from", [message.headers.from]), ("to", message.headers.to), ("cc", message.headers.cc),
                 ("replyTo", message.headers.replyTo),
