@@ -371,7 +371,7 @@ enum Schema {
         }
 
         migrator.registerMigration(senderDomains) { db in
-            // Whether Gmail found a DMARC pass for the message's From domain (`DMARCVerdict`, decision 0097). Null for
+            // Whether Gmail found a DMARC pass for the message's From domain (`DMARCVerdict`, decision 0099). Null for
             // mail stored before this, whose header `ThreadFetcher.fetchMissingVerdicts` asks for as its thread opens.
             try db.alter(table: Table.message) { t in
                 t.add(column: "dmarcVerdict", .text)

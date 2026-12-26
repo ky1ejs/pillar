@@ -1,7 +1,7 @@
 import Foundation
 import PillarStore
 
-/// Reads Gmail's DMARC result from a message's `Authentication-Results` headers (RFC 8601, decision 0097).
+/// Reads Gmail's DMARC result from a message's `Authentication-Results` headers (RFC 8601, decision 0099).
 ///
 /// Anyone can write such a header into the mail they send, so only Gmail's own counts: the first one whose
 /// authserv-id is `mx.google.com`. A receiving server puts its header at the top of the message (RFC 8601 section

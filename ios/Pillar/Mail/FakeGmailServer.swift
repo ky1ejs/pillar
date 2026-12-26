@@ -244,7 +244,7 @@ final class FakeGmailServer: Sendable {
              html: "<div><p>Count me in.</p><p>I&#39;ll book a table for <b>three</b> at 12:15.</p></div>"),
         // An HTML newsletter (FR-25, FR-26): its tracking pixel, declared 1 by 1, and its remote stylesheet must
         // never load, and its script must never run, so the thread reads the same with or without them. Gmail verified
-        // this company sender (decision 0097); the receipt's fails, and the garden club's carries no result.
+        // this company sender (decision 0099); the receipt's fails, and the garden club's carries no result.
         Mail(id: "m-news-1", thread: "t-news", minutesAgo: 60 * 5,
              from: "Hollow Lane Gazette <news@gazette.example.com>",
              to: "sam@example.com", subject: "This week on Hollow Lane",

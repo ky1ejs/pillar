@@ -31,7 +31,7 @@ public struct EmailAddress: Sendable, Hashable, Codable {
     }
 }
 
-/// Whether Gmail found that a message really came from the domain of its From address (decision 0097). It only gates
+/// Whether Gmail found that a message really came from the domain of its From address (decision 0099). It only gates
 /// the domain icon: it is never shown, and never a reason to warn.
 public enum DMARCVerdict: String, Sendable {
     /// Gmail's own header says `dmarc=pass` for the From address's domain.

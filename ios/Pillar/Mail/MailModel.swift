@@ -50,7 +50,7 @@ protocol ThreadFetching: Sendable {
     /// Fetches the thread whole and stores it: a search result out of the inbox (decision 0070). Throws
     /// `GmailError.notFound` when Gmail no longer has the thread, after deleting the stored copy.
     func fetch(threadID: String) async throws
-    /// Fetches and stores the DMARC verdicts of the thread's messages stored without one (decision 0097).
+    /// Fetches and stores the DMARC verdicts of the thread's messages stored without one (decision 0099).
     func fetchMissingVerdicts(threadID: String) async throws
 }
 
@@ -495,7 +495,7 @@ final class ThreadModel {
     }
 
     /// As the thread view appears: gets Gmail's DMARC result for the thread's messages stored before the app read it
-    /// (decision 0097). A failure, such as no connection, changes nothing on screen; the next open asks again.
+    /// (decision 0099). A failure, such as no connection, changes nothing on screen; the next open asks again.
     func fetchMissingVerdicts() async {
         guard let verdictFetcher else { return }
         let threadID = threadID
@@ -515,7 +515,7 @@ final class ThreadModel {
         messages.filter { $0.message.dmarcVerdict == .pass }.map(\.id)
     }
 
-    /// Records the company domains of `messageIDs`, which the thread view has on screen, as opened (decision 0097).
+    /// Records the company domains of `messageIDs`, which the thread view has on screen, as opened (decision 0099).
     func recordOpenedDomains(of messageIDs: [String]) async {
         guard !messageIDs.isEmpty, let sharedMailboxes else { return }
         let store = store

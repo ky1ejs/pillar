@@ -1014,7 +1014,7 @@ public final class MailStore: Sendable {
 
     /// Records, as opened on `date`, the From domain of each of `messageIDs` that its thread shows, that Gmail found
     /// a DMARC pass for, that the account didn't send, and whose domain `isShared` doesn't call a shared mailbox's
-    /// (decision 0097). A domain keeps the date it was first opened. Call it only when the user has opened the
+    /// (decision 0099). A domain keeps the date it was first opened. Call it only when the user has opened the
     /// messages. It reads them in the transaction that writes, so an open that finishes after sign-out has erased the
     /// store records nothing.
     ///

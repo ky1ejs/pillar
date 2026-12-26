@@ -7,7 +7,7 @@ import Testing
 import UIKit
 @testable import Pillar
 
-/// The bundled list of domains where anyone can have an address (decision 0097).
+/// The bundled list of domains where anyone can have an address (decision 0099).
 struct SharedMailboxDomainsTests {
     @Test func aListedDomainMatchesInAnyCaseWithATrailingDotAndBySubdomain() {
         let list = SharedMailboxDomains(text: """
@@ -39,7 +39,7 @@ struct SharedMailboxDomainsTests {
     }
 }
 
-/// Opening mail records its verified company domain, and nothing else does (decision 0097), on the fake-data mode's
+/// Opening mail records its verified company domain, and nothing else does (decision 0099), on the fake-data mode's
 /// Gmail: the newsletter passes, the receipt fails and the garden club's mail has no result. In `MailModelTests`,
 /// which runs alone, since these switch the fake's one mode for the whole process.
 extension MailModelTests {

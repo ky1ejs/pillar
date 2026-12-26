@@ -1,7 +1,7 @@
 import Foundation
 
 /// The domains where anyone can have an address, from `SharedMailboxDomains.txt` beside this file, so mail from one
-/// says nothing about a company (decision 0097). The file is read as `TrackerHosts.txt` is, and a domain on it covers
+/// says nothing about a company (decision 0099). The file is read as `TrackerHosts.txt` is, and a domain on it covers
 /// its subdomains too, since some of these services give each user one.
 struct SharedMailboxDomains: Sendable {
     private let list: TrackerHosts

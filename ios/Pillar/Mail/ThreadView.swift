@@ -152,7 +152,7 @@ struct ThreadView: View {
             await model.fetchIfOutOfInbox()
             await model.fetchMissingVerdicts()
         }
-        // An open is what puts a company's domain on the list of opened ones (decision 0097), and nothing else is. It
+        // An open is what puts a company's domain on the list of opened ones (decision 0099), and nothing else is. It
         // runs again when a message or its verdict arrives while the thread is up.
         .task(id: openedMessageIDs) { await model.recordOpenedDomains(of: openedMessageIDs) }
         .sheet(item: $snoozePicker, onDismiss: { snoozePickerCoversMail = false }) { request in

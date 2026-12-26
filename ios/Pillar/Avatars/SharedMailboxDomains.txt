@@ -1,4 +1,4 @@
-# Domains where anyone can have an address (decision 0097), one per line. Mail from one of these, or from a subdomain
+# Domains where anyone can have an address (decision 0099), one per line. Mail from one of these, or from a subdomain
 # of one, never counts as mail from a company, so its domain is never recorded as opened.
 
 # Google

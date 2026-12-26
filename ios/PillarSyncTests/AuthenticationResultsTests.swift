@@ -4,7 +4,7 @@ import PillarStore
 import Testing
 @testable import PillarSync
 
-/// Gmail's DMARC result, read from a message's `Authentication-Results` headers (decision 0097). Every domain is made
+/// Gmail's DMARC result, read from a message's `Authentication-Results` headers (decision 0099). Every domain is made
 /// up, under example.com and example.net.
 struct AuthenticationResultsTests {
     private static let news = EmailAddress(name: "Gazette", address: "news@gazette.example.com")
@@ -129,7 +129,7 @@ struct AuthenticationResultsTests {
     }
 }
 
-/// The verdict of mail stored before the app read it, asked for as its thread opens (decision 0097).
+/// The verdict of mail stored before the app read it, asked for as its thread opens (decision 0099).
 @Suite(.timeLimit(.minutes(1)))
 struct MissingVerdictTests {
     private static let pass = "mx.google.com; dmarc=pass header.from=gazette.example.com"

@@ -1,4 +1,4 @@
-# 0097. A domain is eligible for an icon only once a mail from it that Gmail verified has been opened
+# 0099. A domain is eligible for an icon only once a mail from it that Gmail verified has been opened
 
 - **Date:** 2026-12-25
 - **Source:** PILLAR-241 (goal: sender avatars), the first part of the safeguards in PILLAR-D96, answer A.
