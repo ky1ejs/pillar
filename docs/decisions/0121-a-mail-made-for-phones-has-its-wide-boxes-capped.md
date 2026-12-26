@@ -9,14 +9,13 @@
 
 - Only in a mail whose own last viewport asks for `width=device-width`. The viewport script (0073) notes that before it removes the mail's viewports.
 - Only a block, flex, grid or inline-block box in the flow that passes the page's right edge and is wider than the room its parent has. It gets a `max-width` of that room, as an inline `!important` rule. Tables, images and positioned boxes are never capped.
-- All or nothing. If the mail still doesn't fit, every cap is undone and the mail is zoomed out as 0060 says.
-
-A cap that made the mail fit stays, as it changes nothing once the view is wider than the box.
+- All or nothing. If the mail still doesn't fit, or a box that clips or scrolls now hides more than it did, every cap is undone and the mail is zoomed out as 0060 says.
+- Afresh at each measurement. A mail is measured when it is parsed, when its images have loaded and at each new width. Each time, the earlier caps are undone first, so the outcome depends only on the mail as it is then.
 
 **Reason.** A sender who asks for the device's width says the mail is laid out for it, so a wider box is a mistake or a fallback for another mail app, and its text can wrap. Undoing caps that don't help keeps 0060's reason not to force widths: a layout built on fixed widths is shown as its sender made it.
 
 **Not chosen.** Capping every mail: one that never says it is made for phones may depend on its fixed widths. Capping tables: 0060 rejected it. Keeping the layout viewport at the view's width while zooming: it would keep the layout for phones, but still in text too small to read.
 
-**Limits.** A mail made for phones with a fixed-width table wider than the screen is still zoomed out, and can still get its rules for wide screens.
+**Limits.** Some mails made for phones are still zoomed out, and can still get their rules for wide screens: one with a fixed-width table wider than the screen, and one with a too-wide box inside a table cell, even in a table of `width="100%"`. The cell grows to hold the box, so the box is never wider than its parent.
 
 **Reopen if.** Such a mail turns up, or a capped mail reads worse than it would zoomed out.

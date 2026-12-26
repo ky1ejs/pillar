@@ -62,6 +62,8 @@ final class AvatarTests: XCTestCase {
         ask.tap()
         XCTAssertTrue(ask.disappears(within: 5), "The row stayed once Contacts was allowed")
         XCTAssertFalse(app.descendants(matching: .any)["contact-photos-off"].exists)
+        // The system's close button, an X, rather than a word (PILLAR-101).
+        XCTAssertEqual(app.buttons["settings-close"].label, "Close")
         app.buttons["settings-close"].tap()
 
         checkPhoto(in: lunch)

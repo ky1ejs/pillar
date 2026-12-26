@@ -346,64 +346,84 @@ enum MailWidth {
     static let minimumZoom: CGFloat = 0.25
 
     /// The app's script, run in its own world: the page's content width and its layout viewport's width, in CSS
-    /// pixels, as `[content, viewport]`.
+    /// pixels, and how many boxes `capScript` has capped, as `[content, viewport, capped]`.
     static let script = """
         (() => {
           const root = Reflect.get(Document.prototype, 'documentElement', document);
-          if (!root) { return [0, 0]; }
-          return [Reflect.get(Element.prototype, 'scrollWidth', root), window.innerWidth];
+          if (!root) { return [0, 0, 0]; }
+          const capped = window[Symbol.for('\(capsNote)')] || [];
+          return [Reflect.get(Element.prototype, 'scrollWidth', root), window.innerWidth, capped.length];
         })()
         """
 
+    /// The symbol `capScript` keeps the boxes it has capped under, each with its sender's `style`.
+    private static let capsNote = "pillar.caps"
+
     /// The app's script, run in its own world at full size: in a mail whose own viewport asks for the device's width,
-    /// caps each block that is wider than the block it is in, and past the page's right edge, to that block's width,
-    /// and returns whether the mail then fits. If it still doesn't, every cap is undone, so the zoom works on the
-    /// sender's own layout. Tables, images and positioned boxes are never capped. A parent comes before its children,
-    /// so a box that was only as wide as its parent has already shrunk with it. Each cap makes WebKit lay the page out
-    /// again, so there are at most 100.
+    /// caps each block that is wider than the block it is in, and past the page's right edge, to that block's width.
+    /// It starts from the sender's own layout, with the caps of an earlier measurement undone, since images that have
+    /// loaded since can change what fits. If the mail still doesn't fit, or a box that clips or scrolls now hides
+    /// more than it did, every cap is undone, so the zoom works on the sender's own layout.
+    ///
+    /// Tables, images and positioned boxes are never capped. A parent comes before its children, so a box that was
+    /// only as wide as its parent has already shrunk with it. Each cap makes WebKit lay the page out again, so there
+    /// are at most 100.
     static let capScript = """
         (() => {
-          if (window[Symbol.for('\(MailHTML.deviceWidthNote)')] !== true) { return false; }
+          if (window[Symbol.for('\(MailHTML.deviceWidthNote)')] !== true) { return; }
           const root = Reflect.get(Document.prototype, 'documentElement', document);
           const body = Reflect.get(Document.prototype, 'body', document);
-          if (!root || !body) { return false; }
-          const fits = () => Reflect.get(Element.prototype, 'scrollWidth', root) <= window.innerWidth + 0.5;
-          if (fits()) { return true; }
+          if (!root || !body) { return; }
+          const caps = Symbol.for('\(capsNote)');
+          const undo = () => {
+            for (const [node, style] of window[caps] || []) {
+              if (style === null) {
+                Element.prototype.removeAttribute.call(node, 'style');
+              } else {
+                Element.prototype.setAttribute.call(node, 'style', style);
+              }
+            }
+            window[caps] = [];
+          };
+          undo();
+          const width = (node, key) => Reflect.get(Element.prototype, key, node);
+          const fits = () => width(root, 'scrollWidth') <= window.innerWidth + 0.5;
+          if (fits()) { return; }
+          const nodes = [body, ...Element.prototype.querySelectorAll.call(body, '*')]
+            .filter((node) => node instanceof HTMLElement);
+          // How much of its content's width each box that clips or scrolls hides. A box with no size shows nothing
+          // anyway, such as a hidden preheader, and one that ends its text in an ellipsis is made to be narrowed.
+          const hides = (node) => width(node, 'scrollWidth') - width(node, 'clientWidth');
+          const clipping = nodes.filter((node) => {
+            const style = getComputedStyle(node);
+            return style.overflowX !== 'visible' && style.textOverflow !== 'ellipsis'
+              && width(node, 'clientWidth') > 0 && width(node, 'clientHeight') > 0;
+          }).map((node) => [node, hides(node)]);
           const sum = (style, keys) => keys.reduce((total, key) => total + (parseFloat(style[key]) || 0), 0);
           const displays = ['block', 'flow-root', 'flex', 'grid', 'inline-block', 'inline-flex', 'inline-grid'];
           const replaced = ['IMG', 'VIDEO', 'AUDIO', 'CANVAS', 'OBJECT', 'EMBED', 'IFRAME', 'INPUT'];
-          const capped = [];
-          for (const node of Array.from(Element.prototype.querySelectorAll.call(body, '*'))) {
-            if (!(node instanceof HTMLElement)) { continue; }
+          for (const node of nodes) {
+            if (node === body) { continue; }
             const box = Element.prototype.getBoundingClientRect.call(node);
             if (box.right <= window.innerWidth + 0.5) { continue; }
             if (replaced.includes(Reflect.get(Element.prototype, 'tagName', node))) { continue; }
             const style = getComputedStyle(node);
             if (!displays.includes(style.display) || !['static', 'relative'].includes(style.position)) { continue; }
             const parent = Reflect.get(Node.prototype, 'parentElement', node);
-            const room = Reflect.get(Element.prototype, 'clientWidth', parent)
-              - sum(getComputedStyle(parent), ['paddingLeft', 'paddingRight']);
+            const room = width(parent, 'clientWidth') - sum(getComputedStyle(parent), ['paddingLeft', 'paddingRight']);
             // WebKit gives the right margin of a box wider than its parent as the negative that evens it out.
             const margins = ['marginLeft', 'marginRight']
               .reduce((total, key) => total + Math.max(0, parseFloat(style[key]) || 0), 0);
             if (box.width + margins <= room + 0.5) { continue; }
-            if (capped.length === 100) { break; }
+            if (window[caps].length === 100) { break; }
             // What a `max-width` leaves out, so the whole box fits, margins and all.
             const outside = margins + (style.boxSizing === 'border-box' ? 0
               : sum(style, ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']));
-            capped.push([node, Element.prototype.getAttribute.call(node, 'style')]);
+            window[caps].push([node, Element.prototype.getAttribute.call(node, 'style')]);
             Reflect.get(HTMLElement.prototype, 'style', node)
               .setProperty('max-width', 'calc(100% - ' + outside + 'px)', 'important');
           }
-          if (fits()) { return true; }
-          for (const [node, style] of capped) {
-            if (style === null) {
-              Element.prototype.removeAttribute.call(node, 'style');
-            } else {
-              Element.prototype.setAttribute.call(node, 'style', style);
-            }
-          }
-          return false;
+          if (!fits() || clipping.some(([node, before]) => hides(node) > before + 1)) { undo(); }
         })()
         """
 
@@ -663,7 +683,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             while zooms < 3 {
                 let value = try? await webView.evaluateJavaScript(MailWidth.script, in: nil, contentWorld: .defaultClient)
                 guard this == measurement else { return }
-                guard let widths = value as? [NSNumber], widths.count == 2 else { break }
+                guard let widths = value as? [NSNumber], widths.count == 3 else { break }
                 let viewport = widths[1].doubleValue
                 guard MailWidth.viewportMatches(viewport, at: webView.pageZoom, width: webView.bounds.width) else {
                     stale += 1
@@ -677,15 +697,16 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
                     continue
                 }
                 let zoom = MailWidth.zoom(content: widths[0].doubleValue, viewport: viewport, at: webView.pageZoom)
-                if zoom == webView.pageZoom { break }
-                if !capped, webView.pageZoom == 1 {
-                    // Too wide at full size: cap its boxes if it is made for the device's width, before any zoom.
+                // Too wide at full size, or capped by an earlier measurement: work its caps out afresh before any
+                // zoom, then read the widths again.
+                if !capped, webView.pageZoom == 1, zoom != 1 || widths[2].intValue > 0 {
                     capped = true
-                    let fits = try? await webView.evaluateJavaScript(
+                    _ = try? await webView.evaluateJavaScript(
                         MailWidth.capScript, in: nil, contentWorld: .defaultClient)
                     guard this == measurement else { return }
-                    if fits as? Bool == true { continue }
+                    continue
                 }
+                if zoom == webView.pageZoom { break }
                 webView.pageZoom = zoom
                 zooms += 1
             }
