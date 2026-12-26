@@ -4,10 +4,11 @@ import Foundation
 /// Bugger, set up to send each report to the mail service's `POST /v1/reports` (docs/service.md, "Bug reports").
 ///
 /// Reports are anonymous: Bugger's defaults name no reporter and no device identifier, and nothing here opts in.
-/// Speech input is off (no engine is passed, so Bugger asks for no microphone or speech recognition) and so is the
-/// photo library, so a report holds only the typed text, the app's own screenshot and Bugger's device details
-/// (OS, model, app version). No log provider is passed either, so Bugger collects no app logs and shows no logs
-/// section (decision 0091). Below the typed text the app adds its diagnostics (`DiagnosticsPacker`): whether
+/// A report holds the text the reporter typed or dictated, the app's own screenshot, any pictures they picked from
+/// their photo library, and Bugger's device details (OS, model, app version). `PillarApp` turns the picker and
+/// dictation on (decision 0097). Dictation is recognised on the device, and only its text is sent. Mail is blacked
+/// out in the app's own screenshot, never in a picked picture. No log provider is passed, so Bugger collects no app
+/// logs and shows no logs section (decision 0091). Below the reporter's text the app adds its diagnostics (`DiagnosticsPacker`): whether
 /// Google granted the Gmail scope and the last sync failure's error type, status and Gmail's reason codes, never
 /// mail and never Gmail's message text.
 enum BugReporting {
