@@ -137,7 +137,8 @@ struct LiveContacts: ContactsProviding {
 #if DEBUG
 /// Debug builds only: made-up Contacts on example.com, for the fake-data mode and every test, so nothing reads the
 /// simulator's real Contacts. `--pillar-fake-contacts=<mode>` picks the fake-data mode's: `not-asked` (the default;
-/// the prompt allows), `not-asked-denies` (the prompt denies), `allowed`, `limited` or `denied`.
+/// the prompt allows), `not-asked-denies` (the prompt denies), `not-asked-company` (the prompt
+/// allows, and the fake newsletter's sender is a contact with a photo), `allowed`, `limited` or `denied`.
 final class FakeContacts: ContactsProviding {
     static let argument = "--pillar-fake-contacts="
 
@@ -187,6 +188,10 @@ final class FakeContacts: ContactsProviding {
     @MainActor convenience init(arguments: [String]) {
         switch AppEnvironment.value(of: Self.argument, in: arguments) {
         case "not-asked-denies": self.init(answer: .denied)
+        case "not-asked-company":
+            self.init(people: Self.people + [
+                Person(name: "Hollow Lane Gazette", addresses: ["news@gazette.example.com"], photo: "contact-photo-maya"),
+            ])
         case "allowed": self.init(access: .allowed)
         case "limited": self.init(access: .limited)
         case "denied": self.init(access: .denied)

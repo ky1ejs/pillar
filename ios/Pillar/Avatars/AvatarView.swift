@@ -1,35 +1,51 @@
 import PillarStore
 import SwiftUI
 
-/// A sender's avatar: a circle with the photo of the iPhone contact who has their address, or their initials where
-/// there is none, 40 points across, or smaller where it is offered less room. It is hidden from accessibility, since
-/// what it stands beside names the sender.
+/// A sender's avatar: a circle with the photo of the iPhone contact who has their address, or else their company's icon,
+/// or else their initials, 40 points across, or smaller where it is offered less room. It is hidden from accessibility,
+/// since what it stands beside names the sender.
 struct AvatarView: View {
     nonisolated static let size: CGFloat = 40
 
-    /// Accessibility identifiers the UI tests find it by: with initials, and with a contact's photo.
+    /// Accessibility identifiers the UI tests find it by: with initials, with a contact's photo, and with a domain icon.
     static let id = "sender-avatar"
     static let photoID = "sender-contact-photo"
+    static let iconID = "sender-domain-icon"
 
     let sender: EmailAddress
+    /// The verdict on the message the avatar stands beside. Only a pass shows the domain's icon, so a forged address
+    /// doesn't (decision 0106).
+    var verdict = DMARCVerdict.unknown
 
     @Environment(\.contactPhotos) private var photos
     /// The photo the last lookup found, with its address, since a row can come to show another sender. It stays while
     /// it is looked up again, after a change in Contacts for one, and goes if there is none any more.
     @State private var found: (address: String, photo: UIImage)?
 
+    @Environment(\.domainIcons) private var icons
+    /// The icon as it was read from disk, with its domain, for the same reason. It is read under a photo too, so it is
+    /// there when the photo goes.
+    @State private var loaded: (domain: String, icon: UIImage)?
+
     private var photo: UIImage? {
         guard let photos, photos.access.canRead else { return nil }
         return found?.address == sender.address ? found?.photo : photos.photoInMemory(for: sender.address)
     }
 
+    private var domain: String? { verdict == .pass ? sender.domain : nil }
+
+    private var icon: UIImage? {
+        guard let domain else { return nil }
+        return loaded?.domain == domain ? loaded?.icon : icons?.iconInMemory(for: domain)
+    }
+
     var body: some View {
-        let photo = photo
+        let photo = photo, icon = icon
         Group {
-            if let photo { photoCircle(photo) } else { initialsCircle }
+            if let photo { photoCircle(photo) } else if let icon { iconCircle(icon) } else { initialsCircle }
         }
         .frame(maxWidth: Self.size, maxHeight: Self.size)
-        .accessibilityIdentifier(photo == nil ? Self.id : Self.photoID)
+        .accessibilityIdentifier(photo != nil ? Self.photoID : icon != nil ? Self.iconID : Self.id)
         .accessibilityHidden(true)
         // Looks again when the row shows another sender, or when Contacts or the access to it changes.
         .task(id: "\(sender.address) \(photos?.version ?? 0)") {
@@ -37,6 +53,13 @@ struct AvatarView: View {
             let photo = await photos?.photo(for: address)
             guard !Task.isCancelled else { return }
             found = photo.map { (address, $0) }
+        }
+        // Looks again when the row shows another sender, or an icon lands on disk or goes.
+        .task(id: "\(domain ?? "") \(icons?.version ?? 0)") {
+            let domain = domain
+            let icon = if let domain { await icons?.icon(for: domain) } else { UIImage?.none }
+            guard !Task.isCancelled else { return }
+            loaded = if let domain, let icon { (domain, icon) } else { nil }
         }
     }
 
@@ -46,6 +69,16 @@ struct AvatarView: View {
             .fill(Color(.systemGray5))
             .overlay { Image(uiImage: photo).resizable().scaledToFill() }
             .clipShape(Circle())
+    }
+
+    /// White in both appearances, since sites draw their icons for a light page. The edge keeps a white icon's circle
+    /// in view on a white row.
+    private func iconCircle(_ icon: UIImage) -> some View {
+        Circle()
+            .fill(.white)
+            .overlay { Image(uiImage: icon).resizable().scaledToFit() }
+            .clipShape(Circle())
+            .overlay { Circle().strokeBorder(.black.opacity(0.12), lineWidth: 0.5) }
     }
 
     private var initialsCircle: some View {

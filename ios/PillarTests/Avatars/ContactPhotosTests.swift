@@ -511,7 +511,7 @@ private struct PhasedView<Content: View>: View {
 }
 
 /// An allowed Contacts whose every photo read waits for `answer(_:)`, cancelled or not, as a read under way does.
-private final class HeldContacts: ContactsProviding {
+final class HeldContacts: ContactsProviding {
     private struct State {
         var access = ContactsAccess.allowed
         var reads = 0
@@ -567,7 +567,7 @@ private func wait(_ what: Comment, until condition: @MainActor () -> Bool) async
 }
 
 /// An image's pixels, to find a colour in.
-private struct Pixels {
+struct Pixels {
     let image: UIImage
     private let data: [UInt8]
     private let width: Int

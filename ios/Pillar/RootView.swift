@@ -133,6 +133,7 @@ struct MainView: View {
         }
         .environment(\.threadTriage, triage)
         .environment(\.contactPhotos, mail.contactPhotos)
+        .environment(\.domainIcons, mail.domainIcons)
         #if DEBUG
         .transformEnvironment(\.inboxSwipeFeedback) { feedback in
             if let swipeFeedback { feedback = swipeFeedback }

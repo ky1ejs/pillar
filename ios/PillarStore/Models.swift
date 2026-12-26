@@ -42,6 +42,12 @@ public enum DMARCVerdict: String, Sendable {
     case unknown
 }
 
+/// What a domain answered when asked for its icon (decision 0106). Kept until sign-out, so it is asked once.
+public enum DomainIconResult: String, Sendable {
+    case icon
+    case noIcon
+}
+
 /// The headers of a message the app shows or needs to reply.
 public struct MessageHeaders: Sendable, Hashable {
     public var subject: String
@@ -334,6 +340,8 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
     /// Whose avatar stands for the thread: the sender of its newest message the account didn't send, or of its
     /// newest message when the account sent them all (decision 0098).
     public var avatarSender: EmailAddress
+    /// The verdict on the message `avatarSender` comes from, which a domain icon needs to be a pass.
+    public var avatarVerdict: DMARCVerdict
     /// The `internalDate` of the thread's newest message. The inbox is sorted by it, newest first.
     public var lastMessageDate: Date
     public var messageCount: Int
@@ -345,13 +353,14 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
     public init(
         id: String, subject: String, snippet: String, senderNames: [String], lastMessageDate: Date,
         messageCount: Int, isUnread: Bool, visibleMessageIDs: Set<String> = [],
-        avatarSender: EmailAddress = EmailAddress(address: "")
+        avatarSender: EmailAddress = EmailAddress(address: ""), avatarVerdict: DMARCVerdict = .unknown
     ) {
         self.id = id
         self.subject = subject
         self.snippet = snippet
         self.senderNames = senderNames
         self.avatarSender = avatarSender
+        self.avatarVerdict = avatarVerdict
         self.lastMessageDate = lastMessageDate
         self.messageCount = messageCount
         self.visibleMessageIDs = visibleMessageIDs
@@ -379,7 +388,8 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
             id: id, subject: first.headers.subject, snippet: last.snippet, senderNames: senderNames,
             lastMessageDate: last.internalDate, messageCount: shown.count,
             isUnread: shown.contains { $0.labelIDs.contains(Label.unreadID) },
-            visibleMessageIDs: Set(shown.map(\.id)), avatarSender: (received ?? last).headers.from)
+            visibleMessageIDs: Set(shown.map(\.id)), avatarSender: (received ?? last).headers.from,
+            avatarVerdict: (received ?? last).dmarcVerdict)
     }
 }
 

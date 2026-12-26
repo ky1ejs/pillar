@@ -113,6 +113,130 @@ struct ThreadAvatarTests {
         #expect(with == max(without, AvatarView.size), "\(values)")
     }
 
+    // MARK: A domain icon
+
+    /// Three people at one company, in one opened thread: a message that passed DMARC, one that didn't and one whose
+    /// verdict is unknown. Only the first gets the domain's icon, in its circle, and it gets it while the thread is up,
+    /// once the site has answered. In a later launch the icon comes from disk with no request (decision 0106).
+    @Test func onlyAMessageThatPassedShowsItsDomainsIcon() async throws {
+        let store = try MailStore.inMemory()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ThreadIcon-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let verdicts = [DMARCVerdict.pass, .notPass, .unknown]
+        try store.apply(SyncBatch(messages: zip(Self.senders, verdicts).enumerated().map { index, message in
+            Message(
+                id: "m\(index)", threadID: "t", internalDate: Date(timeIntervalSince1970: 1_797_000_000 + Double(index)),
+                labelIDs: [PillarStore.Label.inboxID], snippet: "",
+                headers: MessageHeaders(subject: "Lunch", from: message.0, to: [Self.me]), dmarcVerdict: message.1)
+        }))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let sites = RecordingSites { _ in
+            for await _ in gate { break }
+            return .image(TestIcon.png(180, 180))
+        }
+        func icons() -> DomainIcons {
+            DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+                        folder: folder, isOnline: { true })
+        }
+        let iconColor = Color(TestIcon.color)
+        let colors = Self.senders.map { InitialsAvatar(sender: $0).color }
+
+        let first = try OpenThread(store: store, icons: icons())
+        defer { first.close() }
+        let before = try await first.image { _ in !sites.requests.isEmpty }
+        #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
+        #expect(try bounds(of: iconColor, in: before) == nil)
+        let circles = try colors.map { try #require(try bounds(of: $0, in: before), "A message shows no initials") }
+
+        release.yield()
+        let after = try await first.image { try bounds(of: iconColor, in: $0) != nil }
+        Attachment.record(try #require(after.pngData()), named: "thread-domain-icon.png")
+        let icon = try #require(try bounds(of: iconColor, in: after), "The open thread never showed the icon")
+        #expect(
+            abs(icon.midX - circles[0].midX) <= 1 && abs(icon.midY - circles[0].midY) <= 1
+                && abs(icon.width - circles[0].width) <= 2.5 && abs(icon.height - circles[0].height) <= 2.5,
+            "The icon \(icon) isn't in the initials' circle \(circles[0]), or shows beside another message")
+        #expect(try bounds(of: colors[0], in: after) == nil, "The passing message still shows initials")
+        #expect(try bounds(of: colors[1], in: after) == circles[1], "The message that didn't pass")
+        #expect(try bounds(of: colors[2], in: after) == circles[2], "The message with no verdict")
+
+        let relaunched = try OpenThread(store: store, icons: icons())
+        defer { relaunched.close() }
+        let again = try await relaunched.image { try bounds(of: iconColor, in: $0) != nil }
+        #expect(try bounds(of: iconColor, in: again) == icon)
+        #expect(sites.requests.count == 1)
+    }
+
+    /// A sender whose own domain passed puts a company's address inside theirs, with the character the store's row
+    /// joins its fields with. Neither their row nor their thread shows the company's icon.
+    @Test(arguments: ["x@example.com\u{1F}_@sender.example", "\"x@example.com\u{1F}\"@sender.example"])
+    func anAddressInsideAnAddressBorrowsNoIcon(address: String) async throws {
+        let store = try MailStore.inMemory()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "BorrowedIcon-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sender = EmailAddress(name: "Example", address: address)
+        func stored(_ id: String, from: EmailAddress) -> Message {
+            Message(id: id, threadID: id, internalDate: Date(timeIntervalSince1970: 1_797_000_000),
+                    labelIDs: [PillarStore.Label.inboxID], snippet: "",
+                    headers: MessageHeaders(subject: "Lunch", from: from, to: [Self.me]), dmarcVerdict: .pass)
+        }
+        try store.apply(SyncBatch(messages: [stored("real", from: Self.ada), stored("t", from: sender)]))
+        let sites = RecordingSites { $0.host() == "example.com" ? .image(TestIcon.png(180, 180)) : .missing }
+        let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+                                folder: folder, isOnline: { true })
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["real"], at: .now) { _ in false })
+        for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await icons.icon(for: "example.com") != nil)
+
+        func row(_ id: String) throws -> UIImage {
+            let thread = try #require(try store.threadRows(ids: [id]).first)
+            return try image(of: InboxRow(thread: thread).environment(\.domainIcons, icons), .large)
+        }
+        let iconColor = Color(TestIcon.color), initials = InitialsAvatar(sender: sender).color
+        #expect(try bounds(of: iconColor, in: row("real")) != nil)
+        #expect(try bounds(of: iconColor, in: row("t")) == nil, "The row shows the company's icon")
+
+        let thread = try OpenThread(store: store, icons: icons)
+        defer { thread.close() }
+        let opened = try await thread.image { _ in sites.urls.contains("https://sender.example/favicon.ico") }
+        #expect(try bounds(of: initials, in: opened) != nil)
+        #expect(try bounds(of: iconColor, in: opened) == nil, "The thread shows the company's icon")
+    }
+
+    /// `ThreadView` in a window, as the app shows it.
+    @MainActor
+    private final class OpenThread {
+        private let host: ImageHost
+
+        init(store: MailStore, icons: DomainIcons) throws {
+            host = try ImageHost()
+            let model = ThreadModel(
+                threadID: "t", store: store, attachments: FakeAttachmentCache(), domainIcons: icons)
+            host.window.rootViewController = UIHostingController(
+                rootView: NavigationStack { ThreadView(model: model) }
+                    .environment(\.scenePhase, .active).environment(\.domainIcons, icons))
+        }
+
+        func close() { host.close() }
+
+        /// The window as drawn once `accept` takes it, or after about 5 seconds.
+        func image(until accept: (UIImage) throws -> Bool) async throws -> UIImage {
+            let window = host.window
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2
+            format.preferredRange = .standard
+            var image = UIImage()
+            for _ in 0..<50 {
+                try await Task.sleep(for: .milliseconds(100))
+                image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                if try accept(image) { break }
+            }
+            return image
+        }
+    }
+
     private func image(of view: some View, _ size: DynamicTypeSize, width: CGFloat = 350) throws -> UIImage {
         let renderer = ImageRenderer(content: view.frame(width: width).environment(\.dynamicTypeSize, size))
         renderer.scale = 3
