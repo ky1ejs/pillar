@@ -424,7 +424,8 @@ private final class BodyListener: Sendable {
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
-                head.value.withLock { $0 = String(decoding: data ?? Data(), as: UTF8.self) }
+                // A connection can close with nothing sent, as when a proxy's challenge is refused.
+                if let data, !data.isEmpty { head.value.withLock { $0 = String(decoding: data, as: UTF8.self) } }
                 let answer = "HTTP/1.1 \(status)\r\n" + headers + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(answer.utf8) + body, completion: .contentProcessed { _ in
                     connection.cancel()
