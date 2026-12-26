@@ -32,8 +32,10 @@ struct MailtoLink: Equatable, Sendable {
         cc = recipients(fields["cc"] ?? [])
         bcc = recipients(fields["bcc"] ?? [])
         // One line: a line break can't be sent in a header (`MIMEBuildError.controlCharacterInHeader`).
-        subject = (fields["subject"]?.first ?? "")
-            .components(separatedBy: .controlCharacters.union(.newlines)).filter { !$0.isEmpty }.joined(separator: " ")
+        // Not `CharacterSet.controlCharacters`, which also holds the joiners in emoji and Persian text.
+        subject = (fields["subject"]?.first ?? "").unicodeScalars
+            .split { $0.properties.generalCategory == .control || CharacterSet.newlines.contains($0) }
+            .map { String($0) }.joined(separator: " ")
         body = (fields["body"] ?? []).joined(separator: "\n")
             .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     }

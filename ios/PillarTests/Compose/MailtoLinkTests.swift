@@ -31,6 +31,13 @@ struct MailtoLinkTests {
         #expect(try parse("mailto:?subject=Hi%0D%0ABcc:%20eve@example.com").subject == "Hi Bcc: eve@example.com")
     }
 
+    @Test func aSubjectKeepsItsJoiners() throws {
+        let subject = "\u{1F469}\u{200D}\u{1F4BB} \u{645}\u{6CC}\u{200C}\u{62E}\u{648}\u{627}\u{647}\u{645}"
+        let encoded = try #require(subject.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        let read = try parse("mailto:?subject=\(encoded)").subject
+        #expect(Array(read.unicodeScalars) == Array(subject.unicodeScalars))
+    }
+
     @Test func fieldsALinkMayNotSetAreDropped() throws {
         let draft = try parse("mailto:ada@example.com?from=eve@example.com&attach=/etc/hosts&in-reply-to=%3Ca@b%3E").draft
         #expect(draft == Draft(id: draft.id, to: "ada@example.com"))
