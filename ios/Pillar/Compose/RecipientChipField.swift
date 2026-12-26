@@ -45,7 +45,7 @@ struct RecipientChipField<Entry: View>: View {
             ? Theme.tintFill : chip.isAddress ? Theme.surface : Theme.error.opacity(0.12)
         return Button { tap(chip.id) } label: {
             let shape = typeSize.isAccessibilitySize ? AnyShape(.rect(cornerRadius: 12)) : AnyShape(.capsule)
-            Text(label)
+            Text(Self.shown(label))
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 .truncationMode(.middle)
                 .foregroundStyle(foreground)
@@ -66,6 +66,12 @@ struct RecipientChipField<Entry: View>: View {
         .accessibilityAction(named: "Remove") { model.removeChip(field, chip.id) }
         .accessibilityIdentifier(ID.chip(name.lowercased(), index))
         .redactedMail()
+    }
+
+    /// `label` as a chip shows it, with a zero-width space after its `@` and each `.`: a wrapped address breaks
+    /// there, rather than where the text system adds a hyphen the address doesn't have (`studio.exam-` / `ple.com`).
+    static func shown(_ label: String) -> String {
+        label.replacing("@", with: "@\u{200B}").replacing(".", with: ".\u{200B}")
     }
 }
 

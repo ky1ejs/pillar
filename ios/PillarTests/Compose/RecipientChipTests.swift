@@ -350,6 +350,18 @@ struct RecipientChipTests {
         try render(ComposeView(model: model, onClose: {}).environment(\.dynamicTypeSize, size))
     }
 
+    /// A wrapped address breaks after a `.`, with no hyphen added: at a width that fits `mchen@studio.exam-`, its chip
+    /// text draws as `mchen@studio.` over `example.com`.
+    @Test func aWrappedAddressShowsNoHyphenItDoesntHave() throws {
+        func image(_ text: String, width: CGFloat? = nil) throws -> UIImage {
+            try #require(ImageRenderer(content: Text(text).frame(width: width, alignment: .leading)
+                .environment(\.dynamicTypeSize, .accessibility3)).uiImage)
+        }
+        let width = try image("mchen@studio.exam-").size.width + 2
+        let shown = try image(RecipientChipField<EmptyView>.shown("mchen@studio.example.com"), width: width)
+        #expect(shown.pngData() == (try image("mchen@studio.\nexample.com", width: width)).pngData())
+    }
+
     /// The height of a 350-pt field holding one chip of `address`.
     private func height(of address: String, _ size: DynamicTypeSize) throws -> CGFloat {
         let model = try model()
