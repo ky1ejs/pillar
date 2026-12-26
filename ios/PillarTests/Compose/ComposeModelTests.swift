@@ -481,12 +481,16 @@ struct ComposeModelTests {
             textView, shouldChangeTextInRanges: [NSValue(range: textView.selectedRange)], replacementText: " "))
         #expect(separated == ["ada@example.com,", " "], "The space after the comma came against the stale address")
         textView.text = "ada@example.com"
+        // PILLAR-209: a paste, with the text it would leave, goes to the field as a list, not as typed separators.
+        var pasted: [String] = []
+        handler.onPasted = { pasted.append($0); return "" }
         #expect(!handler.textView(
             textView, shouldChangeTextInRanges: end, replacementText: ", bruno@example.com\ncleo@example.com\n"))
         #expect(textView.text == "")
         separated.removeFirst(2)
-        #expect(separated == ["ada@example.com, bruno@example.com, cleo@example.com"])
-        #expect(ComposeModel.entries(separated[0]) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
+        #expect(separated.isEmpty, "A paste went to the typed separators' hook")
+        #expect(pasted == ["ada@example.com, bruno@example.com, cleo@example.com"])
+        #expect(ComposeModel.entries(pasted[0]) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
         #expect(returns == 2)
         #expect(swiftUI.asked == ["b"], "SwiftUI's delegate heard of a separator")
         textView.text = "ada@example.com, bruno@example.com, cleo@example.com"
@@ -963,5 +967,129 @@ private final class RecordingTextViewDelegate: NSObject, UITextViewDelegate {
 
     func textViewDidChange(_ textView: UITextView) {
         changes += 1
+    }
+
+    // MARK: Pasted lists and duplicates (PILLAR-209)
+
+    /// Criterion 1: every separator and form, in order, with a name that holds a comma inside quotes.
+    @Test func aPastedListSplitsOnEverySeparatorAndReadsEveryForm() {
+        func parse(_ text: String) -> [String] {
+            ComposeModel.pastedRecipients(text).map { $0.text + ($0.name.map { " (\($0))" } ?? "") }
+        }
+        let three = ["a@example.com", "b@example.com", "c@example.com"]
+        #expect(parse("a@example.com, b@example.com, c@example.com") == three)
+        #expect(parse("a@example.com; b@example.com;c@example.com") == three)
+        #expect(parse("a@example.com b@example.com   c@example.com") == three)
+        #expect(parse("a@example.com\nb@example.com\r\nc@example.com\n") == three)
+        #expect(parse(" a@example.com ,;\n b@example.com\tc@example.com ") == three)
+        #expect(parse("Maya Chen <maya@example.com>") == ["maya@example.com (Maya Chen)"])
+        #expect(parse("\"Maya Chen\" <maya@example.com>") == ["maya@example.com (Maya Chen)"])
+        #expect(parse("\"Chen, Maya\" <maya@example.com>, b@example.com") == ["maya@example.com (Chen, Maya)", "b@example.com"])
+        #expect(parse("\"Chen; Maya Q.\" <maya@example.com>; Ada <ada@example.com>\nc@example.com")
+                == ["maya@example.com (Chen; Maya Q.)", "ada@example.com (Ada)", "c@example.com"])
+        #expect(parse("<maya@example.com> b@example.com") == ["maya@example.com", "b@example.com"])
+        #expect(parse("") == [])
+        #expect(parse(" ,; \n") == [])
+    }
+
+    /// Criterion 2: text that isn't an address is kept as pasted, and the entries around it are unharmed.
+    @Test func aPastedEntryThatIsNoAddressIsKeptAsPasted() {
+        func texts(_ text: String) -> [String] { ComposeModel.pastedRecipients(text).map(\.text) }
+        #expect(texts("a@example.com, not-an-address, b@example.com") == ["a@example.com", "not-an-address", "b@example.com"])
+        #expect(texts("Maya <maya-at-example>, b@example.com") == ["Maya <maya-at-example>", "b@example.com"])
+        #expect(texts("\"Chen, Maya\" <nope>") == ["\"Chen, Maya\" <nope>"])
+        #expect(texts("a@example.com <unclosed, b@example.com") == ["a@example.com", "<unclosed", "b@example.com"])
+        #expect(texts("\"open, b@example.com") == ["\"open", "b@example.com"])
+    }
+
+    @Test func aPastedListBecomesChipsInOrderWithItsNamesAndKeepsAMalformedEntryWithSendOff() throws {
+        let model = try model()
+        model.subject = "Hi"
+        model.setEntry(.to, "\"Chen, Maya\" <maya@example.com>, oops, may@example.com", pasted: true)
+        #expect(model.list(.to).chips.map(\.text) == ["maya@example.com", "oops", "may@example.com"])
+        #expect(model.list(.to).entry.isEmpty)
+        #expect(model.name(for: "maya@example.com") == "Chen, Maya")
+        #expect(model.chipLabel(model.list(.to).chips[0]) == "Chen, Maya")
+        #expect(model.invalidRecipients(.to) == ["oops"])
+        #expect(!model.canSend, "Send is on with a malformed entry")
+        #expect(model.notice == nil)
+        let bad = model.list(.to).chips[1].id
+        model.removeChip(.to, bad)
+        #expect(model.canSend)
+        #expect(model.to == "maya@example.com, may@example.com")
+    }
+
+    /// Criterion 3: no address twice, ignoring case, typed, picked or pasted, in a field or across fields.
+    @Test func noAddressIsInTheMailTwice() throws {
+        let model = try model()
+        // Typed, in the same field: the second one, in other case, isn't added.
+        model.setEntry(.to, "maya@example.com, ")
+        #expect(model.notice == nil)
+        model.setEntry(.to, "MAYA@example.com ")
+        #expect(model.list(.to).chips.map(\.text) == ["maya@example.com"])
+        #expect(model.notice == .init(field: .to, text: "MAYA@example.com is already in To"))
+        // The message goes when the entry next changes.
+        model.setEntry(.to, "m")
+        #expect(model.notice == nil)
+        model.setEntry(.to, "")
+        // Across fields: Cc refuses To's address, and says where it is.
+        model.setEntry(.cc, "Maya@Example.com,")
+        #expect(model.list(.cc).chips.isEmpty)
+        #expect(model.notice == .init(field: .cc, text: "Maya@Example.com is already in To"))
+        model.setEntry(.bcc, "ada@example.com,")
+        model.setEntry(.cc, "ada@example.com,")
+        #expect(model.notice == .init(field: .cc, text: "ada@example.com is already in Bcc"))
+        #expect(model.list(.cc).chips.isEmpty)
+        // Not an error: Send isn't off for it.
+        model.subject = "Hi"
+        #expect(model.canSend)
+        // An entry committed by Return or the cursor leaving is refused the same.
+        model.setEntry(.cc, "maya@example.com")
+        model.commitEntry(.cc)
+        #expect(model.list(.cc).chips.isEmpty && model.list(.cc).entry.isEmpty)
+        #expect(model.notice?.text == "maya@example.com is already in To")
+        // Pasted: the duplicate and the repeat inside the paste are refused, the rest are added.
+        model.setEntry(.cc, "cleo@example.com, maya@example.com\nCLEO@example.com\nbruno@example.com", pasted: true)
+        #expect(model.list(.cc).chips.map(\.text) == ["cleo@example.com", "bruno@example.com"])
+        #expect(model.notice == .init(field: .cc, text: "maya@example.com is already in To"))
+        #expect(model.name(for: "maya@example.com") == nil)
+        model.removeChip(.cc, model.list(.cc).chips[0].id)
+        #expect(model.notice == nil)
+        // A suggestion picked is refused too, with its name left out.
+        model.focusMoved(to: .cc)
+        model.setEntry(.cc, "cl")
+        model.pick(RecipientSuggestion(name: "Bruno B", address: "bruno@example.com"))
+        #expect(model.list(.cc).chips.map(\.text) == ["bruno@example.com"])
+        #expect(model.notice?.text == "bruno@example.com is already in Cc")
+        model.pick(RecipientSuggestion(name: "Ada A", address: "ada@example.com"))
+        #expect(model.list(.cc).chips.map(\.text) == ["bruno@example.com"])
+        #expect(model.name(for: "ada@example.com") == nil)
+    }
+
+    /// Criterion 3: a draft that already holds a duplicate, as a reply all can, opens as it is with no message.
+    @Test func aDraftWithADuplicateOpensAsItIsWithNoMessage() throws {
+        let draft = Draft(
+            id: UUID(), to: "maya@example.com, MAYA@example.com", cc: "maya@example.com", subject: "Hi")
+        let model = try model(draft: draft)
+        #expect(model.list(.to).chips.map(\.text) == ["maya@example.com", "MAYA@example.com"])
+        #expect(model.list(.cc).chips.map(\.text) == ["maya@example.com"])
+        #expect(model.notice == nil)
+        #expect(model.to == "maya@example.com, MAYA@example.com")
+    }
+
+    /// Criterion 4: the people suggested leave out addresses already in the mail, in any field.
+    @Test func suggestionsLeaveOutAddressesAlreadyInTheMail() async throws {
+        let maya = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
+        let may = RecipientSuggestion(name: "May Patel", address: "may@example.com")
+        let model = try model(suggest: { _ in [maya, may] })
+        model.setEntry(.cc, "maya@example.com,")
+        model.focusMoved(to: .to)
+        model.setEntry(.to, "ma")
+        try await settle { !model.suggestions.isEmpty }
+        #expect(model.suggestions == [may], "A suggestion repeated an address in Cc")
+        model.setEntry(.to, "may@example.com,")
+        model.setEntry(.to, "ma")
+        try await settle { model.suggestions.isEmpty }
+        #expect(model.suggestions.isEmpty)
     }
 }
