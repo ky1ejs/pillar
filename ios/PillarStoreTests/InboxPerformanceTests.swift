@@ -307,7 +307,7 @@ enum FastFixture {
             ])
             for message in all {
                 let values = try MessageRecord(message).databaseDictionary
-                try insertMessage.execute(arguments: StatementArguments(columns.map { values[$0] }))
+                try insertMessage.execute(arguments: StatementArguments(columns.map { values[$0] ?? .null }))
                 for label in message.labelIDs { try insertLabel.execute(arguments: [message.id, label]) }
                 try SearchIndex.reindex(messageID: message.id, db)
                 if indexRecipients { try RecipientIndex.reindex(message, db) }
