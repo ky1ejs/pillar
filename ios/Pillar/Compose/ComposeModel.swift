@@ -110,6 +110,11 @@ final class ComposeModel: Identifiable {
     /// the latest, so an older keystroke's never replaces a newer one's.
     @ObservationIgnored private var lookup: Task<Void, Never>?
     @ObservationIgnored private var lookupCount = 0
+    /// The phone's Contacts, which suggestions also come from once allowed (decision 0105); nil for none.
+    @ObservationIgnored private let contacts: (any ContactsProviding)?
+    /// The contacts the last Contacts read found for the current field, kept so the rows from stored mail don't
+    /// drop them while the next read runs.
+    @ObservationIgnored private var contactRows: [RecipientSuggestion] = []
 
     /// - Parameters:
     ///   - draft: the kept draft to carry on with, or nil for a new mail.
@@ -117,10 +122,12 @@ final class ComposeModel: Identifiable {
     ///   - pickFrom: for `prefilled`, its From rule; nil for the default address.
     ///   - cache: fetches the bytes of a forward's original attachments.
     ///   - suggest: finds the people matching a recipient entry; nil for the store's lookup.
+    ///   - contacts: the phone's Contacts, for suggestions once allowed; nil for none.
     init(
         store: MailStore, sender: any MailSender, drafts: DraftStore, cache: any AttachmentCaching,
         draft: Draft? = nil, prefilled: Draft? = nil, pickFrom: (([SendAsAddress]) -> String?)? = nil,
-        suggest: (@Sendable (String) async -> [RecipientSuggestion])? = nil
+        suggest: (@Sendable (String) async -> [RecipientSuggestion])? = nil,
+        contacts: (any ContactsProviding)? = nil
     ) {
         let isPrefilled = draft == nil && prefilled != nil
         let kept = draft
@@ -148,6 +155,8 @@ final class ComposeModel: Identifiable {
         self.drafts = drafts
         self.cache = cache
         self.suggest = suggest ?? { text in (try? await store.recipientSuggestions(matching: text)) ?? [] }
+        self.contacts = contacts
+        contactsAccess = contacts?.access
         self.pickFrom = pickFrom ?? { addresses in (addresses.first(where: \.isDefault) ?? addresses.first)?.address }
         // Immediate: the picker is filled on the sheet's first frame, and again when a sync replaces the list.
         observation = MailStore.sendableAddressList.start(
@@ -364,6 +373,12 @@ final class ComposeModel: Identifiable {
     private(set) var suggestions: [RecipientSuggestion] = []
     /// The field whose row the suggestions show under, or nil while there are none.
     private(set) var suggestionsField: Field?
+    /// Where Contacts access stands, or nil with no Contacts to suggest from.
+    private(set) var contactsAccess: ContactsAccess?
+    /// Whether the list ends with the "Suggest from Contacts" row: while Contacts access was never asked and the list
+    /// shows people from stored mail. Only with them, so an entry no one matches, such as a new address being typed,
+    /// never covers the rows below. Compose never asks by itself; only a tap on the row does.
+    private(set) var offersContacts = false
 
     /// Whether `field`'s row is under the suggestion list, which shows in place of the rows below its field: Cc, Bcc,
     /// the subject, the attachments and the message are hidden under To's list, as the mockup draws it.
@@ -410,6 +425,31 @@ final class ComposeModel: Identifiable {
         }
     }
 
+    /// A tap on "Suggest from Contacts": shows the system prompt, and, once allowed fully or for a limited set,
+    /// looks the entry up again with contacts. Denied, the row goes and nothing else changes.
+    func askForContacts() async {
+        guard let contacts, contactsAccess == .notAsked else { return }
+        let access = await contacts.requestAccess()
+        guard !isClosed else { return }
+        contactsAccess = access
+        lookUpSuggestions()
+    }
+
+    /// The rows the list shows: stored mail's people in their order, then contacts no stored row has, by name, then
+    /// address, each address once, ignoring case; at most `limit`.
+    static func merge(stored: [RecipientSuggestion], contacts: [RecipientSuggestion], limit: Int)
+        -> [RecipientSuggestion] {
+        var seen = Set<String>()
+        var rows: [RecipientSuggestion] = []
+        for person in stored where seen.insert(person.address.lowercased()).inserted { rows.append(person) }
+        let others = contacts.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.address.lowercased() < $1.address.lowercased() : order == .orderedAscending
+        }
+        for person in others where seen.insert(person.address.lowercased()).inserted { rows.append(person) }
+        return Array(rows.prefix(limit))
+    }
+
     private func recipientsChanged(_ field: Field) {
         guard field == focused else { return }
         lookUpSuggestions()
@@ -420,31 +460,56 @@ final class ComposeModel: Identifiable {
     /// or a mail that can't change, the list goes at once. A list under another field goes at once too; one under
     /// this field stays until the new lookup answers, so it doesn't flicker as each letter is typed. The person whose
     /// address the entry already is isn't suggested.
+    ///
+    /// With Contacts allowed, they are read beside stored mail's lookup, and stored mail's rows show as soon as they
+    /// are found, never waiting on Contacts; contacts join them when their read answers. Until then, the contacts
+    /// the last read found that still match stay.
     private func lookUpSuggestions() {
         lookupCount += 1
         lookup?.cancel()
         lookup = nil
         let entry = focused.map { Self.currentEntry(recipients($0)) } ?? ""
         guard !isClosed, isEditable, let field = focused, [.to, .cc, .bcc].contains(field), !entry.isEmpty else {
-            showSuggestions([], under: nil)
+            contactRows = []
+            showSuggestions([], offering: false, under: nil)
             return
         }
-        if suggestionsField != field { showSuggestions([], under: nil) }
+        if suggestionsField != field {
+            contactRows = []
+            showSuggestions([], offering: false, under: nil)
+        }
         let count = lookupCount
         let suggest = suggest
+        let contacts = contactsAccess?.canRead == true ? contacts : nil
+        let asks = contactsAccess == .notAsked
+        // The "Suggest from Contacts" row is one of the list's rows.
+        let limit = Self.suggestionLimit - (asks ? 1 : 0)
+        let notTheEntry = { (person: RecipientSuggestion) in person.address.lowercased() != entry.lowercased() }
+        let kept = contactRows.filter { ContactMatch.matches(entry, name: $0.name, address: $0.address) }
         lookup = Task { [weak self] in
+            async let read = contacts?.people(matching: entry)
             let found = await suggest(entry)
             guard let self, !Task.isCancelled, count == self.lookupCount, !self.isClosed else { return }
             // An entry already typed in full is no one to suggest: without this, typing a whole address left the
             // list over the rows below until a separator, and a tap on the subject then missed it.
-            let shown = Array(found.filter { $0.address.lowercased() != entry.lowercased() }
-                .prefix(Self.suggestionLimit))
-            self.showSuggestions(shown, under: shown.isEmpty ? nil : field)
+            let stored = found.filter(notTheEntry)
+            let offers = asks && !stored.isEmpty
+            self.contactRows = kept
+            self.showSuggestions(Self.merge(stored: stored, contacts: kept, limit: limit), offering: offers,
+                                 under: field)
+            guard let people = await read else { return }
+            guard !Task.isCancelled, count == self.lookupCount, !self.isClosed else { return }
+            self.contactRows = people.filter(notTheEntry)
+            self.showSuggestions(Self.merge(stored: stored, contacts: self.contactRows, limit: limit),
+                                 offering: offers, under: field)
         }
     }
 
-    private func showSuggestions(_ found: [RecipientSuggestion], under field: Field?) {
+    private func showSuggestions(_ found: [RecipientSuggestion], offering: Bool, under field: Field?) {
+        let field = found.isEmpty && !offering ? nil : field
+        let offering = field != nil && offering
         if suggestions != found { suggestions = found }
+        if offersContacts != offering { offersContacts = offering }
         if suggestionsField != field { suggestionsField = field }
     }
 
