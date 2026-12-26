@@ -1,0 +1,138 @@
+import SwiftUI
+
+/// A recipient field's chips, one removable chip per recipient, with the entry being typed among them (PILLAR-208):
+/// after the last chip, or at a chip's place while it is edited. The chips wrap onto as many lines as they need
+/// (`RecipientFlow`). Each chip shows the person's name when the app knows one, and its address otherwise
+/// (`ComposeModel.chipLabel(_:)`); one that isn't an address shows its text as typed, in the error style. A tap
+/// selects a chip and a second edits it; VoiceOver reads its address as its value and has a Remove action on it.
+/// Every chip is mail in a bug report's screenshot (`redactedMail()`).
+struct RecipientChipField<Entry: View>: View {
+    let model: ComposeModel
+    let field: ComposeModel.Field
+    /// The field's name, such as "To", for the chips' identifiers.
+    let name: String
+    /// A tap on a chip, which also puts the cursor in the field.
+    let tap: (RecipientChip.ID) -> Void
+    /// The text entry, which the field places among its chips.
+    @ViewBuilder let entry: () -> Entry
+
+    /// Accessibility identifiers the UI tests find these by.
+    enum ID {
+        static func chip(_ field: String, _ index: Int) -> String { "compose-\(field)-chip-\(index)" }
+    }
+
+    var body: some View {
+        let list = model.list(field)
+        RecipientFlow(spacing: 6) {
+            ForEach(Array(list.chips.prefix(list.entryIndex).enumerated()), id: \.element.id) { index, chip in
+                chipView(chip, index: index)
+            }
+            entry()
+                .layoutValue(key: RecipientFlow.IsEntry.self, value: true)
+            ForEach(Array(list.chips.dropFirst(list.entryIndex).enumerated()), id: \.element.id) { offset, chip in
+                chipView(chip, index: list.entryIndex + offset)
+            }
+        }
+    }
+
+    private func chipView(_ chip: RecipientChip, index: Int) -> some View {
+        let selected = model.selectedChip == chip.id
+        let label = model.chipLabel(chip)
+        let foreground: Color = selected ? Theme.onTint : chip.isAddress ? Theme.textPrimary : Theme.error
+        let fill: Color = selected
+            ? Theme.tintFill : chip.isAddress ? Theme.surface : Theme.error.opacity(0.12)
+        return Button { tap(chip.id) } label: {
+            Text(label)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(foreground)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(fill))
+                .overlay {
+                    if !chip.isAddress { Capsule().strokeBorder(Theme.error, lineWidth: 1) }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(chip.isAddress ? label : "Not an address: \(chip.text)")
+        .accessibilityValue(chip.text)
+        .accessibilityHint(selected ? "Edits this recipient" : "Selects this recipient")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(named: "Remove") { model.removeChip(field, chip.id) }
+        .accessibilityIdentifier(ID.chip(name.lowercased(), index))
+        .redactedMail()
+    }
+}
+
+/// Lays its views out in lines, left to right, wrapping onto a new line when the next doesn't fit. The entry
+/// (`IsEntry`) takes the rest of its line, or a line of its own when less than `entryMinimum` is left; every other
+/// view is no wider than the field.
+struct RecipientFlow: Layout {
+    var spacing: CGFloat
+    /// The least room the entry keeps on a line with chips, enough to type a few letters.
+    var entryMinimum: CGFloat = 80
+
+    struct IsEntry: LayoutValueKey {
+        static let defaultValue = false
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        // A width to wrap at even when none is proposed, as an ideal size asks.
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 320
+        let frames = place(subviews, width: width)
+        let height = frames.map(\.maxY).max() ?? 0
+        let used = frames.map(\.maxX).max() ?? 0
+        return CGSize(width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? used, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = place(subviews, width: bounds.width)
+        for (subview, frame) in zip(subviews, frames) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
+                proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    /// Each view's frame, measured at the field's width.
+    private func place(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
+        let sizes = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+        return frames(sizes: sizes, entry: subviews.firstIndex { $0[IsEntry.self] }, width: width)
+    }
+
+    /// The frames of views of `sizes`, line by line, each line as tall as its tallest view, with the views centred
+    /// in it. No view is wider than `width`; the view at `entry` takes the rest of its line, or a line of its own.
+    func frames(sizes: [CGSize], entry: Int?, width: CGFloat) -> [CGRect] {
+        var lines: [[(index: Int, size: CGSize)]] = [[]]
+        var x: CGFloat = 0
+        for (index, measured) in sizes.enumerated() {
+            let lineIsEmpty = lines[lines.count - 1].isEmpty
+            let left = width - x - (lineIsEmpty ? 0 : spacing)
+            var size = CGSize(width: min(measured.width, width), height: measured.height)
+            if index == entry { size.width = left >= entryMinimum || lineIsEmpty ? left : width }
+            if !lineIsEmpty, size.width > left {
+                lines.append([])
+                x = 0
+                if index == entry { size.width = width }
+            }
+            x += (lines[lines.count - 1].isEmpty ? 0 : spacing) + size.width
+            lines[lines.count - 1].append((index, size))
+        }
+        var frames = Array(repeating: CGRect.zero, count: sizes.count)
+        var y: CGFloat = 0
+        for (number, line) in lines.enumerated() where !line.isEmpty {
+            if number > 0 { y += spacing }
+            let height = line.map(\.size.height).max() ?? 0
+            var x: CGFloat = 0
+            for item in line {
+                frames[item.index] = CGRect(
+                    x: x, y: y + (height - item.size.height) / 2, width: item.size.width, height: item.size.height)
+                x += item.size.width + spacing
+            }
+            y += height
+        }
+        return frames
+    }
+}

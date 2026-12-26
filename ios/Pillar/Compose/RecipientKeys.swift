@@ -1,15 +1,18 @@
 import SwiftUI
 import UIKit
 
-/// The Return key and pastes in To, handled as they arrive rather than read back from the text afterwards. To wraps
-/// over lines (a SwiftUI text field with a vertical axis, PILLAR-203), and there Return types a line break rather
-/// than submitting. Once To has the cursor, this sits between its text view and the delegate SwiftUI gave it:
-/// Return puts nothing in and calls `onReturn`, and a paste with line breaks goes in with commas between its lines
+/// The Return key, Backspace and pastes in a recipient field's entry, handled as they arrive rather than read back
+/// from the text afterwards. The entry wraps (a SwiftUI text field with a vertical axis, PILLAR-203), and there Return
+/// types a line break rather than submitting. Once the field has the cursor, this sits between its text view and the
+/// delegate SwiftUI gave it: Return puts nothing in and calls `onReturn`, a Backspace in the empty entry calls
+/// `onBackspaceInEmpty` (PILLAR-208), and a paste with line breaks goes in with commas between its lines
 /// (`ComposeModel.recipientInput`). Every other call goes on to SwiftUI's delegate as it is.
 struct RecipientKeys: UIViewRepresentable {
-    /// Whether To has the cursor, so its text view is the first responder.
+    /// Whether the field has the cursor, so its text view is the first responder.
     let isActive: Bool
     let onReturn: () -> Void
+    /// A Backspace with the field's text empty, which deletes nothing.
+    let onBackspaceInEmpty: () -> Void
 
     func makeCoordinator() -> RecipientKeyHandler { RecipientKeyHandler() }
 
@@ -23,6 +26,7 @@ struct RecipientKeys: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {
         let handler = context.coordinator
         handler.onReturn = onReturn
+        handler.onBackspaceInEmpty = onBackspaceInEmpty
         guard isActive else { return }
         // On the next turns, once the field has become the first responder: focus moves after this update.
         Task { @MainActor [weak view] in
@@ -51,6 +55,7 @@ struct RecipientKeys: UIViewRepresentable {
 @MainActor
 final class RecipientKeyHandler: NSObject, UITextViewDelegate {
     var onReturn: () -> Void = {}
+    var onBackspaceInEmpty: () -> Void = {}
     /// SwiftUI's delegate, which keeps the field's text binding up to date. The text view holds it only weakly, as
     /// it does its delegate, so SwiftUI keeps owning it. UIKit asks `responds(to:)` and `forwardingTarget(for:)`,
     /// which NSObject declares nonisolated, only on the main thread, where this is set.
@@ -75,6 +80,10 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
             textView.insertText(joined)
             return false
         case .asTyped:
+            if text.isEmpty, textView.text.isEmpty {
+                onBackspaceInEmpty()
+                return false
+            }
             guard let swiftUIDelegate else { return true }
             if let answer = swiftUIDelegate.textView?(textView, shouldChangeTextInRanges: ranges, replacementText: text) {
                 return answer

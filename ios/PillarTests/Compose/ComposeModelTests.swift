@@ -12,12 +12,19 @@ import UIKit
 struct ComposeModelTests {
     private func model(
         store: MailStore? = nil, sender: any MailSender = FakeMailSender(), drafts: DraftStore = .temporary(),
-        draft: Draft? = nil, prefilled: Draft? = nil
+        draft: Draft? = nil, prefilled: Draft? = nil,
+        suggest: (@Sendable (String) async -> [RecipientSuggestion])? = nil
     ) throws -> ComposeModel {
         ComposeModel(
             store: try store ?? ComposeFixture.store(), sender: sender, drafts: drafts, cache: FakeAttachmentCache(),
             draft: draft,
-            prefilled: prefilled)
+            prefilled: prefilled, suggest: suggest)
+    }
+
+    /// Waits, a turn at a time, for `condition`, for up to about 2 seconds, and fails if it never holds.
+    private func settle(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(condition())
     }
 
     /// Fills in a mail that can be sent.
@@ -97,11 +104,11 @@ struct ComposeModelTests {
         #expect(model.canSend)
 
         model.cc = "cleo@example.com, cleo, bruno@example"
-        #expect(ComposeModel.invalidEntries(model.cc) == ["cleo", "bruno@example"])
+        #expect(model.invalidRecipients(.cc) == ["cleo", "bruno@example"])
         #expect(!model.canSend)
         model.cc = ""
         model.bcc = "Dev <dev@example.com>"
-        #expect(ComposeModel.invalidEntries(model.bcc) == ["Dev", "<dev@example.com>"])
+        #expect(model.invalidRecipients(.bcc) == ["Dev", "<dev@example.com>"])
         #expect(!model.canSend)
     }
 
@@ -471,6 +478,20 @@ struct ComposeModelTests {
         #expect(ComposeModel.entries(textView.text) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
         #expect(returns == 2)
         #expect(swiftUI.changes > 0, "SwiftUI's delegate didn't hear of the paste")
+
+        // PILLAR-208: a Backspace in the empty entry deletes nothing and is handed on; one with text deletes as ever.
+        var backspaces = 0
+        handler.onBackspaceInEmpty = { backspaces += 1 }
+        let before = swiftUI.asked.count
+        #expect(handler.textView(
+            textView, shouldChangeTextInRanges: [NSValue(range: NSRange(location: 50, length: 1))],
+            replacementText: ""))
+        #expect(backspaces == 0)
+        textView.text = ""
+        #expect(!handler.textView(
+            textView, shouldChangeTextInRanges: [NSValue(range: NSRange(location: 0, length: 0))], replacementText: ""))
+        #expect(backspaces == 1)
+        #expect(swiftUI.asked.count == before + 1, "SwiftUI's delegate heard of the empty Backspace")
     }
 
     /// PILLAR-204: a kept draft of a new mail opens with no field chosen, as before; a new mail opens in To.
@@ -659,22 +680,27 @@ struct ComposeModelTests {
         let none: (String) -> String? = { _ in nil }
         let known: (String) -> String? = { $0 == "maya@example.com" ? "Maya Chen" : nil }
         let five = "maya@example.com, b@example.com, c@example.com; d@example.com e@example.com"
-        #expect(ComposeModel.summary(of: "", name: known) == "")
-        #expect(ComposeModel.summary(of: "maya@example.com", name: none) == "maya@example.com")
-        #expect(ComposeModel.summary(of: "maya@example.com", name: known) == "Maya Chen")
-        #expect(ComposeModel.summary(of: "maya@example.com, b@example.com", name: none) == "maya@example.com +1")
-        #expect(ComposeModel.summary(of: "maya@example.com, b@example.com", name: known) == "Maya Chen +1")
-        #expect(ComposeModel.summary(of: five, name: known) == "Maya Chen +4")
-        #expect(ComposeModel.summary(of: five, name: none) == "maya@example.com +4")
-        #expect(ComposeModel.summary(of: "b@example.com, maya@example.com", name: known) == "b@example.com +1")
+        #expect(ComposeModel.summary(of: ComposeModel.entries(""), name: known) == "")
+        #expect(ComposeModel.summary(of: ComposeModel.entries("maya@example.com"), name: none) == "maya@example.com")
+        #expect(ComposeModel.summary(of: ComposeModel.entries("maya@example.com"), name: known) == "Maya Chen")
+        #expect(ComposeModel.summary(of: ComposeModel.entries("maya@example.com, b@example.com"), name: none) == "maya@example.com +1")
+        #expect(ComposeModel.summary(of: ComposeModel.entries("maya@example.com, b@example.com"), name: known) == "Maya Chen +1")
+        #expect(ComposeModel.summary(of: ComposeModel.entries(five), name: known) == "Maya Chen +4")
+        #expect(ComposeModel.summary(of: ComposeModel.entries(five), name: none) == "maya@example.com +4")
+        #expect(ComposeModel.summary(of: ComposeModel.entries("b@example.com, maya@example.com"), name: known) == "b@example.com +1")
     }
 
-    /// The model's summary reads its lookup, and VoiceOver's value is every address.
-    @Test func theModelSummaryUsesItsNameLookup() throws {
-        let model = try model()
+    /// PILLAR-208 (criterion 9): the model's summary reads its chips and the names the local lookup knows for them,
+    /// the same names the chips show: a recipient known from stored mail is summarised by name, and one with no known
+    /// name by its address. VoiceOver's value is every address.
+    @Test func theModelSummaryUsesTheNamesFromStoredMail() async throws {
+        let maya = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
+        let model = try model(suggest: { $0 == "maya@example.com" ? [maya] : [] })
+        model.to = "a@example.com, maya@example.com, "
+        try await settle { model.name(for: "maya@example.com") != nil }
+        #expect(model.toSummary == "a@example.com +1", "An address with no known name isn't shown as itself")
         model.to = "maya@example.com, a@example.com, b@example.com, c@example.com"
-        #expect(model.toSummary == "maya@example.com +3")
-        model.knownName = { $0 == "maya@example.com" ? "Maya Chen" : nil }
+        model.commitEntry(.to)
         #expect(model.toSummary == "Maya Chen +3")
         #expect(model.toAddresses == "maya@example.com, a@example.com, b@example.com, c@example.com")
     }
