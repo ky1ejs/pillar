@@ -146,3 +146,32 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
         swiftUIDelegate
     }
 }
+
+#if DEBUG
+extension RecipientKeyHandler {
+    /// UI tests only (`UITestScenarios.pasteName`, PILLAR-209): pastes the general pasteboard into the recipient field
+    /// that has the cursor, through UIKit's own `paste(_:)` on its text view, which asks this handler about the change
+    /// as a paste from the edit menu or Command-V does. It waits, for up to two seconds, until the field's handler is
+    /// in front of the text view. A read of another app's pasteboard from code needs the app's paste permission, which
+    /// `scripts/test-ios` grants the simulator (`simctl privacy grant pasteboard`): without it, the system's prompt
+    /// can't be answered from a test, and the paste is denied silently.
+    static func pasteForUITests() async {
+        for _ in 0..<40 {
+            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            if let textView = windows.lazy.compactMap({ focusedRecipientTextView(in: $0) }).first {
+                textView.paste(nil)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private static func focusedRecipientTextView(in view: UIView) -> UITextView? {
+        if let textView = view as? UITextView, textView.isFirstResponder,
+           let handler = textView.delegate as? RecipientKeyHandler, handler.isActive {
+            return textView
+        }
+        return view.subviews.lazy.compactMap(focusedRecipientTextView(in:)).first
+    }
+}
+#endif
