@@ -111,10 +111,10 @@ struct DomainIconsTests {
         defer { fixture.remove() }
         try fixture.open()
         try await wait("No result was kept") { try fixture.result == "noIcon" }
-        #expect(fixture.sites.requests.count == 2)
+        #expect(fixture.sites.requests.count == 4, "Two paths, at the domain and at its main domain")
         try fixture.open(hoursLater: 24 * 365)
         try await settle()
-        #expect(fixture.sites.requests.count == 2)
+        #expect(fixture.sites.requests.count == 4)
         #expect(fixture.files.isEmpty)
         #expect(await fixture.icons.icon(for: Self.domain) == nil)
     }
@@ -128,7 +128,7 @@ struct DomainIconsTests {
         }
         defer { fixture.remove() }
         try fixture.open()
-        try await wait("Nothing was asked") { fixture.sites.requests.count == 1 }
+        try await wait("The domain and its main domain weren't asked") { fixture.sites.requests.count == 2 }
         try await settle()
         #expect(try fixture.result == nil)
 
@@ -136,11 +136,11 @@ struct DomainIconsTests {
         try fixture.open()
         try fixture.open(hoursLater: 23.9)
         try await settle()
-        #expect(fixture.sites.requests.count == 1, "Asked again within a day")
+        #expect(fixture.sites.requests.count == 2, "Asked again within a day")
 
         try fixture.open(hoursLater: 0.1)
         try await wait("It wasn't tried again a day later") { try fixture.result == "icon" }
-        #expect(fixture.sites.requests.count == 2)
+        #expect(fixture.sites.requests.count == 3)
     }
 
     /// Mail opened offline makes no attempt, so the first open with a connection asks, however soon.
