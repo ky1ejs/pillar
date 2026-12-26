@@ -89,6 +89,8 @@ final class MailModel {
     let threadFetcher: (any ThreadFetching)?
     /// The phone's Contacts, for compose's suggestions once allowed (decision 0105); nil for none.
     let contacts: (any ContactsProviding)?
+    /// The contacts' photos for the avatars, once Contacts is allowed (decision 0107); nil for none.
+    let contactPhotos: ContactPhotos?
 
     /// The inbox, newest first, as the store last delivered it.
     private(set) var threads: [InboxThread] = []
@@ -119,6 +121,7 @@ final class MailModel {
     ) {
         self.store = store
         self.contacts = contacts
+        contactPhotos = contacts.map { ContactPhotos(contacts: $0) }
         self.syncer = syncer
         self.attachments = attachments
         self.remoteImageCache = remoteImageCache
@@ -317,6 +320,7 @@ final class MailModel {
     func eraseAll() async throws {
         openCompose?.close()
         pendingMailto = nil
+        contactPhotos?.drop()
         search.end()
         await syncer.cancel()
         guard !store.isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }

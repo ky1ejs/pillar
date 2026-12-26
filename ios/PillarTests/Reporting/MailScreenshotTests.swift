@@ -52,6 +52,32 @@ struct MailScreenshotTests {
         #expect(shown.avatarPixels == 0, "An avatar shows in the shot")
     }
 
+    /// So is a contact's photo in the avatar's place (decision 0107), in the inbox and in a thread.
+    @Test func aContactPhotoIsBlack() async throws {
+        let store = try Fixture.store()
+        let mail = MailModel(
+            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary(), contacts: FakeContacts(access: .allowed))
+        let thread = ThreadModel(threadID: "t-lunch", store: store, attachments: FakeAttachmentCache())
+        for name in ["inbox", "thread"] {
+            let cover = Cover()
+            cover.isCovered = true
+            let host = name == "inbox"
+                ? AnyView(InboxHost(mail: mail, cover: cover)) : AnyView(ThreadHost(thread: thread, cover: cover))
+            let screen = try Screen(host.environment(\.contactPhotos, mail.contactPhotos))
+            defer { screen.close() }
+            // The sky fills more than half of Bruno's 40-point circle, at one pixel a point.
+            let covered = try await screen.capture(until: { $0.photoPixels > 600 })
+            #expect(covered.photoPixels > 600, "\(name): no photo without the marks, so this can't tell it black: \(covered.photoPixels) px")
+
+            cover.isCovered = false
+            let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+            Attachment.record(shown.data, named: "\(name)-contact-photo-capture.png")
+            #expect(shown.longestBlackRun > 0.5, "\(name): the mail isn't black")
+            #expect(shown.photoPixels == 0, "\(name): the photo shows in the shot: \(shown.photoPixels) px")
+        }
+    }
+
     /// A real sheet with `onSheetCovering` alone: the marks come off once it is up, and are back as it starts to go.
     @Test func theInboxRowsAreBlackAgainAsARealSheetStartsToGo() async throws {
         let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
@@ -327,6 +353,8 @@ private struct Capture {
     let blackRows: Double
     /// The pixels in the colour of the avatar of a sender in `Fixture`.
     let avatarPixels: Int
+    /// The pixels in the sky of the fake Contacts' photo of Bruno.
+    let photoPixels: Int
 
     /// Counts the solid masks separated by the thread's dividers. A band must span at least 2% of the
     /// image's height so a dark line isn't mistaken for a mail mask.
@@ -361,7 +389,7 @@ private struct Capture {
             let color = InitialsAvatar(sender: sender).color.resolve(in: EnvironmentValues())
             return [color.red, color.green, color.blue].map { Int(($0 * 255).rounded()) }
         }
-        var longest = 0, halfBlackRows = 0, avatarPixels = 0
+        var longest = 0, halfBlackRows = 0, avatarPixels = 0, photoPixels = 0
         for y in 0..<height {
             var run = 0, rowLongest = 0
             for x in 0..<width {
@@ -369,6 +397,7 @@ private struct Capture {
                 if avatars.contains(where: { color in (0..<3).allSatisfy { abs(Int(pixels[i + $0]) - color[$0]) <= 3 } }) {
                     avatarPixels += 1
                 }
+                if pixels[i] < 40, abs(Int(pixels[i + 1]) - 200) < 20, abs(Int(pixels[i + 2]) - 230) < 20 { photoPixels += 1 }
                 if pixels[i] < 8, pixels[i + 1] < 8, pixels[i + 2] < 8 {
                     run += 1
                     rowLongest = max(rowLongest, run)
@@ -384,6 +413,7 @@ private struct Capture {
         longestBlackRun = Double(longest) / Double(width)
         blackRows = Double(halfBlackRows) / Double(height)
         self.avatarPixels = avatarPixels
+        self.photoPixels = photoPixels
     }
 }
 

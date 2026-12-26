@@ -44,6 +44,111 @@ final class AvatarTests: XCTestCase {
         attach(app, named: "avatars-thread")
     }
 
+    /// Contacts never asked: the inbox shows initials until a tap on Settings' row asks, with the fake allowing. Then the
+    /// row is gone and Bruno's photo shows in the inbox, in a thread beside Ada's initials, and in a search (decision 0107).
+    @MainActor
+    func testSettingsAsksForContactsAndTheirPhotosShow() {
+        let app = SharedApp.launch(auth: "signed-in", gmail: "fixture", arguments: ["--pillar-fake-contacts=not-asked"])
+        defer { SharedApp.endLaunch() }
+        let lunch = app.descendants(matching: .any)["inbox-row-t-lunch"]
+        XCTAssertTrue(lunch.appears(within: 15), "The fixture inbox didn't sync")
+        XCTAssertEqual(avatars("sender-avatar", in: lunch).count, 1)
+        XCTAssertEqual(avatars("sender-contact-photo", in: lunch).count, 0, "A photo shows before Contacts was asked for")
+
+        app.buttons["settings-button"].tap()
+        let ask = app.buttons["show-contact-photos"]
+        XCTAssertTrue(ask.appears(within: 5), "No Show contact photos row")
+        attach(app, named: "contact-photos-not-asked")
+        ask.tap()
+        XCTAssertTrue(ask.disappears(within: 5), "The row stayed once Contacts was allowed")
+        XCTAssertFalse(app.descendants(matching: .any)["contact-photos-off"].exists)
+        app.buttons["Done"].tap()
+
+        checkPhoto(in: lunch)
+        XCTAssertTrue(lunch.label.hasPrefix("Ada Fernsby, Bruno Quill"), "Got: \(lunch.label)")
+        attach(app, named: "contact-photos-inbox")
+
+        lunch.tap()
+        let thread = app.descendants(matching: .any)["thread-t-lunch"]
+        XCTAssertTrue(thread.appears(within: 10), "The thread didn't open")
+        checkPhoto(in: thread, initials: 1)
+        attach(app, named: "contact-photos-thread")
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5), "No back button")
+        back.tap()
+
+        let field = app.searchFields.firstMatch
+        if !field.exists { app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch.tap() }
+        XCTAssertTrue(field.appears(within: 5), "No native search field")
+        field.tap()
+        field.typeText("lunch")
+        let result = app.descendants(matching: .any)["search-row-t-lunch"]
+        XCTAssertTrue(result.appears(within: 15), "The search found nothing")
+        checkPhoto(in: result)
+        attach(app, named: "contact-photos-search")
+    }
+
+    /// Denied: Settings says where to turn it on, with nothing to tap, and the inbox shows initials as before.
+    @MainActor
+    func testDeniedContactsAreExplainedInSettingsOnly() {
+        let app = SharedApp.launch(auth: "signed-in", gmail: "fixture", arguments: ["--pillar-fake-contacts=not-asked-denies"])
+        defer { SharedApp.endLaunch() }
+        let lunch = app.descendants(matching: .any)["inbox-row-t-lunch"]
+        XCTAssertTrue(lunch.appears(within: 15), "The fixture inbox didn't sync")
+        app.buttons["settings-button"].tap()
+        let ask = app.buttons["show-contact-photos"]
+        XCTAssertTrue(ask.appears(within: 5), "No Show contact photos row")
+        ask.tap()
+        let off = app.descendants(matching: .any)["contact-photos-off"]
+        XCTAssertTrue(off.appears(within: 5), "Settings doesn't say that contact photos are off")
+        XCTAssertTrue(off.label.contains("iOS Settings"), "Got: \(off.label)")
+        XCTAssertFalse(ask.exists, "The row still offers to ask")
+        XCTAssertEqual(app.alerts.count, 0)
+        attach(app, named: "contact-photos-denied")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(off.disappears(within: 5))
+        XCTAssertEqual(avatars("sender-avatar", in: lunch).count, 1)
+        XCTAssertEqual(avatars("sender-contact-photo", in: lunch).count, 0)
+    }
+
+    /// Contacts allowed from compose's "Suggest from Contacts" row: photos show in the inbox once compose closes.
+    @MainActor
+    func testAllowingContactsInComposeShowsPhotosToo() {
+        let app = SharedApp.launch(auth: "signed-in", gmail: "recipients", arguments: ["--pillar-fake-contacts=not-asked"])
+        defer { SharedApp.endLaunch() }
+        let lunch = app.descendants(matching: .any)["inbox-row-t-lunch"]
+        XCTAssertTrue(lunch.appears(within: 15), "The recipients mail didn't sync")
+        XCTAssertEqual(avatars("sender-contact-photo", in: lunch).count, 0)
+        app.buttons["compose-button"].tap()
+        let to = app.textFields["compose-to"]
+        XCTAssertTrue(to.appears(within: 10), "The compose sheet didn't open")
+        to.tap()
+        to.typeText("may")
+        let ask = app.buttons["compose-suggest-contacts"]
+        XCTAssertTrue(ask.appears(within: 10), "No Suggest from Contacts row")
+        ask.tap()
+        XCTAssertTrue(ask.disappears(within: 5), "The row stayed once Contacts was allowed")
+        app.buttons["compose-cancel"].tap()
+        let discard = app.buttons["Discard Draft"]
+        if discard.appears(within: 3) { discard.tap() }
+        checkPhoto(in: lunch)
+    }
+
+    /// `element` comes to show one contact photo, 40 points across, beside this many initials.
+    @MainActor
+    private func checkPhoto(in element: XCUIElement, initials: Int = 0) {
+        let photo = avatars("sender-contact-photo", in: element).firstMatch
+        XCTAssertTrue(photo.appears(within: 10), "No contact photo")
+        XCTAssertEqual(photo.frame.width, 40, accuracy: 0.5)
+        XCTAssertEqual(avatars("sender-contact-photo", in: element).count, 1)
+        XCTAssertEqual(avatars("sender-avatar", in: element).count, initials)
+    }
+
+    @MainActor
+    private func avatars(_ id: String, in element: XCUIElement) -> XCUIElementQuery {
+        element.descendants(matching: .any).matching(identifier: id)
+    }
+
     /// The row holds one avatar, 40 points across, and is read without the avatar's initials.
     @MainActor
     private func checkAvatar(in rowID: String, of app: XCUIApplication) {

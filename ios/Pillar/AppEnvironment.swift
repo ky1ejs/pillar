@@ -131,7 +131,7 @@ enum AppEnvironment {
     }
 
     /// `attachmentsFolder`: where the part bytes go, or nil for `Application Support/Pillar/Attachments`.
-    /// `contacts`: the phone's Contacts for compose's suggestions, or nil for none.
+    /// `contacts`: the phone's Contacts for compose's suggestions and the avatars' photos, or nil for none.
     static func mail(
         storeURL: URL?, client: GmailClient, accountID: @escaping @MainActor @Sendable () -> String? = { nil },
         attachmentsFolder: URL? = nil, draftURL: URL?, snoozeService: (any SnoozeService)? = nil,

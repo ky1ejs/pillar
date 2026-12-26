@@ -1,19 +1,56 @@
 import PillarStore
 import SwiftUI
 
-/// A sender's avatar: a circle with their initials, 40 points across, or smaller where it is offered less room. It is
-/// hidden from accessibility, since what it stands beside names the sender.
+/// A sender's avatar: a circle with the photo of the iPhone contact who has their address, or their initials where
+/// there is none, 40 points across, or smaller where it is offered less room. It is hidden from accessibility, since
+/// what it stands beside names the sender.
 struct AvatarView: View {
     nonisolated static let size: CGFloat = 40
 
-    /// Accessibility identifier the UI tests find it by.
+    /// Accessibility identifiers the UI tests find it by: with initials, and with a contact's photo.
     static let id = "sender-avatar"
+    static let photoID = "sender-contact-photo"
 
     let sender: EmailAddress
 
+    @Environment(\.contactPhotos) private var photos
+    /// The photo the last lookup found, with its address, since a row can come to show another sender. It stays while
+    /// a change in Contacts has it looked up again.
+    @State private var found: (address: String, photo: UIImage)?
+
+    private var photo: UIImage? {
+        guard let photos, photos.access.canRead else { return nil }
+        return found?.address == sender.address ? found?.photo : photos.photoInMemory(for: sender.address)
+    }
+
     var body: some View {
-        let avatar = InitialsAvatar(sender: sender)
+        let photo = photo
+        Group {
+            if let photo { photoCircle(photo) } else { initialsCircle }
+        }
+        .frame(maxWidth: Self.size, maxHeight: Self.size)
+        .accessibilityIdentifier(photo == nil ? Self.id : Self.photoID)
+        .accessibilityHidden(true)
+        // Looks again when the row shows another sender, or when Contacts or the access to it changes.
+        .task(id: "\(sender.address) \(photos?.version ?? 0)") {
+            let address = sender.address
+            let photo = await photos?.photo(for: address)
+            guard !Task.isCancelled else { return }
+            found = photo.map { (address, $0) }
+        }
+    }
+
+    /// Fills the circle, cropped to it. The grey shows through a photo with transparent parts.
+    private func photoCircle(_ photo: UIImage) -> some View {
         Circle()
+            .fill(Color(.systemGray5))
+            .overlay { Image(uiImage: photo).resizable().scaledToFill() }
+            .clipShape(Circle())
+    }
+
+    private var initialsCircle: some View {
+        let avatar = InitialsAvatar(sender: sender)
+        return Circle()
             .fill(avatar.color)
             .overlay {
                 GeometryReader { circle in
@@ -24,9 +61,6 @@ struct AvatarView: View {
                         .frame(width: circle.size.width, height: circle.size.height)
                 }
             }
-            .frame(maxWidth: Self.size, maxHeight: Self.size)
-            .accessibilityIdentifier(Self.id)
-            .accessibilityHidden(true)
     }
 }
 

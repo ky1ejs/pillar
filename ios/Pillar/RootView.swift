@@ -76,6 +76,7 @@ struct RootView: View {
 struct MainView: View {
     let auth: AuthModel
     let mail: MailModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showsSettings = false
     /// True only while Settings fully covers the mail, so a bug report's screenshot shows Settings unmarked.
     @State private var settingsCoversMail = false
@@ -131,6 +132,7 @@ struct MainView: View {
                 }
         }
         .environment(\.threadTriage, triage)
+        .environment(\.contactPhotos, mail.contactPhotos)
         #if DEBUG
         .transformEnvironment(\.inboxSwipeFeedback) { feedback in
             if let swipeFeedback { feedback = swipeFeedback }
@@ -161,14 +163,21 @@ struct MainView: View {
                 .onAppear { composeIsUp = true }
                 .onSheetCovering { composeCoversMail = $0 }
         }
-        .onChange(of: compose == nil) { if compose == nil { composeCoversMail = false } }
+        .onChange(of: compose == nil) {
+            guard compose == nil else { return }
+            composeCoversMail = false
+            // Its "Suggest from Contacts" row may have asked for access, which the avatars use too.
+            mail.contactPhotos?.checkAccess()
+        }
+        // Access can have changed in iOS Settings meanwhile.
+        .onChange(of: scenePhase) { if scenePhase == .active { mail.contactPhotos?.checkAccess() } }
         // Once per sign-in, once the launch restore has answered: until then no token can be had. The stack
         // stays while threads are pushed on it.
         .task(id: auth.state == .starting) {
             if auth.state != .starting { await mail.refresh() }
         }
         .sheet(isPresented: $showsSettings, onDismiss: openPendingMailto) {
-            SettingsView(auth: auth)
+            SettingsView(auth: auth, contactPhotos: mail.contactPhotos)
                 .onSheetCovering { settingsCoversMail = $0 }
         }
         .onChange(of: showsSettings) { if !showsSettings { settingsCoversMail = false } }
