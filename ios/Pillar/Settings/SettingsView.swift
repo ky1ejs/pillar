@@ -83,7 +83,7 @@ struct SettingsView: View {
         .accessibilityIdentifier(ID.view)
     }
 
-    /// The one place that asks for Contacts for the avatars (decision 0107). Once allowed there is nothing to offer.
+    /// The one place that asks for Contacts for the avatars (decision 0108). Once allowed there is nothing to offer.
     @ViewBuilder private var contactPhotosSection: some View {
         if let contactPhotos, !contactPhotos.access.canRead {
             Section("Contacts") {

@@ -52,7 +52,7 @@ struct MailScreenshotTests {
         #expect(shown.avatarPixels == 0, "An avatar shows in the shot")
     }
 
-    /// So is a contact's photo in the avatar's place (decision 0107), in the inbox and in a thread.
+    /// So is a contact's photo in the avatar's place (decision 0108), in the inbox and in a thread.
     @Test func aContactPhotoIsBlack() async throws {
         let store = try Fixture.store()
         let mail = MailModel(

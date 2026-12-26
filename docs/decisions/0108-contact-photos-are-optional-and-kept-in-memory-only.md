@@ -1,4 +1,4 @@
-# 0107. Avatars show the iPhone contact's photo once Contacts is allowed, read on the phone, kept in memory only, asked for from Settings
+# 0108. Avatars show the iPhone contact's photo once Contacts is allowed, read on the phone, kept in memory only, asked for from Settings
 
 - **Date:** 2026-12-26
 - **Source:** PILLAR-240 (goal: Sender avatars, PILLAR-237). Where the prompt is offered and the usage text are Kyle's answer to PILLAR-D97, option A. Extends 0105, and replaces its usage text.

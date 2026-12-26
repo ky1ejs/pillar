@@ -6,7 +6,7 @@ import Testing
 import UIKit
 @testable import Pillar
 
-/// The iPhone contacts' photos in the avatars (decision 0107), with `FakeContacts`' made-up people: Bruno has a photo,
+/// The iPhone contacts' photos in the avatars (decision 0108), with `FakeContacts`' made-up people: Bruno has a photo,
 /// Ada is a contact without one, and Sam is no contact.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))

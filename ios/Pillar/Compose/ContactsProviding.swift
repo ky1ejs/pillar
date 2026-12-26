@@ -6,7 +6,7 @@ import Synchronization
 #endif
 
 /// Where Contacts access stands, for compose's suggestions (PILLAR-207, decision 0105) and contact photos (decision
-/// 0107). Restricted access, which a device policy sets, counts as denied: neither can be asked again from the app.
+/// 0108). Restricted access, which a device policy sets, counts as denied: neither can be asked again from the app.
 enum ContactsAccess: Sendable, Equatable {
     /// Never asked: compose offers a "Suggest from Contacts" row and Settings a "Show contact photos" row, and only a
     /// tap on one of them asks.

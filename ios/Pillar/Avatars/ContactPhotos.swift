@@ -2,7 +2,7 @@ import Observation
 import SwiftUI
 import UIKit
 
-/// The photos of the iPhone's contacts, by address, for the avatars (decision 0107). Read once access to Contacts is
+/// The photos of the iPhone's contacts, by address, for the avatars (decision 0108). Read once access to Contacts is
 /// allowed, and asked for only by `requestAccess()`, from Settings. What a lookup found, a photo or none, is kept in
 /// memory until Contacts or the access to it changes, and written nowhere.
 @Observable @MainActor

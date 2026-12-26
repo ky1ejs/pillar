@@ -45,7 +45,7 @@ final class AvatarTests: XCTestCase {
     }
 
     /// Contacts never asked: the inbox shows initials until a tap on Settings' row asks, with the fake allowing. Then the
-    /// row is gone and Bruno's photo shows in the inbox, in a thread beside Ada's initials, and in a search (decision 0107).
+    /// row is gone and Bruno's photo shows in the inbox, in a thread beside Ada's initials, and in a search (decision 0108).
     @MainActor
     func testSettingsAsksForContactsAndTheirPhotosShow() {
         let app = SharedApp.launch(auth: "signed-in", gmail: "fixture", arguments: ["--pillar-fake-contacts=not-asked"])
