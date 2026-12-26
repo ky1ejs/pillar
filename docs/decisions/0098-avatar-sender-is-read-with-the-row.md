@@ -1,11 +1,19 @@
-# 0098. A thread's avatar sender is worked out when its row is read, not stored
+# 0098. A thread's avatar sender is worked out when its row is read, not stored, and the avatar adds no height to the row
 
-- **Date:** 2026-12-25
-- **Source:** PILLAR-238 (goal: Sender avatars, PILLAR-237). Which message the avatar stands for, the 40 pt circle and the initials come from the goal's setup, which Kyle confirmed in PILLAR-D95.
+- **Date:** 2026-12-25; the row layout on 2026-12-26
+- **Source:** PILLAR-238 (goal: Sender avatars, PILLAR-237). Which message the avatar stands for, the 40 pt circle (smaller in some rows, see "Row layout") and the initials come from the goal's setup, which Kyle confirmed in PILLAR-D95. The row layout follows Kyle's answer to PILLAR-D99.
 
 **Context.** An inbox row and a search result show one avatar for a thread. It stands for the sender of the newest message the thread shows that the account didn't send, or of the newest it shows when the account sent them all. Whether the account sent a message is judged as in decision 0093: it has the `SENT` label, or it is from the primary address or an accepted alias, compared without case. So the answer depends on the thread's messages, their labels and the send-as list. The `thread` table keeps the other summary fields as columns, which `ThreadSummary.refresh` recomputes in each write that changes a thread's messages or labels.
 
 **Choice.** No column and no migration. `InboxThread.columnsSQL`, which the inbox, the offline search and `MailStore.threadRows` share, reads the avatar sender's address and name with one subquery per row. The subquery takes the thread's shown messages by the index on `message(threadId)` and picks one with a single `max` over a key: mail from others first, then the newest date, then the highest id. SQLite defines the other columns of such a query as those of the row the `max` came from. A thread the store doesn't hold gets the same rule in `InboxThread.init?(id:messages:ownAddresses:)`.
+
+**Row layout.** The first layout narrowed the snippet, so some rows grew by 20 pt. Kyle answered on 2026-12-26: "I don’t see why you need to change rows height or remove lines. Just put the icon on the right." So the avatar is on the right, no row is taller than without it, and the snippet keeps its two lines. The rest is the agent loop's reading of that answer, not Kyle's words:
+
+- The avatar sits beside the sender and subject lines only, with the date to its left. The snippet runs under it at the row's full width, so it wraps where it did before.
+- Below the default text size, the circle shrinks to the height of those two lines where they are under 40 pt. From the default size up it is 40 pt.
+- The message count and the date each stay on one line, scaled down where they don't fit. Beside the avatar, a large date would wrap more often and add height.
+
+`InboxRowAvatarTests` holds the heights.
 
 **Reason.**
 
