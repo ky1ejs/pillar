@@ -276,7 +276,10 @@ struct ComposeView: View {
     /// in place of the rows below it (`ComposeModel.isUnderSuggestions(_:)`), above the keyboard.
     @ViewBuilder private func suggestions(under field: ComposeModel.Field) -> some View {
         if model.suggestionsField == field {
-            RecipientSuggestionList(suggestions: model.suggestions, margin: margin) { model.pick($0) }
+            RecipientSuggestionList(
+                suggestions: model.suggestions, margin: margin, offersContacts: model.offersContacts,
+                askForContacts: { Task { await model.askForContacts() } }
+            ) { model.pick($0) }
         }
     }
 

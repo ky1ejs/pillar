@@ -97,20 +97,23 @@ enum AppEnvironment {
                 let syncer = SyncEngine(client: client, store: store, accountID: accountID, snoozeService: snoozeService)
                 return MailModel(store: store, syncer: syncer,
                                  attachments: FakeAttachmentCache(),
-                                 sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draft))
+                                 sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draft),
+                                 contacts: FakeContacts())
             }
             // The draft is kept and emptied with the fake store: a relaunch with `--pillar-keep-store` finds it too.
             let folder = fakeFolder(keep: arguments.contains(keepStoreArgument))
             return mail(storeURL: folder?.appending(path: "Mail.sqlite"), client: client, accountID: accountID,
                         attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory),
-                        draftURL: folder?.appending(path: "Draft.json"), snoozeService: snoozeService)
+                        draftURL: folder?.appending(path: "Draft.json"), snoozeService: snoozeService,
+                        contacts: FakeContacts(arguments: arguments))
         }
         #endif
         let snoozeService = try? AppConfig.load(from: info).get()
         return mail(
             storeURL: try? MailStore.defaultURL(), client: GmailClient(tokens: session), accountID: accountID,
             draftURL: try? DraftStore.defaultURL(),
-            snoozeService: snoozeService.map { HTTPMailServiceClient(baseURL: $0.serviceBaseURL) })
+            snoozeService: snoozeService.map { HTTPMailServiceClient(baseURL: $0.serviceBaseURL) },
+            contacts: LiveContacts())
     }
 
     /// The mail service the app registers its push token with: the real one for a configured build, a fake on fakes,
@@ -128,9 +131,11 @@ enum AppEnvironment {
     }
 
     /// `attachmentsFolder`: where the part bytes go, or nil for `Application Support/Pillar/Attachments`.
+    /// `contacts`: the phone's Contacts for compose's suggestions, or nil for none.
     static func mail(
         storeURL: URL?, client: GmailClient, accountID: @escaping @MainActor @Sendable () -> String? = { nil },
-        attachmentsFolder: URL? = nil, draftURL: URL?, snoozeService: (any SnoozeService)? = nil
+        attachmentsFolder: URL? = nil, draftURL: URL?, snoozeService: (any SnoozeService)? = nil,
+        contacts: (any ContactsProviding)? = nil
     ) -> MailModel {
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
         // A store that can't be opened leaves the app working from memory until the next launch.
@@ -171,7 +176,8 @@ enum AppEnvironment {
             gmailSearch: GmailThreadSearch(client: client, store: store),
             threadFetcher: ThreadFetcher(client: client, store: store),
             remoteImageCache: (attachmentsFolder?.deletingLastPathComponent().appending(path: "RemoteImages")
-                               ?? (try? RemoteImageCache.defaultFolder())).map { RemoteImageCache(folder: $0) })
+                               ?? (try? RemoteImageCache.defaultFolder())).map { RemoteImageCache(folder: $0) },
+            contacts: contacts)
     }
 
     #if DEBUG

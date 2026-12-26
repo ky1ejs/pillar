@@ -87,6 +87,8 @@ final class MailModel {
     let search: SearchModel
     /// Fetches a search result out of the inbox as it opens; nil where the app can't reach Gmail.
     let threadFetcher: (any ThreadFetching)?
+    /// The phone's Contacts, for compose's suggestions once allowed (decision 0105); nil for none.
+    let contacts: (any ContactsProviding)?
 
     /// The inbox, newest first, as the store last delivered it.
     private(set) var threads: [InboxThread] = []
@@ -108,9 +110,10 @@ final class MailModel {
     init(
         store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching, sender: any MailSender,
         drafts: DraftStore, gmailSearch: (any GmailSearching)? = nil, threadFetcher: (any ThreadFetching)? = nil,
-        remoteImageCache: RemoteImageCache? = nil
+        remoteImageCache: RemoteImageCache? = nil, contacts: (any ContactsProviding)? = nil
     ) {
         self.store = store
+        self.contacts = contacts
         self.syncer = syncer
         self.attachments = attachments
         self.remoteImageCache = remoteImageCache
@@ -268,7 +271,8 @@ final class MailModel {
 
     /// A compose sheet: on the kept draft, or a new mail when `draft` is nil.
     func compose(_ draft: Draft?) -> ComposeModel {
-        opened(ComposeModel(store: store, sender: sender, drafts: drafts, cache: attachments, draft: draft))
+        opened(ComposeModel(
+            store: store, sender: sender, drafts: drafts, cache: attachments, draft: draft, contacts: contacts))
     }
 
     /// A Reply, Reply All or Forward of `item`, filled in by `ReplyRules` from the store alone, so it opens offline.
@@ -277,7 +281,7 @@ final class MailModel {
         let draft = ReplyRules.draft(kind, to: item.message, parts: item.bodyParts, addresses: addresses)
         return opened(ComposeModel(
             store: store, sender: sender, drafts: drafts, cache: attachments, prefilled: draft,
-            pickFrom: { ReplyRules.from(item.message, addresses: $0) }))
+            pickFrom: { ReplyRules.from(item.message, addresses: $0) }, contacts: contacts))
     }
 
     private func opened(_ compose: ComposeModel) -> ComposeModel {
