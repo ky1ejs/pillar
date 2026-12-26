@@ -102,6 +102,83 @@ struct SenderDomainTests {
         #expect(try opened(store).isEmpty)
     }
 
+    /// Every open tells the caller which domains count, recorded before or not.
+    @Test func anOpenNamesItsDomainsEachTime() throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [message("m1"), message("failed", verdict: .notPass)]))
+        for _ in 0..<2 {
+            let domains = try store.recordOpenedDomains(messageIDs: ["m1", "failed"], at: Fixtures.start) { _ in false }
+            #expect(domains == ["gazette.example.com"])
+        }
+    }
+
+    // MARK: The icon's request (decision 0106)
+
+    @Test func aDomainIsClaimedOnceADayUntilItAnswers() throws {
+        let store = try MailStore.inMemory()
+        let domain = "gazette.example.com", start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
+        #expect(try !store.claimIconRequest(domain: domain, at: start), "Never opened")
+        try store.apply(SyncBatch(messages: [message("m1")]))
+        try store.recordOpenedDomains(messageIDs: ["m1"], at: start) { _ in false }
+
+        #expect(try store.claimIconRequest(domain: domain, at: start))
+        #expect(try !store.claimIconRequest(domain: domain, at: start))
+        #expect(try !store.claimIconRequest(domain: domain, at: start + day - 1))
+        #expect(try store.claimIconRequest(domain: domain, at: start + day))
+
+        // An answer to the first claim is late: the second is the one under way.
+        try store.recordIconResult(.noIcon, domain: domain, claimedAt: start)
+        #expect(try store.claimIconRequest(domain: domain, at: start + 2 * day))
+        try store.recordIconResult(.noIcon, domain: domain, claimedAt: start + 2 * day)
+        #expect(try !store.claimIconRequest(domain: domain, at: start + 1_000 * day))
+    }
+
+    /// An answer that comes after sign-out isn't kept, though the next account has opened mail from the domain.
+    @Test func anAnswerToAnErasedClaimIsNotKept() throws {
+        let store = try MailStore.inMemory()
+        let domain = "gazette.example.com"
+        func open() throws {
+            try store.apply(SyncBatch(messages: [message("m1")]))
+            try store.recordOpenedDomains(messageIDs: ["m1"], at: Fixtures.start) { _ in false }
+        }
+        try open()
+        #expect(try store.claimIconRequest(domain: domain, at: Fixtures.start))
+        try store.eraseAll()
+        #expect(try !store.claimIconRequest(domain: domain, at: Fixtures.start))
+        try open()
+        try store.recordIconResult(.icon, domain: domain, claimedAt: Fixtures.start)
+        #expect(try store.claimIconRequest(domain: domain, at: Fixtures.start))
+    }
+
+    /// The store that stands in for one that couldn't be opened forgets at the next launch, so nothing is asked from it.
+    @Test func theFallbackStoreClaimsNothing() throws {
+        let store = try MailStore.inMemory(isUnavailableFallback: true)
+        try store.apply(SyncBatch(messages: [message("m1")]))
+        try store.recordOpenedDomains(messageIDs: ["m1"], at: Fixtures.start) { _ in false }
+        #expect(try !store.claimIconRequest(domain: "gazette.example.com", at: Fixtures.start))
+    }
+
+    /// A domain opened before the app fetched icons is asked at the next open of its mail, whichever of the two versions
+    /// before that wrote the store.
+    @Test(arguments: [Schema.senderDomains, Schema.recipientRanking])
+    func aDomainRecordedBeforeTheMigrationCanBeClaimed(newest: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Before.sqlite")
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: newest)
+            try queue.write { db in
+                try db.execute(sql: "INSERT INTO openedDomain (domain, openedAt) VALUES ('shop.example.com', 5)")
+            }
+            try queue.close()
+        }
+        let store = try MailStore(url: url)
+        #expect(try opened(store) == ["shop.example.com": 5])
+        #expect(try store.claimIconRequest(domain: "shop.example.com", at: Fixtures.start))
+    }
+
     /// Sign-out takes the list with the mail, and an open still under way then records nothing after it.
     @Test func eraseAllRemovesTheList() throws {
         let store = try MailStore.inMemory()

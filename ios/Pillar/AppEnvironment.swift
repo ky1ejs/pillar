@@ -105,7 +105,8 @@ enum AppEnvironment {
             return mail(storeURL: folder?.appending(path: "Mail.sqlite"), client: client, accountID: accountID,
                         attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory),
                         draftURL: folder?.appending(path: "Draft.json"), snoozeService: snoozeService,
-                        contacts: FakeContacts(arguments: arguments))
+                        contacts: FakeContacts(arguments: arguments),
+                        iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport()), isOnline: { true })
         }
         #endif
         let snoozeService = try? AppConfig.load(from: info).get()
@@ -113,7 +114,7 @@ enum AppEnvironment {
             storeURL: try? MailStore.defaultURL(), client: GmailClient(tokens: session), accountID: accountID,
             draftURL: try? DraftStore.defaultURL(),
             snoozeService: snoozeService.map { HTTPMailServiceClient(baseURL: $0.serviceBaseURL) },
-            contacts: LiveContacts())
+            contacts: LiveContacts(), iconFetcher: .live)
     }
 
     /// The mail service the app registers its push token with: the real one for a configured build, a fake on fakes,
@@ -130,12 +131,17 @@ enum AppEnvironment {
         return HTTPMailServiceClient(baseURL: config.serviceBaseURL)
     }
 
-    /// `attachmentsFolder`: where the part bytes go, or nil for `Application Support/Pillar/Attachments`.
-    /// `contacts`: the phone's Contacts for compose's suggestions and the avatars' photos, or nil for none.
+    /// - Parameters:
+    ///   - attachmentsFolder: where the part bytes go, or nil for `Application Support/Pillar/Attachments`. The remote
+    ///     images and the domain icons go beside it.
+    ///   - contacts: the phone's Contacts for compose's suggestions and the avatars' photos, or nil for none.
+    ///   - iconFetcher: asks companies' sites for their icons; nil asks for none and shows none.
+    ///   - isOnline: whether the network is usable, asked before each request for an icon.
     static func mail(
         storeURL: URL?, client: GmailClient, accountID: @escaping @MainActor @Sendable () -> String? = { nil },
         attachmentsFolder: URL? = nil, draftURL: URL?, snoozeService: (any SnoozeService)? = nil,
-        contacts: (any ContactsProviding)? = nil
+        contacts: (any ContactsProviding)? = nil, iconFetcher: DomainIconFetcher? = nil,
+        isOnline: @escaping @Sendable () async -> Bool = NetworkMonitor.isUp
     ) -> MailModel {
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
         // A store that can't be opened leaves the app working from memory until the next launch.
@@ -169,15 +175,21 @@ enum AppEnvironment {
         // opened while its image is on the way joins that fetch (decision 0071).
         let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID,
                                 snoozeService: snoozeService)
+        let imagesFolder = attachmentsFolder?.deletingLastPathComponent().appending(path: "RemoteImages")
+            ?? (try? RemoteImageCache.defaultFolder())
+        let iconsFolder = imagesFolder?.deletingLastPathComponent()
+            .appending(path: "DomainIcons", directoryHint: .isDirectory)
+        let icons = iconFetcher.flatMap { fetcher in
+            iconsFolder.map { DomainIcons(store: store, fetcher: fetcher, folder: $0, isOnline: isOnline) }
+        }
         return MailModel(
             store: store, syncer: syncer,
             attachments: attachments,
             sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draftURL),
             gmailSearch: GmailThreadSearch(client: client, store: store),
             threadFetcher: ThreadFetcher(client: client, store: store),
-            remoteImageCache: (attachmentsFolder?.deletingLastPathComponent().appending(path: "RemoteImages")
-                               ?? (try? RemoteImageCache.defaultFolder())).map { RemoteImageCache(folder: $0) },
-            contacts: contacts)
+            remoteImageCache: imagesFolder.map { RemoteImageCache(folder: $0) }, contacts: contacts,
+            domainIcons: icons)
     }
 
     #if DEBUG

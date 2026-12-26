@@ -1027,7 +1027,12 @@ public final class MailStore: Sendable {
     ///
     /// The account sent a message that has the `SENT` label or is from an address it may send from, as
     /// `RecipientIndex` decides it.
-    public func recordOpenedDomains(messageIDs: [String], at date: Date, isShared: (String) -> Bool) throws {
+    ///
+    /// Returns the domains that count, whether or not an earlier open had recorded them.
+    @discardableResult
+    public func recordOpenedDomains(
+        messageIDs: [String], at date: Date, isShared: (String) -> Bool
+    ) throws -> Set<String> {
         try writer.write { db in
             let senders = try String.fetchAll(db, sql: """
                 SELECT m.fromAddress FROM \(Schema.Table.message) m
@@ -1039,12 +1044,46 @@ public final class MailStore: Sendable {
                     + StatementArguments([DMARCVerdict.pass.rawValue, Label.sentID])
                     + StatementArguments(ThreadSummary.hiddenLabelIDs))
             let own = Set(try Self.fetchSendableAddresses(db).map { $0.address.lowercased() })
+            var domains = Set<String>()
             for sender in senders where !own.contains(sender.lowercased()) {
                 guard let domain = EmailAddress(address: sender).domain, !isShared(domain) else { continue }
                 try db.execute(sql: """
                     INSERT INTO \(Schema.Table.openedDomain) (domain, openedAt) VALUES (?, ?) ON CONFLICT DO NOTHING
                     """, arguments: [domain, date.millisecondsSince1970])
+                domains.insert(domain)
             }
+            return domains
+        }
+    }
+
+    /// The least time between two requests for one domain's icon when the first got no answer (decision 0106).
+    private static let iconRetryInterval: TimeInterval = 24 * 60 * 60
+
+    /// Whether the opened `domain` may be asked for its icon at `date`. If so, notes that it is being asked, so no
+    /// other open asks too, and none does within a day unless `recordIconResult` keeps an answer, after which none ever does.
+    /// False for a domain not recorded as opened, as every one is after sign-out, and in the memory store that stands
+    /// in for one that couldn't be opened, since that forgets the answer at the next launch.
+    public func claimIconRequest(domain: String, at date: Date) throws -> Bool {
+        guard !isUnavailableFallback else { return false }
+        return try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.openedDomain) SET iconAskedAt = ?
+                WHERE domain = ? AND iconResult IS NULL AND (iconAskedAt IS NULL OR iconAskedAt <= ?)
+                """, arguments: [
+                    date.millisecondsSince1970, domain,
+                    date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970,
+                ])
+            return db.changesCount == 1
+        }
+    }
+
+    /// Keeps what `domain` answered to the request claimed at `claimedAt`. Does nothing when that claim is gone, as
+    /// it is after sign-out, even if the next account has opened mail from the same domain.
+    public func recordIconResult(_ result: DomainIconResult, domain: String, claimedAt: Date) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.openedDomain) SET iconResult = ? WHERE domain = ? AND iconAskedAt = ?
+                """, arguments: [result.rawValue, domain, claimedAt.millisecondsSince1970])
         }
     }
 

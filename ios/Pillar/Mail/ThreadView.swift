@@ -186,7 +186,7 @@ struct MessageHeader: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            AvatarView(sender: message.headers.from)
+            AvatarView(sender: message.headers.from, verdict: message.dmarcVerdict)
                 .frame(width: AvatarView.size, height: AvatarView.size)
             lines
         }

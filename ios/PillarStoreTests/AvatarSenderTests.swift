@@ -88,6 +88,52 @@ struct AvatarSenderTests {
         #expect(row?.avatarSender == item.sender)
     }
 
+    /// A row's verdict is that of the message its avatar sender comes from, whatever the thread's others say. It follows
+    /// a verdict fetched after the message was stored (decision 0099).
+    @Test(arguments: [DMARCVerdict.pass, .notPass, .unknown])
+    func aThreadsAvatarVerdictIsItsSendersNewest(_ verdict: DMARCVerdict) throws {
+        let store = try MailStore.inMemory()
+        try store.replaceSendAs(Self.own)
+        var messages = [Self.message("m1", 0, Fixtures.ada), Self.message("m2", 5, Fixtures.ada),
+                        Self.message("m3", 9, Fixtures.me, [Label.sentID])]
+        messages[0].dmarcVerdict = verdict == .pass ? .notPass : .pass
+        messages[1].dmarcVerdict = verdict
+        messages[2].dmarcVerdict = verdict == .pass ? .notPass : .pass
+        try store.apply(SyncBatch(messages: messages))
+
+        #expect(try store.reader.read(InboxThread.fetchInbox).first?.avatarVerdict == verdict)
+        #expect(try store.search("lunch").first?.avatarVerdict == verdict)
+        #expect(try store.threadRows(ids: ["t1"]).first?.avatarVerdict == verdict)
+        let own = try store.sendableAddresses().map(\.address)
+        #expect(InboxThread(id: "t1", messages: messages, ownAddresses: own)?.avatarVerdict == verdict)
+    }
+
+    /// An address holds whatever its sender put in it. Whatever that is, the row and the thread give it whole, so both
+    /// read the domain the verdict was judged for, the one after the last `@` (decision 0106).
+    @Test(arguments: [
+        "x@bank.example\u{1F}_@sender.example", "\"x@bank.example\u{1F}\"@sender.example",
+        "pass\u{1F}x@bank.example\u{1F}\u{1F}@sender.example", "x@bank.example\u{0}@sender.example",
+        "x@bank.example\r\n\u{1E}@sender.example", "\u{FC}\u{1F600}@sender.example",
+    ])
+    func anAddressIsReadWholeWhateverItHolds(_ address: String) async throws {
+        let store = try MailStore.inMemory()
+        let sender = EmailAddress(name: "Bank\u{1F}Team", address: address)
+        var message = Self.message("m1", 0, sender)
+        message.dmarcVerdict = .pass
+        try store.apply(SyncBatch(messages: [message]))
+
+        let rows = [try await store.reader.read(InboxThread.fetchInbox).first, try store.search("lunch").first,
+                    try store.threadRows(ids: ["t1"]).first]
+        for row in rows {
+            #expect(row?.avatarSender == sender)
+            #expect(row?.avatarSender.domain == "sender.example")
+            #expect(row?.avatarVerdict == .pass)
+        }
+        var thread = MailStore.threadMessages(id: "t1").values(in: store.reader).makeAsyncIterator()
+        #expect(try await thread.next()?.map(\.message.headers.from) == [sender])
+        #expect(try store.recordOpenedDomains(messageIDs: ["m1"], at: .now) { _ in false } == ["sender.example"])
+    }
+
     /// The inbox's observation delivers a new avatar sender as messages arrive, are trashed, change labels and are
     /// deleted, and as the send-as list changes.
     @Test func theInboxKeepsTheAvatarSenderRight() async throws {
