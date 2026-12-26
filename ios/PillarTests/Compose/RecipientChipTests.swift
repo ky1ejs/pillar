@@ -385,6 +385,29 @@ struct RecipientChipTests {
         #expect(chip == reference)
     }
 
+    /// A name chip breaks at its space at Accessibility 5, not between letters: only an address chip gets letter breaks.
+    @Test func aLongNameBreaksAtItsSpace() async throws {
+        let person = RecipientSuggestion(name: "Alexandra Montgomery", address: "alexandra@example.com")
+        let model = try model(suggest: { $0 == "alex" ? [person] : [] })
+        model.focusMoved(to: .to)
+        model.setEntry(.to, "alex")
+        #expect(try await settle { !model.suggestions.isEmpty })
+        model.pick(person)
+        #expect(model.chipLabel(model.list(.to).chips[0]) == "Alexandra Montgomery")
+        func image(_ view: some View) throws -> Data {
+            try #require(ImageRenderer(content: view.frame(width: 200, height: 400, alignment: .topLeading)
+                .environment(\.dynamicTypeSize, .accessibility5)).uiImage?.pngData())
+        }
+        let chip = try image(RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() })
+        let reference = try image(Button {} label: {
+            Text("Alexandra Montgomery").foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
+                .contentShape(RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain).redactedMail())
+        #expect(chip == reference)
+    }
+
     /// The height of a 350-pt field holding one chip of `address`.
     private func height(of address: String, _ size: DynamicTypeSize) throws -> CGFloat {
         let model = try model()
