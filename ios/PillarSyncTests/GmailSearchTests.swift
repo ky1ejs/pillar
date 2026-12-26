@@ -53,6 +53,18 @@ struct GmailSearchTests {
         #expect(try store.threadRows(ids: ["t-archived"]).isEmpty)
     }
 
+    /// A row from Gmail's metadata tells the account's own reply by the stored send-as addresses (decision 0098).
+    @Test func aGmailRowsAvatarSenderIsNotTheAccountsOwnReply() async throws {
+        let (gmail, store) = try await setUp()
+        try store.replaceSendAs([SendAsAddress(address: FakeGmail.me.address, isPrimary: true)])
+        gmail.add("a4", thread: "t-archived", minutes: 60, from: FakeGmail.me, subject: "Re: Coast trip tickets", labels: [])
+
+        let page = try await GmailThreadSearch(client: gmail.client(), store: store).page(matching: "coast trip")
+        let archived = try #require(page.threads.first { $0.id == "t-archived" })
+        #expect(archived.snippet == "Text of a4")
+        #expect(archived.avatarSender == FakeGmail.bruno)
+    }
+
     @Test func searchFetchesARemotelyRestoredThreadWithNoCachedVisibleMessages() async throws {
         let (gmail, store) = try await setUp()
         gmail.add("restored", thread: "t-restored", minutes: 30, subject: "Restored ticket", labels: [Label.trashID])
