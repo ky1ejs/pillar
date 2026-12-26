@@ -4,7 +4,7 @@ import SwiftUI
 /// A sender's avatar: a circle with their initials, 40 points across, or smaller where it is offered less room. It is
 /// hidden from accessibility, since what it stands beside names the sender.
 struct AvatarView: View {
-    static let size: CGFloat = 40
+    nonisolated static let size: CGFloat = 40
 
     /// Accessibility identifier the UI tests find it by.
     static let id = "sender-avatar"
@@ -51,7 +51,7 @@ struct AvatarBesideLines: Layout {
             proposal: ProposedViewSize(width: avatar, height: avatar))
     }
 
-    /// The lines don't wrap, so their height is the same at any width.
+    /// None of the lines wraps, so their height is the same at any width.
     private func avatarSize(_ subviews: Subviews) -> CGFloat {
         min(AvatarView.size, subviews[0].sizeThatFits(.unspecified).height)
     }
