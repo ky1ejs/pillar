@@ -38,7 +38,7 @@ final class ReportTests: XCTestCase {
         let text = app.textViews.firstMatch
         XCTAssertTrue(text.appears(within: 10), "The report screen didn't open")
         screenshot(app, "report-screen")
-        // Photos and dictation are on (decision 0096).
+        // Photos and dictation are on (decision 0097).
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Add'")).firstMatch.exists,
                       "The report screen has no tile to add photos")
         XCTAssertTrue(app.buttons["Start speech recording"].exists, "The report screen has no microphone button")

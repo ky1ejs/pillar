@@ -5,7 +5,7 @@ import Synchronization
 import Testing
 @testable import PillarSync
 
-private actor FixtureSnoozeService: SnoozeService {
+actor FixtureSnoozeService: SnoozeService {
     struct Request: Equatable {
         let threadID: String
         let returnAt: Date?
@@ -29,8 +29,9 @@ private actor FixtureSnoozeService: SnoozeService {
         snapshotHold = hold
     }
 
-    func snoozeSchedules() async -> SnoozeSchedules? {
+    func snoozeSchedules() async throws -> SnoozeSchedules? {
         guard snapshotsEnabled else { return nil }
+        if isOffline { throw URLError(.notConnectedToInternet) }
         let snapshot = SnoozeSchedules(returnTimes: pending, cancellingThreadIDs: [])
         let hold = snapshotHold
         snapshotHold = nil

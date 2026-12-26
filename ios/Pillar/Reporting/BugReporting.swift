@@ -6,7 +6,7 @@ import Foundation
 /// Reports are anonymous: Bugger's defaults name no reporter and no device identifier, and nothing here opts in.
 /// A report holds the text the reporter typed or dictated, the app's own screenshot, any pictures they picked from
 /// their photo library, and Bugger's device details (OS, model, app version). `PillarApp` turns the picker and
-/// dictation on (decision 0096). Dictation is recognised on the device, and only its text is sent. Mail is blacked
+/// dictation on (decision 0097). Dictation is recognised on the device, and only its text is sent. Mail is blacked
 /// out in the app's own screenshot, never in a picked picture. No log provider is passed, so Bugger collects no app
 /// logs and shows no logs section (decision 0091). Below the reporter's text the app adds its diagnostics (`DiagnosticsPacker`): whether
 /// Google granted the Gmail scope and the last sync failure's error type, status and Gmail's reason codes, never

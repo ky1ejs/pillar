@@ -212,26 +212,14 @@ final class ComposeTests: XCTestCase {
         app.buttons["compose-cancel"].tap()
     }
 
-    /// Attaches the next made-up file through the Debug-only hook in the Attach menu, in the sheet's bar, standing in
-    /// for the system pickers, which a UI test can't drive reliably.
+    /// Attaches the next made-up file through the Debug-only hook in the attachment bar, standing in for the system
+    /// pickers, which a UI test can't drive reliably.
     @MainActor
     private func attachTestFile(_ app: XCUIApplication) {
-        let attach = app.buttons["compose-attach"]
-        XCTAssertTrue(attach.appears(within: 5), "No Attach button")
-        // In the sheet's bar, so no scroll of the form or keyboard can put it under the bar or out of reach.
-        XCTAssertTrue(attach.isHittable, "The Attach button can't be tapped")
-        attach.tap()
-        // A menu's items may not carry their identifiers into the accessibility tree; the label is the same one.
-        let hook = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label == %@", "compose-attach-test-file", "Attach Test File")).firstMatch
-        if !hook.appears(within: 5) {
-            let tree = XCTAttachment(string: app.debugDescription)
-            tree.name = "attach-menu-tree"
-            tree.lifetime = .keepAlways
-            add(tree)
-            screenshot(app, "attach-menu")
-        }
-        XCTAssertTrue(hook.exists, "No Debug attach hook in the Attach menu")
+        let hook = app.buttons["compose-attach-test-file"]
+        XCTAssertTrue(hook.appears(within: 5), "No Debug attach hook in the attachment bar")
+        // In the bar at the sheet's bottom, so no scroll of the message can put it out of reach.
+        XCTAssertTrue(hook.isHittable, "The Debug attach hook can't be tapped")
         hook.tap()
     }
 
@@ -316,12 +304,11 @@ final class ComposeTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(from.frame.minY, send.frame.maxY - 1, "The address isn't under Send at \(size)")
                 XCTAssertGreaterThanOrEqual(from.frame.width, bar * 0.75,
                                             "The address has \(from.frame.width) pt of the bar's \(bar) at \(size)")
-                // The buttons keep the bar's margin and a gap between Cancel and Attach, even at the largest size.
-                let attach = app.buttons["compose-attach"].frame
+                // The buttons keep the bar's margin and a gap between Cancel and Send, even at the largest size.
                 let sheet = element(app, "compose-view").frame
                 XCTAssertGreaterThanOrEqual(cancel.frame.minX - sheet.minX, 19, "Cancel is past the margin at \(size)")
                 XCTAssertGreaterThanOrEqual(sheet.maxX - send.frame.maxX, 19, "Send is past the margin at \(size)")
-                XCTAssertGreaterThanOrEqual(attach.minX - cancel.frame.maxX, 4, "Cancel touches Attach at \(size)")
+                XCTAssertGreaterThanOrEqual(send.frame.minX - cancel.frame.maxX, 4, "Cancel touches Send at \(size)")
                 // The sheet's content stays inside it: no row wider than the sheet pushes it past the screen's
                 // edge, and the bar's top isn't moved above the screen's while the keyboard is up.
                 XCTAssertGreaterThanOrEqual(sheet.minX, window.minX, "The sheet's content is past its edge at \(size)")
@@ -396,8 +383,24 @@ final class ComposeTests: XCTestCase {
     }
 
     @MainActor
-    func testOfflineSendQueuesAndRelaunchSendsExactlyOnce() {
-        var app = start(gmail: "offline")
+    func testAllFiveOfflineActionsSurviveTerminationAndReconnect() {
+        defer { SharedApp.endLaunch() }
+        let fixture = start(gmail: "fixture")
+        for threadID in ["t-lunch", "t-news", "t-alias", "t-garden"] {
+            XCTAssertTrue(element(fixture, "inbox-row-\(threadID)").appears(within: 15))
+        }
+        var app = launchWithSchedulerOutage(gmail: "offline")
+
+        triage("t-lunch", action: "thread-archive", in: app)
+        triage("t-news", action: "thread-trash", in: app)
+        openThread("t-alias", in: app)
+        openThreadLabels(app)
+        app.buttons["Add Follow Up"].tap()
+        expectFollowUpApplied(app)
+        backToInbox(app)
+        snoozeGarden(app)
+        expectOfflineTriage(app)
+
         openCompose(app)
         XCTAssertTrue(fromPicker(app).holds(NSPredicate(format: "value CONTAINS %@", "sam@example.com"), within: 10))
         fill(app)
@@ -411,18 +414,126 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
         XCTAssertTrue(sends(app, are: 0), "The fake Gmail took mail while offline")
 
-        SharedApp.quit(app)
-        app = SharedApp.launch(auth: "signed-in", gmail: "offline", keepStore: true)
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning)
+        app = launchWithSchedulerOutage(gmail: "offline")
+        expectOfflineTriage(app)
+        openThread("t-alias", in: app)
+        expectFollowUpApplied(app)
+        backToInbox(app)
         XCTAssertTrue(element(app, "outgoing-mail-status").appears(within: 15))
         screenshot(app, "inbox-send-queued")
         XCTAssertTrue(sends(app, are: 0))
 
-        app = SharedApp.start(auth: "signed-in", service: "unreachable", gmail: "fixture", keepStore: true)
+        app = SharedApp.launch(auth: "signed-in", gmail: "fixture", keepStore: true)
         XCTAssertTrue(sends(app, are: 1), "Reconnect didn't deliver queued mail")
         XCTAssertTrue(element(app, "outgoing-mail-status").disappears(within: 15))
+        expectOfflineTriage(app)
         app.swipeDown()
         XCTAssertTrue(sends(app, are: 1), "A further refresh sent the mail again")
     }
+    @MainActor
+    func testCachedMailTriageAndSendDuringSchedulerOutage() {
+        defer { SharedApp.endLaunch() }
+        let fixture = start(gmail: "fixture")
+        XCTAssertTrue(element(fixture, "inbox-row-t-lunch").appears(within: 15))
+        let app = launchWithSchedulerOutage(gmail: "fixture")
+
+        openThread("t-lunch", in: app)
+        let body = element(app, "message-body-m-lunch-1")
+        XCTAssertTrue(body.holds(NSPredicate(format: "label CONTAINS %@", "The new place on Elm Street"), within: 10))
+        app.buttons["thread-archive"].tap()
+        XCTAssertTrue(element(app, "inbox-row-t-lunch").disappears(within: 10))
+        snoozeGarden(app)
+
+        openCompose(app)
+        type(app, "ada@example.com", into: "compose-to")
+        type(app, "Garden plans", into: "compose-subject")
+        sendButton(app).tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 15))
+        XCTAssertTrue(sends(app, are: 1))
+        openSnoozedAndCheckGarden(app)
+    }
+
+    @MainActor
+    private func launchWithSchedulerOutage(gmail: String) -> XCUIApplication {
+        // A scenario switch replaces the auth fixture and Gmail responses but keeps the same sync engine.
+        SharedApp.launch(auth: "signed-in", service: "unreachable", gmail: gmail, keepStore: true,
+                         arguments: ["--pillar-fake-snooze-unreachable"])
+    }
+
+    @MainActor
+    private func openThread(_ threadID: String, in app: XCUIApplication) {
+        let row = element(app, "inbox-row-\(threadID)")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+        XCTAssertTrue(element(app, "thread-\(threadID)").appears(within: 10))
+    }
+
+    @MainActor
+    private func triage(_ threadID: String, action: String, in app: XCUIApplication) {
+        openThread(threadID, in: app)
+        if action == "thread-trash" { app.buttons["thread-more-actions"].tap() }
+        let button = app.buttons[action]
+        XCTAssertTrue(button.appears(within: 10))
+        button.tap()
+        XCTAssertTrue(element(app, "thread-\(threadID)").disappears(within: 10))
+        XCTAssertTrue(element(app, "inbox-row-\(threadID)").disappears(within: 10))
+    }
+
+    @MainActor
+    private func openThreadLabels(_ app: XCUIApplication) {
+        let more = app.buttons["thread-more-actions"]
+        XCTAssertTrue(more.holds(NSPredicate(format: "enabled == true"), within: 10))
+        more.tap()
+        app.buttons["thread-labels"].tap()
+    }
+
+    @MainActor
+    private func expectFollowUpApplied(_ app: XCUIApplication) {
+        openThreadLabels(app)
+        XCTAssertTrue(app.buttons["Remove Follow Up"].appears(within: 10))
+        // Close the menu without altering the label. The thread header lies outside the menu.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+        XCTAssertTrue(app.buttons["Remove Follow Up"].disappears(within: 5))
+    }
+
+    @MainActor
+    private func snoozeGarden(_ app: XCUIApplication) {
+        openThread("t-garden", in: app)
+        app.buttons["thread-more-actions"].tap()
+        app.buttons["thread-snooze"].tap()
+        app.buttons["snooze-one-hour"].tap()
+        let save = app.buttons["snooze-save"]
+        save.tap()
+        XCTAssertTrue(save.disappears(within: 5))
+        backToInbox(app)
+        XCTAssertTrue(element(app, "inbox-row-t-garden").disappears(within: 10))
+    }
+
+    @MainActor
+    private func backToInbox(_ app: XCUIApplication) {
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5))
+        back.tap()
+    }
+
+    @MainActor
+    private func openSnoozedAndCheckGarden(_ app: XCUIApplication) {
+        app.buttons["inbox-snoozed"].tap()
+        XCTAssertTrue(element(app, "snoozed-row-t-garden").appears(within: 10))
+        backToInbox(app)
+    }
+
+    @MainActor
+    private func expectOfflineTriage(_ app: XCUIApplication) {
+        XCTAssertTrue(element(app, "inbox-row-t-alias").appears(within: 15))
+        for threadID in ["t-lunch", "t-news", "t-garden"] {
+            XCTAssertFalse(element(app, "inbox-row-\(threadID)").exists)
+        }
+        openSnoozedAndCheckGarden(app)
+    }
+
     // MARK: The Focus layout (decision 0090)
 
     /// At the default text size, with the keyboard up, the To and subject rows take at most 88 points together, and
@@ -437,6 +548,11 @@ final class ComposeTests: XCTestCase {
         XCTAssertLessThanOrEqual(height, 88, "The To and subject rows take \(height) points")
         XCTAssertGreaterThan(height, 44, "The rows measured \(height) points: not two rows")
         screenshot(app, "compose-focus-default")
+        // With the summary and the subject row both showing, the bound holds too.
+        app.textFields["compose-subject"].tap()
+        XCTAssertTrue(app.buttons["compose-to-summary"].appears(within: 5), "To didn't collapse")
+        let collapsed = element(app, "compose-subject-row").frame.maxY - element(app, "compose-to-row").frame.minY
+        XCTAssertLessThanOrEqual(collapsed, 88, "The summary and subject rows take \(collapsed) points")
         discardCompose(app)
 
         let large = launch(size: "UICTContentSizeCategoryXXL")
@@ -552,6 +668,64 @@ final class ComposeTests: XCTestCase {
         discardCompose(app)
     }
 
+    // MARK: The To summary (PILLAR-203)
+
+    /// A kept draft to three recipients opens with To as a summary, which VoiceOver reads as "To", every address and a
+    /// button. A tap expands it to every address in full, with the cursor there, and it collapses once the cursor
+    /// leaves the recipient fields.
+    @MainActor
+    func testToIsASummaryOfAKeptDraftsRecipientsAndExpandsOnATap() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let all = "ada@example.com, bruno@example.com, cleo@example.com"
+        type(app, all, into: "compose-to")
+        app.buttons["compose-cancel"].tap()
+        app.buttons["Keep Draft"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
+
+        app.buttons["compose-button"].tap()
+        let carryOn = app.buttons["Continue Draft"]
+        XCTAssertTrue(carryOn.appears(within: 5), "The kept draft wasn't offered")
+        carryOn.tap()
+        let summary = app.buttons["compose-to-summary"]
+        XCTAssertTrue(summary.appears(within: 10), "To isn't a summary")
+        XCTAssertEqual(summary.label, "To")
+        XCTAssertEqual(summary.value as? String, "ada@example.com, bruno@example.com, cleo@example.com")
+        XCTAssertEqual(summary.elementType, .button)
+        XCTAssertFalse(element(app, "compose-to").exists, "To's field showed beside its summary")
+        screenshot(app, "to-collapsed")
+
+        summary.tap()
+        let to = app.textFields["compose-to"].exists ? app.textFields["compose-to"] : app.textViews["compose-to"]
+        XCTAssertTrue(to.appears(within: 5), "A tap on the summary didn't expand To")
+        let value = to.value as? String
+        XCTAssertEqual(value, all)
+        // Every address is on screen in full: the field grew past one line (the subject's) rather than scrolling.
+        let oneLine = app.textFields["compose-subject"].frame.height
+        XCTAssertGreaterThan(to.frame.height, oneLine * 1.5, "To stayed one line and cut its addresses off")
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The cursor isn't in To")
+        XCTAssertFalse(summary.exists)
+        screenshot(app, "to-expanded")
+
+        app.textFields["compose-subject"].tap()
+        XCTAssertTrue(summary.appears(within: 5), "To didn't collapse once the cursor left it")
+        discardCompose(app)
+    }
+
+    /// A summary never hides an entry that isn't an address: its field stays expanded, with its error line, however
+    /// the cursor moves.
+    @MainActor
+    func testToStaysExpandedWhileItHoldsAnEntryThatIsNotAnAddress() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        type(app, "ada@example.com, oops", into: "compose-to")
+        type(app, "Spring fair", into: "compose-subject")
+        XCTAssertTrue(element(app, "compose-to").exists, "To collapsed over an entry that isn't an address")
+        XCTAssertTrue(element(app, "compose-invalid-to").exists, "No error line")
+        XCTAssertFalse(app.buttons["compose-to-summary"].exists)
+        discardCompose(app)
+    }
+
     /// Cc and Bcc show on a tap of the Cc/Bcc control, and hide again once both are empty and the cursor leaves them.
     /// Filled and closed, the control says which hold addresses and how many, and VoiceOver reads the same.
     @MainActor
@@ -623,6 +797,111 @@ final class ComposeTests: XCTestCase {
         app.textFields["compose-subject"].tap()
         XCTAssertTrue(bcc.disappears(within: 5), "The valid Bcc stayed with the rows closed and the cursor elsewhere")
         XCTAssertTrue(control.holds(NSPredicate(format: "label == %@", "Bcc 1"), within: 5), "Got: \(control.label)")
+        discardCompose(app)
+    }
+
+    // MARK: The attachment bar (PILLAR-210)
+
+    /// The attachment bar's Photos, Files and keyboard-dismiss controls.
+    @MainActor
+    private func barControls(_ app: XCUIApplication) -> (photos: XCUIElement, files: XCUIElement, dismiss: XCUIElement) {
+        (app.buttons["compose-photos"], app.buttons["compose-files"], app.buttons["compose-dismiss-keyboard"])
+    }
+
+    /// While the message has the cursor, the bar sits directly above the keyboard with Photos and Files at its leading
+    /// side, each with its word, and the keyboard-dismiss button at its trailing side, which puts the keyboard away.
+    /// With the keyboard down, Photos and Files stay in the same bar at the sheet's bottom, without the dismiss button.
+    /// The top bar is Cancel, the sending address and Send, with no Attach menu.
+    @MainActor
+    func testTheAttachmentBarSitsAboveTheKeyboardWhileTheMessageIsWritten() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        XCTAssertFalse(app.buttons["compose-attach"].exists, "The Attach menu is still in the top bar")
+        XCTAssertTrue(app.buttons["compose-cancel"].exists && sendButton(app).exists && fromPicker(app).exists)
+        type(app, "ada@example.com", into: "compose-to")
+        type(app, "Spring fair", into: "compose-subject")
+        type(app, "The plan.", into: "compose-body")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.appears(within: 5), "The keyboard isn't up in the message")
+        let (photos, files, dismiss) = barControls(app)
+        XCTAssertTrue(photos.appears(within: 5), "No Photos above the keyboard")
+        for (control, name) in [(photos, "Photos"), (files, "Files"), (dismiss, "the dismiss button")] {
+            XCTAssertTrue(control.exists && control.isHittable, "\(name) can't be tapped with the keyboard up")
+        }
+        XCTAssertEqual(photos.label, "Photos")
+        XCTAssertEqual(files.label, "Files")
+        XCTAssertLessThan(photos.frame.maxX, files.frame.minX, "Files isn't after Photos")
+        XCTAssertGreaterThan(dismiss.frame.minX, files.frame.maxX, "The dismiss button isn't at the trailing side")
+        // Directly above the keyboard: its suggestion bar, where it has one, counts as the keyboard.
+        let top = visibleBottom(app, keyboard)
+        // The bar's frame here is its controls', so the gap is only its 10 pt padding under them.
+        let bar = element(app, "compose-attachment-bar").frame
+        XCTAssertEqual(top - bar.maxY, 10, accuracy: 2, "The bar isn't directly above the keyboard: bar \(bar), top \(top)")
+        // The message's end, where the cursor is, shows above the bar, not under it.
+        let end = element(app, "compose-message-end")
+        XCTAssertTrue(eventually(within: 2) { end.exists && end.frame.maxY <= photos.frame.minY + 1 },
+                      "The message's end is under the bar: end \(end.frame), Photos \(photos.frame)")
+        screenshot(app, "compose-attachment-bar-keyboard")
+
+        dismiss.tap()
+        XCTAssertTrue(keyboard.disappears(within: 5), "The dismiss button didn't put the keyboard away")
+        XCTAssertTrue(dismiss.disappears(within: 5), "The dismiss button stayed with the keyboard down")
+        XCTAssertTrue(photos.isHittable && files.isHittable, "Photos and Files went with the keyboard")
+        let sheet = element(app, "compose-view").frame
+        XCTAssertGreaterThan(photos.frame.minY, sheet.maxY - 100, "The bar isn't at the sheet's bottom")
+        screenshot(app, "compose-attachment-bar-down")
+        discardCompose(app)
+    }
+
+    /// While a recipient field or the subject has the cursor, the bar isn't shown above the keyboard.
+    @MainActor
+    func testTheAttachmentBarIsHiddenWhileARecipientOrTheSubjectIsWritten() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        let (photos, files, dismiss) = barControls(app)
+        for field in ["compose-to", "compose-subject"] {
+            type(app, "a", into: field)
+            XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The keyboard isn't up in \(field)")
+            XCTAssertTrue(photos.disappears(within: 5), "The bar shows above the keyboard in \(field)")
+            XCTAssertFalse(files.exists || dismiss.exists, "The bar shows above the keyboard in \(field)")
+        }
+        copyFieldsControl(app).tap()
+        type(app, "a", into: "compose-cc")
+        XCTAssertFalse(photos.exists, "The bar shows above the keyboard in Cc")
+        // Back in the message, it is there again.
+        type(app, "b", into: "compose-body")
+        XCTAssertTrue(photos.appears(within: 5) && dismiss.exists, "The bar didn't come back in the message")
+        discardCompose(app)
+    }
+
+    /// Two test files attached under a message longer than the screen scroll their previews into view above the bar,
+    /// and the top bar stays. Each preview reads its name and size to VoiceOver, and its remove button its name.
+    @MainActor
+    func testAttachingUnderALongMessageScrollsThePreviewsIntoView() {
+        let app = start(gmail: "fixture")
+        openCompose(app)
+        type(app, "ada@example.com", into: "compose-to")
+        let lines = (1...24).map { "Line \($0) of the plan for the spring fair." }
+        type(app, lines.joined(separator: "\n"), into: "compose-body")
+        // While it is written, the long message's last line shows above the bar over the keyboard.
+        let (photos, _, _) = barControls(app)
+        let end = element(app, "compose-message-end")
+        XCTAssertTrue(eventually(within: 2) { end.exists && photos.exists && end.frame.maxY <= photos.frame.minY + 1 },
+                      "The message's last line is under the bar: end \(end.frame), Photos \(photos.frame)")
+        attachTestFile(app)
+        attachTestFile(app)
+        let notes = element(app, "compose-attachment-0")
+        let plan = element(app, "compose-attachment-1")
+        XCTAssertTrue(plan.appears(within: 5), "The second attachment has no preview")
+        XCTAssertTrue(eventually(within: 3) { notes.isHittable && plan.isHittable },
+                      "The previews aren't in view: \(notes.frame), \(plan.frame)")
+        XCTAssertLessThanOrEqual(plan.frame.maxY, photos.frame.minY + 1, "The last preview is under the bar")
+        XCTAssertTrue(app.buttons["compose-cancel"].isHittable && sendButton(app).isHittable, "The top bar went")
+        XCTAssertTrue(notes.label.hasPrefix("Café notes.txt, "), "Got: \(notes.label)")
+        XCTAssertTrue(plan.label.hasPrefix("Hall plan.png, "), "Got: \(plan.label)")
+        XCTAssertTrue(plan.label.contains("KB") || plan.label.contains("bytes"), "No size: \(plan.label)")
+        XCTAssertEqual(app.buttons["compose-remove-attachment-1"].label, "Remove Hall plan.png")
+        screenshot(app, "compose-previews-long-message")
         discardCompose(app)
     }
 

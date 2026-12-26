@@ -205,23 +205,83 @@ final class ComposeModel: Identifiable {
     /// The field with the cursor, as the sheet last reported it to `focusMoved(to:)`.
     private(set) var focused: Field?
 
-    /// Whether the sheet shows `field`'s row. To, the subject and the message always show. A row with the cursor
-    /// always shows, whatever the Cc/Bcc control says, so it never disappears from under the cursor. Otherwise Cc
-    /// and Bcc show as `staysWithoutCursor(_:)` says.
+    /// Whether the sheet shows `field`'s row. To and the message always show, and so does the subject, except that a
+    /// reply's hides while To is collapsed (`showsSubjectWithoutCursor`). A row with the cursor always shows,
+    /// whatever the Cc/Bcc control says, so it never disappears from under the cursor. Otherwise `staysWithoutCursor(_:)`
+    /// says.
     func isShown(_ field: Field) -> Bool {
         field == focused || staysWithoutCursor(field)
     }
 
-    /// Whether `field`'s row shows once the cursor is elsewhere. Cc and Bcc show while they are open, and a field
+    /// Whether `field`'s row shows once the cursor is elsewhere. A reply's subject shows only with To expanded. Cc and Bcc show while they are open, and a field
     /// with an entry that isn't an address shows whatever the control says, so its "Not an address" line is never
     /// hidden. While the fields can't change (`isEditable`), the control can't be tapped either, so a filled Cc or
     /// Bcc shows, read-only, and the reader can see who the mail went to. The Cc/Bcc control moves the cursor out of a
     /// row this is false for as it closes them.
     func staysWithoutCursor(_ field: Field) -> Bool {
         switch field {
-        case .to, .subject, .body: true
+        case .to, .body: true
+        case .subject: showsSubjectWithoutCursor
         case .cc: showsCopyFields || !Self.invalidEntries(cc).isEmpty || (!isEditable && !Self.entries(cc).isEmpty)
         case .bcc: showsCopyFields || !Self.invalidEntries(bcc).isEmpty || (!isEditable && !Self.entries(bcc).isEmpty)
+        }
+    }
+
+    // MARK: The To summary and a reply's subject
+
+    /// Where the summary finds the name the app knows for an address, or nil for none. One lookup function, which a
+    /// later task feeds from stored mail (PILLAR-208): until then every address shows as itself.
+    @ObservationIgnored var knownName: (String) -> String? = { _ in nil }
+
+    /// Whether the sheet has expanded To from its summary, by a tap on it. Kept until the cursor leaves the
+    /// recipient fields (`focusMoved(to:)`).
+    private(set) var expandsTo = false
+
+    /// The To row's summary while To isn't being edited: the first recipient, by its known name or else its address,
+    /// then "+N" for the N others, as "Maya Chen +3". Empty for no recipient.
+    var toSummary: String { Self.summary(of: to, name: knownName) }
+
+    /// The summary of a recipient field's text, with `name` giving the name known for an address.
+    static func summary(of text: String, name: (String) -> String?) -> String {
+        let all = entries(text)
+        guard let first = all.first else { return "" }
+        let shown = name(first).map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 } ?? first
+        return all.count > 1 ? "\(shown) +\(all.count - 1)" : shown
+    }
+
+    /// Every address in To, which VoiceOver reads as the collapsed row's value.
+    var toAddresses: String { Self.entries(to).joined(separator: ", ") }
+
+    /// Whether To shows as its summary rather than its field: it has a recipient, every entry is an address, and the
+    /// cursor is in no recipient field and the reader hasn't tapped the summary. A To with an entry that isn't an
+    /// address stays expanded, with its error line, and so does one the mail can no longer change for good. A send
+    /// under way (`.sending`) keeps the collapse, so the rows don't jump as it goes out.
+    var toIsCollapsed: Bool {
+        guard !mailIsFixed, !expandsTo, !Self.entries(to).isEmpty, Self.invalidEntries(to).isEmpty else { return false }
+        return focused != .to && focused != .cc && focused != .bcc
+    }
+
+    /// Whether the mail can no longer change for good: closed, or sent or possibly sent. Not while a send is out,
+    /// which may still fail and give the fields back.
+    private var mailIsFixed: Bool {
+        if isClosed { return true }
+        return switch status {
+        case .unconfirmed, .queued, .sentFromAnother, .sent: true
+        case .editing, .failed, .sending: false
+        }
+    }
+
+    /// The summary's tap: expands To into its field, with every address in full.
+    func expandTo() {
+        expandsTo = true
+    }
+
+    /// Whether the subject row shows once the cursor is elsewhere. A new mail and a forward always show it. A reply
+    /// opens with it collapsed, and it shows with To expanded.
+    private var showsSubjectWithoutCursor: Bool {
+        switch kind {
+        case .reply, .replyAll: !toIsCollapsed
+        case .forward, nil: true
         }
     }
 
@@ -241,6 +301,7 @@ final class ComposeModel: Identifiable {
     /// neither has the cursor. The row the cursor leaves hides then if `staysWithoutCursor(_:)` is false for it.
     func focusMoved(to field: Field?) {
         focused = field
+        if field != .to, field != .cc, field != .bcc { expandsTo = false }
         guard showsCopyFields, field != .cc, field != .bcc, Self.entries(cc).isEmpty, Self.entries(bcc).isEmpty
         else { return }
         showsCopyFields = false
@@ -416,6 +477,34 @@ final class ComposeModel: Identifiable {
         case .failed: "Couldn't be downloaded"
         }
     }
+
+    /// What VoiceOver reads for an attachment's preview: its name, its size, and how its fetch is going, if it is.
+    func accessibilityLabel(of attachment: DraftAttachment) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file)
+        let state: String? = switch attachmentStates[attachment.id] {
+        case nil: nil
+        case .fetching: "downloading"
+        case .needsConnection: "needs a connection to download"
+        case .failed: "couldn't be downloaded"
+        }
+        return ([attachment.filename, size] + (state.map { [$0] } ?? [])).joined(separator: ", ")
+    }
+
+    /// What VoiceOver reads for a photo's preview while its bytes load.
+    static let loadingPhotoLabel = "Photo, loading"
+
+    /// The file an attachment's preview makes its thumbnail from: the bytes kept beside the draft, for an image only.
+    /// Nil for any other file, and for a forward's original, whose bytes aren't fetched until Send: the preview never
+    /// reads more than the kept file, and never fetches anything for a thumbnail.
+    func thumbnailFile(of attachment: DraftAttachment) -> URL? {
+        guard attachment.source == .file, UTType(mimeType: attachment.mimeType)?.conforms(to: .image) == true else {
+            return nil
+        }
+        return drafts.fileURL(of: attachment.id, draft: id)
+    }
+
+    /// Whether a file or photo can be attached: only while the mail can still change, as for every other field.
+    var canAttach: Bool { isEditable }
 
     /// The name a photo from the photo picker is attached as: `Photo.<extension>` for its type, numbered after the
     /// first so no two attachments share a name.

@@ -19,6 +19,9 @@ enum AppEnvironment {
     /// `--pillar-ui-tests` beside them lets UI tests switch between these in the running app (`UITestScenarios`).
     static let fakeAuthArgument = "--pillar-fake-auth="
     static let fakeServiceArgument = "--pillar-fake-service="
+    /// Launch-only switch for the fake scheduler, independent of the auth and Gmail fixture modes.
+
+    static let fakeSnoozeUnreachableArgument = "--pillar-fake-snooze-unreachable"
     /// Debug builds only: `--pillar-fake-gmail=<mode>` syncs from `FakeGmailServer` (see its modes). A launch on
     /// fake auth uses its `fixture` mode unless this names another, so no test reaches Gmail. Fake launches keep
     /// their store in a file of their own, emptied at launch unless `--pillar-keep-store` is passed.
@@ -86,7 +89,8 @@ enum AppEnvironment {
         if fakeMode != nil {
             let fakeSession = FakeGmailServer.start(isTestHost(environment) ? .offline : fakeGmailMode(in: arguments))
             let client = GmailClient(tokens: session, baseURL: FakeGmailServer.baseURL, session: fakeSession)
-            let snoozeService = FakeMailServiceClient()
+            let snoozeService = FakeMailServiceClient(
+                snoozeUnreachable: arguments.contains(fakeSnoozeUnreachableArgument))
             if isTestHost(environment) {
                 let store = try! MailStore.inMemory()
                 let draft = FileManager.default.temporaryDirectory.appending(path: "PillarTestHost-\(UUID()).json")
