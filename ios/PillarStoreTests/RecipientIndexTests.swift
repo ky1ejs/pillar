@@ -14,7 +14,7 @@ struct RecipientSummary: Equatable {
 
 extension MailStore {
     /// Every address in the recipient index with what PILLAR-206's ranking needs, by the one query decision 0093
-    /// gives, ordered by address. The app has no read of the index yet, so the query lives here.
+    /// gives, ordered by address. The app's read of it, ranked, is `RecipientLookup` (decision 0103).
     func recipientSummaries() throws -> [RecipientSummary] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """

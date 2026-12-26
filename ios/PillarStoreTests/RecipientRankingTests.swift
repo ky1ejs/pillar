@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import PillarStore
 
@@ -238,5 +239,132 @@ struct RecipientRankingTests {
         try store.eraseAll()
         #expect(try await Self.addresses(store, "m").isEmpty)
         #expect(try await Self.addresses(store, "example").isEmpty)
+    }
+    /// Accepting an alias makes the mail sent from it count, and removing it undoes that.
+    @Test func aSendAsChangeMovesAnAddress() async throws {
+        let store = try Self.store([
+            Self.message("p1", minutes: 1, from: Self.pendingAlias, to: [Self.mara]),
+            Self.message("m2", minutes: 2, from: Self.milo),
+        ])
+        #expect(try await Self.addresses(store, "m") == ["milo@example.com", "mara@example.com"])
+        try store.replaceSendAs([
+            SendAsAddress(address: Self.me.address, displayName: Self.me.name, isPrimary: true, isDefault: true),
+            SendAsAddress(address: Self.pendingAlias.address, displayName: "", verificationStatus: "accepted"),
+        ])
+        #expect(try await Self.addresses(store, "m") == ["mara@example.com", "milo@example.com"])
+        try store.replaceSendAs([
+            SendAsAddress(address: Self.me.address, displayName: Self.me.name, isPrimary: true, isDefault: true),
+        ])
+        #expect(try await Self.addresses(store, "m") == ["milo@example.com", "mara@example.com"])
+    }
+
+    /// The ranking's one row per address, kept by triggers, always equals what the index's rows give when worked
+    /// out from scratch (`recipientSummaries`, decision 0093's query), through every kind of write: new mail, a
+    /// message written again with other people, a relabel, a send-as change, and deletes.
+    @Test func theRankingAlwaysMatchesTheIndexsRows() throws {
+        let store = try Self.store([
+            Self.sent("s1", minutes: 1, to: [Self.mara, Self.milo], cc: [Self.mara]),
+            Self.sent("s2", minutes: 2, to: [Self.mara]),
+            Self.message("m3", minutes: 3, from: Self.milo, cc: [Self.mina], replyTo: [Self.mabel]),
+            Self.message("a4", minutes: 4, from: Self.pendingAlias, to: [Self.mabel]),
+        ])
+        try expectRankingMatchesRows(store)
+        // s2 written again, now to Milo.
+        try store.apply(SyncBatch(messages: [Self.sent("s2", minutes: 2, to: [Self.milo], cc: [Self.mina])]))
+        try expectRankingMatchesRows(store)
+        try store.apply(SyncBatch(labelChanges: [
+            LabelChange(messageID: "m3", added: [Label.sentID]), LabelChange(messageID: "s1", removed: [Label.sentID]),
+        ]))
+        try expectRankingMatchesRows(store)
+        try store.replaceSendAs([
+            SendAsAddress(address: Self.pendingAlias.address, displayName: "", isPrimary: true, isDefault: true),
+        ])
+        try expectRankingMatchesRows(store)
+        // The newest send to Mina and the newest mail naming Mabel go.
+        try store.apply(SyncBatch(deletedMessageIDs: ["s2", "a4"]))
+        try expectRankingMatchesRows(store)
+        try store.eraseAll()
+        try expectRankingMatchesRows(store)
+        #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientPersonName") } == 0)
+    }
+
+    private func expectRankingMatchesRows(_ store: MailStore, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let ranked = try store.reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT address, sentCount, lastSent, lastSeen,
+                  (SELECT group_concat(name, '|') FROM (SELECT name FROM recipientPersonName n
+                   WHERE n.address = p.address ORDER BY name)) AS names
+                FROM recipientPerson p ORDER BY address
+                """).map { row in
+                RankedAddress(address: row["address"], sentCount: row["sentCount"], lastSent: row["lastSent"],
+                              lastSeen: row["lastSeen"], names: row["names"] ?? "")
+            }
+        }
+        let fromRows = try store.recipientSummaries().map { summary in
+            let names = try store.reader.read { db in
+                try String.fetchOne(db, sql: """
+                    SELECT group_concat(name, '|') FROM (SELECT DISTINCT name FROM recipientAddress
+                    WHERE address = ? AND name <> '' ORDER BY name)
+                    """, arguments: [summary.address]) ?? ""
+            }
+            return RankedAddress(address: summary.address, sentCount: summary.sentCount, lastSent: summary.lastSent,
+                                 lastSeen: summary.lastSeen, names: names)
+        }
+        #expect(ranked == fromRows, sourceLocation: sourceLocation)
+        // The name index holds each address's names once.
+        let indexed = try store.reader.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientPersonNameIndex") ?? -1
+        }
+        #expect(indexed == ranked.map { $0.names.isEmpty ? 0 : $0.names.split(separator: "|").count }.reduce(0, +),
+                sourceLocation: sourceLocation)
+    }
+
+    private struct RankedAddress: Equatable {
+        var address: String
+        var sentCount: Int
+        var lastSent: Int64?
+        var lastSeen: Int64
+        var names: String
+    }
+
+    /// A store written before the ranking keeps its index rows. Opening it runs the migration, which ranks nothing,
+    /// so the lookup answers only from mail written since; the fill after launch ranks every row.
+    @Test func mailIndexedBeforeTheRankingIsRankedByTheFill() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Before.sqlite")
+        let migrations = Schema.migrator.migrations
+        let index = try #require(migrations.firstIndex(of: Schema.recipientRanking))
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: migrations[index - 1])
+            try queue.write { db in
+                try db.execute(sql: """
+                    INSERT INTO sendAs (address, displayName, isPrimary, isDefault, verificationStatus, position)
+                    VALUES ('sam@example.com', 'Sam Tester', 1, 1, NULL, 0);
+                    INSERT INTO thread (id, subject, isInInbox, messageCount, lastMessageDate) VALUES ('t1', 'Plans', 1, 2, 2);
+                    INSERT INTO message (id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                      toAddresses, ccAddresses, replyToAddresses)
+                    VALUES ('m1', 't1', 60000, '', 'Plans', 'Sam Tester', 'sam@example.com',
+                            '[{"name":"Mara Lind","address":"mara@example.com"}]', '[]', '[]'),
+                           ('m2', 't1', 120000, '', 'Plans', 'Milo Grant', 'milo@example.com',
+                            '[{"name":"Sam Tester","address":"sam@example.com"}]', '[]', '[]');
+                    INSERT INTO messageLabel (messageId, labelId) VALUES ('m2', 'INBOX');
+                    DELETE FROM recipientIndexFill;
+                    """)
+                try RecipientIndex.index(rowIDsAfter: 0, through: Int64.max, db)
+            }
+            try queue.close()
+        }
+
+        let store = try MailStore(url: url)
+        #expect(try await Self.addresses(store, "m").isEmpty)
+        // Mail written before the fill is ranked meanwhile.
+        try store.apply(SyncBatch(messages: [Self.message("m3", minutes: 3, from: Self.mabel)]))
+        #expect(try await Self.addresses(store, "m") == ["mabel@example.com"])
+        try await store.fillRecipientIndex()
+        #expect(try await Self.addresses(store, "m") == ["mara@example.com", "mabel@example.com", "milo@example.com"])
+        try expectRankingMatchesRows(store)
     }
 }

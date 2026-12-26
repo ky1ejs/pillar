@@ -27,8 +27,9 @@ public struct RecipientSuggestion: Sendable, Hashable {
 /// `MailStore.fetchSendableAddresses`'s rule, compared without case), comes before every address it never emailed.
 /// Among emailed addresses, more sent messages rank higher, and for equal counts the newer send. Among the rest, the
 /// newer stored mail naming the address in any role ranks higher. Ties left after that go by address, so the order is
-/// the same on every call for the same store. Whether a message was sent is read from its labels and the send-as
-/// table as the lookup runs, so it follows relabels and send-as changes with no write to the index.
+/// the same on every call for the same store. The counts come from the ranking's one row per address, which
+/// triggers keep in step with the index, the message's labels and the send-as list (`RecipientIndex`, "Ranking").
+/// Until the ranking of rows stored before it is filled after launch, the lookup answers from what is ranked so far.
 enum RecipientLookup {
     static func suggestions(matching text: String, limit: Int, _ db: Database) throws -> [RecipientSuggestion] {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -37,55 +38,39 @@ enum RecipientLookup {
         // the prefix match is a range over the address and domain indexes.
         var arguments: [String: (any DatabaseValueConvertible)?] = [
             "low": typed, "high": typed + "\u{10FFFF}", "limit": limit,
-            "accepted": SendAsAddress.acceptedStatus, "sentLabel": Label.sentID,
         ]
+        // The matches and the ranking read the ranking's one row per address (`RecipientIndex.personTable`), not the
+        // index's rows, so a text that thousands of addresses match ranks thousands of rows, not every row naming
+        // them.
         var hits = """
-            SELECT address FROM \(RecipientIndex.table) WHERE address >= :low AND address < :high
-            UNION SELECT address FROM \(RecipientIndex.table) WHERE domain >= :low AND domain < :high
+            SELECT address FROM \(RecipientIndex.personTable) WHERE address >= :low AND address < :high
+            UNION SELECT address FROM \(RecipientIndex.personTable) WHERE domain >= :low AND domain < :high
             """
         // Text with an `@` is the start of an address, so it isn't matched against names: "may@" is May's address,
         // not every May.
         if !typed.contains("@"), let names = namePrefixQuery(typed) {
             hits += """
 
-                UNION SELECT r.address FROM \(RecipientIndex.nameTable) n
-                JOIN \(RecipientIndex.table) r ON r.rowid = n.rowid
-                WHERE \(RecipientIndex.nameTable) MATCH :names
+                UNION SELECT n.address FROM \(RecipientIndex.personNameIndex) f
+                JOIN \(RecipientIndex.personNameTable) n ON n.id = f.rowid
+                WHERE \(RecipientIndex.personNameIndex) MATCH :names
                 """
             arguments["names"] = names
         }
-        // Each matching address's rows are read once, through the `(address, internalDate)` index, for its counts;
-        // only a To or Cc row looks up whether its message was sent, and only the rows kept look up their name.
+        // Only the rows kept look up their name, the newest non-empty one, through the index's rows.
         return try Row.fetchAll(db, sql: """
             WITH hit(address) AS (\(hits)),
-            own(address) AS (
-              SELECT lower(address) FROM \(Schema.Table.sendAs)
-              WHERE isPrimary = 1 OR verificationStatus = :accepted
-            ),
             ranked AS (
-              SELECT address,
-                COUNT(DISTINCT CASE WHEN sent THEN messageId END) AS sentCount,
-                MAX(CASE WHEN sent THEN internalDate END) AS lastSent,
-                MAX(internalDate) AS lastSeen
-              FROM (
-                SELECT r.address, r.messageId, r.internalDate,
-                  CASE WHEN r.role IN ('to', 'cc') THEN
-                    EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) l
-                            WHERE l.messageId = r.messageId AND l.labelId = :sentLabel)
-                    OR (SELECT lower(m.fromAddress) FROM \(Schema.Table.message) m WHERE m.id = r.messageId)
-                       IN own
-                  ELSE 0 END AS sent
-                FROM hit h JOIN \(RecipientIndex.table) r ON r.address = h.address
-              )
-              GROUP BY address
-              ORDER BY sentCount DESC, lastSent DESC, lastSeen DESC, address
+              SELECT p.address, p.sentCount, p.lastSent, p.lastSeen
+              FROM hit h JOIN \(RecipientIndex.personTable) p ON p.address = h.address
+              ORDER BY p.sentCount DESC, p.lastSent DESC, p.lastSeen DESC, p.address
               LIMIT :limit
             )
             SELECT k.address,
               (SELECT x.name FROM \(RecipientIndex.table) x WHERE x.address = k.address AND x.name <> ''
                ORDER BY x.internalDate DESC, x.rowid DESC LIMIT 1) AS name
             FROM ranked k
-            ORDER BY sentCount DESC, lastSent DESC, lastSeen DESC, address
+            ORDER BY k.sentCount DESC, k.lastSent DESC, k.lastSeen DESC, k.address
             """, arguments: StatementArguments(arguments)).map { row in
             RecipientSuggestion(name: row["name"] ?? "", address: row["address"])
         }

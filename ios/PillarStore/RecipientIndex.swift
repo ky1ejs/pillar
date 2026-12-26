@@ -165,3 +165,183 @@ enum RecipientIndex {
         """
     }
 }
+
+// MARK: Ranking
+
+/// One row per address of the recipient index, with what compose's ranking reads (migration
+/// `Schema.recipientRanking`, decision 0103), so a lookup ranks the matching addresses without reading their rows.
+///
+/// - `recipientAddress.isSend` is 1 on the row that counts a message as a send to its address: a `to` or `cc` row
+///   whose message has the `SENT` label or is from a sendable address (the primary address or an accepted alias,
+///   `MailStore.fetchSendableAddresses`'s rule, compared without case), and of a message naming the address in both
+///   To and Cc only the first row. `sendSQL` is that rule, the one place it is written.
+/// - `recipientPerson` holds each address once: its domain, how many index rows name it, how many messages sent to
+///   it (`sentCount`, the rows with `isSend`), the newest of those (`lastSent`) and the newest message naming it at
+///   all (`lastSeen`). An address with no row left has no person.
+/// - `recipientPersonName` holds each name an address was given once, with how many rows gave it, and
+///   `recipientPersonNameIndex`, an FTS5 index of those names with the same rowids, serves the name match.
+///
+/// Triggers keep them in step with every write of the index: a row's insert counts it and works out its `isSend`, a
+/// change of `isSend` moves the address's sends, and a delete, by `apply`'s rewrite of a message or by the cascade
+/// of a deleted message, takes it out. A `SENT` label added or removed works out its message's rows again; a change
+/// of the sendable addresses works out every row again (`MailStore.replaceSendAs`, `resyncSends`). Rows stored before
+/// the migration are ranked after launch, all at once, by `rebuildRanking`, which the migration records as owed.
+extension RecipientIndex {
+    static let personTable = "recipientPerson"
+    static let personNameTable = "recipientPersonName"
+    static let personNameIndex = "recipientPersonNameIndex"
+    /// One row (id 1) while the rows stored before the ranking are owed a `rebuildRanking`.
+    static let rankingFillTable = "recipientRankingFill"
+
+    /// Whether the index row `row` (a table name or alias, or `new` in a trigger) counts its message as a send to
+    /// its address, as 1 or 0.
+    static func sendSQL(_ row: String) -> String {
+        """
+        CASE WHEN \(row).role IN ('to', 'cc')
+          AND (EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) l
+                       WHERE l.messageId = \(row).messageId AND l.labelId = '\(Label.sentID)')
+               OR (SELECT lower(m.fromAddress) FROM \(Schema.Table.message) m WHERE m.id = \(row).messageId)
+                  IN (SELECT lower(address) FROM \(Schema.Table.sendAs)
+                      WHERE isPrimary = 1 OR verificationStatus = '\(SendAsAddress.acceptedStatus)'))
+          AND \(row).rowid = (SELECT min(s.rowid) FROM \(table) s
+                              WHERE s.messageId = \(row).messageId AND s.address = \(row).address
+                                AND s.role IN ('to', 'cc'))
+        THEN 1 ELSE 0 END
+        """
+    }
+
+    static func createRanking(_ db: Database) throws {
+        try db.alter(table: table) { t in
+            t.add(column: "isSend", .integer).notNull().defaults(to: 0)
+        }
+        // An address's sends, newest last, for its `lastSent` when its newest send goes.
+        try db.execute(sql: """
+            CREATE INDEX \(table)_on_address_internalDate_sends ON \(table) (address, internalDate) WHERE isSend = 1
+            """)
+        try db.create(table: personTable) { t in
+            t.primaryKey("address", .text)
+            t.column("domain", .text).notNull()
+            t.column("rowCount", .integer).notNull()
+            t.column("sentCount", .integer).notNull()
+            // Milliseconds since 1970; null while no message was sent to the address.
+            t.column("lastSent", .integer)
+            t.column("lastSeen", .integer).notNull()
+        }
+        try db.create(index: "\(personTable)_on_domain", on: personTable, columns: ["domain"])
+        try db.create(table: personNameTable) { t in
+            t.autoIncrementedPrimaryKey("id")
+            t.column("address", .text).notNull()
+            t.column("name", .text).notNull()
+            t.column("rowCount", .integer).notNull()
+            t.uniqueKey(["address", "name"])
+        }
+        try db.execute(sql: """
+            CREATE VIRTUAL TABLE \(personNameIndex) USING fts5(name, tokenize = 'unicode61 remove_diacritics 2');
+            CREATE TRIGGER \(personNameTable)_insert AFTER INSERT ON \(personNameTable)
+            BEGIN
+              INSERT INTO \(personNameIndex) (rowid, name) VALUES (new.id, new.name);
+            END;
+            CREATE TRIGGER \(personNameTable)_delete AFTER DELETE ON \(personNameTable)
+            BEGIN
+              DELETE FROM \(personNameIndex) WHERE rowid = old.id;
+            END;
+
+            CREATE TRIGGER \(table)_person_insert AFTER INSERT ON \(table)
+            BEGIN
+              INSERT INTO \(personTable) (address, domain, rowCount, sentCount, lastSent, lastSeen)
+                VALUES (new.address, new.domain, 1, 0, NULL, new.internalDate)
+                ON CONFLICT (address) DO UPDATE SET rowCount = rowCount + 1, lastSeen = max(lastSeen, excluded.lastSeen);
+              INSERT INTO \(personNameTable) (address, name, rowCount) SELECT new.address, new.name, 1 WHERE new.name <> ''
+                ON CONFLICT (address, name) DO UPDATE SET rowCount = rowCount + 1;
+              UPDATE \(table) SET isSend = 1 WHERE rowid = new.rowid AND new.role IN ('to', 'cc') AND \(sendSQL("new")) = 1;
+            END;
+
+            CREATE TRIGGER \(table)_person_send AFTER UPDATE OF isSend ON \(table) WHEN new.isSend <> old.isSend
+            BEGIN
+              UPDATE \(personTable) SET sentCount = sentCount + new.isSend - old.isSend,
+                lastSent = CASE WHEN new.isSend = 1 THEN max(coalesce(lastSent, new.internalDate), new.internalDate)
+                  ELSE (SELECT max(s.internalDate) FROM \(table) s WHERE s.address = new.address AND s.isSend = 1) END
+              WHERE address = new.address;
+            END;
+
+            CREATE TRIGGER \(table)_person_delete AFTER DELETE ON \(table)
+            WHEN EXISTS (SELECT 1 FROM \(personTable) WHERE address = old.address)
+            BEGIN
+              UPDATE \(personTable) SET rowCount = rowCount - 1, sentCount = sentCount - old.isSend,
+                lastSent = CASE WHEN old.isSend = 1 AND old.internalDate >= lastSent
+                  THEN (SELECT max(s.internalDate) FROM \(table) s WHERE s.address = old.address AND s.isSend = 1)
+                  ELSE lastSent END,
+                lastSeen = CASE WHEN old.internalDate >= lastSeen
+                  THEN coalesce((SELECT max(s.internalDate) FROM \(table) s WHERE s.address = old.address), lastSeen)
+                  ELSE lastSeen END
+              WHERE address = old.address;
+              DELETE FROM \(personTable) WHERE address = old.address AND rowCount <= 0;
+              UPDATE \(personNameTable) SET rowCount = rowCount - 1
+                WHERE old.name <> '' AND address = old.address AND name = old.name;
+              DELETE FROM \(personNameTable) WHERE old.name <> '' AND address = old.address AND name = old.name
+                AND rowCount <= 0;
+            END;
+
+            CREATE TRIGGER \(Schema.Table.messageLabel)_sent_insert AFTER INSERT ON \(Schema.Table.messageLabel)
+            WHEN new.labelId = '\(Label.sentID)'
+            BEGIN
+              \(resyncSQL(messageID: "new.messageId"));
+            END;
+            CREATE TRIGGER \(Schema.Table.messageLabel)_sent_delete AFTER DELETE ON \(Schema.Table.messageLabel)
+            WHEN old.labelId = '\(Label.sentID)'
+            BEGIN
+              \(resyncSQL(messageID: "old.messageId"));
+            END;
+            """)
+        try db.create(table: rankingFillTable) { t in
+            t.primaryKey("id", .integer).check { $0 == 1 }
+        }
+        try db.execute(sql: "INSERT INTO \(rankingFillTable) (id) SELECT 1 WHERE EXISTS (SELECT 1 FROM \(table))")
+    }
+
+    /// Works out `isSend` again for the `to` and `cc` rows of the message `messageID` (an SQL expression), or of
+    /// every message when nil, writing only the rows that change, whose trigger moves their address's sends.
+    private static func resyncSQL(messageID: String?) -> String {
+        """
+        UPDATE \(table) SET isSend = \(sendSQL(table))
+        WHERE \(messageID.map { "messageId = \($0) AND " } ?? "")role IN ('to', 'cc') AND isSend <> \(sendSQL(table))
+        """
+    }
+
+    /// Works out every row's `isSend` again, after the sendable addresses changed.
+    static func resyncSends(_ db: Database) throws {
+        try db.execute(sql: resyncSQL(messageID: nil))
+    }
+
+    /// When the migration recorded it owed, ranks every row of the index afresh, in the caller's write transaction,
+    /// and clears the record. Rows written since the migration are already counted by the triggers; this replaces
+    /// what they wrote with the same rule worked out over every row.
+    static func rebuildRankingIfOwed(_ db: Database) throws {
+        guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM \(rankingFillTable))") == true else { return }
+        // Emptied first, so the triggers that `isSend`'s update fires find no person to change.
+        try db.execute(sql: """
+            DELETE FROM \(personNameTable);
+            DELETE FROM \(personTable);
+            """)
+        try resyncSends(db)
+        try db.execute(sql: """
+            INSERT INTO \(personTable) (address, domain, rowCount, sentCount, lastSent, lastSeen)
+            SELECT address, min(domain), count(*), sum(isSend), max(CASE WHEN isSend = 1 THEN internalDate END),
+                   max(internalDate)
+            FROM \(table) GROUP BY address;
+            INSERT INTO \(personNameTable) (address, name, rowCount)
+            SELECT address, name, count(*) FROM \(table) WHERE name <> '' GROUP BY address, name;
+            DELETE FROM \(rankingFillTable);
+            """)
+    }
+
+    /// Empties the ranking ahead of deleting every message, so the delete trigger, which runs only for an address
+    /// that has a person, does nothing per row.
+    static func eraseRanking(_ db: Database) throws {
+        try db.execute(sql: """
+            DELETE FROM \(personNameTable);
+            DELETE FROM \(personTable);
+            DELETE FROM \(rankingFillTable);
+            """)
+    }
+}
