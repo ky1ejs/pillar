@@ -2,8 +2,8 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Asks a company's own site for its icon (decision 0106): two well-known paths at the exact From domain, never a page.
-/// The requests are those of a mail's images (`RemoteImageFetcher`, decision 0069), with no cookie, credential or
+/// Asks a company's own site for its icon (decision 0106): two well-known paths at one host, never a page.
+/// `hosts(for:)` says which hosts stand for a sender's domain, and in what order (decision 0109). The requests are those of a mail's images (`RemoteImageFetcher`, decision 0069), with no cookie, credential or
 /// `Referer` and a `User-Agent` that doesn't name the app, under tighter limits. The transport is `URLSession` in the
 /// app, and a fake in tests and the fake-data mode.
 struct DomainIconFetcher: Sendable {
@@ -12,10 +12,12 @@ struct DomainIconFetcher: Sendable {
     /// The most bytes read of one answer.
     static let byteLimit = 1024 * 1024
     private static let redirectLimit = 3
+    /// The most hosts asked for one domain, counted up to and including its main domain.
+    private static let levelLimit = 5
     /// Asked in this order, the second only if the first gives no usable image.
     private static let paths = ["/apple-touch-icon.png", "/favicon.ico"]
 
-    /// The app's own, which hands redirects back for `redirect(_:from:domain:)` to judge.
+    /// The app's own, which hands redirects back for `redirect(_:from:mainDomain:)` to judge.
     static let live = DomainIconFetcher(transport: RemoteImageFetcher.SessionTransport(
         configuration: RemoteImageFetcher.configuration(timeLimit: timeLimit), byteLimit: byteLimit,
         followsRedirects: false))
@@ -23,32 +25,54 @@ struct DomainIconFetcher: Sendable {
     private let transport: any RemoteImageTransport
     /// The hosts never asked. With no list, no domain is.
     private let trackers: TrackerHosts?
+    /// Gives the list that tells a main domain. With no list, no domain is asked. A function, since the app's list is
+    /// read only once a domain is looked up.
+    private let suffixes: @Sendable () -> PublicSuffixList?
 
-    init(transport: any RemoteImageTransport, trackers: TrackerHosts? = try? .bundled()) {
+    init(transport: any RemoteImageTransport, trackers: TrackerHosts? = try? .bundled(),
+         suffixes: @escaping @Sendable () -> PublicSuffixList? = { .bundled }) {
         self.transport = transport
         self.trackers = trackers
+        self.suffixes = suffixes
     }
 
-    /// The network or the site failed, so the domain hasn't answered yet.
-    struct NoAnswer: Error {}
+    /// The network or the site failed, so the host hasn't answered yet.
+    enum NoAnswer: Error {
+        /// The phone has no connection to ask over.
+        case offline
+        /// DNS gave no address for the host. A network whose DNS doesn't work gives the same error.
+        case notFound
+        case failed
+    }
 
-    /// Whether `domain`, as `EmailAddress.domain` gives it, is a public host name that isn't a tracker's. It comes from
-    /// a mail's header, so anything else in it, such as a port, a path or an IP address, means no request.
-    func mayAsk(_ domain: String) -> Bool {
-        guard let trackers, TrackerHosts.isPlainHost(domain), !trackers.contains(host: domain) else { return false }
-        let labels = domain.split(separator: ".")
+    /// The hosts to ask for the icon of mail from `domain`, as `EmailAddress.domain` gives it, in order: the domain
+    /// itself, then each parent up to the company's main domain, or the top `levelLimit` of them. A tracker's host is
+    /// left out. Empty for a suffix many owners share, and for anything that isn't a public host name. The first call
+    /// reads the Public Suffix List, so call it off the main thread.
+    func hosts(for domain: String) -> [String] {
+        guard PublicSuffixList.ascii(domain) == domain, let main = suffixes()?.mainDomain(of: domain) else { return [] }
+        let labels = domain.split(separator: "."), top = main.split(separator: ".").count
+        return (top..<top + Self.levelLimit).reversed().filter { $0 <= labels.count }
+            .map { labels.suffix($0).joined(separator: ".") }.filter(mayAsk)
+    }
+
+    /// Whether `host` is a public host name that isn't a tracker's. It comes from a mail's header, so anything else in
+    /// it, such as a port, a path or an IP address, means no request.
+    private func mayAsk(_ host: String) -> Bool {
+        guard let trackers, TrackerHosts.isPlainHost(host), !trackers.contains(host: host) else { return false }
+        let labels = host.split(separator: ".")
         // No top-level domain starts with a digit, and the last part of an IP address always does, in hex too (`0x1`).
         return labels.count > 1 && labels.last?.first?.isLetter == true
     }
 
-    /// The domain's icon as `DomainIconImage` keeps it, or nil when it has none. Throws when that isn't known: `NoAnswer`,
-    /// or an error of the system's own, such as a proxy's refusal; and `CancellationError` when cancelled. Any of them
-    /// ends it with no further request.
-    func icon(for domain: String) async throws -> Data? {
-        guard mayAsk(domain), let trackers else { return nil }
+    /// The icon `host` gives, as `DomainIconImage` keeps it, or nil when it has none. Throws when that isn't known:
+    /// `NoAnswer`, or an error of the system's own, such as a proxy's refusal; and `CancellationError` when cancelled.
+    /// Any of them ends it with no further request.
+    func icon(for host: String) async throws -> Data? {
+        guard mayAsk(host), let trackers, let mainDomain = suffixes()?.mainDomain(of: host) else { return nil }
         for path in Self.paths {
-            guard let url = URL(string: "https://\(domain)\(path)") else { continue }
-            if let body = try await body(at: url, domain: domain, trackers: trackers),
+            guard let url = URL(string: "https://\(host)\(path)") else { continue }
+            if let body = try await body(at: url, mainDomain: mainDomain, trackers: trackers),
                let icon = await DomainIconImage.decoded(from: body) {
                 return icon
             }
@@ -57,9 +81,10 @@ struct DomainIconFetcher: Sendable {
     }
 
     /// The body of a 200 answer from `url`, or from where it redirects to; nil for any other answer.
-    private func body(at url: URL, domain: String, trackers: TrackerHosts) async throws -> Data? {
+    private func body(at url: URL, mainDomain: String, trackers: TrackerHosts) async throws -> Data? {
+        let isFirst = url.path() == Self.paths[0]
         var url = url
-        for _ in 0...Self.redirectLimit {
+        for redirects in 0...Self.redirectLimit {
             try Task.checkCancellation()
             do {
                 let (response, body) = try await transport.open(
@@ -69,11 +94,11 @@ struct DomainIconFetcher: Sendable {
                 case 200:
                     return try await read(body, declared: http.expectedContentLength)
                 case 301, 302, 303, 307, 308:
-                    guard let next = Self.redirect(http, from: url, domain: domain),
+                    guard let next = redirect(http, from: url, mainDomain: mainDomain),
                           RemoteImages.allows(next, trackers: trackers) else { return nil }
                     url = next
                 case 500...599:
-                    throw NoAnswer()
+                    throw NoAnswer.failed
                 default:
                     return nil
                 }
@@ -81,11 +106,20 @@ struct DomainIconFetcher: Sendable {
                 // The transport also cancels a request itself, to refuse a site's request for a password. That is an
                 // answer: no icon.
                 if error.code == .cancelled { try Task.checkCancellation() }
-                guard Self.networkFailures.contains(error.code) else { return nil }
-                throw NoAnswer()
+                switch error.code {
+                case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
+                    throw NoAnswer.offline
+                case .cannotFindHost:
+                    // Only the first request to a host can tell: after an answer from it, the network failed.
+                    throw isFirst && redirects == 0 ? NoAnswer.notFound : .failed
+                case let code where Self.networkFailures.contains(code):
+                    throw NoAnswer.failed
+                default:
+                    return nil
+                }
             } catch RemoteImageFetcher.Failure.proxyAuthentication {
                 // The network's proxy refused, so the site was never reached.
-                throw NoAnswer()
+                throw NoAnswer.failed
             } catch is RemoteImageFetcher.Failure {
                 return nil
             }
@@ -105,22 +139,21 @@ struct DomainIconFetcher: Sendable {
         return data
     }
 
-    /// Where a redirect leads: only to https, at the domain itself or its `www.` host. Nil for anywhere else.
-    private static func redirect(_ response: HTTPURLResponse, from url: URL, domain: String) -> URL? {
+    /// Where a redirect leads: only to https, at a host with the same main domain. Nil for anywhere else.
+    private func redirect(_ response: HTTPURLResponse, from url: URL, mainDomain: String) -> URL? {
         guard let location = response.value(forHTTPHeaderField: "Location"),
               let next = URL(string: location, relativeTo: url)?.absoluteURL,
               next.scheme?.lowercased() == "https", next.user == nil, next.password == nil,
               next.port == nil || next.port == 443,
-              let host = next.host(percentEncoded: false)?.lowercased(), host == domain || host == "www." + domain
+              let host = next.host(percentEncoded: false), suffixes()?.mainDomain(of: host) == mainDomain
         else { return nil }
         return next
     }
 
-    /// The errors that mean the site wasn't reached or didn't finish. Any other is the site's answer: it has no icon to
-    /// give. A failed TLS handshake or a bad certificate is here too, since a network's sign-in page causes both.
+    /// The other errors that mean the site wasn't reached or didn't finish. Any left is the site's answer: it has no
+    /// icon to give. A failed TLS handshake or a bad certificate is here too, since a network's sign-in page causes both.
     private static let networkFailures: Set<URLError.Code> = [
-        .notConnectedToInternet, .timedOut, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
-        .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff, .callIsActive,
+        .timedOut, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost,
         .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
         .serverCertificateHasBadDate, .serverCertificateNotYetValid,
     ]

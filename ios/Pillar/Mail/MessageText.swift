@@ -75,6 +75,20 @@ enum MessageText {
         return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     }
 
+    /// Plain text with each web address in it as a link. Only what a tapped link in an HTML mail may open
+    /// (`MailNavigation`) becomes one: http and https, so an email address or a phone number stays text.
+    static func linked(_ text: String) -> AttributedString {
+        let linked = NSMutableAttributedString(string: text)
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        for match in detector?.matches(in: text, range: NSRange(location: 0, length: linked.length)) ?? [] {
+            guard let url = match.url,
+                  case .openInBrowser = MailNavigation.decide(url, type: .linkActivated, isMainFrame: true)
+            else { continue }
+            linked.addAttribute(.link, value: url, range: match.range)
+        }
+        return AttributedString(linked)
+    }
+
     /// The inbox's date column: the time for today's mail, the day and month this year, the full date before.
     static func listDate(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
         if calendar.isDate(date, inSameDayAs: now) {

@@ -42,10 +42,21 @@ public enum DMARCVerdict: String, Sendable {
     case unknown
 }
 
-/// What a domain answered when asked for its icon (decision 0106). Kept until sign-out, so it is asked once.
+/// What a host answered when asked for its icon (decision 0106), or what the walk up from a sender's domain found
+/// (decision 0109). Kept until sign-out, so each host is asked once.
 public enum DomainIconResult: String, Sendable {
     case icon
     case noIcon
+}
+
+/// Whether a host may be asked for its icon now, from `MailStore.claimIconHost`.
+public enum IconHostClaim: Equatable, Sendable {
+    /// Yes, and by the caller alone.
+    case claimed
+    /// It has answered already.
+    case answered(DomainIconResult)
+    /// No: it was asked within the last day and gave no answer, or the walk's own claim is gone, as after sign-out.
+    case refused
 }
 
 /// The headers of a message the app shows or needs to reply.

@@ -78,6 +78,20 @@ final class AvatarTests: XCTestCase {
         attach(app, named: "domain-icon-search")
     }
 
+    /// Mail from a company's subdomain, which has no icon of its own, shows the main domain's once opened, in the thread
+    /// and on its row (decision 0109).
+    @MainActor
+    func testACompanysSubdomainShowsTheMainDomainsIcon() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "company-subdomain")
+        let row = app.descendants(matching: .any)["inbox-row-t-fernway"]
+        XCTAssertTrue(row.appears(within: 15), "The subdomain's mail didn't appear")
+        XCTAssertEqual(avatars("sender-domain-icon", in: row).count, 0, "The icon shows before the mail is opened")
+        openAndGoBack("t-fernway", avatar: "sender-domain-icon", in: app)
+        XCTAssertTrue(avatars("sender-domain-icon", in: row).firstMatch.appears(within: 10), "The row shows no icon")
+        XCTAssertEqual(avatars("sender-avatar", in: row).count, 0)
+        attach(app, named: "domain-icon-subdomain-inbox")
+    }
+
     /// The newsletter's sender is a contact with a photo, but Contacts was never asked: its row shows the company's icon
     /// once its mail is opened. Allowing Contacts puts the photo in the icon's place, in the inbox, in the thread and in a
     /// search (decisions 0106 and 0108).
@@ -95,7 +109,7 @@ final class AvatarTests: XCTestCase {
         XCTAssertTrue(ask.appears(within: 5), "No Show contact photos row")
         ask.tap()
         XCTAssertTrue(ask.disappears(within: 5), "The row stayed once Contacts was allowed")
-        app.buttons["Done"].tap()
+        app.buttons["settings-close"].tap()
         checkPhoto(in: news)
         XCTAssertEqual(avatars("sender-domain-icon", in: news).count, 0, "The icon stayed beside the photo")
         attach(app, named: "photo-over-icon-inbox")
@@ -153,7 +167,9 @@ final class AvatarTests: XCTestCase {
         ask.tap()
         XCTAssertTrue(ask.disappears(within: 5), "The row stayed once Contacts was allowed")
         XCTAssertFalse(app.descendants(matching: .any)["contact-photos-off"].exists)
-        app.buttons["Done"].tap()
+        // The system's close button, an X, rather than a word (PILLAR-101).
+        XCTAssertEqual(app.buttons["settings-close"].label, "Close")
+        app.buttons["settings-close"].tap()
 
         checkPhoto(in: lunch)
         XCTAssertTrue(lunch.label.hasPrefix("Ada Fernsby, Bruno Quill"), "Got: \(lunch.label)")
@@ -199,7 +215,7 @@ final class AvatarTests: XCTestCase {
         XCTAssertFalse(ask.exists, "The row still offers to ask")
         XCTAssertEqual(app.alerts.count, 0)
         attach(app, named: "contact-photos-denied")
-        app.buttons["Done"].tap()
+        app.buttons["settings-close"].tap()
         XCTAssertTrue(off.disappears(within: 5))
         XCTAssertEqual(avatars("sender-avatar", in: lunch).count, 1)
         XCTAssertEqual(avatars("sender-contact-photo", in: lunch).count, 0)

@@ -168,9 +168,10 @@ struct DomainIconFetcherTests {
 
     @Test(arguments: [
         "https://shop.example.com/icons/a.png", "/icons/a.png", "https://www.shop.example.com/a.png",
-        "https://WWW.Shop.Example.com:443/a.png",
+        "https://WWW.Shop.Example.com:443/a.png", "https://example.com/a.png", "https://cdn.shop.example.com/a.png",
+        "https://static.example.com/a.png",
     ])
-    func aRedirectWithinTheDomainIsFollowed(location: String) async throws {
+    func aRedirectWithinTheMainDomainIsFollowed(location: String) async throws {
         let first = Self.first
         let sites = RecordingSites { url in
             url.absoluteString == first ? .redirect(location) : .image(TestIcon.png(64, 64))
@@ -182,7 +183,7 @@ struct DomainIconFetcherTests {
     }
 
     @Test(arguments: [
-        "http://shop.example.com/a.png", "https://example.com/a.png", "https://cdn.shop.example.com/a.png",
+        "http://shop.example.com/a.png", "https://com/a.png", "https://myexample.com/a.png",
         "https://other.example.net/a.png", "https://shop.example.com.example.net/a.png",
         "https://shop.example.com:8443/a.png", "https://user:pass@shop.example.com/a.png", "https://tracker.example/a.png",
         "ftp://shop.example.com/a.png", "",
@@ -200,6 +201,19 @@ struct DomainIconFetcherTests {
         #expect(try await icon(sites) == nil)
         #expect(Set(sites.urls) == own)
         if !location.isEmpty { #expect(sites.urls == [Self.first, Self.second]) }
+    }
+
+    /// Two owners under one shared suffix have no main domain in common, and a tracker's host is refused even within one.
+    @Test(arguments: [("someone.github.io", "other.github.io"), ("shop.example.co.uk", "other.co.uk"),
+                      ("shop.example.com", "click.example.com")])
+    func aRedirectToAnotherOwnerOrATrackerIsNotFollowed(domain: String, target: String) async throws {
+        let sites = RecordingSites { url in
+            if url.host() == target { return .image(TestIcon.png(64, 64)) }
+            return url.path() == "/favicon.ico" ? .missing : .redirect("https://\(target)/a.png")
+        }
+        let fetcher = DomainIconFetcher(transport: sites, trackers: TrackerHosts(["click.example.com"]))
+        #expect(try await fetcher.icon(for: domain) == nil)
+        #expect(sites.requests.allSatisfy { $0.url?.host() == domain })
     }
 
     @Test func atMostThreeRedirectsAreFollowed() async throws {

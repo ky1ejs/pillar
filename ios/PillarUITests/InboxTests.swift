@@ -56,6 +56,35 @@ final class InboxTests: XCTestCase {
         screenshot(app, "thread")
     }
 
+    /// PILLAR-252: a web address in a plain text mail is a link, and a tap on it leaves for the browser.
+    @MainActor
+    func testALinkInAPlainTextMailOpensTheBrowser() {
+        let app = start(auth: "signed-in", gmail: "odd-mail")
+        let row = element(app, "inbox-row-t-odd-20")
+        XCTAssertTrue(row.appears(within: 15), "The plain text mail didn't reach the inbox")
+        row.tap()
+        let link = app.links["https://tasks.example.com/hollow-lane/HOLLOW-7"]
+        XCTAssertTrue(link.appears(within: 10), "The address isn't a link: \(app.debugDescription)")
+        screenshot(app, "plain-text-link")
+        link.tap()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15), "The link didn't open the browser")
+        safari.terminate()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+    }
+
+    /// A long plain text mail gets its links too, which are looked for off the main thread.
+    @MainActor
+    func testALongPlainTextMailHasItsLinks() {
+        let app = start(auth: "signed-in", gmail: "odd-mail")
+        let row = element(app, "inbox-row-t-odd-21")
+        XCTAssertTrue(row.appears(within: 15), "The long plain text mail didn't reach the inbox")
+        row.tap()
+        let link = app.links["https://tasks.example.com/hollow-lane/notes"]
+        XCTAssertTrue(link.appears(within: 10), "The address isn't a link")
+    }
+
     @MainActor
     func testArchiveFromThreadDetail() {
         let app = start(auth: "signed-in", gmail: "fixture")

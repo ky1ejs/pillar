@@ -13,6 +13,7 @@ struct SettingsView: View {
 
     enum ID {
         static let view = "settings-view"
+        static let close = "settings-close"
         static let signOut = "sign-out-button"
         static let handOff = "service-hand-off"
         static let linkService = "link-service-button"
@@ -75,8 +76,9 @@ struct SettingsView: View {
             .background(Theme.background)
             .navigationTitle("Settings")
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .close) { dismiss() }
+                        .accessibilityIdentifier(ID.close)
                 }
             }
         }

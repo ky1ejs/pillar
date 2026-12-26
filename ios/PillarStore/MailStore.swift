@@ -1056,11 +1056,12 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// The least time between two requests for one domain's icon when the first got no answer (decision 0106).
+    /// The least time between two requests to one host for its icon, and between two walks up from one domain, when the
+    /// first got no answer (decisions 0106 and 0109).
     private static let iconRetryInterval: TimeInterval = 24 * 60 * 60
 
-    /// Whether the opened `domain` may be asked for its icon at `date`. If so, notes that it is being asked, so no
-    /// other open asks too, and none does within a day unless `recordIconResult` keeps an answer, after which none ever does.
+    /// Whether a walk up from the opened `domain` may look for its icon at `date`. If so, notes it, so no other open
+    /// starts one too, and none does within a day. Once `recordIconResult` keeps what a walk found, none ever does.
     /// False for a domain not recorded as opened, as every one is after sign-out, and in the memory store that stands
     /// in for one that couldn't be opened, since that forgets the answer at the next launch.
     public func claimIconRequest(domain: String, at date: Date) throws -> Bool {
@@ -1077,13 +1078,55 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Keeps what `domain` answered to the request claimed at `claimedAt`. Does nothing when that claim is gone, as
-    /// it is after sign-out, even if the next account has opened mail from the same domain.
-    public func recordIconResult(_ result: DomainIconResult, domain: String, claimedAt: Date) throws {
+    /// Whether the walk from `domain` claimed at `date` may ask `host` for its icon. If so, notes that it is being
+    /// asked, so no other walk asks it too, and none does within a day of a request that got no answer.
+    public func claimIconHost(_ host: String, forWalkFrom domain: String, claimedAt date: Date) throws -> IconHostClaim {
+        try writer.write { db in
+            let asked = try Row.fetchOne(
+                db, sql: "SELECT askedAt, result FROM \(Schema.Table.iconHost) WHERE host = ?", arguments: [host])
+            if let asked {
+                if let result = (asked["result"] as String?).flatMap(DomainIconResult.init) { return .answered(result) }
+                let dayBefore = date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970
+                if asked["askedAt"] as Int64 > dayBefore { return .refused }
+            }
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO \(Schema.Table.iconHost) (host, askedAt)
+                SELECT ?, iconAskedAt FROM \(Schema.Table.openedDomain) WHERE domain = ? AND iconAskedAt = ?
+                """, arguments: [host, domain, date.millisecondsSince1970])
+            return db.changesCount == 1 ? .claimed : .refused
+        }
+    }
+
+    /// Keeps what `host` answered to the request claimed at `claimedAt`, for every domain at or below it. Does nothing
+    /// when that claim is gone, as it is after sign-out.
+    public func recordIconAnswer(_ result: DomainIconResult, host: String, claimedAt: Date) throws {
         try writer.write { db in
             try db.execute(sql: """
-                UPDATE \(Schema.Table.openedDomain) SET iconResult = ? WHERE domain = ? AND iconAskedAt = ?
-                """, arguments: [result.rawValue, domain, claimedAt.millisecondsSince1970])
+                UPDATE \(Schema.Table.iconHost) SET result = ? WHERE host = ? AND askedAt = ?
+                """, arguments: [result.rawValue, host, claimedAt.millisecondsSince1970])
+        }
+    }
+
+    /// Keeps what the walk from `domain` claimed at `claimedAt` found: with an icon, the `host` that gave it, or the
+    /// domain's own if none is named. Does nothing when that claim is gone, as it is after sign-out, even if the next
+    /// account has opened mail from the same domain.
+    public func recordIconResult(
+        _ result: DomainIconResult, domain: String, host: String? = nil, claimedAt: Date
+    ) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.openedDomain) SET iconResult = ?, iconHost = ? WHERE domain = ? AND iconAskedAt = ?
+                """, arguments: [
+                    result.rawValue, result == .icon ? host ?? domain : nil, domain, claimedAt.millisecondsSince1970,
+                ])
+        }
+    }
+
+    /// The host whose icon stands for `domain`: the one a walk up from it ended at. Nil if there is none, or not yet.
+    public func iconHost(for domain: String) throws -> String? {
+        try reader.read { db in
+            try String.fetchOne(
+                db, sql: "SELECT iconHost FROM \(Schema.Table.openedDomain) WHERE domain = ?", arguments: [domain])
         }
     }
 
@@ -1100,7 +1143,7 @@ public final class MailStore: Sendable {
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
                 Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox, Schema.Table.outgoingSend,
-                Schema.Table.snooze, Schema.Table.openedDomain,
+                Schema.Table.snooze, Schema.Table.openedDomain, Schema.Table.iconHost,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
