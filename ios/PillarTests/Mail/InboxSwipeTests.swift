@@ -14,33 +14,36 @@ struct InboxSwipeTests {
     }
 
     @MainActor
-    @Test(arguments: [CGFloat(-1), 1], [false, true])
-    func feedbackFiresOnEachArmingWithinOneGesture(direction: CGFloat, releaseArmed: Bool) {
+    @Test(arguments: [CGFloat(-1), 1])
+    func feedbackFiresOnEachTransitionWithinOneGesture(direction: CGFloat) {
         let width: CGFloat = 360
         var feedback = InboxSwipe.Feedback()
         let recorder = RecordingInboxSwipeFeedback()
-        let samples: [(dx: CGFloat, dy: CGFloat, armed: Bool, impacts: Int)] = [
-            (100, 0, false, 0),
-            (140, 80, false, 0),
-            (120, 0, true, 1),
-            (150, 0, true, 1),
-            (100, 0, false, 1),
-            (130, 0, true, 2),
-            (145, 0, true, 2),
+        let samples: [(dx: CGFloat, dy: CGFloat, armed: Bool, requests: [UIImpactFeedbackGenerator.FeedbackStyle])] = [
+            (100, 0, false, []),
+            (140, 80, false, []),
+            (120, 0, true, [.light]),
+            (150, 0, true, [.light]),
+            (100, 0, false, [.light, .soft]),
+            (95, 0, false, [.light, .soft]),
+            (130, 0, true, [.light, .soft, .light]),
+            (145, 0, true, [.light, .soft, .light]),
+            (145, 75, false, [.light, .soft, .light, .soft]),
+            (95, 0, false, [.light, .soft, .light, .soft]),
         ]
         for sample in samples {
             let movement = CGVector(dx: direction * sample.dx, dy: sample.dy)
             let armed = InboxSwipe.isArmed(movement, rowWidth: width)
             feedback.update(isArmed: armed, using: recorder)
             #expect(feedback.isArmed == sample.armed)
-            #expect(recorder.requests == Array(repeating: .light, count: sample.impacts))
+            #expect(recorder.requests == sample.requests)
         }
 
-        // The recognizer commits only when the final movement qualifies, even after two impacts.
-        let finalMovement = CGVector(dx: direction * (releaseArmed ? 130 : 105), dy: 0)
-        let canCommit = InboxSwipe.isArmed(finalMovement, rowWidth: width)
-        #expect(canCommit == releaseArmed)
-        feedback.update(isArmed: canCommit, using: recorder)
-        #expect(recorder.requests == [.light, .light])
+        // Release checks the final movement and discards this gesture's feedback state.
+        let finalMovement = CGVector(dx: direction * 105, dy: 0)
+        #expect(!InboxSwipe.isArmed(finalMovement, rowWidth: width))
+        feedback = InboxSwipe.Feedback()
+        #expect(!feedback.isArmed)
+        #expect(recorder.requests == [.light, .soft, .light, .soft])
     }
 }

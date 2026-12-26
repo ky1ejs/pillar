@@ -299,6 +299,7 @@ struct InboxView: View {
                             activate(route)
                         case .swipe(let offset, let width):
                             if !isSelecting, let triage = pressed.triage, triage == self.triage {
+                                swipeOffset = offset
                                 let departureID = beginDeparture(pressed, offset: offset, width: width, rows: threads)
                                 apply(RowAction(offset: offset), to: pressed.thread, using: triage, departureID: departureID)
                                 if departureID != nil {
@@ -628,9 +629,9 @@ enum InboxSwipe {
         private(set) var isArmed = false
 
         @MainActor mutating func update(isArmed: Bool, using feedback: any InboxSwipeFeedback) {
-            let enteredArmedState = isArmed && !self.isArmed
+            guard self.isArmed != isArmed else { return }
             self.isArmed = isArmed
-            if enteredArmedState { feedback.impact(.light) }
+            feedback.impact(isArmed ? .light : .soft)
         }
     }
 }
@@ -779,7 +780,6 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
         guard let activeTouch, touches.contains(activeTouch) else { return }
         let movement = displacement(activeTouch)
         if let width = view?.bounds.width, canCommit(movement) {
-            _ = onSwipe?(movement.dx, true)
             finish(.swipe(movement.dx, width))
         } else {
             // A prior deletion can move this cell while the finger is held.
