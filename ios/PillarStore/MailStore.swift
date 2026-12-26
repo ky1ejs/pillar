@@ -234,6 +234,8 @@ public final class MailStore: Sendable {
     /// gives.
     public func fillRecipientIndex() async throws {
         try await Task.detached(priority: .userInitiated) { [self] in
+            // The ranking of the rows stored before it (decision 0103) first, in one transaction.
+            try await writer.write { db in try RecipientIndex.rebuildRankingIfOwed(db) }
             while try await !writer.write({ db in
                 try RecipientIndex.fillNextBatch(limit: Self.recipientFillBatchSize, db)
             }) {}
@@ -324,6 +326,8 @@ public final class MailStore: Sendable {
     /// transaction. Pass only a complete, successful listing: an address it lacks is gone from the account.
     public func replaceSendAs(_ addresses: [SendAsAddress]) throws {
         try writer.write { db in
+            let sendable = { Set(try Self.fetchSendableAddresses(db).map { $0.address.lowercased() }) }
+            let before = try sendable()
             try db.execute(sql: "DELETE FROM \(Schema.Table.sendAs)")
             for (position, entry) in addresses.enumerated() {
                 try db.execute(sql: """
@@ -336,6 +340,9 @@ public final class MailStore: Sendable {
                         entry.verificationStatus, position,
                     ])
             }
+            // Which mail counts as sent depends on the sendable addresses: rank the recipients again when they
+            // change (decision 0103).
+            if try sendable() != before { try RecipientIndex.resyncSends(db) }
         }
     }
 
@@ -1047,7 +1054,9 @@ public final class MailStore: Sendable {
         try writer.write { db in
             defer { mailWrites.withLock { $0 += 1 } }
             outgoingSession.withLock { $0 += 1 }
-            // Messages cascade to their labels, body parts and recipient index rows.
+            // Messages cascade to their labels, body parts and recipient index rows. The ranking goes first, so its
+            // triggers have nothing to change per row.
+            try RecipientIndex.eraseRanking(db)
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
@@ -1273,8 +1282,7 @@ public final class MailStore: Sendable {
         guard !threadIDs.isEmpty else { return [] }
         let rows = try reader.read { db in
             try InboxThread.fetchAll(db, sql: """
-                SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread,
-                       \(InboxThread.visibleMessageIDsSQL(thread: Schema.Table.thread))
+                SELECT \(InboxThread.columnsSQL(thread: Schema.Table.thread))
                 FROM \(Schema.Table.thread) WHERE messageCount > 0 AND id IN (\(placeholders(threadIDs.count)))
                 """, arguments: StatementArguments(ThreadSummary.hiddenLabelIDs) + StatementArguments(threadIDs))
         }

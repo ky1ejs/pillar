@@ -619,9 +619,9 @@ enum InboxSwipe {
         isInStore == isVisible
     }
 
-    /// The release uses the same threshold as the drag feedback. Crossing it earlier cannot commit the action.
-    static func isArmed(_ movement: CGVector, rowWidth: CGFloat) -> Bool {
-        rowWidth > 0 && abs(movement.dx) >= rowWidth / 3 && abs(movement.dx) > 2 * abs(movement.dy)
+    /// Once the drag has locked horizontally, feedback and release use the same horizontal threshold.
+    static func isArmed(horizontalTravel: CGFloat, rowWidth: CGFloat) -> Bool {
+        rowWidth > 0 && abs(horizontalTravel) >= rowWidth / 3
     }
 
     struct Feedback {
@@ -721,6 +721,10 @@ final class RowTouchView: UIView {
 }
 
 final class RowTouchRecognizer: UIGestureRecognizer {
+    private static let touchSlop: CGFloat = 10
+    private static let directionRatio: CGFloat = 1.125
+    private static let ambiguousDragLimit: CGFloat = 18
+
     var onBegin: (() -> Bool)?
     var onSwipe: ((CGFloat, Bool) -> Bool)?
     var onFinish: ((RowTouchResult) -> Void)?
@@ -728,6 +732,7 @@ final class RowTouchRecognizer: UIGestureRecognizer {
     private var origin = CGPoint.zero
     private var initialBounds = CGRect.zero
     private var isSwiping = false
+    private var leftTapSlop = false
     private weak var pausedScrollPan: UIPanGestureRecognizer?
     #if DEBUG
     var onScrollPanTrace: ((String) -> Void)?
@@ -753,15 +758,26 @@ final class RowTouchRecognizer: UIGestureRecognizer {
         let movement = displacement(activeTouch)
         let isBeginningSwipe = !isSwiping
         if isBeginningSwipe {
-            guard hypot(movement.dx, movement.dy) > 10 else { return }
-            guard abs(movement.dx) > 2 * abs(movement.dy) else {
-                finish(.cancelled)
+            let horizontal = abs(movement.dx)
+            let vertical = abs(movement.dy)
+            let distance = hypot(horizontal, vertical)
+            guard distance > Self.touchSlop else { return }
+            leftTapSlop = true
+            guard horizontal > vertical * Self.directionRatio else {
+                // Give a near-diagonal first sample room to settle. Yield to vertical and
+                // persistently ambiguous drags before they can turn into mail actions.
+                if vertical > horizontal * Self.directionRatio || distance >= Self.ambiguousDragLimit {
+                    finish(.cancelled)
+                }
                 return
             }
-            isSwiping = true
         }
-        let accepted = onSwipe?(movement.dx, canCommit(movement)) == true
-        guard accepted, let scroll = (view as? RowTouchView)?.scrollView else { return }
+        guard onSwipe?(movement.dx, isArmed(horizontalTravel: movement.dx)) == true else {
+            finish(.cancelled)
+            return
+        }
+        isSwiping = true
+        guard let scroll = (view as? RowTouchView)?.scrollView else { return }
         let pan = scroll.panGestureRecognizer
         if isBeginningSwipe, pan.isEnabled {
             // Disable only the touch pan, so the list can still maintain its layout and scroll anchor.
@@ -778,13 +794,14 @@ final class RowTouchRecognizer: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let activeTouch, touches.contains(activeTouch) else { return }
         let movement = displacement(activeTouch)
-        if let width = view?.bounds.width, canCommit(movement) {
-            _ = onSwipe?(movement.dx, true)
+        if isSwiping, let width = view?.bounds.width, isArmed(horizontalTravel: movement.dx),
+           onSwipe?(movement.dx, true) == true {
             finish(.swipe(movement.dx, width))
         } else {
             // A prior deletion can move this cell while the finger is held.
             let inside = initialBounds.contains(activeTouch.location(in: nil))
-            finish(!isSwiping && inside && hypot(movement.dx, movement.dy) <= 10 ? .tap : .cancelled)
+            let isTap = !leftTapSlop && inside && hypot(movement.dx, movement.dy) <= Self.touchSlop
+            finish(isTap ? .tap : .cancelled)
         }
     }
 
@@ -799,11 +816,12 @@ final class RowTouchRecognizer: UIGestureRecognizer {
             onFinish?(.cancelled)
         }
         isSwiping = false
+        leftTapSlop = false
         super.reset()
     }
 
-    private func canCommit(_ movement: CGVector) -> Bool {
-        InboxSwipe.isArmed(movement, rowWidth: view?.bounds.width ?? 0)
+    private func isArmed(horizontalTravel: CGFloat) -> Bool {
+        InboxSwipe.isArmed(horizontalTravel: horizontalTravel, rowWidth: view?.bounds.width ?? 0)
     }
 
     private func displacement(_ touch: UITouch) -> CGVector {
@@ -841,7 +859,8 @@ final class RowTouchRecognizer: UIGestureRecognizer {
     }
 }
 
-/// One inbox row: senders, message count, date, subject and snippet, bold with a dot when unread.
+/// One inbox row: senders, message count, date, avatar, subject and snippet, bold with a dot when unread. The avatar
+/// is beside the sender and subject lines only, so the snippet keeps the row's full width.
 struct InboxRow: View {
     let thread: InboxThread
 
@@ -853,24 +872,34 @@ struct InboxRow: View {
                 .padding(.top, 6)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(thread.senderNames.joined(separator: ", "))
-                        .fontWeight(thread.isUnread ? .semibold : .regular)
-                        .lineLimit(1)
-                    if thread.messageCount > 1 {
-                        Text("\(thread.messageCount)")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                AvatarBesideLines {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(thread.senderNames.joined(separator: ", "))
+                                .fontWeight(thread.isUnread ? .semibold : .regular)
+                                .lineLimit(1)
+                            if thread.messageCount > 1 {
+                                Text("\(thread.messageCount)")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.4)
+                            }
+                            Spacer()
+                            // One line at any text size: beside the avatar a large date would wrap and add height.
+                            Text(MessageText.listDate(thread.lastMessageDate))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.4)
+                        }
+                        Text(thread.subject.isEmpty ? "(no subject)" : thread.subject)
+                            .font(.subheadline)
+                            .fontWeight(thread.isUnread ? .semibold : .regular)
+                            .lineLimit(1)
                     }
-                    Spacer()
-                    Text(MessageText.listDate(thread.lastMessageDate))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    AvatarView(sender: thread.avatarSender)
                 }
-                Text(thread.subject.isEmpty ? "(no subject)" : thread.subject)
-                    .font(.subheadline)
-                    .fontWeight(thread.isUnread ? .semibold : .regular)
-                    .lineLimit(1)
                 Text(HTMLText.decodeEntities(thread.snippet))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

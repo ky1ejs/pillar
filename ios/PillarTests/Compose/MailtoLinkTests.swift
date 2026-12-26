@@ -1,5 +1,6 @@
 import Foundation
 import PillarStore
+import PillarSync
 import Testing
 @testable import Pillar
 
@@ -70,6 +71,14 @@ struct MailtoLinkTests {
         compose.body = "Hello"
         #expect(mail.drafts.load()?.to == "ada@example.com")
         #expect(compose.canStepAside)
+    }
+
+    /// A link's mail suggests recipients from Contacts, as any other mail does.
+    @Test func aLinksMailHasContacts() throws {
+        let mail = MailModel(
+            store: try MailStore.inMemory(), syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
+            sender: FakeMailSender(), drafts: .temporary(), contacts: FakeContacts(access: .allowed))
+        #expect(mail.compose(try parse("mailto:ada@example.com")).contactsAccess == .allowed)
     }
 
     @Test func theSameLinkAgainIsANewArrival() throws {

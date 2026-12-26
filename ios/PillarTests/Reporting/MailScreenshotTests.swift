@@ -35,6 +35,23 @@ struct MailScreenshotTests {
         #expect(uncovered.longestBlackRun > 0.5, "The rows aren't black again once the sheet goes")
     }
 
+    /// The rows' avatars are under the same marks: their colours are in the shot only while a sheet covers them.
+    @Test func theInboxRowsAvatarsAreBlack() async throws {
+        let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
+        let screen = try Screen(InboxHost(mail: mail, cover: cover))
+        defer { screen.close() }
+        cover.isCovered = true
+        // Three avatars, each at least half of a 40-point circle in its own colour at one pixel a point.
+        let covered = try await screen.capture(until: { $0.avatarPixels > 1_800 })
+        #expect(covered.avatarPixels > 1_800, "The avatars don't show without the marks, so this can't tell them black")
+
+        cover.isCovered = false
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        Attachment.record(shown.data, named: "inbox-avatars-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
+        #expect(shown.avatarPixels == 0, "An avatar shows in the shot")
+    }
+
     /// A real sheet with `onSheetCovering` alone: the marks come off once it is up, and are back as it starts to go.
     @Test func theInboxRowsAreBlackAgainAsARealSheetStartsToGo() async throws {
         let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
@@ -76,16 +93,50 @@ struct MailScreenshotTests {
         #expect(fields.blackRows > 0.05, "Too little of the compose sheet is black")
     }
 
-    @Test func theThreadIsBlack() async throws {
-        let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store(), attachments: FakeAttachmentCache())
-        #expect(thread.messages.count == 2)
-        let screen = try Screen(NavigationStack { ThreadView(model: thread) })
+    /// Compose's recipient suggestions are people from stored mail: each row is black in the shot.
+    @Test func theRecipientSuggestionsAreBlack() async throws {
+        let people = [
+            RecipientSuggestion(name: "Maya Chen", address: "maya@example.com"),
+            RecipientSuggestion(name: "May Patel", address: "may@example.com"),
+        ]
+        let screen = try Screen(VStack {
+            RecipientSuggestionList(suggestions: people) { _ in }
+            Spacer()
+        })
         defer { screen.close() }
 
-        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 && $0.blackRows > 0.1 })
+        Attachment.record(shown.data, named: "suggestions-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The suggestion rows aren't black")
+        #expect(shown.blackRows > 0.1, "Too little of the list is black")
+    }
+
+    @Test func theThreadIsBlack() async throws {
+        // Both multiline messages fit above the fold and give the coverage check enough rows to count.
+        let store = try Fixture.store(
+            lunch: """
+                Are we still on for Friday?
+                I booked a table for two.
+                See you there at noon.
+                """,
+            lunchReply: """
+                Count me in.
+                I'll meet you outside the cafe.
+                Thanks for booking the table.
+                """)
+        let thread = ThreadModel(threadID: "t-lunch", store: store, attachments: FakeAttachmentCache())
+        #expect(thread.messages.count == 2)
+        let screen = try Screen(NavigationStack { ThreadView(model: thread) }.preferredColorScheme(.light))
+        defer { screen.close() }
+
+        let shown = try await screen.capture {
+            $0.blackRows > 0.3 && $0.blackBands(widerThan: 0.8) == 2 && $0.blackBands(widerThan: 0.3) == 3
+        }
         Attachment.record(shown.data, named: "thread-capture.png")
         #expect(shown.longestBlackRun > 0.5, "The thread isn't black")
-        #expect(shown.blackRows > 0.3, "Less than a third of the thread's screen is black")
+        #expect(shown.blackRows > 0.3, "The message masks cover at most 30% of the screenshot rows")
+        #expect(shown.blackBands(widerThan: 0.8) == 2, "The two messages should each have a wide black mask")
+        #expect(shown.blackBands(widerThan: 0.3) == 3, "The subject should have its own narrower black mask")
     }
 
     /// The search mask follows the same covering-sheet rule as the individual mail marks.
@@ -110,6 +161,26 @@ struct MailScreenshotTests {
         let inbox = try await screen.capture(until: { $0.longestBlackRun > 0.5 && $0.blackRows < 0.5 })
         #expect(inbox.longestBlackRun > 0.5, "The inbox is missing its mail redaction")
         #expect(inbox.blackRows < 0.5, "The search mark stays after the session ends")
+    }
+
+    /// The avatar beside each message's sender is mail: a circle in a sender's colour shows with the marks off, and
+    /// not at all in the shot.
+    @Test func theThreadsAvatarsAreBlack() async throws {
+        let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store(), attachments: FakeAttachmentCache())
+        #expect(thread.messages.count == 2)
+        let cover = Cover()
+        cover.isCovered = true
+        let screen = try Screen(ThreadHost(thread: thread, cover: cover))
+        defer { screen.close() }
+        // Two avatars, each at least half of a 40-point circle in its own colour at one pixel a point.
+        let covered = try await screen.capture(until: { $0.avatarPixels > 1_200 })
+        #expect(covered.avatarPixels > 1_200, "The avatars don't show without the marks, so this can't tell them black: \(covered.avatarPixels) px")
+
+        cover.isCovered = false
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        Attachment.record(shown.data, named: "thread-avatars-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The thread isn't black")
+        #expect(shown.avatarPixels == 0, "An avatar shows in the shot: \(shown.avatarPixels) px")
     }
 
     /// An HTML mail's web view is black like any mail view, and shows once a sheet covers it.
@@ -248,12 +319,33 @@ private final class Screen {
 
 /// A capture, measured by its solid black: what Bugger paints over a marked view. Text is never this wide.
 private struct Capture {
+    private let blackRunByRow: [Double]
     let data: Data
     /// The longest run of black pixels along one row, as a share of the width.
     let longestBlackRun: Double
     /// The share of rows that are at least half black.
     let blackRows: Double
+    /// The pixels in the colour of the avatar of a sender in `Fixture`.
+    let avatarPixels: Int
 
+    /// Counts the solid masks separated by the thread's dividers. A band must span at least 2% of the
+    /// image's height so a dark line isn't mistaken for a mail mask.
+    func blackBands(widerThan width: Double) -> Int {
+        let minimumHeight = Double(blackRunByRow.count) * 0.02
+        var bands = 0
+        var bandHeight = 0
+        for run in blackRunByRow + [0] {
+            if run > width {
+                bandHeight += 1
+            } else {
+                if Double(bandHeight) >= minimumHeight { bands += 1 }
+                bandHeight = 0
+            }
+        }
+        return bands
+    }
+
+    @MainActor
     init(data: Data) throws {
         self.data = data
         let image = try #require(UIImage(data: data)?.cgImage)
@@ -264,11 +356,19 @@ private struct Capture {
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        var longest = 0, halfBlackRows = 0
+        var rowWidths: [Double] = []
+        let avatars = [Fixture.ada, Fixture.bruno].map { sender in
+            let color = InitialsAvatar(sender: sender).color.resolve(in: EnvironmentValues())
+            return [color.red, color.green, color.blue].map { Int(($0 * 255).rounded()) }
+        }
+        var longest = 0, halfBlackRows = 0, avatarPixels = 0
         for y in 0..<height {
             var run = 0, rowLongest = 0
             for x in 0..<width {
                 let i = (y * width + x) * 4
+                if avatars.contains(where: { color in (0..<3).allSatisfy { abs(Int(pixels[i + $0]) - color[$0]) <= 3 } }) {
+                    avatarPixels += 1
+                }
                 if pixels[i] < 8, pixels[i + 1] < 8, pixels[i + 2] < 8 {
                     run += 1
                     rowLongest = max(rowLongest, run)
@@ -277,10 +377,13 @@ private struct Capture {
                 }
             }
             longest = max(longest, rowLongest)
+            rowWidths.append(Double(rowLongest) / Double(width))
             if rowLongest * 2 >= width { halfBlackRows += 1 }
         }
+        blackRunByRow = rowWidths
         longestBlackRun = Double(longest) / Double(width)
         blackRows = Double(halfBlackRows) / Double(height)
+        self.avatarPixels = avatarPixels
     }
 }
 
@@ -305,7 +408,7 @@ private enum Fixture {
         partID: "1", mimeType: "image/png", filename: "voucher.png", size: FakeGmailServer.logo.count,
         inlineData: FakeGmailServer.logo)
 
-    static func store() throws -> MailStore {
+    static func store(lunch: String = "Are we still on for Friday?", lunchReply: String = "Count me in.") throws -> MailStore {
         let store = try MailStore.inMemory()
         let plain = { (text: String) in [MessagePart(partID: "0", mimeType: "text/plain", text: text, size: text.utf8.count)] }
         try store.apply(SyncBatch(
@@ -315,7 +418,7 @@ private enum Fixture {
                 message("m3", thread: "t-garden", minutes: 10, from: ada, subject: "Garden club minutes"),
                 message("m4", thread: "t-news", minutes: 20, from: bruno, subject: "This week on Hollow Lane"),
             ],
-            bodyParts: ["m1": plain("Are we still on for Friday?"), "m2": plain("Count me in."),
+            bodyParts: ["m1": plain(lunch), "m2": plain(lunchReply),
                         "m3": plain("Bulbs arrive soon.") + [voucher], "m4": [MessagePart(partID: "1", mimeType: "text/html",
                             text: Self.newsletter, size: newsletter.utf8.count)]],
             historyID: "100"))

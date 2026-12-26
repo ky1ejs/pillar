@@ -34,9 +34,10 @@ public struct GmailThreadSearch: Sendable {
         let storedIDs = Set(stored.map(\.id))
         let fetched = try await fetchThreads(ids.filter { !storedIDs.contains($0) })
         let locallyTrashed = try store.locallyTrashedMessageIDs(inThreads: fetched.map(\.id))
+        let ownAddresses = try store.sendableAddresses().map(\.address)
         let fetchedRows = fetched.compactMap { thread in
             let visible = (thread.messages ?? []).filter { !locallyTrashed.contains($0.id) }
-            return InboxThread(id: thread.id, messages: visible.map(\.storeMessage))
+            return InboxThread(id: thread.id, messages: visible.map(\.storeMessage), ownAddresses: ownAddresses)
         }
         return GmailSearchPage(
             threads: (stored + fetchedRows).sorted { ($0.lastMessageDate, $0.id) > ($1.lastMessageDate, $1.id) },

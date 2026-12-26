@@ -24,6 +24,8 @@ import Synchronization
 ///   would be (FR-28, FR-29).
 /// - `long-address`: as `fixture`, but the default sending address is a verified alias 49 characters long, for the
 ///   compose bar's truncation.
+/// - `recipients`: as `fixture`, plus three inbox threads from people compose's recipient suggestions find by "may":
+///   two named Maya Chen, at `maya@example.com` and `mchen@studio.example.com`, and May Patel at `may@example.com`.
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
@@ -54,6 +56,7 @@ final class FakeGmailServer: Sendable {
         /// The default sending address is a long verified alias.
         case longAddress = "long-address"
         case scrolling
+        case recipients
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
         case reorderingHeld = "reordering-held"
@@ -326,6 +329,19 @@ final class FakeGmailServer: Sendable {
     /// The history id of the record that archives the train tickets thread.
     private static let tripArchivedHistoryID = 2001
 
+    /// `recipients` mode's mail from two people with one name and a third whose name starts the same.
+    private static let recipientMail: [Mail] = [
+        Mail(id: "m-maya-1", thread: "t-maya", minutesAgo: 60 * 30, from: "Maya Chen <maya@example.com>",
+             to: "Sam Tester <sam@example.com>", subject: "Saturday morning", labels: ["INBOX"],
+             plain: "Does Saturday morning still work?"),
+        Mail(id: "m-studio-1", thread: "t-studio", minutesAgo: 60 * 31, from: "Maya Chen <mchen@studio.example.com>",
+             to: "Sam Tester <sam@example.com>", subject: "Studio proofs", labels: ["INBOX"],
+             plain: "The proofs are ready to look over."),
+        Mail(id: "m-may-1", thread: "t-may", minutesAgo: 60 * 32, from: "May Patel <may@example.com>",
+             to: "Sam Tester <sam@example.com>", subject: "Book club", labels: ["INBOX"],
+             plain: "Next month's book is on the shelf by the door."),
+    ]
+
     /// Enough plain-text mail to flick the inbox without hitting either end.
     private static let scrollingMailbox: [Mail] = (1...60).map { number in
         Mail(id: "m-scroll-\(number)", thread: "t-scroll-\(number)", minutesAgo: Double(number),
@@ -358,6 +374,7 @@ final class FakeGmailServer: Sendable {
         case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
         case .fixture, .inheritedSenderName, .longAddress, .held, .historyFailureHeld, .snoozeMutationHeld: return Self.mailbox + sentMail
         case .scrolling: return Self.scrollingMailbox + sentMail
+        case .recipients: return Self.mailbox + Self.recipientMail + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }
