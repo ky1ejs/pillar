@@ -254,6 +254,8 @@ struct ComposeView: View {
                 TextField("Subject", text: $model.subject, prompt: Text("Subject").foregroundStyle(Theme.textSecondary))
                     .font(.title3.weight(.semibold))
                     .focused($focus, equals: .subject)
+                    .submitLabel(.next)
+                    .onSubmit { moveToNextField(from: .subject) }
                     .accessibilityIdentifier(ID.subject)
                     .redactedMail()
                     .padding(.horizontal, margin)
@@ -630,7 +632,7 @@ struct ComposeView: View {
         }
     }
 
-    /// A reply opens with the cursor at the start of its body, above the quote, and a forward in To. Only while the
+    /// A reply opens with the cursor at the start of its body, above the quote, and a forward or new mail in To. Only while the
     /// mail can still be written: a kept draft whose send may have gone opens with no keyboard.
     private func placeCursor() {
         guard model.isEditable, let field = model.openingField else { return }
@@ -642,6 +644,11 @@ struct ComposeView: View {
             await Task.yield()
             bodySelection = TextSelection(insertionPoint: model.body.startIndex)
         }
+    }
+
+    /// The Next key: the cursor moves on to the next field the sheet shows, with what was typed left in place.
+    private func moveToNextField(from field: ComposeModel.Field) {
+        focus = model.nextField(after: field)
     }
 
     /// An empty mail closes at once; one with text, or a photo still loading, asks whether to keep it.
@@ -717,6 +724,15 @@ struct ComposeView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .focused($focus, equals: field)
+            .submitLabel(.next)
+            .onSubmit { moveToNextField(from: field) }
+            // To wraps over lines (a vertical axis), where Return would type a line break rather than submit: its
+            // Return key moves on as Next does in the other fields, and a pasted list keeps its addresses apart.
+            .background {
+                if field == .to {
+                    RecipientKeys(isActive: focus == .to) { moveToNextField(from: .to) }
+                }
+            }
             .accessibilityIdentifier(id)
             .redactedMail()
         // While To isn't edited it is one line: the first recipient and the count of the others, then a chevron. A tap

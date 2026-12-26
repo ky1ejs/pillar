@@ -628,14 +628,14 @@ enum InboxSwipe {
         private(set) var isArmed = false
 
         @MainActor mutating func update(isArmed: Bool, using feedback: any InboxSwipeFeedback) {
-            let enteredArmedState = isArmed && !self.isArmed
+            guard self.isArmed != isArmed else { return }
             self.isArmed = isArmed
-            if enteredArmedState { feedback.impact(.light) }
+            feedback.impact(isArmed ? .light : .soft)
         }
     }
 }
 
-private enum RowTouchResult {
+enum RowTouchResult {
     case tap, swipe(CGFloat, CGFloat), cancelled
 
     #if DEBUG
@@ -689,7 +689,7 @@ private struct InboxRowTouch: UIViewRepresentable {
     }
 }
 
-private final class RowTouchView: UIView {
+final class RowTouchView: UIView {
     private var momentumEventTime: TimeInterval?
 
     var scrollView: UIScrollView? {
@@ -720,7 +720,7 @@ private final class RowTouchView: UIView {
     }
 }
 
-private final class RowTouchRecognizer: UIGestureRecognizer {
+final class RowTouchRecognizer: UIGestureRecognizer {
     var onBegin: (() -> Bool)?
     var onSwipe: ((CGFloat, Bool) -> Bool)?
     var onFinish: ((RowTouchResult) -> Void)?
