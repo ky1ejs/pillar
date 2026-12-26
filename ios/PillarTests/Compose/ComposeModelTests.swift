@@ -472,16 +472,21 @@ struct ComposeModelTests {
         #expect(swiftUI.asked == ["b"])
 
         // PILLAR-208: a separator, typed or in a paste, is handed to the field with the text it would leave, for
-        // chips; the text view itself doesn't change, and the field gives it what is left.
+        // chips, and the text view takes what the field leaves at once, so the next key is judged against that.
         var separated: [String] = []
-        handler.onSeparated = { separated.append($0) }
+        handler.onSeparated = { separated.append($0); return "" }
         #expect(!handler.textView(textView, shouldChangeTextInRanges: end, replacementText: ","))
-        textView.selectedRange = NSRange(location: 15, length: 0)
+        #expect(textView.text == "")
+        #expect(!handler.textView(
+            textView, shouldChangeTextInRanges: [NSValue(range: textView.selectedRange)], replacementText: " "))
+        #expect(separated == ["ada@example.com,", " "], "The space after the comma came against the stale address")
+        textView.text = "ada@example.com"
         #expect(!handler.textView(
             textView, shouldChangeTextInRanges: end, replacementText: ", bruno@example.com\ncleo@example.com\n"))
-        #expect(textView.text == "ada@example.com")
-        #expect(separated == ["ada@example.com,", "ada@example.com, bruno@example.com, cleo@example.com"])
-        #expect(ComposeModel.entries(separated[1]) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
+        #expect(textView.text == "")
+        separated.removeFirst(2)
+        #expect(separated == ["ada@example.com, bruno@example.com, cleo@example.com"])
+        #expect(ComposeModel.entries(separated[0]) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
         #expect(returns == 2)
         #expect(swiftUI.asked == ["b"], "SwiftUI's delegate heard of a separator")
         textView.text = "ada@example.com, bruno@example.com, cleo@example.com"
@@ -499,6 +504,35 @@ struct ComposeModelTests {
             textView, shouldChangeTextInRanges: [NSValue(range: NSRange(location: 0, length: 0))], replacementText: ""))
         #expect(backspaces == 1)
         #expect(swiftUI.asked.count == before + 1, "SwiftUI's delegate heard of the empty Backspace")
+    }
+
+    /// PILLAR-208: each field's handler goes on its own text view, the one its entry's background lies over, never
+    /// the one with the cursor elsewhere in the window; and one put on a text view another handler is on takes
+    /// SwiftUI's delegate from it, so the two never pass calls to each other.
+    @Test func eachRecipientHandlerGoesOnItsOwnFieldsTextView() {
+        let window = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+        let cc = UITextView(frame: CGRect(x: 40, y: 50, width: 280, height: 30))
+        let bcc = UITextView(frame: CGRect(x: 40, y: 90, width: 280, height: 30))
+        let marker = UIView(frame: CGRect(x: 40, y: 90, width: 280, height: 30))
+        for view in [cc, bcc, marker] { window.addSubview(view) }
+        #expect(RecipientKeys.ownTextView(of: marker, in: window) === bcc)
+        marker.frame.origin.y = 50
+        #expect(RecipientKeys.ownTextView(of: marker, in: window) === cc)
+        marker.frame.origin.y = 200
+        #expect(RecipientKeys.ownTextView(of: marker, in: window) == nil)
+
+        let swiftUI = RecordingTextViewDelegate()
+        cc.delegate = swiftUI
+        let first = RecipientKeyHandler(), second = RecipientKeyHandler()
+        first.attach(to: cc)
+        second.attach(to: cc)
+        first.attach(to: cc)
+        #expect(cc.delegate === first)
+        #expect(first.responds(to: #selector(UITextViewDelegate.textViewDidChange(_:))))
+        #expect(!first.responds(to: #selector(UITextViewDelegate.textViewDidBeginEditing(_:))))
+        cc.text = "a"
+        (first as UITextViewDelegate).textViewDidChange?(cc)
+        #expect(swiftUI.changes == 1, "SwiftUI's delegate isn't the one the handler passes calls to")
     }
 
     /// PILLAR-204: a kept draft of a new mail opens with no field chosen, as before; a new mail opens in To.

@@ -664,9 +664,16 @@ struct ComposeView: View {
     private func moveToNextField(from field: ComposeModel.Field) {
         let next = model.nextField(after: field)
         // The row Next moves to may be under the suggestion list: the list goes first, so the row is there for the
-        // cursor.
-        if model.isUnderSuggestions(next) { model.focusMoved(to: next) }
-        focus = next
+        // cursor, on the next turn: a focus set before the row is in place is lost.
+        guard model.isUnderSuggestions(next) else {
+            focus = next
+            return
+        }
+        model.focusMoved(to: next)
+        Task {
+            await Task.yield()
+            focus = next
+        }
     }
 
     /// An empty mail closes at once; one with text, or a photo still loading, asks whether to keep it.
@@ -756,6 +763,7 @@ struct ComposeView: View {
                     model.backspaceInEmptyEntry(field)
                 } onSeparated: { text in
                     model.setEntry(field, text)
+                    return model.list(field).entry
                 }
             }
             .accessibilityIdentifier(id)

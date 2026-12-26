@@ -236,6 +236,14 @@ final class RecipientSuggestionTests: XCTestCase {
             XCTAssertFalse(row(app, 0).exists, "The suggestions stayed after Next in \(id)")
             XCTAssertEqual(element(app, "\(id)-chip-0").value as? String, "may", "\(id) lost its entry")
         }
+        // Back to Cc, and Next and Return again: each field's keys still work on its own text view (PILLAR-208).
+        app.textFields["compose-cc"].tap()
+        for (id, next) in [("compose-cc", "compose-bcc"), ("compose-bcc", "compose-subject")] {
+            app.typeText("zed\n")
+            XCTAssertTrue(app.textFields[next].holds(NSPredicate(format: "hasKeyboardFocus == true")),
+                          "Next in \(id) the second time didn't move on to \(next)")
+            XCTAssertEqual(element(app, "\(id)-chip-1").value as? String, "zed", "\(id) lost its second entry")
+        }
         closeWithoutKeeping(app)
     }
 

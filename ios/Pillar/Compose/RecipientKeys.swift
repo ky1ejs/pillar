@@ -15,8 +15,8 @@ struct RecipientKeys: UIViewRepresentable {
     /// A Backspace with the field's text empty, which deletes nothing.
     let onBackspaceInEmpty: () -> Void
     /// A change that puts a separator in (a comma, a semicolon or white space), with the text it would leave. It
-    /// doesn't go into the text view: the field makes chips of it, and gives the text view what is left.
-    let onSeparated: (String) -> Void
+    /// doesn't go into the text view: the field makes chips of it, and returns what is left for the text view.
+    let onSeparated: (String) -> String
 
     func makeCoordinator() -> RecipientKeyHandler { RecipientKeyHandler() }
 
@@ -34,12 +34,13 @@ struct RecipientKeys: UIViewRepresentable {
         handler.onSeparated = onSeparated
         handler.isActive = isActive
         guard isActive else { return }
-        // On the next turns, once the field has become the first responder: focus moves after this update. Not once
-        // the field has lost the cursor, when the first responder is another field's text view.
+        // On the next turns, once the field's own text view has become the first responder: focus moves after this
+        // update. Never another field's, such as the one the cursor is leaving, which still has it for a while after
+        // Next (PILLAR-208).
         Task { @MainActor [weak view] in
             for _ in 0..<20 {
                 guard handler.isActive else { return }
-                if let textView = view?.window.flatMap(Self.firstResponder(in:)) {
+                if let view, let textView = Self.ownTextView(of: view, in: view.window), textView.isFirstResponder {
                     handler.attach(to: textView)
                     return
                 }
@@ -48,13 +49,20 @@ struct RecipientKeys: UIViewRepresentable {
         }
     }
 
-    /// The text view with the cursor under `view`, if any.
-    private static func firstResponder(in view: UIView) -> UITextView? {
-        if let textView = view as? UITextView, textView.isFirstResponder { return textView }
-        for subview in view.subviews {
-            if let found = firstResponder(in: subview) { return found }
+    /// The field's own text view: the one under `root`, the window, that `marker`, the entry's background, overlaps
+    /// most.
+    static func ownTextView(of marker: UIView, in root: UIView?) -> UITextView? {
+        guard let root else { return nil }
+        let frame = marker.convert(marker.bounds, to: root)
+        func overlap(_ textView: UITextView) -> CGFloat {
+            let shared = textView.convert(textView.bounds, to: root).intersection(frame)
+            return shared.isNull ? 0 : shared.width * shared.height
         }
-        return nil
+        return textViews(in: root).filter { overlap($0) > 0 }.max { overlap($0) < overlap($1) }
+    }
+
+    private static func textViews(in view: UIView) -> [UITextView] {
+        (view as? UITextView).map { [$0] } ?? view.subviews.flatMap(textViews(in:))
     }
 }
 
@@ -64,7 +72,7 @@ struct RecipientKeys: UIViewRepresentable {
 final class RecipientKeyHandler: NSObject, UITextViewDelegate {
     var onReturn: () -> Void = {}
     var onBackspaceInEmpty: () -> Void = {}
-    var onSeparated: (String) -> Void = { _ in }
+    var onSeparated: (String) -> String = { $0 }
     /// Whether its field has the cursor. While it hasn't, every change goes on to SwiftUI's delegate as it is, so a
     /// text view this was put in front of by a race with a focus change, such as the message's, types as ever.
     var isActive = true
@@ -75,7 +83,9 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
 
     func attach(to textView: UITextView) {
         guard textView.delegate !== self else { return }
-        swiftUIDelegate = textView.delegate
+        // Never in front of another handler: the two would ask each other for every call SwiftUI's delegate answers.
+        let current = textView.delegate
+        swiftUIDelegate = (current as? RecipientKeyHandler)?.swiftUIDelegate ?? current
         textView.delegate = self
     }
 
@@ -111,12 +121,13 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
         }
     }
 
-    /// Hands the field the text view's text with `text` in place of `ranges`.
+    /// Hands the field the text view's text with `text` in place of `ranges`, and gives the text view what the field
+    /// leaves at once, so the next key is judged against it rather than against the text just made chips.
     private func separated(_ textView: UITextView, _ ranges: [NSValue], _ text: String) {
         let union = ranges.map(\.rangeValue).reduce(ranges.first?.rangeValue ?? NSRange()) { NSUnionRange($0, $1) }
         let current = textView.text as NSString
         guard union.location != NSNotFound, NSMaxRange(union) <= current.length else { return }
-        onSeparated(current.replacingCharacters(in: union, with: text))
+        textView.text = onSeparated(current.replacingCharacters(in: union, with: text))
     }
 
     private static let separators = CharacterSet(charactersIn: ",;").union(.whitespacesAndNewlines)

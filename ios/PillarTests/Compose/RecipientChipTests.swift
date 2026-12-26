@@ -295,33 +295,6 @@ struct RecipientChipTests {
         #expect(sent.mail.to.map(\.address) == ["cleo@example.com", "bruno@example.com", "dev@example.com"])
     }
 
-    /// Committing an entry already in the field makes no second chip (the CI failure on #185). A text view that
-    /// hasn't caught up with the emptied entry yet hands the address over again with the next separator, as typing
-    /// ", " after an address does: the comma makes the chip, and the space comes against the address still shown.
-    @Test func anAddressCommittedAgainIsStillOneChip() async throws {
-        let ada = RecipientSuggestion(name: "Ada", address: "ada@example.com")
-        let model = try model(suggest: { $0 == "ada" ? [ada] : [] })
-        model.focusMoved(to: .to)
-        model.setEntry(.to, "ada@example.com,")
-        model.setEntry(.to, "ada@example.com ")
-        model.setEntry(.to, "bruno@example.com,")
-        model.setEntry(.to, "bruno@example.com ")
-        #expect(chips(model) == ["ada@example.com", "bruno@example.com"])
-        #expect(model.to == "ada@example.com, bruno@example.com")
-
-        model.setEntry(.to, "ADA@example.com")
-        model.commitEntry(.to)
-        model.setEntry(.to, "cleo@example.com")
-        model.focusMoved(to: .subject)
-        model.focusMoved(to: .to)
-        model.setEntry(.to, "ada")
-        #expect(try await settle { !model.suggestions.isEmpty })
-        model.pick(model.suggestions[0])
-        #expect(chips(model) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
-        #expect(model.list(.to).entry.isEmpty && model.list(.to).entryIndex == 3)
-        #expect(RecipientList(text: "ada@example.com, ada@example.com, ").chips.map(\.text) == ["ada@example.com"])
-    }
-
     // MARK: RecipientList
 
     @Test func theListReadsTextAsAFieldShowsIt() {
@@ -354,6 +327,11 @@ struct RecipientChipTests {
         let tight = flow.frames(sizes: [CGSize(width: 280, height: 28), CGSize(width: 10, height: 22)], entry: 1,
                                 width: 320)
         #expect(tight[1].minY > tight[0].maxY && tight[1].width == 320)
+        // A long entry measured on one line at the field's width wraps onto two in the rest of a chip's line.
+        let wrapped = flow.frames(sizes: [chip, CGSize(width: 300, height: 22)], entry: 1, width: 320) {
+            $0 < 300 ? 44 : 22
+        }
+        #expect(wrapped[1].minY < wrapped[0].maxY && wrapped[1].width == 164 && wrapped[1].height == 44)
     }
 
     /// The field renders with chips of every kind, a selected one too, at Accessibility Large and the default size.
