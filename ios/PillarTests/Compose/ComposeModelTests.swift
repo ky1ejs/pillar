@@ -1036,6 +1036,17 @@ struct ComposeModelTests {
         #expect(model.name(for: "maya@example.com") == nil)
         model.removeChip(.cc, model.list(.cc).chips[0].id)
         #expect(model.notice == nil)
+        // A paste that repeats an address keeps the name given with its first entry.
+        model.setEntry(.bcc, "\"Dora Diaz\" <dora@example.com>, DORA@example.com", pasted: true)
+        #expect(model.list(.bcc).chips.map(\.text) == ["ada@example.com", "dora@example.com"])
+        #expect(model.name(for: "dora@example.com") == "Dora Diaz")
+        // Editing a chip commits the entry the same: a duplicate typed as the entry is refused.
+        model.setEntry(.cc, "MAYA@example.com")
+        let bruno = model.list(.cc).chips[0].id
+        model.tapChip(.cc, bruno)
+        model.tapChip(.cc, bruno)
+        #expect(model.list(.cc).chips.isEmpty && model.list(.cc).entry == "bruno@example.com")
+        #expect(model.notice?.text == "MAYA@example.com is already in To")
     }
 
     /// Criterion 3: a draft that already holds a duplicate, as a reply all can, opens as it is with no message.

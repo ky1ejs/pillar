@@ -607,13 +607,15 @@ final class ComposeModel: Identifiable {
             return
         }
         let people = Self.pastedRecipients(text)
-        let refused = updateList(field) { list, placement in
+        var added: [Bool] = []
+        updateList(field) { list, placement in
             list.entry = ""
-            return people.compactMap { list.insertChip($0.text, placement: placement) }
+            let results = people.map { list.insertChip($0.text, placement: placement) }
+            added = results.map { $0 == nil }
+            return results.compactMap { $0 }
         }
-        for person in people {
-            guard let name = person.name, !refused.contains(where: { $0.address.lowercased() == person.text.lowercased() })
-            else { continue }
+        for (person, wasAdded) in zip(people, added) {
+            guard wasAdded, let name = person.name else { continue }
             names[person.text.lowercased()] = name
             namesAsked.insert(person.text.lowercased())
         }
@@ -637,7 +639,7 @@ final class ComposeModel: Identifiable {
     }
 
     /// A tap on a chip: the first selects it, and a second turns it back into the entry's text, at its place, so it
-    /// can be corrected. An entry being typed becomes a chip first.
+    /// can be corrected. An entry being typed becomes a chip first, unless the mail already has it (`notice`).
     func tapChip(_ field: Field, _ id: RecipientChip.ID) {
         guard isEditable, list(field).chips.contains(where: { $0.id == id }) else { return }
         guard selectedChip == id else {
@@ -645,7 +647,7 @@ final class ComposeModel: Identifiable {
             return
         }
         selectedChip = nil
-        updateList(field) { $0.edit(id) }
+        updateList(field) { list, placement in list.edit(id, placement: placement).map { [$0] } ?? [] }
     }
 
     /// Removes a chip, as VoiceOver's Remove action and a second Backspace do.
@@ -1302,15 +1304,14 @@ struct RecipientList: Equatable {
         return nil
     }
 
-    /// Turns chip `id` back into the entry's text, at its place. An entry being typed becomes a chip first.
-    mutating func edit(_ id: RecipientChip.ID) {
-        if !entry.isEmpty {
-            chips.insert(RecipientChip(entry), at: entryIndex)
-            entryIndex += 1
-        }
-        guard let index = chips.firstIndex(where: { $0.id == id }) else { return }
+    /// Turns chip `id` back into the entry's text, at its place. An entry being typed becomes a chip first, but
+    /// an address the mail already has (`placement`) isn't added, and is returned.
+    mutating func edit(_ id: RecipientChip.ID, placement: Placement) -> Refusal? {
+        let refusal = entry.isEmpty ? nil : insertChip(entry, placement: placement)
+        guard let index = chips.firstIndex(where: { $0.id == id }) else { return refusal }
         entry = chips.remove(at: index).text
         entryIndex = index
+        return refusal
     }
 
     mutating func remove(_ id: RecipientChip.ID) {
