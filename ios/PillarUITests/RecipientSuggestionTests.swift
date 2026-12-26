@@ -83,6 +83,16 @@ final class RecipientSuggestionTests: XCTestCase {
         XCTAssertTrue(to.value(forKey: "hasKeyboardFocus") as? Bool ?? false, "To lost the cursor")
         XCTAssertFalse(element(app, "compose-invalid-to").exists, "The picked address isn't taken as one")
 
+        // Next with the list showing moves on to the subject the list covers, and leaves the entry as typed.
+        to.typeText("may")
+        XCTAssertTrue(row(app, 0).appears(within: 10), "No suggestions for \"may\"")
+        app.typeText("\n")
+        let subject = app.textFields["compose-subject"]
+        XCTAssertTrue(subject.holds(NSPredicate(format: "hasKeyboardFocus == true")),
+                      "Next didn't move on to the subject")
+        XCTAssertFalse(row(app, 0).exists, "The suggestions stayed after Next")
+        XCTAssertEqual(to.value as? String, "mchen@studio.example.com, may")
+
         app.buttons["compose-cancel"].tap()
         let discard = app.buttons["Discard Draft"]
         if discard.appears(within: 3) { discard.tap() }
