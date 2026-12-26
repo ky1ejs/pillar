@@ -81,6 +81,18 @@ final class ComposeTests: XCTestCase {
         app.textFields[id].exists ? app.textFields[id] : app.textViews[id]
     }
 
+    /// The chips of recipient field `name` ("to", "cc" or "bcc"), in order, each read as the address VoiceOver reads
+    /// as its value (PILLAR-208), and the chip elements themselves.
+    @MainActor
+    private func chips(_ app: XCUIApplication, _ name: String) -> [String] {
+        chipElements(app, name).compactMap { $0.value as? String }
+    }
+
+    @MainActor
+    private func chipElements(_ app: XCUIApplication, _ name: String) -> [XCUIElement] {
+        Array((0..<12).lazy.map { app.descendants(matching: .any)["compose-\(name)-chip-\($0)"] }.prefix { $0.exists })
+    }
+
     /// PILLAR-204: a new mail opens with the keyboard up and the cursor in To.
     @MainActor
     func testANewMailOpensWithTheCursorInTo() {
@@ -127,19 +139,19 @@ final class ComposeTests: XCTestCase {
         focused("compose-cc")
         app.typeText("cleo@example.com\n")
         focused("compose-bcc")
-        XCTAssertEqual(field(app, "compose-cc").value as? String, "cleo@example.com")
+        XCTAssertEqual(chips(app, "cc"), ["cleo@example.com"])
         app.typeText("dev@example.com\n")
         focused("compose-subject")
-        XCTAssertEqual(field(app, "compose-bcc").value as? String, "dev@example.com")
+        XCTAssertEqual(chips(app, "bcc"), ["dev@example.com"])
         // Back in To, with Cc and Bcc filled so they stay shown: Next goes to Cc, and To keeps its address.
         summary.tap()
         focused("compose-to")
         app.typeText("\n")
         focused("compose-cc")
-        XCTAssertEqual(field(app, "compose-cc").value as? String, "cleo@example.com", "Cc lost its text")
+        XCTAssertEqual(chips(app, "cc"), ["cleo@example.com"], "Cc lost its address")
         app.typeText("\n")
         focused("compose-bcc")
-        XCTAssertEqual(field(app, "compose-bcc").value as? String, "dev@example.com", "Bcc lost its text")
+        XCTAssertEqual(chips(app, "bcc"), ["dev@example.com"], "Bcc lost its address")
         app.typeText("\n")
         focused("compose-subject")
         app.typeText("\n")
@@ -863,11 +875,13 @@ final class ComposeTests: XCTestCase {
         summary.tap()
         let to = app.textFields["compose-to"].exists ? app.textFields["compose-to"] : app.textViews["compose-to"]
         XCTAssertTrue(to.appears(within: 5), "A tap on the summary didn't expand To")
-        let value = to.value as? String
-        XCTAssertEqual(value, all)
-        // Every address is on screen in full: the field grew past one line (the subject's) rather than scrolling.
-        let oneLine = app.textFields["compose-subject"].frame.height
-        XCTAssertGreaterThan(to.frame.height, oneLine * 1.5, "To stayed one line and cut its addresses off")
+        // Every address is a chip, on screen in full: the chips wrap onto another line rather than scrolling, and
+        // none reaches past the sheet's edge (PILLAR-208).
+        XCTAssertEqual(chips(app, "to"), ["ada@example.com", "bruno@example.com", "cleo@example.com"])
+        let shown = chipElements(app, "to")
+        XCTAssertGreaterThan(shown[2].frame.minY, shown[0].frame.maxY, "The chips stayed on one line")
+        XCTAssertTrue(shown.allSatisfy { $0.frame.maxX <= app.windows.firstMatch.frame.maxX },
+                      "A chip runs past the sheet's edge")
         XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The cursor isn't in To")
         XCTAssertFalse(summary.exists)
         screenshot(app, "to-expanded")

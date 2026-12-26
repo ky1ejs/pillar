@@ -73,6 +73,17 @@ struct MailtoLinkTests {
         #expect(compose.canStepAside)
     }
 
+    /// A link's recipients open as chips, one per address, in order, an address it holds twice too (PILLAR-208).
+    @Test func aLinksRecipientsAreChips() throws {
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
+        let compose = mail.compose(try parse(
+            "mailto:ada@example.com,bruno@example.com?cc=dev@example.com,dev@example.com&bcc=not-an-address"))
+        #expect(compose.list(.to).chips.map(\.text) == ["ada@example.com", "bruno@example.com"])
+        #expect(compose.list(.cc).chips.map(\.text) == ["dev@example.com", "dev@example.com"])
+        #expect(compose.list(.bcc).chips.map(\.text) == ["not-an-address"])
+        #expect(compose.list(.to).entry.isEmpty && compose.list(.to).entryIndex == 2)
+    }
+
     /// A link's mail suggests recipients from Contacts, as any other mail does.
     @Test func aLinksMailHasContacts() throws {
         let mail = MailModel(

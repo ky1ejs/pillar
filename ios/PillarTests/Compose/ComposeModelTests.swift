@@ -12,12 +12,19 @@ import UIKit
 struct ComposeModelTests {
     private func model(
         store: MailStore? = nil, sender: any MailSender = FakeMailSender(), drafts: DraftStore = .temporary(),
-        draft: Draft? = nil, prefilled: Draft? = nil
+        draft: Draft? = nil, prefilled: Draft? = nil,
+        suggest: (@Sendable (String) async -> [RecipientSuggestion])? = nil
     ) throws -> ComposeModel {
         ComposeModel(
             store: try store ?? ComposeFixture.store(), sender: sender, drafts: drafts, cache: FakeAttachmentCache(),
             draft: draft,
-            prefilled: prefilled)
+            prefilled: prefilled, suggest: suggest)
+    }
+
+    /// Waits, a turn at a time, for `condition`, for up to about 2 seconds, and fails if it never holds.
+    private func settle(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(condition())
     }
 
     /// Fills in a mail that can be sent.
@@ -97,11 +104,11 @@ struct ComposeModelTests {
         #expect(model.canSend)
 
         model.cc = "cleo@example.com, cleo, bruno@example"
-        #expect(ComposeModel.invalidEntries(model.cc) == ["cleo", "bruno@example"])
+        #expect(model.invalidRecipients(.cc) == ["cleo", "bruno@example"])
         #expect(!model.canSend)
         model.cc = ""
         model.bcc = "Dev <dev@example.com>"
-        #expect(ComposeModel.invalidEntries(model.bcc) == ["Dev", "<dev@example.com>"])
+        #expect(model.invalidRecipients(.bcc) == ["Dev", "<dev@example.com>"])
         #expect(!model.canSend)
     }
 
@@ -436,8 +443,8 @@ struct ComposeModelTests {
     }
 
     /// PILLAR-204: on To's text view, Return leaves the text and its selection as they were and moves on, whatever
-    /// is selected; a pasted list goes in, in place of the selection, with commas between its lines. Other typing
-    /// goes to SwiftUI's delegate.
+    /// is selected; a pasted list goes to the field, in place of the selection, with commas between its lines. Other
+    /// typing goes to SwiftUI's delegate.
     @Test func toHandlesReturnAndPasteAsTheyArrive() {
         let textView = UITextView()
         let swiftUI = RecordingTextViewDelegate()
@@ -461,16 +468,71 @@ struct ComposeModelTests {
         #expect(returns == 2)
 
         let end = [NSValue(range: NSRange(location: 15, length: 0))]
-        #expect(handler.textView(textView, shouldChangeTextInRanges: end, replacementText: ","))
-        #expect(swiftUI.asked == [","])
+        #expect(handler.textView(textView, shouldChangeTextInRanges: end, replacementText: "b"))
+        #expect(swiftUI.asked == ["b"])
 
-        textView.selectedRange = NSRange(location: 15, length: 0)
+        // PILLAR-208: a separator, typed or in a paste, is handed to the field with the text it would leave, for
+        // chips, and the text view takes what the field leaves at once, so the next key is judged against that.
+        var separated: [String] = []
+        handler.onSeparated = { separated.append($0); return "" }
+        #expect(!handler.textView(textView, shouldChangeTextInRanges: end, replacementText: ","))
+        #expect(textView.text == "")
+        #expect(!handler.textView(
+            textView, shouldChangeTextInRanges: [NSValue(range: textView.selectedRange)], replacementText: " "))
+        #expect(separated == ["ada@example.com,", " "], "The space after the comma came against the stale address")
+        textView.text = "ada@example.com"
         #expect(!handler.textView(
             textView, shouldChangeTextInRanges: end, replacementText: ", bruno@example.com\ncleo@example.com\n"))
-        #expect(textView.text == "ada@example.com, bruno@example.com, cleo@example.com")
-        #expect(ComposeModel.entries(textView.text) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
+        #expect(textView.text == "")
+        separated.removeFirst(2)
+        #expect(separated == ["ada@example.com, bruno@example.com, cleo@example.com"])
+        #expect(ComposeModel.entries(separated[0]) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
         #expect(returns == 2)
-        #expect(swiftUI.changes > 0, "SwiftUI's delegate didn't hear of the paste")
+        #expect(swiftUI.asked == ["b"], "SwiftUI's delegate heard of a separator")
+        textView.text = "ada@example.com, bruno@example.com, cleo@example.com"
+
+        // PILLAR-208: a Backspace in the empty entry deletes nothing and is handed on; one with text deletes as ever.
+        var backspaces = 0
+        handler.onBackspaceInEmpty = { backspaces += 1 }
+        let before = swiftUI.asked.count
+        #expect(handler.textView(
+            textView, shouldChangeTextInRanges: [NSValue(range: NSRange(location: 50, length: 1))],
+            replacementText: ""))
+        #expect(backspaces == 0)
+        textView.text = ""
+        #expect(!handler.textView(
+            textView, shouldChangeTextInRanges: [NSValue(range: NSRange(location: 0, length: 0))], replacementText: ""))
+        #expect(backspaces == 1)
+        #expect(swiftUI.asked.count == before + 1, "SwiftUI's delegate heard of the empty Backspace")
+    }
+
+    /// PILLAR-208: each field's handler goes on its own text view, the one its entry's background lies over, never
+    /// the one with the cursor elsewhere in the window; and one put on a text view another handler is on takes
+    /// SwiftUI's delegate from it, so the two never pass calls to each other.
+    @Test func eachRecipientHandlerGoesOnItsOwnFieldsTextView() {
+        let window = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+        let cc = UITextView(frame: CGRect(x: 40, y: 50, width: 280, height: 30))
+        let bcc = UITextView(frame: CGRect(x: 40, y: 90, width: 280, height: 30))
+        let marker = UIView(frame: CGRect(x: 40, y: 90, width: 280, height: 30))
+        for view in [cc, bcc, marker] { window.addSubview(view) }
+        #expect(RecipientKeys.ownTextView(of: marker, in: window) === bcc)
+        marker.frame.origin.y = 50
+        #expect(RecipientKeys.ownTextView(of: marker, in: window) === cc)
+        marker.frame.origin.y = 200
+        #expect(RecipientKeys.ownTextView(of: marker, in: window) == nil)
+
+        let swiftUI = RecordingTextViewDelegate()
+        cc.delegate = swiftUI
+        let first = RecipientKeyHandler(), second = RecipientKeyHandler()
+        first.attach(to: cc)
+        second.attach(to: cc)
+        first.attach(to: cc)
+        #expect(cc.delegate === first)
+        #expect(first.responds(to: #selector(UITextViewDelegate.textViewDidChange(_:))))
+        #expect(!first.responds(to: #selector(UITextViewDelegate.textViewDidBeginEditing(_:))))
+        cc.text = "a"
+        (first as UITextViewDelegate).textViewDidChange?(cc)
+        #expect(swiftUI.changes == 1, "SwiftUI's delegate isn't the one the handler passes calls to")
     }
 
     /// PILLAR-204: a kept draft of a new mail opens with no field chosen, as before; a new mail opens in To.
@@ -659,22 +721,27 @@ struct ComposeModelTests {
         let none: (String) -> String? = { _ in nil }
         let known: (String) -> String? = { $0 == "maya@example.com" ? "Maya Chen" : nil }
         let five = "maya@example.com, b@example.com, c@example.com; d@example.com e@example.com"
-        #expect(ComposeModel.summary(of: "", name: known) == "")
-        #expect(ComposeModel.summary(of: "maya@example.com", name: none) == "maya@example.com")
-        #expect(ComposeModel.summary(of: "maya@example.com", name: known) == "Maya Chen")
-        #expect(ComposeModel.summary(of: "maya@example.com, b@example.com", name: none) == "maya@example.com +1")
-        #expect(ComposeModel.summary(of: "maya@example.com, b@example.com", name: known) == "Maya Chen +1")
-        #expect(ComposeModel.summary(of: five, name: known) == "Maya Chen +4")
-        #expect(ComposeModel.summary(of: five, name: none) == "maya@example.com +4")
-        #expect(ComposeModel.summary(of: "b@example.com, maya@example.com", name: known) == "b@example.com +1")
+        #expect(ComposeModel.summary(of: ComposeModel.entries(""), name: known) == "")
+        #expect(ComposeModel.summary(of: ComposeModel.entries("maya@example.com"), name: none) == "maya@example.com")
+        #expect(ComposeModel.summary(of: ComposeModel.entries("maya@example.com"), name: known) == "Maya Chen")
+        #expect(ComposeModel.summary(of: ComposeModel.entries("maya@example.com, b@example.com"), name: none) == "maya@example.com +1")
+        #expect(ComposeModel.summary(of: ComposeModel.entries("maya@example.com, b@example.com"), name: known) == "Maya Chen +1")
+        #expect(ComposeModel.summary(of: ComposeModel.entries(five), name: known) == "Maya Chen +4")
+        #expect(ComposeModel.summary(of: ComposeModel.entries(five), name: none) == "maya@example.com +4")
+        #expect(ComposeModel.summary(of: ComposeModel.entries("b@example.com, maya@example.com"), name: known) == "b@example.com +1")
     }
 
-    /// The model's summary reads its lookup, and VoiceOver's value is every address.
-    @Test func theModelSummaryUsesItsNameLookup() throws {
-        let model = try model()
+    /// PILLAR-208 (criterion 9): the model's summary reads its chips and the names the local lookup knows for them,
+    /// the same names the chips show: a recipient known from stored mail is summarised by name, and one with no known
+    /// name by its address. VoiceOver's value is every address.
+    @Test func theModelSummaryUsesTheNamesFromStoredMail() async throws {
+        let maya = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
+        let model = try model(suggest: { $0 == "maya@example.com" ? [maya] : [] })
+        model.to = "a@example.com, maya@example.com, "
+        try await settle { model.name(for: "maya@example.com") != nil }
+        #expect(model.toSummary == "a@example.com +1", "An address with no known name isn't shown as itself")
         model.to = "maya@example.com, a@example.com, b@example.com, c@example.com"
-        #expect(model.toSummary == "maya@example.com +3")
-        model.knownName = { $0 == "maya@example.com" ? "Maya Chen" : nil }
+        model.commitEntry(.to)
         #expect(model.toSummary == "Maya Chen +3")
         #expect(model.toAddresses == "maya@example.com, a@example.com, b@example.com, c@example.com")
     }
