@@ -5,10 +5,11 @@ import PillarStore
 import Synchronization
 #endif
 
-/// Where Contacts access stands for compose's suggestions (PILLAR-207, decision 0105). Restricted access, which a
-/// device policy sets, counts as denied: neither can be asked again from the app.
+/// Where Contacts access stands, for compose's suggestions (PILLAR-207, decision 0105) and contact photos (decision
+/// 0108). Restricted access, which a device policy sets, counts as denied: neither can be asked again from the app.
 enum ContactsAccess: Sendable, Equatable {
-    /// Never asked: compose offers a "Suggest from Contacts" row, and only a tap on it asks.
+    /// Never asked: compose offers a "Suggest from Contacts" row and Settings a "Show contact photos" row, and only a
+    /// tap on one of them asks.
     case notAsked
     case allowed
     /// Allowed for the contacts Kyle picked in the system prompt.
@@ -19,10 +20,11 @@ enum ContactsAccess: Sendable, Equatable {
     var canRead: Bool { self == .allowed || self == .limited }
 }
 
-/// The phone's Contacts, as compose's suggestions use them: the access state, a request for access, and the people
-/// whose name or address matches typed text, one result per address. Read on the phone only, at lookup time, and
-/// never kept: nothing read here is written anywhere until Kyle picks an address. The app's launch picks the live
-/// type or, in Debug builds' fake-data mode and in every test, `FakeContacts` (`AppEnvironment.makeMail`).
+/// The phone's Contacts, as compose's suggestions and the avatars use them: the access state, a request for access, the
+/// people whose name or address matches typed text, one result per address, and the photo for an address. Read on the
+/// phone only, at lookup time. Nothing read here is written anywhere until Kyle picks an address, and only photos are
+/// kept, in memory (`ContactPhotos`). The app's launch picks the live type or, in Debug builds' fake-data mode and in
+/// every test, `FakeContacts` (`AppEnvironment.makeMail`).
 protocol ContactsProviding: Sendable {
     var access: ContactsAccess { get }
     /// Shows the system prompt when access was never asked, and answers the access that follows.
@@ -30,6 +32,11 @@ protocol ContactsProviding: Sendable {
     /// The people matching `text` as stored mail's people match (`ContactMatch`), one per address, in no set order;
     /// none unless access allows reading. Never on the caller's thread.
     func people(matching text: String) async -> [RecipientSuggestion]
+    /// The thumbnail of a contact with `address`, compared without case; nil when no such contact has one, and unless
+    /// access allows reading. Never on the caller's thread. What it answers a cancelled task means nothing.
+    func photo(for address: String) async -> Data?
+    /// An element each time iOS says that Contacts changed, until its reader stops.
+    func changes() -> AsyncStream<Void>
 }
 
 /// The match rule of stored mail's lookup (`RecipientLookup` in PillarStore, decision 0102), for a contact: the
@@ -59,8 +66,14 @@ enum ContactMatch {
     }
 }
 
-/// The phone's own Contacts, through the system's contact store. Fetches only the name and email keys.
+/// The phone's own Contacts, through the system's contact store. Fetches only the name and email keys, and for a photo
+/// only the thumbnail's.
 struct LiveContacts: ContactsProviding {
+    /// For photos, and kept so that iOS reports changes to Contacts for as long as the app runs. Unsafe only to the
+    /// compiler: nothing changes it, and after `changes()` makes it, only `photoReads` reads with it.
+    private nonisolated(unsafe) static let store = CNContactStore()
+    private static let photoReads = NewestFirstReads(label: "dev.kylejs.pillar.contact-photos")
+
     var access: ContactsAccess {
         switch CNContactStore.authorizationStatus(for: .contacts) {
         case .notDetermined: .notAsked
@@ -95,6 +108,30 @@ struct LiveContacts: ContactsProviding {
         }
         return found
     }
+
+    func photo(for address: String) async -> Data? {
+        // A read while access was never asked would show the prompt.
+        guard access.canRead else { return nil }
+        return await Self.photoReads.read {
+            // The predicate matches a whole address, in any case.
+            let contacts = try? Self.store.unifiedContacts(
+                matching: CNContact.predicateForContacts(matchingEmailAddress: address),
+                keysToFetch: [CNContactThumbnailImageDataKey as CNKeyDescriptor])
+            return contacts?.lazy.compactMap(\.thumbnailImageData).first
+        }
+    }
+
+    func changes() -> AsyncStream<Void> {
+        _ = Self.store
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let reader = Task {
+                for await _ in NotificationCenter.default.notifications(named: .CNContactStoreDidChange).map({ _ in }) {
+                    continuation.yield()
+                }
+            }
+            continuation.onTermination = { _ in reader.cancel() }
+        }
+    }
 }
 
 #if DEBUG
@@ -107,25 +144,32 @@ final class FakeContacts: ContactsProviding {
     struct Person: Sendable {
         var name: String
         var addresses: [String]
+        /// The name of a drawn picture in `Avatars/FakePhotos/`; nil for a contact with no photo.
+        var photo: String?
     }
 
-    /// Maya Chen is also in the fake Gmail's `recipients` mail, so an address in both shows once.
+    /// Maya Chen is also in the fake Gmail's `recipients` mail, so an address in both shows once. Bruno Quill and Ada
+    /// Fernsby write its lunch thread, he with a photo and she with none.
     static let people = [
-        Person(name: "Maya Chen", addresses: ["maya@example.com"]),
+        Person(name: "Maya Chen", addresses: ["maya@example.com"], photo: "contact-photo-maya"),
         Person(name: "Maya Okafor", addresses: ["maya.okafor@example.com"]),
         Person(name: "Mayra Lindqvist", addresses: ["mayra@example.com", "mayra.lindqvist@work.example.com"]),
         Person(name: "Theo Brandt", addresses: ["theo@example.com"]),
+        Person(name: "Ada Fernsby", addresses: ["ada@example.com"]),
+        Person(name: "Bruno Quill", addresses: ["Bruno@Example.com"], photo: "contact-photo-bruno"),
     ]
 
     private struct State {
         var access: ContactsAccess
+        var people: [Person]
         var requests = 0
         var reads = 0
+        var photoReads: [String] = []
+        var watchers: [AsyncStream<Void>.Continuation] = []
     }
 
     private let state: Mutex<State>
     private let answer: ContactsAccess
-    private let people: [Person]
     private let delay: Duration?
 
     /// - Parameters:
@@ -134,9 +178,8 @@ final class FakeContacts: ContactsProviding {
     ///   - delay: how long each read takes, for a slow Contacts.
     init(access: ContactsAccess = .notAsked, answer: ContactsAccess = .allowed, people: [Person] = FakeContacts.people,
          delay: Duration? = nil) {
-        state = Mutex(State(access: access))
+        state = Mutex(State(access: access, people: people))
         self.answer = answer
-        self.people = people
         self.delay = delay
     }
 
@@ -156,6 +199,23 @@ final class FakeContacts: ContactsProviding {
     var requests: Int { state.withLock { $0.requests } }
     /// How many reads found access to read with.
     var reads: Int { state.withLock { $0.reads } }
+    /// The addresses whose photo was read with access, in order.
+    var photoReads: [String] { state.withLock { $0.photoReads } }
+
+    /// Changes access as iOS Settings does, which tells the app nothing.
+    func setAccess(_ access: ContactsAccess) {
+        state.withLock { $0.access = access }
+    }
+
+    /// Changes the contacts and says so, as iOS does; or doesn't say so, as when Kyle changes which contacts Pillar may
+    /// see in iOS Settings.
+    func change(to people: [Person], notifying: Bool = true) {
+        let watchers = state.withLock { state in
+            state.people = people
+            return notifying ? state.watchers : []
+        }
+        for watcher in watchers { watcher.yield() }
+    }
 
     func requestAccess() async -> ContactsAccess {
         state.withLock { state in
@@ -174,10 +234,28 @@ final class FakeContacts: ContactsProviding {
             return true
         }) else { return [] }
         if let delay { try? await Task.sleep(for: delay) }
-        return people.flatMap { person in
+        return state.withLock { $0.people }.flatMap { person in
             person.addresses.filter { ContactMatch.matches(text, name: person.name, address: $0) }
                 .map { RecipientSuggestion(name: person.name, address: $0) }
         }
+    }
+
+    func photo(for address: String) async -> Data? {
+        let name: String? = state.withLock { state in
+            guard state.access.canRead else { return nil }
+            state.photoReads.append(address)
+            return state.people
+                .filter { $0.addresses.contains { $0.lowercased() == address.lowercased() } }
+                .compactMap(\.photo).first
+        }
+        if let delay { try? await Task.sleep(for: delay) }
+        return name.flatMap { Bundle.main.url(forResource: $0, withExtension: "png") }.flatMap { try? Data(contentsOf: $0) }
+    }
+
+    func changes() -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        state.withLock { $0.watchers.append(continuation) }
+        return stream
     }
 }
 #endif

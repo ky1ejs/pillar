@@ -1,9 +1,12 @@
 import Bugger
 import SwiftUI
 
-/// A minimal settings screen: whether Google and the mail service have the sign-in, and sign-out.
+/// A minimal settings screen: whether Google and the mail service have the sign-in, the offer to show contacts' photos,
+/// and sign-out.
 struct SettingsView: View {
     let auth: AuthModel
+    /// Nil where the app has no Contacts, which hides their section.
+    var contactPhotos: ContactPhotos?
     @Environment(\.dismiss) private var dismiss
     /// Nil while reporting is off, which hides the button.
     @Environment(\.buggerReport) private var buggerReport
@@ -15,6 +18,8 @@ struct SettingsView: View {
         static let linkService = "link-service-button"
         static let session = "google-session"
         static let reportBug = "report-bug-button"
+        static let showPhotos = "show-contact-photos"
+        static let photosOff = "contact-photos-off"
     }
 
     var body: some View {
@@ -46,6 +51,7 @@ struct SettingsView: View {
                     }
                 }
                 .listRowBackground(Theme.surface)
+                contactPhotosSection
                 if let buggerReport {
                     Section("Feedback") {
                         Button("Report a bug") { buggerReport() }
@@ -75,6 +81,30 @@ struct SettingsView: View {
             }
         }
         .accessibilityIdentifier(ID.view)
+    }
+
+    /// The one place that asks for Contacts for the avatars (decision 0108). Once allowed there is nothing to offer.
+    @ViewBuilder private var contactPhotosSection: some View {
+        if let contactPhotos, !contactPhotos.access.canRead {
+            Section("Contacts") {
+                if contactPhotos.access == .notAsked {
+                    Button("Show contact photos") {
+                        Task { await contactPhotos.requestAccess() }
+                    }
+                    .accessibilityIdentifier(ID.showPhotos)
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show contact photos")
+                        Text("Off. To turn it on, allow Contacts for Pillar in iOS Settings.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier(ID.photosOff)
+                }
+            }
+            .listRowBackground(Theme.surface)
+        }
     }
 
     static func describe(_ handOff: HandOffState) -> String {

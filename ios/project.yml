@@ -138,14 +138,15 @@ targets:
         # iOS never shows this one: the system photo picker, in bug reports and in compose, needs no permission. App
         # Store Connect's upload check looks for the key because Bugger links the photo library.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Pillar uses only the photos you pick, to add them to a mail or a bug report.
-        # iOS shows this when a tap on compose's "Suggest from Contacts" row first asks for Contacts (decision 0105);
-        # compose never asks by itself. Contacts needs no entitlement.
-        INFOPLIST_KEY_NSContactsUsageDescription: Pillar suggests people from your contacts when you address a mail. Contacts stay on this iPhone.
+        # iOS shows this when a tap on compose's "Suggest from Contacts" row (decision 0105) or on Settings' "Show
+        # contact photos" row (decision 0108) first asks for Contacts; nothing else asks. Contacts needs no entitlement.
+        INFOPLIST_KEY_NSContactsUsageDescription: Pillar suggests people from your contacts when you address a mail, and shows their photos beside their mail. Contacts stay on this iPhone.
       configs:
         Release:
           # The odd-mail fixtures (Pillar/Mail/OddMail/) are for the Debug build's fake Gmail only, as is the
-          # code that reads them (#if DEBUG), so the Release app doesn't carry them.
-          EXCLUDED_SOURCE_FILE_NAMES: odd-mail-*.json
+          # code that reads them (#if DEBUG), so the Release app doesn't carry them. Likewise the fake
+          # Contacts' photos (Pillar/Avatars/FakePhotos/).
+          EXCLUDED_SOURCE_FILE_NAMES: ["odd-mail-*.json", "contact-photo-*.png"]
 
   # The local mail store (threads, messages, labels, history id), in its own framework so the app, the sync
   # engine and later extensions share it. No UI and no network code.
