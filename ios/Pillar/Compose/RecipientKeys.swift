@@ -5,14 +5,18 @@ import UIKit
 /// from the text afterwards. The entry wraps (a SwiftUI text field with a vertical axis, PILLAR-203), and there Return
 /// types a line break rather than submitting. Once the field has the cursor, this sits between its text view and the
 /// delegate SwiftUI gave it: Return puts nothing in and calls `onReturn`, a Backspace in the empty entry calls
-/// `onBackspaceInEmpty` (PILLAR-208), and a paste with line breaks goes in with commas between its lines
-/// (`ComposeModel.recipientInput`). Every other call goes on to SwiftUI's delegate as it is.
+/// `onBackspaceInEmpty` (PILLAR-208), and a change with a separator in it, a paste with line breaks too (with commas
+/// between its lines, `ComposeModel.recipientInput`), goes to `onSeparated` with the text it would leave, for the
+/// field to make chips of. Every other call goes on to SwiftUI's delegate as it is.
 struct RecipientKeys: UIViewRepresentable {
     /// Whether the field has the cursor, so its text view is the first responder.
     let isActive: Bool
     let onReturn: () -> Void
     /// A Backspace with the field's text empty, which deletes nothing.
     let onBackspaceInEmpty: () -> Void
+    /// A change that puts a separator in (a comma, a semicolon or white space), with the text it would leave. It
+    /// doesn't go into the text view: the field makes chips of it, and gives the text view what is left.
+    let onSeparated: (String) -> Void
 
     func makeCoordinator() -> RecipientKeyHandler { RecipientKeyHandler() }
 
@@ -27,10 +31,14 @@ struct RecipientKeys: UIViewRepresentable {
         let handler = context.coordinator
         handler.onReturn = onReturn
         handler.onBackspaceInEmpty = onBackspaceInEmpty
+        handler.onSeparated = onSeparated
+        handler.isActive = isActive
         guard isActive else { return }
-        // On the next turns, once the field has become the first responder: focus moves after this update.
+        // On the next turns, once the field has become the first responder: focus moves after this update. Not once
+        // the field has lost the cursor, when the first responder is another field's text view.
         Task { @MainActor [weak view] in
             for _ in 0..<20 {
+                guard handler.isActive else { return }
                 if let textView = view?.window.flatMap(Self.firstResponder(in:)) {
                     handler.attach(to: textView)
                     return
@@ -56,6 +64,10 @@ struct RecipientKeys: UIViewRepresentable {
 final class RecipientKeyHandler: NSObject, UITextViewDelegate {
     var onReturn: () -> Void = {}
     var onBackspaceInEmpty: () -> Void = {}
+    var onSeparated: (String) -> Void = { _ in }
+    /// Whether its field has the cursor. While it hasn't, every change goes on to SwiftUI's delegate as it is, so a
+    /// text view this was put in front of by a race with a focus change, such as the message's, types as ever.
+    var isActive = true
     /// SwiftUI's delegate, which keeps the field's text binding up to date. The text view holds it only weakly, as
     /// it does its delegate, so SwiftUI keeps owning it. UIKit asks `responds(to:)` and `forwardingTarget(for:)`,
     /// which NSObject declares nonisolated, only on the main thread, where this is set.
@@ -71,17 +83,23 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
     func textView(
         _ textView: UITextView, shouldChangeTextInRanges ranges: [NSValue], replacementText text: String
     ) -> Bool {
-        switch ComposeModel.recipientInput(text) {
+        switch isActive ? ComposeModel.recipientInput(text) : .asTyped {
         case .next:
             onReturn()
             return false
         case .insert(let joined):
-            // In place of the selection, through the text view, so SwiftUI's delegate hears of it as of typing.
-            textView.insertText(joined)
+            // In place of the selection, handed to the field, which makes chips of the addresses (PILLAR-208).
+            separated(textView, ranges, joined)
             return false
         case .asTyped:
-            if text.isEmpty, textView.text.isEmpty {
+            if isActive, text.isEmpty, textView.text.isEmpty {
                 onBackspaceInEmpty()
+                return false
+            }
+            // Handed to the field rather than typed: a text view that typed it and then had its text replaced by
+            // the field's could report the typed text again, which made the chip twice.
+            if isActive, text.unicodeScalars.contains(where: Self.separators.contains) {
+                separated(textView, ranges, text)
                 return false
             }
             guard let swiftUIDelegate else { return true }
@@ -92,6 +110,16 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
             return swiftUIDelegate.textView?(textView, shouldChangeTextIn: union, replacementText: text) ?? true
         }
     }
+
+    /// Hands the field the text view's text with `text` in place of `ranges`.
+    private func separated(_ textView: UITextView, _ ranges: [NSValue], _ text: String) {
+        let union = ranges.map(\.rangeValue).reduce(ranges.first?.rangeValue ?? NSRange()) { NSUnionRange($0, $1) }
+        let current = textView.text as NSString
+        guard union.location != NSNotFound, NSMaxRange(union) <= current.length else { return }
+        onSeparated(current.replacingCharacters(in: union, with: text))
+    }
+
+    private static let separators = CharacterSet(charactersIn: ",;").union(.whitespacesAndNewlines)
 
     nonisolated override func responds(to selector: Selector!) -> Bool {
         super.responds(to: selector) || (swiftUIDelegate?.responds(to: selector) ?? false)

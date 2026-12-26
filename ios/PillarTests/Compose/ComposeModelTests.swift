@@ -443,8 +443,8 @@ struct ComposeModelTests {
     }
 
     /// PILLAR-204: on To's text view, Return leaves the text and its selection as they were and moves on, whatever
-    /// is selected; a pasted list goes in, in place of the selection, with commas between its lines. Other typing
-    /// goes to SwiftUI's delegate.
+    /// is selected; a pasted list goes to the field, in place of the selection, with commas between its lines. Other
+    /// typing goes to SwiftUI's delegate.
     @Test func toHandlesReturnAndPasteAsTheyArrive() {
         let textView = UITextView()
         let swiftUI = RecordingTextViewDelegate()
@@ -468,16 +468,23 @@ struct ComposeModelTests {
         #expect(returns == 2)
 
         let end = [NSValue(range: NSRange(location: 15, length: 0))]
-        #expect(handler.textView(textView, shouldChangeTextInRanges: end, replacementText: ","))
-        #expect(swiftUI.asked == [","])
+        #expect(handler.textView(textView, shouldChangeTextInRanges: end, replacementText: "b"))
+        #expect(swiftUI.asked == ["b"])
 
+        // PILLAR-208: a separator, typed or in a paste, is handed to the field with the text it would leave, for
+        // chips; the text view itself doesn't change, and the field gives it what is left.
+        var separated: [String] = []
+        handler.onSeparated = { separated.append($0) }
+        #expect(!handler.textView(textView, shouldChangeTextInRanges: end, replacementText: ","))
         textView.selectedRange = NSRange(location: 15, length: 0)
         #expect(!handler.textView(
             textView, shouldChangeTextInRanges: end, replacementText: ", bruno@example.com\ncleo@example.com\n"))
-        #expect(textView.text == "ada@example.com, bruno@example.com, cleo@example.com")
-        #expect(ComposeModel.entries(textView.text) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
+        #expect(textView.text == "ada@example.com")
+        #expect(separated == ["ada@example.com,", "ada@example.com, bruno@example.com, cleo@example.com"])
+        #expect(ComposeModel.entries(separated[1]) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
         #expect(returns == 2)
-        #expect(swiftUI.changes > 0, "SwiftUI's delegate didn't hear of the paste")
+        #expect(swiftUI.asked == ["b"], "SwiftUI's delegate heard of a separator")
+        textView.text = "ada@example.com, bruno@example.com, cleo@example.com"
 
         // PILLAR-208: a Backspace in the empty entry deletes nothing and is handed on; one with text deletes as ever.
         var backspaces = 0

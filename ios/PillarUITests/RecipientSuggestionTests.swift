@@ -69,12 +69,13 @@ final class RecipientSuggestionTests: XCTestCase {
         let to = app.textFields["compose-to"]
         XCTAssertTrue(to.appears(within: 10), "The compose sheet didn't open")
         // The message first.
-        let body = app.textViews["compose-body"]
+        let body = app.textFields["compose-body"]
         XCTAssertTrue(body.appears(within: 5), "No message field")
         body.tap()
         let message = "Hi Maya,\nCoffee at ten on Saturday?"
         body.typeText(message)
-        XCTAssertEqual(body.value as? String, message)
+        XCTAssertTrue(body.holds(NSPredicate(format: "value == %@", message), within: 5),
+                      "The message reads \(String(describing: body.value))")
 
         to.tap()
         to.typeText("may")
@@ -129,7 +130,10 @@ final class RecipientSuggestionTests: XCTestCase {
         XCTAssertTrue(to.holds(NSPredicate(format: "value == %@", "maya@example.com")),
                       "The entry reads \(String(describing: to.value))")
         XCTAssertEqual(chips(app), ["ada@example.com"])
-        XCTAssertLessThan(to.frame.minX, chip(app, 0).frame.minX, "The edited text isn't in the first chip's place")
+        // Before the other chip, in reading order: on its line, or a line above it.
+        let entryFrame = to.frame, adaFrame = chip(app, 0).frame
+        XCTAssertTrue(entryFrame.maxY <= adaFrame.minY || (entryFrame.minY < adaFrame.maxY && entryFrame.minX < adaFrame.minX),
+                      "The edited text isn't in the first chip's place: \(entryFrame), \(adaFrame)")
         to.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "maya@example.com".count))
         to.typeText("maya.chen@example.com\n")
         XCTAssertTrue(app.textFields["compose-subject"].holds(NSPredicate(format: "hasKeyboardFocus == true")),
@@ -138,7 +142,8 @@ final class RecipientSuggestionTests: XCTestCase {
         let summary = app.buttons["compose-to-summary"]
         XCTAssertTrue(summary.appears(within: 5), "To didn't collapse once the cursor left it")
         XCTAssertEqual(summary.value as? String, "maya.chen@example.com, ada@example.com")
-        XCTAssertEqual(body.value as? String, message, "The message changed")
+        XCTAssertTrue(body.holds(NSPredicate(format: "value == %@", message), within: 5),
+                      "The message changed: \(String(describing: body.value))")
         screenshot(app, "edited-chip")
 
         app.buttons["compose-cancel"].tap()

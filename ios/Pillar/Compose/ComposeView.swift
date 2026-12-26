@@ -754,6 +754,8 @@ struct ComposeView: View {
                     moveToNextField(from: field)
                 } onBackspaceInEmpty: {
                     model.backspaceInEmptyEntry(field)
+                } onSeparated: { text in
+                    model.setEntry(field, text)
                 }
             }
             .accessibilityIdentifier(id)
