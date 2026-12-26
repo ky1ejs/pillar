@@ -1,6 +1,6 @@
 // Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the tests are built before the
 // simulator boots, the boot is awaited before any test, unit tests run once, only the UI test target is retried,
-// neither test run collects diagnostics, the UI tests run on clones of the simulator on CI or when asked, and
+// neither test run collects diagnostics, the UI tests run on clones of the simulator only when asked, and
 // the launch check's Release build starts in the background before the Debug build.
 const { test } = require('node:test');
 const assert = require('node:assert');
@@ -146,19 +146,22 @@ test('unit tests run once, without a retry, UI tests get one retry, and neither 
   assert.ok(ui[0].includes('-test-iterations 2'), 'exactly one retry');
 });
 
-test('off CI the UI tests run on the one simulator, which stays booted', () => {
-  const { result, log } = run(0);
-  assert.strictEqual(result.status, 0, result.stderr);
-  const ui = uiRuns(log);
-  assert.ok(ui[0].includes('-parallel-testing-enabled NO'), ui[0]);
-  assert.ok(!ui[0].includes('-parallel-testing-worker-count'), ui[0]);
-  assert.ok(!shutDownBeforeTheLaunch(log), 'the simulator was shut down for a run with no clones');
-  assert.ok(!log.some((l) => l.startsWith('xcrun simctl --set testing')), 'a run with no clones looked for clones to delete');
-  assert.ok(result.stderr.includes('test-ios: UI tests took '), result.stderr);
+test('unless asked, the UI tests run on the one simulator, which stays booted, on CI too', () => {
+  for (const env of [{}, { CI: 'true' }]) {
+    const { result, log } = run(0, false, false, { env });
+    assert.strictEqual(result.status, 0, result.stderr);
+    const ui = uiRuns(log);
+    assert.ok(ui[0].includes('-parallel-testing-enabled NO'), ui[0]);
+    assert.ok(!ui[0].includes('-parallel-testing-worker-count'), ui[0]);
+    assert.ok(!shutDownBeforeTheLaunch(log), 'the simulator was shut down for a run with no clones');
+    assert.ok(!log.some((l) => l.startsWith('xcrun simctl --set testing')), 'a run with no clones looked for clones to delete');
+    // How long they took, and how much room the machine had left while they ran.
+    assert.ok(/test-ios: UI tests took \d+ s \(lowest memory free /.test(result.stderr), result.stderr);
+  }
 });
 
-test('on CI the UI tests run on two clones of the simulator, which is shut down for them', () => {
-  const { result, log } = run(0, false, false, { env: { CI: 'true' } });
+test('with PILLAR_UI_TEST_WORKERS=2 the UI tests run on two clones of the simulator, which is shut down for them', () => {
+  const { result, log } = run(0, false, false, { env: { PILLAR_UI_TEST_WORKERS: '2' } });
   assert.strictEqual(result.status, 0, result.stderr);
   const ui = uiRuns(log);
   assert.strictEqual(ui.length, 1);
@@ -199,7 +202,7 @@ test('a PILLAR_UI_TEST_WORKERS that is no count from 1 up stops the run before a
 });
 
 test('deletes the clones of its own simulator that a stopped UI run left, and no other device', () => {
-  const { result, log } = run(1, false, false, { env: { CI: 'true' }, clones: CLONES });
+  const { result, log } = run(1, false, false, { env: { PILLAR_UI_TEST_WORKERS: '2' }, clones: CLONES });
   assert.strictEqual(result.status, 65, result.stderr);
   for (const udid of ['CLONE-1', 'CLONE-2']) {
     const shutdown = log.indexOf(`xcrun simctl --set testing shutdown ${udid}`);
