@@ -1071,8 +1071,8 @@ struct RecipientChip: Identifiable, Equatable {
     /// The address, or the text as typed.
     let text: String
 
-    init(_ text: String, id: UUID = UUID()) {
-        self.id = id
+    init(_ text: String) {
+        id = UUID()
         self.text = text
     }
 
