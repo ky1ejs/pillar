@@ -268,27 +268,27 @@ struct RecipientRankingTests {
             Self.message("m3", minutes: 3, from: Self.milo, cc: [Self.mina], replyTo: [Self.mabel]),
             Self.message("a4", minutes: 4, from: Self.pendingAlias, to: [Self.mabel]),
         ])
-        try expectRankingMatchesRows(store)
+        try Self.expectRankingMatchesRows(store)
         // s2 written again, now to Milo.
         try store.apply(SyncBatch(messages: [Self.sent("s2", minutes: 2, to: [Self.milo], cc: [Self.mina])]))
-        try expectRankingMatchesRows(store)
+        try Self.expectRankingMatchesRows(store)
         try store.apply(SyncBatch(labelChanges: [
             LabelChange(messageID: "m3", added: [Label.sentID]), LabelChange(messageID: "s1", removed: [Label.sentID]),
         ]))
-        try expectRankingMatchesRows(store)
+        try Self.expectRankingMatchesRows(store)
         try store.replaceSendAs([
             SendAsAddress(address: Self.pendingAlias.address, displayName: "", isPrimary: true, isDefault: true),
         ])
-        try expectRankingMatchesRows(store)
+        try Self.expectRankingMatchesRows(store)
         // The newest send to Mina and the newest mail naming Mabel go.
         try store.apply(SyncBatch(deletedMessageIDs: ["s2", "a4"]))
-        try expectRankingMatchesRows(store)
+        try Self.expectRankingMatchesRows(store)
         try store.eraseAll()
-        try expectRankingMatchesRows(store)
+        try Self.expectRankingMatchesRows(store)
         #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientPersonName") } == 0)
     }
 
-    private func expectRankingMatchesRows(_ store: MailStore, sourceLocation: SourceLocation = #_sourceLocation) throws {
+    private static func expectRankingMatchesRows(_ store: MailStore, sourceLocation: SourceLocation = #_sourceLocation) throws {
         let ranked = try store.reader.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT address, sentCount, lastSent, lastSeen,
@@ -358,13 +358,16 @@ struct RecipientRankingTests {
             try queue.close()
         }
 
-        let store = try MailStore(url: url)
-        #expect(try await Self.addresses(store, "m").isEmpty)
-        // Mail written before the fill is ranked meanwhile.
-        try store.apply(SyncBatch(messages: [Self.message("m3", minutes: 3, from: Self.mabel)]))
-        #expect(try await Self.addresses(store, "m") == ["mabel@example.com"])
-        try await store.fillRecipientIndex()
-        #expect(try await Self.addresses(store, "m") == ["mara@example.com", "mabel@example.com", "milo@example.com"])
-        try expectRankingMatchesRows(store)
+        try await atStorePriority {
+            let store = try MailStore(url: url)
+            #expect(try await Self.addresses(store, "m").isEmpty)
+            // Mail written before the fill is ranked meanwhile.
+            try store.apply(SyncBatch(messages: [Self.message("m3", minutes: 3, from: Self.mabel)]))
+            #expect(try await Self.addresses(store, "m") == ["mabel@example.com"])
+            try await store.fillRecipientIndex()
+            #expect(try await Self.addresses(store, "m")
+                == ["mara@example.com", "mabel@example.com", "milo@example.com"])
+            try Self.expectRankingMatchesRows(store)
+        }
     }
 }

@@ -10,7 +10,7 @@ import Testing
 /// but gets a cast from `people`, thousands of made-up addresses on example.com and four of its subdomains: every
 /// message Sam sent (each fourth) goes to two people and copies one, with Gmail's `SENT` label, and every other
 /// message is from one person to Sam, every third copying another. Each lookup is timed on a store that is already
-/// open, from the call to its rows, as compose makes it. Three texts:
+/// open, from the call to its rows, read on the store's reader as compose's lookup reads it. Three texts:
 /// - `m`, which about half the addresses match, by a name, the address or the `mail` domain: the worst case, where
 ///   the most addresses are ranked.
 /// - `may`, which a few match: the usual case.
@@ -67,62 +67,60 @@ extension InboxPerformanceTests {
             }
         }
 
-        @Test func aLookupReturnsItsFirst8RowsInUnder50ms() async throws {
-            // At the store's priority, as compose's lookup runs, so no read waits on a lower-priority thread.
-            try await atStorePriority {
-                let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                defer { try? FileManager.default.removeItem(at: folder) }
-                let url = folder.appending(path: "Fixture.sqlite")
-                let messages = Self.messages()
-                try FastFixture.write(messages, to: url)
-                let store = try MailStore(url: url)
-                try store.replaceSendAs([SendAsAddress(
-                    address: Fixtures.me.address, displayName: Fixtures.me.name, isPrimary: true, isDefault: true)])
-                let expected = ExpectedRanking(messages, own: Fixtures.me.address)
-                let clock = ContinuousClock()
+        @Test func aLookupReturnsItsFirst8RowsInUnder50ms() throws {
+            let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appending(path: "Fixture.sqlite")
+            let messages = Self.messages()
+            try FastFixture.write(messages, to: url)
+            let store = try MailStore(url: url)
+            try store.replaceSendAs([SendAsAddress(
+                address: Fixtures.me.address, displayName: Fixtures.me.name, isPrimary: true, isDefault: true)])
+            let expected = ExpectedRanking(messages, own: Fixtures.me.address)
+            let clock = ContinuousClock()
 
-                var lines: [String] = []
-                var slowest: (text: String, fastest: Duration) = ("", .zero)
-                for text in ["m", "may", "studio.example.com"] {
-                    var times: [Duration] = []
-                    var found: [RecipientSuggestion] = []
-                    for _ in 0..<Self.samples {
-                        let started = clock.now
-                        found = try await store.recipientSuggestions(matching: text, limit: Self.rows)
-                        times.append(clock.now - started)
+            var lines: [String] = []
+            var slowest: (text: String, fastest: Duration) = ("", .zero)
+            for text in ["m", "may", "studio.example.com"] {
+                var times: [Duration] = []
+                var found: [RecipientSuggestion] = []
+                for _ in 0..<Self.samples {
+                    let started = clock.now
+                    found = try store.reader.read { db in
+                        try RecipientLookup.suggestions(matching: text, limit: Self.rows, db)
                     }
-                    let fastest = try #require(times.min())
-                    let matching = expected.matching(text)
-                    lines.append("\"\(text)\" (\(matching.count) addresses match): \(found.count) rows, "
-                        + "\(times.map(ms).joined(separator: " ")); fastest \(ms(fastest))")
-                    if fastest > slowest.fastest { slowest = (text, fastest) }
-                    #expect(found.map(\.address) == Array(matching.prefix(Self.rows)), "\"\(text)\" ranked differently")
-                    #expect(found.count == Self.rows)
+                    times.append(clock.now - started)
                 }
-                // How long ranking a store's rows from scratch takes, as the fill after launch does once for a store
-                // indexed before the ranking (`RecipientIndex.rebuildRankingIfOwed`); the answers stay the same.
-                do {
-                    let pool = try DatabasePool(path: url.path(percentEncoded: false))
-                    try await pool.write { db in
-                        try db.execute(sql: "INSERT INTO \(RecipientIndex.rankingFillTable) (id) VALUES (1)")
-                    }
-                    try pool.close()
-                }
-                let rebuildStarted = clock.now
-                try await store.fillRecipientIndex()
-                let rebuild = clock.now - rebuildStarted
-                #expect(try await store.recipientSuggestions(matching: "m", limit: Self.rows).map(\.address)
-                    == Array(expected.matching("m").prefix(Self.rows)))
-                lines.append("ranking every row afresh \(ms(rebuild))")
-                let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? "not a simulator"
-                let timing = "PillarStore recipient lookup on \(device), \(messages.count) messages, "
-                    + "\(expected.addressCount) distinct addresses, first \(Self.rows) rows: "
-                    + lines.joined(separator: "; ") + "; limit \(ms(Self.limit))"
-                print(timing)
-                Attachment.record(timing, named: "recipient-lookup-timing.txt")
-                #expect(slowest.fastest < Self.limit, "\"\(slowest.text)\" took \(slowest.fastest) at its fastest, over the \(Self.limit) limit: \(timing)")
+                let fastest = try #require(times.min())
+                let matching = expected.matching(text)
+                lines.append("\"\(text)\" (\(matching.count) addresses match): \(found.count) rows, "
+                    + "\(times.map(ms).joined(separator: " ")); fastest \(ms(fastest))")
+                if fastest > slowest.fastest { slowest = (text, fastest) }
+                #expect(found.map(\.address) == Array(matching.prefix(Self.rows)), "\"\(text)\" ranked differently")
+                #expect(found.count == Self.rows)
             }
+            // How long ranking a store's rows from scratch takes, as the fill after launch does once for a store
+            // indexed before the ranking (`RecipientIndex.rebuildRankingIfOwed`); the answers stay the same.
+            let pool = try DatabasePool(path: url.path(percentEncoded: false))
+            let rebuild = try pool.write { db in
+                try db.execute(sql: "INSERT INTO \(RecipientIndex.rankingFillTable) (id) VALUES (1)")
+                let started = clock.now
+                try RecipientIndex.rebuildRankingIfOwed(db)
+                return clock.now - started
+            }
+            try pool.close()
+            #expect(try store.reader.read { try RecipientLookup.suggestions(matching: "m", limit: Self.rows, $0) }
+                .map(\.address)
+                == Array(expected.matching("m").prefix(Self.rows)))
+            lines.append("ranking every row afresh \(ms(rebuild))")
+            let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? "not a simulator"
+            let timing = "PillarStore recipient lookup on \(device), \(messages.count) messages, "
+                + "\(expected.addressCount) distinct addresses, first \(Self.rows) rows: "
+                + lines.joined(separator: "; ") + "; limit \(ms(Self.limit))"
+            print(timing)
+            Attachment.record(timing, named: "recipient-lookup-timing.txt")
+            #expect(slowest.fastest < Self.limit, "\"\(slowest.text)\" took \(slowest.fastest) at its fastest, over the \(Self.limit) limit: \(timing)")
         }
     }
 }
