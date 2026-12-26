@@ -4,7 +4,7 @@
 # background Release build (scripts/check-ios-launch --build) fails it, a cancelled run stops the whole test run, the
 # background build too, at once and deletes the simulator it made, and, with the real
 # scripts/check-ios-launch, that nothing regenerates the project while the tests' xcodebuild runs. Every run here has
-# the UI tests on three clones of the simulator, as CI's do: that run has the most processes to stop.
+# the UI tests on two clones of the simulator, as CI's do: that run has the most processes to stop.
 # scripts/test-ios.test.cjs checks the arguments of both that run and the one on a single simulator.
 # When CI cancels a job, a test-ios that left xcodebuild running held the runner and the CI concurrency group
 # for minutes. It can't check that the real xcodebuild stops on SIGTERM as the stand-in does.
@@ -74,9 +74,9 @@ fake="$tmp/bin"
 mkdir -p "$fake"
 export PATH="$fake:$PATH" FAKE="$tmp/fake" CALLS="$tmp/calls"
 unset GITHUB_ACTIONS
-# The UI tests on three clones, as on CI, whether or not CI is set where these checks run: the script then also shuts
+# The UI tests on two clones, as on CI, whether or not CI is set where these checks run: the script then also shuts
 # the simulator down for them, samples the host while they run and looks for clones to delete as it ends.
-export PILLAR_UI_TEST_WORKERS=3
+export PILLAR_UI_TEST_WORKERS=2
 
 # No simulator named "Pillar Tests" yet, and one iOS 27.0 runtime, so test-ios makes a simulator and must delete it.
 cat >"$fake/xcrun" <<'EOF'

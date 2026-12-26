@@ -157,12 +157,12 @@ test('off CI the UI tests run on the one simulator, which stays booted', () => {
   assert.ok(result.stderr.includes('test-ios: UI tests took '), result.stderr);
 });
 
-test('on CI the UI tests run on three clones of the simulator, which is shut down for them', () => {
+test('on CI the UI tests run on two clones of the simulator, which is shut down for them', () => {
   const { result, log } = run(0, false, false, { env: { CI: 'true' } });
   assert.strictEqual(result.status, 0, result.stderr);
   const ui = uiRuns(log);
   assert.strictEqual(ui.length, 1);
-  assert.ok(ui[0].includes('-parallel-testing-enabled YES -parallel-testing-worker-count 3'), ui[0]);
+  assert.ok(ui[0].includes('-parallel-testing-enabled YES -parallel-testing-worker-count 2'), ui[0]);
   assert.ok(ui[0].includes('-retry-tests-on-failure') && ui[0].includes('-collect-test-diagnostics never'), ui[0]);
   // The unit tests keep the one simulator, booted: only the UI tests' run names the clones.
   assert.ok(!unitRuns(log)[0].includes('-parallel-testing'), unitRuns(log)[0]);
@@ -173,13 +173,13 @@ test('on CI the UI tests run on three clones of the simulator, which is shut dow
   assert.ok(shutdown >= 0, log.join('\n'));
   assert.ok(unitAt < shutdown && shutdown < uiAt, 'the simulator is shut down after the unit tests and before the UI tests');
   assert.ok(uiAt < launch, 'the launch check, which boots the simulator again, comes after the UI tests');
-  assert.ok(/test-ios: UI tests took \d+ s on 3 clones \(lowest memory free /.test(result.stderr), result.stderr);
+  assert.ok(/test-ios: UI tests took \d+ s on 2 clones \(lowest memory free /.test(result.stderr), result.stderr);
 });
 
 test('PILLAR_UI_TEST_WORKERS sets the number of clones, on CI and off it', () => {
-  const two = run(0, false, false, { env: { CI: 'true', PILLAR_UI_TEST_WORKERS: '2' } });
-  assert.strictEqual(two.result.status, 0, two.result.stderr);
-  assert.ok(uiRuns(two.log)[0].includes('-parallel-testing-enabled YES -parallel-testing-worker-count 2'), uiRuns(two.log)[0]);
+  const four = run(0, false, false, { env: { CI: 'true', PILLAR_UI_TEST_WORKERS: '4' } });
+  assert.strictEqual(four.result.status, 0, four.result.stderr);
+  assert.ok(uiRuns(four.log)[0].includes('-parallel-testing-enabled YES -parallel-testing-worker-count 4'), uiRuns(four.log)[0]);
   const one = run(0, false, false, { env: { CI: 'true', PILLAR_UI_TEST_WORKERS: '1' } });
   assert.strictEqual(one.result.status, 0, one.result.stderr);
   assert.ok(uiRuns(one.log)[0].includes('-parallel-testing-enabled NO'), uiRuns(one.log)[0]);
