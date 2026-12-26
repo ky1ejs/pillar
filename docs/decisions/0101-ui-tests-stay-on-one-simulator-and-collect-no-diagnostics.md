@@ -13,14 +13,15 @@ Separately, a run with a failed UI test waited ten minutes after its last test. 
 - **One simulator, unless asked.** `PILLAR_UI_TEST_WORKERS` is the number of simulators the UI tests run on at once, and it is 1 unless set, on CI too. Above 1, `scripts/test-ios` passes `-parallel-testing-enabled YES -parallel-testing-worker-count N` to the UI tests' `xcodebuild`, which makes N clones of the simulator in its own device set, named "Clone 1 of" the simulator's name and so on, boots them, gives each clone whole test classes, and deletes them when its run ends. The simulator itself is shut down while its clones run, and `scripts/check-ios-launch` boots it again. A run stopped part way leaves its clones booted, so the script, as it ends, shuts down and deletes the clones of its own simulator, found by name, and no other device.
 - **Every run says how much room the machine had,** in a line such as `test-ios: UI tests took 838 s on 2 clones (lowest memory free 22%, most swap in use 836.69 MB, highest load 511.25)`, from a sample every 10 s while the UI tests run. A run on the one simulator logs the same without the clones. That line is the measure to read before trying clones again.
 
-**Measured on CI's VM,** which has 6 cores and 8 GB, by the pull request's own CI runs. Every UI test passed in both, with none retried.
+**Measured on CI's VM,** which has 6 cores and 8 GB, by the pull request's own CI runs. Every UI test passed in each, with none retried.
 
-| Clones | The run's line | Each test against its serial median | `ComposeTests` | Launch check | Job |
+| Simulators | The run's line | Each test against its serial median | `ComposeTests` | Launch check | Job |
 |---|---|---|---|---|---|
-| 3 (run 51906144984, job 160480657139) | `UI tests took 964 s on 3 clones (lowest memory free 15%, most swap in use 2372.06 MB, highest load 850.50)` | 2.16 times as long | 910 s | 70 s | 26.8 min |
-| 2 (run 51914493369, job 160507166562) | `UI tests took 838 s on 2 clones (lowest memory free 22%, most swap in use 836.69 MB, highest load 511.25)` | 1.65 times as long | 791 s | 136 s | 24.8 min |
+| 3 clones (run 51906144984, job 160480657139) | `UI tests took 964 s on 3 clones (lowest memory free 15%, most swap in use 2372.06 MB, highest load 850.50)` | 2.16 times as long | 910 s | 70 s | 26.8 min |
+| 2 clones (run 51914493369, job 160507166562) | `UI tests took 838 s on 2 clones (lowest memory free 22%, most swap in use 836.69 MB, highest load 511.25)` | 1.65 times as long | 791 s | 136 s | 24.8 min |
+| The one (run 51923375384, job 160535735999) | `UI tests took 892 s (lowest memory free 50%, most swap in use 0 MB, highest load 18.68)` | | 467 s | 21 s | 23.9 min |
 
-On the one simulator, the three `test-ios` jobs before the first of these took 25.7 to 26.4 minutes, `ComposeTests` takes about 506 s, the launch check 20 s, and the VM has a median 53% of its memory free after the UI tests. So three clones were slower than one simulator, and two saved about a minute of 26 while the VM swapped and the launch check after them took two minutes longer. The VM has no room for a second simulator: every test slows by more than the clones save.
+The last row is this change as it stands, with main merged in: 91 UI tests against the clone runs' 89. The three `test-ios` jobs before the first of these runs, also on the one simulator, took 25.7 to 26.4 minutes. So three clones were slower than the one simulator. Two were no faster: their job falls inside the one-simulator jobs' 23.9 to 26.4 minutes, with the VM in swap and the launch check after them two minutes longer. The VM has no room for a second simulator: every test slows by as much as the clones save, or more. Even the one simulator takes half its memory and a load of 18 on its 6 cores.
 
 **Why the setting stays.** The clones themselves work: every test passed on them, on CI and on the host. What bounds them is the VM's size, which is the Studio's setting in ky1ejs/homelab (`mac/ci/settings.nix`), and what a simulator takes, which the host cuts for its own sessions by slimming it. If either changes, one line of `scripts/test-ios` and one CI run repeat this measurement.
 
@@ -41,7 +42,7 @@ So a local run with clones can cost every other session and CI more than it save
 
 **Alternatives.**
 
-- Keeping two clones on CI: about a minute saved, for a VM in swap and a slower launch check. Not worth the risk of a UI test failing for lack of room.
+- Keeping two clones on CI: a job no shorter than on the one simulator, a VM in swap and a slower launch check, with the risk of a UI test failing for lack of room.
 - Splitting the UI tests across two `test-ios` jobs: each job takes one of the Studio's two slots and repeats the build, so the slot time a push takes rises while jobs already wait.
 - GitHub's `xcode-27` runner: on 19 December the same suite took 14 to 23 minutes there and 5 to 6 on the Studio.
 - A time allowance for each test (`-test-timeouts-enabled`): three test runs in the 88 logs stalled for 252 to 491 s and still passed. A cap low enough to matter would sit near the slowest passing test, 117 s, so it is left out.

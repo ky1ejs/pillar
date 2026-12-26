@@ -73,9 +73,9 @@ for tool in xcodebuild xcrun jq pgrep; do
 done
 
 # How many simulators the UI tests run on at once: one, unless asked (decision 0101). CI's VM, of 6 cores and 8 GB,
-# gains nothing from clones as it is: on three every test took twice as long and the VM had 2.4 GB in swap, and two
-# saved about a minute of a 26-minute job, still in swap. On the mac studio's host, three clones booting put 8 GB
-# into swap and the load average over 1,000, and the CI jobs beside them ran 10 minutes long.
+# gains nothing from clones as it is: on three every test took twice as long and the VM had 2.4 GB in swap, and on
+# two the job was no shorter than on the one simulator, with the VM still in swap. On the mac studio's host, three
+# clones booting put 8 GB into swap and the load average over 1,000, and the CI jobs beside them ran 10 minutes long.
 UI_WORKERS=${PILLAR_UI_TEST_WORKERS:-1}
 case "$UI_WORKERS" in
   0* | *[!0-9]*) die "PILLAR_UI_TEST_WORKERS must be a whole number from 1 up, not \"$UI_WORKERS\"." ;;
