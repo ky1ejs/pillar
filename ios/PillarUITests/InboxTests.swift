@@ -171,6 +171,7 @@ final class InboxTests: XCTestCase {
                 start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
                 XCTAssertTrue(row.exists, "Slow 28% swipe removed \(id)")
                 XCTAssertFalse(element(app, "thread-\(id)").exists)
+                screenshot(app, "inbox-short-slow-\(right ? "archive" : "trash")")
             }
             start.press(forDuration: 0, thenDragTo: end, withVelocity: isFast ? .fast : .slow,
                         thenHoldForDuration: isFast ? 0.25 : 0)

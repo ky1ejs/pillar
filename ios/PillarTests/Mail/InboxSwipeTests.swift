@@ -133,23 +133,33 @@ struct InboxSwipeTests {
     func armingTracksTheNormalThreshold(width: CGFloat, direction: CGFloat) {
         var arming = InboxSwipe.Arming(timestamp: 0)
         let threshold = width * 0.30
-        #expect(!arming.update(horizontalTravel: direction * (threshold - 1), rowWidth: width, timestamp: 1))
-        #expect(arming.update(horizontalTravel: direction * threshold, rowWidth: width, timestamp: 2))
-        #expect(!arming.update(horizontalTravel: direction * threshold, rowWidth: 0, timestamp: 3))
+        let short = arming.update(horizontalTravel: direction * (threshold - 1), rowWidth: width, timestamp: 1)
+        let long = arming.update(horizontalTravel: direction * threshold, rowWidth: width, timestamp: 2)
+        let empty = arming.update(horizontalTravel: direction * threshold, rowWidth: 0, timestamp: 3)
+        #expect(!short)
+        #expect(long)
+        #expect(!empty)
     }
 
     @Test(arguments: [CGFloat(320), 430], [CGFloat(-1), 1])
     func fastArmingRequiresOutwardTravelAndKeepsItsDistanceFloor(width: CGFloat, direction: CGFloat) {
         var arming = InboxSwipe.Arming(timestamp: 0)
         let floor = width * 0.26
-        #expect(!arming.update(horizontalTravel: direction * (floor - 20), rowWidth: width, timestamp: 0.01))
-        #expect(arming.update(horizontalTravel: direction * floor, rowWidth: width, timestamp: 0.03))
-        #expect(arming.update(horizontalTravel: direction * floor, rowWidth: width, timestamp: 1))
-        #expect(!arming.update(horizontalTravel: direction * (floor - 1), rowWidth: width, timestamp: 1.01))
-        #expect(!arming.update(horizontalTravel: direction * floor, rowWidth: width, timestamp: 1.05))
-        #expect(arming.update(horizontalTravel: direction * (floor + 12), rowWidth: width, timestamp: 1.06))
-        #expect(arming.update(horizontalTravel: direction * floor, rowWidth: width, timestamp: 1.07))
-        #expect(!arming.update(horizontalTravel: -direction * floor, rowWidth: width, timestamp: 2))
+        let samples: [(travel: CGFloat, time: TimeInterval, armed: Bool)] = [
+            (floor - 20, 0.01, false),
+            (floor, 0.03, true),
+            (floor, 1, true),
+            (floor - 1, 1.01, false),
+            (floor, 1.05, false),
+            (floor + 12, 1.06, true),
+            (floor, 1.07, true),
+            (-floor, 2, false),
+        ]
+        for sample in samples {
+            let armed = arming.update(horizontalTravel: direction * sample.travel, rowWidth: width,
+                                      timestamp: sample.time)
+            #expect(armed == sample.armed, "Travel \(sample.travel) at t=\(sample.time)")
+        }
     }
 
     @MainActor
