@@ -62,7 +62,10 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
         textView.delegate = self
     }
 
-    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+    /// UIKit asks this, rather than the one-range version, of a delegate that has it (iOS 26 on), as SwiftUI's does.
+    func textView(
+        _ textView: UITextView, shouldChangeTextInRanges ranges: [NSValue], replacementText text: String
+    ) -> Bool {
         switch ComposeModel.recipientInput(text) {
         case .next:
             onReturn()
@@ -72,7 +75,12 @@ final class RecipientKeyHandler: NSObject, UITextViewDelegate {
             textView.insertText(joined)
             return false
         case .asTyped:
-            return swiftUIDelegate?.textView?(textView, shouldChangeTextIn: range, replacementText: text) ?? true
+            guard let swiftUIDelegate else { return true }
+            if let answer = swiftUIDelegate.textView?(textView, shouldChangeTextInRanges: ranges, replacementText: text) {
+                return answer
+            }
+            let union = ranges.map(\.rangeValue).reduce(ranges.first?.rangeValue ?? NSRange()) { NSUnionRange($0, $1) }
+            return swiftUIDelegate.textView?(textView, shouldChangeTextIn: union, replacementText: text) ?? true
         }
     }
 

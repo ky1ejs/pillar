@@ -450,20 +450,21 @@ struct ComposeModelTests {
         // A double-tap selects the whole address; Return over it, as over a cursor mid-address, keeps it.
         let whole = NSRange(location: 0, length: 15)
         textView.selectedRange = whole
-        #expect(!handler.textView(textView, shouldChangeTextIn: whole, replacementText: "\n"))
+        #expect(!handler.textView(textView, shouldChangeTextInRanges: [NSValue(range: whole)], replacementText: "\n"))
         #expect(textView.text == "ada@example.com")
         #expect(textView.selectedRange == whole)
-        #expect(!handler.textView(textView, shouldChangeTextIn: NSRange(location: 4, length: 0), replacementText: "\n"))
+        let midAddress = [NSValue(range: NSRange(location: 4, length: 0))]
+        #expect(!handler.textView(textView, shouldChangeTextInRanges: midAddress, replacementText: "\n"))
         #expect(textView.text == "ada@example.com")
         #expect(returns == 2)
 
-        #expect(handler.textView(textView, shouldChangeTextIn: NSRange(location: 15, length: 0), replacementText: ","))
+        let end = [NSValue(range: NSRange(location: 15, length: 0))]
+        #expect(handler.textView(textView, shouldChangeTextInRanges: end, replacementText: ","))
         #expect(swiftUI.asked == [","])
 
         textView.selectedRange = NSRange(location: 15, length: 0)
         #expect(!handler.textView(
-            textView, shouldChangeTextIn: NSRange(location: 15, length: 0),
-            replacementText: ", bruno@example.com\ncleo@example.com\n"))
+            textView, shouldChangeTextInRanges: end, replacementText: ", bruno@example.com\ncleo@example.com\n"))
         #expect(textView.text == "ada@example.com, bruno@example.com, cleo@example.com")
         #expect(ComposeModel.entries(textView.text) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
         #expect(returns == 2)
@@ -884,7 +885,9 @@ private final class RecordingTextViewDelegate: NSObject, UITextViewDelegate {
     var asked: [String] = []
     var changes = 0
 
-    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+    func textView(
+        _ textView: UITextView, shouldChangeTextInRanges ranges: [NSValue], replacementText text: String
+    ) -> Bool {
         asked.append(text)
         return true
     }
