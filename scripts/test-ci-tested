@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# Tests scripts/ci-tested on a throwaway git repository, against a stand-in for `gh`: that it names a job only when a
+# run of the merged pull request passed it on the very tree the push has, and names none in every other case (main had
+# moved on, the job didn't pass, a squash merge, a merge that changes the build cache's key or CI itself, GitHub not
+# answering), so that a job is never skipped on a tree it didn't pass on.
+#
+# Needs bash, git and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
+#
+# The stand-in is written in single quotes, to expand when it runs.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+CI_TESTED="$ROOT/scripts/ci-tested"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# Ignore the machine's git config (signing, hooks, default branch), and commit as a made-up person.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+
+repo="$tmp/repo"
+git init -q -b main "$repo"
+cd "$repo"
+mkdir -p ios scripts .github/workflows
+for f in README.md ios/App.swift ios/Package.resolved ios/project.yml .xcode-version .github/workflows/ci.yml \
+  .github/workflows/mac-runner.yml scripts/ci-changed scripts/ci-tested; do
+  echo one >"$f"
+done
+git add -A && git commit -q -m base
+B0=$(git rev-parse HEAD)
+
+# commit_on PARENT FILE...: a commit on PARENT that changes the files. Prints it.
+commit_on() {
+  git checkout -q --detach "$1"
+  shift
+  for f in "$@"; do echo "$RANDOM$RANDOM" >>"$f"; done
+  git add -A && git commit -q -m change
+  git rev-parse HEAD
+}
+# merge_into BASE HEAD: a merge commit of HEAD into BASE, as GitHub makes one to test a pull request, and another
+# to merge it. Two merges of the same pair have one tree and, with different messages, two names. Prints it.
+merge_into() {
+  git checkout -q --detach "$1"
+  git merge -q --no-ff -m "merge $RANDOM$RANDOM" "$2"
+  git rev-parse HEAD
+}
+
+# The stand-in for gh. It records each call, and answers the three questions ci-tested asks from files in $FAKE:
+# the head commit's runs, a commit's tree (read from the repository itself) and a run's jobs. With $FAKE/down it
+# fails, as with no network.
+fake="$tmp/bin"
+mkdir -p "$fake"
+cat >"$fake/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "gh $*" >>"$CALLS"
+[ ! -e "$FAKE/down" ] || exit 1
+case "$*" in
+  "api -X GET repos/example/pillar/actions/workflows/ci.yml/runs "*) cat "$FAKE/runs.json" ;;
+  "api repos/example/pillar/git/commits/"*)
+    tree=$(git -C "$REPO" rev-parse --verify --quiet "${2##*/}^{tree}") || exit 1
+    printf '{"tree": {"sha": "%s"}}\n' "$tree" ;;
+  "api -X GET repos/example/pillar/actions/runs/"*"/jobs "*)
+    id=${4#repos/example/pillar/actions/runs/}
+    cat "$FAKE/jobs-${id%/jobs}.json" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$fake/gh"
+export PATH="$fake:$PATH" FAKE="$tmp/fake" CALLS="$tmp/calls" REPO="$repo" GITHUB_REPOSITORY=example/pillar
+unset CI_ALWAYS_TEST_MAIN
+
+# runs RUN:TESTED_COMMIT...: what GitHub lists for the pull request's head, newest first.
+runs() {
+  local list="" pair
+  for pair in "$@"; do
+    list="$list${list:+,}{\"id\": ${pair%%:*}, \"event\": \"pull_request\", \"referenced_workflows\": [{\"path\": \"example/pillar/.github/workflows/mac-runner.yml@${pair#*:}\", \"ref\": \"refs/pull/7/merge\", \"sha\": \"${pair#*:}\"}]}"
+  done
+  echo "{\"workflow_runs\": [$list]}" >"$FAKE/runs.json"
+}
+# jobs RUN NAME=CONCLUSION...: a run's jobs, as their last attempt ended.
+jobs() {
+  local run=$1 list="" pair
+  shift
+  for pair in "$@"; do
+    list="$list${list:+,}{\"name\": \"${pair%%=*}\", \"conclusion\": $([ "${pair#*=}" = null ] && echo null || echo "\"${pair#*=}\"")}"
+  done
+  echo "{\"jobs\": [$list]}" >"$FAKE/jobs-$run.json"
+}
+fresh() { rm -rf "$FAKE" && mkdir -p "$FAKE" && : >"$CALLS"; }
+
+# expect NAME WANT BASE HEAD: ci-tested BASE HEAD exits 0 and prints exactly WANT (job names joined by spaces).
+expect() {
+  local name=$1 want=$2 got
+  got=$("$CI_TESTED" "$3" "$4" 2>"$tmp/err" | tr '\n' ' ' | sed 's/ $//') ||
+    fail "$name: ci-tested exited non-zero: $(cat "$tmp/err")"
+  [ "$got" = "$want" ] || fail "$name: named '$got', want '$want': $(cat "$tmp/err")"
+  pass "$name: ${want:-no job} skipped"
+}
+asked() { grep -q -- "$1" "$CALLS"; }
+
+# --- a pull request tested on main as it stood when it merged -----------------------------------------------------
+
+HEAD1=$(commit_on "$B0" ios/App.swift)
+TESTED1=$(merge_into "$B0" "$HEAD1")
+MERGED1=$(merge_into "$B0" "$HEAD1")
+[ "$TESTED1" != "$MERGED1" ] || fail "the tested merge and the real one are one commit; the test needs two"
+
+fresh
+runs "101:$TESTED1"
+jobs 101 changes=success test-ios=success dead-code-ios=success test-service=skipped
+expect "both jobs passed on this tree" "test-ios dead-code-ios" "$B0" "$MERGED1"
+asked "head_sha=$HEAD1" || fail "it didn't ask for the runs of the pull request's head: $(cat "$CALLS")"
+asked "event=pull_request" || fail "it didn't ask for pull request runs only: $(cat "$CALLS")"
+pass "it asks GitHub for the pull request runs of the merged head commit"
+
+for state in failure cancelled skipped timed_out null; do
+  fresh
+  runs "101:$TESTED1"
+  jobs 101 "test-ios=$state" dead-code-ios=success
+  expect "test-ios ended $state in the pull request's run" "dead-code-ios" "$B0" "$MERGED1"
+done
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success dead-code-ios=failure
+expect "dead-code-ios failed in the pull request's run" "test-ios" "$B0" "$MERGED1"
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success
+expect "dead-code-ios never ran in the pull request's run" "test-ios" "$B0" "$MERGED1"
+fresh
+runs "101:$TESTED1"
+jobs 101 changes=success
+expect "neither job ran in the pull request's run" "" "$B0" "$MERGED1"
+
+# --- main moved on after the pull request's last run --------------------------------------------------------------
+
+B1=$(commit_on "$B0" README.md)
+MERGED_LATER=$(merge_into "$B1" "$HEAD1")
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success dead-code-ios=success
+expect "main had moved on since the run" "" "$B1" "$MERGED_LATER"
+grep -q "main had moved on" "$tmp/err" || fail "it didn't say main had moved on: $(cat "$tmp/err")"
+
+# A second run, after main moved: the newer run tested the tree that merged, the older one another.
+TESTED_LATER=$(merge_into "$B1" "$HEAD1")
+fresh
+runs "102:$TESTED_LATER" "101:$TESTED1"
+jobs 101 test-ios=success dead-code-ios=success
+jobs 102 test-ios=success dead-code-ios=failure
+expect "the newer of two runs tested this tree" "test-ios" "$B1" "$MERGED_LATER"
+fresh
+runs "102:$TESTED1" "101:$TESTED_LATER"
+jobs 101 test-ios=success
+jobs 102 test-ios=success dead-code-ios=success
+expect "only the older of two runs tested this tree" "test-ios" "$B1" "$MERGED_LATER"
+
+# Two runs on this tree: the newer decides, as it is the one the pull request's checks showed.
+TESTED_AGAIN=$(merge_into "$B0" "$HEAD1")
+fresh
+runs "104:$TESTED_AGAIN" "103:$TESTED1"
+jobs 103 test-ios=success dead-code-ios=success
+jobs 104 test-ios=failure dead-code-ios=success
+expect "the newer of two runs on this tree failed test-ios" "dead-code-ios" "$B0" "$MERGED1"
+
+# --- merges it never skips for -------------------------------------------------------------------------------------
+
+for path in .xcode-version ios/Package.resolved ios/project.yml .github/workflows/ci.yml .github/workflows/mac-runner.yml \
+  scripts/ci-changed scripts/ci-tested; do
+  head=$(commit_on "$B0" ios/App.swift "$path")
+  tested=$(merge_into "$B0" "$head")
+  merged=$(merge_into "$B0" "$head")
+  fresh
+  runs "105:$tested"
+  jobs 105 test-ios=success dead-code-ios=success
+  expect "a merge that changes $path" "" "$B0" "$merged"
+  [ ! -s "$CALLS" ] || fail "a merge that changes $path still asked GitHub: $(cat "$CALLS")"
+done
+
+# A squash merge is one commit with one parent: nothing says which pull request it was.
+SQUASHED=$(commit_on "$B0" ios/App.swift)
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success dead-code-ios=success
+expect "a squash merge" "" "$B0" "$SQUASHED"
+[ ! -s "$CALLS" ] || fail "a squash merge still asked GitHub: $(cat "$CALLS")"
+
+# A push of more than the one merge: its base is not the merge's first parent.
+fresh
+runs "102:$TESTED_LATER"
+jobs 102 test-ios=success dead-code-ios=success
+expect "a push of a commit and a merge" "" "$B0" "$MERGED_LATER"
+[ ! -s "$CALLS" ] || fail "a push of several commits still asked GitHub: $(cat "$CALLS")"
+expect "a base of all zeros" "" 0000000000000000000000000000000000000000 "$MERGED1"
+expect "a head that is no commit" "" "$B0" not-a-commit
+
+# --- the switch, and GitHub not answering ---------------------------------------------------------------------------
+
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success dead-code-ios=success
+CI_ALWAYS_TEST_MAIN=true expect "CI_ALWAYS_TEST_MAIN=true" "" "$B0" "$MERGED1"
+[ ! -s "$CALLS" ] || fail "CI_ALWAYS_TEST_MAIN=true still asked GitHub: $(cat "$CALLS")"
+CI_ALWAYS_TEST_MAIN=false expect "CI_ALWAYS_TEST_MAIN=false" "test-ios dead-code-ios" "$B0" "$MERGED1"
+
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success dead-code-ios=success
+touch "$FAKE/down"
+expect "GitHub not answering" "" "$B0" "$MERGED1"
+
+fresh
+echo "not json" >"$FAKE/runs.json"
+expect "an answer that isn't JSON" "" "$B0" "$MERGED1"
+fresh
+echo '{"workflow_runs": []}' >"$FAKE/runs.json"
+expect "no run for the head commit" "" "$B0" "$MERGED1"
+fresh
+runs "101:$TESTED1"
+expect "a run whose jobs GitHub doesn't return" "" "$B0" "$MERGED1"
+
+# Runs that don't name the one commit they tested, or name something that is no commit: none counts.
+fresh
+cat >"$FAKE/runs.json" <<EOF
+{"workflow_runs": [
+  {"id": 201, "event": "pull_request"},
+  {"id": 202, "event": "pull_request", "referenced_workflows": []},
+  {"id": 203, "event": "pull_request", "referenced_workflows": [{"ref": "refs/heads/main", "sha": "$TESTED1"}]},
+  {"id": 204, "event": "push", "referenced_workflows": [{"ref": "refs/pull/7/merge", "sha": "$TESTED1"}]},
+  {"id": 205, "event": "pull_request", "referenced_workflows": [{"ref": "refs/pull/7/merge", "sha": "$TESTED1"}, {"ref": "refs/pull/7/merge", "sha": "$TESTED_LATER"}]},
+  {"id": 206, "event": "pull_request", "referenced_workflows": [{"ref": "refs/pull/7/merge", "sha": "../../../$TESTED1"}]},
+  {"id": 207, "event": "pull_request", "referenced_workflows": [{"ref": "refs/pull/7/merge", "sha": "0000000000000000000000000000000000000000"}]}
+]}
+EOF
+for run in 201 202 203 204 205 206 207; do jobs "$run" test-ios=success dead-code-ios=success; done
+expect "runs that don't name the one commit they tested" "" "$B0" "$MERGED1"
+asked "\.\./" && fail "a name that is no commit was asked of GitHub: $(cat "$CALLS")"
+
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success dead-code-ios=success
+GITHUB_REPOSITORY="" expect "no GITHUB_REPOSITORY" "" "$B0" "$MERGED1"
+GITHUB_REPOSITORY="example/pillar/../x" expect "a GITHUB_REPOSITORY that is no repository" "" "$B0" "$MERGED1"
+[ ! -s "$CALLS" ] || fail "it asked GitHub with no repository to name: $(cat "$CALLS")"
+
+# --- usage -----------------------------------------------------------------------------------------------------------
+
+status=0
+"$CI_TESTED" "$B0" >/dev/null 2>&1 || status=$?
+[ "$status" = 2 ] || fail "one argument exited $status, not 2"
+pass "the wrong number of arguments exits 2"
+
+echo "test-ci-tested: passed"
