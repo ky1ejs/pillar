@@ -96,15 +96,21 @@ struct RecipientFlow: Layout {
         }
     }
 
-    /// Each view's frame, measured at the field's width.
+    /// Each view's frame, measured at the field's width, and the entry again at the width it gets.
     private func place(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
         let sizes = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
-        return frames(sizes: sizes, entry: subviews.firstIndex { $0[IsEntry.self] }, width: width)
+        let entry = subviews.firstIndex { $0[IsEntry.self] }
+        return frames(sizes: sizes, entry: entry, width: width) { left in
+            entry.map { subviews[$0].sizeThatFits(ProposedViewSize(width: left, height: nil)).height }
+        }
     }
 
     /// The frames of views of `sizes`, line by line, each line as tall as its tallest view, with the views centred
-    /// in it. No view is wider than `width`; the view at `entry` takes the rest of its line, or a line of its own.
-    func frames(sizes: [CGSize], entry: Int?, width: CGFloat) -> [CGRect] {
+    /// in it. No view is wider than `width`; the view at `entry` takes the rest of its line, or a line of its own, as
+    /// tall as `entryHeight` says it is at that width.
+    func frames(
+        sizes: [CGSize], entry: Int?, width: CGFloat, entryHeight: (CGFloat) -> CGFloat? = { _ in nil }
+    ) -> [CGRect] {
         var lines: [[(index: Int, size: CGSize)]] = [[]]
         var x: CGFloat = 0
         for (index, measured) in sizes.enumerated() {
@@ -117,6 +123,7 @@ struct RecipientFlow: Layout {
                 x = 0
                 if index == entry { size.width = width }
             }
+            if index == entry, let height = entryHeight(size.width) { size.height = height }
             x += (lines[lines.count - 1].isEmpty ? 0 : spacing) + size.width
             lines[lines.count - 1].append((index, size))
         }
