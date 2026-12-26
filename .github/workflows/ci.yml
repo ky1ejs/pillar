@@ -13,6 +13,11 @@ name: CI
 # one. It is skipped only when `changes` succeeded and said 'false'; a failed or empty answer runs it, as
 # scripts/ci-changed selects every target when it can't work the change out.
 #
+# On a push to main, `changes` also finds the macOS jobs that the merged pull request's own run already passed on a
+# commit with this very tree (scripts/ci-tested, decision 0107). test-ios and dead-code-ios are each skipped then:
+# the merge repeats what the pull request tested, unless main moved on in between. A failed or empty answer runs them.
+# The repository variable CI_ALWAYS_TEST_MAIN, set to true, makes every push run them again.
+#
 # The checks that read the whole repo (scripts.yml, engineering-checks.yml) run on every change, in their own
 # workflows. image.yml publishes the service's image from main; the job that builds it on a pull request is here.
 
@@ -32,12 +37,20 @@ concurrency:
 
 jobs:
   # Its outputs are 'true' or 'false' for each target, written only after scripts/ci-changed has run to the end.
+  # test-ios-tested and dead-code-ios-tested are 'true' on a push whose merged pull request already passed that job on
+  # this tree, and empty otherwise (decision 0107).
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # actions: read is for scripts/ci-tested, which reads the merged pull request's runs of this workflow and their jobs.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       service: ${{ steps.targets.outputs.service }}
       ios: ${{ steps.targets.outputs.ios }}
+      test-ios-tested: ${{ steps.tested.outputs.test-ios }}
+      dead-code-ios-tested: ${{ steps.tested.outputs.dead-code-ios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,6 +75,21 @@ jobs:
           for target in service ios; do
             if grep -qx "$target" <<<"$targets"; then selected=true; else selected=false; fi
             echo "$target=$selected" | tee -a "$GITHUB_OUTPUT"
+          done
+      # Pushes only: a pull request's own run is the one that tests it. This runs main's copy of the script.
+      - name: Find the macOS jobs the merged pull request already passed on this tree
+        id: tested
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.before }}
+          CI_ALWAYS_TEST_MAIN: ${{ vars.CI_ALWAYS_TEST_MAIN }}
+        run: |
+          # scripts/ci-tested names a job only when it is sure, and nothing when it can't tell. If it fails, no
+          # output is written either, so the jobs run.
+          tested=$(scripts/ci-tested "$BASE" "$GITHUB_SHA") || tested=""
+          for job in test-ios dead-code-ios; do
+            if grep -qx "$job" <<<"$tested"; then echo "$job=true" | tee -a "$GITHUB_OUTPUT"; fi
           done
 
   test-service:
@@ -124,7 +152,7 @@ jobs:
           push: false
           build-args: VERSION=sha-${{ github.sha }}
 
-  # Where the macOS jobs run: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
+  # Where test-ios runs: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
   runner:
     uses: ./.github/workflows/mac-runner.yml
     permissions:
@@ -134,9 +162,10 @@ jobs:
     # The Mac Studio's pillar-mac or GitHub's xcode-27 image, as the runner job chose (decision 0050). On GitHub's
     # image .xcode-version picks the Xcode release; the Studio's image has that release selected already.
     # `changes` decides on Linux whether it runs, so a change that doesn't touch the app never takes a macOS runner
-    # (decision 0052). A failed runner job still skips it (0050's "Limits").
+    # (decision 0052), nor does a push whose merged pull request already passed it on this tree (decision 0107).
+    # A failed runner job still skips it (0050's "Limits").
     needs: [ changes, runner ]
-    if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && needs.changes.outputs.ios == 'false') }}
+    if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && (needs.changes.outputs.ios == 'false' || needs.changes.outputs.test-ios-tested == 'true')) }}
     runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
     # Runs took 11 to 33 minutes on 2026-12-13 and 14 (decision 0048); one hung for over an hour on 2026-12-13.
     timeout-minutes: 45
@@ -193,19 +222,21 @@ jobs:
             !ios/build/LaunchCheck/DerivedData/Logs
             !ios/build/LaunchCheck/DerivedData/Index.noindex
 
-  # Fails on dead code in the app (decision 0046), with the command agents run locally. It runs where, and when,
-  # test-ios does.
+  # Fails on dead code in the app (decision 0046), with the command agents run locally. It runs for the changes
+  # test-ios runs for, and always on GitHub's xcode-27 runner, never the Mac Studio (decision 0107): it needs no
+  # simulator, and on the Studio it waited for one of the two CI slots behind test-ios jobs, and took one from them.
   dead-code-ios:
-    needs: [ changes, runner ]
-    if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && needs.changes.outputs.ios == 'false') }}
-    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.ios == 'false' || needs.changes.outputs.dead-code-ios-tested == 'true')) }}
+    runs-on: xcode-27
+    # It took 5 to 7 minutes on this runner in mid-December 2026 (decision 0107).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
+      # .xcode-version picks the Xcode release on GitHub's image.
       - name: Select Xcode
-        if: needs.runner.outputs.studio != 'true'
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
