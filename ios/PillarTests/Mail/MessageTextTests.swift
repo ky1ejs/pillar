@@ -17,6 +17,20 @@ struct MessageTextTests {
         #expect(MessageText.body([part("text/plain", "One."), part("text/plain", "Two.")]) == .plain("One.\n\nTwo."))
     }
 
+    /// PILLAR-252: web addresses in plain text are links, and nothing else is: the app opens no other link from a mail.
+    @Test func webAddressesInPlainTextAreLinks() {
+        let text = "😀 See https://tasks.example.com/a/B-7, or www.example.com.\nWrite to ada@example.com, 020 7946 0000, "
+            + "ftp://files.example.com/x or mailto:ada@example.com."
+        let linked = MessageText.linked(text)
+        #expect(String(linked.characters) == text)
+        let links = linked.runs.compactMap { run in
+            run.link.map { (String(linked[run.range].characters), $0.absoluteString) }
+        }
+        #expect(links.map(\.0) == ["https://tasks.example.com/a/B-7", "www.example.com"])
+        #expect(links.map(\.1) == ["https://tasks.example.com/a/B-7", "http://www.example.com"])
+        #expect(MessageText.linked("No links here.").runs.allSatisfy { $0.link == nil })
+    }
+
     @Test func attachedTextFilesAreNotTheBody() {
         let notes = MessagePart(partID: "2", mimeType: "text/plain", filename: "notes.txt", text: "Attached notes.", size: 15)
         #expect(MessageText.body([part("text/html", "<p>HTML words.</p>"), notes]) == .html("<p>HTML words.</p>"))

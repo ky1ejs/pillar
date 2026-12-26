@@ -219,6 +219,16 @@ struct MessageHeader: View {
     }
 }
 
+/// A mail's body as plain text, selectable, with its web links tappable. A view of its own, so the links are looked
+/// for again only when the text changes, not each time the thread is drawn.
+struct PlainMailText: View {
+    let text: String
+
+    var body: some View {
+        Text(MessageText.linked(text)).textSelection(.enabled)
+    }
+}
+
 /// One message of a thread.
 struct MessageView: View {
     let item: ThreadMessage
@@ -247,8 +257,7 @@ struct MessageView: View {
                     footer(content)
                 }
             case .plain(let text):
-                Text(text)
-                    .textSelection(.enabled)
+                PlainMailText(text: text)
                     .padding(.top, 4)
                     .accessibilityIdentifier(ThreadView.ID.body(message.id))
                 footer(content)
