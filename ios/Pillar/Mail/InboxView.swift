@@ -56,6 +56,7 @@ struct InboxView: View {
         var threads: [InboxThread]
         let syncNote: String?
         let offersGmailAccess: Bool
+        var swipeFeedback = InboxSwipe.Feedback()
     }
 
     private struct SwipeDeparture {
@@ -277,6 +278,9 @@ struct InboxView: View {
                            pressedRow.route == route {
                             swipeOffset = offset
                             swipeArmed = armed
+                            if self.pressedRow?.swipeFeedback.shouldPlay(isArmed: armed) == true {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
                         }
                     } onFinish: { result in
                         guard let pressed = pressedRow, pressed.route == route else { return }
@@ -615,7 +619,17 @@ enum InboxSwipe {
 
     /// The release uses the same threshold as the drag feedback. Crossing it earlier cannot commit the action.
     static func isArmed(_ movement: CGVector, rowWidth: CGFloat) -> Bool {
-        rowWidth > 0 && abs(movement.dx) >= rowWidth * 0.4 && abs(movement.dx) > 2 * abs(movement.dy)
+        rowWidth > 0 && abs(movement.dx) >= rowWidth / 3 && abs(movement.dx) > 2 * abs(movement.dy)
+    }
+
+    struct Feedback {
+        private var didPlay = false
+
+        mutating func shouldPlay(isArmed: Bool) -> Bool {
+            guard isArmed, !didPlay else { return false }
+            didPlay = true
+            return true
+        }
     }
 }
 
@@ -722,6 +736,7 @@ private final class RowTouchRecognizer: UIGestureRecognizer {
         guard let activeTouch, touches.contains(activeTouch) else { return }
         let movement = displacement(activeTouch)
         if let width = view?.bounds.width, canCommit(movement) {
+            onSwipe?(movement.dx, true)
             finish(.swipe(movement.dx, width))
         } else {
             // A prior deletion can move this cell while the finger is held.
