@@ -9,7 +9,7 @@ import UIKit
 struct InboxRowAvatarTests {
     private static let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
 
-    /// The avatar is a 40 pt circle after the unread dot at the default and the largest text size, while the row's
+    /// The avatar is a 40 pt circle at the row's right edge at the default and the largest text size, while the row's
     /// text grows and its snippet still wraps to a second line.
     @Test(arguments: [DynamicTypeSize.large, .accessibility5])
     func theAvatarKeepsItsSizeWhileTheTextWraps(size: DynamicTypeSize) throws {
@@ -20,8 +20,8 @@ struct InboxRowAvatarTests {
         for row in [long, short] {
             let circle = try #require(row.avatar, "No avatar in the row")
             #expect(abs(circle.width - AvatarView.size) <= 1 && abs(circle.height - AvatarView.size) <= 1, "\(circle)")
-            #expect(circle.minX > 8, "The avatar is over the unread dot: \(circle)")
-            #expect(circle.minX < 20, "The avatar isn't beside the unread dot: \(circle)")
+            #expect(abs(circle.maxX - row.image.size.width) <= 1, "The avatar isn't at the row's right edge: \(circle)")
+            #expect(circle.minY <= 1, "The avatar isn't beside the sender's line: \(circle)")
         }
         #expect(AvatarView.size == 40)
         let line = UIFont.preferredFont(
