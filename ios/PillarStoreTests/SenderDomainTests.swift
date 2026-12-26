@@ -179,6 +179,88 @@ struct SenderDomainTests {
         #expect(try store.claimIconRequest(domain: "shop.example.com", at: Fixtures.start))
     }
 
+    // MARK: Each host's answer (decision 0109)
+
+    /// A host is claimed for one walk at a time, once a day until it answers, and its answer serves every other walk.
+    @Test func aHostIsClaimedOnceADayUntilItAnswers() throws {
+        let store = try MailStore.inMemory()
+        let start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
+        let domains = ["news.shop.example", "mail.shop.example"], host = "shop.example"
+        #expect(try store.claimIconHost(host, forWalkFrom: domains[0], claimedAt: start) == .refused, "Never opened")
+        try store.apply(SyncBatch(messages: domains.map { message($0, from: EmailAddress(address: "hi@\($0)")) }))
+        try store.recordOpenedDomains(messageIDs: domains, at: start) { _ in false }
+        #expect(try store.claimIconHost(host, forWalkFrom: domains[0], claimedAt: start) == .refused, "No walk")
+
+        #expect(try store.claimIconRequest(domain: domains[0], at: start))
+        #expect(try store.claimIconRequest(domain: domains[1], at: start + 60))
+        #expect(try store.claimIconHost(host, forWalkFrom: domains[0], claimedAt: start) == .claimed)
+        #expect(try store.claimIconHost(host, forWalkFrom: domains[1], claimedAt: start + 60) == .refused)
+
+        #expect(try store.claimIconRequest(domain: domains[1], at: start + 60 + day))
+        #expect(try store.claimIconHost(host, forWalkFrom: domains[1], claimedAt: start + 60 + day) == .claimed)
+        // An answer to the first claim is late.
+        try store.recordIconAnswer(.noIcon, host: host, claimedAt: start)
+        #expect(try store.claimIconHost(host, forWalkFrom: domains[1], claimedAt: start + 60 + day) == .refused)
+        try store.recordIconAnswer(.icon, host: host, claimedAt: start + 60 + day)
+        #expect(try store.claimIconHost(host, forWalkFrom: domains[0], claimedAt: start) == .answered(.icon))
+    }
+
+    /// Sign-out erases the hosts, and a walk still under way then notes no host in the next account's store.
+    @Test func eraseAllRemovesTheHosts() throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [message("m1")]))
+        try store.recordOpenedDomains(messageIDs: ["m1"], at: Fixtures.start) { _ in false }
+        let domain = "gazette.example.com"
+        #expect(try store.claimIconRequest(domain: domain, at: Fixtures.start))
+        #expect(try store.claimIconHost(domain, forWalkFrom: domain, claimedAt: Fixtures.start) == .claimed)
+        try store.recordIconAnswer(.icon, host: domain, claimedAt: Fixtures.start)
+        try store.recordIconResult(.icon, domain: domain, host: domain, claimedAt: Fixtures.start)
+        #expect(try store.iconHost(for: domain) == domain)
+
+        try store.eraseAll()
+        #expect(try store.iconHost(for: domain) == nil)
+        try store.apply(SyncBatch(messages: [message("m1")]))
+        try store.recordOpenedDomains(messageIDs: ["m1"], at: Fixtures.start) { _ in false }
+        #expect(try store.claimIconHost("example.com", forWalkFrom: domain, claimedAt: Fixtures.start) == .refused)
+        #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM iconHost") } == 0)
+    }
+
+    /// A store from the version that asked only a sender's own domain: an icon it found still shows, a domain with none
+    /// gets its walk at the next open without being asked again itself, and one that never answered waits out its day.
+    @Test func resultsFromBeforeTheWalkAreKeptByHost() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Before.sqlite")
+        let asked = Fixtures.start
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: Schema.domainIcons)
+            try queue.write { db in
+                for (domain, result) in [("a.shop.example", "icon"), ("b.shop.example", "noIcon"), ("c.shop.example", nil)] {
+                    try db.execute(
+                        sql: "INSERT INTO openedDomain (domain, openedAt, iconAskedAt, iconResult) VALUES (?, 5, ?, ?)",
+                        arguments: [domain, asked.millisecondsSince1970, result])
+                }
+                try db.execute(sql: "INSERT INTO openedDomain (domain, openedAt) VALUES ('d.shop.example', 5)")
+            }
+            try queue.close()
+        }
+        let store = try MailStore(url: url)
+        #expect(try store.iconHost(for: "a.shop.example") == "a.shop.example")
+        #expect(try !store.claimIconRequest(domain: "a.shop.example", at: asked + 1_000_000), "Settled")
+
+        #expect(try store.iconHost(for: "b.shop.example") == nil)
+        #expect(try store.claimIconRequest(domain: "b.shop.example", at: asked + 1))
+        #expect(try store.claimIconHost("b.shop.example", forWalkFrom: "b.shop.example", claimedAt: asked + 1)
+            == .answered(.noIcon))
+        #expect(try store.claimIconHost("shop.example", forWalkFrom: "b.shop.example", claimedAt: asked + 1) == .claimed)
+
+        #expect(try !store.claimIconRequest(domain: "c.shop.example", at: asked + 1))
+        #expect(try store.claimIconRequest(domain: "c.shop.example", at: asked + 24 * 60 * 60))
+        #expect(try store.claimIconRequest(domain: "d.shop.example", at: asked + 1))
+    }
+
     /// Sign-out takes the list with the mail, and an open still under way then records nothing after it.
     @Test func eraseAllRemovesTheList() throws {
         let store = try MailStore.inMemory()

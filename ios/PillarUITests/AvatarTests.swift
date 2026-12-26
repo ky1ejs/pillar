@@ -78,6 +78,20 @@ final class AvatarTests: XCTestCase {
         attach(app, named: "domain-icon-search")
     }
 
+    /// Mail from a company's subdomain, which has no icon of its own, shows the main domain's once opened, in the thread
+    /// and on its row (decision 0109).
+    @MainActor
+    func testACompanysSubdomainShowsTheMainDomainsIcon() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "company-subdomain")
+        let row = app.descendants(matching: .any)["inbox-row-t-fernway"]
+        XCTAssertTrue(row.appears(within: 15), "The subdomain's mail didn't appear")
+        XCTAssertEqual(avatars("sender-domain-icon", in: row).count, 0, "The icon shows before the mail is opened")
+        openAndGoBack("t-fernway", avatar: "sender-domain-icon", in: app)
+        XCTAssertTrue(avatars("sender-domain-icon", in: row).firstMatch.appears(within: 10), "The row shows no icon")
+        XCTAssertEqual(avatars("sender-avatar", in: row).count, 0)
+        attach(app, named: "domain-icon-subdomain-inbox")
+    }
+
     /// The newsletter's sender is a contact with a photo, but Contacts was never asked: its row shows the company's icon
     /// once its mail is opened. Allowing Contacts puts the photo in the icon's place, in the inbox, in the thread and in a
     /// search (decisions 0106 and 0108).

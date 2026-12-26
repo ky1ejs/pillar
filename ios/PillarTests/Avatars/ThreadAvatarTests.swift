@@ -203,6 +203,56 @@ struct ThreadAvatarTests {
         #expect(try bounds(of: iconColor, in: opened) == nil, "The thread shows the company's icon")
     }
 
+    /// Mail from a company's subdomain that has no site of its own (decision 0109): the opened thread shows the main
+    /// domain's icon beside the message that passed and initials beside the one that didn't, and so do their rows. A
+    /// verified sender at another subdomain, whose mail wasn't opened, keeps initials.
+    @Test func aSubdomainsMailShowsItsMainDomainsIcon() async throws {
+        let store = try MailStore.inMemory()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "SubdomainIcon-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shop = EmailAddress(name: "Ada Shop", address: "hello@news.shop.example")
+        let forger = EmailAddress(name: "Bruno Shop", address: "hello@news.shop.example")
+        let other = EmailAddress(name: "Cleo Shop", address: "hello@mail.shop.example")
+        func stored(_ id: String, _ thread: String, from: EmailAddress, _ verdict: DMARCVerdict, at seconds: Double) -> Message {
+            Message(id: id, threadID: thread, internalDate: Date(timeIntervalSince1970: 1_797_000_000 + seconds),
+                    labelIDs: [PillarStore.Label.inboxID], snippet: "",
+                    headers: MessageHeaders(subject: "Sale", from: from, to: [Self.me]), dmarcVerdict: verdict)
+        }
+        try store.apply(SyncBatch(messages: [
+            stored("m0", "t", from: shop, .pass, at: 0), stored("m1", "t", from: forger, .notPass, at: 1),
+            stored("m2", "passed", from: shop, .pass, at: 2), stored("m3", "forged", from: forger, .notPass, at: 3),
+            stored("m4", "other", from: other, .pass, at: 4),
+        ]))
+        let sites = RecordingSites { url in
+            guard url.host() == "shop.example" else { throw URLError(.cannotFindHost) }
+            return .image(TestIcon.png(180, 180))
+        }
+        let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+                                folder: folder, isOnline: { true })
+        let iconColor = Color(TestIcon.color)
+
+        let thread = try OpenThread(store: store, icons: icons)
+        defer { thread.close() }
+        let opened = try await thread.image { try bounds(of: iconColor, in: $0) != nil }
+        Attachment.record(try #require(opened.pngData()), named: "thread-subdomain-icon.png")
+        let icon = try #require(try bounds(of: iconColor, in: opened), "The thread never showed the icon")
+        let initials = try #require(try bounds(of: InitialsAvatar(sender: forger).color, in: opened))
+        #expect(icon.maxY <= initials.minY, "The icon \(icon) isn't beside the first message, above \(initials)")
+        #expect(sites.urls == ["https://news.shop.example/apple-touch-icon.png", "https://shop.example/apple-touch-icon.png"])
+
+        func rowShowsIcon(_ id: String) throws -> Bool {
+            let thread = try #require(try store.threadRows(ids: [id]).first)
+            let row = try image(of: InboxRow(thread: thread).environment(\.domainIcons, icons), .large)
+            Attachment.record(try #require(row.pngData()), named: "row-subdomain-\(id).png")
+            return try bounds(of: iconColor, in: row) != nil
+        }
+        #expect(try rowShowsIcon("passed"))
+        #expect(try !rowShowsIcon("forged"))
+        #expect(await icons.icon(for: "mail.shop.example") == nil)
+        #expect(try !rowShowsIcon("other"), "The icon shows before the sender's mail was opened")
+        #expect(sites.requests.count == 2)
+    }
+
     /// `ThreadView` in a window, as the app shows it.
     @MainActor
     private final class OpenThread {
