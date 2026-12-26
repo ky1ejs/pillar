@@ -191,6 +191,22 @@ The app has the Push Notifications capability (`aps-environment` in `ios/Pillar/
 
 Until both are done, the upload fails at the archive. The service's APNs key (see `docs/service.md`) is a separate setting and needs nothing from this.
 
+## Default mail app
+
+iOS offers Pillar as the default mail app only once it is signed with `com.apple.developer.mail-client`, which Apple grants on request (decision [0120](decisions/0120-mailto-links-open-compose.md)). In this order, as an archive with the entitlement and a profile without it fails:
+
+1. Signed in as the Account Holder, fill in Apple's [request form](https://developer.apple.com/contact/request/default-mail-client) for `dev.kylejs.pillar`, and wait for the grant.
+2. In Certificates, Identifiers & Profiles, open the `dev.kylejs.pillar` App ID and turn on Default Mail App.
+3. Run `bundle exec fastlane renew_signing`, as for Push Notifications above, and check that the new profile lists `com.apple.developer.mail-client`.
+4. Add this to `ios/Pillar/Pillar.entitlements` and merge it:
+
+   ```
+   <key>com.apple.developer.mail-client</key>
+   <true/>
+   ```
+
+5. On the iPhone, with that build installed, pick Pillar in Settings, Apps, Default Apps, Email.
+
 ## What only a real run shows
 
 `scripts/test-ios` installs and launches the Release build on a simulator with stand-in config (`scripts/check-ios-launch`), so a framework the app doesn't embed, or a trap at launch on the config, fails CI before an upload (PILLAR-81). It can't show what only a signed build on a phone does: signing, entitlements and the Keychain.

@@ -53,6 +53,7 @@ struct ThreadView: View {
     @State private var snoozePickerCoversMail = false
     @Environment(\.threadTriage) private var triage
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.mailtoArrivals) private var mailtoArrivals
     @State private var archiving = false
     @State private var archiveFailed = false
     @Environment(\.mailIsCovered) private var coveredFromAbove
@@ -169,6 +170,10 @@ struct ThreadView: View {
                 .ignoresSafeArea()
                 .redactedMail()
                 .onSheetCovering { previewCoversMail = $0 }
+        }
+        .onChange(of: mailtoArrivals) {
+            snoozePicker = nil
+            model.opener.preview = nil
         }
         .onChange(of: model.opener.preview) { if model.opener.preview == nil { previewCoversMail = false } }
     }

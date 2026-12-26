@@ -98,6 +98,11 @@ final class MailModel {
     /// Whether the store holds a finished sync, so an empty inbox means no mail rather than mail still to come.
     private(set) var hasSynced: Bool
     private(set) var syncsRunning = 0
+    /// A `mailto:` link still to open in compose. It waits here while the sign-in screen, or a sheet that can't close
+    /// yet, is up; `MainView` takes it.
+    private(set) var pendingMailto: MailtoLink?
+    /// How many links have arrived, so the views see each one, the same link tapped again included.
+    private(set) var mailtoArrivals = 0
 
     private var outgoingActivity: [MailStore.OutgoingOutcome] = []
     @ObservationIgnored private var outgoingObservation: AnyDatabaseCancellable?
@@ -284,6 +289,24 @@ final class MailModel {
             pickFrom: { ReplyRules.from(item.message, addresses: $0) }, contacts: contacts))
     }
 
+    /// Takes in a `mailto:` link, over any still waiting.
+    func open(_ link: MailtoLink) {
+        pendingMailto = link
+        mailtoArrivals += 1
+    }
+
+    /// The link waiting, which then waits no more.
+    func takePendingMailto() -> MailtoLink? {
+        defer { pendingMailto = nil }
+        return pendingMailto
+    }
+
+    /// A new mail filled in from a `mailto:` link.
+    func compose(_ link: MailtoLink) -> ComposeModel {
+        opened(ComposeModel(
+            store: store, sender: sender, drafts: drafts, cache: attachments, prefilled: link.draft, contacts: contacts))
+    }
+
     private func opened(_ compose: ComposeModel) -> ComposeModel {
         openCompose = compose
         return compose
@@ -293,6 +316,7 @@ final class MailModel {
     /// with it. Safe to run more than once.
     func eraseAll() async throws {
         openCompose?.close()
+        pendingMailto = nil
         search.end()
         await syncer.cancel()
         guard !store.isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
@@ -332,6 +356,7 @@ final class MailModel {
     /// A UI test's scenario switch (`UITestScenarios`): stops any sync and starts over as a launch would, on the
     /// store emptied or, as with `--pillar-keep-store`, as the last scenario left it.
     func startOver(keepingStore: Bool) async {
+        pendingMailto = nil
         search.end()
         await syncer.cancel()
         if !keepingStore {

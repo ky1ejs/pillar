@@ -153,6 +153,7 @@ struct ComposeModelTests {
         for _ in 0..<100 where sender.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.status == .sending)
         #expect(model.isSending && !model.canSend && !model.isEditable)
+        #expect(!model.canStepAside, "A link would close the sheet mid-send")
         #expect(model.toIsCollapsed == collapsed, "To changed shape as the send went out")
         await model.send()
         #expect(sender.calls == 1)
@@ -214,6 +215,7 @@ struct ComposeModelTests {
 
         let message = ComposeModel.fromMismatchMessage(picked: "sam.alias@example.com", sentFrom: "sam@example.com")
         #expect(model.status == .sentFromAnother(message))
+        #expect(!model.canStepAside, "A link would hide the From mismatch")
         #expect(model.statusMessage == "Sent, but Gmail sent it from sam@example.com, not sam.alias@example.com.")
         #expect(!model.canSend)
         #expect(drafts.load() == nil)

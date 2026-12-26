@@ -81,11 +81,15 @@ struct MainView: View {
     @State private var settingsCoversMail = false
     /// The compose sheet, while it is up.
     @State private var compose: ComposeModel?
+    /// Whether the compose sheet is on screen. `compose` can be set while it waits for another sheet to go, and it then
+    /// has no dismissal to wait for.
+    @State private var composeIsUp = false
     /// True only while the compose sheet fully covers the mail, as `settingsCoversMail` for Settings.
     @State private var composeCoversMail = false
-    /// While the dialog asks whether to carry on with the kept draft: what each choice opens. Cleared when the
-    /// dialog closes, with or without a choice; the buttons read the offer the dialog was presented with.
-    @State private var draftOffer: DraftOffer?
+    /// What the kept-draft dialog's choices open. The buttons read it when tapped, so a `mailto:` link that arrives
+    /// with the dialog up takes it over.
+    @State private var draftOffer = DraftOffer(reply: nil)
+    @State private var offersDraft = false
     @State private var showsDiscardError = false
     #if DEBUG
     @State private var swipeFeedback = ProcessInfo.processInfo.arguments.contains("--pillar-record-inbox-swipe-feedback")
@@ -135,13 +139,12 @@ struct MainView: View {
         .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
         .confirmationDialog(
             DraftOffer.title(unconfirmed: mail.drafts.load(in: mail.store)?.unconfirmed == true),
-            isPresented: Binding(get: { draftOffer != nil }, set: { if !$0 { draftOffer = nil } }),
-            titleVisibility: .visible, presenting: draftOffer
-        ) { offer in
-            Button("Continue Draft") { compose = offer.continueDraft(in: mail) }
+            isPresented: $offersDraft, titleVisibility: .visible
+        ) {
+            Button("Continue Draft") { compose = draftOffer.continueDraft(in: mail) }
             Button("Discard Draft", role: .destructive) {
                 do {
-                    compose = try offer.discardDraft(in: mail)
+                    compose = try draftOffer.discardDraft(in: mail)
                 } catch {
                     showsDiscardError = true
                 }
@@ -152,8 +155,10 @@ struct MainView: View {
         } message: {
             Text("The draft is still here. Try discarding it again.")
         }
-        .sheet(item: $compose) { model in
+        .environment(\.mailtoArrivals, mail.mailtoArrivals)
+        .sheet(item: $compose, onDismiss: composeDismissed) { model in
             ComposeView(model: model) { compose = nil }
+                .onAppear { composeIsUp = true }
                 .onSheetCovering { composeCoversMail = $0 }
         }
         .onChange(of: compose == nil) { if compose == nil { composeCoversMail = false } }
@@ -162,17 +167,18 @@ struct MainView: View {
         .task(id: auth.state == .starting) {
             if auth.state != .starting { await mail.refresh() }
         }
-        .sheet(isPresented: $showsSettings) {
+        .sheet(isPresented: $showsSettings, onDismiss: openPendingMailto) {
             SettingsView(auth: auth)
                 .onSheetCovering { settingsCoversMail = $0 }
         }
         .onChange(of: showsSettings) { if !showsSettings { settingsCoversMail = false } }
+        .onChange(of: mail.mailtoArrivals, initial: true) { openPendingMailto() }
     }
 
     /// New Mail: offers the kept draft when there is one, else opens a new mail.
     private func startCompose() {
         if mail.drafts.load(in: mail.store) != nil {
-            draftOffer = DraftOffer(reply: nil)
+            offer(DraftOffer(reply: nil))
         } else {
             compose = mail.compose(nil)
         }
@@ -182,10 +188,42 @@ struct MainView: View {
     /// one draft.
     private func startReply(_ kind: Draft.Kind, _ item: ThreadMessage) {
         if mail.drafts.load(in: mail.store) != nil {
-            draftOffer = DraftOffer(reply: (kind, item))
+            offer(DraftOffer(reply: (kind, item)))
         } else {
             compose = mail.reply(kind, to: item)
         }
+    }
+
+    private func offer(_ offer: DraftOffer) {
+        draftOffer = offer
+        offersDraft = true
+    }
+
+    /// Opens the `mailto:` link waiting, if any: as New Mail, the kept draft is offered first. A sheet in the way is
+    /// closed, keeping its draft, and the link opens once it has gone; one that can't close yet keeps the link waiting.
+    private func openPendingMailto() {
+        guard mail.pendingMailto != nil else { return }
+        if showsSettings {
+            showsSettings = false
+        } else if let open = compose, composeIsUp {
+            guard open.canStepAside else { return }
+            open.close()
+            compose = nil
+        } else if let link = mail.takePendingMailto() {
+            // A compose sheet still waiting to show gives way to the newer link.
+            compose?.close()
+            compose = nil
+            if mail.drafts.load(in: mail.store) != nil {
+                offer(DraftOffer(reply: nil, mailto: link))
+            } else {
+                compose = mail.compose(link)
+            }
+        }
+    }
+
+    private func composeDismissed() {
+        composeIsUp = false
+        openPendingMailto()
     }
 
     /// Pull to refresh. While the launch restore is out no token can be had, so the pull ends without a sync

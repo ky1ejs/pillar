@@ -91,7 +91,10 @@ struct PillarApp: App {
             let auth = session.auth
             RootView(auth: auth, mail: mail)
                 .task { await auth.start() }
-                .onOpenURL { auth.handle($0) }
+                .onOpenURL { url in
+                    // A `mailto:` link opens compose; anything else is Google's redirect.
+                    if let link = MailtoLink(url) { mail.open(link) } else { auth.handle(url) }
+                }
                 // A session in place (sign-in, or a launch that restores one): register for silent pushes.
                 .onChange(of: auth.isSignedIn, initial: true) { _, signedIn in
                     if signedIn { push?.signedIn() } else { push?.retry(isSignedIn: false) }
