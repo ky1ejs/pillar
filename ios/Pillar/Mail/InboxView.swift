@@ -864,11 +864,16 @@ struct InboxRow: View {
                                 Text("\(thread.messageCount)")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.4)
                             }
                             Spacer()
+                            // One line at any text size: beside the avatar a large date would wrap and add height.
                             Text(MessageText.listDate(thread.lastMessageDate))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.4)
                         }
                         Text(thread.subject.isEmpty ? "(no subject)" : thread.subject)
                             .font(.subheadline)

@@ -49,6 +49,20 @@ struct InboxRowAvatarTests {
         Attachment.record(try #require(row.image.pngData()), named: "inbox-row-\(size)-\(snippetLines).png")
     }
 
+    /// With long senders, a message count and a full date, the row is still no taller than without the avatar, and as
+    /// tall as with a short sender: the date stays on one line in the narrower space.
+    @Test(arguments: DynamicTypeSize.allCases, [300.0, 350.0])
+    func aCrowdedRowGainsNoHeight(size: DynamicTypeSize, width: Double) throws {
+        var crowded = thread(snippet: "Hi")
+        crowded.senderNames = ["Ada Fernsby", "Bartholomew Quill"]
+        crowded.messageCount = 12
+        crowded.lastMessageDate = Date(timeIntervalSince1970: 1_734_000_000)
+        let row = try image(of: InboxRow(thread: crowded), size, width: width)
+        Attachment.record(try #require(row.pngData()), named: "crowded-row-\(size)-\(Int(width)).png")
+        #expect(row.size.height <= (try image(of: RowWithoutAvatar(thread: crowded), size, width: width)).size.height)
+        #expect(row.size.height == (try image(of: InboxRow(thread: thread(snippet: "Hi")), size, width: width)).size.height)
+    }
+
     /// A snippet that just fits the row's full width stays on one line, as it does without the avatar.
     @Test func theSnippetKeepsTheRowsFullWidth() throws {
         let words = Array(repeating: "Friday", count: 20)
@@ -73,8 +87,8 @@ struct InboxRowAvatarTests {
         return (image, try bounds(of: InitialsAvatar(sender: Self.ada).color, in: image))
     }
 
-    private func image(of view: some View, _ size: DynamicTypeSize) throws -> UIImage {
-        let renderer = ImageRenderer(content: view.frame(width: 350).environment(\.dynamicTypeSize, size))
+    private func image(of view: some View, _ size: DynamicTypeSize, width: CGFloat = 350) throws -> UIImage {
+        let renderer = ImageRenderer(content: view.frame(width: width).environment(\.dynamicTypeSize, size))
         renderer.scale = 3
         return try #require(renderer.uiImage)
     }
@@ -125,6 +139,7 @@ private struct RowWithoutAvatar: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(thread.senderNames.joined(separator: ", ")).fontWeight(.semibold).lineLimit(1)
+                    if thread.messageCount > 1 { Text("\(thread.messageCount)").font(.footnote) }
                     Spacer()
                     Text(MessageText.listDate(thread.lastMessageDate)).font(.footnote)
                 }
