@@ -95,7 +95,7 @@ final class AvatarTests: XCTestCase {
         XCTAssertTrue(ask.appears(within: 5), "No Show contact photos row")
         ask.tap()
         XCTAssertTrue(ask.disappears(within: 5), "The row stayed once Contacts was allowed")
-        app.buttons["Done"].tap()
+        app.buttons["settings-close"].tap()
         checkPhoto(in: news)
         XCTAssertEqual(avatars("sender-domain-icon", in: news).count, 0, "The icon stayed beside the photo")
         attach(app, named: "photo-over-icon-inbox")
