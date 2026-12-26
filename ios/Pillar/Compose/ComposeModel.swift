@@ -1110,7 +1110,7 @@ struct RecipientList: Equatable {
     func committed() -> RecipientList {
         var list = self
         if !list.entry.isEmpty {
-            list.chips.insert(RecipientChip(list.entry), at: list.entryIndex)
+            list.insertChip(list.entry)
             list.entry = ""
         }
         list.entryIndex = list.chips.count
@@ -1130,18 +1130,27 @@ struct RecipientList: Equatable {
         entry = String(scalars[scalars.index(after: last)...])
     }
 
-    /// Puts a chip of `text` at the entry's place, before the entry.
+    /// Puts a chip of `text` at the entry's place, before the entry, unless the field already has a chip of it
+    /// (`holds(_:)`): committing an entry twice makes one chip. A text view can report a change against text it
+    /// hasn't caught up with yet, the entry before the last separator made it a chip, and so hand the same entry
+    /// over again with the next separator.
     mutating func insertChip(_ text: String) {
+        guard !holds(text) else { return }
         chips.insert(RecipientChip(text), at: entryIndex)
         entryIndex += 1
     }
 
+    /// Whether a chip already holds `text`, an address in any case or other text exactly as typed.
+    func holds(_ text: String) -> Bool {
+        let isAddress = OutgoingMail.isValidAddress(text)
+        return chips.contains { chip in
+            isAddress ? chip.text.lowercased() == text.lowercased() : chip.text == text
+        }
+    }
+
     /// Turns chip `id` back into the entry's text, at its place. An entry being typed becomes a chip first.
     mutating func edit(_ id: RecipientChip.ID) {
-        if !entry.isEmpty {
-            chips.insert(RecipientChip(entry), at: entryIndex)
-            entryIndex += 1
-        }
+        if !entry.isEmpty { insertChip(entry) }
         guard let index = chips.firstIndex(where: { $0.id == id }) else { return }
         entry = chips.remove(at: index).text
         entryIndex = index
