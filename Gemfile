@@ -2,4 +2,4 @@
 # why fastlane is here. Install with `bundle install` and run every gem with `bundle exec`, never globally.
 source "https://rubygems.org"
 
-gem "fastlane", "2.242.0"
+gem "fastlane", "2.243.0"

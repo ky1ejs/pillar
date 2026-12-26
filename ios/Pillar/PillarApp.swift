@@ -9,6 +9,9 @@ struct PillarApp: App {
     @State private var network: NetworkMonitor
     /// Nil when the build has no service to send reports to; reporting is then off.
     private let bugger: Bugger?
+    /// Dictation for the report form, on the device. Made once, since it holds an audio engine; nil while reporting
+    /// is off.
+    private let dictation: OnDeviceSpeechTranscriptionEngine?
     @State private var push: PushRegistration?
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     #if DEBUG
@@ -49,6 +52,7 @@ struct PillarApp: App {
                     gmailScopeGranted: auth.grantedScopes.map(AuthScopes.coversRequested),
                     lastSyncFailure: mail.lastFailureDiagnostic)
             })
+        dictation = bugger == nil ? nil : OnDeviceSpeechTranscriptionEngine()
         let push = Self.makePush(session: session, mail: mail, arguments: arguments, environment: environment)
         signOut.push = push
         _push = State(initialValue: push)
@@ -99,8 +103,9 @@ struct PillarApp: App {
                 .id(session.generation)
                 .environment(\.pillarAnimates, animatesUI)
                 // Outside the `id` above, so a report being written survives a UI test's scenario switch. Shake and
-                // screenshot open it behind a "Found a bug?" bar; Settings opens it from a button. No photo library
-                // and no speech engine, so Bugger needs no permission from the reporter.
+                // screenshot open it behind a "Found a bug?" bar; Settings opens it from a button. The
+                // reporter can add photos, which needs no permission, and dictate, which asks for speech recognition
+                // and the microphone on the first use (decision 0097).
                 #if DEBUG
                 .background {
                     if uiTestScenarios != nil { UITestReportTrigger() }
@@ -110,7 +115,8 @@ struct PillarApp: App {
                     bugger ?? .onDevice,
                     isEnabled: bugger != nil,
                     triggers: [.shake, .screenshot],
-                    allowsPhotoLibrary: false
+                    allowsPhotoLibrary: true,
+                    speechTranscriptionEngine: dictation
                 )
                 #if DEBUG
                 .overlay(alignment: .topLeading) {
