@@ -1164,6 +1164,13 @@ struct MailWebPageTests {
             (phone, "<style>#box{overflow:hidden;display:flex}p{flex:0 0 325px}</style>" + box("<p>BODY</p><p>BODY</p>")),
             (phone, "<style>#box{overflow:hidden;position:relative;height:90px}"
                 + "p{position:absolute;left:400px;width:250px}</style>" + box("<p>BODY</p>")),
+            (phone, "<style>#box{overflow:hidden;text-overflow:ellipsis}</style>" + box(table)),
+            // Or past its left edge, which the page's scroll width doesn't count.
+            (phone, #"<style>table{direction:ltr}#box{direction:rtl}</style>"# + box(table)),
+            (phone, box(#"<table width="600" align="right"><tr><td>BODY</td></tr></table>"#)),
+            // Or below a fixed height, clipped or drawn over the next paragraph.
+            (phone, "<style>#box{height:90px;overflow:hidden}</style>" + box("BODY")),
+            (phone, "<style>#box{height:90px}</style>" + box("BODY") + "<p>Next</p>"),
         ]
     }()
 

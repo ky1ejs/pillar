@@ -74,6 +74,17 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
     }
 
+    /// A long plain text mail gets its links too, which are looked for off the main thread.
+    @MainActor
+    func testALongPlainTextMailHasItsLinks() {
+        let app = start(auth: "signed-in", gmail: "odd-mail")
+        let row = element(app, "inbox-row-t-odd-21")
+        XCTAssertTrue(row.appears(within: 15), "The long plain text mail didn't reach the inbox")
+        row.tap()
+        let link = app.links["https://tasks.example.com/hollow-lane/notes"]
+        XCTAssertTrue(link.appears(within: 10), "The address isn't a link")
+    }
+
     @MainActor
     func testArchiveFromThreadDetail() {
         let app = start(auth: "signed-in", gmail: "fixture")

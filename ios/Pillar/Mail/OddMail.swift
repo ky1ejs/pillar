@@ -6,7 +6,7 @@ import Foundation
 /// mode. Every person in them is made up, on example.com.
 ///
 /// Each is a file in `Mail/OddMail/`, copied into the Debug app only (`project.yml`), except the long mail, which
-/// is built here so no 1 MB file is in git, and mails 17 to 20, built here so their markup and text read as they
+/// is built here so no 1 MB file is in git, and mails 17 to 21, built here so their markup and text read as they
 /// are. The files' bodies are base64url, as Gmail sends them; each one's subject repeats its note.
 enum OddMail {
     struct Fixture: Sendable, Hashable, CustomStringConvertible {
@@ -50,6 +50,7 @@ enum OddMail {
         Fixture(number: 19, file: nil,
                 note: "a newsletter made for the device's width, in a box 650 pixels wide, with rules for wide screens"),
         Fixture(number: 20, file: nil, note: "one text/plain part with web addresses and an email address in it"),
+        Fixture(number: 21, file: nil, note: "a text/plain part of about 20 KB with a web address in it"),
     ]
 
     /// The fixture's `messages.get` JSON.
@@ -64,6 +65,8 @@ enum OddMail {
                                   date: "1796158800000")
             case 20: return built(fixture, plain: plainWithLinks, from: "Example Tasks <tasks@example.com>",
                                   date: "1796162400000")
+            case 21: return built(fixture, plain: longPlain, from: "Example Tasks <tasks@example.com>",
+                                  date: "1796166000000")
             default: return longMail(fixture)
             }
         }
@@ -169,6 +172,10 @@ enum OddMail {
 
         Questions? Write to tasks@example.com.
         """
+
+    /// Mail 21: long enough that its links are looked for off the main thread (`PlainMailText`).
+    static let longPlain = "All of this week's notes: https://tasks.example.com/hollow-lane/notes\n\n"
+        + String(repeating: "A made-up note from Hollow Lane.\n", count: 600)
 
     /// A fixture built here with one text/plain part.
     private static func built(_ fixture: Fixture, plain: String, from: String, date: String) -> [String: Any] {

@@ -362,8 +362,10 @@ enum MailWidth {
     /// The app's script, run in its own world at full size: in a mail whose own viewport asks for the device's width,
     /// caps each block that is wider than the block it is in, and past the page's right edge, to that block's width.
     /// It starts from the sender's own layout, with the caps of an earlier measurement undone, since images that have
-    /// loaded since can change what fits. If the mail still doesn't fit, or a box that clips or scrolls now hides
-    /// more than it did, every cap is undone, so the zoom works on the sender's own layout.
+    /// loaded since can change what fits. Every cap is undone, so the zoom works on the sender's own layout, if the
+    /// mail still doesn't fit, or if the caps cost it anything: a box of any kind that is now further past the page's
+    /// left edge, which no scroll width counts, or whose content now overflows it more, sideways or down, where it
+    /// would be clipped or drawn over what comes next.
     ///
     /// Tables, images and positioned boxes are never capped. A parent comes before its children, so a box that was
     /// only as wide as its parent has already shrunk with it. Each cap makes WebKit lay the page out again, so there
@@ -386,19 +388,20 @@ enum MailWidth {
             window[caps] = [];
           };
           undo();
-          const width = (node, key) => Reflect.get(Element.prototype, key, node);
-          const fits = () => width(root, 'scrollWidth') <= window.innerWidth + 0.5;
+          const size = (node, key) => Reflect.get(Element.prototype, key, node);
+          const fits = () => size(root, 'scrollWidth') <= window.innerWidth + 0.5;
           if (fits()) { return; }
           const nodes = [body, ...Element.prototype.querySelectorAll.call(body, '*')]
             .filter((node) => node instanceof HTMLElement);
-          // How much of its content's width each box that clips or scrolls hides. A box with no size shows nothing
-          // anyway, such as a hidden preheader, and one that ends its text in an ellipsis is made to be narrowed.
-          const hides = (node) => width(node, 'scrollWidth') - width(node, 'clientWidth');
-          const clipping = nodes.filter((node) => {
-            const style = getComputedStyle(node);
-            return style.overflowX !== 'visible' && style.textOverflow !== 'ellipsis'
-              && width(node, 'clientWidth') > 0 && width(node, 'clientHeight') > 0;
-          }).map((node) => [node, hides(node)]);
+          // How far each box is past the left edge, and how much its content overflows it, sideways and down. A box
+          // with no size has no overflow to compare: an inline element, or a hidden preheader.
+          const overflow = (node) => {
+            const past = Math.max(0, -Element.prototype.getBoundingClientRect.call(node).left);
+            const [across, down] = [size(node, 'clientWidth'), size(node, 'clientHeight')];
+            return across > 0 && down > 0
+              ? [past, size(node, 'scrollWidth') - across, size(node, 'scrollHeight') - down] : [past, 0, 0];
+          };
+          const before = nodes.map(overflow);
           const sum = (style, keys) => keys.reduce((total, key) => total + (parseFloat(style[key]) || 0), 0);
           const displays = ['block', 'flow-root', 'flex', 'grid', 'inline-block', 'inline-flex', 'inline-grid'];
           const replaced = ['IMG', 'VIDEO', 'AUDIO', 'CANVAS', 'OBJECT', 'EMBED', 'IFRAME', 'INPUT'];
@@ -410,7 +413,7 @@ enum MailWidth {
             const style = getComputedStyle(node);
             if (!displays.includes(style.display) || !['static', 'relative'].includes(style.position)) { continue; }
             const parent = Reflect.get(Node.prototype, 'parentElement', node);
-            const room = width(parent, 'clientWidth') - sum(getComputedStyle(parent), ['paddingLeft', 'paddingRight']);
+            const room = size(parent, 'clientWidth') - sum(getComputedStyle(parent), ['paddingLeft', 'paddingRight']);
             // WebKit gives the right margin of a box wider than its parent as the negative that evens it out.
             const margins = ['marginLeft', 'marginRight']
               .reduce((total, key) => total + Math.max(0, parseFloat(style[key]) || 0), 0);
@@ -423,7 +426,9 @@ enum MailWidth {
             Reflect.get(HTMLElement.prototype, 'style', node)
               .setProperty('max-width', 'calc(100% - ' + outside + 'px)', 'important');
           }
-          if (!fits() || clipping.some(([node, before]) => hides(node) > before + 1)) { undo(); }
+          const costs = () => nodes.some((node, index) =>
+            overflow(node).some((amount, side) => amount > before[index][side] + 1));
+          if (!fits() || costs()) { undo(); }
         })()
         """
 
