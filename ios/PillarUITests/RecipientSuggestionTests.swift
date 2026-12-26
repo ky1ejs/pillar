@@ -207,13 +207,14 @@ final class RecipientSuggestionTests: XCTestCase {
         screenshot(app, "suggestions-contacts-allowed")
 
         row(app, 3).tap()
-        XCTAssertTrue(app.textFields["compose-to"].holds(
-            NSPredicate(format: "value == %@", "maya.okafor@example.com, ")), "The contact's address isn't in To")
+        XCTAssertTrue(row(app, 0).disappears(within: 5), "The suggestions stayed after a tap")
+        XCTAssertEqual(chips(app), ["maya.okafor@example.com"], "The contact isn't a chip in To")
+        XCTAssertEqual(app.textFields["compose-to"].value as? String ?? "", "", "The entry kept text after the pick")
         closeWithoutKeeping(app)
     }
 
     /// Next from Cc and from Bcc with the list and its "Suggest from Contacts" row showing moves on to the row the
-    /// list covers, and leaves the entry as typed.
+    /// list covers, and keeps the entry as typed, as the field's chip.
     @MainActor
     func testNextFromCcAndBccWithTheListShowingMovesOn() {
         let app = typeMay(contacts: "not-asked")
@@ -233,7 +234,7 @@ final class RecipientSuggestionTests: XCTestCase {
             XCTAssertTrue(app.textFields[next].holds(NSPredicate(format: "hasKeyboardFocus == true")),
                           "Next in \(id) didn't move on to \(next)")
             XCTAssertFalse(row(app, 0).exists, "The suggestions stayed after Next in \(id)")
-            XCTAssertEqual(field.value as? String, "may", "\(id) lost its entry")
+            XCTAssertEqual(element(app, "\(id)-chip-0").value as? String, "may", "\(id) lost its entry")
         }
         closeWithoutKeeping(app)
     }
