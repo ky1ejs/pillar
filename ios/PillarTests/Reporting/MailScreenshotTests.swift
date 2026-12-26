@@ -163,6 +163,26 @@ struct MailScreenshotTests {
         #expect(inbox.blackRows < 0.5, "The search mark stays after the session ends")
     }
 
+    /// The avatar beside each message's sender is mail: a circle in a sender's colour shows with the marks off, and
+    /// not at all in the shot.
+    @Test func theThreadsAvatarsAreBlack() async throws {
+        let thread = ThreadModel(threadID: "t-lunch", store: try Fixture.store(), attachments: FakeAttachmentCache())
+        #expect(thread.messages.count == 2)
+        let cover = Cover()
+        cover.isCovered = true
+        let screen = try Screen(ThreadHost(thread: thread, cover: cover))
+        defer { screen.close() }
+        // Two avatars, each at least half of a 40-point circle in its own colour at one pixel a point.
+        let covered = try await screen.capture(until: { $0.avatarPixels > 1_200 })
+        #expect(covered.avatarPixels > 1_200, "The avatars don't show without the marks, so this can't tell them black: \(covered.avatarPixels) px")
+
+        cover.isCovered = false
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        Attachment.record(shown.data, named: "thread-avatars-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The thread isn't black")
+        #expect(shown.avatarPixels == 0, "An avatar shows in the shot: \(shown.avatarPixels) px")
+    }
+
     /// An HTML mail's web view is black like any mail view, and shows once a sheet covers it.
     @Test func theHTMLMailIsBlackUntilASheetCoversIt() async throws {
         let thread = ThreadModel(threadID: "t-news", store: try Fixture.store(), attachments: FakeAttachmentCache())
