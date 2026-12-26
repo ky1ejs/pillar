@@ -143,10 +143,12 @@ extension InboxThread: FetchableRecord {
     /// The thread's avatar sender, as its message's DMARC verdict, the address's bytes in hex and the name, with
     /// `ThreadSummary.separator` between them. The address is in hex because its sender chose every byte of it: one
     /// that held the separator would otherwise be cut there, and the row would show another domain than the one the
-    /// verdict is for. It is the sender of the newest message the thread shows that the account didn't send, or of the newest it shows when the account sent them
-    /// all. Read with the row, so it follows the messages, their labels and the send-as list with no write of its
-    /// own (decision 0098). As in decision 0093, the account sent a message that has the `SENT` label or is from a
-    /// sendable address (`MailStore.fetchSendableAddresses`'s rule).
+    /// verdict is for.
+    ///
+    /// It is the sender of the newest message the thread shows that the account didn't send, or of the newest it shows
+    /// when the account sent them all. Read with the row, so it follows the messages, their labels and the send-as list
+    /// with no write of its own (decision 0098). As in decision 0093, the account sent a message that has the `SENT`
+    /// label or is from a sendable address (`MailStore.fetchSendableAddresses`'s rule).
     ///
     /// The verdict, address and name come from the row `max` picks, which SQLite defines for a query whose one `min` or
     /// `max` is that one. Its key puts mail from others above the account's own, then orders by date and id as
