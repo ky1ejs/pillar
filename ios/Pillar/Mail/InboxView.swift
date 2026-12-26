@@ -898,7 +898,7 @@ struct InboxRow: View {
                             .fontWeight(thread.isUnread ? .semibold : .regular)
                             .lineLimit(1)
                     }
-                    AvatarView(sender: thread.avatarSender)
+                    AvatarView(sender: thread.avatarSender, verdict: thread.avatarVerdict)
                 }
                 Text(HTMLText.decodeEntities(thread.snippet))
                     .font(.subheadline)

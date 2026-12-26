@@ -88,6 +88,26 @@ struct AvatarSenderTests {
         #expect(row?.avatarSender == item.sender)
     }
 
+    /// A row's verdict is that of the message its avatar sender comes from, whatever the thread's others say. It follows
+    /// a verdict fetched after the message was stored (decision 0099).
+    @Test(arguments: [DMARCVerdict.pass, .notPass, .unknown])
+    func aThreadsAvatarVerdictIsItsSendersNewest(_ verdict: DMARCVerdict) throws {
+        let store = try MailStore.inMemory()
+        try store.replaceSendAs(Self.own)
+        var messages = [Self.message("m1", 0, Fixtures.ada), Self.message("m2", 5, Fixtures.ada),
+                        Self.message("m3", 9, Fixtures.me, [Label.sentID])]
+        messages[0].dmarcVerdict = verdict == .pass ? .notPass : .pass
+        messages[1].dmarcVerdict = verdict
+        messages[2].dmarcVerdict = verdict == .pass ? .notPass : .pass
+        try store.apply(SyncBatch(messages: messages))
+
+        #expect(try store.reader.read(InboxThread.fetchInbox).first?.avatarVerdict == verdict)
+        #expect(try store.search("lunch").first?.avatarVerdict == verdict)
+        #expect(try store.threadRows(ids: ["t1"]).first?.avatarVerdict == verdict)
+        let own = try store.sendableAddresses().map(\.address)
+        #expect(InboxThread(id: "t1", messages: messages, ownAddresses: own)?.avatarVerdict == verdict)
+    }
+
     /// The inbox's observation delivers a new avatar sender as messages arrive, are trashed, change labels and are
     /// deleted, and as the send-as list changes.
     @Test func theInboxKeepsTheAvatarSenderRight() async throws {

@@ -25,6 +25,12 @@ final class NetworkMonitor: Sendable {
         stopWatching()
     }
 
+    /// Whether the network is usable now.
+    static func isUp() async -> Bool {
+        for await path in NWPathMonitor() { return path.status == .satisfied }
+        return false
+    }
+
     static func watchSystemPaths(_ update: @escaping PathUpdate) -> @Sendable () -> Void {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { update($0.status == .satisfied) }

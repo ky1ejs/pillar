@@ -133,7 +133,7 @@ struct RemoteImagesTests {
         #expect(!request.httpShouldHandleCookies)
         #expect(request.cachePolicy == .reloadIgnoringLocalAndRemoteCacheData)
         #expect(request.value(forHTTPHeaderField: "Accept-Encoding") == "identity")
-        let configuration = RemoteImageFetcher.configuration
+        let configuration = RemoteImageFetcher.configuration()
         #expect(configuration.timeoutIntervalForResource == 30, "A trickling host could hold a fetch open")
         #expect(configuration.timeoutIntervalForRequest == 30)
         #expect(configuration.urlCache == nil)
@@ -228,6 +228,35 @@ struct RemoteImagesTests {
         #expect(read <= RemoteImageFetcher.byteLimit, "Passed on \(read) bytes")
     }
 
+    /// Decision 0103: with the domain icons' settings, the app's own transport hands a redirect back without following
+    /// it, and ends a body at their smaller limit. What the request carries over the wire names neither the app nor a
+    /// referrer.
+    @Test func theDomainIconsTransportFollowsNoRedirectAndStopsSooner() async throws {
+        let transport = RemoteImageFetcher.SessionTransport(
+            timeLimit: DomainIconFetcher.timeLimit, byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false)
+        let target = try await BodyListener(headers: "Content-Type: image/png\r\n", body: Data(count: 4))
+        defer { target.stop() }
+        let redirect = try await BodyListener(
+            status: "301 Moved Permanently", headers: "Location: https://127.0.0.1:\(target.port)/i.png\r\n", body: Data())
+        defer { redirect.stop() }
+        let (response, _) = try await transport.open(redirect.request, trackers: trackers)
+        #expect((response as? HTTPURLResponse)?.statusCode == 301)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(target.asked.isEmpty, "The redirect was followed")
+        let head = redirect.asked.lowercased()
+        #expect(head.hasPrefix("get /i.png ") && head.contains("user-agent: mozilla/5.0\r\n"), "\(head)")
+        for name in ["cookie:", "referer:", "authorization:", "pillar"] { #expect(!head.contains(name), "\(head)") }
+
+        let large = try await BodyListener(headers: "Content-Type: image/png\r\n", body: Data(count: 4 << 20))
+        defer { large.stop() }
+        let (_, body) = try await transport.open(large.request, trackers: trackers)
+        var read = 0
+        await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
+            for try await chunk in body { read += chunk.count }
+        }
+        #expect(read <= DomainIconFetcher.byteLimit, "Passed on \(read) bytes")
+    }
+
     // MARK: The list
 
     @Test func theListSkipsCommentsAndAnythingButPlainHosts() {
@@ -320,7 +349,7 @@ private final class BodyListener: Sendable {
     /// A request for an image at the listener, as the app's fetch makes it.
     var request: URLRequest { RemoteImageFetcher.request(for: URL(string: "http://127.0.0.1:\(port)/i.png")!) }
 
-    init(headers: String, body: Data) async throws {
+    init(status: String = "200 OK", headers: String, body: Data) async throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: parameters)
@@ -330,7 +359,7 @@ private final class BodyListener: Sendable {
             connection.start(queue: .global())
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
                 head.value.withLock { $0 = String(decoding: data ?? Data(), as: UTF8.self) }
-                let answer = "HTTP/1.1 200 OK\r\n" + headers + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                let answer = "HTTP/1.1 \(status)\r\n" + headers + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(answer.utf8) + body, completion: .contentProcessed { _ in
                     connection.cancel()
                 })

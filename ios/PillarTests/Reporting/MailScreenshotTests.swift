@@ -78,6 +78,37 @@ struct MailScreenshotTests {
         }
     }
 
+    /// So is a company's icon in the avatar's place (decision 0103).
+    @Test func aDomainIconIsBlack() async throws {
+        let store = try Fixture.store()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotIcon-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try store.apply(SyncBatch(messages: [Message(
+            id: "m5", threadID: "t-shop", internalDate: Date(timeIntervalSince1970: 1_797_009_000),
+            labelIDs: [Label.inboxID], snippet: "Sale",
+            headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@shop.example.com")),
+            dmarcVerdict: .pass)]))
+        let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
+        let mail = MailModel(
+            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary(), domainIcons: DomainIcons(
+                store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true }))
+        mail.domainIcons?.opened(try store.recordOpenedDomains(messageIDs: ["m5"], at: .now) { _ in false })
+        let cover = Cover()
+        let screen = try Screen(InboxHost(mail: mail, cover: cover))
+        defer { screen.close() }
+        cover.isCovered = true
+        // At least half of a 40-point circle, at one pixel a point.
+        let covered = try await screen.capture(until: { $0.iconPixels > 600 })
+        #expect(covered.iconPixels > 600, "The icon doesn't show without the marks, so this can't tell it black")
+
+        cover.isCovered = false
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        Attachment.record(shown.data, named: "inbox-domain-icon-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
+        #expect(shown.iconPixels == 0, "The icon shows in the shot")
+    }
+
     /// A real sheet with `onSheetCovering` alone: the marks come off once it is up, and are back as it starts to go.
     @Test func theInboxRowsAreBlackAgainAsARealSheetStartsToGo() async throws {
         let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
@@ -306,6 +337,7 @@ private struct InboxHost: View {
     var body: some View {
         NavigationStack { InboxView(mail: mail) }
             .environment(\.mailIsCovered, cover.isCovered)
+            .environment(\.domainIcons, mail.domainIcons)
     }
 }
 
@@ -355,6 +387,8 @@ private struct Capture {
     let avatarPixels: Int
     /// The pixels in the sky of the fake Contacts' photo of Bruno.
     let photoPixels: Int
+    /// The pixels in the colour of `TestIcon`.
+    let iconPixels: Int
 
     /// Counts the solid masks separated by the thread's dividers. A band must span at least 2% of the
     /// image's height so a dark line isn't mistaken for a mail mask.
@@ -389,7 +423,7 @@ private struct Capture {
             let color = InitialsAvatar(sender: sender).color.resolve(in: EnvironmentValues())
             return [color.red, color.green, color.blue].map { Int(($0 * 255).rounded()) }
         }
-        var longest = 0, halfBlackRows = 0, avatarPixels = 0, photoPixels = 0
+        var longest = 0, halfBlackRows = 0, avatarPixels = 0, photoPixels = 0, iconPixels = 0
         for y in 0..<height {
             var run = 0, rowLongest = 0
             for x in 0..<width {
@@ -398,6 +432,7 @@ private struct Capture {
                     avatarPixels += 1
                 }
                 if pixels[i] < 40, abs(Int(pixels[i + 1]) - 200) < 20, abs(Int(pixels[i + 2]) - 230) < 20 { photoPixels += 1 }
+                if pixels[i] > 240, pixels[i + 1] < 60, pixels[i + 2] > 240 { iconPixels += 1 }
                 if pixels[i] < 8, pixels[i + 1] < 8, pixels[i + 2] < 8 {
                     run += 1
                     rowLongest = max(rowLongest, run)
@@ -414,6 +449,7 @@ private struct Capture {
         blackRows = Double(halfBlackRows) / Double(height)
         self.avatarPixels = avatarPixels
         self.photoPixels = photoPixels
+        self.iconPixels = iconPixels
     }
 }
 

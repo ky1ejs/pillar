@@ -17,9 +17,10 @@ protocol RemoteImageFetching: Sendable {
 
 /// Where `RemoteImageFetcher` gets its answers: `URLSession` in the app, served bytes in tests.
 protocol RemoteImageTransport: Sendable {
-    /// The answer to `request`, and its body. A redirect is followed only to a URL `RemoteImages.allows`. An answer
-    /// with a `Content-Encoding` is refused before any of its body is unpacked, and the body ends with
-    /// `RemoteImageFetcher.Failure.tooLarge` once it passes `RemoteImageFetcher.byteLimit`.
+    /// The answer to `request`, and its body. A redirect is followed only to a URL `RemoteImages.allows`, or handed
+    /// back as the answer by a transport that follows none. An answer with a `Content-Encoding` is refused before any
+    /// of its body is unpacked, and the body ends with `RemoteImageFetcher.Failure.tooLarge` once it passes the
+    /// transport's limit.
     func open(_ request: URLRequest, trackers: TrackerHosts) async throws
         -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>)
 }
@@ -62,7 +63,7 @@ struct RemoteImageFetcher: RemoteImageFetching {
     static let userAgent = "Mozilla/5.0"
 
     /// The session's settings: nothing stored or sent from a store, and no cache.
-    static var configuration: URLSessionConfiguration {
+    static func configuration(timeLimit: TimeInterval = timeLimit) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
@@ -78,7 +79,7 @@ struct RemoteImageFetcher: RemoteImageFetching {
     let transport: any RemoteImageTransport
 
     /// The request for `url`: no cookies, the generic agent, images only, sent as they are.
-    static func request(for url: URL) -> URLRequest {
+    static func request(for url: URL, timeLimit: TimeInterval = timeLimit) -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
                                  timeoutInterval: timeLimit)
         request.httpShouldHandleCookies = false
@@ -122,15 +123,26 @@ struct RemoteImageFetcher: RemoteImageFetching {
 
     /// The app's transport: an ephemeral `URLSession`. Its task's own delegate sees the answer before any of the body
     /// is unpacked, and refuses one with a `Content-Encoding`; it counts the body as it arrives and cancels the task
-    /// once it passes `byteLimit`, so no more than that is ever held.
+    /// once it passes `byteLimit`, so no more than that is ever held. The domain icons' requests use it with limits of
+    /// their own, and follow redirects themselves (decision 0103).
     struct SessionTransport: RemoteImageTransport {
-        private let session = URLSession(configuration: RemoteImageFetcher.configuration)
+        private let session: URLSession
+        private let byteLimit: Int
+        private let followsRedirects: Bool
+
+        init(timeLimit: TimeInterval = RemoteImageFetcher.timeLimit, byteLimit: Int = RemoteImageFetcher.byteLimit,
+             followsRedirects: Bool = true) {
+            session = URLSession(configuration: RemoteImageFetcher.configuration(timeLimit: timeLimit))
+            self.byteLimit = byteLimit
+            self.followsRedirects = followsRedirects
+        }
 
         func open(_ request: URLRequest, trackers: TrackerHosts) async throws
             -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
             let (body, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
             let task = session.dataTask(with: request)
-            let policy = Policy(trackers: trackers, body: continuation)
+            let policy = Policy(
+                trackers: trackers, byteLimit: byteLimit, followsRedirects: followsRedirects, body: continuation)
             task.delegate = policy
             continuation.onTermination = { _ in task.cancel() }
             let response = try await withTaskCancellationHandler {
@@ -150,12 +162,17 @@ struct RemoteImageFetcher: RemoteImageFetching {
     /// cancelled; an encoded answer is cancelled before its body; the body is passed on until it passes `byteLimit`.
     private final class Policy: NSObject, URLSessionDataDelegate, Sendable {
         let trackers: TrackerHosts
+        private let byteLimit: Int
+        private let followsRedirects: Bool
         private let body: AsyncThrowingStream<Data, any Error>.Continuation
         /// The caller waiting for the answer, and the body's bytes so far.
         private let state = Mutex<(answer: CheckedContinuation<URLResponse, any Error>?, count: Int)>((nil, 0))
 
-        init(trackers: TrackerHosts, body: AsyncThrowingStream<Data, any Error>.Continuation) {
+        init(trackers: TrackerHosts, byteLimit: Int, followsRedirects: Bool,
+             body: AsyncThrowingStream<Data, any Error>.Continuation) {
             self.trackers = trackers
+            self.byteLimit = byteLimit
+            self.followsRedirects = followsRedirects
             self.body = body
         }
 
@@ -173,7 +190,8 @@ struct RemoteImageFetcher: RemoteImageFetching {
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest) async -> URLRequest? {
-            guard let url = request.url, RemoteImages.allows(url, trackers: trackers) else { return nil }
+            guard followsRedirects, let url = request.url, RemoteImages.allows(url, trackers: trackers)
+            else { return nil }
             return RemoteImageFetcher.request(for: url)
         }
 
@@ -199,7 +217,7 @@ struct RemoteImageFetcher: RemoteImageFetching {
                 state.count += data.count
                 return state.count
             }
-            guard count <= RemoteImageFetcher.byteLimit else {
+            guard count <= byteLimit else {
                 body.finish(throwing: Failure.tooLarge)
                 dataTask.cancel()
                 return

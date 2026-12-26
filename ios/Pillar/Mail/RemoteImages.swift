@@ -44,7 +44,8 @@ struct TrackerHosts: Equatable, Sendable {
         return hosts.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    private static func isPlainHost(_ host: String) -> Bool {
+    /// Whether `host` is made only of dot-separated labels of lower-case letters, digits and inner hyphens.
+    static func isPlainHost(_ host: String) -> Bool {
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
         return labels.allSatisfy { label in
             !label.isEmpty && !label.hasPrefix("-") && !label.hasSuffix("-")

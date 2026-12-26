@@ -43,6 +43,7 @@ enum Schema {
     static let recipientIndex = "recipient index: every address in stored mail"
     static let senderDomains = "sender domains: each message's DMARC verdict and the domains opened"
     static let recipientRanking = "recipient ranking: one row per address, with its sends"
+    static let domainIcons = "domain icons: what each opened domain answered"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -390,6 +391,16 @@ enum Schema {
             // (`RecipientIndex.createRanking`, decision 0103). Nothing here reads the index's rows: the rows stored
             // already are ranked after launch by `MailStore.fillRecipientIndex`, which this records as owed.
             try RecipientIndex.createRanking(db)
+        }
+
+        migrator.registerMigration(domainIcons) { db in
+            // When the domain was last asked for its icon, in milliseconds since 1970, and what came of it, a
+            // `DomainIconResult` (decision 0103). Both null for a domain never asked, as those recorded before this
+            // are: the next open of their mail asks.
+            try db.alter(table: Table.openedDomain) { t in
+                t.add(column: "iconAskedAt", .integer)
+                t.add(column: "iconResult", .text)
+            }
         }
 
         return migrator

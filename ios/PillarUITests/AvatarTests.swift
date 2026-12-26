@@ -44,6 +44,51 @@ final class AvatarTests: XCTestCase {
         attach(app, named: "avatars-thread")
     }
 
+    /// Opening a company's verified mail gets its icon, which its row then shows, in the inbox and in a search
+    /// (decision 0103). A mail that failed the check keeps its initials after it is opened.
+    @MainActor
+    func testACompanysIconShowsOnceItsMailIsOpened() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        let news = app.descendants(matching: .any)["inbox-row-t-news"]
+        XCTAssertTrue(news.appears(within: 15), "The newsletter didn't appear")
+        XCTAssertEqual(avatars("sender-avatar", in: news).count, 1)
+        XCTAssertEqual(avatars("sender-domain-icon", in: news).count, 0, "The icon shows before the mail is opened")
+
+        openAndGoBack("t-news", in: app)
+        let icon = avatars("sender-domain-icon", in: news).firstMatch
+        XCTAssertTrue(icon.appears(within: 10), "The row shows no icon")
+        XCTAssertEqual(icon.frame.width, 40, accuracy: 0.5)
+        XCTAssertEqual(avatars("sender-avatar", in: news).count, 0)
+        XCTAssertTrue(news.label.hasPrefix("Hollow Lane Gazette"), "Got: \(news.label)")
+        attach(app, named: "domain-icon-inbox")
+
+        openAndGoBack("t-receipt", in: app)
+        let receipt = app.descendants(matching: .any)["inbox-row-t-receipt"]
+        XCTAssertEqual(avatars("sender-avatar", in: receipt).count, 1)
+        XCTAssertEqual(avatars("sender-domain-icon", in: receipt).count, 0)
+
+        let field = app.searchFields.firstMatch
+        if !field.exists { app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch.tap() }
+        XCTAssertTrue(field.appears(within: 5), "No native search field")
+        field.tap()
+        field.typeText("hollow")
+        let result = app.descendants(matching: .any)["search-row-t-news"]
+        XCTAssertTrue(result.appears(within: 15), "The search found nothing")
+        XCTAssertTrue(avatars("sender-domain-icon", in: result).firstMatch.appears(within: 5), "The result shows no icon")
+        attach(app, named: "domain-icon-search")
+    }
+
+    @MainActor
+    private func openAndGoBack(_ threadID: String, in app: XCUIApplication) {
+        app.descendants(matching: .any)["inbox-row-\(threadID)"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["thread-\(threadID)"].appears(within: 10), "\(threadID) didn't open")
+        attach(app, named: "domain-icon-\(threadID)")
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
+        XCTAssertTrue(back.appears(within: 5), "No back button")
+        back.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["inbox-row-\(threadID)"].appears(within: 5))
+    }
+
     /// Contacts never asked: the inbox shows initials until a tap on Settings' row asks, with the fake allowing. Then the
     /// row is gone and Bruno's photo shows in the inbox, in a thread beside Ada's initials, and in a search (decision 0108).
     @MainActor
