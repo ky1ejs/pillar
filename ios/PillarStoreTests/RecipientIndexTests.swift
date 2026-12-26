@@ -14,19 +14,26 @@ struct RecipientSummary: Equatable {
 
 extension MailStore {
     /// Every address in the recipient index with what PILLAR-206's ranking needs, by the one query decision 0093
-    /// gives, ordered by address. The app has no read of the index yet, so the query lives here.
+    /// gives, with drafts left out of the sends as decision 0103 narrows it, ordered by address. The app's read of
+    /// it, ranked, is `RecipientLookup` (decision 0103).
     func recipientSummaries() throws -> [RecipientSummary] {
         try reader.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT r.address,
                   (SELECT n.name FROM recipientAddress n WHERE n.address = r.address AND n.name <> ''
                    ORDER BY n.internalDate DESC, n.rowid DESC LIMIT 1) AS name,
-                  COUNT(DISTINCT CASE WHEN r.role IN ('to', 'cc') AND (
+                  COUNT(DISTINCT CASE WHEN r.role IN ('to', 'cc')
+                    AND NOT EXISTS (SELECT 1 FROM messageLabel d
+                                    WHERE d.messageId = r.messageId AND d.labelId = 'DRAFT')
+                    AND (
                       EXISTS (SELECT 1 FROM messageLabel l WHERE l.messageId = r.messageId AND l.labelId = 'SENT')
                       OR lower(m.fromAddress) IN (SELECT lower(address) FROM sendAs
                                                   WHERE isPrimary = 1 OR verificationStatus = 'accepted'))
                     THEN r.messageId END) AS sentCount,
-                  MAX(CASE WHEN r.role IN ('to', 'cc') AND (
+                  MAX(CASE WHEN r.role IN ('to', 'cc')
+                    AND NOT EXISTS (SELECT 1 FROM messageLabel d
+                                    WHERE d.messageId = r.messageId AND d.labelId = 'DRAFT')
+                    AND (
                       EXISTS (SELECT 1 FROM messageLabel l WHERE l.messageId = r.messageId AND l.labelId = 'SENT')
                       OR lower(m.fromAddress) IN (SELECT lower(address) FROM sendAs
                                                   WHERE isPrimary = 1 OR verificationStatus = 'accepted'))

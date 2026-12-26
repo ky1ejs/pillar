@@ -42,6 +42,7 @@ enum Schema {
     static let archiveRetry = "v13: archive replay recovery"
     static let recipientIndex = "recipient index: every address in stored mail"
     static let senderDomains = "sender domains: each message's DMARC verdict and the domains opened"
+    static let recipientRanking = "recipient ranking: one row per address, with its sends"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -382,6 +383,13 @@ enum Schema {
                 t.primaryKey("domain", .text).check { length($0) > 0 }
                 t.column("openedAt", .integer).notNull()
             }
+        }
+
+        migrator.registerMigration(recipientRanking) { db in
+            // One row per address in the recipient index, with what compose's ranking reads, kept by triggers
+            // (`RecipientIndex.createRanking`, decision 0103). Nothing here reads the index's rows: the rows stored
+            // already are ranked after launch by `MailStore.fillRecipientIndex`, which this records as owed.
+            try RecipientIndex.createRanking(db)
         }
 
         return migrator

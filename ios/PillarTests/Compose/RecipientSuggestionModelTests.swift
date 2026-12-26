@@ -194,6 +194,30 @@ struct RecipientSuggestionModelTests {
         #expect(model.suggestions == [Self.mayPatel])
     }
 
+    /// The store's lookup ranks the people the account emailed first (decision 0103): Maya Chen, whom Sam emailed,
+    /// is listed above May Patel, who wrote since and was never emailed.
+    @Test func anEmailedAddressIsListedAboveANewerSender() async throws {
+        let store = try ComposeFixture.store()
+        let sam = EmailAddress(name: "Sam Tester", address: "sam@example.com")
+        try store.apply(SyncBatch(messages: [
+            Message(
+                id: "m-sent", threadID: "t-sent", internalDate: Date(timeIntervalSince1970: 1_796_000_000),
+                labelIDs: [], snippet: "",
+                headers: MessageHeaders(subject: "Lunch", from: sam,
+                                        to: [EmailAddress(name: "Maya Chen", address: "maya@example.com")])),
+            Message(
+                id: "m-may", threadID: "t-may", internalDate: Date(timeIntervalSince1970: 1_797_000_000),
+                labelIDs: [Label.inboxID], snippet: "",
+                headers: MessageHeaders(subject: "Book club",
+                                        from: EmailAddress(name: "May Patel", address: "may@example.com"), to: [sam])),
+        ]))
+        let model = ComposeModel(store: store, sender: FakeMailSender(), drafts: .temporary(), cache: FakeAttachmentCache())
+        model.focusMoved(to: .to)
+        model.to = "may"
+        #expect(try await settle { model.suggestions.count == 2 })
+        #expect(model.suggestions == [Self.mayaChen, Self.mayPatel])
+    }
+
     // MARK: The list
 
     @Test func theListRenders() throws {
