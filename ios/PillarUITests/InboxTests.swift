@@ -162,15 +162,21 @@ final class InboxTests: XCTestCase {
             let row = element(app, "inbox-row-\(id)")
             XCTAssertTrue(row.exists, "A previous swipe removed \(id)")
             let target = try swipeTarget(for: row, in: app)
-            // Travel 36% of the row, which is over the new threshold and under the old one.
-            let start = target.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.32 : 0.68, dy: 0.5))
-            let end = target.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.68 : 0.32, dy: 0.5))
-            start.press(forDuration: 0, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+            // 31% exceeds the normal threshold. The same 28% drag only commits at fast speed.
+            let isFast = id == "t-alias" || id == "t-garden"
+            let left: CGFloat = isFast ? 0.36 : 0.345
+            let start = target.coordinate(withNormalizedOffset: CGVector(dx: right ? left : 1 - left, dy: 0.5))
+            let end = target.coordinate(withNormalizedOffset: CGVector(dx: right ? 1 - left : left, dy: 0.5))
+            if isFast {
+                start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+                XCTAssertTrue(row.exists, "Slow 28% swipe removed \(id)")
+                XCTAssertFalse(element(app, "thread-\(id)").exists)
+            }
+            start.press(forDuration: 0, thenDragTo: end, withVelocity: isFast ? .fast : .slow,
+                        thenHoldForDuration: isFast ? 0.25 : 0)
             XCTAssertTrue(row.disappears(within: 5), "First swipe did not remove \(id)")
             XCTAssertFalse(element(app, "thread-\(id)").exists, "The swipe opened \(id)")
-            if id == "t-lunch" || id == "t-news" {
-                screenshot(app, right ? "inbox-after-right-swipe-archive" : "inbox-after-left-swipe-trash")
-            }
+            screenshot(app, "inbox-\(isFast ? "fast" : "slow")-\(right ? "archive" : "trash")")
         }
     }
 
@@ -256,8 +262,8 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
         let row = element(app, "inbox-row-t-lunch")
         let target = try swipeTarget(for: row, in: app)
-        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
-        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.5))
+        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.5))
 
         for velocity in [XCUIGestureVelocity.slow, .fast] {
             left.press(forDuration: 0, thenDragTo: right, withVelocity: velocity, thenHoldForDuration: 0)
@@ -297,8 +303,8 @@ final class InboxTests: XCTestCase {
 
         assertRequests([])
         let target = try swipeTarget(for: lunch, in: app)
-        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
-        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.5))
+        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.5))
         left.press(forDuration: 0, thenDragTo: right, withVelocity: .slow, thenHoldForDuration: 0)
         right.press(forDuration: 0, thenDragTo: left, withVelocity: .slow, thenHoldForDuration: 0)
         XCTAssertTrue(lunch.exists)
@@ -352,7 +358,7 @@ final class InboxTests: XCTestCase {
         let bounds = target.frame
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let start = origin.withOffset(CGVector(dx: bounds.minX + bounds.width * 0.3, dy: bounds.midY))
-        let drift = start.withOffset(CGVector(dx: bounds.width * 0.32, dy: -bounds.width * 0.224))
+        let drift = start.withOffset(CGVector(dx: bounds.width * 0.28, dy: -bounds.width * 0.196))
         let top = row.frame.minY
         start.press(forDuration: 0, thenDragTo: drift, withVelocity: .slow, thenHoldForDuration: 0.15)
         XCTAssertTrue(row.exists, "The short swipe should cancel on release")

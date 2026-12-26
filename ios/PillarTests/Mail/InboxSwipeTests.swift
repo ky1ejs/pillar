@@ -8,6 +8,8 @@ struct InboxSwipeTests {
 
     private final class FixtureTouch: UITouch {
         var point = CGPoint(x: 180, y: 22)
+        var time: TimeInterval = 0
+        override var timestamp: TimeInterval { time }
         override func location(in view: UIView?) -> CGPoint { point }
     }
 
@@ -26,12 +28,14 @@ struct InboxSwipeTests {
         let touch = FixtureTouch()
         let event = UIEvent()
         recognizer.touchesBegan([touch], with: event)
-        touch.point.x = 180 + direction * 140
+        touch.point.x = 180 + direction * 100
+        touch.time = 0.05
         recognizer.touchesMoved([touch], with: event)
         #expect(feedback.isArmed)
         #expect(recorder.requests == [.light])
 
-        touch.point.x = 180 + direction * 100
+        touch.point.x = 180 + direction * 90
+        touch.time = 0.5
         switch ending {
         case .release: recognizer.touchesEnded([touch], with: event)
         case .interruption: recognizer.touchesCancelled([touch], with: event)
@@ -62,9 +66,9 @@ struct InboxSwipeTests {
             (1, 5, true),
             (8, 9, true),
             (14, 9, false),
-            (120, 70, false),
-            (121, 135, false),
-            (119, 135, false),
+            (108, 70, false),
+            (109, 135, false),
+            (107, 135, false),
             (130, 135, false),
         ]
         for sample in samples {
@@ -126,10 +130,58 @@ struct InboxSwipeTests {
     }
 
     @Test(arguments: [CGFloat(320), 430], [CGFloat(-1), 1])
-    func armingTracksHorizontalTravelInEitherDirection(width: CGFloat, direction: CGFloat) {
-        let threshold = width / 3
-        #expect(!InboxSwipe.isArmed(horizontalTravel: direction * (threshold - 1), rowWidth: width))
-        #expect(InboxSwipe.isArmed(horizontalTravel: direction * threshold, rowWidth: width))
-        #expect(!InboxSwipe.isArmed(horizontalTravel: direction * threshold, rowWidth: 0))
+    func armingTracksTheNormalThreshold(width: CGFloat, direction: CGFloat) {
+        var arming = InboxSwipe.Arming(timestamp: 0)
+        let threshold = width * 0.30
+        #expect(!arming.update(horizontalTravel: direction * (threshold - 1), rowWidth: width, timestamp: 1))
+        #expect(arming.update(horizontalTravel: direction * threshold, rowWidth: width, timestamp: 2))
+        #expect(!arming.update(horizontalTravel: direction * threshold, rowWidth: 0, timestamp: 3))
+    }
+
+    @Test(arguments: [CGFloat(320), 430], [CGFloat(-1), 1])
+    func fastArmingRequiresOutwardTravelAndKeepsItsDistanceFloor(width: CGFloat, direction: CGFloat) {
+        var arming = InboxSwipe.Arming(timestamp: 0)
+        let floor = width * 0.26
+        #expect(!arming.update(horizontalTravel: direction * (floor - 20), rowWidth: width, timestamp: 0.01))
+        #expect(arming.update(horizontalTravel: direction * floor, rowWidth: width, timestamp: 0.03))
+        #expect(arming.update(horizontalTravel: direction * floor, rowWidth: width, timestamp: 1))
+        #expect(!arming.update(horizontalTravel: direction * (floor - 1), rowWidth: width, timestamp: 1.01))
+        #expect(!arming.update(horizontalTravel: direction * floor, rowWidth: width, timestamp: 1.05))
+        #expect(arming.update(horizontalTravel: direction * (floor + 12), rowWidth: width, timestamp: 1.06))
+        #expect(arming.update(horizontalTravel: direction * floor, rowWidth: width, timestamp: 1.07))
+        #expect(!arming.update(horizontalTravel: -direction * floor, rowWidth: width, timestamp: 2))
+    }
+
+    @MainActor
+    @Test(arguments: [CGFloat(-1), 1])
+    func fastSwipeRearmsAndCommitsAfterPausing(direction: CGFloat) {
+        let row = RowTouchView(frame: CGRect(x: 0, y: 0, width: 360, height: 44))
+        let recognizer = RowTouchRecognizer()
+        row.addGestureRecognizer(recognizer)
+        let recorder = RecordingInboxSwipeFeedback()
+        var feedback = InboxSwipe.Feedback()
+        var result: RowTouchResult?
+        recognizer.onBegin = { true }
+        recognizer.onSwipe = { _, armed in feedback.update(isArmed: armed, using: recorder); return true }
+        recognizer.onFinish = { result = $0 }
+        let touch = FixtureTouch()
+        let event = UIEvent()
+        recognizer.touchesBegan([touch], with: event)
+
+        for (travel, time): (CGFloat, TimeInterval) in [(100, 0.05), (90, 0.1), (100, 0.11)] {
+            touch.point.x = 180 + direction * travel
+            touch.time = time
+            recognizer.touchesMoved([touch], with: event)
+        }
+
+        touch.time = 1
+        recognizer.touchesEnded([touch], with: event)
+        guard case let .swipe(offset, width) = result else {
+            Issue.record("A pause above the fast threshold should keep the swipe armed")
+            return
+        }
+        #expect(offset == direction * 100)
+        #expect(width == 360)
+        #expect(recorder.requests == [.light, .soft, .light])
     }
 }
