@@ -421,19 +421,19 @@ struct ComposeModelTests {
         }
     }
 
-    /// PILLAR-204: Return in To moves on and keeps the text; a pasted list of lines keeps its addresses apart.
-    @Test func aLineBreakInToIsAReturnOnlyAtTheEnd() {
-        let typed = ComposeModel.recipientEdit("ada@example.com\n")
+    /// PILLAR-204: Return in To, even mid-address, moves on and keeps the text; a paste keeps its addresses apart.
+    @Test func aLoneLineBreakInToIsAReturnWhereverTheCursorIs() {
+        let typed = ComposeModel.recipientEdit(from: "ada@example.com", to: "ada@example.com\n")
         #expect(typed.text == "ada@example.com")
         #expect(typed.submitted)
-        let pasted = ComposeModel.recipientEdit("ada@example.com\nbruno@example.com\ncleo@example.com")
+        let pasted = ComposeModel.recipientEdit(from: "", to: "ada@example.com\nbruno@example.com\ncleo@example.com\n")
         #expect(pasted.text == "ada@example.com, bruno@example.com, cleo@example.com")
         #expect(!pasted.submitted)
         #expect(ComposeModel.entries(pasted.text) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
-        let between = ComposeModel.recipientEdit("ada@example.com\nbru")
-        #expect(between.text == "ada@example.com, bru")
-        #expect(!between.submitted)
-        let plain = ComposeModel.recipientEdit("ada@example.com")
+        let mid = ComposeModel.recipientEdit(from: "ada@example.com", to: "ada@\nexample.com")
+        #expect(mid.text == "ada@example.com")
+        #expect(mid.submitted)
+        let plain = ComposeModel.recipientEdit(from: "ada@example.co", to: "ada@example.com")
         #expect(plain.text == "ada@example.com")
         #expect(!plain.submitted)
     }

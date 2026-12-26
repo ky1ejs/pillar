@@ -165,13 +165,14 @@ final class ComposeModel: Identifiable {
         }
     }
 
-    /// What a recipient field holds after an edit, and whether the edit was a press of Return (a line break at its
-    /// end). A line break inside the text, as a paste of one address a line brings, becomes a comma so the addresses
-    /// stay apart.
-    static func recipientEdit(_ text: String) -> (text: String, submitted: Bool) {
+    /// What a recipient field holds after an edit from `old`, and whether the edit was a press of Return (a lone
+    /// line break typed anywhere, so `old` stays). Line breaks in a paste, as one address a line brings, become commas
+    /// so the addresses stay apart.
+    static func recipientEdit(from old: String, to text: String) -> (text: String, submitted: Bool) {
         guard text.contains(where: \.isNewline) else { return (text, false) }
+        if text.count == old.count + 1, text.filter({ !$0.isNewline }) == old { return (old, true) }
         let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-        return (lines.filter { !$0.isEmpty }.joined(separator: ", "), text.last?.isNewline == true)
+        return (lines.filter { !$0.isEmpty }.joined(separator: ", "), false)
     }
 
     /// The field the Next key moves to from `field`: the next one in the order To, Cc, Bcc, Subject, Message that is in

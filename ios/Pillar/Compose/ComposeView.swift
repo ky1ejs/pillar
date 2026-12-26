@@ -729,9 +729,9 @@ struct ComposeView: View {
             // To wraps over lines (a vertical axis), where Return types a line break rather than submitting: take the
             // break out and move on, as Next does in the other fields. A line break inside the text, from a paste,
             // becomes a comma, so the addresses stay apart and the cursor stays.
-            .onChange(of: text.wrappedValue) {
+            .onChange(of: text.wrappedValue) { old, new in
                 guard field == .to else { return }
-                let edit = ComposeModel.recipientEdit(text.wrappedValue)
+                let edit = ComposeModel.recipientEdit(from: old, to: new)
                 guard edit.text != text.wrappedValue else { return }
                 text.wrappedValue = edit.text
                 if edit.submitted { moveToNextField(from: field) }

@@ -101,9 +101,14 @@ final class ComposeTests: XCTestCase {
         func focused(_ id: String) {
             XCTAssertTrue(field(app, id).holds(NSPredicate(format: "hasKeyboardFocus == true"), within: 5),
                           "\(id) has no focus")
+            XCTAssertTrue(id == "compose-body" || app.keyboards.buttons["Next"].exists
+                          || app.keyboards.buttons["next"].exists, "The return key in \(id) doesn't read next")
         }
         focused("compose-to")
-        app.typeText("ada@example.com\n")
+        app.typeText("ada@example.com")
+        field(app, "compose-to").coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: 40, dy: 0)).tap()
+        app.typeText("\n")
         focused("compose-subject")
         app.typeText("Lunch\n")
         focused("compose-body")
@@ -120,8 +125,6 @@ final class ComposeTests: XCTestCase {
         // The Cc/Bcc control only opens the rows; Next in To is what moves on to Cc.
         copyFieldsControl(app).tap()
         focused("compose-cc")
-        XCTAssertTrue(app.keyboards.buttons["Next"].exists || app.keyboards.buttons["next"].exists,
-                      "The return key doesn't read next")
         app.typeText("cleo@example.com\n")
         focused("compose-bcc")
         XCTAssertEqual(field(app, "compose-cc").value as? String, "cleo@example.com")
