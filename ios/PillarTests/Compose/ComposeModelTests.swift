@@ -2,6 +2,7 @@ import Foundation
 import PillarStore
 import PillarSync
 import Testing
+import UIKit
 @testable import Pillar
 
 /// The compose sheet's logic (`ComposeModel`) on the fake sender, and its draft (`DraftStore`). Made-up people on
@@ -391,7 +392,105 @@ struct ComposeModelTests {
         let forward = try self.model(prefilled: aliasReply(.forward))
         #expect(forward.openingField == .to)
         #expect(!forward.canSend, "A forward with no recipient can be sent")
-        #expect(try self.model().openingField == nil)
+        #expect(try self.model().openingField == .to, "A new mail opens in To")
+    }
+
+    /// PILLAR-204: Next goes to the next field that shows, for every combination of Cc, Bcc and the subject.
+    @Test func nextSkipsTheHiddenFields() {
+        typealias F = ComposeModel.Field
+        // (cc, bcc, subject shown) -> where Next goes from To, Cc, Bcc and Subject.
+        let cases: [(Bool, Bool, Bool, F, F, F, F)] = [
+            (true, true, true, .cc, .bcc, .subject, .body),
+            (true, true, false, .cc, .bcc, .body, .body),
+            (true, false, true, .cc, .subject, .subject, .body),
+            (true, false, false, .cc, .body, .body, .body),
+            (false, true, true, .bcc, .bcc, .subject, .body),
+            (false, true, false, .bcc, .bcc, .body, .body),
+            (false, false, true, .subject, .subject, .subject, .body),
+            (false, false, false, .body, .body, .body, .body),
+        ]
+        for (cc, bcc, subject, fromTo, fromCc, fromBcc, fromSubject) in cases {
+            var showing: Set<F> = [.to, .body]
+            if cc { showing.insert(.cc) }
+            if bcc { showing.insert(.bcc) }
+            if subject { showing.insert(.subject) }
+            #expect(ComposeModel.nextField(after: .to, showing: showing) == fromTo)
+            if cc { #expect(ComposeModel.nextField(after: .cc, showing: showing) == fromCc) }
+            if bcc { #expect(ComposeModel.nextField(after: .bcc, showing: showing) == fromBcc) }
+            if subject { #expect(ComposeModel.nextField(after: .subject, showing: showing) == fromSubject) }
+            #expect(ComposeModel.nextField(after: .body, showing: showing) == .body)
+        }
+    }
+
+    /// PILLAR-204: Return in To is the Next key and puts nothing in; a paste keeps its addresses apart.
+    @Test func aLoneLineBreakInToIsTheNextKey() {
+        #expect(ComposeModel.recipientInput("\n") == .next)
+        #expect(ComposeModel.recipientInput("\r\n") == .next)
+        #expect(ComposeModel.recipientInput("a") == .asTyped)
+        #expect(ComposeModel.recipientInput("ada@example.com, bruno@example.com") == .asTyped)
+        let pasted = ComposeModel.recipientInput("ada@example.com\nbruno@example.com\n cleo@example.com \n")
+        #expect(pasted == .insert("ada@example.com, bruno@example.com, cleo@example.com"))
+        #expect(ComposeModel.recipientInput("ada@example.com\n") == .insert("ada@example.com"))
+    }
+
+    /// PILLAR-204: on To's text view, Return leaves the text and its selection as they were and moves on, whatever
+    /// is selected; a pasted list goes in, in place of the selection, with commas between its lines. Other typing
+    /// goes to SwiftUI's delegate.
+    @Test func toHandlesReturnAndPasteAsTheyArrive() {
+        let textView = UITextView()
+        let swiftUI = RecordingTextViewDelegate()
+        textView.delegate = swiftUI
+        let handler = RecipientKeyHandler()
+        var returns = 0
+        handler.onReturn = { returns += 1 }
+        handler.attach(to: textView)
+        #expect(textView.delegate === handler)
+        textView.text = "ada@example.com"
+
+        // A double-tap selects the whole address; Return over it, as over a cursor mid-address, keeps it.
+        let whole = NSRange(location: 0, length: 15)
+        textView.selectedRange = whole
+        #expect(!handler.textView(textView, shouldChangeTextInRanges: [NSValue(range: whole)], replacementText: "\n"))
+        #expect(textView.text == "ada@example.com")
+        #expect(textView.selectedRange == whole)
+        let midAddress = [NSValue(range: NSRange(location: 4, length: 0))]
+        #expect(!handler.textView(textView, shouldChangeTextInRanges: midAddress, replacementText: "\n"))
+        #expect(textView.text == "ada@example.com")
+        #expect(returns == 2)
+
+        let end = [NSValue(range: NSRange(location: 15, length: 0))]
+        #expect(handler.textView(textView, shouldChangeTextInRanges: end, replacementText: ","))
+        #expect(swiftUI.asked == [","])
+
+        textView.selectedRange = NSRange(location: 15, length: 0)
+        #expect(!handler.textView(
+            textView, shouldChangeTextInRanges: end, replacementText: ", bruno@example.com\ncleo@example.com\n"))
+        #expect(textView.text == "ada@example.com, bruno@example.com, cleo@example.com")
+        #expect(ComposeModel.entries(textView.text) == ["ada@example.com", "bruno@example.com", "cleo@example.com"])
+        #expect(returns == 2)
+        #expect(swiftUI.changes > 0, "SwiftUI's delegate didn't hear of the paste")
+    }
+
+    /// PILLAR-204: a kept draft of a new mail opens with no field chosen, as before; a new mail opens in To.
+    @Test func aKeptDraftOfANewMailOpensWithNoFieldChosen() throws {
+        let store = try MailStore.inMemory()
+        let draft = Draft(id: UUID())
+        let model = ComposeModel(
+            store: store, sender: FakeMailSender(), drafts: DraftStore.temporary(), cache: FakeAttachmentCache(),
+            draft: draft)
+        #expect(model.openingField == nil)
+        #expect(try self.model().openingField == .to)
+    }
+
+    /// PILLAR-204: with Cc and Bcc closed, Next in To goes to the subject, and from there to the message.
+    @Test func nextFollowsTheRowsTheSheetShows() throws {
+        let model = try self.model()
+        #expect(model.nextField(after: .to) == .subject)
+        #expect(model.nextField(after: .subject) == .body)
+        model.toggleCopyFields()
+        #expect(model.nextField(after: .to) == .cc)
+        #expect(model.nextField(after: .cc) == .bcc)
+        #expect(model.nextField(after: .bcc) == .subject)
     }
 
     /// FR-22: a reply opened before the first send-as listing still goes from the alias once the listing lands.
@@ -776,5 +875,24 @@ struct ComposeModelTests {
         #expect(!model.isEditable && !model.showsCopyFields)
         #expect(model.isShown(.cc), "The filled Cc is hidden with no way to open it")
         #expect(!model.isShown(.bcc), "The empty Bcc shows")
+    }
+}
+
+/// Stands in for the delegate SwiftUI gives a text field's text view: it records what it was asked to let in, and
+/// each change.
+@MainActor
+private final class RecordingTextViewDelegate: NSObject, UITextViewDelegate {
+    var asked: [String] = []
+    var changes = 0
+
+    func textView(
+        _ textView: UITextView, shouldChangeTextInRanges ranges: [NSValue], replacementText text: String
+    ) -> Bool {
+        asked.append(text)
+        return true
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        changes += 1
     }
 }
