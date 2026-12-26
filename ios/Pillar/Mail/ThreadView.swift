@@ -174,8 +174,8 @@ struct ThreadView: View {
     }
 }
 
-/// A message's header: its sender's name, date, address and To and Cc lines, with the sender's avatar beside them.
-/// It is at the leading edge.
+/// A message's header: its sender's name, date, address and To and Cc lines, with the sender's avatar at the leading
+/// edge, beside them.
 struct MessageHeader: View {
     let message: Message
 
@@ -187,7 +187,7 @@ struct MessageHeader: View {
         }
     }
 
-    /// The header's text, as it was before it had an avatar.
+    /// The header's text, beside the avatar.
     var lines: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {

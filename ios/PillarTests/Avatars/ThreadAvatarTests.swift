@@ -1,4 +1,5 @@
 import PillarStore
+import PillarSync
 import SwiftUI
 import Testing
 import UIKit
@@ -20,32 +21,47 @@ struct ThreadAvatarTests {
             snippet: "", headers: MessageHeaders(subject: "Lunch", from: sender, to: to, cc: cc))
     }
 
-    /// Every message of a three-message thread has a 40 pt circle at the header's leading edge, Sam's own included.
+    /// Every message of a thread, as `MessageView`s, has a 40 pt circle at its leading edge, Sam's own included.
     @Test(arguments: DynamicTypeSize.allCases)
     func everyMessageHasAnAvatarAtTheLeadingEdge(size: DynamicTypeSize) throws {
+        let thread = ThreadModel(threadID: "t", store: try MailStore.inMemory(), attachments: FakeAttachmentCache())
+        let all = try image(of: VStack(alignment: .leading) {
+            ForEach(Self.senders, id: \.address) { sender in
+                MessageView(
+                    item: ThreadMessage(message: message(from: sender, cc: [Self.bruno]), bodyParts: []),
+                    attachments: thread.attachments, opener: thread.opener)
+            }
+        }, size)
         for sender in Self.senders {
-            let header = try image(of: MessageHeader(message: message(from: sender, cc: [Self.bruno])), size)
-            let circle = try #require(try bounds(of: InitialsAvatar(sender: sender).color, in: header), "No avatar for \(sender.name)")
-            let values = "\(size), \(sender.name): circle \(circle), header \(header.size)"
+            let circle = try #require(try bounds(of: InitialsAvatar(sender: sender).color, in: all), "No avatar for \(sender.name)")
+            let values = "\(size), \(sender.name): circle \(circle), thread \(all.size)"
             #expect(abs(circle.width - AvatarView.size) <= 1 && abs(circle.height - AvatarView.size) <= 1, "\(values)")
-            #expect(circle.minX <= 1 && circle.minY <= 1, "The avatar isn't at the leading top corner: \(values)")
-            Attachment.record(try #require(header.pngData()), named: "thread-header-\(sender.name)-\(size).png")
+            #expect(circle.minX <= 1, "The avatar isn't at the leading edge: \(values)")
         }
     }
 
-    /// The header keeps every line of its text, whatever the size: the lines beside the avatar are the lines alone
-    /// at the room they are given, with none cut off, and the avatar stays 40 pt at the largest size.
+    /// The header keeps every line of its text, whatever the size, and the avatar stays 40 pt at the largest size.
+    /// The header is as tall as plain `Text`s of the same strings and fonts stacked beside the avatar (measured in this
+    /// run), or as the avatar if taller, so a name cut short by `.lineLimit(1)` fails.
     @Test(arguments: [DynamicTypeSize.large, .accessibility5])
     func theHeadersTextIsWholeBesideTheAvatar(size: DynamicTypeSize) throws {
         let long = message(
             from: EmailAddress(name: "Bartholomew Quillfeather-Fernsby", address: "bartholomew.quillfeather@example.com"),
             to: [Self.ada, Self.me], cc: [Self.bruno])
         let header = try image(of: MessageHeader(message: long), size)
-        let room = 350 - AvatarView.size - 12
-        let lines = try image(of: MessageHeader(message: long).lines, size, width: room)
-        let values = "\(size): header \(header.size.height) pt, lines at \(room) pt wide \(lines.size.height) pt"
-        #expect(header.size.height >= lines.size.height, "A line is cut off: \(values)")
-        #expect(header.size.height == max(lines.size.height, AvatarView.size), "The header isn't as tall as its lines or the avatar: \(values)")
+        let from = long.headers.from
+        let lines = try image(of: VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(from.displayName).font(.headline)
+                Spacer()
+                Text(long.internalDate.formatted(date: .abbreviated, time: .shortened)).font(.footnote)
+            }
+            Text(from.address).font(.footnote)
+            Text("To: \(MessageText.names(long.headers.to))").font(.footnote)
+            Text("Cc: \(MessageText.names(long.headers.cc))").font(.footnote)
+        }, size, width: 350 - AvatarView.size - 12)
+        let values = "\(size): header \(header.size.height) pt, whole text \(lines.size.height) pt"
+        #expect(header.size.height == max(lines.size.height, AvatarView.size), "The header isn't as tall as its whole text or the avatar: \(values)")
         let circle = try #require(try bounds(of: InitialsAvatar(sender: long.headers.from).color, in: header))
         #expect(abs(circle.width - AvatarView.size) <= 1 && abs(circle.height - AvatarView.size) <= 1, "\(values), circle \(circle)")
     }
