@@ -22,6 +22,8 @@ import Synchronization
 ///   and archived by the time that sync replays history: the history's one record takes `INBOX` off it. So the
 ///   store holds it whole, with its body, out of the inbox, as a thread archived on another device after a sync
 ///   would be (FR-28, FR-29).
+/// - `long-address`: as `fixture`, but the default sending address is a verified alias 49 characters long, for the
+///   compose bar's truncation.
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
@@ -34,7 +36,7 @@ import Synchronization
 ///
 /// In every mode that answers, `threads.list` with a `q` is a search, matched simply: every word of it in a mail's
 /// subject, sender or text, ignoring case, over all mail but Trash and Spam, newest first. `threads.get` in metadata
-/// format leaves out the body parts.
+/// format leaves out the body parts, and `messages.get` with `metadataHeaders` answers with that header alone.
 ///
 /// In every mode that answers, `messages.send` takes a raw message: the server keeps its bytes (`received`) and
 /// serves it from then on as a sent mail, in the thread the send named or a new one, with a history record, so the
@@ -45,8 +47,12 @@ import Synchronization
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable, CaseIterable {
         case fixture, arriving, archived, held, empty, offline
+        case snoozeMutationHeld = "snooze-mutation-held"
+        case archiveRefusedOnce = "archive-refused-once"
         /// A verified custom address whose empty name inherits the primary send-as name.
         case inheritedSenderName = "inherited-sender-name"
+        /// The default sending address is a long verified alias.
+        case longAddress = "long-address"
         case scrolling
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
@@ -55,6 +61,9 @@ final class FakeGmailServer: Sendable {
         case apiDisabled = "api-disabled"
         case scopeInsufficient = "scope-insufficient"
     }
+
+    /// `long-address` mode's default sending address: 49 characters, made up on example.com.
+    static let longAddress = "samantha.tester.with.a.very.long.name@example.com"
 
     static let host = "gmail.fake.test"
     static let baseURL = URL(string: "https://\(host)/gmail/v1/users/me/")!
@@ -145,7 +154,18 @@ final class FakeGmailServer: Sendable {
         current.withLock { $0 }?.archivesAtFirstHistory.withLock { $0 }
     }
 
+    private let snoozeMutations = Mutex((arrived: 0, applied: 0))
+
+    static var snoozeMutationStatus: String {
+        current.withLock { server in
+            server?.snoozeMutations.withLock { "snoozes=\($0.arrived)/\($0.applied)" } ?? ""
+        }
+    }
+
     fileprivate func record(_ path: String) {
+        if mode == .snoozeMutationHeld, path.hasSuffix("/modify") {
+            snoozeMutations.withLock { $0.arrived += 1 }
+        }
         if path == "messages/batchModify" { archiveAttempts.withLock { $0 += 1 } }
         if path == "history" {
             archivesAtFirstHistory.withLock { ids in
@@ -185,6 +205,8 @@ final class FakeGmailServer: Sendable {
         var messageID: String?
         /// The `References` header's value, if it has one.
         var references: String?
+        /// The `Authentication-Results` header's value as Gmail adds it on receipt, if it has one.
+        var authenticationResults: String?
 
         /// Gmail's snippets are text, with entities escaped.
         var snippet: String {
@@ -221,8 +243,10 @@ final class FakeGmailServer: Sendable {
              labels: ["INBOX", "UNREAD"],
              html: "<div><p>Count me in.</p><p>I&#39;ll book a table for <b>three</b> at 12:15.</p></div>"),
         // An HTML newsletter (FR-25, FR-26): its tracking pixel, declared 1 by 1, and its remote stylesheet must
-        // never load, and its script must never run, so the thread reads the same with or without them.
-        Mail(id: "m-news-1", thread: "t-news", minutesAgo: 60 * 5, from: "Hollow Lane Gazette <news@example.com>",
+        // never load, and its script must never run, so the thread reads the same with or without them. Gmail verified
+        // this company sender (decision 0099); the receipt's fails, and the garden club's carries no result.
+        Mail(id: "m-news-1", thread: "t-news", minutesAgo: 60 * 5,
+             from: "Hollow Lane Gazette <news@gazette.example.com>",
              to: "sam@example.com", subject: "This week on Hollow Lane",
              labels: ["INBOX"],
              html: """
@@ -242,7 +266,13 @@ final class FakeGmailServer: Sendable {
                  """,
              attachments: [Attachment(
                 partID: "2", id: "att-news-logo", mimeType: "image/png", filename: "logo.png", bytes: logo,
-                contentID: "logo.hollow-lane@example.com")]),
+                contentID: "logo.hollow-lane@example.com")],
+             authenticationResults: """
+                 mx.google.com; dkim=pass header.i=@gazette.example.com header.s=s1 header.b=AbCdEf12; \
+                 spf=pass (google.com: domain of news@gazette.example.com designates 192.0.2.1 as permitted sender) \
+                 smtp.mailfrom=news@gazette.example.com; \
+                 dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=gazette.example.com
+                 """),
         // Sent to the alias, with a thread before it: a reply goes from the alias (FR-22) and carries this mail's
         // `References` with its `Message-ID` after them.
         Mail(id: "m-alias-1", thread: "t-alias", minutesAgo: 60 * 3, from: "Ada Fernsby <ada@example.com>",
@@ -250,11 +280,11 @@ final class FakeGmailServer: Sendable {
              subject: "Plans for the spring fair", labels: ["INBOX"],
              plain: "Could you send me the stall list by Thursday?\nThe hall needs it a week ahead.\n\nAda",
              references: "<plans-0@mail.example.com>"),
-        Mail(id: "m-garden-1", thread: "t-garden", minutesAgo: 60 * 26, from: "Cleo Marsh <cleo@example.com>",
+        Mail(id: "m-garden-1", thread: "t-garden", minutesAgo: 60 * 26, from: "Cleo Marsh <cleo@garden.example.com>",
              to: "Garden Club <garden@example.com>", subject: "Garden club minutes",
              labels: ["INBOX"],
              plain: "Minutes from Tuesday: the tulip bulbs arrive next week, and the shed key is with Dev."),
-        Mail(id: "m-receipt-1", thread: "t-receipt", minutesAgo: 60 * 24 * 9, from: "Billing <billing@example.com>",
+        Mail(id: "m-receipt-1", thread: "t-receipt", minutesAgo: 60 * 24 * 9, from: "Billing <billing@shop.example.com>",
              to: "sam@example.com", subject: "Your receipt for December",
              labels: ["INBOX", "UNREAD"],
              plain: "Thanks for your order. Total: $18.00. This is a made-up receipt.",
@@ -265,7 +295,11 @@ final class FakeGmailServer: Sendable {
                 // An image the plain text body can't show inline, so it is listed and opens in Quick Look.
                 Attachment(
                     partID: "2", id: "att-receipt-2", mimeType: "image/png", filename: "voucher.png", bytes: logo),
-             ]),
+             ],
+             authenticationResults: """
+                 mx.google.com; spf=softfail smtp.mailfrom=billing@shop.example.com; \
+                 dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=shop.example.com
+                 """),
         // Archived before the app was installed: never in the inbox, so no sync stores it (FR-29).
         Mail(id: "m-pottery-1", thread: "t-pottery", minutesAgo: 60 * 24 * 40, from: "Mara Lind <mara@example.com>",
              to: "Sam Tester <sam@example.com>", subject: "Pottery class moves to Thursday", labels: [],
@@ -301,7 +335,12 @@ final class FakeGmailServer: Sendable {
     }
 
     private var hasArrived: Bool {
-        (mode == .arrivingHeld || mode == .reorderingHeld) || (mode == .arriving && historyCalls.withLock { $0 } > 1)
+        switch mode {
+        case .archiveRefusedOnce: archivedMessageIDs.withLock { $0.contains("m-lunch-2") }
+        case .arrivingHeld, .reorderingHeld: true
+        case .arriving: historyCalls.withLock { $0 } > 1
+        default: false
+        }
     }
 
     private var mail: [Mail] {
@@ -317,13 +356,13 @@ final class FakeGmailServer: Sendable {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
         case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
-        case .fixture, .inheritedSenderName, .held, .historyFailureHeld: return Self.mailbox + sentMail
+        case .fixture, .inheritedSenderName, .longAddress, .held, .historyFailureHeld, .snoozeMutationHeld: return Self.mailbox + sentMail
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }
             return Self.mailbox + [trip] + sentMail
-        case .arriving, .arrivingHeld: return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
+        case .arriving, .arrivingHeld, .archiveRefusedOnce: return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
         case .reorderingHeld: return Self.mailbox + [Self.arrival, Self.reply] + sentMail
         }
     }
@@ -362,6 +401,7 @@ final class FakeGmailServer: Sendable {
         if mode == .arriving, path == "history" { historyCalls.withLock { $0 += 1 } }
         let holds = switch mode {
         case .held: true
+        case .snoozeMutationHeld: path.hasSuffix("/modify")
         case .arrivingHeld, .reorderingHeld, .historyFailureHeld: path == "history"
         default: false
         }
@@ -378,6 +418,7 @@ final class FakeGmailServer: Sendable {
         // in the inbox and the replay takes it out.
         if mode == .archived, path == "history" { tripArchived.withLock { $0 = true } }
         let sentCount = sent.withLock { $0.count }
+        let hasArrived = self.hasArrived
         let historyID = sentCount > 0 ? String(Self.sentHistoryID(sentCount))
             : hasArrived || tripArchived.withLock({ $0 }) ? "2001" : "2000"
         switch path {
@@ -387,16 +428,26 @@ final class FakeGmailServer: Sendable {
             let system = ["INBOX", "UNREAD", "SENT", "TRASH", "SPAM", "DRAFT"].map {
                 ["id": $0, "name": $0, "type": "system"]
             }
-            return ["labels": system + [["id": "Label_1", "name": "Follow Up", "type": "user"]]]
+            var labels = system + [["id": "Label_1", "name": "Follow Up", "type": "user"]]
+            if hasSnoozedLabel.withLock({ $0 }) {
+                labels.append(["id": "Label_snoozed", "name": "Snoozed", "type": "user"])
+            }
+            return ["labels": labels]
         case "settings/sendAs":
             // A primary address, an accepted alias and a pending one: the picker lists the first two only.
-            return ["sendAs": [
-                ["sendAsEmail": "sam@example.com", "displayName": "Sam Tester", "isPrimary": true, "isDefault": true],
+            var addresses: [[String: Any]] = [
+                ["sendAsEmail": "sam@example.com", "displayName": "Sam Tester", "isPrimary": true,
+                 "isDefault": mode != .longAddress],
                 ["sendAsEmail": "sam.alias@example.com", "displayName": mode == .inheritedSenderName ? "" : "Sam at Work", "isDefault": false,
                  "verificationStatus": "accepted"],
                 ["sendAsEmail": "sam.pending@example.com", "displayName": "Sam Pending", "isDefault": false,
                  "verificationStatus": "pending"],
-            ] as [[String: Any]]]
+            ]
+            if mode == .longAddress {
+                addresses.append(["sendAsEmail": Self.longAddress, "displayName": "Sam Long", "isDefault": true,
+                                  "verificationStatus": "accepted"])
+            }
+            return ["sendAs": addresses]
         case "threads" where query["q"] != nil:
             let words = (query["q"] ?? "").lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
             var ids: [String] = []
@@ -475,7 +526,13 @@ final class FakeGmailServer: Sendable {
                 return messages.isEmpty ? nil : ["id": parts[1], "messages": messages]
             }
             if parts[0] == "messages" {
-                return mail.first { $0.id == parts[1] }.map(json)
+                guard var message = mail.first(where: { $0.id == parts[1] }).map(json) else { return nil }
+                if let wanted = query["metadataHeaders"], var payload = message["payload"] as? [String: Any] {
+                    payload["parts"] = nil
+                    payload["headers"] = (payload["headers"] as? [[String: String]] ?? []).filter { $0["name"] == wanted }
+                    message["payload"] = payload
+                }
+                return message
             }
             return nil
         }
@@ -483,6 +540,9 @@ final class FakeGmailServer: Sendable {
 
     /// Remembers which fixture messages an accepted archive removed from Inbox.
     fileprivate func batchModify(_ body: Data?) -> (Int, Any) {
+        if mode == .archiveRefusedOnce, archiveAttempts.withLock({ $0 }) == 1 {
+            return (400, ["error": ["code": 400]])
+        }
         guard let body, let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let ids = request["ids"] as? [String],
               let removals = request["removeLabelIds"] as? [String],
@@ -498,6 +558,32 @@ final class FakeGmailServer: Sendable {
             }
         }
         return (204, [:] as [String: String])
+    }
+
+    private let hasSnoozedLabel = Mutex(false)
+
+    fileprivate func createSnoozedLabel(_ body: Data?) -> (Int, Any) {
+        guard let body, let request = try? JSONDecoder().decode([String: String].self, from: body),
+              request["name"] == "Snoozed" else { return (400, ["error": ["code": 400]]) }
+        return hasSnoozedLabel.withLock { created in
+            guard !created else { return (409, ["error": ["code": 409]]) }
+            created = true
+            return (200, ["id": "Label_snoozed", "name": "Snoozed", "type": "user"])
+        }
+    }
+
+    fileprivate func modifyThread(_ path: String, _ body: Data?) -> (Int, Any) {
+        let parts = path.split(separator: "/")
+        guard parts.count == 3 else { return (404, ["error": ["code": 404]]) }
+        let messages = fixtureMail.filter { $0.thread == parts[1] }
+        guard !messages.isEmpty else { return (404, ["error": ["code": 404]]) }
+        guard let body, var labels = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            return (400, ["error": ["code": 400]])
+        }
+        labels["ids"] = messages.map(\.id)
+        let result = batchModify(try? JSONSerialization.data(withJSONObject: labels))
+        if mode == .snoozeMutationHeld, result.0 == 204 { snoozeMutations.withLock { $0.applied += 1 } }
+        return result
     }
 
     fileprivate func trash(_ path: String) -> (Int, Any) {
@@ -548,6 +634,9 @@ final class FakeGmailServer: Sendable {
         var headers = [["name": "From", "value": mail.from], ["name": "To", "value": mail.to],
                        ["name": "Subject", "value": mail.subject],
                        ["name": "Message-ID", "value": messageIDHeader(mail)]]
+        if let results = mail.authenticationResults {
+            headers.insert(["name": "Authentication-Results", "value": results], at: 0)
+        }
         if let cc = mail.cc { headers.append(["name": "Cc", "value": cc]) }
         if let references = mail.references { headers.append(["name": "References", "value": references]) }
         func part(_ id: String, _ type: String, _ text: String) -> [String: Any] {
@@ -672,6 +761,10 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             }
             let (status, answer): (Int, Any) = if let refusal = server.refusal {
                 (403, refusal)
+            } else if isPost, path == "labels" {
+                server.createSnoozedLabel(requestBody)
+            } else if isPost, path.hasPrefix("threads/"), path.hasSuffix("/modify") {
+                server.modifyThread(path, requestBody)
             } else if isPost, path == "messages/batchModify" {
                 server.batchModify(requestBody)
             } else if isPost, path.hasPrefix("messages/"), path.hasSuffix("/trash") {

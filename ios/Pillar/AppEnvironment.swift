@@ -19,6 +19,9 @@ enum AppEnvironment {
     /// `--pillar-ui-tests` beside them lets UI tests switch between these in the running app (`UITestScenarios`).
     static let fakeAuthArgument = "--pillar-fake-auth="
     static let fakeServiceArgument = "--pillar-fake-service="
+    /// Launch-only switch for the fake scheduler, independent of the auth and Gmail fixture modes.
+
+    static let fakeSnoozeUnreachableArgument = "--pillar-fake-snooze-unreachable"
     /// Debug builds only: `--pillar-fake-gmail=<mode>` syncs from `FakeGmailServer` (see its modes). A launch on
     /// fake auth uses its `fixture` mode unless this names another, so no test reaches Gmail. Fake launches keep
     /// their store in a file of their own, emptied at launch unless `--pillar-keep-store` is passed.
@@ -77,7 +80,7 @@ enum AppEnvironment {
 
     /// Builds the mail store and its sync, on the real Gmail or, in Debug builds, on `FakeGmailServer`.
     static func makeMail(
-        arguments: [String], environment: [String: String], session: AppSession
+        arguments: [String], info: [String: Any], environment: [String: String], session: AppSession
     ) -> MailModel {
         let accountID: @MainActor @Sendable () -> String? = { session.auth.mailAccountID }
         #if DEBUG
@@ -86,23 +89,28 @@ enum AppEnvironment {
         if fakeMode != nil {
             let fakeSession = FakeGmailServer.start(isTestHost(environment) ? .offline : fakeGmailMode(in: arguments))
             let client = GmailClient(tokens: session, baseURL: FakeGmailServer.baseURL, session: fakeSession)
+            let snoozeService = FakeMailServiceClient(
+                snoozeUnreachable: arguments.contains(fakeSnoozeUnreachableArgument))
             if isTestHost(environment) {
                 let store = try! MailStore.inMemory()
                 let draft = FileManager.default.temporaryDirectory.appending(path: "PillarTestHost-\(UUID()).json")
-                return MailModel(store: store, syncer: SyncEngine(client: client, store: store, accountID: accountID),
+                let syncer = SyncEngine(client: client, store: store, accountID: accountID, snoozeService: snoozeService)
+                return MailModel(store: store, syncer: syncer,
                                  attachments: FakeAttachmentCache(),
-                                 sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draft))
+                                 sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draft))
             }
             // The draft is kept and emptied with the fake store: a relaunch with `--pillar-keep-store` finds it too.
             let folder = fakeFolder(keep: arguments.contains(keepStoreArgument))
             return mail(storeURL: folder?.appending(path: "Mail.sqlite"), client: client, accountID: accountID,
                         attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory),
-                        draftURL: folder?.appending(path: "Draft.json"))
+                        draftURL: folder?.appending(path: "Draft.json"), snoozeService: snoozeService)
         }
         #endif
+        let snoozeService = try? AppConfig.load(from: info).get()
         return mail(
             storeURL: try? MailStore.defaultURL(), client: GmailClient(tokens: session), accountID: accountID,
-            draftURL: try? DraftStore.defaultURL())
+            draftURL: try? DraftStore.defaultURL(),
+            snoozeService: snoozeService.map { HTTPMailServiceClient(baseURL: $0.serviceBaseURL) })
     }
 
     /// The mail service the app registers its push token with: the real one for a configured build, a fake on fakes,
@@ -122,7 +130,7 @@ enum AppEnvironment {
     /// `attachmentsFolder`: where the part bytes go, or nil for `Application Support/Pillar/Attachments`.
     static func mail(
         storeURL: URL?, client: GmailClient, accountID: @escaping @MainActor @Sendable () -> String? = { nil },
-        attachmentsFolder: URL? = nil, draftURL: URL?
+        attachmentsFolder: URL? = nil, draftURL: URL?, snoozeService: (any SnoozeService)? = nil
     ) -> MailModel {
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
         // A store that can't be opened leaves the app working from memory until the next launch.
@@ -142,15 +150,24 @@ enum AppEnvironment {
         Task.detached(priority: .utility) {
             do { try await store.fillSearchIndex() } catch { log.error("couldn't fill the search index: \(error)") }
         }
+        // Likewise the recipient index for compose's suggestions (decision 0093), which answers from what is filled so
+        // far meanwhile.
+        Task.detached(priority: .utility) {
+            do { try await store.fillRecipientIndex() } catch {
+                log.error("couldn't fill the recipient index: \(error)")
+            }
+        }
         // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system
         // empties the temporary one.
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
         // The sync fetches inbox mail's inline images ahead into the same cache the thread view reads, so a message
         // opened while its image is on the way joins that fetch (decision 0071).
+        let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID,
+                                snoozeService: snoozeService)
         return MailModel(
-            store: store, syncer: SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID),
+            store: store, syncer: syncer,
             attachments: attachments,
-            sender: MailSenders.gmail(client: client, store: store), drafts: DraftStore(url: draftURL),
+            sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draftURL),
             gmailSearch: GmailThreadSearch(client: client, store: store),
             threadFetcher: ThreadFetcher(client: client, store: store),
             remoteImageCache: (attachmentsFolder?.deletingLastPathComponent().appending(path: "RemoteImages")

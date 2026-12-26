@@ -33,10 +33,10 @@ packages:
   OpenAPIURLSession:
     url: https://github.com/apple/swift-openapi-urlsession
     exactVersion: 1.4.0
-  # Bug reports from the app (decision 0023). A static library, so nothing to embed. Pinned to an exact release.
+  # Bug reports from the app (decision 0091). A static library, so nothing to embed. Pinned to an exact release.
   Bugger:
     url: https://github.com/ky1ejs/Bugger
-    exactVersion: 2.0.0
+    exactVersion: 2.1.0
 
 settings:
   base:

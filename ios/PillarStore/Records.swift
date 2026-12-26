@@ -40,6 +40,8 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
     var rfc822MessageID: String?
     var inReplyTo: String?
     var references: String?
+    /// A `DMARCVerdict`; nil when Gmail's header was never read for the message.
+    var dmarcVerdict: String?
 
     init(_ message: Message) throws {
         id = message.id
@@ -55,6 +57,7 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
         rfc822MessageID = message.headers.rfc822MessageID
         inReplyTo = message.headers.inReplyTo
         references = message.headers.references
+        dmarcVerdict = message.dmarcVerdict.rawValue
     }
 
     init(row: Row) throws {
@@ -71,6 +74,7 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
         rfc822MessageID = row["rfc822MessageId"]
         inReplyTo = row["inReplyTo"]
         references = row["referencesHeader"]
+        dmarcVerdict = row["dmarcVerdict"]
     }
 
     func encode(to container: inout PersistenceContainer) throws {
@@ -87,6 +91,7 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
         container["rfc822MessageId"] = rfc822MessageID
         container["inReplyTo"] = inReplyTo
         container["referencesHeader"] = references
+        container["dmarcVerdict"] = dmarcVerdict
     }
 
     func message(labelIDs: Set<String>) throws -> Message {
@@ -105,20 +110,31 @@ struct MessageRecord: FetchableRecord, PersistableRecord {
                 rfc822MessageID: rfc822MessageID,
                 inReplyTo: inReplyTo,
                 references: references
-            )
+            ),
+            dmarcVerdict: dmarcVerdict.flatMap(DMARCVerdict.init(rawValue:)) ?? .unknown
         )
     }
 }
 
 extension InboxThread: FetchableRecord {
-    public init(row: Row) {
+    public init(row: Row) throws {
         id = row["id"]
         subject = row["subject"]
         snippet = row["snippet"]
         senderNames = ThreadSummary.splitSenderNames(row["senderNames"])
         lastMessageDate = Date(millisecondsSince1970: row["lastMessageDate"])
         messageCount = row["messageCount"]
+        let ids: String = row["visibleMessageIDs"]
+        visibleMessageIDs = try JSONDecoder().decode(Set<String>.self, from: Data(ids.utf8))
         isUnread = row["isUnread"]
+    }
+
+    /// Reads the scope in the same database snapshot as the summary. Bind the hidden label IDs.
+    static func visibleMessageIDsSQL(thread: String) -> String {
+        """
+        (SELECT json_group_array(shown.id) FROM \(Schema.Table.message) shown
+         WHERE shown.threadId = \(thread).id AND \(ThreadSummary.shownMessageCondition(alias: "shown"))) AS visibleMessageIDs
+        """
     }
 
     /// The inbox list query: threads with a message labelled `INBOX`, newest message first.
@@ -127,7 +143,8 @@ extension InboxThread: FetchableRecord {
     /// `WHERE isInInbox` scans every thread, archived ones too. With the comparison, SQLite walks
     /// `thread_on_isInInbox_lastMessageDate_id` backwards and needs no sort. A test asserts that plan.
     static let inboxSQL = """
-        SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread
+        SELECT id, subject, snippet, senderNames, lastMessageDate, messageCount, isUnread,
+               \(visibleMessageIDsSQL(thread: "thread"))
         FROM thread
         WHERE isInInbox = 1
         ORDER BY lastMessageDate DESC, id DESC
@@ -135,7 +152,7 @@ extension InboxThread: FetchableRecord {
 
     /// The inbox list. `MailStore.inbox` observes this query.
     static func fetchInbox(_ db: Database) throws -> [InboxThread] {
-        try InboxThread.fetchAll(db, sql: inboxSQL)
+        try InboxThread.fetchAll(db, sql: inboxSQL, arguments: StatementArguments(ThreadSummary.hiddenLabelIDs))
     }
 }
 

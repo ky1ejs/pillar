@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ky1ejs/Bugger",
       "state" : {
-        "revision" : "5353631396f1a8b39efe00028cf11e5101b1307c",
-        "version" : "2.0.0"
+        "revision" : "0cd28d1fb9c84bf8b2f189eb1db357ffdbda3c57",
+        "version" : "2.1.0"
       }
     },
     {

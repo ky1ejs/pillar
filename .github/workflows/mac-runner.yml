@@ -1,7 +1,7 @@
 name: Mac runner
 
 # Chooses where Pillar's macOS jobs run: the Mac Studio's CI slots, on the label pillar-mac, or GitHub's xcode-27
-# runner (decision 0050). CI's test-ios and dead-code.yml's dead-code-ios call it and run on its runs-on output, so
+# runner (decision 0050). ci.yml calls it once, and its test-ios and dead-code-ios run on the runs-on output, so
 # the Studio's label is written here and nowhere else.
 #
 # The runner job is the "choose a runner" job of ky1ejs/homelab's mac/ci/workflow-template.yml, copied at

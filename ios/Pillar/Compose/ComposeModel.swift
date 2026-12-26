@@ -14,8 +14,6 @@ import UniformTypeIdentifiers
 /// A forward starts with the original's attachments, as parts of the stored message. Their bytes are fetched
 /// through the attachment cache when Send is tapped, each row showing its progress, and kept beside the draft from
 /// then on (decision 0067).
-///
-/// A send still needs a connection while reconnect replay is being built (decision 0081).
 @Observable @MainActor
 final class ComposeModel: Identifiable {
     enum Status: Equatable {
@@ -28,6 +26,8 @@ final class ComposeModel: Identifiable {
         /// A send's outcome is unknown, or the app was killed while one was out: Gmail may have the mail, so this draft
         /// is never sent again.
         case unconfirmed
+        /// The immutable message is stored for automatic delivery on reconnect.
+        case queued
         /// Sent, but Gmail used another From than the one picked (FR-23). The sheet stays to say so.
         case sentFromAnother(String)
         /// Sent, From as picked. The sheet closes.
@@ -88,9 +88,9 @@ final class ComposeModel: Identifiable {
     /// Where a forward's original attachments are fetched from.
     @ObservationIgnored private let cache: any AttachmentCaching
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
-    /// A reply, forward or `mailto:` link's mail as it was filled in, before any change: it isn't worth keeping or asking about.
-    /// Nil for a blank new mail and a kept draft, and from the first send on: a draft a send was tried with is kept, and
-    /// Cancel asks about it, even with nothing changed (PILLAR-D45, A).
+    /// A reply, forward or `mailto:` link's mail as it was filled in, before any change: it isn't worth keeping or
+    /// asking about. Nil for a blank new mail and a kept draft, and from the first send on: a draft a send was tried
+    /// with is kept, and Cancel asks about it, even with nothing changed (PILLAR-D45, A).
     @ObservationIgnored private var untouched: Draft?
     /// Picks the From when the listed addresses no longer hold the one picked, or first arrive: a reply's own rule
     /// (`ReplyRules.from`), so a reply opened before the first send-as listing still goes from the alias it was
@@ -126,8 +126,9 @@ final class ComposeModel: Identifiable {
         body = draft.body
         attachments = draft.attachments
         switch try? store.outgoingOutcome(draftID: draft.id) {
-        case .delivered: status = .sent
+        case .delivered, .deliveredFromAnother: status = .sent
         case .refused: status = .editing
+        case .queued, .replayRefused: status = .queued
         case .pending: status = .unconfirmed
         case nil: status = draft.unconfirmed ? .unconfirmed : .editing
         }
@@ -149,16 +150,6 @@ final class ComposeModel: Identifiable {
         isOpening = false
     }
 
-    /// The sheet's title.
-    var title: String {
-        switch kind {
-        case nil: "New Mail"
-        case .reply: "Reply"
-        case .replyAll: "Reply All"
-        case .forward: "Forward"
-        }
-    }
-
     /// Where the cursor starts: a reply's body, at its start above the quote; a forward's To. A new mail opens with
     /// no field chosen.
     var openingField: Field? {
@@ -177,7 +168,17 @@ final class ComposeModel: Identifiable {
         }
     }
 
-    /// How an address shows in the From row: `Name <address>`, or the address alone.
+    /// What the bar shows for the sending address, and what VoiceOver reads as its value: the picked address, the only
+    /// one, or that there is none.
+    var fromText: String {
+        switch fromChoice {
+        case .none: "No address yet"
+        case .single(let address): address.address
+        case .menu: from ?? ""
+        }
+    }
+
+    /// How an address shows in the From menu: `Name <address>`, or the address alone.
     static func label(_ address: SendAsAddress) -> String {
         let name = address.displayName.trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? address.address : "\(name) <\(address.address)>"
@@ -195,6 +196,117 @@ final class ComposeModel: Identifiable {
         entries(text).filter { !OutgoingMail.isValidAddress($0) }
     }
 
+    // MARK: Cc and Bcc
+
+    /// Whether the Cc and Bcc rows are open, from the Cc/Bcc control. Not kept in the draft: a draft, reply or forward
+    /// always opens with them closed, and the control says what they hold (`copyIndicator`).
+    private(set) var showsCopyFields = false
+
+    /// The field with the cursor, as the sheet last reported it to `focusMoved(to:)`.
+    private(set) var focused: Field?
+
+    /// Whether the sheet shows `field`'s row. To and the message always show, and so does the subject, except that a
+    /// reply's hides while To is collapsed (`showsSubjectWithoutCursor`). A row with the cursor always shows,
+    /// whatever the Cc/Bcc control says, so it never disappears from under the cursor. Otherwise `staysWithoutCursor(_:)`
+    /// says.
+    func isShown(_ field: Field) -> Bool {
+        field == focused || staysWithoutCursor(field)
+    }
+
+    /// Whether `field`'s row shows once the cursor is elsewhere. A reply's subject shows only with To expanded. Cc and Bcc show while they are open, and a field
+    /// with an entry that isn't an address shows whatever the control says, so its "Not an address" line is never
+    /// hidden. While the fields can't change (`isEditable`), the control can't be tapped either, so a filled Cc or
+    /// Bcc shows, read-only, and the reader can see who the mail went to. The Cc/Bcc control moves the cursor out of a
+    /// row this is false for as it closes them.
+    func staysWithoutCursor(_ field: Field) -> Bool {
+        switch field {
+        case .to, .body: true
+        case .subject: showsSubjectWithoutCursor
+        case .cc: showsCopyFields || !Self.invalidEntries(cc).isEmpty || (!isEditable && !Self.entries(cc).isEmpty)
+        case .bcc: showsCopyFields || !Self.invalidEntries(bcc).isEmpty || (!isEditable && !Self.entries(bcc).isEmpty)
+        }
+    }
+
+    // MARK: The To summary and a reply's subject
+
+    /// Where the summary finds the name the app knows for an address, or nil for none. One lookup function, which a
+    /// later task feeds from stored mail (PILLAR-208): until then every address shows as itself.
+    @ObservationIgnored var knownName: (String) -> String? = { _ in nil }
+
+    /// Whether the sheet has expanded To from its summary, by a tap on it. Kept until the cursor leaves the
+    /// recipient fields (`focusMoved(to:)`).
+    private(set) var expandsTo = false
+
+    /// The To row's summary while To isn't being edited: the first recipient, by its known name or else its address,
+    /// then "+N" for the N others, as "Maya Chen +3". Empty for no recipient.
+    var toSummary: String { Self.summary(of: to, name: knownName) }
+
+    /// The summary of a recipient field's text, with `name` giving the name known for an address.
+    static func summary(of text: String, name: (String) -> String?) -> String {
+        let all = entries(text)
+        guard let first = all.first else { return "" }
+        let shown = name(first).map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 } ?? first
+        return all.count > 1 ? "\(shown) +\(all.count - 1)" : shown
+    }
+
+    /// Every address in To, which VoiceOver reads as the collapsed row's value.
+    var toAddresses: String { Self.entries(to).joined(separator: ", ") }
+
+    /// Whether To shows as its summary rather than its field: it has a recipient, every entry is an address, and the
+    /// cursor is in no recipient field and the reader hasn't tapped the summary. A To with an entry that isn't an
+    /// address stays expanded, with its error line, and so does one the mail can no longer change for good. A send
+    /// under way (`.sending`) keeps the collapse, so the rows don't jump as it goes out.
+    var toIsCollapsed: Bool {
+        guard !mailIsFixed, !expandsTo, !Self.entries(to).isEmpty, Self.invalidEntries(to).isEmpty else { return false }
+        return focused != .to && focused != .cc && focused != .bcc
+    }
+
+    /// Whether the mail can no longer change for good: closed, or sent or possibly sent. Not while a send is out,
+    /// which may still fail and give the fields back.
+    private var mailIsFixed: Bool {
+        if isClosed { return true }
+        return switch status {
+        case .unconfirmed, .queued, .sentFromAnother, .sent: true
+        case .editing, .failed, .sending: false
+        }
+    }
+
+    /// The summary's tap: expands To into its field, with every address in full.
+    func expandTo() {
+        expandsTo = true
+    }
+
+    /// Whether the subject row shows once the cursor is elsewhere. A new mail and a forward always show it. A reply
+    /// opens with it collapsed, and it shows with To expanded.
+    private var showsSubjectWithoutCursor: Bool {
+        switch kind {
+        case .reply, .replyAll: !toIsCollapsed
+        case .forward, nil: true
+        }
+    }
+
+    /// What the Cc/Bcc control reads, and VoiceOver with it: "Cc/Bcc" while both are empty, otherwise which of them
+    /// hold addresses and how many, such as "Cc 2" or "Cc 1, Bcc 1".
+    var copyIndicator: String {
+        let counts = [("Cc", Self.entries(cc).count), ("Bcc", Self.entries(bcc).count)].filter { $0.1 > 0 }
+        return counts.isEmpty ? "Cc/Bcc" : counts.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+    }
+
+    /// The Cc/Bcc control's tap: opens the Cc and Bcc rows, or closes them.
+    func toggleCopyFields() {
+        showsCopyFields.toggle()
+    }
+
+    /// The cursor moved to `field`, or out of every field: the Cc and Bcc rows close again once both are empty and
+    /// neither has the cursor. The row the cursor leaves hides then if `staysWithoutCursor(_:)` is false for it.
+    func focusMoved(to field: Field?) {
+        focused = field
+        if field != .to, field != .cc, field != .bcc { expandsTo = false }
+        guard showsCopyFields, field != .cc, field != .bcc, Self.entries(cc).isEmpty, Self.entries(bcc).isEmpty
+        else { return }
+        showsCopyFields = false
+    }
+
     /// Whether the mail has anything written in it worth keeping: a reply or forward as it opened has not.
     var hasContent: Bool { !currentDraft.isEmpty && currentDraft != untouched }
 
@@ -204,13 +316,19 @@ final class ComposeModel: Identifiable {
     /// What the keep-or-discard dialog says while a photo loads, as Keep Draft stops the load.
     var keepDraftNote: String? { loadingPhotos.isEmpty ? nil : "A photo is still loading and won't be kept." }
 
+    var isSentFromAnother: Bool {
+        if case .sentFromAnother = status { return true }
+        return false
+    }
+
     var isSending: Bool { status == .sending }
 
-    /// Whether the sheet can close for a `mailto:` link with nothing lost: what is written is already the kept draft.
-    /// Not during a send or a photo's load, nor while the sheet says which address a sent mail went from.
+    /// Whether the sheet can close for a `mailto:` link with nothing lost: what is written is already the kept
+    /// draft, or queued. Not during a send or a photo's load, nor while the sheet says which address a sent mail went
+    /// from.
     var canStepAside: Bool {
         switch status {
-        case .editing, .failed, .unconfirmed: loadingPhotos.isEmpty
+        case .editing, .failed, .unconfirmed, .queued: loadingPhotos.isEmpty
         case .sending, .sentFromAnother, .sent: false
         }
     }
@@ -220,7 +338,7 @@ final class ComposeModel: Identifiable {
         guard !isClosed else { return false }
         return switch status {
         case .editing, .failed: true
-        case .sending, .unconfirmed, .sentFromAnother, .sent: false
+        case .sending, .unconfirmed, .queued, .sentFromAnother, .sent: false
         }
     }
 
@@ -236,6 +354,7 @@ final class ComposeModel: Identifiable {
         case .editing, .sending, .sent: nil
         case .failed(let message): message
         case .unconfirmed: Self.message(for: .unconfirmed)
+        case .queued: "Mail queued. Pillar will send it when Gmail is reachable."
         case .sentFromAnother(let message): message
         }
     }
@@ -369,6 +488,34 @@ final class ComposeModel: Identifiable {
         }
     }
 
+    /// What VoiceOver reads for an attachment's preview: its name, its size, and how its fetch is going, if it is.
+    func accessibilityLabel(of attachment: DraftAttachment) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file)
+        let state: String? = switch attachmentStates[attachment.id] {
+        case nil: nil
+        case .fetching: "downloading"
+        case .needsConnection: "needs a connection to download"
+        case .failed: "couldn't be downloaded"
+        }
+        return ([attachment.filename, size] + (state.map { [$0] } ?? [])).joined(separator: ", ")
+    }
+
+    /// What VoiceOver reads for a photo's preview while its bytes load.
+    static let loadingPhotoLabel = "Photo, loading"
+
+    /// The file an attachment's preview makes its thumbnail from: the bytes kept beside the draft, for an image only.
+    /// Nil for any other file, and for a forward's original, whose bytes aren't fetched until Send: the preview never
+    /// reads more than the kept file, and never fetches anything for a thumbnail.
+    func thumbnailFile(of attachment: DraftAttachment) -> URL? {
+        guard attachment.source == .file, UTType(mimeType: attachment.mimeType)?.conforms(to: .image) == true else {
+            return nil
+        }
+        return drafts.fileURL(of: attachment.id, draft: id)
+    }
+
+    /// Whether a file or photo can be attached: only while the mail can still change, as for every other field.
+    var canAttach: Bool { isEditable }
+
     /// The name a photo from the photo picker is attached as: `Photo.<extension>` for its type, numbered after the
     /// first so no two attachments share a name.
     static func photoFilename(type: UTType, taken: [String]) -> String {
@@ -427,14 +574,19 @@ final class ComposeModel: Identifiable {
             subject: subject, body: body, attachments: files,
             inReplyTo: threading?.inReplyTo, references: threading?.references ?? [])
         do {
-            let sent = try await sender.send(mail, threadID: threading?.threadID)
+            let result = try await sender.send(mail, threadID: threading?.threadID)
             guard !isClosed else { return }
             drafts.delete(id: id)
             drafts.recoverOutgoingSends(in: store)
-            if case .differs(let sentFrom) = sent.fromCheck {
-                status = .sentFromAnother(Self.fromMismatchMessage(picked: picked.address, sentFrom: sentFrom))
-            } else {
-                status = .sent
+            switch result {
+            case .queued:
+                status = .queued
+            case .sent(let sent):
+                if case .differs(let sentFrom) = sent.fromCheck {
+                    status = .sentFromAnother(Self.fromMismatchMessage(picked: picked.address, sentFrom: sentFrom))
+                } else {
+                    status = .sent
+                }
             }
         } catch .unconfirmed {
             guard !isClosed else { return }

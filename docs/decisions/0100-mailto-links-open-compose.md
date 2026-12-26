@@ -1,4 +1,4 @@
-# 0087. `mailto:` links open compose, and the default mail app entitlement waits for Apple
+# 0100. `mailto:` links open compose, and the default mail app entitlement waits for Apple
 
 - **Date:** 2026-12-24
 - **Source:** Kyle's request that Pillar can be set as the default mail app; Apple's [`com.apple.developer.mail-client`](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.mail-client)

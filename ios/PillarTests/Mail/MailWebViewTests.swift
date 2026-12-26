@@ -601,7 +601,9 @@ struct MailWebPageTests {
         try await first.load(banner)
         first.webView.removeFromSuperview()
 
-        let page = MailWebPage(open: { _ in }, remoteImageCache: cache)
+        // Relaunch with only the persisted bytes and an empty in-memory index.
+        let restarted = RemoteImageCache(folder: folder)
+        let page = MailWebPage(open: { _ in }, remoteImageCache: restarted)
         let heights = Heights()
         page.onHeight = { heights.last = $0 }
         host.show(page.webView)
@@ -610,7 +612,8 @@ struct MailWebPageTests {
         }
         defer { loading.cancel() }
         #expect(await eventually { silent.connections > 0 })
-        #expect(await eventually { heights.last > 96 })
+        try #require(await eventually { !heights.all.isEmpty })
+        #expect((heights.all.first ?? 0) > 96)
         #expect(page.webView.isLoading)
         #expect(await page.shows("Next comes the text"))
         #expect(try await page.evaluate("document.getElementById('logo').style.aspectRatio") == "auto 160 / 48")
@@ -620,10 +623,10 @@ struct MailWebPageTests {
         silent.stop()
         _ = await loading.result
 
-        let previousGeneration = cache.generation
-        try await cache.removeAllFiles()
-        #expect(cache.knownDimensions(at: logo, generation: previousGeneration) == nil)
-        #expect(cache.knownDimensions(at: logo, generation: cache.generation) == nil)
+        let previousGeneration = restarted.generation
+        try await restarted.removeAllFiles()
+        #expect(await restarted.knownDimensions(for: [logo], generation: previousGeneration)[logo] == nil)
+        #expect(await restarted.knownDimensions(for: [logo], generation: restarted.generation)[logo] == nil)
     }
 
     /// FR-25: the scheme task receives bytes before EOF, and only a complete response reaches disk.

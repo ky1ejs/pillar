@@ -88,13 +88,34 @@ struct MainView: View {
     @State private var draftOffer = DraftOffer(reply: nil)
     @State private var offersDraft = false
     @State private var showsDiscardError = false
+    #if DEBUG
+    @State private var swipeFeedback = ProcessInfo.processInfo.arguments.contains("--pillar-record-inbox-swipe-feedback")
+        ? RecordingInboxSwipeFeedback() : nil
+    #endif
 
     static let settingsButton = "settings-button"
     static let composeButton = "compose-button"
 
     var body: some View {
+        let triage = auth.mailAccountID.map { ThreadTriageActions(auth: auth, mail: mail, accountID: $0) }
         NavigationStack {
-            InboxView(mail: mail, onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess, onReply: startReply)
+            InboxView(mail: mail, accountID: auth.mailAccountID,
+                      onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess, onReply: startReply)
+                .safeAreaInset(edge: .bottom) {
+                    if !mail.outgoingNotes.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(mail.outgoingNotes, id: \.self) { note in
+                                Label(note, systemImage: "tray")
+                            }
+                        }
+                        .font(.footnote)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.bar)
+                        .accessibilityIdentifier("outgoing-mail-status")
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Settings", systemImage: "gearshape") { showsSettings = true }
@@ -106,7 +127,12 @@ struct MainView: View {
                     }
                 }
         }
-        .environment(\.archiveThread, ThreadArchiveAction(auth: auth, mail: mail))
+        .environment(\.threadTriage, triage)
+        #if DEBUG
+        .transformEnvironment(\.inboxSwipeFeedback) { feedback in
+            if let swipeFeedback { feedback = swipeFeedback }
+        }
+        #endif
         .environment(\.mailIsCovered, settingsCoversMail || composeCoversMail)
         .confirmationDialog(
             DraftOffer.title(unconfirmed: mail.drafts.load(in: mail.store)?.unconfirmed == true),

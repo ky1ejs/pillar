@@ -2,23 +2,36 @@ import PillarStore
 import PillarSync
 import SwiftUI
 
-struct ThreadArchiveAction: Equatable, Sendable {
+struct ThreadTriageActions: Equatable, Sendable {
     let auth: AuthModel
     let mail: MailModel
+    let accountID: String
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.auth === rhs.auth && lhs.mail === rhs.mail
+        lhs.auth === rhs.auth && lhs.mail === rhs.mail && lhs.accountID == rhs.accountID
     }
 
-    @MainActor func callAsFunction(_ threadID: String) async throws {
-        guard let accountID = auth.mailAccountID else { throw CancellationError() }
+    @MainActor func archive(_ threadID: String) async throws {
+        guard auth.mailAccountID == accountID else { throw CancellationError() }
         try await mail.syncer.archive(threadID: threadID, accountID: accountID)
         await mail.search.refreshInboxResults()
+    }
+
+    @MainActor func setSnooze(_ threadID: String, returnAt: Date?) async throws {
+        guard auth.mailAccountID == accountID else { throw CancellationError() }
+        try await mail.syncer.setSnooze(threadID: threadID, accountID: accountID, returnAt: returnAt)
+        await mail.search.refreshInboxResults()
+    }
+
+    @MainActor func moveToTrash(_ threadID: String, visibleMessageIDs: Set<String>? = nil) async throws {
+        guard auth.mailAccountID == accountID else { throw CancellationError() }
+        try await mail.syncer.trash(threadID: threadID, accountID: accountID, visibleMessageIDs: visibleMessageIDs)
+        await mail.search.refreshAfterTrash(threadID: threadID)
     }
 }
 
 extension EnvironmentValues {
-    @Entry var archiveThread: ThreadArchiveAction?
+    @Entry var threadTriage: ThreadTriageActions?
 }
 
 /// One thread: its messages oldest first, each with sender, recipients, date and body (FR-20): HTML in a web view
@@ -36,11 +49,18 @@ struct ThreadView: View {
     /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
     /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
     @State private var previewCoversMail = false
-    @Environment(\.archiveThread) private var archiveThread
+    @State private var snoozePicker: SnoozePickerRequest?
+    @State private var snoozePickerCoversMail = false
+    @Environment(\.threadTriage) private var triage
     @Environment(\.dismiss) private var dismiss
     @State private var archiving = false
     @State private var archiveFailed = false
     @Environment(\.mailIsCovered) private var coveredFromAbove
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// The messages open in front of the user that Gmail verified: none while the app isn't in use, when a push can
+    /// sync mail nobody has seen into the thread left on screen.
+    private var openedMessageIDs: [String] { scenePhase == .active ? model.verifiedMessageIDs : [] }
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -94,23 +114,25 @@ struct ThreadView: View {
                 }
             }
         }
-        .environment(\.mailIsCovered, coveredFromAbove || previewCoversMail)
+        .environment(\.mailIsCovered, coveredFromAbove || previewCoversMail || snoozePickerCoversMail)
         .accessibilityIdentifier(ID.view(model.threadID))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let archiveThread, !model.messages.isEmpty {
+            if let triage, !model.messages.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    ThreadTriageMenu(actions: archiveThread, threadID: model.threadID, messages: model.messages)
+                    ThreadTriageMenu(actions: triage, threadID: model.threadID, messages: model.messages) {
+                        snoozePicker = SnoozePickerRequest(returnAt: $0)
+                    }
                 }
             }
-            if let archiveThread, model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
+            if let triage, model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Archive", systemImage: "archivebox") {
                         archiving = true
                         Task {
                             defer { archiving = false }
                             do {
-                                try await archiveThread(model.threadID)
+                                try await triage.archive(model.threadID)
                                 dismiss()
                             } catch {
                                 archiveFailed = true
@@ -126,7 +148,20 @@ struct ThreadView: View {
             Button("OK", role: .cancel) {}
         }
         // Opened from search, a thread out of the inbox is fetched from Gmail as it opens (decision 0070).
-        .task { await model.fetchIfOutOfInbox() }
+        .task {
+            await model.fetchIfOutOfInbox()
+            await model.fetchMissingVerdicts()
+        }
+        // An open is what puts a company's domain on the list of opened ones (decision 0099), and nothing else is. It
+        // runs again when a message or its verdict arrives while the thread is up.
+        .task(id: openedMessageIDs) { await model.recordOpenedDomains(of: openedMessageIDs) }
+        .sheet(item: $snoozePicker, onDismiss: { snoozePickerCoversMail = false }) { request in
+            SnoozeTimePicker(returnAt: request.returnAt) { returnAt in
+                guard let triage else { throw CancellationError() }
+                try await triage.setSnooze(model.threadID, returnAt: returnAt)
+            }
+            .onSheetCovering { snoozePickerCoversMail = $0 }
+        }
         .sheet(item: Bindable(model.opener).preview) { preview in
             // Black in a bug report's screenshot: the attachment is mail. The sheet sees the thread's own
             // `mailIsCovered`, not `previewCoversMail`, so this mark stays on while the preview is up.

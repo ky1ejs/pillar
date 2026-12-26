@@ -81,16 +81,22 @@ final class ReplyTests: XCTestCase {
         let app = start()
         open(app, thread: "t-alias", action: "message-reply-m-alias-1")
         XCTAssertTrue(app.buttons.matching(identifier: "compose-from").firstMatch
-            .holds(NSPredicate(format: "label CONTAINS %@", "sam.alias@example.com"), within: 10),
+            .holds(NSPredicate(format: "value == %@", "sam.alias@example.com"), within: 10),
                       "The reply isn't from the alias")
-        XCTAssertEqual(field(app, "compose-to").value as? String, "ada@example.com")
-        XCTAssertEqual(field(app, "compose-subject").value as? String, "Re: Plans for the spring fair")
+        // A reply opens with its subject collapsed: the To summary and the message show, and no subject row.
+        XCTAssertEqual(element(app, "compose-to-summary").value as? String, "ada@example.com")
+        XCTAssertFalse(element(app, "compose-subject-row").exists, "The reply opened with its subject row")
         // The cursor is in the body, above the quote: typing with no tap writes at its start.
         XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The body isn't ready to type in")
         app.typeText("Sending it tonight.")
         let body = field(app, "compose-body")
         XCTAssertTrue((body.value as? String)?.hasPrefix("Sending it tonight.\n\nOn ") == true,
                       "Got: \(String(describing: body.value))")
+        // Expanding the recipients shows the subject row.
+        element(app, "compose-to-summary").tap()
+        XCTAssertTrue(app.textFields["compose-subject"].appears(within: 5), "Expanding To didn't show the subject")
+        XCTAssertEqual(field(app, "compose-subject").value as? String, "Re: Plans for the spring fair")
+        XCTAssertEqual(field(app, "compose-to").value as? String, "ada@example.com")
         screenshot(app, "reply-filled")
 
         let send = app.buttons["compose-send"]
@@ -226,9 +232,7 @@ final class ReplyTests: XCTestCase {
         discard.tap()
         let sheet = element(app, "compose-view")
         XCTAssertTrue(sheet.appears(within: 10), "Discard Draft opened no sheet")
-        // The title sits in the sheet's bar, outside `compose-view`.
-        XCTAssertTrue(app.staticTexts["Reply"].appears(within: 5), "Discard Draft didn't open the reply")
-        XCTAssertEqual(field(app, "compose-to").value as? String, "ada@example.com")
+        XCTAssertEqual(element(app, "compose-to-summary").value as? String, "ada@example.com")
         // The reply is as it opened, so Cancel closes it without asking.
         app.buttons["compose-cancel"].tap()
         XCTAssertTrue(sheet.disappears(within: 5), "Cancel asked about an untouched reply")
@@ -242,8 +246,7 @@ final class ReplyTests: XCTestCase {
         XCTAssertTrue(carryOn.appears(within: 5), "The kept draft wasn't offered")
         carryOn.tap()
         XCTAssertTrue(sheet.appears(within: 10), "Continue Draft opened no sheet")
-        XCTAssertTrue(app.staticTexts["New Mail"].appears(within: 5), "Continue Draft didn't open the kept mail")
-        XCTAssertEqual(field(app, "compose-to").value as? String, "dev@example.com")
+        XCTAssertEqual(element(app, "compose-to-summary").value as? String, "dev@example.com")
         app.buttons["compose-cancel"].tap()
         app.buttons["Discard Draft"].tap()
         XCTAssertTrue(sheet.disappears(within: 5))

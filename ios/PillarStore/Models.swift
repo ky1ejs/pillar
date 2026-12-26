@@ -15,6 +15,31 @@ public struct EmailAddress: Sendable, Hashable, Codable {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? address : trimmed
     }
+
+    /// The domain after the address's last `@`, as `normalizedDomain` gives it; nil when there is none.
+    public var domain: String? {
+        guard let at = address.lastIndex(of: "@") else { return nil }
+        let domain = Self.normalizedDomain(String(address[address.index(after: at)...]))
+        return domain.isEmpty ? nil : domain
+    }
+
+    /// `domain` in lower case with no trailing dot, so two spellings of one domain compare equal.
+    public static func normalizedDomain(_ domain: String) -> String {
+        var domain = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while domain.hasSuffix(".") { domain.removeLast() }
+        return domain
+    }
+}
+
+/// Whether Gmail found that a message really came from the domain of its From address (decision 0099). It only gates
+/// the domain icon: it is never shown, and never a reason to warn.
+public enum DMARCVerdict: String, Sendable {
+    /// Gmail's own header says `dmarc=pass` for the From address's domain.
+    case pass
+    /// Gmail's own header says anything else.
+    case notPass
+    /// The message has no such header from Gmail, or was stored before the app read it.
+    case unknown
 }
 
 /// The headers of a message the app shows or needs to reply.
@@ -62,6 +87,7 @@ public struct Message: Sendable, Hashable, Identifiable {
     public var labelIDs: Set<String>
     public var snippet: String
     public var headers: MessageHeaders
+    public var dmarcVerdict: DMARCVerdict
 
     public init(
         id: String,
@@ -69,7 +95,8 @@ public struct Message: Sendable, Hashable, Identifiable {
         internalDate: Date,
         labelIDs: Set<String>,
         snippet: String,
-        headers: MessageHeaders
+        headers: MessageHeaders,
+        dmarcVerdict: DMARCVerdict = .unknown
     ) {
         self.id = id
         self.threadID = threadID
@@ -77,6 +104,7 @@ public struct Message: Sendable, Hashable, Identifiable {
         self.labelIDs = labelIDs
         self.snippet = snippet
         self.headers = headers
+        self.dmarcVerdict = dmarcVerdict
     }
 }
 
@@ -91,16 +119,28 @@ public struct Label: Sendable, Hashable, Identifiable {
     public static let inboxID = "INBOX"
     /// Gmail's id for the label that marks a message unread.
     public static let unreadID = "UNREAD"
+
+    /// On-device membership before Gmail supplies an ID for its Snoozed label.
+    public static let localSnoozedID = "pillar:local-snoozed"
+    public static let snoozedName = "Snoozed"
+
+    /// Snooze manages this label together with Inbox membership and the return time.
+    public var isManagedSnoozed: Bool {
+        id == Self.localSnoozedID
+            || (kind == .user && name.caseInsensitiveCompare(Self.snoozedName) == .orderedSame)
+    }
     /// Gmail's ids for trashed, spam and draft messages. A thread's inbox row and its message list leave these
     /// messages out (see `ThreadSummary.hiddenLabelIDs`).
     public static let trashID = "TRASH"
     public static let spamID = "SPAM"
     public static let draftID = "DRAFT"
+    /// Gmail's id for the label on mail the account sent.
+    static let sentID = "SENT"
 
     /// Gmail's fixed system label ids, which a mailbox can't delete. With every id that starts with
     /// `categoryPrefix`, these are system labels whether or not a listing names them (see `isSystemID`).
     public static let fixedSystemIDs: Set<String> = [
-        inboxID, unreadID, trashID, spamID, draftID, "SENT", "STARRED", "IMPORTANT", "CHAT",
+        inboxID, unreadID, trashID, spamID, draftID, sentID,"STARRED", "IMPORTANT", "CHAT",
     ]
     /// The prefix of Gmail's category labels, such as `CATEGORY_PERSONAL` and `CATEGORY_UPDATES`.
     public static let categoryPrefix = "CATEGORY_"
@@ -294,12 +334,14 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
     /// The `internalDate` of the thread's newest message. The inbox is sorted by it, newest first.
     public var lastMessageDate: Date
     public var messageCount: Int
+    /// The visible messages this summary represents, before any later sync alters the thread.
+    public let visibleMessageIDs: Set<String>
     /// True when any message in the thread is unread.
     public var isUnread: Bool
 
     public init(
         id: String, subject: String, snippet: String, senderNames: [String], lastMessageDate: Date,
-        messageCount: Int, isUnread: Bool
+        messageCount: Int, isUnread: Bool, visibleMessageIDs: Set<String> = []
     ) {
         self.id = id
         self.subject = subject
@@ -307,6 +349,7 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
         self.senderNames = senderNames
         self.lastMessageDate = lastMessageDate
         self.messageCount = messageCount
+        self.visibleMessageIDs = visibleMessageIDs
         self.isUnread = isUnread
     }
 
@@ -325,7 +368,8 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
         self.init(
             id: id, subject: first.headers.subject, snippet: last.snippet, senderNames: senderNames,
             lastMessageDate: last.internalDate, messageCount: shown.count,
-            isUnread: shown.contains { $0.labelIDs.contains(Label.unreadID) })
+            isUnread: shown.contains { $0.labelIDs.contains(Label.unreadID) },
+            visibleMessageIDs: Set(shown.map(\.id)))
     }
 }
 
@@ -342,14 +386,38 @@ public struct ThreadMessage: Sendable, Hashable, Identifiable {
     }
 }
 
+public enum BulkMailboxEdit: Sendable {
+    case archive
+    case trash
+    case label(id: String, add: Bool)
+}
+
 /// A mailbox edit addressed to the exact messages affected by the user action.
 public struct QueuedArchive: Equatable, Sendable {
     public let id: String
     public let threadID: String
     public let messageIDs: [String]
-    /// TRASH uses Gmail's per-message trash endpoint. Other edits use batchModify.
     public let labelID: String
     public let addsLabel: Bool
     /// Gmail internal date of the newest shown message when Trash was queued, in milliseconds.
     public let trashSnapshotDate: Int64?
+    /// The action shared by the per-thread receipts, or nil for a single-thread edit.
+    public let bulkActionID: String?
+    public let attempts: Int
+    public let retryAt: Date?
+    public let isParked: Bool
+    /// Snooze edits use thread-level Gmail label changes and have a separate service delivery.
+    public let isSnooze: Bool
+}
+
+/// The latest durable snooze intent for a thread. A missing return time represents cancellation.
+public struct SnoozeIntent: Sendable {
+    public let id: String
+    public let threadID: String
+    public let returnAt: Date?
+    public let serviceDelivered: Bool
+    public let refreshOwed: Bool
+    public let needsScheduleRefresh: Bool
+    public let attempts: Int
+    public let retryAt: Date?
 }

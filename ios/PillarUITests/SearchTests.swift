@@ -94,6 +94,31 @@ final class SearchTests: XCTestCase {
     }
 
     @MainActor
+    func testRightSwipeArchivesAndLeftSwipeMovesToTrash() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        let lunch = element(app, "inbox-row-t-lunch")
+        let news = element(app, "inbox-row-t-news")
+        XCTAssertTrue(lunch.appears(within: 15))
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        lunch.swipeRight()
+        XCTAssertTrue(lunch.disappears(within: 5))
+        XCTAssertTrue(news.exists)
+        news.swipeLeft()
+        XCTAssertTrue(news.disappears(within: 5))
+
+        search(app, for: "lunch")
+        XCTAssertTrue(element(app, "search-no-results").appears(within: 10))
+        turnOnAllMail(app)
+        XCTAssertTrue(element(app, "search-row-t-lunch").appears(within: 10), "Archive must remain in All Mail")
+        search(app, for: "Hollow Lane Gazette")
+        let noMatches = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "Nothing in your mail matches.")).firstMatch
+        XCTAssertTrue(noMatches.appears(within: 10),
+                      "Trash must stay out of All Mail after Gmail answers")
+        XCTAssertFalse(element(app, "search-row-t-news").exists)
+    }
+
+    @MainActor
     func testArchivingFromInboxSearchRefreshesItsResults() {
         let app = SharedApp.start(auth: "signed-in", gmail: "archived")
         XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15))
@@ -110,6 +135,82 @@ final class SearchTests: XCTestCase {
         XCTAssertFalse(garden.exists)
         XCTAssertEqual(allMail(app).value as? String, "0")
         XCTAssertEqual(app.searchFields.firstMatch.value as? String, "tulip")
+    }
+
+    @MainActor
+    func testSnoozeLeavesInboxSearchAndCanBeCancelledFromAllMail() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15))
+        search(app, for: "tulip")
+        let garden = element(app, "search-row-t-garden")
+        XCTAssertTrue(garden.appears(within: 10))
+        garden.tap()
+
+        let menu = app.buttons["thread-more-actions"]
+        XCTAssertTrue(menu.appears(within: 10))
+        menu.tap()
+        let snooze = app.buttons["thread-snooze"]
+        XCTAssertTrue(snooze.appears(within: 5))
+        screenshot(app, "snooze-thread-action")
+        snooze.tap()
+        let save = app.buttons["snooze-save"]
+        XCTAssertTrue(save.appears(within: 5))
+        save.tap()
+        XCTAssertTrue(save.disappears(within: 5))
+        back(app)
+        XCTAssertTrue(element(app, "search-no-results").appears(within: 10))
+        XCTAssertFalse(garden.exists)
+
+        turnOnAllMail(app)
+        XCTAssertTrue(garden.appears(within: 10))
+        garden.tap()
+        XCTAssertTrue(menu.appears(within: 10))
+        menu.tap()
+        let cancel = app.buttons["thread-cancel-snooze"]
+        XCTAssertTrue(cancel.appears(within: 5))
+        screenshot(app, "cancel-snooze-thread-action")
+        cancel.tap()
+        back(app)
+
+        closeSearch(app)
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10))
+    }
+
+    @MainActor
+    func testGmailSnoozedLabelIsReadOnlyInThreadLabels() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15))
+        search(app, for: "tulip")
+        let garden = element(app, "search-row-t-garden")
+        XCTAssertTrue(garden.appears(within: 10))
+        garden.tap()
+
+        let menu = app.buttons["thread-more-actions"]
+        XCTAssertTrue(menu.appears(within: 10))
+        menu.tap()
+        let snooze = app.buttons["thread-snooze"]
+        XCTAssertTrue(snooze.appears(within: 5))
+        snooze.tap()
+        let save = app.buttons["snooze-save"]
+        XCTAssertTrue(save.appears(within: 5))
+        save.tap()
+        XCTAssertTrue(save.disappears(within: 5))
+        back(app)
+        XCTAssertTrue(element(app, "search-no-results").appears(within: 10))
+
+        turnOnAllMail(app)
+        XCTAssertTrue(garden.appears(within: 10))
+        garden.tap()
+        XCTAssertTrue(menu.appears(within: 10))
+        menu.tap()
+        let labels = app.buttons["thread-labels"]
+        XCTAssertTrue(labels.appears(within: 5))
+        labels.tap()
+        // SwiftUI exposes the disabled submenu item by its title.
+        let managedLabel = app.buttons["Snoozed"]
+        XCTAssertTrue(managedLabel.appears(within: 5))
+        XCTAssertFalse(managedLabel.isEnabled)
+        screenshot(app, "gmail-snoozed-label-read-only")
     }
 
     /// Typing finds an inbox thread, its row opens the thread, and back returns to the same results. By default an

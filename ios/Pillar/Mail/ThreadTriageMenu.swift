@@ -3,42 +3,56 @@ import SwiftUI
 
 /// The single-conversation actions available without swiping or selecting inbox rows.
 struct ThreadTriageMenu: View {
-    let actions: ThreadArchiveAction
+    let actions: ThreadTriageActions
     let threadID: String
     let messages: [ThreadMessage]
+    let chooseSnoozeTime: (Date?) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var labels: [PillarStore.Label] = []
     @State private var isEditing = false
     @State private var editFailed = false
+    @State private var snoozeReturnTime: Date?
 
     var body: some View {
         Menu("More Actions", systemImage: "ellipsis.circle") {
             Button("Move to Trash", systemImage: "trash", role: .destructive) {
                 edit {
-                    guard let accountID = actions.auth.mailAccountID else { throw CancellationError() }
-                    try await actions.mail.syncer.trash(threadID: threadID, accountID: accountID)
-                    await actions.mail.search.refreshAfterTrash(threadID: threadID)
+                    try await actions.moveToTrash(threadID)
                     dismiss()
                 }
             }
             .accessibilityIdentifier("thread-trash")
 
-            if !messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
+            Button(snoozeReturnTime == nil ? "Snooze…" : "Change Snooze Time…", systemImage: "clock") {
+                chooseSnoozeTime(snoozeReturnTime)
+            }
+            .accessibilityIdentifier("thread-snooze")
+
+            if snoozeReturnTime != nil {
+                Button("Cancel Snooze", systemImage: "clock.arrow.circlepath") {
+                    setSnooze(nil)
+                }
+                .accessibilityIdentifier("thread-cancel-snooze")
+            }
+
+            if snoozeReturnTime == nil, !messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
                 Button("Move to Inbox", systemImage: "tray") {
                     setLabel(PillarStore.Label.inboxID, add: true)
                 }
             }
 
-            if !labels.isEmpty {
+            if !actions.mail.userLabels.isEmpty {
                 Menu("Labels", systemImage: "tag") {
-                    ForEach(labels) { label in
+                    ForEach(actions.mail.userLabels) { label in
                         let applied = messages.allSatisfy { $0.message.labelIDs.contains(label.id) }
+                        let title = applied ? "Remove \(label.name)" : "Add \(label.name)"
                         Button {
                             setLabel(label.id, add: !applied)
                         } label: {
-                            SwiftUI.Label(label.name, systemImage: applied ? "checkmark" : "tag")
+                            SwiftUI.Label(label.isManagedSnoozed ? label.name : title,
+                                          systemImage: applied ? "checkmark" : "tag")
                         }
+                        .disabled(label.isManagedSnoozed)
                     }
                 }
                 .accessibilityIdentifier("thread-labels")
@@ -46,9 +60,24 @@ struct ThreadTriageMenu: View {
         }
         .accessibilityIdentifier("thread-more-actions")
         .disabled(isEditing)
-        .task { labels = (try? actions.mail.store.userLabels()) ?? [] }
+        .task(id: actions.auth.mailAccountID) {
+            snoozeReturnTime = nil
+            guard let accountID = actions.auth.mailAccountID else { return }
+            let observation = MailStore.snoozeReturnTime(threadID: threadID, accountID: accountID)
+            do {
+                for try await returnAt in observation.values(in: actions.mail.store.reader) {
+                    snoozeReturnTime = returnAt
+                }
+            } catch {}
+        }
         .alert("Conversation Couldn't Be Updated", isPresented: $editFailed) {
             Button("OK", role: .cancel) {}
+        }
+    }
+
+    private func setSnooze(_ returnAt: Date?) {
+        edit {
+            try await actions.setSnooze(threadID, returnAt: returnAt)
         }
     }
 

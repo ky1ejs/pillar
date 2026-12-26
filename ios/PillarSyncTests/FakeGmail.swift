@@ -40,6 +40,8 @@ final class FakeGmail: @unchecked Sendable {
         var textBytes: Data?
         /// The `Message-ID` header's value, angle brackets included; nil for `<id@mail.example.com>`.
         var messageIDHeader: String?
+        /// The `Authentication-Results` headers' values, topmost first, above every other header.
+        var authenticationResults: [String] = []
 
         var messageIDValue: String { messageIDHeader ?? "<\(id)@mail.example.com>" }
 
@@ -169,15 +171,24 @@ final class FakeGmail: @unchecked Sendable {
     func goOffline(paths: Set<String>? = nil, with code: URLError.Code = .notConnectedToInternet) {
         locked { offline = (true, paths); offlineError = code }
     }
-    fileprivate var offlineCode: URLError.Code { locked { offlineError } }
 
     func goOnline() { locked { offline = (false, nil) } }
 
-    /// Whether the request can't reach the fake because it is offline for that request's path.
-    fileprivate func isUnreachable(_ request: URLRequest) -> Bool {
-        guard let url = request.url else { return false }
+    /// Captures the offline failure when the request starts, even if a fixture reconnects before releasing its hold.
+    fileprivate func offlineFailure(_ request: URLRequest) -> (URLError.Code, Hold?)? {
+        guard let url = request.url else { return nil }
         let path = String(url.path.dropFirst(baseURL.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return locked { offline.on && (offline.paths?.contains(path) ?? true) }
+        return locked {
+            guard offline.on && (offline.paths?.contains(path) ?? true) else { return nil }
+            return (offlineError, takeHold(for: path))
+        }
+    }
+
+    /// The caller holds the fixture lock.
+    private func takeHold(for path: String) -> Hold? {
+        if holds[path]?.skip == 0 { return holds.removeValue(forKey: path)?.hold }
+        holds[path]?.skip -= 1
+        return nil
     }
 
     /// Every message `messages/send` took, in order.
@@ -207,6 +218,11 @@ final class FakeGmail: @unchecked Sendable {
             mail[id] = message
             record(["messagesAdded": [["message": ref(message)]]])
         }
+    }
+
+    /// Sets the message's `Authentication-Results` headers, topmost first.
+    func setAuthenticationResults(_ values: [String], of id: String) {
+        locked { mail[id]?.authenticationResults = values }
     }
 
     func addLabels(_ labels: [String], to id: String) {
@@ -358,13 +374,7 @@ final class FakeGmail: @unchecked Sendable {
                 path: path, query: query, authorization: request.value(forHTTPHeaderField: "Authorization"),
                 method: request.httpMethod ?? "GET", body: body)
             if path.hasPrefix("settings/") { recordedSettings.append(call) } else { recorded.append(call) }
-            let hold: Hold?
-            if let pending = holds[path], pending.skip == 0 {
-                hold = holds.removeValue(forKey: path)?.hold
-            } else {
-                holds[path]?.skip -= 1
-                hold = nil
-            }
+            let hold = takeHold(for: path)
             if var queued = failures[path], !queued.isEmpty {
                 let failure = queued.removeFirst()
                 failures[path] = queued
@@ -396,11 +406,23 @@ final class FakeGmail: @unchecked Sendable {
     }
 
     private func post(_ path: String, _ body: Data?) -> (Int, [String: String], Data) {
-        if path == "messages/batchModify" {
+        let parts = path.split(separator: "/")
+        if path == "labels", let body, let request = try? JSONDecoder().decode([String: String].self, from: body),
+           let name = request["name"] {
+            guard !userLabels.values.contains(name) else { return (409, [:], Data()) }
+            let id = "Label_\(userLabels.count + 1)"
+            userLabels[id] = name
+            return ok(["id": id, "name": name, "type": "user"])
+        }
+        let modifiesThread = parts.count == 3 && parts[0] == "threads" && parts[2] == "modify"
+        if path == "messages/batchModify" || modifiesThread {
             let change = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let additions = Set(change?["addLabelIds"] as? [String] ?? [])
             let removals = Set(change?["removeLabelIds"] as? [String] ?? [])
-            for id in change?["ids"] as? [String] ?? [] {
+            let ids = modifiesThread ? mail.values.filter { $0.threadID == parts[1] }.map(\.id)
+                : change?["ids"] as? [String] ?? []
+            if modifiesThread, ids.isEmpty { return (404, [:], Data()) }
+            for id in ids {
                 guard var message = mail[id] else { continue }
                 let added = additions.subtracting(message.labels)
                 let removed = message.labels.intersection(removals)
@@ -413,7 +435,6 @@ final class FakeGmail: @unchecked Sendable {
             return (204, [:], Data())
         }
 
-        let parts = path.split(separator: "/")
         if parts.count == 3, parts[0] == "messages", parts[2] == "trash" {
             let id = String(parts[1])
             guard var message = mail[id] else { return (404, [:], Data()) }
@@ -555,11 +576,15 @@ final class FakeGmail: @unchecked Sendable {
         ["id": message.id, "threadId": message.threadID, "labelIds": message.labels.sorted()]
     }
 
-    /// The message in the request's `format`: `metadata` leaves out the body parts.
+    /// The message in the request's `format`: `metadata` leaves out the body parts, and every header but the one
+    /// `metadataHeaders` names, if it names one.
     private func format(_ message: Mail, _ query: [String: String]) -> [String: Any] {
         var body = full(message)
         if query["format"] == "metadata", var payload = body["payload"] as? [String: Any] {
             payload["parts"] = nil
+            if let wanted = query["metadataHeaders"] {
+                payload["headers"] = (payload["headers"] as? [[String: String]] ?? []).filter { $0["name"] == wanted }
+            }
             body["payload"] = payload
         }
         return body
@@ -570,7 +595,7 @@ final class FakeGmail: @unchecked Sendable {
     /// attachment has part id `""` is single-part, as Gmail sends a message whose whole body is a file: the payload
     /// is that attachment, with no text parts.
     private func full(_ message: Mail) -> [String: Any] {
-        let headers = [
+        let headers = message.authenticationResults.map { ["name": "Authentication-Results", "value": $0] } + [
             ["name": "From", "value": "\"\(message.from.name)\" <\(message.from.address)>"],
             ["name": "To", "value": "\(Self.me.name) <\(Self.me.address)>"],
             ["name": "Subject", "value": message.subject],
@@ -705,8 +730,19 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
-        if fake.isUnreachable(request) {
-            client?.urlProtocol(self, didFailWithError: URLError(fake.offlineCode))
+        if let (code, hold) = fake.offlineFailure(request) {
+            let fail: @Sendable () -> Void = { [self] in
+                guard !stopLock.withLock({ stopped }) else { return }
+                client?.urlProtocol(self, didFailWithError: URLError(code))
+            }
+            if let hold {
+                Task {
+                    await hold.waitForRelease()
+                    fail()
+                }
+            } else {
+                fail()
+            }
             return
         }
         let isAttachment = url.path.contains("/attachments/")

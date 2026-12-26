@@ -34,6 +34,87 @@ struct MigrationTests {
         #expect(try store.reader.read(InboxThread.fetchInbox).isEmpty)
     }
 
+    @Test(arguments: [Schema.archiveRetry, "v18: outgoing send retry", "v20: group receipts from one bulk action"])
+    func snoozeMigrationPreservesExistingMailboxAndOutgoingQueues(version: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Mail.sqlite")
+        let draftID = UUID()
+
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: version)
+            try queue.write { db in
+                try db.execute(sql: """
+                    INSERT INTO outbox (id, accountId, kind, threadId, messageIds)
+                    VALUES ('archive-1', 'fixture', 'archive', 't1', '["m1"]')
+                    """)
+                try db.execute(sql: """
+                    INSERT INTO outgoingSend (draftId, messageId, mime, outcome)
+                    VALUES (?, '<one@example.com>', X'01', 0)
+                    """, arguments: [draftID.uuidString])
+                if version == "v20: group receipts from one bulk action" {
+                    try db.execute(sql: "UPDATE outbox SET bulkActionID = 'bulk-1'")
+                    #expect(try !db.tableExists("snooze"))
+                }
+                if version != Schema.archiveRetry {
+                    try db.execute(sql: """
+                        UPDATE outgoingSend
+                        SET fromAddress = 'sender@example.com', outcome = 3, rateLimitCount = 2, retryAt = 100
+                        """)
+                }
+            }
+            try queue.close()
+        }
+
+        let store = try MailStore(url: url)
+        let archive = try #require(store.pendingArchives(accountID: "fixture").first)
+        #expect(archive.id == "archive-1")
+        #expect(archive.messageIDs == ["m1"])
+        #expect(!archive.isSnooze)
+        #expect(archive.bulkActionID == (version.hasPrefix("v20:") ? "bulk-1" : nil))
+        let appliedMigrations = try store.reader.read { db in try Schema.migrator.appliedIdentifiers(db) }
+        #expect(appliedMigrations.contains("v21: durable snooze and service delivery"))
+        #expect(try store.snoozeServiceIntents(accountID: "fixture").isEmpty)
+        let outgoing = try #require(store.outgoingSends(session: store.outgoingSessionMark()).first)
+        #expect(outgoing.draftID == draftID)
+        if version == Schema.archiveRetry {
+            #expect(outgoing.outcome == .pending)
+            #expect(outgoing.rateLimitCount == 0)
+        } else {
+            #expect(outgoing.outcome == .queued)
+            #expect(outgoing.fromAddress == "sender@example.com")
+            #expect(outgoing.rateLimitCount == 2)
+            #expect(outgoing.retryAt == Date(timeIntervalSince1970: 100))
+        }
+    }
+
+    @Test func upgradesRecipientIndexSchemaWithoutDiscardingAnExistingSnooze() throws {
+        let queue = try DatabaseQueue()
+        try Schema.migrator.migrate(queue, upTo: Schema.recipientIndex)
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO snooze (threadId, accountId, editId, returnAt, gmailDelivered, serviceDelivered, refreshOwed)
+                VALUES ('t1', 'fixture', 'edit-1', 1900000000, 1, 1, 1)
+                """)
+            try db.execute(sql: "INSERT INTO recipientIndexFill (id, afterRowID, untilRowID) VALUES (1, 4, 9)")
+            #expect(try !db.columns(in: "snooze").contains { $0.name == "keepAfterRefresh" })
+        }
+
+        try Schema.migrator.migrate(queue)
+        try queue.read { db in
+            #expect(try Schema.migrator.hasCompletedMigrations(db))
+            #expect(try db.tableExists(RecipientIndex.table))
+            #expect(try db.tableExists(RecipientIndex.nameTable))
+            #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientIndexFill") == 1)
+            let snooze = try #require(try Row.fetchOne(db, sql: "SELECT * FROM snooze WHERE editId = 'edit-1'"))
+            #expect((snooze["returnAt"] as Double) == 1_900_000_000)
+            #expect(snooze["refreshOwed"] as Bool)
+            #expect(!(snooze["keepAfterRefresh"] as Bool))
+        }
+    }
+
     /// A store written before the full sync progress existed opens with no progress. Migration v3 then drops its
     /// history id, so the next sync is a full one (see `aV2DatabaseGainsPartFieldsAndOwesAFullSync`).
     @Test func aV1DatabaseGainsFullSyncProgressAndKeepsItsData() throws {
@@ -480,7 +561,8 @@ struct InboxObservationTests {
         #expect(plans.lastMessageDate == Fixtures.start.addingTimeInterval(40 * 60))
         #expect(threads[1] == InboxThread(
             id: "tb", subject: "Invoice", snippet: "Snippet of b1", senderNames: ["Bruno Quill"],
-            lastMessageDate: Fixtures.start.addingTimeInterval(10 * 60), messageCount: 1, isUnread: false))
+            lastMessageDate: Fixtures.start.addingTimeInterval(10 * 60), messageCount: 1, isUnread: false,
+            visibleMessageIDs: ["b1"]))
     }
 
     @Test func aReplyAppearsInsideItsThreadNotAsANewRow() async throws {
@@ -554,7 +636,7 @@ struct InboxObservationTests {
         let row = try #require(try await nextValue(&inbox) { $0.first?.messageCount == 1 }.first)
         #expect(row == InboxThread(
             id: "t1", subject: "Plans", snippet: "Snippet of m1", senderNames: ["Ada Fernsby"],
-            lastMessageDate: Fixtures.start, messageCount: 1, isUnread: false))
+            lastMessageDate: Fixtures.start, messageCount: 1, isUnread: false, visibleMessageIDs: ["m1"]))
         #expect(try await nextValue(&thread) { $0.count == 1 }.map(\.id) == ["m1"])
 
         // With the label on the thread's last shown message too, the thread leaves the inbox and shows nothing,
@@ -575,7 +657,9 @@ struct InboxObservationTests {
     @Test func theInboxQueryReadsTheIndexWithoutAScanOrSort() throws {
         let store = try MailStore.inMemory()
         let plan = try store.reader.read { db in
-            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + InboxThread.inboxSQL).map { $0["detail"] as String }
+            try Row.fetchAll(
+                db, sql: "EXPLAIN QUERY PLAN " + InboxThread.inboxSQL,
+                arguments: StatementArguments(ThreadSummary.hiddenLabelIDs)).map { $0["detail"] as String }
         }
         #expect(plan.contains { $0.contains("SEARCH thread USING INDEX thread_on_isInInbox_lastMessageDate_id (isInInbox=?)") },
                 "plan: \(plan)")
@@ -709,6 +793,31 @@ struct FullSyncProgressTests {
 
 @Suite(.timeLimit(.minutes(1)))
 struct ArchiveOutboxTests {
+    @Test(arguments: ["archive", "trash", "label"])
+    func mailboxEditRecoveryCountsAndRetriesEveryKind(kind: String) async throws {
+        let store = try MailStore.inMemory()
+        let accountID = "fixture"
+        try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))
+        let queued: String?
+        switch kind {
+        case "archive": queued = try store.archive(threadID: "t1", accountID: accountID)
+        case "trash": queued = try store.trash(threadID: "t1", accountID: accountID)
+        default:
+            queued = try store.setLabel(threadID: "t1", accountID: accountID, labelID: "Label_1", add: true)
+        }
+        let id = try #require(queued)
+        try store.recordArchiveFailure(ids: [id], accountID: accountID, retryAt: nil)
+        var count = MailStore.parkedArchiveCount(accountID: accountID).values(in: store.reader).makeAsyncIterator()
+        #expect(try await nextValue(&count, where: { $0 == 1 }) == 1)
+
+        // This is the inbox banner's shared retry action, including Trash and label-only edits.
+        try store.retryParkedArchives(accountID: accountID)
+        #expect(try await nextValue(&count, where: { $0 == 0 }) == 0)
+        let retried = try #require(try store.pendingArchives(accountID: accountID).first)
+        #expect(retried.id == id)
+        #expect(!retried.isParked && retried.attempts == 0 && retried.retryAt == nil)
+    }
+
     @Test func unavailableStoreRejectsTrashAndLabelEdits() throws {
         let store = try MailStore.inMemory(isUnavailableFallback: true)
         try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))
@@ -755,7 +864,7 @@ struct ArchiveOutboxTests {
 
         #expect(try store.reconcileArchive(id: latestID, accountID: "fixture", with: remote,
                                            ifNothingWrittenSince: store.writeMark()))
-        #expect(try store.deliveredArchives().map(\.id) == [otherID, newerID])
+        #expect(try store.archivesAwaitingReconciliation().map(\.id) == [otherID, newerID])
         #expect(try store.pendingArchives(accountID: "fixture").map(\.id) == [pendingID])
         let labels = try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db).first?.labelIDs }
         #expect(labels?.contains("Label_1") == false)
@@ -968,7 +1077,7 @@ struct ArchiveOutboxTests {
             deliveredID = try #require(try store.archive(threadID: "t1", accountID: accountID))
             try store.markArchivesDelivered(ids: [deliveredID], accountID: accountID)
             try store.archive(threadID: "t2", accountID: accountID)
-            #expect(try store.deliveredArchives().map(\.id) == [deliveredID])
+            #expect(try store.archivesAwaitingReconciliation().map(\.id) == [deliveredID])
             #expect(try store.pendingArchives(accountID: accountID).map(\.messageIDs) == [["m2"]])
             #expect(try store.pendingArchives(accountID: nextAccountID).isEmpty)
             try store.eraseAll()
@@ -976,7 +1085,7 @@ struct ArchiveOutboxTests {
 
         let reopened = try MailStore(url: url)
         #expect(try reopened.pendingArchives(accountID: accountID).isEmpty)
-        #expect(try reopened.deliveredArchives().isEmpty)
+        #expect(try reopened.archivesAwaitingReconciliation().isEmpty)
         #expect(try reopened.threadRows(ids: ["t1", "t2"]).isEmpty)
         #expect(try reopened.historyID() == nil)
         #expect(try reopened.fullSyncProgress() == nil)

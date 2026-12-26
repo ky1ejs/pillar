@@ -193,7 +193,7 @@ Until both are done, the upload fails at the archive. The service's APNs key (se
 
 ## Default mail app
 
-iOS offers Pillar as the default mail app only once it is signed with `com.apple.developer.mail-client`, which Apple grants on request (decision [0087](decisions/0087-mailto-links-open-compose.md)). In this order, as an archive with the entitlement and a profile without it fails:
+iOS offers Pillar as the default mail app only once it is signed with `com.apple.developer.mail-client`, which Apple grants on request (decision [0100](decisions/0100-mailto-links-open-compose.md)). In this order, as an archive with the entitlement and a profile without it fails:
 
 1. Signed in as the Account Holder, fill in Apple's [request form](https://developer.apple.com/contact/request/default-mail-client) for `dev.kylejs.pillar`, and wait for the grant.
 2. In Certificates, Identifiers & Profiles, open the `dev.kylejs.pillar` App ID and turn on Default Mail App.

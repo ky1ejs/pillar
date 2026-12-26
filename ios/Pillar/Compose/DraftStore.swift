@@ -167,7 +167,7 @@ struct DraftStore: Sendable {
     func load(in store: MailStore) -> Draft? {
         guard var draft = load() else { return nil }
         switch try? store.outgoingOutcome(draftID: draft.id) {
-        case .delivered: return nil
+        case .delivered, .queued, .replayRefused, .deliveredFromAnother: return nil
         case .refused: draft.unconfirmed = false
         case .pending: draft.unconfirmed = true
         case nil: break
@@ -179,8 +179,13 @@ struct DraftStore: Sendable {
     /// need its result, so only a confirmed missing file permits cleanup without a draft ID.
     func recoverOutgoingSends(in store: MailStore) {
         do {
-            if let draft = try readDraft(), try store.outgoingOutcome(draftID: draft.id) == .delivered {
-                delete(id: draft.id)
+            if let draft = try readDraft() {
+                switch try store.outgoingOutcome(draftID: draft.id) {
+                case .delivered, .queued, .replayRefused, .deliveredFromAnother:
+                    delete(id: draft.id)
+                case .pending, .refused, nil:
+                    break
+                }
             }
             try store.removeSettledOutgoingSends(keeping: try readDraft()?.id)
         } catch {

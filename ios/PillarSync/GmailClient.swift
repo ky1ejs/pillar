@@ -1,4 +1,5 @@
 import Foundation
+import PillarStore
 
 /// What a Gmail call can fail with, besides a `URLError` from the network and `AccessTokenError.refreshUnavailable`
 /// from the token provider, which pass through.
@@ -23,9 +24,8 @@ public enum GmailError: Error, Sendable, Equatable {
 ///
 /// Every call goes under `baseURL` with the provider's token. A read or label mutation that answers 429, 5xx or a
 /// rate-limit 403 is retried with backoff (or after the response's `Retry-After`, when it gives seconds), up to
-/// `RetryPolicy.maxAttempts` tries in all. `send` is retried only on a 429 or rate-limit 403, where Gmail says it
-/// took nothing: after a 5xx or a network error Gmail may have the mail, and only a look-up can tell
-/// (`messages(matching:)`).
+/// `RetryPolicy.maxAttempts` tries in all. A send makes one POST. The sender owns any later attempt so it
+/// can check Sent for the message first.
 public struct GmailClient: Sendable {
     /// The signed-in user's mailbox in the Gmail API.
     public static let defaultBaseURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/")!
@@ -81,6 +81,37 @@ public struct GmailClient: Sendable {
     public func labels() async throws -> [GmailLabel] {
         let list: GmailLabelList = try await get("labels")
         return list.labels ?? []
+    }
+
+    /// Uses the same Gmail label and thread operation as the service's scheduler.
+    func setSnoozed(threadID: String, snoozed: Bool) async throws -> Label? {
+        func existingLabel() async throws -> GmailLabel? {
+            try await labels().first {
+                $0.type == "user" && $0.name.caseInsensitiveCompare(Label.snoozedName) == .orderedSame
+            }
+        }
+        var snoozedLabel = try await existingLabel()
+        if snoozed, snoozedLabel == nil {
+            do {
+                let body = try JSONEncoder().encode(["name": Label.snoozedName])
+                snoozedLabel = try await call("labels", method: "POST", body: body, retrying: .refusalsOnly)
+            } catch let error as GmailError {
+                guard case .http(status: 409, reason: _) = error,
+                      let existing = try await existingLabel() else { throw error }
+                snoozedLabel = existing
+            }
+        }
+        let snoozedLabels = snoozedLabel.map { [$0.id] } ?? []
+        let body = try JSONEncoder().encode([
+            "addLabelIds": snoozed ? snoozedLabels : [Label.inboxID],
+            "removeLabelIds": snoozed ? [Label.inboxID] : snoozedLabels,
+        ])
+        do {
+            _ = try await request("threads/\(threadID)/modify", method: "POST", body: body, retrying: .all)
+        } catch GmailError.notFound {
+            // The service can still retire an earlier schedule for a thread Gmail has deleted.
+        }
+        return snoozedLabel?.storeLabel
     }
 
     /// `messages.batchModify`: changes the same labels on each distinct message, in batches of at most 1,000.
@@ -148,6 +179,15 @@ public struct GmailClient: Sendable {
         try await get("messages/\(id)", [URLQueryItem(name: "format", value: format.rawValue)])
     }
 
+    /// `messages.get` for the message's `Authentication-Results` headers alone, in the order Gmail gives them.
+    func authenticationResults(messageID: String) async throws -> [GmailMessagePart.Header] {
+        let message: GmailMessage = try await get("messages/\(messageID)", [
+            URLQueryItem(name: "format", value: MessageFormat.metadata.rawValue),
+            URLQueryItem(name: "metadataHeaders", value: AuthenticationResults.headerName),
+        ])
+        return message.payload?.headers ?? []
+    }
+
     /// `messages.attachments.get`: the bytes of the part of message `messageID` that Gmail keeps behind
     /// `attachmentID`. Throws `GmailError.notFound` when the message or the attachment is gone.
     public func attachment(messageID: String, attachmentID: String) async throws -> Data {
@@ -160,22 +200,24 @@ public struct GmailClient: Sendable {
     }
 
     /// `messages.send`: sends `raw`, a whole RFC 5322 message in base64url, into thread `threadID` when given.
-    /// Returns the sent message's id and thread. Never retried after a 5xx or a network error, which leave unknown
-    /// whether Gmail took the mail.
-    func send(raw: String, threadID: String?) async throws -> GmailSentMessage {
+    /// Returns the sent message's id and thread. A refusal due to a rate limit tells the sender when to try again.
+    func send(
+        raw: String, threadID: String?, beforeDispatch: (@Sendable () throws -> Void)? = nil
+    ) async throws -> GmailSentMessage {
         var body: [String: String] = ["raw": raw]
         if let threadID { body["threadId"] = threadID }
         return try await call(
-            "messages/send", method: "POST", body: try JSONEncoder().encode(body), retrying: .refusalsOnly)
+            "messages/send", method: "POST", body: try JSONEncoder().encode(body), retrying: .sendOnce,
+            beforeDispatch: beforeDispatch)
     }
 
     /// `messages.list` with Gmail search query `query`, such as `rfc822msgid:<id>`: the first page of matches, at most
     /// `maxResults`.
-    func messages(matching query: String, maxResults: Int = 10) async throws -> [GmailRef] {
+    func messages(matching query: String, maxResults: Int = 10, labelID: String? = nil) async throws -> [GmailRef] {
         let list: GmailMessageList = try await get("messages", [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "maxResults", value: String(maxResults)),
-        ])
+        ] + (labelID.map { [URLQueryItem(name: "labelIds", value: $0)] } ?? []))
         return list.messages ?? []
     }
 
@@ -193,12 +235,20 @@ public struct GmailClient: Sendable {
         pageToken.map { [URLQueryItem(name: "pageToken", value: $0)] } ?? []
     }
 
-    /// Which answers a call retries.
+    struct SendRateLimit: Error, Equatable {
+        let retryAfter: Duration?
+    }
+
+    /// Only thrown before handing the send to URLSession.
+    struct SendCancelledBeforeDispatch: Error {}
+
     private enum Retrying {
         /// 429, 5xx and a rate-limit 403: for calls that are safe to repeat.
         case all
-        /// 429 and a rate-limit 403 only, where Gmail refused before doing anything: for a send.
+        /// Label creation retries only a definitive rate-limit refusal.
         case refusalsOnly
+        /// A send reports even definitive refusals to its caller on the first attempt.
+        case sendOnce
     }
 
     private func get<Response: Decodable>(_ path: String, _ query: [URLQueryItem] = []) async throws -> Response {
@@ -206,9 +256,11 @@ public struct GmailClient: Sendable {
     }
 
     private func call<Response: Decodable>(
-        _ path: String, _ query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil, retrying: Retrying
+        _ path: String, _ query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
+        retrying: Retrying, beforeDispatch: (@Sendable () throws -> Void)? = nil
     ) async throws -> Response {
-        let data = try await request(path, query, method: method, body: body, retrying: retrying)
+        let data = try await request(
+            path, query, method: method, body: body, retrying: retrying, beforeDispatch: beforeDispatch)
         do {
             return try JSONDecoder().decode(Response.self, from: data)
         } catch {
@@ -217,7 +269,8 @@ public struct GmailClient: Sendable {
     }
 
     private func request(
-        _ path: String, _ query: [URLQueryItem] = [], method: String, body: Data?, retrying: Retrying
+        _ path: String, _ query: [URLQueryItem] = [], method: String, body: Data?,
+        retrying: Retrying, beforeDispatch: (@Sendable () throws -> Void)? = nil
     ) async throws -> Data {
         var url = baseURL.appending(path: path)
         if !query.isEmpty { url.append(queryItems: query) }
@@ -228,10 +281,15 @@ public struct GmailClient: Sendable {
             let token: String
             do {
                 token = try await tokens.accessToken()
-            } catch AccessTokenError.needsSignIn {
-                throw GmailError.needsSignIn
+            } catch {
+                if retrying == .sendOnce, (Task.isCancelled || error is CancellationError) {
+                    throw SendCancelledBeforeDispatch()
+                }
+                if let tokenError = error as? AccessTokenError, tokenError == .needsSignIn {
+                    throw GmailError.needsSignIn
+                }
+                throw error
             }
-            try Task.checkCancellation()
             var request = URLRequest(url: url)
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -241,6 +299,12 @@ public struct GmailClient: Sendable {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             }
 
+            do {
+                try Task.checkCancellation()
+                try beforeDispatch?()
+            } catch is CancellationError where retrying == .sendOnce {
+                throw SendCancelledBeforeDispatch()
+            }
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw GmailError.invalidResponse }
             switch http.statusCode {
@@ -250,7 +314,10 @@ public struct GmailClient: Sendable {
                 throw GmailError.needsSignIn
             case 404:
                 throw GmailError.notFound
-            case let status where isRetryable(status, data, retrying) && attempt < retry.maxAttempts:
+            case let status where retrying == .sendOnce && isRateLimit(status, data):
+                throw SendRateLimit(retryAfter: retryAfter(http))
+            case let status where retrying != .sendOnce && attempt < retry.maxAttempts &&
+                (isRateLimit(status, data) || (retrying == .all && (500..<600).contains(status))):
                 try await retry.sleep(min(retryAfter(http) ?? delay, retry.maxDelay))
                 attempt += 1
                 delay = min(delay * 2, retry.maxDelay)
@@ -260,13 +327,9 @@ public struct GmailClient: Sendable {
         }
     }
 
-    /// 429, 5xx (for repeatable calls only), and a 403 whose reason is a rate limit: Gmail reports per-user and
-    /// per-project rate limits as 403 `rateLimitExceeded` or `userRateLimitExceeded`. Other 403s, such as a missing
-    /// scope, are not retried.
-    private func isRetryable(_ status: Int, _ body: Data, _ retrying: Retrying) -> Bool {
-        if status == 429 { return true }
-        if (500..<600).contains(status) { return retrying == .all }
-        return status == 403 && GmailErrorReason.parse(body)?.kind == .rateLimited
+    /// Gmail also uses 403 with a reason code for per-user and per-project rate limits.
+    private func isRateLimit(_ status: Int, _ body: Data) -> Bool {
+        status == 429 || (status == 403 && GmailErrorReason.parse(body)?.kind == .rateLimited)
     }
 
     /// The response's `Retry-After`, when it is a number of seconds.

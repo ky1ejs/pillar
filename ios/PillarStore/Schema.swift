@@ -18,6 +18,8 @@ enum Schema {
         static let textRedecode = "textRedecode"
         static let outbox = "outbox"
         static let outgoingSend = "outgoingSend"
+        static let snooze = "snooze"
+        static let openedDomain = "openedDomain"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -37,6 +39,9 @@ enum Schema {
     static let v11 = "v11: refuse outgoing mail"
     static let v12 = "v12: settle outgoing mail"
     static let v14 = "v14: trash and label outbox"
+    static let archiveRetry = "v13: archive replay recovery"
+    static let recipientIndex = "recipient index: every address in stored mail"
+    static let senderDomains = "sender domains: each message's DMARC verdict and the domains opened"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -299,6 +304,83 @@ enum Schema {
         migrator.registerMigration("v14-trash-snapshot: newest visible message at queue time") { db in
             try db.alter(table: Table.outbox) { t in
                 t.add(column: "trashSnapshotDate", .integer)
+            }
+        }
+
+        migrator.registerMigration(archiveRetry) { db in
+            try db.alter(table: Table.outbox) { t in
+                t.add(column: "archiveAttempts", .integer).notNull().defaults(to: 0)
+                t.add(column: "archiveRetryAt", .double)
+                t.add(column: "archiveParked", .boolean).notNull().defaults(to: false)
+            }
+        }
+
+        migrator.registerMigration("v17: queued send address") { db in
+            try db.alter(table: Table.outgoingSend) { t in
+                t.add(column: "fromAddress", .text)
+            }
+            // Older builds could mark an ambiguous attempt refused after a search miss.
+            try db.execute(sql: "UPDATE \(Table.outgoingSend) SET outcome = 0 WHERE outcome = 1")
+        }
+
+        migrator.registerMigration("v18: outgoing send retry") { db in
+            try db.alter(table: Table.outgoingSend) { t in
+                t.add(column: "queueRevision", .integer).notNull().defaults(to: 0)
+                t.add(column: "rateLimitCount", .integer).notNull().defaults(to: 0)
+                t.add(column: "retryAt", .double)
+            }
+        }
+
+        migrator.registerMigration("v20: group receipts from one bulk action") { db in
+            try db.alter(table: Table.outbox) { t in
+                t.add(column: "bulkActionID", .text)
+            }
+        }
+
+        migrator.registerMigration("v21: durable snooze and service delivery") { db in
+            try db.alter(table: Table.outbox) { t in
+                t.add(column: "snoozeEdit", .boolean).notNull().defaults(to: false)
+            }
+            try db.create(table: Table.snooze) { t in
+                t.column("threadId", .text).notNull()
+                t.column("accountId", .text).notNull()
+                t.column("editId", .text).notNull().unique()
+                t.column("returnAt", .double)
+                t.column("gmailDelivered", .boolean).notNull().defaults(to: false)
+                t.column("serviceDelivered", .boolean).notNull().defaults(to: false)
+                t.column("attempts", .integer).notNull().defaults(to: 0)
+                t.column("retryAt", .double)
+                t.column("refreshOwed", .boolean).notNull().defaults(to: false)
+                t.primaryKey(["accountId", "threadId"])
+            }
+        }
+
+        migrator.registerMigration(recipientIndex) { db in
+            // Every address in stored mail, for compose's recipient suggestions (`RecipientIndex`, decision 0093).
+            // Nothing here reads a message: mail already stored is indexed after launch, in batches, by
+            // `MailStore.fillRecipientIndex` (`RecipientIndexFillTests`), which this records as owed. From here
+            // `MailStore.apply` keeps the index in step.
+            try RecipientIndex.createTables(db)
+            try RecipientIndex.recordFillOwed(db)
+        }
+
+        migrator.registerMigration("v23: refresh superseded snooze overlays") { db in
+            try db.alter(table: Table.snooze) { t in
+                t.add(column: "keepAfterRefresh", .boolean).notNull().defaults(to: false)
+            }
+        }
+
+        migrator.registerMigration(senderDomains) { db in
+            // Whether Gmail found a DMARC pass for the message's From domain (`DMARCVerdict`, decision 0099). Null for
+            // mail stored before this, whose header `ThreadFetcher.fetchMissingVerdicts` asks for as its thread opens.
+            try db.alter(table: Table.message) { t in
+                t.add(column: "dmarcVerdict", .text)
+            }
+            // The verified company domains whose mail was opened, each with when it first was, in milliseconds since
+            // 1970. Written only by `MailStore.recordOpenedDomains`.
+            try db.create(table: Table.openedDomain, options: .withoutRowID) { t in
+                t.primaryKey("domain", .text).check { length($0) > 0 }
+                t.column("openedAt", .integer).notNull()
             }
         }
 

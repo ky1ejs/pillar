@@ -37,6 +37,9 @@ struct ComposeModelTests {
         #expect(model.addresses == [ComposeFixture.primary, ComposeFixture.alias])
         #expect(model.fromChoice == .menu([ComposeFixture.primary, ComposeFixture.alias]))
         #expect(model.from == "sam@example.com")
+        #expect(model.fromText == "sam@example.com")
+        model.from = "sam.alias@example.com"
+        #expect(model.fromText == "sam.alias@example.com")
         #expect(ComposeModel.label(ComposeFixture.alias) == "Sam at Work <sam.alias@example.com>")
 
         fill(model)
@@ -50,6 +53,7 @@ struct ComposeModelTests {
     @Test func fr21OneAddressShowsWithoutAMenu() throws {
         let model = try model(store: ComposeFixture.store([ComposeFixture.primary, ComposeFixture.pending]))
         #expect(model.fromChoice == .single(ComposeFixture.primary))
+        #expect(model.fromText == "sam@example.com")
         #expect(model.from == "sam@example.com")
     }
 
@@ -68,6 +72,7 @@ struct ComposeModelTests {
         let model = try model(store: store)
         fill(model)
         #expect(model.fromChoice == .none)
+        #expect(model.fromText == "No address yet")
         #expect(!model.canSend)
 
         try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
@@ -141,11 +146,13 @@ struct ComposeModelTests {
         let sender = HeldSender()
         let model = try model(sender: sender)
         fill(model)
+        let collapsed = model.toIsCollapsed
 
         let first = Task { await model.send() }
         for _ in 0..<100 where sender.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.status == .sending)
         #expect(model.isSending && !model.canSend && !model.isEditable)
+        #expect(model.toIsCollapsed == collapsed, "To changed shape as the send went out")
         await model.send()
         #expect(sender.calls == 1)
 
@@ -375,19 +382,15 @@ struct ComposeModelTests {
             addresses: [ComposeFixture.primary, ComposeFixture.alias])
     }
 
-    /// FR-22: a reply opens with the From its rules picked, the cursor in the body, and the sheet titled for it.
+    /// FR-22: a reply opens with the From its rules picked and the cursor in the body.
     @Test func fr22AReplyOpensFromTheAliasWithTheCursorInItsBody() throws {
         let model = try model(prefilled: aliasReply())
         #expect(model.from == "sam.alias@example.com")
-        #expect(model.title == "Reply")
         #expect(model.openingField == .body)
         #expect(model.canSend)
-        #expect(try self.model(prefilled: aliasReply(.replyAll)).title == "Reply All")
         let forward = try self.model(prefilled: aliasReply(.forward))
-        #expect(forward.title == "Forward")
         #expect(forward.openingField == .to)
         #expect(!forward.canSend, "A forward with no recipient can be sent")
-        #expect(try self.model().title == "New Mail")
         #expect(try self.model().openingField == nil)
     }
 
@@ -466,7 +469,6 @@ struct ComposeModelTests {
         #expect(continued.id == kept.id)
         #expect(continued.to == "dev@example.com")
         let reply = try offer.discardDraft(in: mail)
-        #expect(reply.title == "Reply")
         #expect(reply.to == "ada@example.com")
         #expect(reply.from == "sam.alias@example.com")
         #expect(mail.drafts.load() == nil)
@@ -548,5 +550,231 @@ struct ComposeModelTests {
         let draft = try #require(drafts.load())
         #expect(draft == Draft(id: id, to: "ada@example.com", subject: "Hi"))
         #expect(draft.kind == nil && draft.threading == nil)
+    }
+    // MARK: The To summary and a reply's subject (PILLAR-203)
+
+    /// The summary names the first recipient, by the name the lookup knows or else its address, and counts the others.
+    @Test func theSummaryNamesTheFirstRecipientAndCountsTheOthers() {
+        let none: (String) -> String? = { _ in nil }
+        let known: (String) -> String? = { $0 == "maya@example.com" ? "Maya Chen" : nil }
+        let five = "maya@example.com, b@example.com, c@example.com; d@example.com e@example.com"
+        #expect(ComposeModel.summary(of: "", name: known) == "")
+        #expect(ComposeModel.summary(of: "maya@example.com", name: none) == "maya@example.com")
+        #expect(ComposeModel.summary(of: "maya@example.com", name: known) == "Maya Chen")
+        #expect(ComposeModel.summary(of: "maya@example.com, b@example.com", name: none) == "maya@example.com +1")
+        #expect(ComposeModel.summary(of: "maya@example.com, b@example.com", name: known) == "Maya Chen +1")
+        #expect(ComposeModel.summary(of: five, name: known) == "Maya Chen +4")
+        #expect(ComposeModel.summary(of: five, name: none) == "maya@example.com +4")
+        #expect(ComposeModel.summary(of: "b@example.com, maya@example.com", name: known) == "b@example.com +1")
+    }
+
+    /// The model's summary reads its lookup, and VoiceOver's value is every address.
+    @Test func theModelSummaryUsesItsNameLookup() throws {
+        let model = try model()
+        model.to = "maya@example.com, a@example.com, b@example.com, c@example.com"
+        #expect(model.toSummary == "maya@example.com +3")
+        model.knownName = { $0 == "maya@example.com" ? "Maya Chen" : nil }
+        #expect(model.toSummary == "Maya Chen +3")
+        #expect(model.toAddresses == "maya@example.com, a@example.com, b@example.com, c@example.com")
+    }
+
+    /// To collapses once it has a recipient and no recipient field has the cursor; a tap expands it until the cursor
+    /// leaves the recipient fields; an entry that isn't an address keeps it expanded.
+    @Test func toCollapsesWhileNoRecipientFieldHasTheCursor() throws {
+        let model = try model()
+        #expect(!model.toIsCollapsed, "An empty To collapsed")
+        model.to = "ada@example.com, bruno@example.com"
+        #expect(model.toIsCollapsed)
+        model.focusMoved(to: .to)
+        #expect(!model.toIsCollapsed, "To collapsed under the cursor")
+        model.focusMoved(to: .cc)
+        #expect(!model.toIsCollapsed, "To collapsed while Cc had the cursor")
+        model.focusMoved(to: .body)
+        #expect(model.toIsCollapsed, "To stayed expanded once the cursor left")
+
+        model.expandTo()
+        #expect(!model.toIsCollapsed)
+        model.focusMoved(to: .to)
+        #expect(!model.toIsCollapsed)
+        model.focusMoved(to: .subject)
+        #expect(model.toIsCollapsed, "To stayed expanded after the cursor left the recipient fields")
+
+        model.to = "ada@example.com, bruno"
+        model.focusMoved(to: .body)
+        #expect(!model.toIsCollapsed, "A summary hid an entry that isn't an address")
+        model.to = "ada@example.com"
+        #expect(model.toIsCollapsed)
+        // An invalid entry in Cc doesn't expand To: Cc stays open with its own error line.
+        model.cc = "oops"
+        #expect(model.isShown(.cc) && model.toIsCollapsed)
+    }
+
+    /// A mail that can no longer change shows every recipient.
+    @Test func toStaysExpandedWhileTheMailCantBeEdited() throws {
+        let model = try model(draft: Draft(id: UUID(), to: "ada@example.com", unconfirmed: true))
+        #expect(!model.isEditable && !model.toIsCollapsed)
+    }
+
+    /// A new mail and a forward always show the subject. A reply and a reply all show it only with To expanded, and
+    /// a subject with the cursor never hides.
+    @Test func theSubjectRowShowsPerKind() throws {
+        let new = try model()
+        new.to = "ada@example.com"
+        #expect(new.toIsCollapsed && new.isShown(.subject))
+        let forward = try model(prefilled: aliasReply(.forward))
+        forward.to = "ada@example.com"
+        #expect(forward.toIsCollapsed && forward.isShown(.subject))
+
+        for kind in [Draft.Kind.reply, .replyAll] {
+            let reply = try model(prefilled: aliasReply(kind))
+            #expect(reply.toIsCollapsed, "A reply opened with To expanded")
+            #expect(!reply.isShown(.subject), "A \(kind) opened with its subject row")
+            reply.expandTo()
+            #expect(reply.isShown(.subject))
+            reply.focusMoved(to: .to)
+            #expect(reply.isShown(.subject))
+            reply.focusMoved(to: .subject)
+            #expect(reply.isShown(.subject), "The subject hid under the cursor")
+            reply.focusMoved(to: .body)
+            #expect(!reply.isShown(.subject), "The subject stayed once To collapsed")
+        }
+    }
+
+    /// A kept draft opens as its kind does.
+    @Test func aKeptReplyDraftOpensWithItsSubjectCollapsed() throws {
+        var draft = aliasReply(.reply)
+        draft.id = UUID()
+        let model = try model(draft: draft)
+        #expect(model.kind == .reply)
+        #expect(model.toIsCollapsed && !model.isShown(.subject))
+    }
+
+    // MARK: Cc and Bcc (the Focus layout, decision 0090)
+
+    /// A new mail shows To, the subject and the message, with Cc and Bcc closed and the control reading "Cc/Bcc". A
+    /// tap opens both rows; they close again once both are empty and neither has the cursor, and not before.
+    @Test func ccAndBccOpenOnATapAndCloseOnceEmptyWithoutTheCursor() throws {
+        let model = try model()
+        #expect(!model.showsCopyFields)
+        #expect([ComposeModel.Field.to, .subject, .body].allSatisfy(model.isShown))
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc))
+        #expect(model.copyIndicator == "Cc/Bcc")
+
+        model.toggleCopyFields()
+        #expect(model.isShown(.cc) && model.isShown(.bcc))
+        model.focusMoved(to: .cc)
+        model.focusMoved(to: .bcc)
+        #expect(model.isShown(.cc) && model.isShown(.bcc), "The rows closed while one had the cursor")
+        model.focusMoved(to: .subject)
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc), "Empty rows stayed open with the cursor elsewhere")
+
+        // With an address in one, moving the cursor away leaves them open; a second tap closes them.
+        model.toggleCopyFields()
+        model.cc = "cleo@example.com"
+        model.focusMoved(to: .body)
+        #expect(model.isShown(.cc) && model.isShown(.bcc))
+        model.focusMoved(to: nil)
+        #expect(model.isShown(.cc))
+        model.toggleCopyFields()
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc))
+        #expect(model.copyIndicator == "Cc 1")
+        #expect(model.cc == "cleo@example.com", "Closing the rows changed what they hold")
+    }
+
+    /// The control reads which of Cc and Bcc hold addresses and how many.
+    @Test func theCcBccIndicatorReadsWhichHoldAddressesAndHowMany() throws {
+        let model = try model()
+        model.cc = "cleo@example.com, dev@example.com"
+        #expect(model.copyIndicator == "Cc 2")
+        model.bcc = "eli@example.com"
+        #expect(model.copyIndicator == "Cc 2, Bcc 1")
+        model.cc = ""
+        #expect(model.copyIndicator == "Bcc 1")
+        model.bcc = "  "
+        #expect(model.copyIndicator == "Cc/Bcc", "Spaces count as an address")
+    }
+
+    /// A kept draft with Cc and Bcc filled opens with the rows closed, the control saying what they hold.
+    @Test func aDraftWithCcAndBccOpensClosedAndSaysWhatTheyHold() throws {
+        let draft = Draft(id: UUID(), to: "ada@example.com", cc: "cleo@example.com", bcc: "dev@example.com")
+        let model = try model(draft: draft)
+        #expect(!model.showsCopyFields)
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc))
+        #expect(model.copyIndicator == "Cc 1, Bcc 1")
+    }
+
+    /// A field with an entry that isn't an address shows whatever the control says, so its "Not an address" line is
+    /// never hidden; the other stays closed.
+    @Test func aFieldWithAnEntryThatIsNotAnAddressIsNeverHidden() throws {
+        let model = try model()
+        model.bcc = "dev@"
+        #expect(model.isShown(.bcc), "A Bcc with an entry that isn't an address is hidden")
+        #expect(!model.isShown(.cc))
+        model.toggleCopyFields()
+        model.toggleCopyFields()
+        model.focusMoved(to: .body)
+        #expect(model.isShown(.bcc), "Closing the rows hid the Bcc with an entry that isn't an address")
+        model.bcc = "dev@example.com"
+        #expect(!model.isShown(.bcc), "A valid Bcc stays shown with the rows closed")
+        #expect(model.copyIndicator == "Bcc 1")
+    }
+
+    /// A row shown only for an entry that isn't an address stays while the cursor is in it, as that entry is
+    /// corrected or cleared, and hides once the cursor leaves it empty.
+    @Test func aRowShownForAnInvalidEntryStaysWhileItHasTheCursor() throws {
+        let model = try model()
+        model.bcc = "dev@"
+        model.focusMoved(to: .bcc)
+        model.bcc = "dev@example.com"
+        #expect(model.isShown(.bcc), "Correcting the entry hid the Bcc with the cursor in it")
+        model.bcc = ""
+        #expect(model.isShown(.bcc), "Clearing the entry hid the Bcc with the cursor in it")
+        model.focusMoved(to: .body)
+        #expect(!model.isShown(.bcc), "The empty Bcc stayed with the cursor elsewhere")
+        #expect(!model.isShown(.cc))
+    }
+
+    /// A row with the cursor is never hidden, however the rows close: here the Cc/Bcc control closes them while the
+    /// cursor is already in a Bcc with an entry that isn't an address, so the cursor doesn't move. Correcting or
+    /// clearing that entry keeps the row; it hides once the cursor leaves.
+    @Test func aRowWithTheCursorStaysWhenTheControlClosesTheRowsAroundIt() throws {
+        let model = try model()
+        model.toggleCopyFields()
+        model.focusMoved(to: .bcc)
+        model.bcc = "dev@"
+        model.toggleCopyFields()
+        #expect(model.staysWithoutCursor(.bcc), "The control would move the cursor out of the invalid Bcc")
+        #expect(!model.isShown(.cc), "The control left the empty Cc open")
+        model.bcc = "dev@example.com"
+        #expect(model.isShown(.bcc), "Correcting the entry hid the Bcc with the cursor in it")
+        model.bcc = ""
+        #expect(model.isShown(.bcc), "Clearing the entry hid the Bcc with the cursor in it")
+        model.focusMoved(to: .subject)
+        #expect(!model.isShown(.bcc) && !model.isShown(.cc), "The empty Bcc stayed with the cursor elsewhere")
+    }
+
+    /// A valid Cc with the cursor still closes with the control: the sheet moves the cursor out of it, as
+    /// `staysWithoutCursor(_:)` is false, and the row hides once the cursor has moved.
+    @Test func theControlClosesAValidCcWithTheCursor() throws {
+        let model = try model()
+        model.toggleCopyFields()
+        model.focusMoved(to: .cc)
+        model.cc = "cleo@example.com"
+        model.toggleCopyFields()
+        #expect(!model.staysWithoutCursor(.cc) && !model.staysWithoutCursor(.bcc))
+        #expect(model.isShown(.cc), "The Cc row went before the cursor left it")
+        model.focusMoved(to: .to)
+        #expect(!model.isShown(.cc) && !model.isShown(.bcc))
+        #expect(model.copyIndicator == "Cc 1")
+    }
+
+    /// While the sheet can't be edited the Cc/Bcc control can't be tapped, so a filled Cc or Bcc shows read-only, as
+    /// for a kept draft that opens unconfirmed; an empty one stays closed.
+    @Test func aFilledCcShowsWhileTheSheetCanNotBeEdited() throws {
+        let draft = Draft(id: UUID(), to: "ada@example.com", cc: "cleo@example.com", subject: "Hi", unconfirmed: true)
+        let model = try model(draft: draft)
+        #expect(!model.isEditable && !model.showsCopyFields)
+        #expect(model.isShown(.cc), "The filled Cc is hidden with no way to open it")
+        #expect(!model.isShown(.bcc), "The empty Bcc shows")
     }
 }

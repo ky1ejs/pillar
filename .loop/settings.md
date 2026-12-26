@@ -28,7 +28,7 @@ Repo-wide settings for the agent loop. Each value carries its source in square b
 - Worktrees: beside the main checkout, prefix `loop-`; branch `loop/<goal>/pillar-<n>` [default; Orca guide for the branch's ending]
 - PR media: `loop-media` branch, fixture mail only [given]
 - CI: required checks test-scripts, test-service, test-ios, build-image, actions-pinned, apple-project, review-gate (from the GitHub Actions app). Branches needn't be up to date with main. `publish-image` runs cancelled after quick merges are expected, not a red main [given; ruleset read 2026-12-13]
-- Ask first: adding a dependency beyond the approved list (GRDB, GoogleSignIn-iOS, Bugger 2.0.0, XcodeGen, modernc.org/sqlite); changing OAuth scopes; changing the egress list beyond Google, APNs and orca-api.fly.dev; any change to the deploy workflow or sandbox config; anything in the homelab repo [given: FOUNDING.md decision 5; answered]
+- Ask first: adding a dependency beyond the approved list (GRDB, GoogleSignIn-iOS, Bugger 2.1.0, XcodeGen, modernc.org/sqlite); changing OAuth scopes; changing the egress list beyond Google, APNs and orca-api.fly.dev; any change to the deploy workflow or sandbox config; anything in the homelab repo [given: FOUNDING.md decision 5; answered]
 - Never: write `.github/workflows`; sign in to a real account; touch the NAS; put real mail, tokens or addresses in the repo, PRs or media [given]
 
 ## Tracker

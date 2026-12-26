@@ -163,6 +163,18 @@ func (f *Server) Calls() []Call {
 	return slices.Clone(f.calls)
 }
 
+// RenameLabel changes a label's name while preserving its ID.
+func (f *Server) RenameLabel(id, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.labels {
+		if f.labels[i].ID == id {
+			f.labels[i].Name = name
+			return
+		}
+	}
+}
+
 // Labels returns a message's current label ids.
 func (f *Server) Labels(id string) []string {
 	f.mu.Lock()

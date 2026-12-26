@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import PillarSync
 
 struct RegisteredDevice: Equatable, Sendable {
     var id: String
@@ -9,7 +10,7 @@ struct RegisteredDevice: Equatable, Sendable {
 
 /// A mail service that answers from a script, for unit tests and for UI tests (selected by a launch argument,
 /// see `AppEnvironment`). Debug builds only.
-actor FakeMailServiceClient: MailServiceClient {
+actor FakeMailServiceClient: MailServiceClient, SnoozeService {
     /// Answers to give, in order; the last one repeats. Empty means success.
     private var answers: [MailServiceError?]
     private let status: Result<ServiceAuthStatus, MailServiceError>
@@ -29,10 +30,12 @@ actor FakeMailServiceClient: MailServiceClient {
 
     init(
         answers: [MailServiceError?] = [],
-        status: Result<ServiceAuthStatus, MailServiceError> = .success(ServiceAuthStatus(configured: true, signedIn: true))
+        status: Result<ServiceAuthStatus, MailServiceError> = .success(ServiceAuthStatus(configured: true, signedIn: true)),
+        snoozeUnreachable: Bool = false
     ) {
         self.answers = answers
         self.status = status
+        self.snoozeUnreachable = snoozeUnreachable
     }
 
     /// Makes the next post wait, in flight, until `release(answering:)`.
@@ -106,6 +109,29 @@ actor FakeMailServiceClient: MailServiceClient {
         }
         let answer = answers.count > 1 ? answers.removeFirst() : answers.first ?? nil
         if let answer { throw answer }
+    }
+
+    private var snoozes = [String: Date]()
+    private let snoozeUnreachable: Bool
+
+    func snoozeSchedules() throws -> SnoozeSchedules? {
+        if snoozeUnreachable { throw MailServiceError.unreachable }
+        return nil
+    }
+
+    func deliverSnooze(threadID: String, returnAt: Date?) throws {
+        if snoozeUnreachable { throw MailServiceError.unreachable }
+        snoozes[threadID] = returnAt
+    }
+
+    func hasAppliedSnooze(threadID: String, returnAt: Date) throws -> Bool? {
+        if snoozeUnreachable { throw MailServiceError.unreachable }
+        return snoozes[threadID] == returnAt
+    }
+
+    func hasPendingSnoozeWork(threadID: String, cancelling: Bool) throws -> Bool? {
+        if snoozeUnreachable { throw MailServiceError.unreachable }
+        return snoozes[threadID] != nil
     }
 
     func authStatus() async throws(MailServiceError) -> ServiceAuthStatus {

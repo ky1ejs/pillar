@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// The inbox and thread views on the fake Google client, the fake mail service and the fake Gmail
@@ -91,6 +92,341 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))
         XCTAssertTrue(row.disappears(within: 10))
         XCTAssertTrue(element(app, "inbox-row-t-news").exists)
+    }
+
+    @MainActor
+    func testParkedArchiveCanBeRetriedFromTheInbox() {
+        let app = start(auth: "signed-in", gmail: "archive-refused-once")
+        let row = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+
+        let archive = app.buttons["thread-archive"]
+        XCTAssertTrue(archive.appears(within: 10))
+        archive.tap()
+
+        let retry = app.buttons["Retry Mailbox Edits"]
+        XCTAssertTrue(retry.appears(within: 10))
+        XCTAssertTrue(app.staticTexts["Some mailbox edits couldn’t be synced"].exists)
+        XCTAssertFalse(row.exists)
+        XCTAssertTrue(element(app, "inbox-row-t-news").exists)
+        screenshot(app, "archive-recovery")
+        let arrival = element(app, "inbox-row-t-new")
+        XCTAssertFalse(arrival.exists)
+        retry.tap()
+
+        // Gmail exposes this history record only once it has accepted the archive.
+        XCTAssertTrue(arrival.appears(within: 10))
+        XCTAssertTrue(retry.disappears(within: 10))
+        XCTAssertFalse(row.exists)
+    }
+
+    /// Both directions remove the intended row before the fake Gmail server answers any request.
+    @MainActor
+    func testSuccessiveSwipesUpdateTheInboxWithGmailStillHeld() throws {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+
+        for (id, right) in [("t-lunch", true), ("t-news", false), ("t-alias", true), ("t-garden", false)] {
+            let row = element(app, "inbox-row-\(id)")
+            XCTAssertTrue(row.exists, "A previous swipe removed \(id)")
+            let target = try swipeTarget(for: row, in: app)
+            // Travel 36% of the row, which is over the new threshold and under the old one.
+            let start = target.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.32 : 0.68, dy: 0.5))
+            let end = target.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.68 : 0.32, dy: 0.5))
+            start.press(forDuration: 0, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+            XCTAssertTrue(row.disappears(within: 5), "First swipe did not remove \(id)")
+            XCTAssertFalse(element(app, "thread-\(id)").exists, "The swipe opened \(id)")
+            if id == "t-lunch" || id == "t-news" {
+                screenshot(app, right ? "inbox-after-right-swipe-archive" : "inbox-after-left-swipe-trash")
+            }
+        }
+    }
+
+    /// A dedicated fixture launch keeps animations enabled, so the list's animated layout path is exercised.
+    @MainActor
+    func testAnimatedSwipesCloseTheGapInBothDirections() async throws {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=fixture",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+
+        for (id, nextID, right) in [("t-lunch", "t-alias", true), ("t-alias", "t-news", false)] {
+            let row = element(app, "inbox-row-\(id)")
+            let next = element(app, "inbox-row-\(nextID)")
+            XCTAssertTrue(row.appears(within: 10))
+            XCTAssertTrue(next.exists)
+            let originalTop = row.frame.minY
+            let start = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.2 : 0.8, dy: 0.5))
+            let end = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.8 : 0.2, dy: 0.5))
+            start.press(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            XCTAssertTrue(row.disappears(within: 5))
+            XCTAssertTrue(eventually(within: 5) { next.exists && abs(next.frame.minY - originalTop) < 3 },
+                          "The following row didn't close the gap")
+            // XCTest exposes final accessibility frames before the animation finishes rendering.
+            try await Task.sleep(for: .milliseconds(400))
+        }
+    }
+
+    @MainActor
+    func testASecondSwipeCanStayHeldWhileTheFirstRowIsRemoved() {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=fixture",
+            "--pillar-test-overlapping-swipes",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let first = element(app, "inbox-row-t-lunch")
+        let second = element(app, "inbox-row-t-alias")
+        XCTAssertTrue(first.exists)
+        XCTAssertTrue(second.exists)
+
+        // Resolve the screen locations before committing the first swipe. The second
+        // finger starts on the old second slot, then holds through the first removal.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let secondFrame = second.frame
+        let secondStart = origin.withOffset(CGVector(dx: secondFrame.minX + 0.8 * secondFrame.width, dy: secondFrame.midY))
+        let secondEnd = origin.withOffset(CGVector(dx: secondFrame.minX + 0.2 * secondFrame.width, dy: secondFrame.midY))
+        swipe(first, right: true)
+        secondStart.press(forDuration: 0.7, thenDragTo: secondEnd, withVelocity: .fast, thenHoldForDuration: 0)
+
+        let transitions = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(transitions.contains(";removed=t-lunch;holding=t-alias"), transitions)
+        XCTAssertTrue(first.disappears(within: 5))
+        XCTAssertTrue(second.disappears(within: 5))
+        XCTAssertFalse(element(app, "thread-t-alias").exists)
+
+        let third = element(app, "inbox-row-t-news")
+        let fourth = element(app, "inbox-row-t-garden")
+        XCTAssertTrue(third.exists)
+        XCTAssertTrue(fourth.exists)
+        swipe(third, right: true)
+        swipe(fourth, right: false)
+        let rapid = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(rapid.contains(";committed=t-garden;departing=t-news"), rapid)
+        XCTAssertTrue(third.disappears(within: 5))
+        XCTAssertTrue(fourth.disappears(within: 5))
+        XCTAssertTrue(element(app, "inbox-row-t-receipt").exists)
+    }
+
+    @MainActor
+    func testPartialSwipesInBothDirectionsLeaveTheCachedInboxIntact() throws {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let row = element(app, "inbox-row-t-lunch")
+        let target = try swipeTarget(for: row, in: app)
+        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+
+        for velocity in [XCUIGestureVelocity.slow, .fast] {
+            left.press(forDuration: 0, thenDragTo: right, withVelocity: velocity, thenHoldForDuration: 0)
+            XCTAssertTrue(row.exists, "A short right swipe removed the row")
+            XCTAssertFalse(element(app, "thread-t-lunch").exists)
+            right.press(forDuration: 0, thenDragTo: left, withVelocity: velocity, thenHoldForDuration: 0)
+            XCTAssertTrue(row.exists, "A short left swipe removed the row")
+            XCTAssertFalse(element(app, "thread-t-lunch").exists)
+        }
+
+        let reopened = start(auth: "signed-in", gmail: "held", keepStore: true)
+        XCTAssertTrue(element(reopened, "inbox-row-t-lunch").appears(within: 10),
+                      "A partial swipe changed the persisted inbox")
+    }
+
+    @MainActor
+    func testInboxSwipesRequestLightImpactInBothDirections() throws {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=fixture",
+            "--pillar-record-inbox-swipe-feedback",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let list = element(app, "root-view")
+        let lunch = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(lunch.appears(within: 15))
+
+        func assertRequests(_ styles: [UIImpactFeedbackGenerator.FeedbackStyle],
+                            file: StaticString = #filePath, line: UInt = #line) {
+            let expected = styles.map { String($0.rawValue) }.joined(separator: ",")
+            let value = list.value as? String ?? ""
+            XCTAssertTrue(value.hasSuffix(";swipe-feedback=[\(expected)]"), value, file: file, line: line)
+        }
+
+        assertRequests([])
+        let target = try swipeTarget(for: lunch, in: app)
+        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        left.press(forDuration: 0, thenDragTo: right, withVelocity: .slow, thenHoldForDuration: 0)
+        right.press(forDuration: 0, thenDragTo: left, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(lunch.exists)
+        assertRequests([])
+
+        let select = app.buttons["inbox-select"]
+        select.tap()
+        XCTAssertEqual(select.label, "Done")
+        // A swipe of sufficient length is rejected while selecting threads.
+        swipe(lunch, right: true)
+        swipe(lunch, right: false)
+        XCTAssertTrue(lunch.exists)
+        assertRequests([])
+        select.tap()
+
+        swipe(lunch, right: true, velocity: .slow)
+        XCTAssertTrue(lunch.disappears(within: 5))
+        assertRequests([.light])
+
+        let news = element(app, "inbox-row-t-news")
+        XCTAssertTrue(news.exists)
+        swipe(news, right: false, velocity: .slow)
+        XCTAssertTrue(news.disappears(within: 5))
+        assertRequests([.light, .light])
+    }
+
+    @MainActor
+    func testHorizontalSwipePausesVerticalPanUntilRelease() throws {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=scrolling",
+            "--pillar-test-scroll-pan",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let list = element(app, "root-view")
+        let first = element(app, "inbox-row-t-scroll-1")
+        XCTAssertTrue(first.appears(within: 15))
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
+        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        lower.press(forDuration: 0, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.4)
+        XCTAssertTrue(eventually(within: 5) { !first.exists || first.frame.maxY < list.frame.minY })
+
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'inbox-row-t-scroll-'"))
+        let center = list.frame.midY
+        let visibleRow = try XCTUnwrap(rows.allElementsBoundByIndex.first { abs($0.frame.midY - center) < 40 })
+        let row = element(app, visibleRow.identifier)
+        let target = try swipeTarget(for: row, in: app)
+        let bounds = target.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: bounds.minX + bounds.width * 0.3, dy: bounds.midY))
+        let drift = start.withOffset(CGVector(dx: bounds.width * 0.32, dy: -bounds.width * 0.145))
+        let top = row.frame.minY
+        start.press(forDuration: 0, thenDragTo: drift, withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertTrue(row.exists, "The short swipe should cancel on release")
+        XCTAssertEqual(row.frame.minY, top, accuracy: 1, "Vertical drift should leave the list in place")
+        let trace = try XCTUnwrap((list.value as? String)?.components(separatedBy: ";scroll-pan=")
+            .dropFirst().last)
+        let fields = trace.split(separator: ",")
+        XCTAssertEqual(fields.count, 3, trace)
+        XCTAssertGreaterThan(try XCTUnwrap(Int(fields[0])), 1, "Expected multiple in-flight samples")
+        XCTAssertEqual(try XCTUnwrap(Int(fields[1])), 0, "The native pan was enabled during the swipe")
+        XCTAssertLessThanOrEqual(try XCTUnwrap(Double(fields[2])), 1, "The list moved during the swipe")
+        let motion = XCTAttachment(string: "Move samples: \(fields[0]), pan enabled: \(fields[1]), maximum drift: \(fields[2]) pt")
+        motion.name = "inbox-horizontal-drift"
+        motion.lifetime = .keepAlways
+        add(motion)
+        screenshot(app, "inbox-after-horizontal-drift")
+
+        let vertical = start.withOffset(CGVector(dx: bounds.width * 0.12, dy: -bounds.width * 0.38))
+        start.press(forDuration: 0, thenDragTo: vertical, withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertTrue(eventually(within: 5) { !row.exists || row.frame.minY < top - 20 },
+                      "A vertical-first drag should scroll after the cancelled swipe")
+        screenshot(app, "inbox-after-vertical-scroll")
+    }
+
+    @MainActor
+    func testSwipeKeepsItsThreadWhenHistoryInsertsAndReordersRows() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let lunch = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(lunch.appears(within: 10))
+        XCTAssertFalse(element(app, "inbox-row-t-new").exists)
+
+        // Touch-down releases the history. The pause lets the store publish the new order before the drag.
+        swipe(lunch, right: false, pressing: 5)
+        XCTAssertTrue(lunch.disappears(within: 5))
+        XCTAssertFalse(element(app, "thread-t-lunch").exists)
+        XCTAssertTrue(element(app, "inbox-row-t-new").exists)
+        let release = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(release.contains(";release-order=t-alias,t-new,t-lunch,"),
+                      "The updated order wasn't observed before finger-up: \(release)")
+        let fair = element(app, "inbox-row-t-alias")
+        fair.tap()
+        XCTAssertTrue(element(app, "thread-t-alias").appears(within: 5), "The next tap did not open the moved row")
+    }
+
+    @MainActor
+    func testTrashSwipePreservesTheReplyThatArrivesWhileTheRowIsHeld() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-alias").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let fair = element(app, "inbox-row-t-alias")
+        XCTAssertTrue(fair.appears(within: 10))
+        XCTAssertFalse(element(app, "inbox-row-t-new").exists)
+
+        // History adds a reply to this very row before finger-up, while the older snapshot is still shown.
+        swipe(fair, right: false, pressing: 5)
+        let release = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(release.contains(";release-order=t-alias,t-new,t-lunch,"),
+                      "The reply wasn't observed before finger-up: \(release)")
+        XCTAssertTrue(fair.exists, "The reply should keep the conversation in the inbox")
+        XCTAssertFalse(element(app, "thread-t-alias").exists)
+        fair.tap()
+        XCTAssertTrue(element(app, "message-body-m-alias-2").appears(within: 10), "The reply was lost")
+    }
+
+    @MainActor
+    func testSuccessiveSwipesTargetTheVisibleRowsAfterScrolling() throws {
+        let app = start(auth: "signed-in", gmail: "scrolling")
+        XCTAssertTrue(element(app, "inbox-row-t-scroll-1").appears(within: 15))
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+        let list = element(app, "root-view")
+        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        lower.press(forDuration: 0, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.2)
+
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'inbox-row-t-scroll-'"))
+        for right in [true, false, true, false] {
+            let center = list.frame.midY
+            let row = try XCTUnwrap(rows.allElementsBoundByIndex.first { abs($0.frame.midY - center) < 40 })
+            let id = row.identifier
+            XCTAssertNotEqual(id, "inbox-row-t-scroll-1")
+            swipe(row, right: right)
+            XCTAssertTrue(element(app, id).disappears(within: 5), "First swipe did not remove \(id)")
+        }
+    }
+
+    @MainActor
+    private func swipeTarget(for row: XCUIElement, in app: XCUIApplication) throws -> XCUIElement {
+        // The accessible button can span the full cell. Its nearest container has the touch overlay's width.
+        let cell = app.cells.containing(.button, identifier: row.identifier).firstMatch
+        let containers = cell.otherElements.containing(.button, identifier: row.identifier)
+        return try XCTUnwrap(containers.allElementsBoundByIndex.last)
+    }
+
+    @MainActor
+    private func swipe(_ row: XCUIElement, right: Bool, pressing duration: TimeInterval = 0,
+                       velocity: XCUIGestureVelocity = .fast) {
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.2 : 0.8, dy: 0.5))
+        let end = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.8 : 0.2, dy: 0.5))
+        start.press(forDuration: duration, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0)
     }
 
     /// The first static text in `webView` whose label contains `text`.
@@ -296,6 +632,109 @@ final class InboxTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testBulkArchiveKeepsSelectedIDsThroughReordering() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "signed-in", gmail: "reordering-held", keepStore: true)
+        let lunch = element(app, "inbox-row-t-lunch")
+        let fair = element(app, "inbox-row-t-alias")
+        let news = element(app, "inbox-row-t-news")
+        let inserted = element(app, "inbox-row-t-new")
+        let select = app.buttons["inbox-select"]
+        XCTAssertTrue(lunch.appears(within: 10))
+        XCTAssertTrue(select.appears(within: 10))
+        screenshot(app, "bulk-inbox-before")
+        select.tap()
+        XCTAssertFalse(inserted.exists)
+        lunch.press(forDuration: 5)
+        XCTAssertTrue(inserted.appears(within: 10))
+        let release = element(app, "root-view").value as? String ?? ""
+        XCTAssertTrue(release.contains(";release-order=t-alias,t-new,t-lunch,"))
+        XCTAssertTrue(news.appears(within: 10))
+        for right in [false, true] {
+            swipe(fair, right: right)
+            XCTAssertTrue(fair.exists, "A row swipe dispatched an edit during bulk selection")
+        }
+        news.tap()
+        screenshot(app, "bulk-inbox-selected")
+
+        let archive = app.buttons["inbox-bulk-archive"]
+        XCTAssertTrue(archive.appears(within: 10))
+        archive.tap()
+        XCTAssertTrue(lunch.disappears(within: 10))
+        XCTAssertTrue(news.disappears(within: 10))
+        XCTAssertTrue(fair.exists)
+        XCTAssertTrue(inserted.exists)
+        screenshot(app, "bulk-inbox-archived")
+    }
+
+    @MainActor
+    func testBulkLabelAppliesToBothConversationsAndSingleRemovalStaysLocal() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let lunch = element(app, "inbox-row-t-lunch")
+        let news = element(app, "inbox-row-t-news")
+        let select = app.buttons["inbox-select"]
+        XCTAssertTrue(lunch.appears(within: 15))
+        XCTAssertTrue(news.appears(within: 10))
+        select.tap()
+        lunch.tap()
+        news.tap()
+        let labels = app.buttons["inbox-bulk-labels"]
+        XCTAssertTrue(labels.appears(within: 10))
+        XCTAssertTrue(labels.holds(NSPredicate(format: "enabled == true"), within: 10))
+        labels.tap()
+        app.buttons["Add Label"].tap()
+        app.buttons["Follow Up"].tap()
+        XCTAssertTrue(labels.disappears(within: 10))
+
+        lunch.tap()
+        openFixtureLabels(app)
+        let remove = app.buttons["Remove Follow Up"]
+        XCTAssertTrue(remove.appears(within: 10))
+        remove.tap()
+        openFixtureLabels(app)
+        XCTAssertTrue(app.buttons["Add Follow Up"].appears(within: 10))
+
+        let offlineApp = SharedApp.launch(auth: "offline", gmail: "offline", keepStore: true)
+        let cachedNews = element(offlineApp, "inbox-row-t-news")
+        XCTAssertTrue(cachedNews.appears(within: 10))
+        cachedNews.tap()
+        openFixtureLabels(offlineApp)
+        XCTAssertTrue(offlineApp.buttons["Remove Follow Up"].appears(within: 10))
+    }
+
+    @MainActor
+    private func openFixtureLabels(_ app: XCUIApplication) {
+        let more = app.buttons["thread-more-actions"]
+        XCTAssertTrue(more.appears(within: 10))
+        more.tap()
+        let labels = app.buttons["thread-labels"]
+        XCTAssertTrue(labels.appears(within: 10))
+        labels.tap()
+    }
+
+    @MainActor
+    func testBulkTrashRemovesTwoCachedThreadsWhileOffline() {
+        let first = start(auth: "signed-in", gmail: "fixture")
+        XCTAssertTrue(element(first, "inbox-row-t-lunch").appears(within: 15))
+        let app = start(auth: "offline", gmail: "offline", keepStore: true)
+        let lunch = element(app, "inbox-row-t-lunch")
+        let news = element(app, "inbox-row-t-news")
+        let select = app.buttons["inbox-select"]
+        XCTAssertTrue(lunch.appears(within: 10))
+        XCTAssertTrue(select.appears(within: 10))
+        select.tap()
+        lunch.tap()
+        news.tap()
+        let trash = app.buttons["inbox-bulk-trash"]
+        XCTAssertTrue(trash.appears(within: 10))
+        trash.tap()
+        XCTAssertTrue(lunch.disappears(within: 10))
+        XCTAssertTrue(news.disappears(within: 10))
+        XCTAssertTrue(element(app, "inbox-row-t-alias").exists)
+    }
+
     /// FR-18: the sync-error banner waits for finger-up before moving the touched row.
     @MainActor
     func testASyncFailureDuringATapStillOpensTheTouchedThread() {
@@ -450,6 +889,15 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(row.appears(within: 10), "The cached inbox waited for the restore")
         // No sync starts before the restore answers, so nothing says Gmail can't be reached.
         XCTAssertFalse(element(app, "inbox-sync-error").appears(within: 3))
+        XCTAssertTrue(element(app, "inbox-triage-unavailable").exists)
+        for action in ["inbox-select", "inbox-bulk-archive", "inbox-bulk-trash", "inbox-bulk-labels"] {
+            XCTAssertFalse(element(app, action).exists, "Bulk triage was available before account restoration")
+        }
+        for right in [false, true] {
+            swipe(row, right: right)
+            XCTAssertTrue(row.exists, "Triage changed the cached inbox while account restoration was held")
+            XCTAssertFalse(element(app, "thread-t-garden").exists)
+        }
         row.tap()
         let body = element(app, "message-body-m-garden-1")
         XCTAssertTrue(body.appears(within: 10), "The cached thread didn't open")
