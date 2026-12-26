@@ -323,7 +323,7 @@ final class InboxTests: XCTestCase {
         let bounds = target.frame
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let start = origin.withOffset(CGVector(dx: bounds.minX + bounds.width * 0.3, dy: bounds.midY))
-        let drift = start.withOffset(CGVector(dx: bounds.width * 0.32, dy: -bounds.width * 0.145))
+        let drift = start.withOffset(CGVector(dx: bounds.width * 0.32, dy: -bounds.width * 0.224))
         let top = row.frame.minY
         start.press(forDuration: 0, thenDragTo: drift, withVelocity: .slow, thenHoldForDuration: 0.15)
         XCTAssertTrue(row.exists, "The short swipe should cancel on release")
@@ -346,6 +346,49 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(eventually(within: 5) { !row.exists || row.frame.minY < top - 20 },
                       "A vertical-first drag should scroll after the cancelled swipe")
         screenshot(app, "inbox-after-vertical-scroll")
+    }
+
+    @MainActor
+    func testDiagonalSwipesInEitherDirection() throws {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=scrolling",
+            "--pillar-test-scroll-pan",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let list = element(app, "root-view")
+        let first = element(app, "inbox-row-t-scroll-1")
+        XCTAssertTrue(first.appears(within: 15))
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+
+        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
+        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        lower.press(forDuration: 0, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.4)
+        XCTAssertTrue(eventually(within: 5) { !first.exists || first.frame.maxY < list.frame.minY })
+
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'inbox-row-t-scroll-'"))
+        for (horizontal, vertical): (CGFloat, CGFloat) in [(1, -1), (-1, -1), (1, 1), (-1, 1)] {
+            let center = list.frame.midY
+            let visibleRow = try XCTUnwrap(rows.allElementsBoundByIndex.first { abs($0.frame.midY - center) < 40 })
+            let row = element(app, visibleRow.identifier)
+            let bounds = try swipeTarget(for: row, in: app).frame
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: bounds.midX - horizontal * bounds.width / 4, dy: bounds.midY))
+            let end = start.withOffset(
+                CGVector(dx: horizontal * bounds.width * 0.44, dy: vertical * bounds.width * 0.308))
+            start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+            let trace = try XCTUnwrap((list.value as? String)?.components(separatedBy: ";scroll-pan=").dropFirst().last,
+                                      "The diagonal drag never claimed the list pan")
+            let fields = trace.split(separator: ",")
+            XCTAssertEqual(fields.count, 3, trace)
+            XCTAssertGreaterThan(try XCTUnwrap(Int(fields[0])), 1, "The row lost the touch after pausing the pan")
+            XCTAssertEqual(try XCTUnwrap(Int(fields[1])), 0, "The list pan remained enabled")
+            XCTAssertLessThanOrEqual(try XCTUnwrap(Double(fields[2])), 1, "The list moved while the swipe was locked")
+            XCTAssertTrue(row.disappears(within: 5), "The diagonal swipe did not remove its row")
+        }
+        screenshot(app, "inbox-after-diagonal-swipes")
     }
 
     @MainActor
