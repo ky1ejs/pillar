@@ -112,7 +112,7 @@ struct SenderDomainTests {
         }
     }
 
-    // MARK: The icon's request (decision 0103)
+    // MARK: The icon's request (decision 0106)
 
     @Test func aDomainIsClaimedOnceADayUntilItAnswers() throws {
         let store = try MailStore.inMemory()

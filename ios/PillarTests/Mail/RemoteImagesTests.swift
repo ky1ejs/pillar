@@ -228,7 +228,7 @@ struct RemoteImagesTests {
         #expect(read <= RemoteImageFetcher.byteLimit, "Passed on \(read) bytes")
     }
 
-    /// Decision 0103: with the domain icons' settings, the app's own transport hands a redirect back without following
+    /// Decision 0106: with the domain icons' settings, the app's own transport hands a redirect back without following
     /// it, and ends a body at their smaller limit. What the request carries over the wire names neither the app nor a
     /// referrer.
     @Test func theDomainIconsTransportFollowsNoRedirectAndStopsSooner() async throws {

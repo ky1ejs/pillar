@@ -7,7 +7,7 @@ import Testing
 import UIKit
 @testable import Pillar
 
-/// When a company's site is asked for its icon, and what is kept of its answer until sign-out (decision 0103).
+/// When a company's site is asked for its icon, and what is kept of its answer until sign-out (decision 0106).
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct DomainIconsTests {

@@ -1056,7 +1056,7 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// The least time between two requests for one domain's icon when the first got no answer (decision 0103).
+    /// The least time between two requests for one domain's icon when the first got no answer (decision 0106).
     private static let iconRetryInterval: TimeInterval = 24 * 60 * 60
 
     /// Whether the opened `domain` may be asked for its icon at `date`. If so, notes that it is being asked, so no

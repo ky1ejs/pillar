@@ -2,7 +2,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Asks a company's own site for its icon (decision 0103): two well-known paths at the exact From domain, never a page.
+/// Asks a company's own site for its icon (decision 0106): two well-known paths at the exact From domain, never a page.
 /// The requests are those of a mail's images (`RemoteImageFetcher`, decision 0069), with no cookie, credential or
 /// `Referer` and a `User-Agent` that doesn't name the app, under tighter limits. The transport is `URLSession` in the
 /// app, and a fake in tests and the fake-data mode.

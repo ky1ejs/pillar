@@ -42,7 +42,7 @@ public enum DMARCVerdict: String, Sendable {
     case unknown
 }
 
-/// What a domain answered when asked for its icon (decision 0103). Kept until sign-out, so it is asked once.
+/// What a domain answered when asked for its icon (decision 0106). Kept until sign-out, so it is asked once.
 public enum DomainIconResult: String, Sendable {
     case icon
     case noIcon

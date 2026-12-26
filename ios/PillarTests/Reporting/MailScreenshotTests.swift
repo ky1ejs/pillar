@@ -78,7 +78,7 @@ struct MailScreenshotTests {
         }
     }
 
-    /// So is a company's icon in the avatar's place (decision 0103).
+    /// So is a company's icon in the avatar's place (decision 0106).
     @Test func aDomainIconIsBlack() async throws {
         let store = try Fixture.store()
         let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotIcon-\(UUID().uuidString)")

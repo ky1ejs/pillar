@@ -5,7 +5,7 @@ import PillarSync
 import SwiftUI
 import os
 
-/// The icons of the companies whose verified mail the user has opened (decision 0103). A domain is asked once, after an
+/// The icons of the companies whose verified mail the user has opened (decision 0106). A domain is asked once, after an
 /// open, and what it answered is kept until sign-out: the result in the store, the icon in a folder of its own.
 @Observable @MainActor
 final class DomainIcons {

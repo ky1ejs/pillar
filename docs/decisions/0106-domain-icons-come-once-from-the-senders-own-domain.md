@@ -1,4 +1,4 @@
-# 0103. A company's icon is asked for once, from its own domain, after its verified mail is opened
+# 0106. A company's icon is asked for once, from its own domain, after its verified mail is opened
 
 - **Date:** 2026-12-26
 - **Source:** PILLAR-242 (goal: sender avatars), the second part of the safeguards in PILLAR-D96, which Kyle answered with A. Builds on [0099](0099-domain-icons-wait-for-an-opened-mail-that-gmail-verified.md), which says when a domain is eligible, [0098](0098-avatar-sender-is-read-with-the-row.md) for the avatar, and [0069](0069-tracking-pixels-are-decided-from-webkits-dom-and-images-load-through-the-app.md) and [0072](0072-remote-images-are-cached-on-disk.md) for how the app fetches and keeps a mail's images.
@@ -21,7 +21,7 @@
 
 **Where icons live.** `Application Support/Pillar/DomainIcons`, one file per domain, scaled to at most 120 pixels a side and written again as a PNG, so no bytes from a site are kept. It uses `RemoteImageCache` with a folder of its own and no size limit, since an evicted icon would never be asked for again. So the file protection, the backup exclusion and the guard on late answers are 0072's. Sign-out removes the folder, and the results go with the store. An answer that comes later writes neither.
 
-**What shows.** An avatar shows the icon only beside a message that passed DMARC. For a row, that is the message its avatar sender comes from. Any other message from the domain shows initials. The circle is white in both appearances, since sites draw icons for light pages, and the same size as the initials', so no row changes height. Icons are read off the main thread.
+**What shows.** An avatar shows the icon only beside a message that passed DMARC. For a row, that is the message its avatar sender comes from; in a thread, each message goes by its own verdict. Any other message from the domain shows initials. The first open of a company's mail shows initials until the site answers, then the icon, with the thread still open. The circle is white in both appearances, since sites draw icons for light pages, and the same size as the initials', so no row changes height. Icons are read off the main thread, and nothing waits for one: a thread opens with initials, or with the icon if it is already in memory.
 
 **Why no icon service.** Google, DuckDuckGo and others serve icons for any domain. One company would then learn each company the user opens mail from, tied to the user's IP address. The sender's own site learns only about itself, and less than the images in its mail already tell it (0063).
 

@@ -124,7 +124,7 @@ struct RemoteImageFetcher: RemoteImageFetching {
     /// The app's transport: an ephemeral `URLSession`. Its task's own delegate sees the answer before any of the body
     /// is unpacked, and refuses one with a `Content-Encoding`; it counts the body as it arrives and cancels the task
     /// once it passes `byteLimit`, so no more than that is ever held. The domain icons' requests use it with limits of
-    /// their own, and follow redirects themselves (decision 0103).
+    /// their own, and follow redirects themselves (decision 0106).
     struct SessionTransport: RemoteImageTransport {
         private let session: URLSession
         private let byteLimit: Int

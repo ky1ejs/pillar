@@ -395,7 +395,7 @@ enum Schema {
 
         migrator.registerMigration(domainIcons) { db in
             // When the domain was last asked for its icon, in milliseconds since 1970, and what came of it, a
-            // `DomainIconResult` (decision 0103). Both null for a domain never asked, as those recorded before this
+            // `DomainIconResult` (decision 0106). Both null for a domain never asked, as those recorded before this
             // are: the next open of their mail asks.
             try db.alter(table: Table.openedDomain) { t in
                 t.add(column: "iconAskedAt", .integer)

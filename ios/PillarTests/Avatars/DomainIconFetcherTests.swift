@@ -84,7 +84,7 @@ enum TestIcon {
     }
 }
 
-/// What a company's site is asked for its icon, and what of its answer is taken (decision 0103).
+/// What a company's site is asked for its icon, and what of its answer is taken (decision 0106).
 @Suite(.timeLimit(.minutes(1)))
 struct DomainIconFetcherTests {
     private static let domain = "shop.example.com"

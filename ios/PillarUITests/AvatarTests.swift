@@ -44,8 +44,8 @@ final class AvatarTests: XCTestCase {
         attach(app, named: "avatars-thread")
     }
 
-    /// Opening a company's verified mail gets its icon, which its row then shows, in the inbox and in a search
-    /// (decision 0103). A mail that failed the check keeps its initials after it is opened.
+    /// Opening a company's verified mail gets its icon, which shows in the open thread, then on its row, in the inbox
+    /// and in a search (decision 0106). A mail that failed the check keeps its initials, opened or not.
     @MainActor
     func testACompanysIconShowsOnceItsMailIsOpened() {
         let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
@@ -54,7 +54,7 @@ final class AvatarTests: XCTestCase {
         XCTAssertEqual(avatars("sender-avatar", in: news).count, 1)
         XCTAssertEqual(avatars("sender-domain-icon", in: news).count, 0, "The icon shows before the mail is opened")
 
-        openAndGoBack("t-news", in: app)
+        openAndGoBack("t-news", avatar: "sender-domain-icon", in: app)
         let icon = avatars("sender-domain-icon", in: news).firstMatch
         XCTAssertTrue(icon.appears(within: 10), "The row shows no icon")
         XCTAssertEqual(icon.frame.width, 40, accuracy: 0.5)
@@ -62,7 +62,7 @@ final class AvatarTests: XCTestCase {
         XCTAssertTrue(news.label.hasPrefix("Hollow Lane Gazette"), "Got: \(news.label)")
         attach(app, named: "domain-icon-inbox")
 
-        openAndGoBack("t-receipt", in: app)
+        openAndGoBack("t-receipt", avatar: "sender-avatar", in: app)
         let receipt = app.descendants(matching: .any)["inbox-row-t-receipt"]
         XCTAssertEqual(avatars("sender-avatar", in: receipt).count, 1)
         XCTAssertEqual(avatars("sender-domain-icon", in: receipt).count, 0)
@@ -78,10 +78,17 @@ final class AvatarTests: XCTestCase {
         attach(app, named: "domain-icon-search")
     }
 
+    /// Opens a thread of one message, checks that its header comes to show `avatar` and only that, and goes back.
     @MainActor
-    private func openAndGoBack(_ threadID: String, in app: XCUIApplication) {
+    private func openAndGoBack(_ threadID: String, avatar id: String, in app: XCUIApplication) {
         app.descendants(matching: .any)["inbox-row-\(threadID)"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["thread-\(threadID)"].appears(within: 10), "\(threadID) didn't open")
+        let thread = app.descendants(matching: .any)["thread-\(threadID)"]
+        XCTAssertTrue(thread.appears(within: 10), "\(threadID) didn't open")
+        let avatar = avatars(id, in: thread).firstMatch
+        XCTAssertTrue(avatar.appears(within: 10), "No \(id) in \(threadID)")
+        XCTAssertEqual(avatar.frame.width, 40, accuracy: 0.5)
+        let shown = avatars("sender-domain-icon", in: thread).count + avatars("sender-avatar", in: thread).count
+        XCTAssertEqual(shown, 1, "More than one avatar in \(threadID)")
         attach(app, named: "domain-icon-\(threadID)")
         let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
         XCTAssertTrue(back.appears(within: 5), "No back button")

@@ -145,7 +145,7 @@ extension MailModelTests {
         #expect(try openedDomains(store).isEmpty, "No list")
     }
 
-    /// Decision 0103: an open of a company's verified mail asks its domain, and only it, for an icon. A second open asks
+    /// Decision 0106: an open of a company's verified mail asks its domain, and only it, for an icon. A second open asks
     /// nothing.
     @Test func openingAVerifiedCompanysMailAsksItsDomainForAnIcon() async throws {
         defer { FakeGmailServer.serve(.offline) }
@@ -177,7 +177,7 @@ extension MailModelTests {
         #expect(sites.urls.isEmpty)
     }
 
-    /// Neither do they ask anyone for an icon (decision 0103), though the rows show avatars.
+    /// Neither do they ask anyone for an icon (decision 0106), though the rows show avatars.
     @Test func theInboxASyncAndASearchRecordNothing() async throws {
         defer { FakeGmailServer.serve(.offline) }
         let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
