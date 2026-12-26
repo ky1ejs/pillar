@@ -159,6 +159,32 @@ final class RecipientSuggestionTests: XCTestCase {
         closeWithoutKeeping(app)
     }
 
+    /// Next from Cc and from Bcc with the list and its "Suggest from Contacts" row showing moves on to the row the
+    /// list covers, and leaves the entry as typed.
+    @MainActor
+    func testNextFromCcAndBccWithTheListShowingMovesOn() {
+        let app = typeMay(contacts: "not-asked")
+        let copyFields = app.buttons["compose-copy-fields"]
+        XCTAssertTrue(copyFields.appears(within: 5), "No Cc/Bcc control")
+        app.textFields["compose-to"].typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3))
+        XCTAssertTrue(row(app, 0).disappears(within: 5), "Clearing the entry left the suggestions")
+        copyFields.tap()
+        for (id, next) in [("compose-cc", "compose-bcc"), ("compose-bcc", "compose-subject")] {
+            let field = app.textFields[id]
+            XCTAssertTrue(field.appears(within: 5), "No field \(id)")
+            if !(field.value(forKey: "hasKeyboardFocus") as? Bool ?? false) { field.tap() }
+            XCTAssertTrue(field.holds(NSPredicate(format: "hasKeyboardFocus == true")), "\(id) has no focus")
+            app.typeText("may")
+            XCTAssertTrue(app.buttons["compose-suggest-contacts"].appears(within: 10), "No list under \(id)")
+            app.typeText("\n")
+            XCTAssertTrue(app.textFields[next].holds(NSPredicate(format: "hasKeyboardFocus == true")),
+                          "Next in \(id) didn't move on to \(next)")
+            XCTAssertFalse(row(app, 0).exists, "The suggestions stayed after Next in \(id)")
+            XCTAssertEqual(field.value as? String, "may", "\(id) lost its entry")
+        }
+        closeWithoutKeeping(app)
+    }
+
     /// With the fake denying at the prompt, the row goes and stored mail's people stay as they were, with no message.
     @MainActor
     func testContactsDeniedKeepsStoredMailsPeople() {
