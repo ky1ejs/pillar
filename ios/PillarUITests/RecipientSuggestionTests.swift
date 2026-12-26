@@ -98,11 +98,14 @@ final class RecipientSuggestionTests: XCTestCase {
         XCTAssertEqual(to.value as? String ?? "", "", "The entry kept text after the pick")
         XCTAssertFalse(element(app, "compose-invalid-to").exists, "The picked address isn't taken as one")
 
-        // The other Maya Chen: two chips of one name each show their address.
+        // The other Maya Chen: two chips of one name each show their address. The first is in the mail now, so the
+        // list leaves her out (PILLAR-209): the other Maya Chen leads it.
         to.typeText("may")
-        XCTAssertTrue(row(app, 1).holds(NSPredicate(format: "label == %@", "Maya Chen, mchen@studio.example.com")),
-                      "Got: \(row(app, 1).label)")
-        row(app, 1).tap()
+        XCTAssertTrue(row(app, 0).holds(NSPredicate(format: "label == %@", "Maya Chen, mchen@studio.example.com")),
+                      "Got: \(row(app, 0).label)")
+        XCTAssertEqual(row(app, 1).label, "May Patel, may@example.com")
+        XCTAssertFalse(row(app, 2).exists, "A person already in To was suggested")
+        row(app, 0).tap()
         XCTAssertTrue(row(app, 0).disappears(within: 5), "The suggestions stayed after a tap")
         XCTAssertEqual(chips(app), ["maya@example.com", "mchen@studio.example.com"])
         XCTAssertEqual(chip(app, 0).label, "maya@example.com")
@@ -196,9 +199,14 @@ final class RecipientSuggestionTests: XCTestCase {
     /// from the test runner's pasteboard brings.
     @MainActor
     private func paste(_ app: XCUIApplication, into field: XCUIElement) {
-        field.press(forDuration: 1.2)
-        let item = app.menuItems["Paste"].exists ? app.menuItems["Paste"] : app.buttons["Paste"]
-        XCTAssertTrue(item.appears(within: 5), "No Paste in the field's menu")
+        // The menu can miss the first press, while the keyboard is still coming up: press again, a few times.
+        var item = app.menuItems["Paste"]
+        for _ in 0..<3 {
+            field.press(forDuration: 1.2)
+            item = app.menuItems["Paste"].exists ? app.menuItems["Paste"] : app.buttons["Paste"]
+            if item.appears(within: 3) { break }
+        }
+        XCTAssertTrue(item.exists, "No Paste in the field's menu")
         item.tap()
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
         if allow.appears(within: 3) { allow.tap() }
