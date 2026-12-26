@@ -362,6 +362,29 @@ struct RecipientChipTests {
         #expect(shown.pngData() == (try image("mchen@studio.\nexample.com", width: width)).pngData())
     }
 
+    /// At Accessibility 5 a part too long for one line breaks between letters with no hyphen: the chip draws as
+    /// the same text with a break allowed after every letter, which the text system never hyphenates (PILLAR-253).
+    /// The stored text stays the plain address.
+    @Test func aLongAddressPartBreaksBetweenLettersWithNoHyphen() throws {
+        let address = "customerservice@example.com"
+        let model = try model()
+        model.setEntry(.to, "\(address), ")
+        #expect(chips(model) == [address])
+        func image(_ view: some View) throws -> Data {
+            try #require(ImageRenderer(content: view.frame(width: 200, height: 400, alignment: .topLeading)
+                .environment(\.dynamicTypeSize, .accessibility5)).uiImage?.pngData())
+        }
+        let chip = try image(RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() })
+        let letters = address.map(String.init).joined(separator: "\u{200B}")
+        let reference = try image(Button {} label: {
+            Text(letters).foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
+                .contentShape(RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain).redactedMail())
+        #expect(chip == reference)
+    }
+
     /// The height of a 350-pt field holding one chip of `address`.
     private func height(of address: String, _ size: DynamicTypeSize) throws -> CGFloat {
         let model = try model()
