@@ -15,7 +15,7 @@ struct AvatarView: View {
 
     @Environment(\.contactPhotos) private var photos
     /// The photo the last lookup found, with its address, since a row can come to show another sender. It stays while
-    /// a change in Contacts has it looked up again.
+    /// it is looked up again, after a change in Contacts for one, and goes if there is none any more.
     @State private var found: (address: String, photo: UIImage)?
 
     private var photo: UIImage? {

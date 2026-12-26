@@ -33,7 +33,7 @@ protocol ContactsProviding: Sendable {
     /// none unless access allows reading. Never on the caller's thread.
     func people(matching text: String) async -> [RecipientSuggestion]
     /// The thumbnail of a contact with `address`, compared without case; nil when no such contact has one, and unless
-    /// access allows reading. Never on the caller's thread.
+    /// access allows reading. Never on the caller's thread. What it answers a cancelled task means nothing.
     func photo(for address: String) async -> Data?
     /// An element each time iOS says that Contacts changed, until its reader stops.
     func changes() -> AsyncStream<Void>
@@ -70,10 +70,9 @@ enum ContactMatch {
 /// only the thumbnail's.
 struct LiveContacts: ContactsProviding {
     /// For photos, and kept so that iOS reports changes to Contacts for as long as the app runs. Unsafe only to the
-    /// compiler: nothing changes it, and after `changes()` makes it, only `photoQueue` reads with it.
+    /// compiler: nothing changes it, and after `changes()` makes it, only `photoReads` reads with it.
     private nonisolated(unsafe) static let store = CNContactStore()
-    /// Reads photos one at a time: each read blocks its thread, and an inbox asks for a screenful at once.
-    private static let photoQueue = DispatchQueue(label: "dev.kylejs.pillar.contact-photos", qos: .userInitiated)
+    private static let photoReads = NewestFirstReads(label: "dev.kylejs.pillar.contact-photos")
 
     var access: ContactsAccess {
         switch CNContactStore.authorizationStatus(for: .contacts) {
@@ -113,14 +112,12 @@ struct LiveContacts: ContactsProviding {
     func photo(for address: String) async -> Data? {
         // A read while access was never asked would show the prompt.
         guard access.canRead else { return nil }
-        return await withCheckedContinuation { continuation in
-            Self.photoQueue.async {
-                // The predicate matches a whole address, in any case.
-                let contacts = try? Self.store.unifiedContacts(
-                    matching: CNContact.predicateForContacts(matchingEmailAddress: address),
-                    keysToFetch: [CNContactThumbnailImageDataKey as CNKeyDescriptor])
-                continuation.resume(returning: contacts?.lazy.compactMap(\.thumbnailImageData).first)
-            }
+        return await Self.photoReads.read {
+            // The predicate matches a whole address, in any case.
+            let contacts = try? Self.store.unifiedContacts(
+                matching: CNContact.predicateForContacts(matchingEmailAddress: address),
+                keysToFetch: [CNContactThumbnailImageDataKey as CNKeyDescriptor])
+            return contacts?.lazy.compactMap(\.thumbnailImageData).first
         }
     }
 
@@ -210,11 +207,12 @@ final class FakeContacts: ContactsProviding {
         state.withLock { $0.access = access }
     }
 
-    /// Changes the contacts and says so, as iOS does.
-    func change(to people: [Person]) {
+    /// Changes the contacts and says so, as iOS does; or doesn't say so, as when Kyle changes which contacts Pillar may
+    /// see in iOS Settings.
+    func change(to people: [Person], notifying: Bool = true) {
         let watchers = state.withLock { state in
             state.people = people
-            return state.watchers
+            return notifying ? state.watchers : []
         }
         for watcher in watchers { watcher.yield() }
     }

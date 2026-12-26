@@ -4,7 +4,7 @@ import UIKit
 
 /// The photos of the iPhone's contacts, by address, for the avatars (decision 0108). Read once access to Contacts is
 /// allowed, and asked for only by `requestAccess()`, from Settings. What a lookup found, a photo or none, is kept in
-/// memory until Contacts or the access to it changes, and written nowhere.
+/// memory until Contacts or the access to it changes, or may have, and written nowhere.
 @Observable @MainActor
 final class ContactPhotos {
     /// Where access stands, as last checked.
@@ -15,8 +15,17 @@ final class ContactPhotos {
     @ObservationIgnored private let contacts: any ContactsProviding
     /// The finished lookups, by lowercased address; `.some(nil)` for an address with no photo.
     @ObservationIgnored private var kept: [String: UIImage?] = [:]
-    @ObservationIgnored private var lookups: [String: Task<UIImage?, Never>] = [:]
+    /// The lookups that are out. One leaves when it ends, when no avatar waits for it, or when the results are dropped.
+    @ObservationIgnored private var lookups: [String: Lookup] = [:]
     @ObservationIgnored private var watch: Task<Void, Never>?
+
+    @MainActor private final class Lookup {
+        let task: Task<UIImage?, Never>
+        /// How many avatars wait for it.
+        var waiting = 0
+
+        init(task: Task<UIImage?, Never>) { self.task = task }
+    }
 
     init(contacts: any ContactsProviding) {
         self.contacts = contacts
@@ -40,23 +49,40 @@ final class ContactPhotos {
         access.canRead ? kept[address.lowercased()] ?? nil : nil
     }
 
-    /// The photo for `address`, looked up unless that was done already; nil for none, or while access is missing.
+    /// The photo for `address`, looked up unless that was done already; nil for none, or while access is missing. Avatars
+    /// that ask for one address share a lookup, which is cancelled once the tasks of all of them are. Also nil when the
+    /// results are dropped meanwhile: `version` has changed then.
     func photo(for address: String) async -> UIImage? {
         guard access.canRead else { return nil }
         let address = address.lowercased()
         if let result = kept[address] { return result }
-        if let lookup = lookups[address] { return await lookup.value }
-        let version = version
-        let lookup = Task { [contacts] in
-            await Self.decode(contacts.photo(for: address))
+        let lookup = lookups[address] ?? startLookup(for: address)
+        lookup.waiting += 1
+        return await withTaskCancellationHandler {
+            await lookup.task.value
+        } onCancel: {
+            Task { @MainActor in self.stopWaiting(for: lookup, of: address) }
         }
+    }
+
+    private func startLookup(for address: String) -> Lookup {
+        let lookup = Lookup(task: Task { [weak self, contacts] in
+            let photo = await Self.decode(contacts.photo(for: address))
+            // A cancelled lookup says nothing about the address, and one from before a drop may be out of date.
+            guard let self, !Task.isCancelled else { return nil }
+            lookups[address] = nil
+            kept[address] = .some(photo)
+            return photo
+        })
         lookups[address] = lookup
-        let photo = await lookup.value
-        // Dropped meanwhile: what was found may be out of date, and the avatars are looking again.
-        guard version == self.version else { return nil }
+        return lookup
+    }
+
+    private func stopWaiting(for lookup: Lookup, of address: String) {
+        lookup.waiting -= 1
+        guard lookup.waiting == 0, lookups[address] === lookup else { return }
+        lookup.task.cancel()
         lookups[address] = nil
-        kept[address] = .some(photo)
-        return photo
     }
 
     /// Off the main thread, and no larger than the circle needs at three pixels a point.
@@ -68,9 +94,10 @@ final class ContactPhotos {
             ofSize: CGSize(width: (pixels.width * shrink).rounded(.up), height: (pixels.height * shrink).rounded(.up)))
     }
 
-    /// Forgets every result.
+    /// Forgets every result, and cancels the lookups that are out.
     func drop() {
         kept = [:]
+        for lookup in lookups.values { lookup.task.cancel() }
         lookups = [:]
         version += 1
     }
@@ -84,10 +111,12 @@ final class ContactPhotos {
         checkAccess()
     }
 
-    /// Reads where access stands. It can change outside this type: compose asks too, and so does iOS Settings.
+    /// Reads where access stands, and drops the results if it changed. It can change outside this type: compose asks too,
+    /// and so does iOS Settings. With limited access the results always go: iOS doesn't say when Kyle changes which
+    /// contacts Pillar may see.
     func checkAccess() {
         let now = contacts.access
-        guard now != access else { return }
+        guard now != access || now == .limited else { return }
         access = now
         drop()
     }

@@ -56,6 +56,75 @@ struct ContactPhotosTests {
         #expect(contacts.reads == 1)
     }
 
+    /// One of two avatars goes: the other still gets the photo. Once both have gone, the lookup is cancelled, and what it
+    /// found isn't kept, so the next avatar looks again.
+    @Test func aLookupIsCancelledOnlyOnceNoAvatarWaits() async throws {
+        let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
+        func ask() -> Task<UIImage?, Never> { Task { await photos.photo(for: "bruno@example.com") } }
+        let gone = ask(), stays = ask()
+        try await contacts.waitForReads(1)
+        try await settle()
+        gone.cancel()
+        try await settle()
+        #expect(contacts.cancelled == 0, "Cancelled for the avatar that stays")
+        contacts.answer(Self.picture)
+        #expect(await stays.value != nil)
+        #expect(contacts.reads == 1)
+
+        photos.drop()
+        let both = [ask(), ask()]
+        try await contacts.waitForReads(2)
+        try await settle()
+        for avatar in both { avatar.cancel() }
+        try await wait("the lookup to be cancelled") { contacts.cancelled == 1 }
+        contacts.answer(nil)
+        for avatar in both { _ = await avatar.value }
+
+        let next = ask()
+        try await contacts.waitForReads(3)
+        contacts.answer(Self.picture)
+        #expect(await next.value != nil, "The cancelled lookup was kept as no photo")
+    }
+
+    @Test func aDropCancelsEveryLookup() async throws {
+        let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
+        let avatars = ["ada@example.com", "bruno@example.com", "sam@example.com"].map { address in
+            Task { await photos.photo(for: address) }
+        }
+        try await contacts.waitForReads(3)
+        photos.drop()
+        try await wait("every lookup to be cancelled") { contacts.cancelled == 3 }
+        contacts.answer(nil)
+        for avatar in avatars { _ = await avatar.value }
+    }
+
+    /// While one read runs, four wait: the newest goes first, and the cancelled one never runs.
+    @Test func readsRunNewestFirstAndSkipTheCancelled() async throws {
+        let reads = NewestFirstReads(label: "test"), ran = Mutex<[Int]>([]), gate = DispatchSemaphore(value: 0)
+        let started = Mutex(false)
+        let first = Task { await reads.read { started.withLock { $0 = true }; gate.wait(); return 0 } }
+        try await wait("the first read to start") { started.withLock { $0 } }
+        var waiting: [Task<Int?, Never>] = []
+        for number in 1...4 {
+            waiting.append(Task { await reads.read { ran.withLock { $0.append(number) }; return number } })
+            try await wait("read \(number) to wait") { reads.waitingCount == number }
+        }
+        waiting[2].cancel()
+        // Answered though the first read still runs.
+        #expect(await waiting[2].value == nil)
+        gate.signal()
+        #expect(await first.value == 0)
+        for number in [1, 2, 4] { #expect(await waiting[number - 1].value == number) }
+        #expect(ran.withLock { $0 } == [4, 2, 1])
+
+        let late = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await reads.read { ran.withLock { $0.append(5) }; return 5 }
+        }
+        #expect(await late.value == nil)
+        #expect(ran.withLock { $0 } == [4, 2, 1], "A read of a task cancelled beforehand ran")
+    }
+
     // MARK: Access
 
     @Test(arguments: [ContactsAccess.notAsked, .denied])
@@ -108,6 +177,53 @@ struct ContactPhotosTests {
         #expect(photos.photoInMemory(for: "bruno@example.com") == nil, "The photo outlived the access")
         #expect(await photos.photo(for: "bruno@example.com") != nil)
         #expect(contacts.photoReads.count == 2)
+    }
+
+    /// With limited access, Kyle can change which contacts Pillar may see: access stays limited and iOS says nothing. The
+    /// next check looks again, for the contact he took away and the one he added.
+    @Test func aCheckWithLimitedAccessDropsTheKeptResults() async {
+        let contacts = FakeContacts(access: .limited, people: [Self.brunoWithPhoto]), photos = ContactPhotos(contacts: contacts)
+        #expect(await photos.photo(for: "bruno@example.com") != nil)
+        #expect(await photos.photo(for: "ada@example.com") == nil)
+        contacts.change(to: [Self.adaWithPhoto], notifying: false)
+        photos.checkAccess()
+        #expect(photos.access == .limited)
+        #expect(await photos.photo(for: "bruno@example.com") == nil, "The photo of a contact taken away stayed")
+        #expect(await photos.photo(for: "ada@example.com") != nil, "The added contact has no photo")
+    }
+
+    /// The same in the main view, with both of them in the inbox: the avatars on screen follow once the app is active.
+    @Test func theInboxFollowsAChangeOfTheLimitedContactsOnceTheAppIsActive() async throws {
+        let contacts = FakeContacts(access: .limited, people: [Self.brunoWithPhoto])
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(
+            messages: [Self.ada, Self.bruno].map { sender in
+                Message(
+                    id: "m-\(sender.address)", threadID: "t-\(sender.address)",
+                    internalDate: Date(timeIntervalSince1970: 1_797_000_000), labelIDs: [Label.inboxID], snippet: "Hi",
+                    headers: MessageHeaders(subject: "Lunch", from: sender, to: [Self.sam], cc: []))
+            }, historyID: "100"))
+        let mail = MailModel(
+            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary(), contacts: contacts)
+        let auth = AuthModel(
+            setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)), secrets: InMemorySecretStore(),
+            onSignOut: {})
+        let phase = Phase()
+        let (window, close) = try show(PhasedView(phase: phase) { MainView(auth: auth, mail: mail) })
+        defer { close() }
+        let ada = InitialsAvatar(sender: Self.ada).color, bruno = InitialsAvatar(sender: Self.bruno).color
+
+        let before = try await shot(of: window) { $0.count(Self.sky) > 500 && $0.count(ada) > 500 }
+        #expect(before.count(Self.sky) > 500 && before.count(ada) > 500, "Not Bruno's photo beside Ada's initials")
+
+        phase.value = .background
+        contacts.change(to: [Self.adaWithPhoto], notifying: false)
+        try await settle()
+        phase.value = .active
+        let after = try await shot(of: window) { $0.count(bruno) > 500 && $0.count(ada) == 0 }
+        #expect(after.count(bruno) > 500, "Bruno's photo stayed on screen")
+        #expect(after.count(ada) == 0, "Ada's initials stayed on screen")
     }
 
     // MARK: Changes
@@ -232,15 +348,9 @@ struct ContactPhotosTests {
     /// photo when it answers. When access goes, so does the photo.
     @Test func aRowShowsInitialsUntilTheLookupReturns() async throws {
         let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(
-            rootView: InboxRow(thread: thread(from: Self.bruno)).padding(40).environment(\.contactPhotos, photos))
-        window.isHidden = false
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
+        let (window, close) = try show(
+            InboxRow(thread: thread(from: Self.bruno)).padding(40).environment(\.contactPhotos, photos))
+        defer { close() }
         let initials = InitialsAvatar(sender: Self.bruno).color
 
         try await contacts.waitForReads(1)
@@ -260,7 +370,67 @@ struct ContactPhotosTests {
         #expect(denied.count(initials) > 500 && denied.count(Self.green) == 0, "The photo stayed without access")
     }
 
+    /// Contacts changes twice in a row, so the second look is out of date before it ends: the photo on screen stays until
+    /// the third answers, and no initials flash up.
+    @Test func aPhotoOnScreenStaysWhileItIsLookedUpAgain() async throws {
+        let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
+        let (window, close) = try show(
+            InboxRow(thread: thread(from: Self.bruno)).padding(40).environment(\.contactPhotos, photos))
+        defer { close() }
+        let initials = InitialsAvatar(sender: Self.bruno).color
+        try await contacts.waitForReads(1)
+        contacts.answer(Self.picture)
+        #expect(try await shot(of: window) { $0.count(Self.green) > 500 }.count(Self.green) > 500, "The photo didn't show")
+
+        photos.drop()
+        try await contacts.waitForReads(2)
+        photos.drop()
+        contacts.answer(nil)
+        // A busy main thread, so the second look's end is waiting when SwiftUI comes to cancel the avatar's task.
+        usleep(50_000)
+        try await contacts.waitForReads(3)
+        try await settle()
+        let again = try draw(window)
+        #expect(contacts.isHolding)
+        #expect(again.count(Self.green) > 500 && again.count(initials) == 0, "The initials flashed up")
+
+        contacts.answer(nil)
+        let gone = try await shot(of: window) { $0.count(initials) > 500 }
+        #expect(gone.count(initials) > 500 && gone.count(Self.green) == 0, "The photo stayed after Contacts had none")
+    }
+
+    /// A row that goes takes its lookup with it.
+    @Test func aRowThatGoesCancelsItsLookup() async throws {
+        let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
+        let (window, close) = try show(InboxRow(thread: thread(from: Self.bruno)).environment(\.contactPhotos, photos))
+        defer { close() }
+        try await contacts.waitForReads(1)
+        window.rootViewController = nil
+        try await wait("the lookup to be cancelled") { contacts.cancelled == 1 }
+        contacts.answer(nil)
+    }
+
     // MARK: Helpers
+
+    private static let brunoWithPhoto = FakeContacts.Person(
+        name: "Bruno Quill", addresses: ["bruno@example.com"], photo: "contact-photo-bruno")
+    private static let adaWithPhoto = FakeContacts.Person(
+        name: "Ada Fernsby", addresses: ["ada@example.com"], photo: "contact-photo-maya")
+
+    /// Puts `view` on screen until the returned closure is called.
+    private func show(_ view: some View) throws -> (UIWindow, close: () -> Void) {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.isHidden = false
+        return (window, {
+            window.isHidden = true
+            window.rootViewController = nil
+        })
+    }
+
+    /// Long enough for the tasks just started or cancelled to have run.
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(100)) }
 
     private static let green = Color(hex: 0x00C800)
 
@@ -327,11 +497,25 @@ struct ContactPhotosTests {
     }
 }
 
-/// An allowed Contacts whose every photo read waits for `answer(_:)`.
+/// The app's scene phase, for a test to change.
+@Observable @MainActor
+private final class Phase {
+    var value = ScenePhase.active
+}
+
+private struct PhasedView<Content: View>: View {
+    let phase: Phase
+    @ViewBuilder let content: Content
+
+    var body: some View { content.environment(\.scenePhase, phase.value) }
+}
+
+/// An allowed Contacts whose every photo read waits for `answer(_:)`, cancelled or not, as a read under way does.
 private final class HeldContacts: ContactsProviding {
     private struct State {
         var access = ContactsAccess.allowed
         var reads = 0
+        var cancelled = 0
         var waiting: [CheckedContinuation<Data?, Never>] = []
     }
 
@@ -339,6 +523,8 @@ private final class HeldContacts: ContactsProviding {
 
     var access: ContactsAccess { state.withLock { $0.access } }
     var reads: Int { state.withLock { $0.reads } }
+    /// How many reads were cancelled while they waited.
+    var cancelled: Int { state.withLock { $0.cancelled } }
     var isHolding: Bool { state.withLock { !$0.waiting.isEmpty } }
 
     func setAccess(_ access: ContactsAccess) { state.withLock { $0.access = access } }
@@ -347,11 +533,15 @@ private final class HeldContacts: ContactsProviding {
     func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
 
     func photo(for address: String) async -> Data? {
-        await withCheckedContinuation { continuation in
-            state.withLock {
-                $0.reads += 1
-                $0.waiting.append(continuation)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                state.withLock {
+                    $0.reads += 1
+                    $0.waiting.append(continuation)
+                }
             }
+        } onCancel: {
+            state.withLock { $0.cancelled += 1 }
         }
     }
 
