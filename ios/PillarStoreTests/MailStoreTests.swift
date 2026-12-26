@@ -562,7 +562,7 @@ struct InboxObservationTests {
         #expect(threads[1] == InboxThread(
             id: "tb", subject: "Invoice", snippet: "Snippet of b1", senderNames: ["Bruno Quill"],
             lastMessageDate: Fixtures.start.addingTimeInterval(10 * 60), messageCount: 1, isUnread: false,
-            visibleMessageIDs: ["b1"]))
+            visibleMessageIDs: ["b1"], avatarSender: Fixtures.bruno))
     }
 
     @Test func aReplyAppearsInsideItsThreadNotAsANewRow() async throws {
@@ -636,7 +636,8 @@ struct InboxObservationTests {
         let row = try #require(try await nextValue(&inbox) { $0.first?.messageCount == 1 }.first)
         #expect(row == InboxThread(
             id: "t1", subject: "Plans", snippet: "Snippet of m1", senderNames: ["Ada Fernsby"],
-            lastMessageDate: Fixtures.start, messageCount: 1, isUnread: false, visibleMessageIDs: ["m1"]))
+            lastMessageDate: Fixtures.start, messageCount: 1, isUnread: false, visibleMessageIDs: ["m1"],
+            avatarSender: Fixtures.ada))
         #expect(try await nextValue(&thread) { $0.count == 1 }.map(\.id) == ["m1"])
 
         // With the label on the thread's last shown message too, the thread leaves the inbox and shows nothing,
@@ -663,7 +664,11 @@ struct InboxObservationTests {
         }
         #expect(plan.contains { $0.contains("SEARCH thread USING INDEX thread_on_isInInbox_lastMessageDate_id (isInInbox=?)") },
                 "plan: \(plan)")
-        #expect(!plan.contains { $0.contains("SCAN") }, "plan: \(plan)")
+        // Each row's messages, for its visible ids and its avatar sender, by the index on message(threadId).
+        #expect(plan.filter { $0.contains("SEARCH shown USING INDEX") && $0.hasSuffix("(threadId=?)") }.count == 2,
+                "plan: \(plan)")
+        // The send-as table, a handful of rows, is read whole, once for the query.
+        #expect(!plan.contains { $0.contains("SCAN") && $0 != "SCAN sendAs" }, "plan: \(plan)")
         #expect(!plan.contains { $0.contains("TEMP B-TREE") }, "plan: \(plan)")
     }
 }

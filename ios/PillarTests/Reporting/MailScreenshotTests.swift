@@ -35,6 +35,23 @@ struct MailScreenshotTests {
         #expect(uncovered.longestBlackRun > 0.5, "The rows aren't black again once the sheet goes")
     }
 
+    /// The rows' avatars are under the same marks: their colours are in the shot only while a sheet covers them.
+    @Test func theInboxRowsAvatarsAreBlack() async throws {
+        let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
+        let screen = try Screen(InboxHost(mail: mail, cover: cover))
+        defer { screen.close() }
+        cover.isCovered = true
+        // Three avatars, each at least half of a 40-point circle in its own colour at one pixel a point.
+        let covered = try await screen.capture(until: { $0.avatarPixels > 1_800 })
+        #expect(covered.avatarPixels > 1_800, "The avatars don't show without the marks, so this can't tell them black")
+
+        cover.isCovered = false
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        Attachment.record(shown.data, named: "inbox-avatars-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
+        #expect(shown.avatarPixels == 0, "An avatar shows in the shot")
+    }
+
     /// A real sheet with `onSheetCovering` alone: the marks come off once it is up, and are back as it starts to go.
     @Test func theInboxRowsAreBlackAgainAsARealSheetStartsToGo() async throws {
         let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
@@ -288,6 +305,8 @@ private struct Capture {
     let longestBlackRun: Double
     /// The share of rows that are at least half black.
     let blackRows: Double
+    /// The pixels in the colour of the avatar of a sender in `Fixture`.
+    let avatarPixels: Int
 
     /// Counts the solid masks separated by the thread's dividers. A band must span at least 2% of the
     /// image's height so a dark line isn't mistaken for a mail mask.
@@ -306,6 +325,7 @@ private struct Capture {
         return bands
     }
 
+    @MainActor
     init(data: Data) throws {
         self.data = data
         let image = try #require(UIImage(data: data)?.cgImage)
@@ -317,11 +337,18 @@ private struct Capture {
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
 
         var rowWidths: [Double] = []
-        var longest = 0, halfBlackRows = 0
+        let avatars = [Fixture.ada, Fixture.bruno].map { sender in
+            let color = InitialsAvatar(sender: sender).color.resolve(in: EnvironmentValues())
+            return [color.red, color.green, color.blue].map { Int(($0 * 255).rounded()) }
+        }
+        var longest = 0, halfBlackRows = 0, avatarPixels = 0
         for y in 0..<height {
             var run = 0, rowLongest = 0
             for x in 0..<width {
                 let i = (y * width + x) * 4
+                if avatars.contains(where: { color in (0..<3).allSatisfy { abs(Int(pixels[i + $0]) - color[$0]) <= 3 } }) {
+                    avatarPixels += 1
+                }
                 if pixels[i] < 8, pixels[i + 1] < 8, pixels[i + 2] < 8 {
                     run += 1
                     rowLongest = max(rowLongest, run)
@@ -336,6 +363,7 @@ private struct Capture {
         blackRunByRow = rowWidths
         longestBlackRun = Double(longest) / Double(width)
         blackRows = Double(halfBlackRows) / Double(height)
+        self.avatarPixels = avatarPixels
     }
 }
 
