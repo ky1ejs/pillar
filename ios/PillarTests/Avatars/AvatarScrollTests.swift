@@ -35,7 +35,12 @@ struct AvatarScrollTests {
         }
         let earlier = icons()
         earlier.opened(try store.recordOpenedDomains(messageIDs: (0..<25).map { "m\($0)" }, at: .now) { _ in false })
-        try await wait("the 25 icons") { earlier.version == 25 }
+        let start = ContinuousClock.now
+        try await wait(until: { earlier.version == 25 }, missing: {
+            "\(earlier.version) of 25 icons came, from \(sites.requests.count) requests"
+        })
+        // scripts/test-ios prints this, so a slow run on CI shows whether the icons or the scroll took the time.
+        Attachment.record("25 icons in \(ContinuousClock.now - start)", named: "avatar-scroll-icons.txt")
         #expect(sites.requests.count == 25)
 
         // The store runs a synchronous read on its caller's thread, so the trace sees which one asked.
@@ -82,9 +87,16 @@ struct AvatarScrollTests {
         (view as? UICollectionView) ?? view.subviews.lazy.compactMap(scrollView).first
     }
 
-    private func wait(_ what: Comment, until condition: () -> Bool) async throws {
-        for _ in 0..<1_000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(condition(), "Waited in vain for \(what)")
+    /// Waits for `condition` until the suite's time limit, which cancels the sleep, and then records what is `missing`.
+    private func wait(until condition: () -> Bool, missing: () -> Comment) async throws {
+        while !condition() {
+            do {
+                try await Task.sleep(for: .milliseconds(10))
+            } catch {
+                Issue.record(missing())
+                throw error
+            }
+        }
     }
 }
 

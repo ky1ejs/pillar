@@ -166,15 +166,15 @@ final class AvatarSourcesTests {
         defer { screen.close() }
         try await contacts.waitForReads(1)
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m1"], at: .now) { _ in false })
-        for _ in 0..<500 where sites.requests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        // This wait and the next end at the suite's time limit.
+        while sites.requests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(sites.requests.count == 1)
         let reads = contacts.reads
 
         await auth.signOut()
         contacts.answer(try Self.picture)
         release.yield()
-        for _ in 0..<500 where !answered.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(answered.withLock { $0 }, "The held answer never came")
+        while !answered.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
         // Long enough for an answer that is kept after all to have been.
         try await Task.sleep(for: .milliseconds(200))
 
