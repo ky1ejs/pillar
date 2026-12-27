@@ -413,7 +413,7 @@ extension MailModelTests {
                 tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.companyLogo)),
             accountID: { "sam" },
             attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
-            iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport()), logoRecords: FakeCompanyLogos(),
+            iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: [])), logoRecords: FakeCompanyLogos(),
             isOnline: { true })
         await mail.refresh()
         let auth = AuthModel(setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)),
