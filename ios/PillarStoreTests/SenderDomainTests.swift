@@ -184,6 +184,8 @@ struct SenderDomainTests {
         try store.apply(SyncBatch(messages: [message("m1")]))
         try store.recordOpenedDomains(messageIDs: ["m1"], at: Fixtures.start) { _ in false }
         #expect(try !store.claimIconRequest(domain: "gazette.example.com", at: Fixtures.start))
+        #expect(try store.claimLogo(
+            mainDomain: "example.com", forMailFrom: "gazette.example.com", at: Fixtures.start) == .refused)
     }
 
     /// A domain opened before the app fetched icons is asked at the next open of its mail, whichever of the two versions
@@ -251,6 +253,62 @@ struct SenderDomainTests {
         try store.recordOpenedDomains(messageIDs: ["m1"], at: Fixtures.start) { _ in false }
         #expect(try store.claimIconHost("example.com", forWalkFrom: domain, claimedAt: Fixtures.start) == .refused)
         #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM iconHost") } == 0)
+    }
+
+    /// A main domain's logo is claimed by one lookup at a time, once a day until it answers, and never after (decision
+    /// 0135). It needs mail that was opened, not a walk, so a domain whose icon is settled can still claim it.
+    @Test func aLogoIsClaimedOnceADayUntilItAnswers() throws {
+        let store = try MailStore.inMemory()
+        let start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
+        let sender = "gazette.example.com", main = "example.com"
+        func claim(_ date: Date) throws -> LogoClaim { try store.claimLogo(mainDomain: main, forMailFrom: sender, at: date) }
+        #expect(try claim(start) == .refused, "Never opened")
+        try store.apply(SyncBatch(messages: [message("m1")]))
+        try store.recordOpenedDomains(messageIDs: ["m1"], at: start) { _ in false }
+        #expect(try store.claimIconRequest(domain: sender, at: start))
+        try store.recordIconResult(.icon, domain: sender, claimedAt: start)
+
+        #expect(try claim(start) == .claimed)
+        #expect(try claim(start + day - 1) == .refused)
+        #expect(try claim(start + day) == .claimed)
+        // An answer to the first claim is late.
+        try store.recordLogoAnswer(hasLogo: false, mainDomain: main, claimedAt: start)
+        #expect(try claim(start + day + 1) == .refused)
+        #expect(try !store.hasLogo(mainDomain: main))
+        try store.recordLogoAnswer(hasLogo: true, mainDomain: main, claimedAt: start + day)
+        #expect(try claim(start + 365 * day) == .answered(hasLogo: true))
+        #expect(try store.hasLogo(mainDomain: main))
+
+        // Sign-out erases it, and a lookup still under way then notes nothing in the next account's store.
+        try store.eraseAll()
+        #expect(try !store.hasLogo(mainDomain: main))
+        #expect(try claim(start) == .refused)
+        try store.recordLogoAnswer(hasLogo: true, mainDomain: main, claimedAt: start + day)
+        #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM companyLogo") } == 0)
+    }
+
+    /// A store from the version before logos: its icons stay, and its domains can be asked for a logo.
+    @Test func aStoreFromBeforeLogosKeepsItsIcons() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Before.sqlite")
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: Schema.iconHosts)
+            try queue.write { db in
+                try db.execute(sql: """
+                    INSERT INTO openedDomain (domain, openedAt, iconAskedAt, iconResult, iconHost)
+                      VALUES ('news.shop.example', 5, 5, 'icon', 'shop.example');
+                    INSERT INTO iconHost (host, askedAt, result) VALUES ('shop.example', 5, 'icon');
+                    """)
+            }
+            try queue.close()
+        }
+        let store = try MailStore(url: url)
+        #expect(try store.iconHost(for: "news.shop.example") == "shop.example" && store.hasIcon(host: "shop.example"))
+        #expect(try !store.hasLogo(mainDomain: "shop.example"))
+        #expect(try store.claimLogo(mainDomain: "shop.example", forMailFrom: "news.shop.example", at: Fixtures.start) == .claimed)
     }
 
     /// A store from the version that asked only a sender's own domain: an icon it found still shows, a domain with none

@@ -111,7 +111,8 @@ enum AppEnvironment {
                         attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory),
                         draftURL: folder?.appending(path: "Draft.json"), snoozeService: snoozeService,
                         contacts: FakeContacts(arguments: arguments),
-                        iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)), isOnline: { true })
+                        iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)),
+                        logoRecords: FakeCompanyLogos(), isOnline: { true })
         }
         #endif
         let snoozeService = try? AppConfig.load(from: info).get()
@@ -141,11 +142,14 @@ enum AppEnvironment {
     ///     images and the domain icons go beside it.
     ///   - contacts: the phone's Contacts for compose's suggestions and the avatars' photos, or nil for none.
     ///   - iconFetcher: asks companies' sites for their icons; nil asks for none and shows none.
+    ///   - logoRecords: says which logo each company publishes; nil looks for none. The live app has no source yet
+    ///     (decision 0135).
     ///   - isOnline: whether the network is usable, asked before each request for an icon.
     static func mail(
         storeURL: URL?, client: GmailClient, accountID: @escaping @MainActor @Sendable () -> String? = { nil },
         attachmentsFolder: URL? = nil, draftURL: URL?, snoozeService: (any SnoozeService)? = nil,
         contacts: (any ContactsProviding)? = nil, iconFetcher: DomainIconFetcher? = nil,
+        logoRecords: (any CompanyLogoRecords)? = nil,
         isOnline: @escaping @Sendable () async -> Bool = NetworkMonitor.isUp
     ) -> MailModel {
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
@@ -185,7 +189,9 @@ enum AppEnvironment {
         let iconsFolder = imagesFolder?.deletingLastPathComponent()
             .appending(path: "DomainIcons", directoryHint: .isDirectory)
         let icons = iconFetcher.flatMap { fetcher in
-            iconsFolder.map { DomainIcons(store: store, fetcher: fetcher, folder: $0, isOnline: isOnline) }
+            iconsFolder.map {
+                DomainIcons(store: store, fetcher: fetcher, logoRecords: logoRecords, folder: $0, isOnline: isOnline)
+            }
         }
         return MailModel(
             store: store, syncer: syncer,

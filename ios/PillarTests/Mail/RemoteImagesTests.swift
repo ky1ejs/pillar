@@ -261,11 +261,14 @@ struct RemoteImagesTests {
     /// The icons' fetch on the app's own transport, sent to a server on the loopback in place of the domain's site.
     private struct LoopbackSite: RemoteImageTransport {
         let base: String
-        private let transport = RemoteImageFetcher.SessionTransport(
-            configuration: RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit),
-            byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false)
+        private let transport: RemoteImageFetcher.SessionTransport
 
-        init(base: String) { self.base = base }
+        init(base: String, byteLimit: Int = DomainIconFetcher.byteLimit) {
+            self.base = base
+            transport = RemoteImageFetcher.SessionTransport(
+                configuration: RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit),
+                byteLimit: byteLimit, followsRedirects: false)
+        }
 
         func open(_ request: URLRequest, trackers: TrackerHosts) async throws
             -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
@@ -286,6 +289,32 @@ struct RemoteImagesTests {
             transport: LoopbackSite(base: "http://127.0.0.1:\(listener.port)"), trackers: trackers)
         #expect(try await fetcher.icon(for: "shop.example.com") == nil)
         #expect(listener.asked.hasPrefix("GET /favicon.ico "), "The second path wasn't asked: \(listener.asked)")
+    }
+
+    /// Decision 0135: a company's logo is fetched on the app's own transport, as it is. One sent compressed is refused, and
+    /// so is one too large, of which the transport passes on no more than the limit.
+    @Test func aLogoIsTakenOnlyUncompressedAndSmall() async throws {
+        let logo = TestLogo.square, large = logo + Data(repeating: 0x20, count: CompanyLogoFile.byteLimit)
+        // Unpacked, this is the logo, so only the header refuses it.
+        let gzip = try Data([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]) + (logo as NSData).compressed(using: .zlib) as Data
+        for (headers, body, isTaken) in [("", logo, true), ("Content-Encoding: gzip\r\n", gzip, false),
+                                         ("Content-Encoding: other\r\n", logo, false), ("", large, false)] {
+            let listener = try await BodyListener(headers: headers + "Content-Type: image/svg+xml\r\n", body: body)
+            defer { listener.stop() }
+            let site = LoopbackSite(base: "http://127.0.0.1:\(listener.port)", byteLimit: CompanyLogoFile.byteLimit)
+            let url = try #require(URL(string: "https://files.example.com/logo.svg"))
+            let isLogo = try await DomainIconFetcher(transport: site, trackers: trackers).logo(at: url) != nil
+            #expect(isLogo == isTaken, "\(headers) \(body.count)")
+            #expect(listener.asked.hasPrefix("GET /logo.svg "))
+            guard body.count > CompanyLogoFile.byteLimit else { continue }
+            // The fetch and the reader refuse as large a file too, so the transport's own limit is checked by itself.
+            let (_, passedOn) = try await site.open(URLRequest(url: url), trackers: trackers)
+            var read = 0
+            await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
+                for try await chunk in passedOn { read += chunk.count }
+            }
+            #expect(read <= CompanyLogoFile.byteLimit, "Passed on \(read) bytes")
+        }
     }
 
     /// Decision 0106: a server that breaks off the TLS handshake, here with a plain answer as a sign-in page may, hasn't

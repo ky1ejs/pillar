@@ -562,19 +562,30 @@ final class HeldContacts: ContactsProviding {
     }
 
     func waitForReads(_ count: Int) async throws {
-        try await wait("photo read \(count)") { @MainActor in reads >= count }
+        try await wait("photo read \(count)", seen: { @MainActor in seen }) { @MainActor in reads >= count }
     }
 
     func waitForCancellation() async throws {
-        try await wait("photo read cancellation") { @MainActor in cancelled > 0 }
+        try await wait("photo read cancellation", seen: { @MainActor in seen }) { @MainActor in cancelled > 0 }
     }
+
+    private var seen: String { "Reads: \(reads), cancelled: \(cancelled), still held: \(isHolding)" }
 }
 
-/// Waits for `condition`, and fails the test after about 10 seconds without it.
+/// Waits for `condition` until the test's time limit, however slow the machine, so only for a suite that has one. The
+/// limit cancels the test: the wait then fails it, saying what it waited for and what `seen` gives.
 @MainActor
-private func wait(_ what: Comment, until condition: @MainActor () -> Bool) async throws {
-    for _ in 0..<1_000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
-    try #require(condition(), "Waited in vain for \(what)")
+func wait(
+    _ what: String, seen: @MainActor () -> String = { "" }, until condition: @MainActor () -> Bool
+) async throws {
+    while !condition() {
+        do {
+            try await Task.sleep(for: .milliseconds(10))
+        } catch {
+            Issue.record("Waited in vain for \(what). \(seen())")
+            throw error
+        }
+    }
 }
 
 /// An image's pixels, to find a colour in.
