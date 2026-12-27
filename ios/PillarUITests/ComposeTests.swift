@@ -1209,6 +1209,10 @@ final class ComposeTests: XCTestCase {
         (.elementDetection, "Potentially inaccessible text",
          "Intermittent, in about half the runs, light and dark together. Not caused by the To summary's chevron: it "
              + "came alike in 7 runs on three layouts of it. PILLAR-301 will find the text and fix it"),
+        (.textClipped, "Text clipped",
+         "Only on the iPhone Duo, and only with the keyboard up: since the subject wraps (PILLAR-333) the "
+             + "keyboard-down audit, which names what it finds clipped, no longer names it; what is clipped here is "
+             + "unknown. PILLAR-342 finds the text"),
     ]
 
     /// Runs the accessibility audit on the app as it is, in `state`, attaches what it found, and returns each issue
