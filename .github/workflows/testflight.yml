@@ -64,9 +64,9 @@ jobs:
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
-      # On the Mac Studio the job starts with Pillar's Swift packages and compiled code from the Studio's own disk, which
-      # only a push to main fills (decision 0141); the Studio's CI names the compiled code's folder in the variable. It
-      # then needs nothing from GitHub's cache. A Studio job without them uses GitHub's, as GitHub's runner does.
+      # On the Mac Studio the job starts with Pillar's Swift packages and compiled code from the Studio's own disk, once a
+      # push to main has filled them (decision 0141). The Studio's CI names the compiled code's folder in the variable, and
+      # the job then uses nothing of GitHub's cache. Where the variable is unset it uses GitHub's, as on GitHub's runner.
       - name: Look for the Studio's caches
         id: studio-caches
         run: echo "found=$([ -n "${CI_COMPILATION_CACHE:-}" ] && echo true || echo false)" >>"$GITHUB_OUTPUT"
