@@ -23,13 +23,17 @@ final class NewestFirstReads: Sendable {
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                waiting.withLock {
+                let waits = waiting.withLock {
+                    // Checked under the lock `cancel` takes: a task cancelled earlier never joins the list, and one
+                    // cancelled later is in it for `onCancel` to find.
+                    guard !Task.isCancelled else { return false }
                     $0.append(Waiting(id: id) { runs in continuation.resume(returning: runs ? read() : nil) })
+                    return true
                 }
-                // One turn for each read, but not its own: the newest takes the first, and a cancelled one's stays unused.
+                guard waits else { return continuation.resume(returning: nil) }
+                // One turn for each read that waits, but not its own: the newest takes the first, and a cancelled one's
+                // stays unused.
                 queue.async { self.waiting.withLock { $0.popLast() }?.end(true) }
-                // Cancelled before it was in the list, where `onCancel` didn't find it.
-                if Task.isCancelled { cancel(id) }
             }
         } onCancel: {
             cancel(id)
