@@ -3,8 +3,9 @@
 # status comes back, it builds before it boots the simulator and waits for the boot before any test, a failed
 # background Release build (scripts/check-ios-launch --build) fails it, a cancelled run stops the whole test run, the
 # background build too, at once and deletes the simulator it made, and, with the real
-# scripts/check-ios-launch, that nothing regenerates the project while the tests' xcodebuild runs. Every run here has
-# the UI tests on two clones of the simulator: that run has the most processes to stop.
+# scripts/check-ios-launch, that nothing regenerates the project while the tests' xcodebuild runs. It also runs
+# --no-ui and --ui-only, passing, failing and cancelled during their tests. Every run here has the UI tests on two
+# clones of the simulator: that run has the most processes to stop.
 # scripts/test-ios.test.cjs checks the arguments of both that run and the one on a single simulator.
 # When CI cancels a job, a test-ios that left xcodebuild running held the runner and the CI concurrency group
 # for minutes. It can't check that the real xcodebuild stops on SIGTERM as the stand-in does.
@@ -90,6 +91,8 @@ case "$*" in
       "supportedDeviceTypes": [{"productFamily": "iPhone", "identifier": "iPhone-Example"}]}]}' ;;
   "simctl create"*) echo SIM-UDID ;;
   "simctl delete"*) echo "$*" >>"$CALLS" ;;
+  # The look for clones the UI tests left, which finds none.
+  "simctl --set testing list devices -j") echo "simctl --set testing list" >>"$CALLS"; echo '{"devices": {}}' ;;
   "simctl bootstatus"*)
     echo "simctl bootstatus" >>"$CALLS"
     # With $FAKE/boot saying fail, the boot fails once the background Release build is under way.
@@ -103,13 +106,16 @@ EOF
 
 # Starts a child of its own, as the real one starts its build service, records both, then runs until stopped,
 # fails or passes as $FAKE/mode says. In hang-ui mode it passes the build and unit tests and runs until stopped in the
-# UI tests, while the Release build runs in the background; fail-build, fail-unit and fail-ui fail only the tests'
+# UI tests, while the Release build runs in the background, and in hang-unit mode in the unit tests; each test run is
+# also recorded as "xcodebuild unit tests" or "xcodebuild UI tests". fail-build, fail-unit and fail-ui fail only the tests'
 # build or those tests, once the Release build is under way. In record mode it records when each action begins and ends, makes a Pillar.app for the
 # Release build (build), and keeps the unit tests running until that build has ended, so every step of the background
 # build falls while the tests run.
 cat >"$fake/xcodebuild" <<'EOF'
 #!/usr/bin/env bash
 echo "xcodebuild $1" >>"$CALLS"
+[[ "$*" != *-skip-testing:PillarUITests* ]] || echo "xcodebuild unit tests" >>"$CALLS"
+[[ "$*" != *-only-testing:PillarUITests* ]] || echo "xcodebuild UI tests" >>"$CALLS"
 case "$(cat "$FAKE/mode")" in
   pass) exit 0 ;;
   diag)
@@ -131,6 +137,7 @@ case "$(cat "$FAKE/mode")" in
     exit 0 ;;
   fail) exit 65 ;;
   hang-ui) [[ "$*" == *-only-testing:PillarUITests* ]] || exit 0 ;;
+  hang-unit) [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0 ;;
   fail-build|fail-unit|fail-ui)
     case "$(cat "$FAKE/mode")" in
       fail-build) want=build-for-testing ;;
@@ -162,7 +169,8 @@ chmod +x "$fake"/*
 # Runs test-ios in the background with job control on, so it gets SIGINT as a run in a terminal or a CI step does
 # (a plain & would start it ignoring SIGINT).
 # start <mode> [release] [root] [boot]: runs the copy in $repo unless a root is given; boot "fail" fails the boot.
-# The warning check finds none unless $WARNINGS is warn.
+# The warning check finds none unless $WARNINGS is warn. $TEST_IOS_MODE, if set, is test-ios's one argument, such as
+# --no-ui.
 start() {
   rm -rf "$FAKE" && mkdir -p "$FAKE" && : >"$CALLS"
   echo "$1" >"$FAKE/mode"
@@ -170,7 +178,7 @@ start() {
   echo "${2:-pass}" >"$FAKE/release"
   echo "${4:-pass}" >"$FAKE/boot"
   set -m
-  "${3:-$repo}/scripts/test-ios" >"$tmp/out" 2>&1 &
+  "${3:-$repo}/scripts/test-ios" ${TEST_IOS_MODE:+"$TEST_IOS_MODE"} >"$tmp/out" 2>&1 &
   pid=$!
   set +m
 }
@@ -480,6 +488,130 @@ for signal in TERM INT; do
   grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "SIG$signal during the UI tests still launched the Release build"
   grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "SIG$signal during the UI tests left the simulator"
   pass "SIG$signal during the UI tests stops them, the host sampler and the background Release build, with its child, and deletes the simulator"
+done
+
+# --- the two modes: --no-ui and --ui-only -------------------------------------------------------------------------
+
+# --no-ui runs everything but the UI tests: the background Release build, the unit tests, the launch and the warning
+# check, and no UI test run, host sampler or clones, though two workers are asked for.
+TEST_IOS_MODE=--no-ui start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a passing --no-ui run exited $status: $(cat "$tmp/out")"
+grep -qF 'test-ios: passed' "$tmp/out" || fail "a passing --no-ui run didn't say so: $(cat "$tmp/out")"
+grep -qxF 'xcodebuild unit tests' "$CALLS" || fail "--no-ui ran no unit tests: $(cat "$CALLS")"
+grep -qxF 'xcodebuild UI tests' "$CALLS" && fail "--no-ui ran the UI tests: $(cat "$CALLS")"
+grep -qxF 'check-ios-launch --build --generated FAKE-HASH' "$CALLS" || fail "--no-ui built no Release build: $(cat "$CALLS")"
+grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" || fail "--no-ui didn't launch the Release build: $(cat "$CALLS")"
+grep -qxF 'simctl --set testing list' "$CALLS" && fail "--no-ui looked for clones: $(cat "$CALLS")"
+grep -qF 'UI tests took' "$tmp/out" && fail "--no-ui sampled the host for UI tests: $(cat "$tmp/out")"
+check_call=$(grep '^check-ios-warnings .*--results' "$CALLS" | tail -1)
+[[ "$check_call" == *"--log $repo/ios/build/LaunchCheck/build.log"* && "$check_call" == *"--results $repo/ios/build/TestResults.xcresult"* ]] \
+  || fail "--no-ui's warning check missed the Release build's log or the unit tests' bundle: $check_call"
+[[ "$check_call" == *UITestResults.xcresult* ]] && fail "--no-ui's warning check read a UI test bundle: $check_call"
+grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a --no-ui run left its simulator"
+order=$(grep -E '^(xcodebuild (build-for-testing|unit tests)|simctl bootstatus|check-ios-launch SIM-UDID|check-ios-warnings .*--results.*)$' "$CALLS" \
+  | sed 's/^check-ios-warnings .*/check-ios-warnings/' | paste -sd, -)
+[ "$order" = "xcodebuild build-for-testing,simctl bootstatus,xcodebuild unit tests,check-ios-launch SIM-UDID,check-ios-warnings" ] \
+  || fail "--no-ui ran its stages in the order $order"
+pass "--no-ui builds, boots, runs the unit tests, launches the Release build and checks warnings, with no UI tests, sampler or clones"
+
+# --ui-only builds for testing, boots and runs the UI tests, then checks for warnings in only that build and those
+# tests: no unit tests, Release build or launch check, and no log or bundle an earlier run left for them.
+mkdir -p "$repo/ios/build/LaunchCheck"
+echo "$repo/ios/Example.swift:1:1: warning: from an earlier run" >"$repo/ios/build/LaunchCheck/build.log"
+TEST_IOS_MODE=--ui-only start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a passing --ui-only run exited $status: $(cat "$tmp/out")"
+grep -qF 'test-ios: passed' "$tmp/out" || fail "a passing --ui-only run didn't say so: $(cat "$tmp/out")"
+grep -qxF 'xcodebuild UI tests' "$CALLS" || fail "--ui-only ran no UI tests: $(cat "$CALLS")"
+grep -qxF 'xcodebuild unit tests' "$CALLS" && fail "--ui-only ran the unit tests: $(cat "$CALLS")"
+grep -q '^check-ios-launch' "$CALLS" && fail "--ui-only ran the launch check or its build: $(cat "$CALLS")"
+grep -qF 'UI tests took' "$tmp/out" || fail "--ui-only logged no UI test time and host line: $(cat "$tmp/out")"
+check_call=$(grep '^check-ios-warnings .*--results' "$CALLS" | tail -1)
+[[ "$check_call" == *"--log $repo/ios/build/build-for-testing.log"* && "$check_call" == *"--results $repo/ios/build/UITestResults.xcresult"* ]] \
+  || fail "--ui-only's warning check missed the tests' build log or the UI tests' bundle: $check_call"
+[[ "$check_call" == *LaunchCheck/build.log* || "$check_call" == *"/TestResults.xcresult"* ]] \
+  && fail "--ui-only's warning check read a log or bundle of a stage it skipped: $check_call"
+grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a --ui-only run left its simulator"
+order=$(grep -E '^(xcodebuild (build-for-testing|UI tests)|simctl bootstatus|check-ios-warnings .*--results.*)$' "$CALLS" \
+  | sed 's/^check-ios-warnings .*/check-ios-warnings/' | paste -sd, -)
+[ "$order" = "xcodebuild build-for-testing,simctl bootstatus,xcodebuild UI tests,check-ios-warnings" ] \
+  || fail "--ui-only ran its stages in the order $order"
+rm -rf "$repo/ios/build/LaunchCheck"
+pass "--ui-only builds, boots, runs the UI tests and checks only their warnings, with no unit tests, Release build or launch"
+
+# A failed stage fails each mode with its status.
+TEST_IOS_MODE=--no-ui start fail-unit hang
+status=0 && wait "$pid" || status=$?
+[ "$status" = 65 ] || fail "a --no-ui run whose unit tests failed exited $status, not 65: $(cat "$tmp/out")"
+await_pids release.pid release-child.pid
+release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
+if alive "$release" || alive "$release_child"; then
+  left=$(states "$release" "$release_child")
+  kill -KILL "$release" "$release_child" 2>/dev/null || true
+  fail "a --no-ui run whose unit tests failed left the background Release build running: $left"
+fi
+grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a --no-ui run whose unit tests failed still launched the Release build"
+TEST_IOS_MODE=--no-ui start pass fail
+status=0 && wait "$pid" || status=$?
+[ "$status" = 1 ] || fail "a --no-ui run whose background Release build failed exited $status, not 1: $(cat "$tmp/out")"
+grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a --no-ui run whose background Release build failed still launched it"
+TEST_IOS_MODE=--ui-only start fail-ui
+status=0 && wait "$pid" || status=$?
+[ "$status" = 65 ] || fail "a --ui-only run whose UI tests failed exited $status, not 65: $(cat "$tmp/out")"
+grep -q '^check-ios-warnings .*--results' "$CALLS" || fail "a failed --ui-only run didn't list its warnings: $(cat "$CALLS")"
+TEST_IOS_MODE=--ui-only start fail-build
+status=0 && wait "$pid" || status=$?
+[ "$status" = 65 ] || fail "a --ui-only run whose tests' build failed exited $status, not 65: $(cat "$tmp/out")"
+grep -qxF 'simctl bootstatus' "$CALLS" && fail "a --ui-only run whose tests' build failed still booted the simulator"
+pass "a failed stage fails --no-ui and --ui-only with its status, and --no-ui stops its background Release build"
+
+# Cancelled during each mode's tests: everything the run started stops, and nothing after the tests runs.
+# cancel_during <label> <signal> <pid file>...: signals the run, then checks it and every process named stopped.
+cancel_during() {
+  local label=$1 signal=$2 name procs=() p
+  shift 2
+  await_pids "$@"
+  for name in "$@"; do procs+=("$(cat "$FAKE/$name")"); done
+  kill -"$signal" "$pid"
+  for _ in $(seq 50); do
+    alive "$pid" || break
+    sleep 0.1
+  done
+  if alive "$pid"; then
+    kill -KILL "$pid" "${procs[@]}" 2>/dev/null || true
+    fail "test-ios was still running 5 seconds after SIG$signal during $label"
+  fi
+  status=0 && wait "$pid" || status=$?
+  want=$([ "$signal" = TERM ] && echo 143 || echo 130)
+  [ "$status" = "$want" ] || fail "test-ios exited $status after SIG$signal during $label, not $want"
+  sleep 0.2
+  for p in "${procs[@]}"; do
+    if alive "$p"; then
+      left=$(states "${procs[@]}")
+      kill -KILL "${procs[@]}" 2>/dev/null || true
+      fail "SIG$signal during $label left a process running: $left"
+    fi
+  done
+  left=$(pgrep -f "$repo/scripts/test-ios" || true)
+  if [ -n "$left" ]; then
+    # shellcheck disable=SC2086 # one process ID a word
+    kill -KILL $left 2>/dev/null || true
+    fail "SIG$signal during $label left part of test-ios running: $left"
+  fi
+  grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "SIG$signal during $label still launched the Release build"
+  grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "SIG$signal during $label left the simulator"
+  return 0
+}
+for signal in TERM INT; do
+  TEST_IOS_MODE=--no-ui start hang-unit hang
+  cancel_during "--no-ui's unit tests" "$signal" xcodebuild.pid child.pid release.pid release-child.pid
+  grep -qxF 'xcodebuild UI tests' "$CALLS" && fail "SIG$signal during --no-ui's unit tests went on to UI tests"
+  pass "SIG$signal during --no-ui's unit tests stops them and the background Release build, with its child, and deletes the simulator"
+
+  TEST_IOS_MODE=--ui-only start hang-ui
+  cancel_during "--ui-only's UI tests" "$signal" xcodebuild.pid child.pid
+  pass "SIG$signal during --ui-only's UI tests stops them and the host sampler, launches nothing and deletes the simulator"
 done
 
 # --- no regeneration during the tests -----------------------------------------------------------------------------

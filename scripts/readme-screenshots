@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Takes the README's screenshots from the app on made-up mail, in light and dark, and writes them to
+# docs/screenshots/. Run it on a Mac after a change to what they show, then look at them and commit them.
+# scripts/check-readme-screenshots fails a pull request that changes those views and not the screenshots.
+#
+# Usage: scripts/readme-screenshots
+#
+# It runs one UI test, ReadmeScreenshotTests, which drives the Debug build on the fake Gmail: no account, no network.
+#
+# Environment:
+#   PILLAR_SCREENSHOT_SIMULATOR  Name of the simulator to create and delete (default: "Pillar README"). It must not
+#                                exist yet. On the mac studio, agents set it to a name ending in " @<session ID>",
+#                                as that Mac's guidance requires.
+#   PILLAR_FETCH_XCODEGEN        Set to 1 to use the pinned XcodeGen (scripts/generate-ios-project).
+#
+# The simulator is always an iPhone 18 Pro, on the newest iOS runtime that supports it, so a new set matches the old.
+# Derived data and the log go in ios/build/, which git ignores. Don't run it beside scripts/test-ios in one checkout:
+# both generate the project.
+set -euo pipefail
+
+DEVICE="iPhone 18 Pro"
+# Enough for a sharp README at the width it shows them, and small enough to stay out of Git LFS (decision 0034).
+WIDTH=600
+SHOTS="inbox-swipe snoozed reply search"
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+IOS="$ROOT/ios"
+BUILD="$IOS/build"
+OUT="$ROOT/docs/screenshots"
+SIM_NAME=${PILLAR_SCREENSHOT_SIMULATOR:-Pillar README}
+LOG="$BUILD/readme-screenshots.log"
+
+log() { echo "readme-screenshots: $*" >&2; }
+die() { echo "readme-screenshots: error: $*" >&2; exit 1; }
+
+[ "$#" -eq 0 ] || { echo "usage: scripts/readme-screenshots" >&2; exit 2; }
+for tool in xcodebuild xcrun jq sips; do
+  command -v "$tool" >/dev/null || die "$tool isn't on PATH."
+done
+if xcrun simctl list devices -j | jq -e --arg name "$SIM_NAME" '[.devices[][] | select(.name == $name)] | length > 0' >/dev/null; then
+  die "a simulator named \"$SIM_NAME\" exists. Delete it if it is yours, or set PILLAR_SCREENSHOT_SIMULATOR to another name."
+fi
+
+RUNTIMES=$(xcrun simctl list runtimes available -j)
+read -r RUNTIME_ID DEVICE_TYPE < <(jq -r --arg device "$DEVICE" '
+  [.runtimes[] | select(.platform == "iOS") | . as $rt | .supportedDeviceTypes[] | select(.name == $device)
+    | {version: ($rt.version | split(".") | map(tonumber)), runtime: $rt.identifier, type: .identifier}]
+  | sort_by(.version) | last // empty | "\(.runtime) \(.type)"' <<<"$RUNTIMES") \
+  || die "no available iOS runtime supports the $DEVICE. Install one in Xcode's Components settings."
+
+SIM_UDID=""
+TEST_PID=""
+SHOTS_DIR=$(mktemp -d)
+cleanup() {
+  if [ -n "$TEST_PID" ]; then kill -TERM "$TEST_PID" 2>/dev/null || true; fi
+  if [ -n "$SIM_UDID" ]; then
+    xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+    xcrun simctl delete "$SIM_UDID" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$SHOTS_DIR"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+"$ROOT/scripts/generate-ios-project"
+# The pinned packages, as scripts/test-ios builds them.
+RESOLVED="$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+mkdir -p "$(dirname "$RESOLVED")" "$BUILD" "$OUT"
+cp "$IOS/Package.resolved" "$RESOLVED"
+
+log "creating simulator \"$SIM_NAME\" ($DEVICE, ${RUNTIME_ID##*.})"
+SIM_UDID=$(xcrun simctl create "$SIM_NAME" "$DEVICE_TYPE" "$RUNTIME_ID")
+
+run_xcodebuild() {
+  local action=$1
+  shift
+  xcodebuild "$action" -project "$IOS/Pillar.xcodeproj" -scheme Pillar \
+    -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$BUILD/DerivedData" \
+    -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution "$@" >>"$LOG" 2>&1
+}
+
+: >"$LOG"
+log "building (log: $LOG)"
+run_xcodebuild build-for-testing || { tail -n 40 "$LOG" >&2; die "the build failed; the log is $LOG"; }
+
+xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null
+xcrun simctl status_bar "$SIM_UDID" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
+  --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+
+# A new simulator's keyboard opens on a tip about sliding to type, which would cover the keys.
+xcrun simctl spawn "$SIM_UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+
+for appearance in light dark; do
+  log "taking the $appearance screenshots"
+  xcrun simctl ui "$SIM_UDID" appearance "$appearance"
+  dir="$SHOTS_DIR/$appearance"
+  mkdir "$dir"
+  # xcodebuild passes TEST_RUNNER_<NAME> to the tests as <NAME>.
+  TEST_RUNNER_PILLAR_SCREENSHOT_DIR="$dir" run_xcodebuild test-without-building \
+    -only-testing:PillarUITests/ReadmeScreenshotTests &
+  TEST_PID=$!
+  # The test can't take a screenshot while its own finger is down, so it leaves a .held file as the swipe starts, and
+  # this takes the picture once the finger has stopped moving.
+  while kill -0 "$TEST_PID" 2>/dev/null; do
+    for held in "$dir"/*.held; do
+      [ -e "$held" ] || continue
+      rm "$held"
+      sleep 4
+      xcrun simctl io "$SIM_UDID" screenshot --mask=ignored "${held%.held}.png" >/dev/null 2>&1
+    done
+    sleep 0.2
+  done
+  status=0
+  wait "$TEST_PID" || status=$?
+  TEST_PID=""
+  [ "$status" -eq 0 ] || { tail -n 40 "$LOG" >&2; die "the test failed; the log is $LOG"; }
+  for shot in $SHOTS; do
+    [ -s "$dir/$shot.png" ] || die "the test passed but took no $shot.png in $appearance; the log is $LOG"
+  done
+done
+
+for shot in $SHOTS; do
+  # An appearance that didn't take gives the same picture twice.
+  if cmp -s "$SHOTS_DIR/light/$shot.png" "$SHOTS_DIR/dark/$shot.png"; then die "$shot looks the same in light and dark."; fi
+done
+# Only now, with a whole set, replace the old one.
+for shot in $SHOTS; do
+  for appearance in light dark; do
+    sips --resampleWidth "$WIDTH" "$SHOTS_DIR/$appearance/$shot.png" --out "$OUT/$shot-$appearance.png" >/dev/null
+    log "wrote docs/screenshots/$shot-$appearance.png"
+  done
+done
+log "look at them before you commit them"

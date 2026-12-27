@@ -100,6 +100,9 @@ scripts/test-check-ios-launch|
 scripts/test-check-ios-warnings|
 scripts/test-ios.test.cjs|
 scripts/test-check-lfs|
+scripts/check-readme-screenshots|
+scripts/test-check-readme-screenshots|
+scripts/readme-screenshots|
 scripts/testflight|
 scripts/engineering/check-lfs.sh|
 scripts/engineering/check-actions-pinned.sh|

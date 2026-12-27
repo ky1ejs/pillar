@@ -2,16 +2,20 @@
 # Ruby and no gems: `ruby ios/fastlane/test/signing_test.rb` (scripts/test-scripts runs it).
 #
 # A match repo, once decrypted, holds certificates as certs/<type>/<id>.cer (DER) and profiles as
-# profiles/<type>/<name>.mobileprovision (a CMS-signed plist). Distribution certificates last a year, and a profile
-# lasts no longer than the certificate it names.
+# profiles/<type>/<name>.mobileprovision, or .provisionprofile for the Mac app (a CMS-signed plist). Distribution
+# certificates last a year, and a profile lasts no longer than the certificate it names. The iPhone and Mac apps
+# share the Apple Distribution certificate in certs/distribution; the Mac installer certificate is in
+# certs/mac_installer_distribution (decision 0127).
 require "openssl"
 require "time"
 
 module PillarSigning
   DAY = 24 * 60 * 60
+  DISTRIBUTION_DIR = "distribution".freeze
+  INSTALLER_DIR = "mac_installer_distribution".freeze
 
-  # One certificate or profile and when it expires.
-  Item = Struct.new(:name, :expires_at)
+  # One certificate or profile and when it expires. mac is true for the Mac app's own items.
+  Item = Struct.new(:name, :expires_at, :mac)
 
   module_function
 
@@ -36,7 +40,7 @@ module PillarSigning
     date = plist[%r{<key>ExpirationDate</key>\s*<date>([^<]*)</date>}, 1]
     raise ArgumentError, "#{File.basename(path)} has no Name or ExpirationDate" if name.nil? || date.nil?
 
-    Item.new(name, Time.iso8601(date).utc)
+    Item.new(name, Time.iso8601(date).utc, File.extname(path) == ".provisionprofile")
   end
 
   # Every certificate and profile under a decrypted match repo, soonest to expire first.
@@ -44,9 +48,9 @@ module PillarSigning
     certs = Dir[File.join(root, "certs", "*", "*.cer")].map do |path|
       cert = certificate(path)
       common_name = cert.subject.to_a.find { |key, _, _| key == "CN" }&.at(1)
-      Item.new("#{common_name} (#{File.basename(path)})", cert.not_after.utc)
+      Item.new("#{common_name} (#{File.basename(path)})", cert.not_after.utc, installer_cert?(path))
     end
-    profiles = Dir[File.join(root, "profiles", "*", "*.mobileprovision")].map { |path| profile(path) }
+    profiles = Dir[File.join(root, "profiles", "*", "*.{mobileprovision,provisionprofile}")].map { |path| profile(path) }
     (certs + profiles).sort_by(&:expires_at)
   end
 
@@ -56,9 +60,50 @@ module PillarSigning
     items.select { |item| item.expires_at <= deadline }
   end
 
+  # The lanes that renew the expiring items, in order: renew_signing for the Apple Distribution certificate and the
+  # iPhone app's items, then renew_mac_signing for the Mac app's, which exist only once create_mac_signing has run.
+  def renew_lanes(expiring)
+    lanes = []
+    lanes << "renew_signing" if expiring.any? { |item| !item.mac }
+    lanes << "renew_mac_signing" if expiring.any?(&:mac)
+    lanes.map { |lane| "`bundle exec fastlane #{lane}`" }.join(", then ")
+  end
+
   # One line per item: its name, its date and the whole days left (negative once expired).
   def line(item, now: Time.now.utc)
     left = ((item.expires_at - now) / DAY).floor
     "#{item.name}: expires #{item.expires_at.strftime('%Y-%m-%d')} (#{left} days)"
+  end
+
+  # True for a certificate in the Mac installer certificate's folder, the only one renew_mac_signing may replace.
+  def installer_cert?(path)
+    File.basename(File.dirname(path)) == INSTALLER_DIR
+  end
+
+  # What renew_mac_signing makes match's is_cert_valid? answer: an installer certificate counts as invalid, so match
+  # replaces it, once it expires within days. Any other certificate, the Apple Distribution one the iPhone app also
+  # signs with, is judged by match's own test (original, a callable), so it is never replaced for expiring soon.
+  def mac_cert_valid?(path, days, original, now: Time.now.utc)
+    return original.call(path) unless installer_cert?(path)
+
+    !cert_expires_within?(path, days, now: now)
+  end
+
+  # Why the Mac lanes can't go on, or nil when the Apple Distribution certificate in a decrypted match repo is fine.
+  # Both Mac lanes reuse that certificate and neither may make or replace it: it is the iPhone app's too.
+  def distribution_problem(root, days, now: Time.now.utc)
+    paths = Dir[File.join(root, "certs", DISTRIBUTION_DIR, "*.cer")]
+    if paths.empty?
+      return "The match repo holds no Apple Distribution certificate. Run `bundle exec fastlane create_signing` " \
+             "first: the Mac app signs with the same certificate as the iPhone app."
+    end
+    if paths.any? { |path| !File.exist?(path.sub(/\.cer\z/, ".p12")) }
+      return "An Apple Distribution certificate in the match repo has no key (.p12) beside it, so match would make " \
+             "a second certificate. Restore the key from the repo's history first."
+    end
+    return nil if paths.none? { |path| cert_expires_within?(path, days, now: now) }
+
+    "The Apple Distribution certificate expires within #{days} days or has expired. Run " \
+      "`bundle exec fastlane renew_signing` first, which replaces it for both apps, then run this lane again."
   end
 end
