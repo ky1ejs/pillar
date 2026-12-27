@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks that the app's code generated from api/openapi.yaml is current, generates the app's Xcode project from
 # ios/project.yml and runs the Pillar scheme's unit and UI tests on an iOS simulator, then launches the Release build
-# installed on the same simulator (scripts/check-ios-launch). CI's test-ios job runs this; run it locally the same way.
+# installed on the same simulator (scripts/check-ios-launch). CI's test-ios job runs it with --no-ui, and its ui-tests
+# job, on a push to main only, with --ui-only (decision 0137); run it locally the same way.
 #
 # Usage: scripts/test-ios                    generate, then test
 #        scripts/test-ios --no-ui            the same without the UI tests: the build for testing with the Release
