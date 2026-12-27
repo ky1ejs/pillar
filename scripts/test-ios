@@ -321,6 +321,7 @@ stop_tests() {
 sample_host() {
   local free swap load level pressure outs last_outs="" logged=$SECONDS every=10 swapped
   [ "$HOST_EVERY" -ge "$every" ] || every=$HOST_EVERY
+  last_outs=$(vm_stat 2>/dev/null | awk '/^Swapouts:/ {print $2 + 0}') || true
   while :; do
     free=$(memory_pressure -Q 2>/dev/null | awk -F': ' '/free percentage/ {print $2 + 0}') || true
     swap=$(sysctl -n vm.swapusage 2>/dev/null | awk '{print $6 + 0}') || true
@@ -623,10 +624,20 @@ test_progress() {
       n=$((n + 1))
       [ -n "$oldest" ] || { oldest=${names[$i]} oldest_start=${starts[$i]}; }
     done
-    printf '%s %s %s %s %s\n' "$count" "${last:-$since}" "$oldest_start" "$n" "$oldest" >"$state.tmp" && mv -f "$state.tmp" "$state"
+    # One short write, which a reader sees whole or, between the truncation and the write, empty, and so as no test
+    # running: no rename, since an mv for each of 2,000 or more events cost a busy runner a process each.
+    printf '%s %s %s %s %s\n' "$count" "${last:-$since}" "$oldest_start" "$n" "$oldest" >"$state"
+  }
+  # The host's numbers for a test's line, read at most once a second, for the same reason.
+  local host_text="" host_at=-1
+  host_numbers() {
+    if [ "$host_at" != "$SECONDS" ]; then
+      host_text=$(host_now)
+      host_at=$SECONDS
+    fi
   }
   # A test starts, or one that started ends (the first of its name).
-  test_started() { names+=("$1") starts+=("$SECONDS"); }
+  test_started() { names+=("$1") starts+=("$SECONDS"); save_state; }
   test_ended() {
     local i
     for i in "${!names[@]}"; do
@@ -635,6 +646,17 @@ test_progress() {
         return 0
       fi
     done
+  }
+
+  # The shortest end of the line that starts with a Swift Testing symbol and " Test ".
+  swift_testing_tail() {
+    local symbol tail best=$1
+    for symbol in ✔ ✘ ◇ ➜; do
+      case $1 in *"$symbol Test "*) ;; *) continue ;; esac
+      tail="$symbol Test ${1##*"$symbol Test "}"
+      [ "${#tail}" -ge "${#best}" ] || best=$tail
+    done
+    printf '%s\n' "$best"
   }
 
   local state
@@ -647,6 +669,14 @@ test_progress() {
       log "unit tests: xcodebuild's first line came $((SECONDS - since)) s into the unit tests"
     fi
     took=""
+    # Swift Testing's line can come glued to the end of a line the app logged without a newline, such as SQLite's
+    # "BUG IN CLIENT OF libsqlite3.dylib: ...✔ Test x() passed after 7.693 seconds." (local run, PILLAR-339): read
+    # it from its last symbol on.
+    if [ "$kind" = unit ]; then
+      case $line in
+        ?*"✔ Test "* | ?*"✘ Test "* | ?*"◇ Test "* | ?*"➜ Test "*) line=$(swift_testing_tail "$line") ;;
+      esac
+    fi
     case $line in
       "Test Case '"* | "Test case '"*)
         if [ "$kind" = unit ] && [[ $line == "Test Case '-[PillarUITests."* ]]; then
@@ -697,15 +727,13 @@ test_progress() {
           fi
         fi ;;
     esac
-    if [ -z "$took" ]; then
-      save_state
-      continue
-    fi
+    [ -n "$took" ] || continue
     count=$((count + 1))
     last=$SECONDS
     test_ended "$name"
     [ -z "$secs" ] || printf '%s\t%s %s\n' "$secs" "$kind" "$name" >>"$TEST_TIMES"
-    log "$kind test $result: $name $took ($count finished, $((SECONDS - since)) s into the $kind tests; $(host_now))"
+    host_numbers
+    log "$kind test $result: $name $took ($count finished, $((SECONDS - since)) s into the $kind tests; $host_text)"
     save_state
   done
 }

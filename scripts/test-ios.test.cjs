@@ -445,6 +445,9 @@ const UNIT_LINES = [
   '✘ Test "A named test" failed after 0.020 seconds with 1 issue.',
   '✔ Suite MailModelTests passed after 17.700 seconds.',
   '✘ Test run with 3 tests in 1 suite failed after 17.700 seconds with 1 issue.',
+  // An app's log line with no newline, which Swift Testing's next line is glued to, as SQLite's was in a local run.
+  '◇ Test glued() started.',
+  '2026-12-27 17:19:06.742527-0500 Pillar[30306:326762980] [logging] BUG IN CLIENT OF libsqlite3.dylib: API violation:✔ Test glued() passed after 7.693 seconds.',
   "Test Suite 'PillarSyncTests.xctest' started at 2026-12-27 12:00:20.000.",
   "Test Case '-[PillarSyncTests.SyncTests testDrains]' started.",
   "Test Case '-[PillarSyncTests.SyncTests testDrains]' passed (2.500 seconds).",
@@ -462,8 +465,9 @@ test('logs each unit test as it finishes, from Swift Testing\'s lines and XCTest
     'test-ios: unit test passed: sortsByDate() in 0.001 s (1 finished)',
     'test-ios: unit test passed: aMailFits(viewport:shape:) in 17.665 s, 12 cases (2 finished)',
     'test-ios: unit test failed: "A named test" in 0.020 s (3 finished)',
-    'test-ios: unit test passed: SyncTests/testDrains in 2.500 s (4 finished)',
-    'test-ios: unit test skipped: onlyOnADevice() without running (5 finished)',
+    'test-ios: unit test passed: glued() in 7.693 s (4 finished)',
+    'test-ios: unit test passed: SyncTests/testDrains in 2.500 s (5 finished)',
+    'test-ios: unit test skipped: onlyOnADevice() without running (6 finished)',
   ], result.stderr);
   assert.ok(/unit test passed: sortsByDate\(\) in 0\.001 s \(1 finished, \d+ s into the unit tests; memory free \S+%, swap in use \S+ MB, load \S+\)/.test(result.stderr), result.stderr);
   for (const want of [
@@ -477,6 +481,7 @@ test('logs each unit test as it finishes, from Swift Testing\'s lines and XCTest
   const slowest = result.stderr.split('\n').filter((l) => l.startsWith('test-ios: slowest unit test: '));
   assert.deepStrictEqual(slowest, [
     'test-ios: slowest unit test: unit aMailFits(viewport:shape:) 17.665 s',
+    'test-ios: slowest unit test: unit glued() 7.693 s',
     'test-ios: slowest unit test: unit SyncTests/testDrains 2.500 s',
     'test-ios: slowest unit test: unit "A named test" 0.020 s',
     'test-ios: slowest unit test: unit sortsByDate() 0.001 s',
