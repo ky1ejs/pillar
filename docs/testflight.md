@@ -63,7 +63,7 @@ All eleven are secrets of the `testflight` environment, not repository secrets. 
 
 ## The owner's lanes
 
-Three lanes in `ios/fastlane/Fastfile`, run from `ios/` on the owner's Mac with the pinned Ruby and gems (`mise install` and `bundle install` once, in the repo; see `AGENTS.md`). Each needs the match repo's URL in the environment, and the two that write also need the team. Set them in a subshell, so they never reach a shell that later signs another app:
+Three lanes for the iPhone app in `ios/fastlane/Fastfile` (the Mac app's two are in [the Mac section](#the-mac-app)), run from `ios/` on the owner's Mac with the pinned Ruby and gems (`mise install` and `bundle install` once, in the repo; see `AGENTS.md`). Each needs the match repo's URL in the environment, and the two that write also need the team. Set them in a subshell, so they never reach a shell that later signs another app:
 
 ```
 (
@@ -112,7 +112,7 @@ bundle exec fastlane check_signing_expiry
 Add `days:60` for a wider window. It runs on CI as well, given `MATCH_GIT_URL`, `MATCH_GIT_BASIC_AUTHORIZATION` and `MATCH_PASSWORD`.
 
 - **Asks for:** the passphrase, if `MATCH_PASSWORD` isn't set and the login keychain doesn't hold it, and git's credentials for the match repo.
-- **Writes:** nothing. It clones the match repo into a temporary folder, decrypts it there, prints each certificate and profile with its expiry date and the days left, and deletes the folder. It fails when any of them expires within the window, and says to run `renew_signing`. `ios/fastlane/test/signing_test.rb` tests the dates it reads and what counts as expiring.
+- **Writes:** nothing. It clones the match repo into a temporary folder, decrypts it there, prints each certificate and profile, the Mac app's included, with its expiry date and the days left, and deletes the folder. It fails when any of them expires within the window, and names the lanes to run: `renew_signing` for the Apple Distribution certificate and the iPhone items, `renew_mac_signing` for the Mac items. `ios/fastlane/test/signing_test.rb` tests the dates it reads and what counts as expiring.
 
 ## Setting it up
 
@@ -181,6 +181,69 @@ gh api -X POST repos/ky1ejs/pillar/environments/testflight/deployment-branch-pol
 ```
 
 The app's App Store Connect record and its internal TestFlight group, which gets every build, came from `app-store new-app dev.kylejs.pillar` on the mac studio.
+
+## The Mac app
+
+Decision [0127](decisions/0127-mac-builds-reach-kyle-through-testflight-with-the-iphone-apps-bundle-id.md) sends Mac builds through TestFlight with the iPhone app's bundle ID, `dev.kylejs.pillar`, and the same App Store Connect record. Two tasks that come after the signing lanes are not merged when this is written, so nothing Mac uploads yet:
+
+- PILLAR-283 adds the Mac upload to `scripts/testflight`.
+- PILLAR-284 adds the workflow's `upload-mac` job, which runs only while the repository variable `TESTFLIGHT_MAC_READY` is `true` ([0128](decisions/0128-three-workflows-change-for-the-mac-app.md)).
+
+This section covers what is in place now: the owner's lanes and the expiry check.
+
+### What the Mac app signs with
+
+| Item | Where it comes from |
+|---|---|
+| Apple Distribution certificate | The iPhone app's, already in the match repo. A Mac App Store profile accepts it, so the Mac lanes reuse it and never make, replace or revoke one. If the match repo has none, the Mac lanes stop and say to run `create_signing` first. |
+| Mac installer certificate | New: "Mac Installer Distribution", which signs the package a Mac App Store upload needs. In the match repo's `certs/mac_installer_distribution/`. |
+| Mac App Store profile | New: `match AppStore dev.kylejs.pillar macos`, in `profiles/appstore/` as `AppStore_dev.kylejs.pillar.provisionprofile`. The iPhone profile is a `.mobileprovision` with another name, so neither replaces the other. |
+
+Apple limits each kind of certificate per team, so the Mac installer certificate counts toward its own limit. If a lane hits it, it fails and says to revoke an old one in Certificates, Identifiers & Profiles. Never run `fastlane match nuke` to clear it: that revokes the iPhone app's certificate too.
+
+### The Mac lanes
+
+Run from `ios/` on the owner's Mac, with the same `MATCH_GIT_URL` and `FASTLANE_TEAM_ID` and the same subshell as for the iPhone lanes above. `MATCH_PASSWORD` is needed only if the login keychain doesn't hold the passphrase. They refuse to run on CI. They sign in with your Apple ID.
+
+```
+bundle exec fastlane create_mac_signing
+```
+
+Once. Checks that the match repo holds a valid Apple Distribution certificate, then makes the Mac installer certificate and the Mac App Store profile if the repo doesn't already hold them, and pushes only those (with the certificate's key) to the match repo. The iPhone files stay as they are.
+
+```
+bundle exec fastlane renew_mac_signing
+```
+
+When `check_signing_expiry` fails on a Mac item. Add `days:60` for a wider window. It stops, pushing nothing, if the Apple Distribution certificate expires within the window: run `renew_signing` first, which replaces it for both apps, then this lane. Otherwise it replaces the Mac installer certificate if that expires within the window (the old one is removed from the match repo, not revoked), and always makes a new Mac App Store profile that names the current Apple Distribution certificate.
+
+After `renew_signing` has made a new Apple Distribution certificate, first delete the old Mac profile, `match AppStore dev.kylejs.pillar macos`, in Certificates, Identifiers & Profiles (never the iPhone's, which has no `macos`). Apple takes no second profile with that name and the lane never deletes one, so while the old profile is there the lane stops with a message that says so, having pushed at most a new installer certificate. Delete the profile and run the lane again.
+
+`check_signing_expiry` also lists the Mac installer certificate and the Mac profile.
+
+### Setting it up
+
+In this order, as decision PILLAR-D114 asks of Kyle:
+
+1. In App Store Connect, open the Pillar app (`dev.kylejs.pillar`) and add the macOS platform to it, so the same record takes Mac builds.
+2. On your Mac, with the iPhone app's `create_signing` already run, from `ios/` with `MATCH_GIT_URL` and `FASTLANE_TEAM_ID` exported in a subshell (and `MATCH_PASSWORD` only if the login keychain doesn't hold the passphrase), run `bundle exec fastlane create_mac_signing`.
+3. After PILLAR-284 merges, turn the Mac upload on, then run the TestFlight workflow by hand from the Actions tab and check its `upload-mac` job is green:
+
+   ```
+   gh variable set TESTFLIGHT_MAC_READY --body true --repo ky1ejs/pillar
+   ```
+
+4. Add `test-mac` to main's required checks in the ruleset, once the job has run green on a pull request.
+
+No new secret is needed. The Mac upload reads the ones the iPhone upload reads, from the `testflight` environment: `MATCH_GIT_URL`, `MATCH_GIT_TOKEN`, `MATCH_PASSWORD`, `APP_STORE_CONNECT_KEY`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APPLE_TEAM_ID` and the four `PILLAR_*` ones. The read token already reads the whole match repo, and the Mac files are encrypted with the same `MATCH_PASSWORD`.
+
+### What renews when
+
+- **Apple Distribution certificate:** once a year, with `renew_signing`, for both apps. Then delete the old Mac profile in the portal and run `renew_mac_signing`, as its section says, so the Mac profile names the new certificate.
+- **Mac installer certificate:** once a year, with `renew_mac_signing`, which replaces it only inside the window.
+- **Mac App Store profile:** with every `renew_mac_signing`. It can't outlast the Apple Distribution certificate it names.
+
+When `check_signing_expiry` fails, run `renew_signing` if the Apple Distribution certificate or an iPhone item is listed, then `renew_mac_signing` for the rest.
 
 ## Push Notifications on the app ID
 
