@@ -15,7 +15,7 @@ skip_docs
 default_platform(:ios)
 
 APP_ID = "dev.kylejs.pillar".freeze
-CHECK_DAYS = 30
+CHECK_DAYS = PillarSigning::DEFAULT_DAYS
 
 # Stops a lane that writes to the Apple account or the match repo anywhere but the owner's Mac.
 def owner_only!(lane)
@@ -71,7 +71,7 @@ def mac_match(**extra)
   match(type: "appstore", platform: "macos", app_identifier: APP_ID, additional_cert_types: ["mac_installer_distribution"],
         readonly: false, fail_on_name_taken: true, **extra)
 rescue FastlaneCore::Interface::FastlaneError => e
-  if e.message.include?("is already taken")
+  if PillarSigning.name_taken?(e.message)
     UI.user_error!("The Mac profile still names the old Apple Distribution certificate, and Apple takes no second " \
                    "profile with its name. In Certificates, Identifiers & Profiles, delete the profile " \
                    "`match AppStore dev.kylejs.pillar macos` (not the iPhone's, which has no `macos`), then run the " \
@@ -82,6 +82,29 @@ rescue FastlaneCore::Interface::FastlaneError => e
   UI.user_error!("Apple's limit on Mac Installer Distribution certificates for the team is reached, so no new one " \
                  "was made. Revoke an old one you no longer use in Certificates, Identifiers & Profiles, then run " \
                  "the lane again. Do not run `match nuke`: it would revoke the iPhone app's certificate too.")
+end
+
+# The iPhone app's match call for renew_signing. The profile is `match AppStore dev.kylejs.pillar`, the name
+# scripts/testflight signs with.
+#
+# fail_on_name_taken: when renew_signing replaces the certificate, match hands sigh the new certificate's ID, and sigh
+# skips the existing profile because it names the old certificate. It deletes only a profile it found, so it would
+# find the name taken and make "match AppStore dev.kylejs.pillar <timestamp>", which scripts/testflight never selects.
+# With the same certificate sigh finds the profile, deletes it and makes it again under the same name, so nothing
+# stops. The certificate is pushed to the match repo before the profile is made (match's save_changes_immediately!),
+# so a stop here leaves the new certificate in the repo, beside the old profile.
+def ios_renew_match
+  match(type: "appstore", app_identifier: APP_ID, readonly: false, renew_expired_certs: true, force: true,
+        fail_on_name_taken: true)
+rescue FastlaneCore::Interface::FastlaneError => e
+  raise unless PillarSigning.name_taken?(e.message)
+
+  UI.user_error!("Apple already holds a profile named `match AppStore #{APP_ID}`, and it names the old Apple " \
+                 "Distribution certificate, so a second one can't be made under that name. In Certificates, " \
+                 "Identifiers & Profiles, delete that profile (the iPhone's, not `match AppStore #{APP_ID} " \
+                 "macos`), then run `bundle exec fastlane renew_signing` again. Until then the match repo holds " \
+                 "the new certificate but still the old profile, so iPhone uploads from CI fail at the archive. " \
+                 "The old certificate and profile stay in the Apple account.")
 end
 
 # Both Mac lanes reuse the Apple Distribution certificate and never make or replace it.
@@ -114,7 +137,7 @@ platform :ios do
     end
     begin
       # force regenerates the profile, so it names the new certificate.
-      match(type: "appstore", app_identifier: APP_ID, readonly: false, renew_expired_certs: true, force: true)
+      ios_renew_match
     ensure
       Match::Utils.define_singleton_method(:is_cert_valid?, original)
     end
@@ -132,7 +155,7 @@ platform :ios do
       end
       unless expiring.empty?
         UI.user_error!("#{expiring.count} signing item(s) expire within #{days} days. From ios/ on the owner's Mac, " \
-                       "run #{PillarSigning.renew_lanes(expiring)}.")
+                       "run #{PillarSigning.renew_lanes(expiring, days)}.")
       end
     end
   end
