@@ -27,6 +27,11 @@ enum AppEnvironment {
     /// their store in a file of their own, emptied at launch unless `--pillar-keep-store` is passed.
     static let fakeGmailArgument = "--pillar-fake-gmail="
     static let keepStoreArgument = "--pillar-keep-store"
+    /// Debug builds only: `--pillar-dark-appearance` draws the app's windows dark (`overrideUserInterfaceStyle`,
+    /// through `preferredColorScheme`), whatever the simulator's own appearance. The UI tests' dark captures and
+    /// dark accessibility audits launch with it, since `XCUIDevice.appearance` doesn't reach the running app on
+    /// every simulator (PILLAR-211).
+    static let darkAppearanceArgument = "--pillar-dark-appearance"
 
     /// Set by XCTest in the process that hosts unit tests.
     static let testHostVariable = "XCTestConfigurationFilePath"
