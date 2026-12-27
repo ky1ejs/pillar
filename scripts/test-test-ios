@@ -148,6 +148,16 @@ case "$(cat "$FAKE/mode")" in
     # Fail only once the background Release build is under way, so the check sees it stopped, not unstarted.
     for _ in $(seq 100); do [ -s "$FAKE/release-child.pid" ] && break; sleep 0.1; done
     exit 65 ;;
+  issue)
+    # The unit tests' xcodebuild, with a failed case of a test with arguments as Swift Testing prints it (PILLAR-324).
+    [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
+    echo '✔ Test aPassingOne() passed after 0.001 seconds.'
+    echo '✘ Test anExample(verdict:) recorded an issue with 1 argument verdict → .pass at ExampleTests.swift:5:9: Expectation failed: seen == 1'
+    echo '↳ Once it is found'
+    echo '↳   seen → 0'
+    echo '✘ Test anExample(verdict:) with 3 test cases failed after 1.000 seconds with 1 issue.'
+    echo '↳ /// The doc comment.'
+    exit 65 ;;
 esac
 sleep 300 &
 echo "$!" >"$FAKE/child.pid"
@@ -303,6 +313,15 @@ grep -qF 'test-ios: passed' "$tmp/out" && fail "a failing run said it passed"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a failing run left its simulator"
 grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a failing run still launched the Release build"
 pass "a failing run exits with xcodebuild's status and deletes its simulator"
+
+# xcbeautify doesn't name the test or the case of a failed test with arguments, so test-ios prints the issue itself.
+start issue
+status=0 && wait "$pid" || status=$?
+[ "$status" = 65 ] || fail "a run with a failed case exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
+[ "$(grep -E '✔|✘|↳' "$tmp/out")" = "✘ Test anExample(verdict:) recorded an issue with 1 argument verdict → .pass at ExampleTests.swift:5:9: Expectation failed: seen == 1
+↳ Once it is found
+↳   seen → 0" ] || fail "a failed case's issue wasn't printed, or more than it was: $(cat "$tmp/out")"
+pass "a failed case of a test with arguments is named, with its values, from xcodebuild's raw log"
 
 # xcbeautify holds lines back, so test-ios says itself, from xcodebuild's raw log, when the unit tests tried to collect
 # diagnostics, and how long they took.
