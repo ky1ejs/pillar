@@ -1,19 +1,19 @@
 # 0141. The Mac Studio's jobs use Pillar's Swift packages and compiled code from the Studio's own disk
 
 - **Date:** 2026-12-27
-- **Source:** Kyle, in an agent session on 2026-12-27: "Let's add build and Swift PM cache for both Pillar and Cut on HomeLab CI for Mac Studio." Then, told that Pillar's jobs there already reused builds and packages through GitHub's cache and that more caching could save a minute at most: "lets just assume that we should have the caching locally for SPM and build for Pillar and other options". This is the record `AGENTS.md` asks for: his yes to the changes below in `ci.yml` and `testflight.yml`. His merge of the pull request confirms it.
-- **Changes:** 0048, 0049 and 0051, for a job that finds the Studio's caches: it neither restores nor saves GitHub's build cache. They hold as written for GitHub's runner, and for a Studio job without the Studio's caches. It changes nothing in 0050, 0107, 0137 or 0139.
+- **Source:** Kyle, in an agent session on 2026-12-27: "Let's add build and Swift PM cache for both Pillar and Cut on HomeLab CI for Mac Studio." Then, told that Pillar's jobs there already reused builds and packages through GitHub's cache and that more caching could save a minute at most: "lets just assume that we should have the caching locally for SPM and build for Pillar and other options". This is the record `AGENTS.md` asks for: his yes to the changes below in `ci.yml`, `testflight.yml` and `ui-tests.yml`. His merge of the pull request confirms it.
+- **Changes:** 0048, 0049, 0051 and 0138, for a job that finds the Studio's caches: it neither restores nor saves GitHub's build cache. They hold as written for GitHub's runner, and for a Studio job without the Studio's caches. It changes nothing in 0050, 0107, 0137 or 0139.
 
 **Context.** The Studio's shared CI can now keep two caches for a public repository (ky1ejs/homelab, `mac/ci/DESIGN.md`, D13): SwiftPM's own, at `~/Library/Caches/org.swift.swiftpm`, and Xcode's compilation cache, in the folder it names in `CI_COMPILATION_CACHE`. Each job starts with a copy of what they hold. Only a job of a push to main that succeeds, on its first attempt, changes what later jobs start with. The Studio learns which job that was from GitHub, which records that a run came from main only because Pillar's workflows call `mac-runner.yml` by path. So a pull request's code can't put anything there.
 
 Until now a Studio job restored DerivedData from GitHub's cache. That took a median 22 seconds in 60 runs from 19 to 27 December. The packages in it were reused, but the app's own code was compiled again in every job, since a fresh checkout gives every file a new time.
 
-**Choice.** In the three jobs that run `scripts/test-ios` where `mac-runner.yml` chooses, `ci.yml`'s `test-ios` and `ui-tests` and `testflight.yml`'s `ui-tests`:
+**Choice.** In the four jobs that run `scripts/test-ios` where `mac-runner.yml` chooses: `test-ios` and `ui-tests` in `ci.yml`, and `ui-tests` in `testflight.yml` and in `ui-tests.yml`:
 
 - **A new step, "Look for the Studio's caches",** says whether `CI_COMPILATION_CACHE` is set. The Studio sets it when it keeps a compilation cache for Pillar and the folder is ready in the job, even one that is still empty. It says nothing about the packages, which SwiftPM looks for by itself and downloads when they aren't there.
 - **"Restore the build cache" runs only when they aren't found,** and so does `test-ios`'s "Save the build cache".
 
-Nothing else in either workflow changes: no trigger, permission, secret, runner or required check. And in the scripts:
+Nothing else in the three workflows changes: no trigger, permission, secret, runner or required check. And in the scripts:
 
 - **`scripts/test-ios` and `scripts/check-ios-launch`** build with Xcode's compilation cache in that folder when the variable is set, up to 3 GB, and log how many tasks it answered. With the variable unset, as on GitHub's runner and on a person's Mac, nothing changes.
 - **`scripts/dead-code` doesn't use it.** A result taken from the cache writes no index, so Periphery would pass code it never saw. A test keeps it so. `dead-code-ios` runs on GitHub's runner since 0107, so this matters only if it moves back.
@@ -39,7 +39,7 @@ The cache was 671 MB. A job now starts with no DerivedData, which that run did n
 **What it gives up.**
 
 - The first Studio jobs after the caches are turned on or emptied compile everything and download every package, until a push to main fills them.
-- Since 0107, a push to main whose pull request passed on the same tree skips `test-ios`. `ui-tests` still runs, and fills the packages and the tests' build. The Release build's results are then refreshed only by the pushes that do run `test-ios`, so that build, which runs beside the tests, is answered less often.
+- Since 0107, a push to main whose pull request passed on the same tree skips `test-ios`. `ui-tests` still runs, and fills the packages and the tests' build. The Release build's results are then refreshed only by the pushes that do run `test-ios`, so that build, which runs beside the tests, is answered less often. And the last job of a push to finish replaces the whole cache with its own, so a `ui-tests` that started before `test-ios` saved, and ends after it, drops the Release build's new results. That costs time alone.
 - GitHub's `-studio` build cache is no longer refreshed, and GitHub deletes it 7 days after its last use. A Studio job that finds no local caches after that builds from nothing, and saves a new one.
 
 **Alternatives.**
