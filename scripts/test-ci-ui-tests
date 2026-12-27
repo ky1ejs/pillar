@@ -25,7 +25,9 @@ pass "testflight.yml's push trigger reads as ios/** and .xcode-version"
 
 # ci.yml runs the script on a push, and ui-tests skips only on its 'false', inside the changes job's success clause.
 ci="$ROOT/.github/workflows/ci.yml"
+# shellcheck disable=SC2016 # the lines of ci.yml, as written there
 grep -qF 'ui=$(scripts/ci-ui-tests "$BASE" "$GITHUB_SHA") || ui=""' "$ci" || fail "ci.yml's changes job doesn't run scripts/ci-ui-tests"
+# shellcheck disable=SC2016 # as above
 grep -qF 'ui-tests: ${{ steps.ui.outputs.ui-tests }}' "$ci" || fail "ci.yml's changes job has no ui-tests output"
 grep -qF "!(needs.changes.result == 'success' && (needs.changes.outputs.ios == 'false' || needs.changes.outputs.ui-tests == 'false'))" "$ci" ||
   fail "ci.yml's ui-tests job doesn't skip on the changes job's ui-tests output"

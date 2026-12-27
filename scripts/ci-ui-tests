@@ -84,7 +84,7 @@ read_trigger() {
 
 # Prints the trigger's paths from a workflow on stdin, or says why it can't and returns 1.
 trigger_paths() {
-  local spec p prefix
+  local spec p prefix out=""
   spec=$(read_trigger) || { echo "its push trigger couldn't be read"; return 1; }
   if grep -q '^unsupported ' <<<"$spec"; then
     echo "its push trigger has $(sed -n 's/^unsupported //p' <<<"$spec" | head -1)"
@@ -100,8 +100,10 @@ trigger_paths() {
         return 1
         ;;
     esac
+    out="$out$p
+"
   done <<<"$spec"
-  sed 's/^path //' <<<"$spec"
+  printf '%s' "$out"
 }
 
 if [ "${1:-}" = --paths ]; then
