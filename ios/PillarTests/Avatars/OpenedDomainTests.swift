@@ -25,7 +25,8 @@ struct SharedMailboxDomainsTests {
     @Test func theShippedListHoldsTheWellKnownServicesAndNoLineIsSkipped() throws {
         let list = try #require(SharedMailboxDomains.bundled)
         for domain in ["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
-                       "me.com", "aol.com", "proton.me", "gmx.net", "fastmail.com", "GMAIL.com."] {
+                       "me.com", "aol.com", "proton.me", "gmx.net", "fastmail.com", "GMAIL.com.",
+                       "outlook.cz", "live.de", "hotmail.nl", "yahoo.com.mx", "myyahoo.com", "ada.outlook.com.gr"] {
             #expect(list.contains(domain), "\(domain)")
         }
         #expect(!list.contains("example.com") && !list.contains("com"))

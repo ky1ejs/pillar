@@ -82,7 +82,9 @@ struct DomainIconFetcher: Sendable {
 
     /// The body of a 200 answer from `url`, or from where it redirects to; nil for any other answer.
     private func body(at url: URL, mainDomain: String, trackers: TrackerHosts) async throws -> Data? {
-        let isFirst = url.path() == Self.paths[0]
+        func host(_ url: URL) -> String { url.host()?.lowercased() ?? "" }
+        // The hosts that have answered, so exist. At the second path, the one asked has.
+        var answered: Set<String> = url.path() == Self.paths[0] ? [] : [host(url)]
         var url = url
         for redirects in 0...Self.redirectLimit {
             try Task.checkCancellation()
@@ -96,6 +98,7 @@ struct DomainIconFetcher: Sendable {
                 case 301, 302, 303, 307, 308:
                     guard let next = redirect(http, from: url, mainDomain: mainDomain),
                           RemoteImages.allows(next, trackers: trackers) else { return nil }
+                    answered.insert(host(url))
                     url = next
                 case 500...599:
                     throw NoAnswer.failed
@@ -111,7 +114,11 @@ struct DomainIconFetcher: Sendable {
                     throw NoAnswer.offline
                 case .cannotFindHost:
                     // Only the first request to a host can tell: after an answer from it, the network failed.
-                    throw isFirst && redirects == 0 ? NoAnswer.notFound : .failed
+                    if answered.contains(host(url)) { throw NoAnswer.failed }
+                    guard redirects > 0 else { throw NoAnswer.notFound }
+                    // The host that led here has just answered, so the network works and this one doesn't exist
+                    // (decision 0124).
+                    return nil
                 case let code where Self.networkFailures.contains(code):
                     throw NoAnswer.failed
                 default:
@@ -180,7 +187,9 @@ enum DomainIconImage {
         guard let file = DomainIconFile(rebuilding: data),
               let source = CGImageSourceCreateWithData(file.data as CFData, nil),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+              // Nothing is decoded until an image is drawn.
+              let whole = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let image = isGrey16(whole) ? scaled(whole) : CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: min(keptSide, file.longerSide),
               ] as CFDictionary) else { return nil }
@@ -189,5 +198,23 @@ enum DomainIconImage {
         else { return nil }
         CGImageDestinationAddImage(destination, image, nil)
         return CGImageDestinationFinalize(destination) ? png as Data : nil
+    }
+
+    private static func isGrey16(_ image: CGImage) -> Bool {
+        image.bitsPerComponent == 16 && image.colorSpace?.model == .monochrome
+    }
+
+    /// `image` in 8-bit colour, at most `keptSide` pixels a side. For 16-bit grey, since the system's thumbnail of one
+    /// with transparency is blank, and can't be written as a PNG, unless its width is a multiple of 4.
+    private static func scaled(_ image: CGImage) -> CGImage? {
+        let scale = min(1, Double(keptSide) / Double(max(image.width, image.height)))
+        let width = Int((Double(image.width) * scale).rounded()), height = Int((Double(image.height) * scale).rounded())
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 }

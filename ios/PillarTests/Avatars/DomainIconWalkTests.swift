@@ -10,7 +10,7 @@ import UIKit
 /// The walk up from a sender's subdomain to the company's main domain until a host has an icon (decision 0109), on
 /// made-up sites.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct DomainIconWalkTests {
     /// What a made-up host does when asked for either path.
     enum Site: Sendable {
@@ -29,6 +29,8 @@ struct DomainIconWalkTests {
         let clock = Mutex(Date(timeIntervalSince1970: 1_797_000_000))
         /// While true, every request waits.
         let held = Mutex(false)
+        /// Requests to these hosts wait too.
+        let heldHosts = Mutex<Set<String>>([])
         private(set) var sites: RecordingSites!
         private(set) var icons: DomainIcons!
 
@@ -37,7 +39,9 @@ struct DomainIconWalkTests {
             store = try .inMemory()
             self.hosts = Mutex(hosts)
             sites = RecordingSites { [self] url in
-                while held.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+                while held.withLock({ $0 }) || heldHosts.withLock({ $0.contains(url.host() ?? "") }) {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
                 switch self.hosts.withLock({ $0[url.host() ?? ""] }) {
                 case .icon: return .image(TestIcon.png(64, 64))
                 case .noIcon: return .missing
@@ -47,7 +51,20 @@ struct DomainIconWalkTests {
                 case nil: throw URLError(.cannotFindHost)
                 }
             }
-            icons = DomainIcons(
+            icons = make(suffixes: suffixes)
+            Self.current = self
+        }
+
+        /// The running test's, for `wait` and `settle`.
+        static var current: Fixture?
+        /// The domains whose walk hasn't ended. An open of one asks nothing.
+        var walking: [String]? {
+            (Mirror(reflecting: icons!).descendant("walks") as? [String: Task<Void, Never>])?.keys.sorted()
+        }
+
+        /// The icons as another launch would make them, on the same store, folder and sites.
+        func make(suffixes: @escaping @Sendable () -> PublicSuffixList? = { .bundled }) -> DomainIcons {
+            DomainIcons(
                 store: store,
                 fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([]), suffixes: suffixes),
                 folder: folder, isOnline: { true }, now: { [self] in clock.withLock { $0 } })
@@ -91,16 +108,25 @@ struct DomainIconWalkTests {
             }
         }
 
-        func remove() { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        func remove() { Self.current = nil; try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
     }
 
-    private func wait(_ what: Comment, until condition: () throws -> Bool) async throws {
-        for _ in 0..<500 where try !condition() { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(try condition(), what)
+    /// Up to 20 seconds, within the suite's minute: only a failure takes that long. It says what happened in an issue of
+    /// its own, whose text CI's log prints with the test's name, as an attachment (`scripts/test-ios`).
+    private func wait(_ what: @autoclosure () -> String, until condition: () throws -> Bool) async throws {
+        for _ in 0..<2_000 where try !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        if try condition() { return }
+        let state = try Fixture.current.map {
+            "hosts \($0.hosts.withLock { $0 }), asked \($0.sites.urls), results \(try $0.results), walking \($0.walking ?? [])"
+        }
+        Issue.record("\(what()): \(state ?? "")")
     }
 
-    /// Long enough for a walk of made-up sites to end, or for a request that shouldn't happen to have happened.
-    private func settle() async throws { try await Task.sleep(for: .milliseconds(300)) }
+    /// Until every walk has ended, then long enough for a request that shouldn't happen to have happened.
+    private func settle() async throws {
+        if let fixture = Fixture.current { try await wait("A walk didn't end") { fixture.walking == [] } }
+        try await Task.sleep(for: .milliseconds(300))
+    }
 
     private static func hosts(for domain: String, trackers: [String] = []) -> [String] {
         DomainIconFetcher(transport: RecordingSites { _ in .missing }, trackers: TrackerHosts(trackers)).hosts(for: domain)
@@ -275,6 +301,7 @@ struct DomainIconWalkTests {
         try await settle()
         #expect(fixture.sites.requests.count == 5, "Asked again within a day")
         try fixture.open("a.b.shop.example", hoursLater: 0.1)
+        try await wait("Not asked again after a day") { fixture.sites.requests.count >= 6 }
         try await settle()
         #expect(fixture.sites.requests.count == 6 && fixture.asked.last == "b.shop.example")
 
@@ -344,6 +371,51 @@ struct DomainIconWalkTests {
         await #expect(throws: DomainIconFetcher.NoAnswer.failed) { try await fetcher.icon(for: "shop.example") }
     }
 
+    /// The first path leads to another host of the company that DNS doesn't find. The host asked has just answered, so
+    /// only that path has no image: the second is tried, and the host is settled.
+    @Test(arguments: [Site.icon, .noIcon])
+    func aRedirectToAMissingHostIsNoImageAtThatPath(favicon: Site) async throws {
+        let store = try MailStore.inMemory()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "DomainIconWalkTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sites = RecordingSites { url in
+            switch (url.host(), url.path()) {
+            case ("shop.example", "/apple-touch-icon.png"): return .redirect("https://assets.shop.example/a.png")
+            case ("shop.example", _): if case .icon = favicon { return .image(TestIcon.png(64, 64)) } else { return .missing }
+            default: throw URLError(.cannotFindHost)
+            }
+        }
+        let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+                                folder: folder, isOnline: { true })
+        try store.apply(SyncBatch(messages: [Message(
+            id: "m", threadID: "t", internalDate: .now, labelIDs: [Label.inboxID], snippet: "",
+            headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@shop.example")), dmarcVerdict: .pass)]))
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
+        let expected = if case .icon = favicon { "icon" } else { "noIcon" }
+        try await wait("Not settled, favicon \(favicon), asked \(sites.urls)") {
+            try store.reader.read { try String.fetchOne($0, sql: "SELECT iconResult FROM openedDomain") } == expected
+        }
+        #expect(sites.urls == [
+            "https://shop.example/apple-touch-icon.png", "https://assets.shop.example/a.png",
+            "https://shop.example/favicon.ico",
+        ])
+    }
+
+    /// DNS fails for a host that has already answered, before or after a redirect, so the network failed.
+    @Test(arguments: ["https://shop.example/a.png", "https://assets.shop.example/a.png"])
+    func aRedirectBackToAHostThatAnsweredIsNotMissing(location: String) async throws {
+        let sites = RecordingSites { url in
+            switch url.path() {
+            case "/apple-touch-icon.png": return .redirect(location)
+            case "/a.png" where url.host() == "assets.shop.example": return .redirect("https://assets.shop.example/b.png")
+            default: throw URLError(.cannotFindHost)
+            }
+        }
+        let fetcher = DomainIconFetcher(transport: sites, trackers: TrackerHosts([]))
+        await #expect(throws: DomainIconFetcher.NoAnswer.failed) { try await fetcher.icon(for: "shop.example") }
+        #expect(!sites.urls.contains("https://shop.example/favicon.ico"))
+    }
+
     // MARK: Shared results
 
     @Test func aSecondSubdomainAsksOnlyTheHostsNotAskedBefore() async throws {
@@ -393,6 +465,53 @@ struct DomainIconWalkTests {
         #expect(fixture.sites.requests.count == 6)
     }
 
+    // MARK: Shared mailboxes
+
+    /// The list of shared mailboxes grew after mail from two domains was opened (decision 0124): one whose company's icon
+    /// is on the phone, and one that hadn't answered.
+    @Test func aDomainListedAfterItWasRecordedShowsNoIconAndAsksNothing() async throws {
+        let fixture = try Fixture(["shop.example": .icon, "late.example": .fails(.timedOut)])
+        defer { fixture.remove() }
+        try fixture.open("mail.shop.example", "late.example")
+        try await wait("Not both asked") {
+            try fixture.found("mail.shop.example") == "icon shop.example" && fixture.results["late.example"] == "-"
+        }
+        try await settle()
+        let count = fixture.sites.requests.count
+        fixture.hosts.withLock { $0["late.example"] = .icon }
+        fixture.clock.withLock { $0 += 48 * 3_600 }
+
+        // The app's next launch, with `list`.
+        func launch(_ list: SharedMailboxDomains) -> (MailModel, DomainIcons) {
+            let icons = fixture.make()
+            return (MailModel(
+                store: fixture.store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+                drafts: .temporary(), domainIcons: icons, sharedMailboxes: list), icons)
+        }
+        func open(_ list: SharedMailboxDomains, _ icons: DomainIcons) async {
+            let thread = ThreadModel(threadID: "t", store: fixture.store, attachments: FakeAttachmentCache(),
+                                     sharedMailboxes: list, domainIcons: icons)
+            #expect(thread.verifiedMessageIDs.count == 2)
+            await thread.recordOpenedDomains(of: thread.verifiedMessageIDs)
+        }
+        let others = SharedMailboxDomains(text: "mailbox.example")
+        let (_, kept) = launch(others)
+        #expect(await kept.icon(for: "mail.shop.example") != nil, "Forgotten though it isn't listed")
+
+        let listed = SharedMailboxDomains(text: "shop.example\nlate.example")
+        let (_, icons) = launch(listed)
+        #expect(await icons.icon(for: "mail.shop.example") == nil)
+        #expect(icons.iconInMemory(for: "mail.shop.example") == nil)
+        await open(listed, icons)
+        try await settle()
+        #expect(fixture.sites.requests.count == count)
+        #expect(await icons.icon(for: "mail.shop.example") == nil)
+
+        // Off the list, the same open asks, so it was the list that held it back.
+        await open(others, icons)
+        try await wait("Not asked") { fixture.sites.requests.count == count + 1 }
+    }
+
     // MARK: Sign-out
 
     @Test func signOutClearsEveryLevel() async throws {
@@ -416,17 +535,25 @@ struct DomainIconWalkTests {
     @Test func signOutPartWayUpKeepsNothing() async throws {
         let fixture = try Fixture(["a.shop.example": .noIcon, "b.shop.example": .noIcon, "shop.example": .icon])
         defer { fixture.remove() }
-        try fixture.open("a.shop.example")
-        try await wait("Not asked") { fixture.sites.requests.count >= 1 }
-        fixture.held.withLock { $0 = true }
-        try fixture.open("b.shop.example")
-        try await settle()
-        let count = fixture.sites.requests.count
+        fixture.heldHosts.withLock { $0 = ["shop.example"] }
+        try fixture.open("a.shop.example", "b.shop.example")
+        try await wait("Not both at the parent") {
+            try fixture.sites.requests.count == 5
+                && fixture.results == ["a.shop.example": "noIcon", "b.shop.example": "noIcon", "shop.example": "-"]
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let asked = [
+            "https://a.shop.example/apple-touch-icon.png", "https://a.shop.example/favicon.ico",
+            "https://b.shop.example/apple-touch-icon.png", "https://b.shop.example/favicon.ico",
+            "https://shop.example/apple-touch-icon.png",
+        ]
+        #expect(fixture.sites.urls.sorted() == asked)
+        #expect(try fixture.found("a.shop.example") == nil && fixture.found("b.shop.example") == nil)
         try fixture.store.eraseAll()
         try await fixture.icons.removeAll()
-        fixture.held.withLock { $0 = false }
+        fixture.heldHosts.withLock { $0 = [] }
         try await settle()
-        #expect(fixture.sites.requests.count == count)
+        #expect(fixture.sites.urls.sorted() == asked)
         #expect(try fixture.results.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: fixture.folder.path(percentEncoded: false)))
     }
