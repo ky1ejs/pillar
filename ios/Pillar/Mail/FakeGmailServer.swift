@@ -31,7 +31,7 @@ import Synchronization
 ///   `news.fernway.example` and `orders.fernway.example`, of which only the main domain has an icon in the fake-data mode
 ///   (decision 0131); verified mail from a shared mailbox; and a thread with Maya, a contact with a photo, that the
 ///   account wrote in last.
-/// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
+/// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so a test can act before Gmail answers (the swipe tests keep the store and never release it).
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
 /// - `odd-mail`: the odd mails of `OddMail`, one inbox thread each, with their attachments' made-up bytes.
 /// - `offline`: every call fails as with no network.
