@@ -192,13 +192,23 @@ jobs:
     # (decision 0052), nor does a push whose merged pull request already passed it on this tree (decision 0107).
     # A failed runner job still skips it (0050's "Limits").
     # It reads the runner job's test-runs-on and test-studio, which send it to GitHub's runner when at least 4 of the
-    # repository's jobs already wait for the Studio (decision 0142); it then runs as any run on GitHub's runner does.
+    # repository's jobs already wait for the Studio (decision 0142); it then runs as any run on GitHub's runner does,
+    # with one more step first, "Overflowed from the Mac Studio".
     needs: [ changes, runner ]
     if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && (needs.changes.outputs.ios == 'false' || needs.changes.outputs.test-ios-tested == 'true')) }}
     runs-on: ${{ fromJSON(needs.runner.outputs.test-runs-on) }}
     # Runs took 11 to 33 minutes on 2026-12-13 and 14 (decision 0048); one hung for over an hour on 2026-12-13.
     timeout-minutes: 60
     steps:
+      # The mark other tools count (decision 0142): it runs only on a test-ios that overflowed, and is skipped on every
+      # other, including one on GitHub's runner for another reason. Renaming it changes what they count.
+      - name: Overflowed from the Mac Studio
+        if: needs.runner.outputs.test-overflowed == 'true'
+        env:
+          QUEUE: ${{ needs.runner.outputs.test-queue }}
+        run: |
+          echo "test-ios overflowed from the Mac Studio to GitHub's runner: $QUEUE"
+          echo "::warning title=test-ios overflowed to GitHub's runner::test-ios runs on GitHub's runner, not the Mac Studio: $QUEUE (decision 0142)"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

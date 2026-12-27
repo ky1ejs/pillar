@@ -10,11 +10,12 @@ name: Mac runner
 # whole rather than editing it here.
 #
 # Pillar adds one thing to the template, outside its script: the step "test-ios's runner" after it, with the inputs
-# overflow and queue and the outputs test-runs-on and test-studio (decision 0142). ci.yml's changes job counts the
-# jobs already queued for the Studio (scripts/studio-queue) and passes the answer in; when the template's script chose
-# the Studio and the queue is long, test-ios goes to GitHub's runner. Every other job, and every caller that passes no
-# input, testflight.yml and ui-tests.yml, reads runs-on and studio as the template chose them, with no API call and no
-# permission beyond contents: read. Carry the step over when copying a newer template.
+# overflow and queue and the outputs test-runs-on, test-studio, test-overflowed and test-queue (decision 0142).
+# ci.yml's changes job counts the jobs already queued for the Studio (scripts/studio-queue) and passes the answer in;
+# when the template's script chose the Studio and the queue is long, test-ios goes to GitHub's runner. Every other
+# job, and every caller that passes no input, testflight.yml and ui-tests.yml, reads runs-on and studio as the
+# template chose them, with no API call and no permission beyond contents: read. Carry the step over when copying a
+# newer template.
 #
 # A called workflow's github context is the caller's (GitHub's "Reusing workflows"), so the event, the pull
 # request's head repository, the actor and the triggering actor the script reads are the caller run's. It reads no
@@ -50,6 +51,12 @@ on:
       test-studio:
         description: "'true' when test-ios goes to the Mac Studio, 'false' for GitHub's runner."
         value: ${{ jobs.runner.outputs.test-studio }}
+      test-overflowed:
+        description: "'true' only when test-ios goes to GitHub's runner because the Studio's queue is long."
+        value: ${{ jobs.runner.outputs.test-overflowed }}
+      test-queue:
+        description: The count and the threshold, one line, for test-ios's "Overflowed from the Mac Studio" step.
+        value: ${{ jobs.runner.outputs.test-queue }}
 
 permissions:
   contents: read
@@ -66,6 +73,8 @@ jobs:
       studio: ${{ steps.choose.outputs.studio }}
       test-runs-on: ${{ steps.test-ios.outputs.runs-on }}
       test-studio: ${{ steps.test-ios.outputs.studio }}
+      test-overflowed: ${{ steps.test-ios.outputs.overflowed }}
+      test-queue: ${{ steps.test-ios.outputs.queue }}
     steps:
       - name: the Mac Studio or GitHub's runner
         id: choose
@@ -154,6 +163,7 @@ jobs:
             echo "test-ios runs where the step above chose: $1"
             printf 'runs-on=%s\n' "$RUNS_ON" >>"$GITHUB_OUTPUT"
             printf 'studio=%s\n' "$STUDIO" >>"$GITHUB_OUTPUT"
+            echo 'overflowed=false' >>"$GITHUB_OUTPUT"
             exit 0
           }
           # One line of printable text, for the log and the warning.
@@ -164,7 +174,9 @@ jobs:
           [ "$OVERRIDE" != mac ] || keep "MAC_CI_RUNNER is mac, which turns the overflow off ($queue)"
           [ "$OVERFLOW" = true ] || keep "$queue"
 
+          # test-ios's "Overflowed from the Mac Studio" step writes the warning, on the job that overflowed.
           echo "test-ios runs on GitHub's runner, $HOSTED_RUNNER, not the Mac Studio: $queue"
-          echo "::warning title=test-ios overflowed to GitHub's runner::test-ios runs on GitHub's runner, $HOSTED_RUNNER, not the Mac Studio: $queue (decision 0142)"
           printf 'runs-on=%s\n' "$(jq -cn --arg l "$HOSTED_RUNNER" '$l')" >>"$GITHUB_OUTPUT"
           echo 'studio=false' >>"$GITHUB_OUTPUT"
+          echo 'overflowed=true' >>"$GITHUB_OUTPUT"
+          printf 'queue=%s\n' "$queue" >>"$GITHUB_OUTPUT"
