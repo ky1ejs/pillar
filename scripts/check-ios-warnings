@@ -89,7 +89,8 @@ for bundle in ${RESULTS[@]+"${RESULTS[@]}"}; do
   done <<<"$tests"
 done
 # From tests run outside Xcode: a checker's report, a line of the system's log in the runtime issues' subsystem, as
-# "category: message", and an issue a test recorded as a warning.
+# "category: message", and an issue a test recorded as a warning. A line of the log that names no subsystem, not even
+# null, counts too: it could be any, so the log isn't in the form scripts/test-modules asks for.
 #
 # The one allowed report (decision 0140, until PILLAR-336 ends it). Only a line that is exactly this is left out, so a
 # line that holds it and another report counts, as does one for a thread of another class.
@@ -101,7 +102,8 @@ for file in ${TESTS_LOGS[@]+"${TESTS_LOGS[@]}"}; do
   allowed=$((allowed + $(grep -acxF "$ALLOWED" "$file" || true)))
   runtime+=$({ LC_ALL=C grep -avxF "$ALLOWED" "$file" || true; } | LC_ALL=C sed -nE \
     -e 's/^.*((Thread Performance|Main Thread) Checker: .*)$/\1/p' \
-    -e 's/^.*subsystem:"com\.apple\.runtime-issues",category:"([^"]*)"[^}]*\}[[:space:]]*/\1: /p' \
+    -e 's/^.*subsystem:"com\.apple\.runtime-issues"(,category:"([^"]*)")?[^}]*\}[[:space:]]*/\2: /p' \
+    -e '/OSLOG [^{]* L [^{]*\{[^}]*,subsystem:/!s/^.*OSLOG [^{]* L [^{]*\{[^}]*\}?[[:space:]]*/a log line with no subsystem: /p' \
     -e 's/^[^ ]* (.* recorded a warning.*)$/\1/p')$'\n'
 done
 runtime=$(printf '%s' "$runtime" | sed '/^$/d' | sort -u)

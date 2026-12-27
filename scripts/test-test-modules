@@ -36,7 +36,7 @@ state="$repo/ios/build/Modules/workspace-state.json"
 
 # Records each call and whether the package held the pins then. $MODE says what happens: pass, fail-build, fail-test,
 # warn (a warning in the module and one in a package's checkout, coloured unless NO_COLOR is set), warn-runtime (each
-# kind of runtime warning, among lines of the system's log that are none), report ($REPORT, with a backtrace) or
+# kind of runtime warning, after a line of the system's log that is none), report ($REPORT, with a backtrace) or
 # hang-test.
 printf '%s\n' '#!/usr/bin/env bash' \
   'echo "swift $*" >>"$CALLS"' \
@@ -59,8 +59,12 @@ printf '%s\n' '#!/usr/bin/env bash' \
   '  warn-runtime*PillarStoreTests)' \
   '    echo "Thread Performance Checker: Thread running at User-initiated waiting on a lower QoS thread"' \
   '    echo "Main Thread Checker: UI API called on a background thread: -[NSView frame]"' \
-  '    echo "OSLOG 1 80 L 0 {t:1.2,type:\"Fault\",subsystem:\"com.apple.runtime-issues\",category:\"SwiftUI\"}	Accessing State"' \
-  '    echo "OSLOG 1 80 L 1 {t:1.2,type:\"Error\",subsystem:\"com.apple.CFNetwork\",category:\"Default\"}	Task finished with error"' \
+  '    subsystem=",subsystem:\"com.apple.runtime-issues\"" category=",category:\"SwiftUI\""' \
+  '    echo "OSLOG 1 80 L 0 {t:1.2,type:\"Error\",subsystem:\"com.example.app\"$category}	Task finished with error"' \
+  '    [ "$OS_LOG_DT_HOOK_MODE" = 0x101 ] || category=""' \
+  '    echo "OSLOG 1 80 L 1 {t:1.2,type:\"Fault\"$subsystem$category}	Accessing State"' \
+  '    [ "$OS_LOG_DT_HOOK_MODE" = 0x101 ] || subsystem=""' \
+  '    echo "OSLOG 1 80 L 2 {t:1.2$subsystem$category}	Accessing Environment"' \
   '    echo "⚠︎ Test aTest() recorded a warning at A.swift:1:1: Issue recorded" ;;' \
   '  report*PillarSyncTests) printf "%s\nPID: 1, TID: 2\nBacktrace\n0   libGRDB-dynamic.dylib   0x1 aFrame + 212\n" "$REPORT" ;;' \
   '  hang-test*) echo "$$" >"$HUNG"; exec sleep 60 ;;' \
@@ -123,9 +127,9 @@ pass "a warning in a module exits 3 after the tests, and a package's warning isn
 
 run warn-runtime
 [ "$status" = 3 ] || fail "a run with runtime warnings exited $status, not 3: $(cat "$tmp/out")"
-grep -qF '4 runtime warnings' "$tmp/out" || fail "the four runtime warnings weren't counted: $(cat "$tmp/out")"
+grep -qF '5 runtime warnings' "$tmp/out" || fail "the five runtime warnings weren't counted: $(cat "$tmp/out")"
 for line in 'Thread Performance Checker: Thread running at' 'Main Thread Checker: UI API called' 'SwiftUI: Accessing State' \
-    'Test aTest() recorded a warning at A.swift:1:1'; do
+    'SwiftUI: Accessing Environment' 'Test aTest() recorded a warning at A.swift:1:1'; do
   grep -qF "  $line" "$tmp/out" || fail "a runtime warning wasn't listed ($line): $(cat "$tmp/out")"
 done
 grep -qF "$sync" "$CALLS" || fail "a runtime warning stopped the next bundle"

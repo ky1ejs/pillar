@@ -73,7 +73,8 @@ swift_build() {
 # - libRPAC, the Thread Performance Checker.
 # - libMainThreadChecker, which checks only a framework loaded before it, so AppKit comes first.
 # - libLogRedirect, which prints the system's log with each line's subsystem. A warning such as SwiftUI's has
-#   com.apple.runtime-issues.
+#   com.apple.runtime-issues. The 0x100 in its hook mode makes it write every field on every line: without that it
+#   leaves out each one that is the same as on the line before, and scripts/check-ios-warnings can miss a warning.
 # The helper doesn't start if one of them is missing, so the run fails rather than go unchecked.
 CHECKERS="/System/Library/Frameworks/AppKit.framework/AppKit:/usr/lib/libRPAC.dylib"
 CHECKERS+=":$XCODE/usr/lib/libMainThreadChecker.dylib:$XCODE/usr/lib/libLogRedirect.dylib"
@@ -83,7 +84,7 @@ run_bundle() {
     DYLD_FRAMEWORK_PATH="$platform/Library/Frameworks" DYLD_LIBRARY_PATH="$platform/usr/lib" \
     PERFC_ENABLE_EXTENDED_DIAGNOSTIC_FORMAT=1 PERFC_ENABLE_PROFILE_MODE=1 PERFC_SUPPRESS_SYSTEM_REPORTS=1 \
     SQLITE_ENABLE_THREAD_ASSERTIONS=1 \
-    OS_LOG_DT_HOOK_MODE=0x01 OS_LOG_DT_HOOK_PREFIX=OSLOG OS_LOG_TRANSLATE_PRINT_MODE=0x80 \
+    OS_LOG_DT_HOOK_MODE=0x101 OS_LOG_DT_HOOK_PREFIX=OSLOG OS_LOG_TRANSLATE_PRINT_MODE=0x80 \
     "$XCODE/Toolchains/XcodeDefault.xctoolchain/usr/libexec/swift/pm/swiftpm-testing-helper" \
     --test-bundle-path "$1" "$1" --testing-library swift-testing </dev/null 2>&1
 }
