@@ -26,9 +26,9 @@ Run 52114902149, main's newest, skipped `test-ios`, so it has no times. Two test
 
 | Verdict | Tests | Seconds |
 |---|---:|---:|
-| keep | 37 | 546.0 |
-| convert | 31 | 275.0 |
-| delete | 42 | 311.9 |
+| keep | 38 | 559.5 |
+| convert | 36 | 301.5 |
+| delete | 36 | 271.9 |
 | all | 110 | 1,132.9 |
 
 | Class | Tests | Seconds | keep | convert | delete |
@@ -37,14 +37,14 @@ Run 52114902149, main's newest, skipped `test-ios`, so it has no times. Two test
 | AvatarTests | 8 | 71.1 | 0, 0.0 s | 4, 38.7 s | 4, 32.4 s |
 | ComposeTests | 27 | 510.5 | 12, 317.1 s | 7, 82.5 s | 8, 110.9 s |
 | InboxTests | 39 | 275.2 | 21, 197.6 s | 11, 60.6 s | 7, 17.0 s |
-| RecipientSuggestionTests | 5 | 75.8 | 0, 0.0 s | 1, 19.9 s | 4, 55.9 s |
-| ReplyTests | 4 | 51.0 | 0, 0.0 s | 0, 0.0 s | 4, 51.0 s |
+| RecipientSuggestionTests | 5 | 75.8 | 1, 13.5 s | 1, 19.9 s | 3, 42.4 s |
+| ReplyTests | 4 | 51.0 | 0, 0.0 s | 1, 20.6 s | 3, 30.4 s |
 | ReportTests | 1 | 11.2 | 0, 0.0 s | 1, 11.2 s | 0, 0.0 s |
 | SearchTests | 11 | 72.6 | 2, 17.5 s | 3, 19.7 s | 6, 35.4 s |
-| SignInTests | 9 | 9.3 | 0, 0.0 s | 0, 0.0 s | 9, 9.3 s |
+| SignInTests | 9 | 9.3 | 0, 0.0 s | 4, 5.9 s | 5, 3.4 s |
 | SnoozedTests | 5 | 49.3 | 1, 6.9 s | 4, 42.4 s | 0, 0.0 s |
 
-With every convert and delete done, the UI suite would take about **546.0 s** (9.1 min) of the 1,132.9 s (18.9 min) it takes now, 586.9 s less. That counts the kept tests' medians only: the converted tests' own hosted time is not in it (decision 0133 estimates it as a small fraction of a UI test's), and a kept test that now shares a launch may pay for one of its own once the tests before it go.
+With every convert and delete done, the UI suite would take about **559.5 s** (9.3 min) of the 1,132.9 s (18.9 min) it takes now, 573.4 s less. That counts the kept tests' medians only: the converted tests' own hosted time is not in it (decision 0133 estimates it as a small fraction of a UI test's), and a kept test that now shares a launch may pay for one of its own once the tests before it go.
 
 ## Proposed order of the conversions
 
@@ -59,32 +59,37 @@ By seconds saved: `ComposeTests` first, then the other tests of 20 s or more, th
 | 5 | ComposeTests | `testSendsWhileSignInHandoffToTheMailServiceIsUnavailable` | 10.2 | `ios/PillarTests/Compose/ComposeSendTests.swift` |
 | 6 | ComposeTests | `testMailtoLinksOpenOverAnAttachmentPreview` | 8.1 | `ios/PillarTests/RootViewTests.swift` |
 | 7 | ComposeTests | `testTheFromAddressReadsAsFromWithTheAddressAsItsValue` | 7.6 | `ios/PillarTests/Compose/ComposeViewTests.swift` (new, renders `ComposeView` with `render(_:)`) |
-| 8 | RecipientSuggestionTests | `testTwoMayaChensShowOfflineAndTheFirstCanBeEditedWithoutLosingTheBody` | 19.9 | `ios/PillarTests/Compose/ComposeViewTests.swift` (new, renders `ComposeView` with `render(_:)`) |
-| 9 | InboxTests | `testBulkLabelAppliesToBothConversationsAndSingleRemovalStaysLocal` | 13.4 | `ios/PillarTests/Mail/MailModelTests.swift` |
-| 10 | AvatarTests | `testSettingsAsksForContactsAndTheirPhotosShow` | 13.3 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
-| 11 | SnoozedTests | `testOfflineSchedulesAreSortedRescheduledAndRestored` | 13.1 | `ios/PillarSyncTests/SnoozeTests.swift` |
-| 12 | SnoozedTests | `testSnoozedReportRedactsRows` | 11.5 | `ios/PillarTests/Reporting/MailScreenshotTests.swift` |
-| 13 | ReportTests | `testAReportFromSettingsReachesTheService` | 11.2 | `ios/PillarTests/Reporting/BugReportingTests.swift` |
-| 14 | InboxTests | `testAnHTMLMailRendersInAWebView` | 10.5 | `ios/PillarTests/Mail/MailWebViewTests.swift` |
-| 15 | AvatarTests | `testAllowingContactsInComposeShowsPhotosToo` | 9.4 | `ios/PillarTests/Avatars/ContactPhotosTests.swift` |
-| 16 | SnoozedTests | `testDelayedGmailReplyKeepsLatestLocalScheduleThenCancellation` | 9.4 | `ios/PillarSyncTests/SnoozeTests.swift` |
-| 17 | InboxTests | `testASyncedInlineImageShowsOffline` | 9.2 | `ios/PillarTests/Mail/MailWebViewTests.swift` |
-| 18 | SearchTests | `testSnoozeLeavesInboxSearchAndCanBeCancelledFromAllMail` | 9.0 | `ios/PillarTests/Mail/SearchModelTests.swift` |
-| 19 | SnoozedTests | `testSnoozePickerReportShowsPickerWhileThreadIsCovered` | 8.4 | `ios/PillarTests/Reporting/MailScreenshotTests.swift` |
-| 20 | AvatarTests | `testAnInboxRowAndASearchResultShowTheAvatar` | 8.0 | `ios/PillarTests/Avatars/InboxRowAvatarTests.swift` |
-| 21 | AvatarTests | `testDeniedContactsAreExplainedInSettingsOnly` | 8.0 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
-| 22 | SearchTests | `testGmailSnoozedLabelIsReadOnlyInThreadLabels` | 7.2 | `ios/PillarTests/Mail/ThreadViewTests.swift` (new) |
-| 23 | InboxTests | `testACachedInboxShowsWhileTheRestoreNeverAnswers` | 6.3 | `ios/PillarTests/RootViewTests.swift` |
-| 24 | InboxTests | `testArchiveFromThreadDetail` | 6.0 | `ios/PillarTests/Mail/ThreadViewTests.swift` (new) |
-| 25 | InboxTests | `testSignInSyncsAndOpensAFixtureThread` | 5.1 | `ios/PillarTests/RootViewTests.swift` |
-| 26 | SearchTests | `testArchivingFromInboxSearchRefreshesItsResults` | 3.5 | `ios/PillarTests/Mail/SearchModelTests.swift` |
-| 27 | InboxTests | `testBulkTrashRemovesTwoCachedThreadsWhileOffline` | 2.9 | `ios/PillarTests/Mail/MailModelTests.swift` |
-| 28 | InboxTests | `testParkedArchiveCanBeRetriedFromTheInbox` | 2.0 | `ios/PillarTests/Mail/MailModelTests.swift` |
-| 29 | InboxTests | `testTrashFromThreadDetail` | 2.0 | `ios/PillarTests/Mail/ThreadViewTests.swift` (new) |
-| 30 | InboxTests | `testReturningToTheForegroundSyncs` | 1.9 | `ios/PillarTests/Mail/MailModelTests.swift` |
-| 31 | InboxTests | `testALongPlainTextMailHasItsLinks` | 1.3 | `ios/PillarTests/Mail/MessageTextTests.swift` |
+| 8 | ReplyTests | `testAReplyWithADraftKeptOffersTheDraftFirst` | 20.6 | `ios/PillarTests/RootViewTests.swift` |
+| 9 | RecipientSuggestionTests | `testTwoMayaChensShowOfflineAndTheFirstCanBeEditedWithoutLosingTheBody` | 19.9 | `ios/PillarTests/Compose/ComposeViewTests.swift` (new, renders `ComposeView` with `render(_:)`) |
+| 10 | InboxTests | `testBulkLabelAppliesToBothConversationsAndSingleRemovalStaysLocal` | 13.4 | `ios/PillarTests/Mail/MailModelTests.swift` |
+| 11 | AvatarTests | `testSettingsAsksForContactsAndTheirPhotosShow` | 13.3 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
+| 12 | SnoozedTests | `testOfflineSchedulesAreSortedRescheduledAndRestored` | 13.1 | `ios/PillarSyncTests/SnoozeTests.swift` |
+| 13 | SnoozedTests | `testSnoozedReportRedactsRows` | 11.5 | `ios/PillarTests/Reporting/MailScreenshotTests.swift` |
+| 14 | ReportTests | `testAReportFromSettingsReachesTheService` | 11.2 | `ios/PillarTests/Reporting/BugReportingTests.swift` |
+| 15 | InboxTests | `testAnHTMLMailRendersInAWebView` | 10.5 | `ios/PillarTests/Mail/MailWebViewTests.swift` |
+| 16 | AvatarTests | `testAllowingContactsInComposeShowsPhotosToo` | 9.4 | `ios/PillarTests/Avatars/ContactPhotosTests.swift` |
+| 17 | SnoozedTests | `testDelayedGmailReplyKeepsLatestLocalScheduleThenCancellation` | 9.4 | `ios/PillarSyncTests/SnoozeTests.swift` |
+| 18 | InboxTests | `testASyncedInlineImageShowsOffline` | 9.2 | `ios/PillarTests/Mail/MailWebViewTests.swift` |
+| 19 | SearchTests | `testSnoozeLeavesInboxSearchAndCanBeCancelledFromAllMail` | 9.0 | `ios/PillarTests/Mail/SearchModelTests.swift` |
+| 20 | SnoozedTests | `testSnoozePickerReportShowsPickerWhileThreadIsCovered` | 8.4 | `ios/PillarTests/Reporting/MailScreenshotTests.swift` |
+| 21 | AvatarTests | `testAnInboxRowAndASearchResultShowTheAvatar` | 8.0 | `ios/PillarTests/Avatars/InboxRowAvatarTests.swift` |
+| 22 | AvatarTests | `testDeniedContactsAreExplainedInSettingsOnly` | 8.0 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
+| 23 | SearchTests | `testGmailSnoozedLabelIsReadOnlyInThreadLabels` | 7.2 | `ios/PillarTests/Mail/ThreadViewTests.swift` (new) |
+| 24 | InboxTests | `testACachedInboxShowsWhileTheRestoreNeverAnswers` | 6.3 | `ios/PillarTests/RootViewTests.swift` |
+| 25 | InboxTests | `testArchiveFromThreadDetail` | 6.0 | `ios/PillarTests/Mail/ThreadViewTests.swift` (new) |
+| 26 | InboxTests | `testSignInSyncsAndOpensAFixtureThread` | 5.1 | `ios/PillarTests/RootViewTests.swift` |
+| 27 | SearchTests | `testArchivingFromInboxSearchRefreshesItsResults` | 3.5 | `ios/PillarTests/Mail/SearchModelTests.swift` |
+| 28 | InboxTests | `testBulkTrashRemovesTwoCachedThreadsWhileOffline` | 2.9 | `ios/PillarTests/Mail/MailModelTests.swift` |
+| 29 | InboxTests | `testParkedArchiveCanBeRetriedFromTheInbox` | 2.0 | `ios/PillarTests/Mail/MailModelTests.swift` |
+| 30 | InboxTests | `testTrashFromThreadDetail` | 2.0 | `ios/PillarTests/Mail/ThreadViewTests.swift` (new) |
+| 31 | InboxTests | `testReturningToTheForegroundSyncs` | 1.9 | `ios/PillarTests/Mail/MailModelTests.swift` |
+| 32 | SignInTests | `testRefusedHandOffCanBeLinkedAgain` | 1.8 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
+| 33 | SignInTests | `testSignInReachesTheSignedInRootView` | 1.7 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
+| 34 | InboxTests | `testALongPlainTextMailHasItsLinks` | 1.3 | `ios/PillarTests/Mail/MessageTextTests.swift` |
+| 35 | SignInTests | `testNotLinkedSurvivesARelaunchAndCanBeLinked` | 1.3 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
+| 36 | SignInTests | `testUnreachableServiceStillSignsIn` | 1.1 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
 
-No convert takes 20 s or more, so the order has no second group. The 8 tests of 20 s or more, 289.8 s together, are kept or deleted:
+One convert outside `ComposeTests` takes 20 s or more, at 8. The 8 tests of 20 s or more, 289.8 s together:
 
 | Test | Class | Seconds | Verdict |
 |---|---|---:|---|
@@ -94,7 +99,7 @@ No convert takes 20 s or more, so the order has no second group. The 8 tests of 
 | `testAttachingUnderALongMessageScrollsThePreviewsIntoView` | ComposeTests | 29.8 | keep |
 | `testAPastedListDropsADuplicateKeepsAMalformedEntryAndSurvivesReopen` | RecipientSuggestionTests | 23.4 | delete |
 | `testCachedMailTriageAndSendDuringSchedulerOutage` | ComposeTests | 21.7 | delete |
-| `testAReplyWithADraftKeptOffersTheDraftFirst` | ReplyTests | 20.6 | delete |
+| `testAReplyWithADraftKeptOffersTheDraftFirst` | ReplyTests | 20.6 | convert |
 | `testNextMovesThroughTheVisibleFieldsAndKeepsWhatWasTyped` | ComposeTests | 20.0 | keep |
 
 The deletes, by seconds saved:
@@ -103,11 +108,9 @@ The deletes, by seconds saved:
 |---|---|---:|
 | `testAPastedListDropsADuplicateKeepsAMalformedEntryAndSurvivesReopen` | RecipientSuggestionTests | 23.4 |
 | `testCachedMailTriageAndSendDuringSchedulerOutage` | ComposeTests | 21.7 |
-| `testAReplyWithADraftKeptOffersTheDraftFirst` | ReplyTests | 20.6 |
 | `testFR24ANewMailIsSent` | ComposeTests | 17.6 |
 | `testAContactsPhotoReplacesTheirCompanysIcon` | AvatarTests | 15.4 |
 | `testFR24ANewMailWithTwoAttachmentsIsSentWithTheirBytes` | ComposeTests | 14.7 |
-| `testNextFromEachFieldWithTheListShowingMovesOn` | RecipientSuggestionTests | 13.5 |
 | `testCcBccOpensClosesAndReadsWhatItHolds` | ComposeTests | 12.4 |
 | `testFR24AReplyToTheAliasGoesFromTheAliasIntoItsThread` | ReplyTests | 12.3 |
 | `testAGmailRefusalKeepsTheSheetAndItsText` | ComposeTests | 12.2 |
@@ -130,11 +133,7 @@ The deletes, by seconds saved:
 | `testALinkInAPlainTextMailOpensTheBrowser` | InboxTests | 2.6 |
 | `testClearingTheSearchShowsTheInbox` | SearchTests | 2.6 |
 | `testACompanysSubdomainShowsTheMainDomainsIcon` | AvatarTests | 2.5 |
-| `testRefusedHandOffCanBeLinkedAgain` | SignInTests | 1.8 |
-| `testSignInReachesTheSignedInRootView` | SignInTests | 1.7 |
-| `testNotLinkedSurvivesARelaunchAndCanBeLinked` | SignInTests | 1.3 |
 | `testLinkWithAnotherAccountIsRefused` | SignInTests | 1.2 |
-| `testUnreachableServiceStillSignsIn` | SignInTests | 1.1 |
 | `testRestoredSessionOpensOnTheRootView` | SignInTests | 1.0 |
 | `testFailedSignInShowsTheError` | SignInTests | 0.6 |
 | `testTheFirstSyncShowsProgressThenTheInbox` | InboxTests | 0.5 |
@@ -227,10 +226,10 @@ Seconds is the median; *n = 3* marks a test with three samples. Needs lists whic
 | InboxTests | `testTrashSwipePreservesTheReplyThatArrivesWhileTheRowIsHeld` | 7.5 | a trash swipe held while a reply arrives keeps the thread and the reply | gesture | **keep** |  |
 | RecipientSuggestionTests | `testAPastedListDropsADuplicateKeepsAMalformedEntryAndSurvivesReopen` | 23.4 | a pasted list makes chips in order, refuses a repeat with a notice, keeps a malformed entry with Send off, and reopens the same | none | **delete** | Proved by `Compose/ComposeModelTests.swift` aPastedListBecomesChipsInOrderWithItsNamesAndKeepsAMalformedEntryWithSendOff; `Compose/ComposeModelTests.swift` noAddressIsInTheMailTwice; `Compose/ComposeModelTests.swift` aDraftWithADuplicateOpensAsItIsWithNoMessage. The paste goes through an app hook, not the system's edit menu |
 | RecipientSuggestionTests | `testContactsDeniedKeepsStoredMailsPeople` | 8.9 | denying at the fake prompt removes the row and keeps stored mail's people, with no alert | none | **delete** | Proved by `Compose/ContactsSuggestionTests.swift` deniedAtThePromptRemovesOnlyTheRow. The prompt is the fake's |
-| RecipientSuggestionTests | `testNextFromEachFieldWithTheListShowingMovesOn` | 13.5 | Next from To, Cc and Bcc with the list up moves on and keeps the entry as a chip, twice | none | **delete** | Proved by `Compose/ComposeModelTests.swift` eachRecipientHandlerGoesOnItsOwnFieldsTextView; `Compose/ComposeModelTests.swift` aLoneLineBreakInToIsTheNextKey; `Compose/RecipientChipTests.swift` returnOrNextTurnsTheEntryIntoAChip. Close: the keyboard only types; what it asserts is focus and chips, which the hosted tests drive through each field's text view |
+| RecipientSuggestionTests | `testNextFromEachFieldWithTheListShowingMovesOn` | 13.5 | Next from To, Cc and Bcc with the list up moves on and keeps the entry as a chip, twice | keyboard | **keep** | Close: it presses the keyboard's Next in each field's own text view with the list in the subject's place, and Next from Bcc must bring the subject back and focus it (PILLAR-208); the hosted tests call the model or bare `UITextView`s with no list up. Kept for the same key as testNextMovesThroughTheVisibleFieldsAndKeepsWhatWasTyped |
 | RecipientSuggestionTests | `testSuggestFromContactsAsksAndAddsContacts` | 10.1 | the list ends with Suggest from Contacts; a tap asks, and contacts follow stored mail's people, each address once | none | **delete** | Proved by `Compose/ContactsSuggestionTests.swift` aTapAsksAndAllowedAddsContacts; `Compose/ContactsSuggestionTests.swift` storedMailKeepsItsRankAndContactsFollowByName; `Compose/ContactsSuggestionTests.swift` aContactIsPickedLikeAnyone. The prompt is the fake's |
 | RecipientSuggestionTests | `testTwoMayaChensShowOfflineAndTheFirstCanBeEditedWithoutLosingTheBody` | 19.9 | offline, "may" lists three people under To in place of the subject; picks, backspace, chip edit; the message is unchanged | none | **convert** | In `ios/PillarTests/Compose/ComposeViewTests.swift` (new, renders `ComposeView` with `render(_:)`). Close: picks, backspace and edits are `RecipientChipTests` and `RecipientSuggestionModelTests`; the list's place under To isn't |
-| ReplyTests | `testAReplyWithADraftKeptOffersTheDraftFirst` | 20.6 | Reply with a draft kept offers it first; Discard opens the reply, Continue the kept mail | none | **delete** | Proved by `Compose/ComposeModelTests.swift` aReplyWaitingOnTheDraftOfferLeavesTheKeptDraftAlone; `Compose/ComposeModelTests.swift` anUntouchedReplyIsNotKept; `Compose/ComposeModelTests.swift` aReplyNeverDeletesAnotherMailsKeptDraft |
+| ReplyTests | `testAReplyWithADraftKeptOffersTheDraftFirst` | 20.6 | Reply with a draft kept offers it first; Discard opens the reply, Continue the kept mail | none | **convert** | In `ios/PillarTests/RootViewTests.swift`. Close: the `ComposeModelTests` draft-offer tests start from a `DraftOffer` built by hand; the choice to offer it is `RootView.startReply`'s, which no hosted test calls. A hosted test renders `RootView` with a kept draft and replies; the dialog is the app's own |
 | ReplyTests | `testFR24AForwardCarriesTheOriginalsAttachmentsByteForByte` | 8.7 | a forward of the receipt carries its two attachments to Gmail byte for byte | none | **delete** | Proved by `Compose/ComposeSendTests.swift` fr24AForwardCarriesTheOriginalsAttachmentsByteForByte |
 | ReplyTests | `testFR24AForwardGoesToANewAddressAsANewThread` | 9.4 | a forward opens with the original under its headers and reaches Gmail as a new thread | none | **delete** | Proved by `Compose/ComposeSendTests.swift` fr24AForwardReachesTheFakeGmailAsANewThread; `Compose/ReplyRulesTests.swift` aForwardHoldsTheOriginalUnderItsHeaders |
 | ReplyTests | `testFR24AReplyToTheAliasGoesFromTheAliasIntoItsThread` | 12.3 | a reply to the alias opens from it with the cursor above the quote, reaches Gmail threaded, and joins its thread | none | **delete** | Proved by `Compose/ComposeSendTests.swift` fr24AReplyReachesTheFakeGmailFromTheAliasInItsThread; `Compose/ComposeModelTests.swift` fr22AReplyOpensFromTheAliasWithTheCursorInItsBody; `Mail/MailModelTests.swift` aReplyAppearsInsideItsThread. Close: typing above the quote with the real keyboard stays proved by the kept testFocusAReplyWrittenAboveItsQuoteKeepsTheTypedLineAboveTheKeyboard |
@@ -249,12 +248,12 @@ Seconds is the median; *n = 3* marks a test with three samples. Needs lists whic
 | SignInTests | `testFailedSignInShowsTheError` | 0.6 | a failed sign-in shows the error and leaves the button on | none | **delete** | Proved by `Auth/AuthModelTests.swift` otherSignInFailureShowsAnError |
 | SignInTests | `testLinkWithAnotherAccountIsRefused` | 1.2 | linking with another account is refused, naming it, and Link stays | none | **delete** | Proved by `Auth/AuthModelTests.swift` linkWithADifferentAccountIsRefusedAndLeavesTheSessionAlone |
 | SignInTests | `testNotConfiguredSaysSo` | 0.3 | an unconfigured build says so and disables sign-in | none | **delete** | Proved by `Auth/AuthModelTests.swift` notConfiguredSaysSoAndIgnoresSignIn |
-| SignInTests | `testNotLinkedSurvivesARelaunchAndCanBeLinked` | 1.3 | a restored session whose code expired reads not linked, expired, and Link links it | none | **delete** | Proved by `Auth/AuthModelTests.swift` relaunchAfterTheCodeExpiredStillShowsNotLinkedAndOffersLink. Despite its name it switches scenario, not relaunches |
+| SignInTests | `testNotLinkedSurvivesARelaunchAndCanBeLinked` | 1.3 | a restored session whose code expired reads not linked, expired, and Link links it | none | **convert** | In `ios/PillarTests/Settings/SettingsViewTests.swift` (new). The state is `AuthModelTests` relaunchAfterTheCodeExpiredStillShowsNotLinkedAndOffersLink; Settings' Link button, shown only when not linked, has no hosted test. Despite its name it switches scenario, not relaunches |
 | SignInTests | `testOfflineLaunchWithAKeptSessionOpensOnTheRootView` | 0.3 | offline with a kept session opens on the inbox | none | **delete** | Proved by `Auth/AuthModelTests.swift` offlineLaunchStaysSignedInThenRecovers |
-| SignInTests | `testRefusedHandOffCanBeLinkedAgain` | 1.8 | a refused hand-off reads not linked, and Link links it | none | **delete** | Proved by `Auth/AuthModelTests.swift` refusedCodeIsForgottenAndTheServiceIsNotLinked; `Auth/AuthModelTests.swift` linkServiceGetsAFreshCodeInteractively |
+| SignInTests | `testRefusedHandOffCanBeLinkedAgain` | 1.8 | a refused hand-off reads not linked, and Link links it | none | **convert** | In `ios/PillarTests/Settings/SettingsViewTests.swift` (new). The state and the link are `AuthModelTests` refusedCodeIsForgottenAndTheServiceIsNotLinked and linkServiceGetsAFreshCodeInteractively; a tap on Settings' Link button isn't |
 | SignInTests | `testRestoredSessionOpensOnTheRootView` | 1.0 | a restored session opens on the inbox and Settings reads linked | none | **delete** | Proved by `Auth/AuthModelTests.swift` restoredSessionIsSignedIn; `Auth/AuthModelTests.swift` relaunchAfterLinkingStillShowsLinked |
-| SignInTests | `testSignInReachesTheSignedInRootView` | 1.7 | sign-in reaches the inbox, Settings reads linked, and sign-out shows sign-in | none | **delete** | Proved by `Auth/AuthModelTests.swift` signInPostsTheServerCodeAndForgetsIt; `Auth/AuthModelTests.swift` signOutForgetsEverythingAndCallsTheHook; `RootViewTests.swift` settingsDescribesEveryHandOffState |
-| SignInTests | `testUnreachableServiceStillSignsIn` | 1.1 | with the service unreachable, sign-in still reaches the inbox and Settings says it keeps trying | none | **delete** | Proved by `Auth/AuthModelTests.swift` unreachableServiceStillSignsInAndOwesTheCodeUntilItsDeadline; `RootViewTests.swift` settingsDescribesEveryHandOffState. The "keeps trying" wording itself isn't asserted there |
+| SignInTests | `testSignInReachesTheSignedInRootView` | 1.7 | sign-in reaches the inbox, Settings reads linked, and sign-out shows sign-in | none | **convert** | In `ios/PillarTests/Settings/SettingsViewTests.swift` (new). Sign-in and sign-out are `AuthModelTests` signInPostsTheServerCodeAndForgetsIt and signOutForgetsEverythingAndCallsTheHook; Settings' Sign out button, which signs out and closes Settings, has no hosted test |
+| SignInTests | `testUnreachableServiceStillSignsIn` | 1.1 | with the service unreachable, sign-in still reaches the inbox and Settings says it keeps trying | none | **convert** | In `ios/PillarTests/Settings/SettingsViewTests.swift` (new). The sign-in is `AuthModelTests` unreachableServiceStillSignsInAndOwesTheCodeUntilItsDeadline; `RootViewTests` settingsDescribesEveryHandOffState doesn't assert the "keeps trying" wording |
 | SnoozedTests | `testCustomReturnDateRetainsTheSelectedMinuteWhenReopened` | 6.9 | a day picked in the date picker's calendar is saved, and reopening shows the same minute | sheet | **keep** | Close: the compact date picker's calendar is a popover the system presents |
 | SnoozedTests | `testDelayedGmailReplyKeepsLatestLocalScheduleThenCancellation` | 9.4 | with Gmail's answers held, a snooze, reschedule and cancel end with the last local intent once Gmail answers | none | **convert** | In `ios/PillarSyncTests/SnoozeTests.swift` |
 | SnoozedTests | `testOfflineSchedulesAreSortedRescheduledAndRestored` | 13.1 | offline, snoozed threads sort by return time then ID, reschedule and cancel back to the inbox | none | **convert** | In `ios/PillarSyncTests/SnoozeTests.swift`. Offline intent is offlineIntentSurvivesReopeningTheStoreAndIgnoresStaleGmailData; the list's order isn't |
