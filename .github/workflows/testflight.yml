@@ -1,7 +1,7 @@
 name: TestFlight
 
 # Builds the app from main, signs it and uploads it to TestFlight, on GitHub's macOS runner (decisions 0029, 0031).
-# It runs on a push to main that changes the app, every hour, once a month so TestFlight always holds a build
+# It runs on a push to main that changes the app, every 15 minutes, once a month so TestFlight always holds a build
 # younger than its 90-day limit, and by hand from the Actions tab. Never on a pull request: a pull request's code must not
 # reach the signing key. docs/testflight.md lists the secrets and the one-time setup.
 #
@@ -29,10 +29,10 @@ on:
   schedule:
     # 09:23 UTC on the 1st of each month: it always releases.
     - cron: '23 9 1 * *'
-    # 17 minutes past each hour: it releases a change a push held, once 45 minutes have passed since the last
-    # successful release began, so it settles at one release an hour (decision 0146).
+    # The "hourly run", every 15 minutes off the hour: it releases a change a push held, once an hour has passed
+    # since the last successful upload, as for a push (decision 0146).
     # scripts/testflight-decide tells the two apart by these strings.
-    - cron: '17 * * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
 permissions:

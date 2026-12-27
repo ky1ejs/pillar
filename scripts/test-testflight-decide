@@ -259,32 +259,22 @@ fresh
 deployments "11:$UPLOADED:success@7200"
 expect "the hourly run with a new Xcode waiting" true 0 schedule "$XCODE" "$hourly"
 
-# The hourly run counts HOURLY_GAP from when the last upload's release began, not from the upload.
+# One clock for a push and the hourly run: an hour from the last successful upload, however long its release took.
+for age in 3540:false 3600:false 3660:true; do
+  for event in push schedule; do
+    fresh
+    deployments "11:$UPLOADED:success@${age%:*}:$((${age%:*} + 6000))"
+    expect "the ${event/schedule/hourly run} $((${age%:*} / 60)) minutes after an upload whose release took 100" "${age#*:}" 0 "$event" "$APP" "$hourly"
+  done
+done
+# A release that took 100 minutes: the tick right after its upload holds, until an hour after the upload.
 fresh
-deployments "11:$UPLOADED:success@600:2400"
-expect "the hourly run 40 minutes after the last release began" false 0 schedule "$APP" "$hourly"
-said "$(iso $((NOW - 2400)))"
-said "$(iso $((NOW + 300)))"
+deployments "11:$UPLOADED:success@300:6300"
+expect "the hourly run 5 minutes after a 100-minute release's upload" false 0 schedule "$APP" "$hourly"
+said "$(iso $((NOW + 3300)))"
 fresh
-deployments "11:$UPLOADED:success@2700:2700"
-expect "the hourly run exactly 45 minutes after the last release began" false 0 schedule "$APP" "$hourly"
-# A release started at :17 that uploaded 35 minutes later: the next :17 is 25 minutes after the upload, an hour
-# after the release began, and releases, so a change held every hour ships every hour. With the run 14 minutes
-# late, it still does.
-fresh
-deployments "11:$UPLOADED:success@1500:3600"
-expect "the next hourly run after an hourly release that took 35 minutes" true 0 schedule "$APP" "$hourly"
-fresh
-deployments "11:$UPLOADED:success@660:2760"
-expect "an hourly run 14 minutes earlier in its hour than the last one, after a 35-minute release" true 0 schedule "$APP" "$hourly"
-# A release whose run waited in the group: it began when it took the group, after it queued.
-fresh
-deployments "11:$UPLOADED:success@1800:3000"
-runs "32:$DOCS:none:3500"
-expect "the hourly run 50 minutes after the last release began, 30 after its upload" true 0 schedule "$APP" "$hourly"
-fresh
-deployments "11:$UPLOADED:success@600"
-echo '[{"state": "success", "created_at": "'"$(iso $((NOW - 600)))"'"}]' >"$FAKE/statuses-11.json"
+deployments "11:$UPLOADED:success@7200"
+echo '[{"state": "success", "created_at": "'"$(iso $((NOW - 7200)))"'"}]' >"$FAKE/statuses-11.json"
 expect "the hourly run whose upload names no run" false 1 schedule "$APP" "$hourly"
 said "::error"
 fresh
