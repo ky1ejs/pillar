@@ -118,6 +118,7 @@ scripts/engineering/check-apple-project.sh|
 .github/workflows/testflight.yml|
 .github/workflows/image.yml|
 .github/workflows/pr-labels.yml|
+.github/workflows/ui-tests.yml|
 .github/scripts/label-pr|
 EOF
 
