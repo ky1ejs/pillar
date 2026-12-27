@@ -173,7 +173,10 @@ final class InboxTests: XCTestCase {
                 XCTAssertFalse(element(app, "thread-\(id)").exists)
                 screenshot(app, "inbox-short-slow-\(right ? "archive" : "trash")")
             }
-            start.press(forDuration: 0, thenDragTo: end, withVelocity: isFast ? .fast : .slow,
+            // XCTest's .fast peaks near 320 pt/s on this short drag and eases off before
+            // reaching the 26% floor. Give the sampled speed margin over 280 pt/s.
+            let velocity = isFast ? XCUIGestureVelocity(rawValue: 1_500) : .slow
+            start.press(forDuration: 0, thenDragTo: end, withVelocity: velocity,
                         thenHoldForDuration: isFast ? 0.25 : 0)
             XCTAssertTrue(row.disappears(within: 5), "First swipe did not remove \(id)")
             XCTAssertFalse(element(app, "thread-\(id)").exists, "The swipe opened \(id)")
