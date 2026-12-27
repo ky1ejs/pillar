@@ -152,6 +152,10 @@ if [ -f "$STATE" ]; then
   fi
 fi
 
+# TEMPORARY: measurement only; this pull request is not for merging.
+(cd "$ROOT" && bash .github/temp-measure.sh)
+exit 1
+
 # --- Simulator ------------------------------------------------------------------------------------------------
 
 SIM_UDID=""
