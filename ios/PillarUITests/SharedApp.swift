@@ -14,6 +14,7 @@ enum SharedApp {
     static let releaseName = "dev.kylejs.pillar.ui-tests.release-gmail"
     static let reportName = "dev.kylejs.pillar.ui-tests.report"
     static let quitName = "dev.kylejs.pillar.ui-tests.quit"
+    static let pasteName = "dev.kylejs.pillar.ui-tests.paste"
 
     private static var app: XCUIApplication?
     /// Switches since the launch, as the app counts them.
@@ -62,6 +63,13 @@ enum SharedApp {
     /// Lets the fake Gmail's held answers go (its `held` and `arriving-held` modes), and every later one at once.
     static func releaseGmail() {
         post(releaseName)
+    }
+
+    /// Pastes the pasteboard into the recipient field that has the cursor, through its text view's own `paste(_:)`,
+    /// once the field's key handler is in front of it (PILLAR-209). Needs the paste permission `scripts/test-ios`
+    /// grants the app.
+    static func paste() {
+        post(pasteName)
     }
 
     /// Opens Bugger without tapping anything that could change the captured UI.
