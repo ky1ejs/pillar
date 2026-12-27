@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Fails a change to the views the README's screenshots show that leaves the screenshots as they were (decision 0130).
+#
+# Usage: scripts/check-readme-screenshots             the pull request CI runs on, or, locally, HEAD against origin/main
+#        scripts/check-readme-screenshots BASE HEAD   the commits from their merge base to HEAD
+#
+# The rule. Each commit that changes a view file (VIEWS below) must be covered by itself or a later commit of the
+# change, which either changes a file in docs/screenshots/ or carries a trailer saying why nothing in them looks
+# different:
+#
+#   No-Screenshot-Change: only renames a private helper
+#
+# Only commits count, not uncommitted files. Merge commits' own diffs aren't counted, but a trailer on one is. It
+# compares no pixels: it can't tell whether a new screenshot is right, so look at them.
+#
+# On a pull request CI checks out only the merge commit, so this fetches the history first, without file contents.
+# On any other CI event it checks nothing. Exits 0 when covered, 1 when not, 2 when it can't run.
+#
+# Runs under the bash 3.2 that macOS ships.
+set -euo pipefail
+
+# The files that decide how the screenshots look. When one moves or goes, change its line here in the same commit;
+# when scripts/readme-screenshots takes a new screenshot, add the views it shows.
+VIEWS=(
+  ios/Pillar/Assets.xcassets
+  ios/Pillar/Avatars/AvatarView.swift
+  ios/Pillar/Avatars/InitialsAvatar.swift
+  ios/Pillar/Brand/Theme.swift
+  ios/Pillar/Compose/ComposeView.swift
+  ios/Pillar/Compose/RecipientChipField.swift
+  ios/Pillar/Mail/InboxView.swift
+  ios/Pillar/Mail/SearchResultsView.swift
+  ios/Pillar/Mail/SnoozedView.swift
+  ios/Pillar/RootView.swift
+  ios/PillarUITests/ReadmeScreenshotTests.swift
+)
+SCREENSHOTS=docs/screenshots
+TRAILER=No-Screenshot-Change
+
+say() { echo "check-readme-screenshots: $*"; }
+stop() { say "$*" >&2; exit 2; }
+
+if [ $# -eq 2 ]; then
+  base=$1 head=$2
+elif [ $# -ne 0 ]; then
+  echo "usage: scripts/check-readme-screenshots [BASE HEAD]" >&2
+  exit 2
+elif [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
+  if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+    git fetch --quiet --no-tags --unshallow --filter=blob:none origin "$(git rev-parse HEAD)" ||
+      stop "couldn't fetch the pull request's history"
+  fi
+  # HEAD is the pull request's merge commit: the base's tip, then the pull request's.
+  base='HEAD^1' head='HEAD^2'
+elif [ -n "${CI:-}" ]; then
+  say "not a pull request; nothing to check."
+  exit 0
+else
+  base=origin/main head=HEAD
+  if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+    say "skipped: no origin/main in this clone."
+    exit 0
+  fi
+fi
+
+for commit in "$base" "$head"; do
+  git rev-parse --verify --quiet "$commit^{commit}" >/dev/null || stop "$commit is not a commit in this clone"
+done
+merge_base=$(git merge-base "$base" "$head") || stop "$base and $head have no common ancestor"
+range="$merge_base..$head"
+
+# A path that no longer exists would never match again, and the check would pass everything.
+missing=0
+for view in "${VIEWS[@]}"; do
+  if ! git cat-file -e "$head:$view" 2>/dev/null; then
+    say "FAIL: $view is in VIEWS in scripts/check-readme-screenshots but not in the repo. Point it at the view's new path." >&2
+    missing=1
+  fi
+done
+[ "$missing" = 0 ] || exit 1
+
+if git diff --quiet --no-renames "$merge_base" "$head" -- "${VIEWS[@]}"; then
+  say "ok: no view the README shows changed."
+  exit 0
+fi
+
+# The commits that cover: those that change a screenshot, and those with a reason in the trailer.
+covering=$(
+  git rev-list --no-merges --full-history "$range" -- "$SCREENSHOTS"
+  git log --format="%H %(trailers:key=$TRAILER,valueonly,separator=%x20)" "$range" | awk 'NF > 1 { print $1 }'
+)
+
+uncovered=""
+while IFS= read -r commit; do
+  [ -n "$commit" ] || continue
+  by=""
+  for c in $covering; do
+    if git merge-base --is-ancestor "$commit" "$c"; then by=$c; break; fi
+  done
+  if [ -n "$by" ]; then
+    say "ok: $(git log -1 --format='%h (%s)' "$commit") is covered by $(git log -1 --format=%h "$by")"
+  else
+    uncovered="$uncovered  $(git log -1 --format='%h (%s)' "$commit")"$'\n'
+  fi
+done < <(git rev-list --no-merges --full-history "$range" -- "${VIEWS[@]}")
+
+[ -n "$uncovered" ] || exit 0
+{
+  say "FAIL: these commits change a view the README shows, and no screenshot was updated with or after them:"
+  printf '%s' "$uncovered"
+  echo "Run scripts/readme-screenshots on a Mac, look at docs/screenshots/ and commit it. If nothing in the"
+  echo "screenshots looks different, say why in a trailer on the last of these commits or a later one (an empty"
+  echo "commit will do):"
+  echo "  $TRAILER: <why>"
+} >&2
+exit 1
