@@ -12,9 +12,9 @@ enum AvatarPicture: Equatable {
     }
 }
 
-/// A sender's avatar: a circle with the photo of the iPhone contact who has their address, or else their company's icon,
+/// A sender's or recipient's avatar: a circle with the photo of the iPhone contact who has their address, or else their company's icon,
 /// or else their initials, 40 points across, or smaller where it is offered less room. It is hidden from accessibility,
-/// since what it stands beside names the sender.
+/// since what it stands beside names the person.
 struct AvatarView: View {
     nonisolated static let size: CGFloat = 40
 
@@ -27,6 +27,11 @@ struct AvatarView: View {
     /// The verdict on the message the avatar stands beside. Only a pass shows the domain's icon, so a forged address
     /// doesn't (decision 0106).
     var verdict = DMARCVerdict.unknown
+    /// Whether `sender` is an address the user may write to, not one a message claims to be from. There is no message
+    /// and so no verdict: the icon is the one of the domain the mail would go to (decision 0136).
+    var isRecipient = false
+    /// The circle's size where it is offered the room.
+    var diameter = Self.size
 
     @Environment(\.contactPhotos) private var photos
     /// The photo the last lookup found, with its address, since a row can come to show another sender. It stays while
@@ -43,7 +48,7 @@ struct AvatarView: View {
         return found?.address == sender.address ? found?.photo : photos.photoInMemory(for: sender.address)
     }
 
-    private var domain: String? { verdict == .pass ? sender.domain : nil }
+    private var domain: String? { isRecipient || verdict == .pass ? sender.domain : nil }
 
     private var icon: UIImage? {
         guard let domain else { return nil }
@@ -59,7 +64,7 @@ struct AvatarView: View {
             case .initials: initialsCircle
             }
         }
-        .frame(maxWidth: Self.size, maxHeight: Self.size)
+        .frame(maxWidth: diameter, maxHeight: diameter)
         .accessibilityIdentifier(Self.id(of: picture))
         .accessibilityHidden(true)
         // Looks again when the row shows another sender, or when Contacts or the access to it changes.

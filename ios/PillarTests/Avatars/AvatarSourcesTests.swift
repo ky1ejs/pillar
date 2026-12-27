@@ -43,17 +43,17 @@ final class AvatarSourcesTests {
     func aPhotoReplacesWhatWasThereAndGivesItBack(verdict: DMARCVerdict) async throws {
         let icons = try await iconsOnDisk()
         let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
+        let initials = InitialsAvatar(sender: Self.ada).color
         let screen = try Screen(
             InboxRow(thread: thread(from: Self.ada, verdict)).padding(40)
-                .environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+                .environment(\.contactPhotos, photos).environment(\.domainIcons, icons),
+            colors: ["icon": Self.icon, "initials": initials, "photo": Self.green])
         defer { screen.close() }
-        let initials = InitialsAvatar(sender: Self.ada).color
         let without = verdict == .pass ? Self.icon : initials
         let every = [Self.icon, initials, Self.green]
-        func expect(_ color: Color, _ when: Comment) async throws {
-            let image = try await screen.shot { image in image.count(color) > 500 }
-            #expect(image.count(color) > 500, when)
-            for other in every where other != color { #expect(image.count(other) == 0, when) }
+        func expect(_ color: Color, _ when: String) async throws {
+            let image = try await screen.shot(when) { image in image.count(color) > 500 }
+            for other in every where other != color { #expect(image.count(other) == 0, "\(when): \(screen.seen(image))") }
         }
 
         try await contacts.waitForReads(1)
@@ -88,22 +88,23 @@ final class AvatarSourcesTests {
         #expect(await looked.value != nil)
 
         let model = ThreadModel(threadID: "t", store: store, attachments: FakeAttachmentCache(), domainIcons: icons)
+        let initials = InitialsAvatar(sender: Self.ada).color
         let screen = try Screen(
             NavigationStack { ThreadView(model: model) }.environment(\.scenePhase, .active)
-                .environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+                .environment(\.contactPhotos, photos).environment(\.domainIcons, icons),
+            colors: ["icon": Self.icon, "initials": initials, "photo": Self.green])
         defer { screen.close() }
-        let initials = InitialsAvatar(sender: Self.ada).color
 
-        for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(icons.version > 0, "The domain wasn't asked for its icon")
-        let photo = try await screen.shot { $0.count(Self.green) > 1_500 }
-        #expect(photo.count(Self.green) > 1_500, "Not both messages show the photo")
-        #expect(photo.count(Self.icon) == 0 && photo.count(initials) == 0)
+        try await waitForIcon(icons)
+        let photo = try await screen.shot("The photo beside both messages") { $0.count(Self.green) > 1_500 }
+        #expect(photo.count(Self.icon) == 0 && photo.count(initials) == 0, "\(screen.seen(photo))")
 
         photos.drop()
         try await contacts.waitForReads(2)
         contacts.answer(nil)
-        let after = try await screen.shot { $0.count(Self.icon) > 500 && $0.count(initials) > 500 }
+        let after = try await screen.shot("The icon and the initials once the photo is gone") {
+            $0.count(Self.icon) > 500 && $0.count(initials) > 500
+        }
         Attachment.record(try #require(after.image.pngData()), named: "thread-after-the-photo.png")
         #expect(after.count(Self.green) == 0, "The photo stayed")
         let passed = try #require(after.bounds(Self.icon), "No icon beside the message that passed")
@@ -127,15 +128,21 @@ final class AvatarSourcesTests {
     ) async throws {
         let icons = try await iconsOnDisk(shared: SharedMailboxDomains(text: "relay.example.com"))
         let cleo = EmailAddress(name: "Cleo Marsh", address: address)
-        let screen = try Screen(
-            InboxRow(thread: thread(from: cleo, verdict)).padding(40).environment(\.domainIcons, icons))
-        defer { screen.close() }
         let initials = InitialsAvatar(sender: cleo).color
-        // Longer than a lookup takes.
-        if !showsIcon { try await Task.sleep(for: .milliseconds(500)) }
-        let row = try await screen.shot { $0.count(showsIcon ? Self.icon : initials) > 500 }
-        #expect((row.count(Self.icon) > 500) == showsIcon)
-        #expect((row.count(initials) > 500) == !showsIcon)
+        let screen = try Screen(
+            InboxRow(thread: thread(from: cleo, verdict)).padding(40).environment(\.domainIcons, icons),
+            colors: ["icon": Self.icon, "initials": initials])
+        defer { screen.close() }
+        var row = try await screen.shot(showsIcon ? "The icon" : "The initials") {
+            $0.count(showsIcon ? Self.icon : initials) > 500
+        }
+        if !showsIcon {
+            // From the row's first drawing, an icon that shouldn't come has half a second to. A lookup takes far less.
+            try await Task.sleep(for: .milliseconds(500))
+            row = try screen.draw()
+        }
+        #expect((row.count(Self.icon) > 500) == showsIcon, "\(screen.seen(row))")
+        #expect((row.count(initials) > 500) == !showsIcon, "\(screen.seen(row))")
         #expect(sites.urls == ["https://example.com/apple-touch-icon.png"], "The row asked a site")
     }
 
@@ -166,15 +173,14 @@ final class AvatarSourcesTests {
         defer { screen.close() }
         try await contacts.waitForReads(1)
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m1"], at: .now) { _ in false })
-        // This wait and the next end at the suite's time limit.
-        while sites.requests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await wait("the site to be asked") { !sites.requests.isEmpty }
         #expect(sites.requests.count == 1)
         let reads = contacts.reads
 
         await auth.signOut()
         contacts.answer(try Self.picture)
         release.yield()
-        while !answered.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+        try await wait("the site's answer") { answered.withLock { $0 } }
         // Long enough for an answer that is kept after all to have been.
         try await Task.sleep(for: .milliseconds(200))
 
@@ -197,35 +203,34 @@ final class AvatarSourcesTests {
         let contacts = HeldContacts(heldAddress: Self.bruno.address)
         let photos = ContactPhotos(contacts: contacts)
         let row = Shown(thread(from: Self.bruno, .notPass))
+        let ada = InitialsAvatar(sender: Self.ada).color, sam = InitialsAvatar(sender: Self.sam).color
         let screen = try Screen(
-            ReusedRow(shown: row).environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+            ReusedRow(shown: row).environment(\.contactPhotos, photos).environment(\.domainIcons, icons),
+            colors: ["Bruno's photo": Self.sky, "icon": Self.icon, "Ada's initials": ada, "Sam's initials": sam])
         defer { screen.close() }
         defer { contacts.answer(nil) }
         try await contacts.waitForReads(1)
 
-        /// Check every frame for half a second, and keep drawing while the expected picture is still on its way.
-        func watch(_ sender: EmailAddress, _ verdict: DMARCVerdict, ends: Color, never: [Color], _ when: Comment,
+        /// Check every frame for half a second, and then until the expected picture comes or the time limit ends the test.
+        func watch(_ sender: EmailAddress, _ verdict: DMARCVerdict, ends: Color, never: [Color], _ when: String,
                    afterFirstFrame: (() async throws -> Void)? = nil) async throws {
             row.thread = thread(from: sender, verdict)
             var start = ContinuousClock.now
             var last = try screen.draw()
             var afterFirstFrame = afterFirstFrame
             while true {
-                for color in never { #expect(last.count(color) == 0, when) }
+                for color in never { #expect(last.count(color) == 0, "\(when): \(screen.seen(last))") }
                 if let action = afterFirstFrame {
                     afterFirstFrame = nil
                     try await action()
                     start = .now
                 }
-                let elapsed = ContinuousClock.now - start
-                if elapsed >= .seconds(5) || (elapsed >= .milliseconds(500) && last.count(ends) > 500) { break }
-                try await Task.sleep(for: .milliseconds(20))
+                if ContinuousClock.now - start >= .milliseconds(500), last.count(ends) > 500 { return }
+                try await screen.pause(.milliseconds(20), waitingFor: when, last: last)
                 last = try screen.draw()
             }
-            #expect(last.count(ends) > 500, when)
         }
 
-        let ada = InitialsAvatar(sender: Self.ada).color, sam = InitialsAvatar(sender: Self.sam).color
         // Bruno's lookup answers while the row shows Sam.
         try await watch(Self.sam, .pass, ends: sam, never: [Self.sky, Self.icon], "From Bruno's lookup to Sam") {
             try await contacts.waitForCancellation()
@@ -272,9 +277,14 @@ final class AvatarSourcesTests {
         try store.apply(SyncBatch(messages: [message("m", from: Self.ada, .pass)]))
         let icons = icons(store, shared: shared)
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
-        for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(await icons.icon(for: "example.com") != nil, "The icon never came")
+        try await waitForIcon(icons)
+        try #require(await icons.icon(for: "example.com") != nil, "The icon on disk can't be read")
         return icons
+    }
+
+    /// Until an icon is on disk. Its decode runs at a low priority, so a busy machine can hold it up for seconds.
+    private func waitForIcon(_ icons: DomainIcons) async throws {
+        try await wait("an icon to land on disk", seen: { "Sites asked: \(sites.urls)" }) { icons.version > 0 }
     }
 
     private func message(_ id: String, from sender: EmailAddress, _ verdict: DMARCVerdict) -> Message {
@@ -312,8 +322,11 @@ private struct ReusedRow: View {
 @MainActor
 private final class Screen {
     private let window: UIWindow
+    private let colors: KeyValuePairs<String, Color>
 
-    init(_ view: some View) throws {
+    /// `colors` are the ones a failure counts in the drawing it saw.
+    init(_ view: some View, colors: KeyValuePairs<String, Color> = [:]) throws {
+        self.colors = colors
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: view)
@@ -325,14 +338,28 @@ private final class Screen {
         window.rootViewController = nil
     }
 
-    /// Draws until `accept` takes it, or about 5 seconds pass; returns the last drawing.
-    func shot(until accept: (Pixels) -> Bool) async throws -> Pixels {
-        for _ in 0..<50 {
+    /// Draws until `accept` takes the drawing, and returns it. Only the test's time limit ends it otherwise.
+    func shot(_ what: String, until accept: (Pixels) -> Bool) async throws -> Pixels {
+        while true {
             let pixels = try draw()
             if accept(pixels) { return pixels }
-            try await Task.sleep(for: .milliseconds(100))
+            try await pause(.milliseconds(100), waitingFor: what, last: pixels)
         }
-        return try draw()
+    }
+
+    /// Sleeps before the next drawing. If the time limit cancels the test, fails it with what the last one showed.
+    func pause(_ duration: Duration, waitingFor what: String, last: Pixels) async throws {
+        do {
+            try await Task.sleep(for: duration)
+        } catch {
+            Issue.record("Never drawn: \(what). Last drawing: \(seen(last))")
+            throw error
+        }
+    }
+
+    /// How many pixels of each of `colors` a drawing has.
+    func seen(_ pixels: Pixels) -> String {
+        colors.map { name, color in "\(name) \(pixels.count(color)) px" }.joined(separator: ", ")
     }
 
     func draw() throws -> Pixels {

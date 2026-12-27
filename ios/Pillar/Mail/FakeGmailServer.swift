@@ -27,6 +27,7 @@ import Synchronization
 ///   compose bar's truncation.
 /// - `recipients`: as `fixture`, plus three inbox threads from people compose's recipient suggestions find by "may":
 ///   two named Maya Chen, at `maya@example.com` and `mchen@studio.example.com`, and May Patel at `may@example.com`.
+///   One of them copies in Bea Thornton, at the newsletter's domain, whose icon her avatar shows once that is opened.
 /// - `avatars`: as `fixture`, plus the senders it lacks for the avatars: verified mail from two of a company's subdomains,
 ///   `news.fernway.example` and `orders.fernway.example`, of which only the main domain has an icon in the fake-data mode
 ///   (decision 0131); verified mail from a shared mailbox; and a thread with Maya, a contact with a photo, that the
@@ -345,7 +346,7 @@ final class FakeGmailServer: Sendable {
     /// `recipients` mode's mail from two people with one name and a third whose name starts the same.
     private static let recipientMail: [Mail] = [
         Mail(id: "m-maya-1", thread: "t-maya", minutesAgo: 60 * 30, from: "Maya Chen <maya@example.com>",
-             to: "Sam Tester <sam@example.com>", subject: "Saturday morning", labels: ["INBOX"],
+             to: "Sam Tester <sam@example.com>", cc: "Bea Thornton <bea@gazette.example.com>", subject: "Saturday morning", labels: ["INBOX"],
              plain: "Does Saturday morning still work?"),
         Mail(id: "m-studio-1", thread: "t-studio", minutesAgo: 60 * 31, from: "Maya Chen <mchen@studio.example.com>",
              to: "Sam Tester <sam@example.com>", subject: "Studio proofs", labels: ["INBOX"],
