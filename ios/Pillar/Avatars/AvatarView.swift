@@ -1,31 +1,35 @@
 import PillarStore
 import SwiftUI
 
-/// What an avatar shows: a contact's photo, or else the company's icon, or else initials (decisions 0106 and 0108).
+/// What an avatar shows: a contact's photo, or else the logo the company publishes, or else its website's icon, or else
+/// initials (decisions 0106, 0108 and 0135).
 enum AvatarPicture: Equatable {
     case photo(UIImage)
+    case logo(UIImage)
     case icon(UIImage)
     case initials
 
-    init(photo: UIImage?, icon: UIImage?) {
-        self = if let photo { .photo(photo) } else if let icon { .icon(icon) } else { .initials }
+    init(photo: UIImage?, logo: UIImage? = nil, icon: UIImage?) {
+        self = if let photo { .photo(photo) } else if let logo { .logo(logo) } else if let icon { .icon(icon) } else { .initials }
     }
 }
 
-/// A sender's or recipient's avatar: a circle with the photo of the iPhone contact who has their address, or else their company's icon,
-/// or else their initials, 40 points across, or smaller where it is offered less room. It is hidden from accessibility,
-/// since what it stands beside names the person.
+/// A sender's or recipient's avatar: a circle with the photo of the iPhone contact who has their address, or else the logo
+/// their company publishes (decision 0135), or else its website's icon, or else their initials, 40 points across, or
+/// smaller where it is offered less room. It is hidden from accessibility, since what it stands beside names the person.
 struct AvatarView: View {
     nonisolated static let size: CGFloat = 40
 
-    /// Accessibility identifiers the UI tests find it by: with initials, with a contact's photo, and with a domain icon.
+    /// Accessibility identifiers the UI tests find it by: with initials, with a contact's photo, with a company's
+    /// logo, and with a domain icon.
     static let id = "sender-avatar"
     static let photoID = "sender-contact-photo"
+    static let logoID = "sender-company-logo"
     static let iconID = "sender-domain-icon"
 
     let sender: EmailAddress
-    /// The verdict on the message the avatar stands beside. Only a pass shows the domain's icon, so a forged address
-    /// doesn't (decision 0106).
+    /// The verdict on the message the avatar stands beside. Only a pass shows the company's logo or icon, so a
+    /// forged address doesn't (decision 0106).
     var verdict = DMARCVerdict.unknown
     /// Whether `sender` is an address the user may write to, not one a message claims to be from. There is no message
     /// and so no verdict: the icon is the one of the domain the mail would go to (decision 0136).
@@ -39,9 +43,9 @@ struct AvatarView: View {
     @State private var found: (address: String, photo: UIImage)?
 
     @Environment(\.domainIcons) private var icons
-    /// The icon as it was read from disk, with its domain, for the same reason. It is read under a photo too, so it is
-    /// there when the photo goes.
-    @State private var loaded: (domain: String, icon: UIImage)?
+    /// The company's picture as it was read from disk, with its domain, for the same reason. It is read under a photo
+    /// too, so it is there when the photo goes.
+    @State private var loaded: (domain: String, logo: UIImage?, icon: UIImage?)?
 
     private var photo: UIImage? {
         guard let photos, photos.access.canRead else { return nil }
@@ -50,17 +54,18 @@ struct AvatarView: View {
 
     private var domain: String? { isRecipient || verdict == .pass ? sender.domain : nil }
 
-    private var icon: UIImage? {
+    private var company: (logo: UIImage?, icon: UIImage?)? {
         guard let domain else { return nil }
-        return loaded?.domain == domain ? loaded?.icon : icons?.iconInMemory(for: domain)
+        if let loaded, loaded.domain == domain { return (loaded.logo, loaded.icon) }
+        return (icons?.logoInMemory(for: domain), icons?.iconInMemory(for: domain))
     }
 
     var body: some View {
-        let picture = AvatarPicture(photo: photo, icon: icon)
+        let company = company, picture = AvatarPicture(photo: photo, logo: company?.logo, icon: company?.icon)
         Group {
             switch picture {
             case .photo(let photo): photoCircle(photo)
-            case .icon(let icon): iconCircle(icon)
+            case .logo(let picture), .icon(let picture): companyCircle(picture)
             case .initials: initialsCircle
             }
         }
@@ -74,18 +79,23 @@ struct AvatarView: View {
             guard !Task.isCancelled else { return }
             found = photo.map { (address, $0) }
         }
-        // Looks again when the row shows another sender, or an icon lands on disk or goes.
+        // Looks again when the row shows another sender, or a logo or icon lands on disk or goes.
         .task(id: "\(domain ?? "") \(icons?.version ?? 0)") {
             let domain = domain
-            let icon = if let domain { await icons?.icon(for: domain) } else { UIImage?.none }
+            var logo: UIImage?, icon: UIImage?
+            if let domain, let icons {
+                logo = await icons.logo(for: domain)
+                if logo == nil { icon = await icons.icon(for: domain) }
+            }
             guard !Task.isCancelled else { return }
-            loaded = if let domain, let icon { (domain, icon) } else { nil }
+            loaded = if let domain, logo != nil || icon != nil { (domain, logo, icon) } else { nil }
         }
     }
 
     private static func id(of picture: AvatarPicture) -> String {
         switch picture {
         case .photo: photoID
+        case .logo: logoID
         case .icon: iconID
         case .initials: id
         }
@@ -100,11 +110,11 @@ struct AvatarView: View {
     }
 
     /// White in both appearances, since sites draw their icons for a light page. The edge keeps a white icon's circle
-    /// in view on a white row.
-    private func iconCircle(_ icon: UIImage) -> some View {
+    /// in view on a white row. A logo is square, so it fills the circle.
+    private func companyCircle(_ picture: UIImage) -> some View {
         Circle()
             .fill(.white)
-            .overlay { Image(uiImage: icon).resizable().scaledToFit() }
+            .overlay { Image(uiImage: picture).resizable().scaledToFit() }
             .clipShape(Circle())
             .overlay { Circle().strokeBorder(.black.opacity(0.12), lineWidth: 0.5) }
     }

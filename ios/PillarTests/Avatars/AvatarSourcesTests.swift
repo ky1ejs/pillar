@@ -6,8 +6,8 @@ import Testing
 import UIKit
 @testable import Pillar
 
-/// Which of its three pictures an avatar shows, and when it changes on screen: a contact's photo (decision 0108), then
-/// the domain's icon (decision 0106), then initials.
+/// Which of its pictures an avatar shows, and when it changes on screen: a contact's photo (decision 0108), then the logo
+/// the company publishes (decision 0135), then the domain's icon (decision 0106), then initials.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 final class AvatarSourcesTests {
@@ -20,7 +20,14 @@ final class AvatarSourcesTests {
     private static let sky = Color(hex: 0x00C8E6)
 
     private let folder = FileManager.default.temporaryDirectory.appending(path: "AvatarSources-\(UUID().uuidString)")
-    private let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
+    private static let logo = Color(TestLogo.color)
+    private let sites = RecordingSites { url in
+        .image(url.path() == "/logo.svg" ? TestLogo.square : TestIcon.png(180, 180))
+    }
+
+    private struct Records: CompanyLogoRecords {
+        func logoURL(for mainDomain: String) async throws -> URL? { URL(string: "https://\(mainDomain)/logo.svg") }
+    }
 
     deinit { try? FileManager.default.removeItem(at: folder) }
 
@@ -111,6 +118,83 @@ final class AvatarSourcesTests {
         let failed = try #require(after.bounds(initials), "No initials beside the message that didn't")
         #expect(passed.maxY <= failed.minY, "The icon \(passed) isn't beside the first message, above \(failed)")
         #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
+    }
+
+    // MARK: The company's logo
+
+    /// A row on screen, its company's icon on the phone. The logo takes the icon's place as it lands, a photo takes the
+    /// logo's, and it comes back when the photo goes. It fills the circle and is cropped to it.
+    @Test func theLogoComesBeforeTheIconAndAfterThePhoto() async throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [message("m", from: Self.ada, .pass)]))
+        try await open(store, icons(store))
+        let icons = icons(store, records: Records())
+        let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
+        let initials = InitialsAvatar(sender: Self.ada).color
+        let screen = try Screen(
+            InboxRow(thread: thread(from: Self.ada, .pass)).padding(40)
+                .environment(\.contactPhotos, photos).environment(\.domainIcons, icons),
+            colors: ["logo": Self.logo, "icon": Self.icon, "initials": initials, "photo": Self.green])
+        defer { screen.close() }
+        let every = [Self.logo, Self.icon, Self.green, initials]
+        func expect(_ color: Color, _ when: String) async throws -> Pixels {
+            let image = try await screen.shot(when) { $0.count(color) > 500 }
+            for other in every where other != color { #expect(image.count(other) == 0, "\(when): \(screen.seen(image))") }
+            return image
+        }
+        try await contacts.waitForReads(1)
+        _ = try await expect(Self.icon, "Before the logo")
+        contacts.answer(nil)
+
+        try await open(store, icons)
+        let shown = try await expect(Self.logo, "Once the logo landed")
+        Attachment.record(try #require(shown.image.pngData()), named: "row-company-logo.png")
+        // A square of 40 points has 1,600, and a circle in it 1,257, less the thin edge.
+        let circle = try #require(shown.bounds(Self.logo)), count = shown.count(Self.logo)
+        #expect((37...40).contains(circle.width) && (37...40).contains(circle.height), "\(circle)")
+        #expect((1_050...1_260).contains(count), "\(count) pixels aren't a full circle's")
+
+        photos.drop()
+        try await contacts.waitForReads(2)
+        contacts.answer(try Self.picture)
+        _ = try await expect(Self.green, "Once the photo is found")
+        photos.drop()
+        try await contacts.waitForReads(3)
+        contacts.answer(nil)
+        _ = try await expect(Self.logo, "Once the photo is gone")
+        #expect(sites.urls == ["https://example.com/apple-touch-icon.png", "https://example.com/logo.svg"])
+    }
+
+    /// Rows below a company whose logo is on the phone, as `aSenderNeverOpenedShowsItsMainDomainsIcon` has them.
+    @Test(arguments: [
+        ("cleo@example.com", DMARCVerdict.pass, true), ("cleo@mail.example.com", .pass, true),
+        ("cleo@example.com", .notPass, false), ("cleo@example.com", .unknown, false),
+        ("cleo@relay.example.com", .pass, false), ("cleo@a.relay.example.com", .pass, false),
+        ("cleo@example.net", .pass, false),
+    ])
+    func onlyVerifiedMailFromTheCompanyShowsItsLogo(address: String, verdict: DMARCVerdict, showsLogo: Bool) async throws {
+        let store = try MailStore.inMemory()
+        try store.apply(SyncBatch(messages: [message("m", from: Self.ada, .pass)]))
+        let icons = icons(store, shared: SharedMailboxDomains(text: "relay.example.com"), records: Records())
+        try await open(store, icons)
+        #expect(await icons.logo(for: "example.com") != nil)
+        let cleo = EmailAddress(name: "Cleo Marsh", address: address)
+        let initials = InitialsAvatar(sender: cleo).color
+        let screen = try Screen(
+            InboxRow(thread: thread(from: cleo, verdict)).padding(40).environment(\.domainIcons, icons),
+            colors: ["logo": Self.logo, "initials": initials])
+        defer { screen.close() }
+        var row = try await screen.shot(showsLogo ? "The logo" : "The initials") {
+            $0.count(showsLogo ? Self.logo : initials) > 500
+        }
+        if !showsLogo {
+            // As in `aSenderNeverOpenedShowsItsMainDomainsIcon`.
+            try await Task.sleep(for: .milliseconds(500))
+            row = try screen.draw()
+        }
+        #expect((row.count(Self.logo) > 500) == showsLogo, "\(screen.seen(row))")
+        #expect((row.count(initials) > 500) == !showsLogo, "\(screen.seen(row))")
+        #expect(sites.urls == ["https://example.com/logo.svg"], "The row asked a site")
     }
 
     // MARK: The main domain's icon
@@ -266,8 +350,11 @@ final class AvatarSourcesTests {
         }
     }
 
-    private func icons(_ store: MailStore, shared: SharedMailboxDomains? = .bundled) -> DomainIcons {
+    private func icons(
+        _ store: MailStore, shared: SharedMailboxDomains? = .bundled, records: Records? = nil
+    ) -> DomainIcons {
         DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+                    logoRecords: records,
                     folder: folder, sharedMailboxes: shared, isOnline: { true })
     }
 
@@ -276,10 +363,15 @@ final class AvatarSourcesTests {
         let store = try MailStore.inMemory()
         try store.apply(SyncBatch(messages: [message("m", from: Self.ada, .pass)]))
         let icons = icons(store, shared: shared)
-        icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
-        try await waitForIcon(icons)
+        try await open(store, icons)
         try #require(await icons.icon(for: "example.com") != nil, "The icon on disk can't be read")
         return icons
+    }
+
+    /// Opens the message `m`, and waits for a picture of its company to land.
+    private func open(_ store: MailStore, _ icons: DomainIcons) async throws {
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
+        try await waitForIcon(icons)
     }
 
     /// Until an icon is on disk. Its decode runs at a low priority, so a busy machine can hold it up for seconds.
@@ -301,6 +393,76 @@ final class AvatarSourcesTests {
             avatarSender: sender)
         thread.avatarVerdict = verdict
         return thread
+    }
+}
+
+/// Decision 0135 on the fake-data mode's Gmail, sites and logo records. In `MailModelTests`, which runs alone, since this
+/// switches the fake's one mode for the whole process.
+extension MailModelTests {
+    /// A company that publishes a logo shows it once its verified mail is opened: in the thread, in the inbox and in a
+    /// search. Mail that says it is from there and failed the check keeps its initials, opened or not.
+    @Test func aCompanysPublishedLogoShows() async throws {
+        defer { FakeGmailServer.serve(.offline) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "CompanyLogo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // As `makeMail` calls it for the fake-data mode, but for the folder.
+        let mail = AppEnvironment.mail(
+            storeURL: folder.appending(path: "Mail.sqlite"),
+            client: GmailClient(
+                tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.companyLogo)),
+            accountID: { "sam" },
+            attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
+            iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: [])), logoRecords: FakeCompanyLogos(),
+            isOnline: { true })
+        await mail.refresh()
+        let auth = AuthModel(setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)),
+                             secrets: InMemorySecretStore(), onSignOut: {})
+
+        // The square behind the company's drawing, which reaches the circle's top and sides.
+        let logo = Color(hex: 0x123C69)
+        let company = InitialsAvatar(sender: EmailAddress(name: "Tidewell Kettles", address: "hello@news.tidewell.example")).color
+        let forger = InitialsAvatar(sender: EmailAddress(name: "Tidewell Prizes", address: "prizes@tidewell.example")).color
+        try #require(company != forger)
+        #expect(AvatarView.logoID == "sender-company-logo")
+        func shot(_ name: String, _ view: some View, until accept: (Pixels) -> Bool) async throws -> Pixels {
+            let screen = try Screen(view.environment(\.scenePhase, .active))
+            defer { screen.close() }
+            let pixels = try await screen.shot(name, until: accept)
+            Attachment.record(try #require(pixels.image.pngData()), named: "company-logo-\(name).png")
+            return pixels
+        }
+        func thread(_ id: String) -> some View {
+            NavigationStack { ThreadView(model: mail.thread(for: ThreadRoute(threadID: id))) }
+                .environment(\.domainIcons, mail.domainIcons)
+        }
+        /// The logo once, as wide as an avatar.
+        func expectOneLogo(_ pixels: Pixels, _ place: Comment) throws {
+            let found = pixels.bounds(logo)
+            let box = try #require(found, place)
+            #expect((37...40).contains(box.width) && box.height <= 40, "\(place): \(box)")
+        }
+
+        let before = try await shot("before", MainView(auth: auth, mail: mail)) { $0.count(company) > 500 && $0.count(forger) > 500 }
+        #expect(before.count(logo) == 0 && before.count(company) > 500 && before.count(forger) > 500)
+
+        let forged = try await shot("forged", thread("t-tidewell-forged")) { $0.count(forger) > 500 }
+        #expect(forged.count(logo) == 0 && forged.count(forger) > 500)
+        #expect(await mail.domainIcons?.logo(for: "tidewell.example") == nil, "The forged mail asked for the logo")
+
+        try expectOneLogo(await shot("thread", thread("t-tidewell")) { $0.count(logo) > 300 }, "The thread")
+        let inbox = try await shot("inbox", MainView(auth: auth, mail: mail)) { $0.count(logo) > 300 && $0.count(forger) > 500 }
+        try expectOneLogo(inbox, "The inbox")
+        // Other senders in the inbox can have the colour of its initials too.
+        #expect(inbox.count(company) <= before.count(company) - 500, "The row still shows its initials")
+        #expect(inbox.count(forger) > 500, "The forged mail's row lost its initials")
+        let again = try await shot("forged-again", thread("t-tidewell-forged")) { $0.count(forger) > 500 }
+        #expect(again.count(logo) == 0 && again.count(forger) > 500)
+
+        mail.search.text = "copper"
+        let search = try await shot("search", MainView(auth: auth, mail: mail)) { $0.count(logo) > 300 && $0.count(forger) == 0 }
+        try expectOneLogo(search, "The search")
+        #expect(search.count(forger) == 0, "The search shows the inbox")
     }
 }
 
