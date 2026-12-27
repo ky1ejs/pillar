@@ -185,6 +185,45 @@ class SigningTest < Minitest::Test
                  PillarSigning.renew_lanes(items)
   end
 
+  def test_the_failure_passes_on_a_window_that_is_not_the_default
+    write_mac_items(installer_days: 20, profile_days: 100)
+    items = PillarSigning.items(@root)
+    assert_equal "`bundle exec fastlane renew_signing days:60`, then `bundle exec fastlane renew_mac_signing days:60`",
+                 PillarSigning.renew_lanes(items, 60)
+    assert_equal "`bundle exec fastlane renew_signing days:0`", PillarSigning.renew_lanes(items.reject(&:mac), 0)
+    assert_equal "`bundle exec fastlane renew_signing`", PillarSigning.renew_lanes(items.reject(&:mac), 30)
+  end
+
+  def test_the_mac_lanes_name_renew_signing_with_the_window_they_ran_with
+    write_cert("DIST", "dist", NOW + (45 * DAY))
+    assert_includes PillarSigning.distribution_problem(@root, 60, now: NOW), "`bundle exec fastlane renew_signing days:60`"
+    write_cert("DIST2", "dist", NOW + (10 * DAY))
+    assert_includes PillarSigning.distribution_problem(@root, 30, now: NOW), "`bundle exec fastlane renew_signing` first"
+  end
+
+  def test_the_check_passes_its_window_to_the_lanes_it_names
+    assert_match(/PillarSigning\.renew_lanes\(expiring, days\)/, lane_body_in_platform("check_signing_expiry"))
+  end
+
+  def test_name_taken_is_sighs_message
+    assert PillarSigning.name_taken?("The name 'match AppStore dev.kylejs.pillar' is already taken, and fail_on_name_taken is true")
+    refute PillarSigning.name_taken?("maximum number of certificates")
+  end
+
+  # renew_signing may not make a timestamped profile (sigh's answer to a taken name, which scripts/testflight never
+  # selects): it stops, and says what to delete.
+  def test_renew_signing_stops_when_the_profile_name_is_taken
+    assert_match(/fail_on_name_taken: true/, fastfile[/^def ios_renew_match.*?^end$/m])
+    assert_match(/force: true/, fastfile[/^def ios_renew_match.*?^end$/m])
+    assert_includes lane_body_in_platform("renew_signing"), "ios_renew_match"
+    refute_match(/^\s*match\(/, lane_body_in_platform("renew_signing"))
+    message = fastfile[/^def ios_renew_match.*?^end$/m]
+    assert_includes message, "delete that profile"
+    assert_includes message, "match AppStore \#{APP_ID}"
+    assert_includes message, "renew_signing"
+    assert_includes message, "new certificate"
+  end
+
   # The Fastfile can't run here, so these read it: what must hold for the Mac lanes whatever match does.
   def fastfile
     File.read(File.expand_path("../Fastfile", __dir__))
@@ -192,6 +231,11 @@ class SigningTest < Minitest::Test
 
   def lane_body(name)
     fastfile[/^lane :#{name} do.*?^end$/m] || flunk("lane #{name} not found")
+  end
+
+  # A lane inside `platform :ios do`, indented two spaces.
+  def lane_body_in_platform(name)
+    fastfile[/^  lane :#{name} do.*?^  end$/m] || flunk("lane #{name} not found")
   end
 
   def test_the_mac_lanes_are_owner_only_and_check_the_shared_certificate_first
