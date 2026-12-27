@@ -1,0 +1,78 @@
+name: UI tests
+
+# Runs the whole UI suite on a pull request into main that carries the `main-fix` or the `ui-tests` label, so a revert,
+# or a change to the UI tests, is proven before it merges (decision 0138). Pull requests' own CI runs no UI tests;
+# ci.yml's `ui-tests` job runs them on main (decision 0137). AGENTS.md says when this file may be edited.
+#
+# Which event starts the suite:
+# - `labeled`: only the label just added (github.event.label) counts, so adding some other label to a pull request
+#   that already has `ui-tests` doesn't run the suite again.
+# - `opened`, `synchronize` and `reopened`: the pull request's current labels count, so a push to a labelled pull
+#   request runs the suite on its new head.
+# Any other run skips both jobs as a whole, so it takes no runner.
+#
+# No job here has the name of a required check, so nothing this skips can stand in for one. The UI job is named
+# `ui-tests`, as on main, since the loops' merge gate matches a check failing on main to the pull request's by name.
+
+on:
+  pull_request:
+    branches: [ main ]
+    # A types list replaces the defaults (opened, synchronize, reopened), so it names them too.
+    types: [ opened, synchronize, reopened, labeled ]
+
+# Read-only: this runs a pull request's own code.
+permissions:
+  contents: read
+
+# A run that starts the suite takes the pull request's group and cancels the one running there, so a newer push, or a
+# second of the two labels, cancels the older UI run. Any other run, which skips both jobs, gets a group of its own (its
+# run ID), so adding an unrelated label can't cancel a running suite. The condition is the runner job's below.
+concurrency:
+  group: ${{ ((github.event.action == 'labeled' && (github.event.label.name == 'main-fix' || github.event.label.name == 'ui-tests')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'main-fix') || contains(github.event.pull_request.labels.*.name, 'ui-tests')))) && format('ui-tests-pr-{0}', github.event.pull_request.number) || format('ui-tests-run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  # Where the UI job runs: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
+  # This workflow is triggered by pull_request only, as mac-runner.yml's header requires.
+  runner:
+    if: ${{ (github.event.action == 'labeled' && (github.event.label.name == 'main-fix' || github.event.label.name == 'ui-tests')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'main-fix') || contains(github.event.pull_request.labels.*.name, 'ui-tests'))) }}
+    uses: ./.github/workflows/mac-runner.yml
+    permissions:
+      contents: read
+
+  # ci.yml's ui-tests job, step for step, on a labelled pull request. It needs runner, so it is skipped whenever
+  # runner is skipped, and when runner failed.
+  ui-tests:
+    needs: runner
+    if: ${{ needs.runner.result == 'success' }}
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    # ci.yml's ui-tests limit: the 107 UI tests took a median 20.7 minutes on the Mac Studio (PILLAR-D122), plus the
+    # build for testing and the boot.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
+      - name: Select Xcode
+        if: needs.runner.outputs.studio != 'true'
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
+          xcodebuild -version
+      # test-ios's build cache, with its key, restore keys and paths (a different path list is a different cache).
+      # Only restored: ci.yml's test-ios saves it.
+      - name: Restore the build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
+          restore-keys: |
+            test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-
+          path: |
+            ios/build/DerivedData
+            !ios/build/DerivedData/Logs
+            !ios/build/DerivedData/Index.noindex
+            ios/build/LaunchCheck/DerivedData
+            !ios/build/LaunchCheck/DerivedData/Logs
+            !ios/build/LaunchCheck/DerivedData/Index.noindex
+      - name: Run the UI tests
+        run: scripts/test-ios --ui-only
