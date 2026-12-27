@@ -1101,11 +1101,11 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// The least time between two requests to one host for its icon, and between two walks up from one domain, when the
+    /// The least time between two requests to one host for its icon, and between two walks for one domain, when the
     /// first got no answer (decisions 0106 and 0109).
     private static let iconRetryInterval: TimeInterval = 24 * 60 * 60
 
-    /// Whether a walk up from the opened `domain` may look for its icon at `date`. If so, notes it, so no other open
+    /// Whether a walk for the opened `domain` may look for its icon at `date`. If so, notes it, so no other open
     /// starts one too, and none does within a day. Once `recordIconResult` keeps what a walk found, none ever does.
     /// False for a domain not recorded as opened, as every one is after sign-out, and in the memory store that stands
     /// in for one that couldn't be opened, since that forgets the answer at the next launch.
@@ -1130,9 +1130,10 @@ public final class MailStore: Sendable {
             let asked = try Row.fetchOne(
                 db, sql: "SELECT askedAt, result FROM \(Schema.Table.iconHost) WHERE host = ?", arguments: [host])
             if let asked {
-                if let result = (asked["result"] as String?).flatMap(DomainIconResult.init) { return .answered(result) }
+                let result = (asked["result"] as String?).flatMap(DomainIconResult.init)
+                if let result, result != .notFound { return .answered(result) }
                 let dayBefore = date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970
-                if asked["askedAt"] as Int64 > dayBefore { return .refused }
+                if asked["askedAt"] as Int64 > dayBefore { return result == .notFound ? .notFound : .refused }
             }
             try db.execute(sql: """
                 INSERT OR REPLACE INTO \(Schema.Table.iconHost) (host, askedAt)
@@ -1167,12 +1168,20 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// The host whose icon stands for `domain`: the one a walk up from it ended at. Nil if there is none, or not yet.
+    /// The host the walk for `domain` ended at, whose icon stands for it. Nil if there is none, or not yet.
     public func iconHost(for domain: String) throws -> String? {
         try reader.read { db in
             try String.fetchOne(
                 db, sql: "SELECT iconHost FROM \(Schema.Table.openedDomain) WHERE domain = ?", arguments: [domain])
         }
+    }
+
+    /// Whether `host` answered with an icon, for whichever domain it was asked.
+    public func hasIcon(host: String) throws -> Bool {
+        try reader.read { db in
+            try String.fetchOne(
+                db, sql: "SELECT result FROM \(Schema.Table.iconHost) WHERE host = ?", arguments: [host])
+        } == DomainIconResult.icon.rawValue
     }
 
     /// Deletes the account's mail, opened domains, outbox, history id and unfinished full sync progress, as on sign-out.

@@ -78,17 +78,24 @@ final class AvatarTests: XCTestCase {
         attach(app, named: "domain-icon-search")
     }
 
-    /// Mail from a company's subdomain, which has no icon of its own, shows the main domain's once opened, in the thread
-    /// and on its row (decision 0109).
+    /// Mail from a company's subdomain shows the main domain's icon once opened, in the thread and on its row, and so does
+    /// the row of verified mail from another subdomain that was never opened (decision 0131).
     @MainActor
     func testACompanysSubdomainShowsTheMainDomainsIcon() {
         let app = SharedApp.start(auth: "signed-in", gmail: "company-subdomain")
         let row = app.descendants(matching: .any)["inbox-row-t-fernway"]
         XCTAssertTrue(row.appears(within: 15), "The subdomain's mail didn't appear")
-        XCTAssertEqual(avatars("sender-domain-icon", in: row).count, 0, "The icon shows before the mail is opened")
+        let other = app.descendants(matching: .any)["inbox-row-t-fernway-orders"]
+        XCTAssertTrue(other.appears(within: 5), "The other subdomain's mail didn't appear")
+        for row in [row, other] {
+            XCTAssertEqual(avatars("sender-domain-icon", in: row).count, 0, "The icon shows before any mail is opened")
+        }
+        attach(app, named: "domain-icon-subdomain-before")
         openAndGoBack("t-fernway", avatar: "sender-domain-icon", in: app)
         XCTAssertTrue(avatars("sender-domain-icon", in: row).firstMatch.appears(within: 10), "The row shows no icon")
         XCTAssertEqual(avatars("sender-avatar", in: row).count, 0)
+        XCTAssertTrue(
+            avatars("sender-domain-icon", in: other).firstMatch.appears(within: 10), "The unopened row shows no icon")
         attach(app, named: "domain-icon-subdomain-inbox")
     }
 

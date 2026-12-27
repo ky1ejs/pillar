@@ -100,6 +100,33 @@ final class AvatarSourcesTests {
         #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
     }
 
+    // MARK: The main domain's icon
+
+    /// Rows on screen from senders whose mail was never opened, below a company whose icon is on the phone. A verified one
+    /// comes to show it by its own lookup. No other verdict does, nor does a shared mailbox's domain below the company's.
+    /// No site is asked (decision 0131).
+    @Test(arguments: [
+        ("cleo@mail.example.com", DMARCVerdict.pass, true),
+        ("cleo@mail.example.com", .notPass, false), ("cleo@mail.example.com", .unknown, false),
+        ("cleo@relay.example.com", .pass, false), ("cleo@a.relay.example.com", .pass, false),
+    ])
+    func aSenderNeverOpenedShowsItsMainDomainsIcon(
+        address: String, verdict: DMARCVerdict, showsIcon: Bool
+    ) async throws {
+        let icons = try await iconsOnDisk(shared: SharedMailboxDomains(text: "relay.example.com"))
+        let cleo = EmailAddress(name: "Cleo Marsh", address: address)
+        let screen = try Screen(
+            InboxRow(thread: thread(from: cleo, verdict)).padding(40).environment(\.domainIcons, icons))
+        defer { screen.close() }
+        let initials = InitialsAvatar(sender: cleo).color
+        // Longer than a lookup takes.
+        if !showsIcon { try await Task.sleep(for: .milliseconds(500)) }
+        let row = try await screen.shot { $0.count(showsIcon ? Self.icon : initials) > 500 }
+        #expect((row.count(Self.icon) > 500) == showsIcon)
+        #expect((row.count(initials) > 500) == !showsIcon)
+        #expect(sites.urls == ["https://example.com/apple-touch-icon.png"], "The row asked a site")
+    }
+
     // MARK: Reuse
 
     /// One row comes to show other senders while pictures are shown or on their way. In no frame does a sender have a
@@ -175,16 +202,16 @@ final class AvatarSourcesTests {
         }
     }
 
-    private func icons(_ store: MailStore) -> DomainIcons {
+    private func icons(_ store: MailStore, shared: SharedMailboxDomains? = .bundled) -> DomainIcons {
         DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
-                    folder: folder, isOnline: { true })
+                    folder: folder, sharedMailboxes: shared, isOnline: { true })
     }
 
     /// The icon of `example.com` is on disk and in memory, as after an open of its mail.
-    private func iconsOnDisk() async throws -> DomainIcons {
+    private func iconsOnDisk(shared: SharedMailboxDomains? = .bundled) async throws -> DomainIcons {
         let store = try MailStore.inMemory()
         try store.apply(SyncBatch(messages: [message("m", from: Self.ada, .pass)]))
-        let icons = icons(store)
+        let icons = icons(store, shared: shared)
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
         for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
         try #require(await icons.icon(for: "example.com") != nil, "The icon never came")

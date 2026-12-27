@@ -179,9 +179,9 @@ struct ThreadAvatarTests {
         #expect(try bounds(of: iconColor, in: opened) == nil, "The thread shows the company's icon")
     }
 
-    /// Mail from a company's subdomain that has no site of its own (decision 0109): the opened thread shows the main
-    /// domain's icon beside the message that passed and initials beside the one that didn't, and so do their rows. A
-    /// verified sender at another subdomain, whose mail wasn't opened, keeps initials.
+    /// Mail from a company's subdomain (decision 0131): the opened thread shows the main domain's icon beside the message
+    /// that passed and initials beside the one that didn't, and so do their rows. So do the rows of senders at another
+    /// subdomain, whose mail wasn't opened, with no request.
     @Test func aSubdomainsMailShowsItsMainDomainsIcon() async throws {
         let store = try MailStore.inMemory()
         let folder = FileManager.default.temporaryDirectory.appending(path: "SubdomainIcon-\(UUID().uuidString)")
@@ -189,6 +189,7 @@ struct ThreadAvatarTests {
         let shop = EmailAddress(name: "Ada Shop", address: "hello@news.shop.example")
         let forger = EmailAddress(name: "Bruno Shop", address: "hello@news.shop.example")
         let other = EmailAddress(name: "Cleo Shop", address: "hello@mail.shop.example")
+        let unverified: [(id: String, verdict: DMARCVerdict)] = [("other-forged", .notPass), ("other-unknown", .unknown)]
         func stored(_ id: String, _ thread: String, from: EmailAddress, _ verdict: DMARCVerdict, at seconds: Double) -> Message {
             Message(id: id, threadID: thread, internalDate: Date(timeIntervalSince1970: 1_797_000_000 + seconds),
                     labelIDs: [PillarStore.Label.inboxID], snippet: "",
@@ -198,7 +199,7 @@ struct ThreadAvatarTests {
             stored("m0", "t", from: shop, .pass, at: 0), stored("m1", "t", from: forger, .notPass, at: 1),
             stored("m2", "passed", from: shop, .pass, at: 2), stored("m3", "forged", from: forger, .notPass, at: 3),
             stored("m4", "other", from: other, .pass, at: 4),
-        ]))
+        ] + unverified.map { stored($0.id, $0.id, from: other, $0.verdict, at: 5) }))
         let sites = RecordingSites { url in
             guard url.host() == "shop.example" else { throw URLError(.cannotFindHost) }
             return .image(TestIcon.png(180, 180))
@@ -214,7 +215,7 @@ struct ThreadAvatarTests {
         let icon = try #require(try bounds(of: iconColor, in: opened), "The thread never showed the icon")
         let initials = try #require(try bounds(of: InitialsAvatar(sender: forger).color, in: opened))
         #expect(icon.maxY <= initials.minY, "The icon \(icon) isn't beside the first message, above \(initials)")
-        #expect(sites.urls == ["https://news.shop.example/apple-touch-icon.png", "https://shop.example/apple-touch-icon.png"])
+        #expect(sites.urls == ["https://shop.example/apple-touch-icon.png"])
 
         func rowShowsIcon(_ id: String) throws -> Bool {
             let thread = try #require(try store.threadRows(ids: [id]).first)
@@ -224,9 +225,11 @@ struct ThreadAvatarTests {
         }
         #expect(try rowShowsIcon("passed"))
         #expect(try !rowShowsIcon("forged"))
-        #expect(await icons.icon(for: "mail.shop.example") == nil)
-        #expect(try !rowShowsIcon("other"), "The icon shows before the sender's mail was opened")
-        #expect(sites.requests.count == 2)
+        // As the row's own lookup does, so the icon is in memory for the renderer, which draws one frame.
+        #expect(await icons.icon(for: "mail.shop.example") != nil)
+        #expect(try rowShowsIcon("other"), "The sender whose mail wasn't opened shows no icon")
+        for (id, _) in unverified { #expect(try !rowShowsIcon(id), "\(id)") }
+        #expect(sites.requests.count == 1)
     }
 
     /// `ThreadView` in a window, as the app shows it.
