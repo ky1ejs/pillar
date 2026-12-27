@@ -1009,13 +1009,44 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// The messages inbox threads show that were stored before the app read Gmail's DMARC result, newest first, at
+    /// most `limit`, from the one after `last` on (decision 0132). Through GRDB's async `read`, so call it at
+    /// `.userInitiated` (decision 0065).
+    public func inboxMessagesWithoutVerdict(
+        after last: MessageWithoutVerdict?, limit: Int
+    ) async throws -> [MessageWithoutVerdict] {
+        try await reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT m.id, m.fromName, m.fromAddress, m.internalDate FROM \(Schema.Table.thread) t
+                JOIN \(Schema.Table.message) m ON m.threadId = t.id
+                WHERE t.isInInbox = 1 AND m.dmarcVerdict IS NULL AND (m.internalDate, m.id) < (?, ?)
+                  AND \(ThreadSummary.shownMessageCondition(alias: "m"))
+                ORDER BY m.internalDate DESC, m.id DESC LIMIT ?
+                """, arguments: [last?.internalDate ?? .max, last?.id ?? ""]
+                    + StatementArguments(ThreadSummary.hiddenLabelIDs) + [limit])
+                .map { row in
+                    MessageWithoutVerdict(
+                        id: row["id"], from: EmailAddress(name: row["fromName"], address: row["fromAddress"]),
+                        internalDate: row["internalDate"])
+                }
+        }
+    }
+
     /// Stores what Gmail's header said about message `messageID`, for mail stored before the app read it. Does nothing
     /// when the message is gone or a sync has stored its verdict meanwhile.
     public func storeVerdict(_ verdict: DMARCVerdict, messageID: String) throws {
+        try storeVerdicts([messageID: verdict])
+    }
+
+    /// Stores each message's verdict as `storeVerdict` does, in one transaction.
+    public func storeVerdicts(_ verdicts: [String: DMARCVerdict]) throws {
+        guard !verdicts.isEmpty else { return }
         try writer.write { db in
-            try db.execute(sql: """
-                UPDATE \(Schema.Table.message) SET dmarcVerdict = ? WHERE id = ? AND dmarcVerdict IS NULL
-                """, arguments: [verdict.rawValue, messageID])
+            for (messageID, verdict) in verdicts {
+                try db.execute(sql: """
+                    UPDATE \(Schema.Table.message) SET dmarcVerdict = ? WHERE id = ? AND dmarcVerdict IS NULL
+                    """, arguments: [verdict.rawValue, messageID])
+            }
         }
     }
 

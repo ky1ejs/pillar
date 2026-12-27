@@ -42,6 +42,14 @@ public enum DMARCVerdict: String, Sendable {
     case unknown
 }
 
+/// A stored message whose DMARC verdict was never read, with what reading it needs.
+public struct MessageWithoutVerdict: Sendable {
+    public let id: String
+    public let from: EmailAddress
+    /// Milliseconds since 1970: with `id`, the message's place in `MailStore.inboxMessagesWithoutVerdict`.
+    let internalDate: Int64
+}
+
 /// What a host answered when asked for its icon (decision 0106), or what the walk up from a sender's domain found
 /// (decision 0109). Kept until sign-out, so each host is asked once.
 public enum DomainIconResult: String, Sendable {

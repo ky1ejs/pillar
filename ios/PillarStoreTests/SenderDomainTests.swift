@@ -71,6 +71,34 @@ struct SenderDomainTests {
         #expect(try store.messagesWithoutVerdict(inThread: "t1").isEmpty)
     }
 
+    /// The verdicts the inbox owes, newest first and by id within one date, a page at a time, and without a trashed
+    /// message, an archived thread's or one that was read.
+    @Test func theInboxesOwedVerdictsComeInPagesNewestFirst() async throws {
+        try await atStorePriority {
+            let store = try MailStore.inMemory()
+            try store.apply(SyncBatch(messages: [
+                Fixtures.message("a", thread: "t1", minutes: 1, labels: [Label.inboxID]),
+                Fixtures.message("b", thread: "t2", minutes: 2, labels: [Label.inboxID]),
+                Fixtures.message("c", thread: "t2", minutes: 2, labels: []),
+                Fixtures.message("read", thread: "t2", minutes: 3, labels: [Label.inboxID]),
+                Fixtures.message("trashed", thread: "t2", minutes: 4, labels: [Label.trashID]),
+                Fixtures.message("archived", thread: "t3", minutes: 5, labels: []),
+            ]))
+            let writer = try #require(store.reader as? any DatabaseWriter)
+            try await writer.write { try $0.execute(sql: "UPDATE message SET dmarcVerdict = NULL WHERE id <> 'read'") }
+
+            let first = try await store.inboxMessagesWithoutVerdict(after: nil, limit: 2)
+            #expect(first.map(\.id) == ["c", "b"])
+            #expect(first.map(\.from.address) == ["ada@example.com", "ada@example.com"])
+            #expect(try await store.inboxMessagesWithoutVerdict(after: first.last, limit: 2).map(\.id) == ["a"])
+
+            try store.storeVerdicts(["a": .pass, "b": .notPass, "read": .notPass, "gone": .pass])
+            #expect(try await store.inboxMessagesWithoutVerdict(after: nil, limit: 9).map(\.id) == ["c"])
+            let read = try await store.reader.read { try MailStore.fetchThreadMessages("t2", $0) }
+            #expect(read.first { $0.id == "read" }?.dmarcVerdict == .unknown, "A verdict that was read is kept")
+        }
+    }
+
     @Test func anOpenedDomainIsKeptOnceWithItsFirstDate() throws {
         let store = try MailStore.inMemory()
         try store.apply(SyncBatch(messages: [message("m1"), message("m2")]))
