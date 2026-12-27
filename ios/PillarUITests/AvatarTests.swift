@@ -201,35 +201,6 @@ final class AvatarTests: XCTestCase {
         return last
     }
 
-    /// A company that publishes a logo shows it once its verified mail is opened, in the thread, in the inbox and in a
-    /// search (decision 0135). Mail that says it is from there and failed the check keeps its initials.
-    @MainActor
-    func testACompanysPublishedLogoShows() {
-        let app = SharedApp.start(auth: "signed-in", gmail: "company-logo")
-        let row = app.descendants(matching: .any)["inbox-row-t-tidewell"]
-        let forged = app.descendants(matching: .any)["inbox-row-t-tidewell-forged"]
-        XCTAssertTrue(row.appears(within: 15), "The company's mail didn't appear")
-        XCTAssertTrue(forged.appears(within: 5), "The forged mail didn't appear")
-        openAndGoBack("t-tidewell", avatar: "sender-company-logo", in: app)
-        let logo = avatars("sender-company-logo", in: row).firstMatch
-        XCTAssertTrue(logo.appears(within: 10), "The row shows no logo")
-        XCTAssertEqual(logo.frame.width, 40, accuracy: 0.5)
-        XCTAssertEqual(avatars("sender-domain-icon", in: row).count + avatars("sender-avatar", in: row).count, 0)
-        openAndGoBack("t-tidewell-forged", avatar: "sender-avatar", in: app)
-        XCTAssertEqual(avatars("sender-avatar", in: forged).count, 1)
-        XCTAssertEqual(avatars("sender-company-logo", in: forged).count, 0)
-        attach(app, named: "company-logo-inbox")
-
-        let field = app.searchFields.firstMatch
-        if !field.exists { app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch.tap() }
-        XCTAssertTrue(field.appears(within: 5), "No native search field")
-        field.tap()
-        field.typeText("copper")
-        let result = app.descendants(matching: .any)["search-row-t-tidewell"]
-        XCTAssertTrue(result.appears(within: 15), "The search found nothing")
-        XCTAssertTrue(avatars("sender-company-logo", in: result).firstMatch.appears(within: 5), "The result shows no logo")
-    }
-
     /// The newsletter's sender is a contact with a photo, but Contacts was never asked: its row shows the company's icon
     /// once its mail is opened. Allowing Contacts puts the photo in the icon's place, in the inbox, in the thread and in a
     /// search (decisions 0106 and 0108).
@@ -277,7 +248,7 @@ final class AvatarTests: XCTestCase {
         let avatar = avatars(id, in: thread).firstMatch
         XCTAssertTrue(avatar.appears(within: 10), "No \(id) in \(threadID)")
         XCTAssertEqual(avatar.frame.width, 40, accuracy: 0.5)
-        let shown = ["sender-company-logo", "sender-domain-icon", "sender-avatar", "sender-contact-photo"]
+        let shown = ["sender-domain-icon", "sender-avatar", "sender-contact-photo"]
             .reduce(0) { $0 + avatars($1, in: thread).count }
         XCTAssertEqual(shown, 1, "More than one avatar in \(threadID)")
         attach(app, named: "domain-icon-\(threadID)")

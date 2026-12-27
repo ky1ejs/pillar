@@ -47,14 +47,19 @@ So a script, a link, an image, a style, an animation, an event handler and every
 | Nesting | 32 |
 | Numbers in all paths and polygons, each `z` counted as one | 10,000 |
 | Characters in one number | 40 |
+| Lines one curve is drawn as | 128 |
 | Distance of a point from the drawing's corner | 100 times the drawing's side |
 | Time | 2 seconds, checked at every element and path command, and at every row of pixels each shape fills |
 
 The nine logos of PILLAR-D115 are at most 7.9 KB, which can't hold more than about 4,000 numbers.
 
-**Why the app fills shapes itself.** Nothing can stop the system while it fills a shape, and what a fill costs depends on the shape. One path of 6,000 numbers whose curves cross each other took it 25 seconds. With each curve split into 16 lines and no smoothing, nearly flat curves on top of each other still took it 3.8 seconds. So the app draws each curve as 16 lines and fills them itself, on a canvas of 480 by 480 pixels, which is then averaged down to 120 by 120. A pixel is filled if its centre is inside. For each row a shape spans, the app looks at each of its lines once and writes each pixel at most once, so no arrangement of the lines costs more, and the time is checked at every row. The drawings match the system's own smoothed fill, for both fill rules, but for slightly different shades at the edges.
+**Why the app fills shapes itself.** Nothing can stop the system while it fills a shape, and what a fill costs depends on the shape. One path of 6,000 numbers whose curves cross each other took it 25 seconds. With each curve split into 16 lines and no smoothing, nearly flat curves on top of each other still took it 3.8 seconds. So the app draws each curve as lines and fills them itself, on a canvas of 480 by 480 pixels, which is then averaged down to 120 by 120. A pixel is filled if its centre is inside. For each row a shape spans, the app looks at each of its lines once and writes each pixel at most once, so no arrangement of the lines costs more, and the time is checked at every row.
 
-**Measured cost.** The costliest allowed file found is one path of 10,000 numbers in tall quadratic curves under 1,998 rectangles, each over the whole drawing. It takes about 0.08 seconds and 18 MB (an optimised build on the Mac Studio, 2026-12-27), and at most 0.15 seconds at background priority. It came from 24 hand-made hostile files and a search over 400 random mixes of shapes. An ordinary logo takes about 1 millisecond. One file is read at a time, on the queue icons are decoded on, so a slow one holds up other pictures only.
+**Curves.** A curve gets as many lines as it needs to stay within a sixteenth of a drawing's pixel of them, worked out from how much it bends, and at most 128. A quarter of a circle needs more than that only if its radius is over about 25 times the drawing's side, and is still within a quarter of a pixel at the largest size the bounds allow.
+
+**How close the drawings are.** Compared with the system's own smoothed fill, the shades at the edges differ a little. No pixel was off by more than 63 of 255 in about 8,900 random shapes of lines and curves within half the drawing's side of it, nor by more than 49 for circles of any size. In about 1,300 whose curves reach 30 times the drawing's side, which no logo needs, the worst was 115.
+
+**Measured cost.** The costliest allowed file found is one path of 10,000 numbers in quadratic curves whose control points are far to the side, so that each is 128 lines, under 1,998 rectangles, each over the whole drawing. It takes about 0.16 seconds and 42 MB (an optimised build on the Mac Studio while it ran other work, 2026-12-27), and up to 0.31 seconds at background priority. It came from 25 hand-made hostile files and a search over 400 random mixes of shapes. An ordinary logo takes about 1 millisecond. One file is read at a time, on the queue icons are decoded on, so a slow one holds up other pictures only.
 
 **What is kept.** The 120 by 120 drawing, written as a PNG in the icons' folder, with 0106's file protection, backup exclusion, guard on late answers and removal at sign-out. No bytes of the file.
 

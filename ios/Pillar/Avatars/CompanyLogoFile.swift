@@ -18,10 +18,13 @@ struct CompanyLogoFile {
     /// The farthest a point may be from the drawing's corner, in its pixels.
     private static let reach = 100 * Double(canvasSide)
     /// Checked at every element and path command, and at every row of pixels each shape fills. The costliest file found
-    /// takes about 0.08 seconds (decision 0135).
+    /// takes about 0.16 seconds (decision 0135).
     static let timeLimit = Duration.seconds(2)
-    /// How many lines each curve is drawn as.
-    private static let curveLines = 16
+    /// How far a curve's lines may be from it, in the canvas's pixels: a sixteenth of one of the drawing's.
+    private static let curveError = 0.25
+    /// The most lines one curve is drawn as, which bounds the time to fill it. Only a curve far larger than the drawing
+    /// needs more for `curveError`.
+    private static let curveLineLimit = 128
     /// The shapes are filled this many times as large, each pixel wholly in or out. Scaling the whole down smooths the
     /// edges.
     private static let scale = 4
@@ -458,18 +461,21 @@ struct CompanyLogoFile {
 
         /// A curve with one or two control points, as lines between points along it.
         private mutating func addCurve(to end: CGPoint, by controls: [CGPoint]) {
-            guard let start = ends?.last else { return }
-            let points = [start] + controls + [end]
-            for step in 1..<curveLines {
-                let part = CGFloat(step) / CGFloat(curveLines)
-                // De Casteljau: between each point and the next, until one is left.
-                var between = points
-                while between.count > 1 {
-                    between = zip(between, between.dropFirst()).map {
-                        CGPoint(x: $0.x + ($1.x - $0.x) * part, y: $0.y + ($1.y - $0.y) * part)
-                    }
-                }
-                addLine(to: between[0])
+            guard let start = ends?.last, var first = controls.first, var second = controls.last else { return }
+            if controls.count == 1 {
+                // The same curve with two control points, each two thirds of the way to its only one.
+                first = CGPoint(x: (start.x + 2 * first.x) / 3, y: (start.y + 2 * first.y) / 3)
+                second = CGPoint(x: (end.x + 2 * second.x) / 3, y: (end.y + 2 * second.y) / 3)
+            }
+            // How much the curve bends. Drawn as `count` lines, it is at most 0.75 * bend / count² from them.
+            let bend = max(hypot(start.x - 2 * first.x + second.x, start.y - 2 * first.y + second.y),
+                           hypot(first.x - 2 * second.x + end.x, first.y - 2 * second.y + end.y))
+            let count = min(Int((0.75 * bend / curveError).squareRoot().rounded(.up)), curveLineLimit)
+            for step in stride(from: 1, to: count, by: 1) {
+                let part = Double(step) / Double(count), left = 1 - part
+                let (a, b, c, d) = (left * left * left, 3 * left * left * part, 3 * left * part * part, part * part * part)
+                addLine(to: CGPoint(x: a * start.x + b * first.x + c * second.x + d * end.x,
+                                    y: a * start.y + b * first.y + c * second.y + d * end.y))
             }
             addLine(to: end)
         }

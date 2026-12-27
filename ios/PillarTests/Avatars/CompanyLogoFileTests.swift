@@ -114,21 +114,65 @@ struct CompanyLogoFileTests {
         for count in 1...outlines.count {
             let shown = outlines.prefix(count)
             let d = shown.map { "M" + $0.map { "\($0.0) \($0.1)" }.joined(separator: " ") + "z" }.joined()
-            let image = try #require(Self.image(TestLogo.file("<path fill-rule='\(rule)' d='\(d)'/>")))
-            let pixels = try Self.pixels { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
-            let system = try Self.pixels { context in
-                context.translateBy(x: 0, y: 120)
-                context.scaleBy(x: 1.2, y: -1.2)
-                for outline in shown {
-                    context.addLines(between: outline.map { CGPoint(x: $0.0, y: $0.1) })
-                    context.closePath()
-                }
-                context.fillPath(using: rule == "evenodd" ? .evenOdd : .winding)
+            let path = CGMutablePath()
+            for outline in shown {
+                path.addLines(between: outline.map { CGPoint(x: $0.0, y: $0.1) })
+                path.closeSubpath()
             }
-            let differences = zip(pixels, system).map { abs(Int($0) - Int($1)) }
+            let differences = try Self.differences(d, path, rule: rule)
             #expect(differences.max() ?? 255 <= 64, "\(count) outlines")
             #expect(differences.filter { $0 > 32 }.count <= 40, "\(count) outlines")
         }
+    }
+
+    /// A curve is drawn as lines, short enough to look as smooth as the system's own, however large it is. No pixel may
+    /// be off by more than 64 of 255. With 16 lines for each curve, the ones here were off by 102 to 255.
+    @Test func aCurveIsAsSmoothAsTheSystemsOwn() throws {
+        func point(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x, y: y) }
+        let oval = CGMutablePath()
+        oval.move(to: point(0, 50))
+        oval.addCurve(to: point(100, 50), control1: point(0, -16.667), control2: point(100, -16.667))
+        oval.addCurve(to: point(0, 50), control1: point(100, 116.667), control2: point(0, 116.667))
+        let wave = CGMutablePath()
+        wave.move(to: point(0, 50))
+        wave.addCurve(to: point(100, 50), control1: point(50, -30), control2: point(50, 130))
+        wave.addLine(to: point(100, 100))
+        wave.addLine(to: point(0, 100))
+        let hill = CGMutablePath()
+        hill.move(to: point(-300, 400))
+        hill.addQuadCurve(to: point(400, 400), control: point(50, -360))
+        var shapes = [
+            ("oval", "M0 50C0 -16.667 100 -16.667 100 50C100 116.667 0 116.667 0 50z", oval),
+            ("wave", "M0 50C50 -30 50 130 100 50V100H0z", wave), ("hill", "M-300 400Q50 -360 400 400z", hill),
+        ]
+        // The upper half of a circle whose top edge crosses the drawing.
+        for radius in [300.0, 1_000] {
+            let y = 30 + radius, control = radius * 0.5522847498
+            let arc = CGMutablePath()
+            arc.move(to: point(50 - radius, y))
+            arc.addCurve(to: point(50, 30), control1: point(50 - radius, y - control), control2: point(50 - control, 30))
+            arc.addCurve(to: point(50 + radius, y), control1: point(50 + control, 30), control2: point(50 + radius, y - control))
+            shapes.append(("circle of radius \(radius)", "M\(50 - radius) \(y)C\(50 - radius) \(y - control) \(50 - control) 30 50 30"
+                + "C\(50 + control) 30 \(50 + radius) \(y - control) \(50 + radius) \(y)z", arc))
+        }
+        for (name, d, path) in shapes {
+            let largest = try Self.differences(d, path, rule: "nonzero").max() ?? 255
+            #expect(largest <= 64, "\(name): \(largest)")
+        }
+    }
+
+    /// How far each pixel of the reader's drawing of `d` is from the system's own smoothed fill of `path`, the same
+    /// shape in a drawing of 100 by 100 units.
+    private static func differences(_ d: String, _ path: CGPath, rule: String) throws -> [Int] {
+        let image = try #require(image(TestLogo.file("<path fill-rule='\(rule)' d='\(d)'/>")))
+        let drawn = try pixels { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+        let system = try pixels { context in
+            context.translateBy(x: 0, y: 120)
+            context.scaleBy(x: 1.2, y: -1.2)
+            context.addPath(path)
+            context.fillPath(using: rule == "evenodd" ? .evenOdd : .winding)
+        }
+        return zip(drawn, system).map { abs(Int($0) - Int($1)) }
     }
 
     /// What `draw` draws in black on white, 120 pixels a side, as one shade of grey for each.
@@ -316,7 +360,8 @@ struct CompanyLogoFileTests {
             "<path fill-rule='evenodd' d='\(start)" + (0..<count).map { next($0.isMultiple(of: 2)) }.joined(separator: " ") + "'/>"
         }
         let rect = "<rect width='100' height='100'/>"
-        let tall = path("M0 0Q", limit / 4) { "\(at()) \(at()) \(at()) \($0 ? 100 : 0)" }
+        // Each is drawn as the most lines a curve may be, nearly all of them in the drawing's rows.
+        let far = path("M0 0Q", limit / 4) { "9900 \(at()) \(at()) \($0 ? 100 : 0)" }
         let files = [
             ("flat quads", path("M0 50Q", limit / 4) { _ in "200 \(at(50...50.05)) 0 \(at(50...50.05))" }),
             ("flat quads, near", path("M0 50Q", limit / 4) { _ in "100 \(at(50...50.05)) 0 \(at(50...50.05))" }),
@@ -325,7 +370,9 @@ struct CompanyLogoFileTests {
             ("cubics", path("M0 0C", limit / 6) { "\(at()) \($0 ? 333 : -233) \(at()) \($0 ? -233 : 333) \(at()) \($0 ? 100 : 0)" }),
             ("uprights", path("M50 0", limit) { $0 ? "V100" : "V0" }),
             ("rects", String(repeating: rect, count: CompanyLogoFile.elementLimit - 1)),
-            ("tall quads under rects", tall + String(repeating: rect, count: CompanyLogoFile.elementLimit - 2)),
+            ("tall quads", path("M0 0Q", limit / 4) { "\(at()) \(at()) \(at()) \($0 ? 100 : 0)" }),
+            ("quads with a far control point", far),
+            ("the same under rects", far + String(repeating: rect, count: CompanyLogoFile.elementLimit - 2)),
         ]
         var times: [String] = []
         for (name, body) in files {

@@ -292,19 +292,28 @@ struct RemoteImagesTests {
     }
 
     /// Decision 0135: a company's logo is fetched on the app's own transport, as it is. One sent compressed is refused, and
-    /// so is one too large.
+    /// so is one too large, of which the transport passes on no more than the limit.
     @Test func aLogoIsTakenOnlyUncompressedAndSmall() async throws {
         let logo = TestLogo.square, large = logo + Data(repeating: 0x20, count: CompanyLogoFile.byteLimit)
-        for (headers, body, isTaken) in [("", logo, true), ("Content-Encoding: gzip\r\n", logo, false),
-                                         ("Content-Encoding: br\r\n", logo, false), ("", large, false)] {
+        // Unpacked, this is the logo, so only the header refuses it.
+        let gzip = try Data([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]) + (logo as NSData).compressed(using: .zlib) as Data
+        for (headers, body, isTaken) in [("", logo, true), ("Content-Encoding: gzip\r\n", gzip, false),
+                                         ("Content-Encoding: other\r\n", logo, false), ("", large, false)] {
             let listener = try await BodyListener(headers: headers + "Content-Type: image/svg+xml\r\n", body: body)
             defer { listener.stop() }
-            let fetcher = DomainIconFetcher(
-                transport: LoopbackSite(base: "http://127.0.0.1:\(listener.port)", byteLimit: CompanyLogoFile.byteLimit),
-                trackers: trackers)
-            let url = try #require(URL(string: "https://shop.example/logo.svg"))
-            #expect((try await fetcher.logo(at: url) != nil) == isTaken, "\(headers) \(body.count)")
+            let site = LoopbackSite(base: "http://127.0.0.1:\(listener.port)", byteLimit: CompanyLogoFile.byteLimit)
+            let url = try #require(URL(string: "https://files.example.com/logo.svg"))
+            let isLogo = try await DomainIconFetcher(transport: site, trackers: trackers).logo(at: url) != nil
+            #expect(isLogo == isTaken, "\(headers) \(body.count)")
             #expect(listener.asked.hasPrefix("GET /logo.svg "))
+            guard body.count > CompanyLogoFile.byteLimit else { continue }
+            // The fetch and the reader refuse as large a file too, so the transport's own limit is checked by itself.
+            let (_, passedOn) = try await site.open(URLRequest(url: url), trackers: trackers)
+            var read = 0
+            await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
+                for try await chunk in passedOn { read += chunk.count }
+            }
+            #expect(read <= CompanyLogoFile.byteLimit, "Passed on \(read) bytes")
         }
     }
 

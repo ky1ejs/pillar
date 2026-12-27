@@ -396,6 +396,76 @@ final class AvatarSourcesTests {
     }
 }
 
+/// Decision 0135 on the fake-data mode's Gmail, sites and logo records. In `MailModelTests`, which runs alone, since this
+/// switches the fake's one mode for the whole process.
+extension MailModelTests {
+    /// A company that publishes a logo shows it once its verified mail is opened: in the thread, in the inbox and in a
+    /// search. Mail that says it is from there and failed the check keeps its initials, opened or not.
+    @Test func aCompanysPublishedLogoShows() async throws {
+        defer { FakeGmailServer.serve(.offline) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "CompanyLogo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // As `makeMail` calls it for the fake-data mode, but for the folder.
+        let mail = AppEnvironment.mail(
+            storeURL: folder.appending(path: "Mail.sqlite"),
+            client: GmailClient(
+                tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.companyLogo)),
+            accountID: { "sam" },
+            attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
+            iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport()), logoRecords: FakeCompanyLogos(),
+            isOnline: { true })
+        await mail.refresh()
+        let auth = AuthModel(setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)),
+                             secrets: InMemorySecretStore(), onSignOut: {})
+
+        // The square behind the company's drawing, which reaches the circle's top and sides.
+        let logo = Color(hex: 0x123C69)
+        let company = InitialsAvatar(sender: EmailAddress(name: "Tidewell Kettles", address: "hello@news.tidewell.example")).color
+        let forger = InitialsAvatar(sender: EmailAddress(name: "Tidewell Prizes", address: "prizes@tidewell.example")).color
+        try #require(company != forger)
+        #expect(AvatarView.logoID == "sender-company-logo")
+        func shot(_ name: String, _ view: some View, until accept: (Pixels) -> Bool) async throws -> Pixels {
+            let screen = try Screen(view.environment(\.scenePhase, .active))
+            defer { screen.close() }
+            let pixels = try await screen.shot(name, until: accept)
+            Attachment.record(try #require(pixels.image.pngData()), named: "company-logo-\(name).png")
+            return pixels
+        }
+        func thread(_ id: String) -> some View {
+            NavigationStack { ThreadView(model: mail.thread(for: ThreadRoute(threadID: id))) }
+                .environment(\.domainIcons, mail.domainIcons)
+        }
+        /// The logo once, as wide as an avatar.
+        func expectOneLogo(_ pixels: Pixels, _ place: Comment) throws {
+            let found = pixels.bounds(logo)
+            let box = try #require(found, place)
+            #expect((37...40).contains(box.width) && box.height <= 40, "\(place): \(box)")
+        }
+
+        let before = try await shot("before", MainView(auth: auth, mail: mail)) { $0.count(company) > 500 && $0.count(forger) > 500 }
+        #expect(before.count(logo) == 0 && before.count(company) > 500 && before.count(forger) > 500)
+
+        let forged = try await shot("forged", thread("t-tidewell-forged")) { $0.count(forger) > 500 }
+        #expect(forged.count(logo) == 0 && forged.count(forger) > 500)
+        #expect(await mail.domainIcons?.logo(for: "tidewell.example") == nil, "The forged mail asked for the logo")
+
+        try expectOneLogo(await shot("thread", thread("t-tidewell")) { $0.count(logo) > 300 }, "The thread")
+        let inbox = try await shot("inbox", MainView(auth: auth, mail: mail)) { $0.count(logo) > 300 && $0.count(forger) > 500 }
+        try expectOneLogo(inbox, "The inbox")
+        // Other senders in the inbox can have the colour of its initials too.
+        #expect(inbox.count(company) <= before.count(company) - 500, "The row still shows its initials")
+        #expect(inbox.count(forger) > 500, "The forged mail's row lost its initials")
+        let again = try await shot("forged-again", thread("t-tidewell-forged")) { $0.count(forger) > 500 }
+        #expect(again.count(logo) == 0 && again.count(forger) > 500)
+
+        mail.search.text = "copper"
+        let search = try await shot("search", MainView(auth: auth, mail: mail)) { $0.count(logo) > 300 && $0.count(forger) == 0 }
+        try expectOneLogo(search, "The search")
+        #expect(search.count(forger) == 0, "The search shows the inbox")
+    }
+}
+
 /// The thread a row shows, for a test to change.
 @Observable @MainActor
 private final class Shown {
