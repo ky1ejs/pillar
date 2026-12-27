@@ -9,6 +9,13 @@ name: Mac runner
 # docs/mac-studio.md in that repository, "Workflow template", explains each rule. Copy a newer template's script
 # whole rather than editing it here.
 #
+# Pillar adds one thing to the template, outside its script: the step "test-ios's runner" after it, with the inputs
+# overflow and queue and the outputs test-runs-on and test-studio (decision 0142). ci.yml's changes job counts the
+# jobs already queued for the Studio (scripts/studio-queue) and passes the answer in; when the template's script chose
+# the Studio and the queue is long, test-ios goes to GitHub's runner. Every other job, and every caller that passes no
+# input, such as testflight.yml, reads runs-on and studio as the template chose them. Carry the step over when copying
+# a newer template.
+#
 # A called workflow's github context is the caller's (GitHub's "Reusing workflows"), so the event, the pull
 # request's head repository, the actor and the triggering actor the script reads are the caller run's. It reads no
 # secret, so the callers pass none.
@@ -19,6 +26,17 @@ name: Mac runner
 
 on:
   workflow_call:
+    inputs:
+      overflow:
+        description: "'true' when ci.yml's count found the Studio's queue long enough to send test-ios to GitHub's runner."
+        type: string
+        required: false
+        default: ''
+      queue:
+        description: The count's reason, with the number of jobs queued and the threshold, for the log and the warning.
+        type: string
+        required: false
+        default: ''
     outputs:
       runs-on:
         description: The runs-on value for a macOS job, as JSON. Read it with fromJSON.
@@ -26,6 +44,12 @@ on:
       studio:
         description: "'true' when the jobs go to the Mac Studio, 'false' for GitHub's runner."
         value: ${{ jobs.runner.outputs.studio }}
+      test-runs-on:
+        description: The runs-on value for test-ios, as JSON. runs-on, or GitHub's runner when the Studio's queue is long.
+        value: ${{ jobs.runner.outputs.test-runs-on }}
+      test-studio:
+        description: "'true' when test-ios goes to the Mac Studio, 'false' for GitHub's runner."
+        value: ${{ jobs.runner.outputs.test-studio }}
 
 permissions:
   contents: read
@@ -40,6 +64,8 @@ jobs:
     outputs:
       runs-on: ${{ steps.choose.outputs.runs-on }}
       studio: ${{ steps.choose.outputs.studio }}
+      test-runs-on: ${{ steps.test-ios.outputs.runs-on }}
+      test-studio: ${{ steps.test-ios.outputs.studio }}
     steps:
       - name: the Mac Studio or GitHub's runner
         id: choose
@@ -108,3 +134,37 @@ jobs:
           # 3. The Studio. No health check: while it is down, the jobs
           # wait queued for it (see the header).
           studio 'a trusted run, and MAC_CI_RUNNER is unset'
+
+      # Pillar's own step, not the template's (see the header, and decision 0142). It only ever moves test-ios from
+      # the Studio to GitHub's runner, never the other way, so a pull request's own copy of scripts/studio-queue, which
+      # sets the inputs, can't send anything to the Studio that the step above didn't.
+      - name: test-ios's runner
+        id: test-ios
+        shell: bash
+        env:
+          # The step above's HOSTED_RUNNER, which this step can't read.
+          HOSTED_RUNNER: xcode-27
+          OVERRIDE: ${{ vars.MAC_CI_RUNNER }}
+          RUNS_ON: ${{ steps.choose.outputs.runs-on }}
+          STUDIO: ${{ steps.choose.outputs.studio }}
+          OVERFLOW: ${{ inputs.overflow }}
+          QUEUE: ${{ inputs.queue }}
+        run: |
+          keep() {
+            echo "test-ios runs where the step above chose: $1"
+            printf 'runs-on=%s\n' "$RUNS_ON" >>"$GITHUB_OUTPUT"
+            printf 'studio=%s\n' "$STUDIO" >>"$GITHUB_OUTPUT"
+            exit 0
+          }
+          # One line of printable text, for the log and the warning.
+          queue=$(printf '%s' "$QUEUE" | tr -cd '[:print:]')
+          [ -n "$queue" ] || queue="no count of the Studio's queue was passed in"
+
+          [ "$STUDIO" = true ] || keep "GitHub's runner already"
+          [ "$OVERRIDE" != mac ] || keep "MAC_CI_RUNNER is mac, which turns the overflow off ($queue)"
+          [ "$OVERFLOW" = true ] || keep "$queue"
+
+          echo "test-ios runs on GitHub's runner, $HOSTED_RUNNER, not the Mac Studio: $queue"
+          echo "::warning title=test-ios overflowed to GitHub's runner::test-ios runs on GitHub's runner, $HOSTED_RUNNER, not the Mac Studio: $queue (decision 0142)"
+          printf 'runs-on=%s\n' "$(jq -cn --arg l "$HOSTED_RUNNER" '$l')" >>"$GITHUB_OUTPUT"
+          echo 'studio=false' >>"$GITHUB_OUTPUT"
