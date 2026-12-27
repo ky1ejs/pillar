@@ -74,6 +74,7 @@ api/openapi_test.go|service
 api/swift/openapi-generator-config.yaml|ios
 scripts/generate-api|service ios
 scripts/ci-changed|service ios
+scripts/ci-targets|service ios
 .github/workflows/ci.yml|service ios
 .tool-versions|service ios
 .gitattributes|service ios
@@ -94,6 +95,9 @@ scripts/check-ios-warnings|ios
 scripts/test-scripts|
 scripts/ci-tested|
 scripts/test-ci-tested|
+scripts/ci-ui-tests|
+scripts/test-ci-ui-tests|
+scripts/test-ci-targets|
 scripts/test-ci-changed|
 scripts/test-label-pr|
 scripts/test-testflight|
@@ -186,8 +190,9 @@ expect "an oddly named file moved from docs into ios/" "ios" "$(git rev-parse HE
 git mv "ios/say \"hi\" ${tab}ü.txt" "service/back\\slash ${tab}ü.txt" && git commit -q -m move
 expect "an oddly named file moved from ios/ into service/" "service ios" "$(git rev-parse HEAD~1)" "$(git rev-parse HEAD)"
 
-# A pull request: CI passes the PR's base and the merge commit it tests. Main moved on with an ios/ change after
-# the PR branched; the merge commit's diff against the new base is the PR's service/ change alone.
+# A pull request: CI passes the merge commit it tests and its first parent (scripts/ci-targets, which
+# scripts/test-ci-targets tests). Main moved on with an ios/ change after the PR branched; the merge commit's diff
+# against main's new head is the PR's service/ change alone.
 pr=$(change service/main.go)
 git checkout -q -B main "$BASE"
 echo two >>ios/App.swift && git commit -q -am "main moves on"
