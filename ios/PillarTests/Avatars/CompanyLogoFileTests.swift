@@ -62,7 +62,7 @@ struct CompanyLogoFileTests {
         ("nonzero", "<path fill-rule='nonzero' d='M0 0h100v100h-100zM25 25h50v50h-50z'/>", [(5, 5), (60, 60)], [], "000000"),
         ("evenodd", "<path fill-rule='evenodd' d='M0 0h100v100h-100zM25 25h50v50h-50z'/>", [(5, 5)], [(60, 60)], "000000"),
         ("defs draw nothing", "<defs><rect width='100' height='100'/></defs><rect width='50' height='50'/>", [(20, 20)], [(90, 90)], "000000"),
-        ("text beside shapes", "<title>A &amp; B</title><desc>&#x41;</desc><!-- c --><rect id='a' class='b' xml:space='preserve' width='50' height='50'><title>D</title></rect>",
+        ("text beside shapes", "<title>A &amp; B</title><desc>&#x41;</desc><!-- c --><rect id='caf\u{E9}' class='b' xml:space='preserve' width='50' height='50'><title>D</title></rect>",
          [(20, 20)], [(90, 90)], "000000"),
     ]
 
@@ -210,7 +210,7 @@ struct CompanyLogoFileTests {
         "<title fill='#fff'>a</title>", "<defs fill='#fff'/>", "<g ID='a'/>",
         // References to paint, plain and escaped, in any attribute
         "<g fill='url(#a)'/>", "<g fill='url(https://logo.example/a.svg#a)'/>", "<g id='url(#a)'/>", "<g class='URL(#a)'/>",
-        "<g id='&#x75;rl(#a)'/>",
+        "<g id='&#x75;rl(#a)'/>", "<g id='url(\u{301}'/>", "<g caf\u{E9}='a'/>", "<caf\u{E9}/>",
         // Colours and rules
         "<g fill='red'/>", "<g fill='BLACK'/>", "<g fill='#ff'/>", "<g fill='#ffff'/>", "<g fill='#ffffffff'/>",
         "<g fill='#ggg'/>", "<g fill='#+12'/>", "<g fill='rgb(0,0,0)'/>", "<g fill='currentColor'/>", "<g fill='inherit'/>",
@@ -243,7 +243,7 @@ struct CompanyLogoFileTests {
                         "nan 0 100 100", "0 0 100% 100", "0 0 1e-320 1e-320", "1e300 0 1e-300 1e-300", "a"] as [String?] {
             #expect(CompanyLogoFile(TestLogo.file("", viewBox: viewBox)) == nil, "\(viewBox ?? "none")")
         }
-        for root in ["width='1e999'", "height='nan'", "width='auto'", "x='url(#a)'", "onload='a()'", "style='a'",
+        for root in ["width='1e999'", "height='nan'", "width='auto'", "x='url(#a)'", "onload='a()'", "style='a'", "version='\u{E9}'",
                      "preserveAspectRatio='none'", "viewBox='0 0 9 9'", "xmlns:xlink='https://logo.example/'",
                      "xmlns:a='https://logo.example/'", "href='https://logo.example/'"] {
             #expect(CompanyLogoFile(TestLogo.file(Self.shape, root: root)) == nil, "\(root)")
@@ -362,7 +362,13 @@ struct CompanyLogoFileTests {
         let rect = "<rect width='100' height='100'/>"
         // Each is drawn as the most lines a curve may be, nearly all of them in the drawing's rows.
         let far = path("M0 0Q", limit / 4) { "9900 \(at()) \(at()) \($0 ? 100 : 0)" }
+        // Slow to compare or hash, as the reader once did: for up to 5 seconds in a fill, and 2 in names.
+        func marks(_ count: Int) -> String {
+            "\u{345}\u{35D}\u{35C}\u{315}\u{301}\u{316}\u{321}\u{334}".unicodeScalars.map { String(repeating: String($0), count: count) }.joined()
+        }
         let files = [
+            ("marks in a fill", "<g fill='\(marks(8_000))'/>"), ("marks in an id", "<g id='\(marks(8_000))'/>" + rect),
+            ("marks in names", "<g a\(marks(3_100))='' b\(marks(3_100))='' c\(marks(1_600))=''/>"),
             ("flat quads", path("M0 50Q", limit / 4) { _ in "200 \(at(50...50.05)) 0 \(at(50...50.05))" }),
             ("flat quads, near", path("M0 50Q", limit / 4) { _ in "100 \(at(50...50.05)) 0 \(at(50...50.05))" }),
             ("steep quads", path("M0 0Q", limit / 4) { _ in "\(at(200...201)) \(at(200...201)) \(at(0...1)) \(at(0...1))" }),

@@ -54,23 +54,34 @@ struct CompanyLogoFile {
 
     /// The file without its byte order mark and XML declaration, so that the system's parser sees only elements, text
     /// and comments in UTF-8. Nil for a DOCTYPE, which is where entities are declared, a processing instruction, a
-    /// CDATA section or any encoding other than UTF-8.
+    /// CDATA section, a name that isn't ASCII or any encoding other than UTF-8. Text is compared as bytes or once it is
+    /// known to be ASCII: to compare or hash one long run of combining marks as a `String` takes seconds.
     private static func markup(_ data: Data) -> Data? {
         guard data.count <= byteLimit, var text = String(validating: data, as: UTF8.self) else { return nil }
         if text.unicodeScalars.first == "\u{FEFF}" { text.unicodeScalars.removeFirst() }
-        if text.hasPrefix("<?xml") {
+        if text.utf8.starts(with: "<?xml".utf8) {
             let declaration = /<\?xml\s+version\s*=\s*["']1\.0["'](\s+encoding\s*=\s*["'][Uu][Tt][Ff]-8["'])?(\s+standalone\s*=\s*["'](yes|no)["'])?\s*\?>/
-            guard let match = text.prefixMatch(of: declaration) else { return nil }
+            guard let match = text.prefixMatch(of: declaration.matchingSemantics(.unicodeScalar)) else { return nil }
             text.removeSubrange(match.range)
         }
         let bytes = Array(text.utf8)
+        // `quote` is the one around the attribute's value being read. Every `<` begins anew, since no value may hold one.
+        var isTag = false, quote: UInt8?
         for (index, byte) in bytes.enumerated() {
             // UTF-16 has a zero byte in each ASCII character.
             if byte < 0x20, ![0x09, 0x0A, 0x0D].contains(byte) { return nil }
+            if isTag, quote == nil {
+                if byte >= 0x80 { return nil }
+                if byte == UInt8(ascii: "'") || byte == UInt8(ascii: "\"") { quote = byte }
+                if byte == UInt8(ascii: ">") { isTag = false }
+            } else if byte == quote {
+                quote = nil
+            }
             guard byte == UInt8(ascii: "<") else { continue }
             let next = bytes[(index + 1)...].prefix(3)
             if next.first == UInt8(ascii: "?") { return nil }
             if next.first == UInt8(ascii: "!"), !next.elementsEqual("!--".utf8) { return nil }
+            (isTag, quote) = (next.first != UInt8(ascii: "!"), nil)
         }
         return Data(bytes)
     }
@@ -200,7 +211,10 @@ struct CompanyLogoFile {
         /// The element `name` begins, its shape kept if it has one. Nil refuses the file.
         private func element(_ name: String, _ attributes: [String: String]) -> Element? {
             guard let known = Self.attributes[name], (name == "svg") == open.isEmpty,
-                  attributes.allSatisfy({ known.union(Self.common).contains($0.key) && !$0.value.lowercased().contains("url(") })
+                  attributes.allSatisfy({ name, value in
+                      known.union(Self.common).contains(name) && !value.lowercased().utf8.contains("url(".utf8)
+                          && (name == "id" || name == "class" || value.utf8.allSatisfy { $0 < 0x80 })
+                  })
             else { return nil }
             var element = open.last ?? Element()
             // A shape may hold its own title and description, and those hold only text.

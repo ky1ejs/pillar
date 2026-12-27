@@ -36,7 +36,7 @@
 
 So a script, a link, an image, a style, an animation, an event handler and every `url(` refuse the file. A drawing with nothing to see on white is no logo either.
 
-**XML.** The system's `XMLParser` reads the elements, but it handles a DOCTYPE and its entities by its own rules. So the app checks the bytes first and gives the parser neither. A DOCTYPE, an entity declaration, a CDATA section, a processing instruction or an encoding other than UTF-8 refuses the file, also where it stands in a comment. An entity nobody declared is an error of the parser's, which refuses the file too.
+**XML.** The system's `XMLParser` reads the elements, but it handles a DOCTYPE and its entities by its own rules. So the app checks the bytes first and gives the parser neither. A DOCTYPE, an entity declaration, a CDATA section, a processing instruction or an encoding other than UTF-8 refuses the file, also where it stands in a comment. An entity nobody declared is an error of the parser's, which refuses the file too. So does a character outside ASCII in a name, or in any attribute's value but an `id` or `class`: comparing or hashing one long run of combining marks as a Swift `String` took up to 5.4 seconds, with no check of the time in between.
 
 **Bounds.**
 
@@ -59,7 +59,7 @@ The nine logos of PILLAR-D115 are at most 7.9 KB, which can't hold more than abo
 
 **How close the drawings are.** Compared with the system's own smoothed fill, the shades at the edges differ a little. No pixel was off by more than 63 of 255 in about 8,900 random shapes of lines and curves within half the drawing's side of it, nor by more than 49 for circles of any size. In about 1,300 whose curves reach 30 times the drawing's side, which no logo needs, the worst was 115.
 
-**Measured cost.** The costliest allowed file found is one path of 10,000 numbers in quadratic curves whose control points are far to the side, so that each is 128 lines, under 1,998 rectangles, each over the whole drawing. It takes about 0.16 seconds and 42 MB (an optimised build on the Mac Studio while it ran other work, 2026-12-27), and up to 0.31 seconds at background priority. It came from 25 hand-made hostile files and a search over 400 random mixes of shapes. An ordinary logo takes about 1 millisecond. One file is read at a time, on the queue icons are decoded on, so a slow one holds up other pictures only.
+**Measured cost.** The costliest allowed file found is one path of 10,000 numbers in quadratic curves whose control points are far to the side, so that each is 128 lines, under 1,998 rectangles, each over the whole drawing. It takes about 0.16 seconds and 42 MB (an optimised build on the Mac Studio while it ran other work, 2026-12-27), and up to 0.31 seconds at background priority. It came from 25 hand-made hostile files and a search over 400 random mixes of shapes. Of about 40 files with 64,000 or so combining marks in one place each, the slowest takes 0.02 seconds. An ordinary logo takes about 1 millisecond. One file is read at a time, on the queue icons are decoded on, so a slow one holds up other pictures only.
 
 **What is kept.** The 120 by 120 drawing, written as a PNG in the icons' folder, with 0106's file protection, backup exclusion, guard on late answers and removal at sign-out. No bytes of the file.
 
