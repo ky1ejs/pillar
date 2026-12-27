@@ -108,6 +108,16 @@ public actor SyncEngine {
         onInlineImagesRun = inlineImagesRun
     }
     #endif
+    /// The reading of older inbox mail's DMARC verdicts the last sync started, while it runs (`VerdictBackfill`).
+    private var verdictBackfill: (id: Int, task: Task<Void, Never>)?
+    private var verdictBackfillCount = 0
+    /// Set when a sync ends while a backfill runs, which then runs once more: the sync shows Gmail can be reached
+    /// again, and the run under way may be ending on the network's loss.
+    private var verdictBackfillOwed = false
+    #if DEBUG
+    /// For tests: the last backfill started, kept after it ends or `cancel()` drops it.
+    private var lastVerdictBackfill: Task<Void, Never>?
+    #endif
     /// Bumped by `cancel()`, so a cancelled worker that is still unwinding leaves the next one's state alone.
     private var generation = 0
     /// For tests: told how many callers wait, for this pass and the next, each time one more asks. Nothing in the
@@ -900,7 +910,8 @@ public actor SyncEngine {
     /// `CancellationError`. The store keeps the pages already applied, with the history id or full sync progress
     /// they stored. A `sync()` made after this starts a new pass, which continues from what the store holds. It also
     /// stops the pass that decodes stored mail again, which keeps the batches it stored (decision 0064), and the fetch
-    /// ahead of inline images, which starts no more fetches (decision 0071). Outgoing replay has its own lifetime.
+    /// ahead of inline images, which starts no more fetches (decision 0071), and the verdict backfill, which stores nothing more (decision
+    /// 0132). Outgoing replay has its own lifetime.
     public func cancelSync() {
         cancelSync(reconcileArchives: true)
     }
@@ -912,6 +923,9 @@ public actor SyncEngine {
         inlineImages?.task.cancel()
         inlineImages = nil
         inlineImagesOwed = false
+        verdictBackfill?.task.cancel()
+        verdictBackfill = nil
+        verdictBackfillOwed = false
         guard let worker else { return }
         worker.cancel()
         archiveReplay?.cancel()
@@ -962,6 +976,7 @@ public actor SyncEngine {
             startSendAsRefresh()
             startRedecode()
             startInlineImageFetch()
+            startVerdictBackfill()
             return .full
         }
         if let historyID = try store.historyID() {
@@ -975,6 +990,7 @@ public actor SyncEngine {
                 startSendAsRefresh()
                 startRedecode()
                 startInlineImageFetch()
+                startVerdictBackfill()
                 return .incremental
             } catch GmailError.notFound {
                 // FR-32: Gmail no longer has history from this id. Only history.list throws notFound here:
@@ -985,6 +1001,7 @@ public actor SyncEngine {
         startSendAsRefresh()
         startRedecode()
         startInlineImageFetch()
+        startVerdictBackfill()
         return .full
     }
 
@@ -1418,6 +1435,54 @@ public actor SyncEngine {
     /// For tests: waits for the last fetch ahead `startInlineImageFetch` started to end, cancelled or not.
     func waitForInlineImages() async {
         await lastInlineImages?.value
+    }
+    #endif
+
+    /// Starts reading the DMARC verdicts of inbox mail stored without one (`VerdictBackfill`, decision 0132) beside
+    /// the sync's result, which never waits for it. One that is still running runs once more when it ends instead. A
+    /// sync that `cancel()` cut off starts none.
+    private func startVerdictBackfill() {
+        guard !Task.isCancelled else { return }
+        if verdictBackfill != nil {
+            verdictBackfillOwed = true
+            return
+        }
+        verdictBackfillCount += 1
+        let id = verdictBackfillCount
+        let backfill = VerdictBackfill(client: client, store: store)
+        // At GRDB's own priority, as the redecode pass runs (decision 0065).
+        let task = Task(priority: .userInitiated) { await self.runVerdictBackfill(backfill, id) }
+        verdictBackfill = (id, task)
+        #if DEBUG
+        lastVerdictBackfill = task
+        #endif
+    }
+
+    private func runVerdictBackfill(_ backfill: VerdictBackfill, _ id: Int) async {
+        defer { if verdictBackfill?.id == id { verdictBackfill = nil } }
+        let log = Logger(subsystem: "pillar.sync", category: "verdicts")
+        repeat {
+            verdictBackfillOwed = false
+            do {
+                let result = try await backfill.run()
+                // Counts only: no message id, address or domain.
+                if result.stoppedEarly || result.skipped > 0 {
+                    log.error("Read \(result.stored, privacy: .public) older verdicts, skipped \(result.skipped, privacy: .public), stopped early: \(result.stoppedEarly, privacy: .public); the next sync tries again")
+                } else if result.stored > 0 {
+                    log.info("Read \(result.stored, privacy: .public) older verdicts")
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                log.error("Reading older verdicts stopped; the next sync tries again")
+            }
+        } while verdictBackfillOwed && verdictBackfill?.id == id && !Task.isCancelled
+    }
+
+    #if DEBUG
+    /// For tests: waits for the last backfill `startVerdictBackfill` started to end, cancelled or not.
+    func waitForVerdictBackfill() async {
+        await lastVerdictBackfill?.value
     }
     #endif
 
