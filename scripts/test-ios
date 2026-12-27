@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 # Checks that the app's code generated from api/openapi.yaml is current, generates the app's Xcode project from
 # ios/project.yml and runs the Pillar scheme's unit and UI tests on an iOS simulator, then launches the Release build
-# installed on the same simulator (scripts/check-ios-launch). CI's test-ios job runs this; run it locally the same way.
+# installed on the same simulator (scripts/check-ios-launch). CI's test-ios job runs it with --no-ui, and its ui-tests
+# job, on a push to main only, with --ui-only (decision 0137); run it locally the same way.
 #
 # Usage: scripts/test-ios                    generate, then test
+#        scripts/test-ios --no-ui            the same without the UI tests: the build for testing with the Release
+#                                            build beside it, the unit tests, the launch check and the warnings check
+#        scripts/test-ios --ui-only          only the UI tests: the build for testing, the UI tests and the warnings
+#                                            check of that build and those tests; no unit tests, no Release build
+#                                            and no launch check
 #        scripts/test-ios --update-packages  generate, re-resolve the Swift packages and write ios/Package.resolved
+#
+# The two modes together, or any other argument, exit 2 with the usage line.
 #
 # Swift packages: ios/Package.resolved pins every package, the transitive ones too. The script copies it into the
 # generated project, where Xcode reads it, and builds with -onlyUsePackageVersionsFromResolvedFile and
@@ -64,10 +72,16 @@ RESOLVED="$IOS/Package.resolved"
 PROJECT_RESOLVED="$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 
 UPDATE_PACKAGES=0
+# Which tests run: all (no argument), no-ui (--no-ui) or ui-only (--ui-only).
+MODE=all
+usage() { echo "usage: scripts/test-ios [--no-ui | --ui-only | --update-packages]" >&2; exit 2; }
+[ $# -le 1 ] || usage
 case "${1:-}" in
   "") ;;
+  --no-ui) MODE=no-ui ;;
+  --ui-only) MODE=ui-only ;;
   --update-packages) UPDATE_PACKAGES=1 ;;
-  *) echo "usage: scripts/test-ios [--update-packages]" >&2; exit 2 ;;
+  *) usage ;;
 esac
 
 log() { echo "test-ios: $*" >&2; }
@@ -92,7 +106,7 @@ esac
 # again while they read it. So hash its inputs first, before generating, and pass that on: if any input changes
 # meanwhile, that build writes no stamp, and the launch after the tests builds again (scripts/check-ios-launch).
 LAUNCH_INPUTS=""
-if [ "$UPDATE_PACKAGES" = 0 ]; then
+if [ "$UPDATE_PACKAGES" = 0 ] && [ "$MODE" != ui-only ]; then
   LAUNCH_INPUTS=$("$ROOT/scripts/check-ios-launch" --inputs) || LAUNCH_INPUTS=""
 fi
 
@@ -147,7 +161,7 @@ CREATED_SIM=""
 # xcodebuild deletes them when its run ends. A run stopped part way leaves them behind, booted, so they are shut down
 # and deleted here: only clones of this run's simulator, by their name, "Clone <number> of <its name>".
 delete_clones() {
-  [ "$UI_WORKERS" -gt 1 ] || return 0
+  [ "$UI_WORKERS" -gt 1 ] && [ "$MODE" != no-ui ] || return 0
   local udid
   for udid in $(xcrun simctl --set testing list devices -j 2>/dev/null \
       | jq -r --arg name "$SIM_NAME" '.devices[]?[]?
@@ -327,10 +341,19 @@ run_tests() {
   # slowed the tests beside it. A child of this subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it
   # too; a failed build, boot or tests stop it below. With --generated it builds the project generated above and never
   # regenerates it, which XcodeGen does by deleting and rewriting it, under the tests' xcodebuild. A hash that
-  # couldn't be taken is passed as one that matches nothing.
-  log "building the Release launch check in the background (scripts/check-ios-launch --build)"
-  "$ROOT/scripts/check-ios-launch" --build --generated "${LAUNCH_INPUTS:-unknown}" </dev/null &
-  local release_pid=$!
+  # couldn't be taken is passed as one that matches nothing. --ui-only has no launch check, so builds none.
+  local release_pid=""
+  if [ "$MODE" != ui-only ]; then
+    log "building the Release launch check in the background (scripts/check-ios-launch --build)"
+    "$ROOT/scripts/check-ios-launch" --build --generated "${LAUNCH_INPUTS:-unknown}" </dev/null &
+    release_pid=$!
+  fi
+  # Stops that build, if this run started one, and waits for it to end.
+  stop_release() {
+    [ -n "$release_pid" ] || return 0
+    stop_tree "$release_pid"
+    wait "$release_pid" 2>/dev/null || true
+  }
 
   # Build before the simulator boots (PILLAR-111). A booted simulator keeps CI's 3 cores busy for many minutes after
   # its boot (load 300 to 500, with memory to spare): the same build took 213 s before the boot and 733 s after it
@@ -340,8 +363,7 @@ run_tests() {
   run_xcodebuild build-for-testing -showBuildTimingSummary || build_status=$?
   if [ "$build_status" -ne 0 ]; then
     cp "$BUILD/xcodebuild.log" "$BUILD_LOG" 2>/dev/null || true
-    stop_tree "$release_pid"
-    wait "$release_pid" 2>/dev/null || true
+    stop_release
     return "$build_status"
   fi
   log "built for testing in $((SECONDS - start)) s"
@@ -363,8 +385,7 @@ run_tests() {
   # the UI tests fail to launch or terminate the app. Boot it before any test and wait until it has finished booting.
   log "booting \"$SIM_NAME\" ($SIM_UDID) and waiting for it to finish"
   if ! xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null; then
-    stop_tree "$release_pid"
-    wait "$release_pid" 2>/dev/null || true
+    stop_release
     die "the simulator \"$SIM_NAME\" didn't finish booting."
   fi
 
@@ -377,80 +398,92 @@ run_tests() {
 
   # Unit tests run once: a failure there is real. The UI tests drive the app through the runner's simulator and can
   # fail to launch or terminate it with no assertion of their own failing, so they get one retry: a test that fails
-  # twice still fails the run.
-  log "unit tests (no retries)"
-  #
-  # -collect-test-diagnostics never, for both test runs (PILLAR-110, decision 0101): on the mac studio a run whose
-  # tests all passed waited 10 minutes after the last one ("Failure collecting diagnostics from simulator: Timed out
-  # after 600.0 seconds") for a sysdiagnose that never came. In the unit tests it starts whenever the host app's
-  # tests record an issue, even a warning: SwiftUI's "Accessing State outside of being installed on a View", from
-  # tests that read a view's body directly, counts (and since decision 0065 fails the run). It also timed out on a
-  # simulator with every service on, so the slimmed simulators aren't the cause. In the UI tests it starts when a
-  # test fails, one that then passes its retry too: each of the five CI runs of 25 and 26 December 2026 with a
-  # failed UI test waited 601 to 604 s after the last test, and no run without one waited more than 2 s.
-  # What is lost: on a failing test, xcodebuild no longer tries to gather that sysdiagnose and simulator log archive,
-  # which on this Mac only ever timed out. The failure itself, its message, the result bundle and the .txt
-  # attachments printed below stay.
-  local unit_status=0
-  local unit_start=$SECONDS
-  run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests \
-    -collect-test-diagnostics never || unit_status=$?
-  log "unit tests took $((SECONDS - unit_start)) s"
-  warn_if_diagnostics_collected unit
-  if [ "$unit_status" -ne 0 ]; then
-    stop_tree "$release_pid"
-    wait "$release_pid" 2>/dev/null || true
-    return "$unit_status"
+  # twice still fails the run. --ui-only runs only the UI tests, and --no-ui only the unit tests.
+  # A test that fails both runs makes xcodebuild exit non-zero; keep the status so the retry report below still prints.
+  local ui_status=0
+  if [ "$MODE" != ui-only ]; then
+    log "unit tests (no retries)"
+    #
+    # -collect-test-diagnostics never, for both test runs (PILLAR-110, decision 0101): on the mac studio a run whose
+    # tests all passed waited 10 minutes after the last one ("Failure collecting diagnostics from simulator: Timed out
+    # after 600.0 seconds") for a sysdiagnose that never came. In the unit tests it starts whenever the host app's
+    # tests record an issue, even a warning: SwiftUI's "Accessing State outside of being installed on a View", from
+    # tests that read a view's body directly, counts (and since decision 0065 fails the run). It also timed out on a
+    # simulator with every service on, so the slimmed simulators aren't the cause. In the UI tests it starts when a
+    # test fails, one that then passes its retry too: each of the five CI runs of 25 and 26 December 2026 with a
+    # failed UI test waited 601 to 604 s after the last test, and no run without one waited more than 2 s.
+    # What is lost: on a failing test, xcodebuild no longer tries to gather that sysdiagnose and simulator log archive,
+    # which on this Mac only ever timed out. The failure itself, its message, the result bundle and the .txt
+    # attachments printed below stay.
+    local unit_status=0
+    local unit_start=$SECONDS
+    run_xcodebuild test-without-building -resultBundlePath "$UNIT_RESULT" -skip-testing:PillarUITests \
+      -collect-test-diagnostics never || unit_status=$?
+    log "unit tests took $((SECONDS - unit_start)) s"
+    warn_if_diagnostics_collected unit
+    if [ "$unit_status" -ne 0 ]; then
+      stop_release
+      return "$unit_status"
+    fi
   fi
 
-  # With more than one worker, xcodebuild clones the simulator that many times and gives each clone whole test
-  # classes (decision 0101). The clones run the tests, so the simulator itself is shut down meanwhile: beside them it
-  # would only take memory and CPU. The launch check after the tests boots it again.
-  local ui_parallel=(-parallel-testing-enabled NO) ui_on=""
-  if [ "$UI_WORKERS" -gt 1 ]; then
-    ui_parallel=(-parallel-testing-enabled YES -parallel-testing-worker-count "$UI_WORKERS")
-    ui_on=" on $UI_WORKERS clones"
-    log "UI tests on $UI_WORKERS clones of \"$SIM_NAME\" (a failed test is retried once)"
-    xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
-  else
-    log "UI tests (a failed test is retried once)"
+  if [ "$MODE" != no-ui ]; then
+    # With more than one worker, xcodebuild clones the simulator that many times and gives each clone whole test
+    # classes (decision 0101). The clones run the tests, so the simulator itself is shut down meanwhile: beside them it
+    # would only take memory and CPU. The launch check after the tests boots it again.
+    local ui_parallel=(-parallel-testing-enabled NO) ui_on=""
+    if [ "$UI_WORKERS" -gt 1 ]; then
+      ui_parallel=(-parallel-testing-enabled YES -parallel-testing-worker-count "$UI_WORKERS")
+      ui_on=" on $UI_WORKERS clones"
+      log "UI tests on $UI_WORKERS clones of \"$SIM_NAME\" (a failed test is retried once)"
+      xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+    else
+      log "UI tests (a failed test is retried once)"
+    fi
+    # A child of this subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it too.
+    sample_host >"$BUILD/ui-tests-host.txt" 2>/dev/null </dev/null &
+    local sampler_pid=$!
+    local ui_start=$SECONDS
+    run_xcodebuild test-without-building -resultBundlePath "$UI_RESULT" -only-testing:PillarUITests \
+      -retry-tests-on-failure -test-iterations 2 -collect-test-diagnostics never "${ui_parallel[@]}" || ui_status=$?
+    stop_tree "$sampler_pid"
+    wait "$sampler_pid" 2>/dev/null || true
+    log "UI tests took $((SECONDS - ui_start)) s$ui_on ($(host_summary "$BUILD/ui-tests-host.txt"))"
+    warn_if_diagnostics_collected UI
   fi
-  # A child of this subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it too.
-  sample_host >"$BUILD/ui-tests-host.txt" 2>/dev/null </dev/null &
-  local sampler_pid=$!
-  # A test that fails both runs makes xcodebuild exit non-zero; keep the status so the retry report below still prints.
-  local ui_status=0 ui_start=$SECONDS
-  run_xcodebuild test-without-building -resultBundlePath "$UI_RESULT" -only-testing:PillarUITests \
-    -retry-tests-on-failure -test-iterations 2 -collect-test-diagnostics never "${ui_parallel[@]}" || ui_status=$?
-  stop_tree "$sampler_pid"
-  wait "$sampler_pid" 2>/dev/null || true
-  log "UI tests took $((SECONDS - ui_start)) s$ui_on ($(host_summary "$BUILD/ui-tests-host.txt"))"
-  warn_if_diagnostics_collected UI
 
   # Failed tests fail the job whatever the build does, so stop the build rather than wait for it. Otherwise wait,
   # and a failed Release build, or one that loads a framework it doesn't embed, fails the run with its status.
+  # --no-ui waits for it after the unit tests; --ui-only started none.
   local release_status=0
-  if [ "$ui_status" -ne 0 ]; then
-    stop_tree "$release_pid"
-    wait "$release_pid" 2>/dev/null || true
+  if [ -z "$release_pid" ]; then
+    :
+  elif [ "$ui_status" -ne 0 ]; then
+    stop_release
   else
     log "waiting for the background Release build"
     wait "$release_pid" || release_status=$?
     [ "$release_status" -eq 0 ] || log "the background Release build failed (scripts/check-ios-launch --build exited $release_status)"
   fi
 
-  # xcodebuild retries quietly. Say so when a UI test needed its second run.
-  local retried
-  retried=$(xcrun xcresulttool get test-results tests --path "$UI_RESULT" 2>/dev/null \
-    | jq -r '[.. | objects | select(.nodeType? == "Test Case" and ((.children // []) | map(select(.nodeType == "Repetition")) | length) > 1) | .name] | join(", ")' 2>/dev/null || true)
-  if [ -n "$retried" ]; then
-    log "UI tests that ran again after a failure: $retried"
+  if [ "$MODE" != no-ui ]; then
+    # xcodebuild retries quietly. Say so when a UI test needed its second run.
+    local retried
+    retried=$(xcrun xcresulttool get test-results tests --path "$UI_RESULT" 2>/dev/null \
+      | jq -r '[.. | objects | select(.nodeType? == "Test Case" and ((.children // []) | map(select(.nodeType == "Repetition")) | length) > 1) | .name] | join(", ")' 2>/dev/null || true)
+    if [ -n "$retried" ]; then
+      log "UI tests that ran again after a failure: $retried"
+    fi
   fi
   [ "$ui_status" -eq 0 ] || return "$ui_status"
   return "$release_status"
 }
 
 log "testing on \"$SIM_NAME\" ($SIM_UDID)"
+case "$MODE" in
+  no-ui) log "--no-ui: no UI tests" ;;
+  ui-only) log "--ui-only: only the UI tests; no unit tests, Release build or launch check" ;;
+esac
 # In the background, and waited on, so the INT and TERM traps above run as soon as a signal comes. A failed run's
 # status is kept, not left to set -e, so the attachments below print on a failed run too, and is returned after them.
 run_tests </dev/null &
@@ -466,7 +499,12 @@ TEST_PID=""
 ATTACHMENTS="$BUILD/attachments"
 rm -rf "$ATTACHMENTS"
 mkdir -p "$ATTACHMENTS"
-for bundle in "$UNIT_RESULT" "$UI_RESULT"; do
+# Only the bundles of the tests this mode runs, here and in the warning check below, so neither reads a bundle an
+# earlier run left for tests this one skipped.
+BUNDLES=()
+[ "$MODE" = ui-only ] || BUNDLES+=("$UNIT_RESULT")
+[ "$MODE" = no-ui ] || BUNDLES+=("$UI_RESULT")
+for bundle in "${BUNDLES[@]}"; do
   out="$ATTACHMENTS/$(basename "$bundle" .xcresult)"
   mkdir -p "$out"
   if xcrun xcresulttool export attachments --path "$bundle" --output-path "$out" >/dev/null 2>&1 \
@@ -479,9 +517,17 @@ for bundle in "$UNIT_RESULT" "$UI_RESULT"; do
   fi
 done
 
+# The tests' build log, the Release build's when this mode builds one, and the bundles of the tests it runs.
+# --ui-only builds no Release app, so the Release build's log there is an earlier run's and isn't read; nor does it
+# rewrite the list of warned files, which would drop a file only the Release build warned about. The list already has
+# what this run's build found, added when the build ended.
 check_warnings() {
-  "$ROOT/scripts/check-ios-warnings" --log "$BUILD_LOG" --log "$BUILD/LaunchCheck/build.log" \
-    --results "$UNIT_RESULT" --results "$UI_RESULT" --touched "$WARNED_FILES"
+  local args=(--log "$BUILD_LOG")
+  [ "$MODE" = ui-only ] || args+=(--log "$BUILD/LaunchCheck/build.log")
+  local bundle
+  for bundle in "${BUNDLES[@]}"; do args+=(--results "$bundle"); done
+  [ "$MODE" = ui-only ] || args+=(--touched "$WARNED_FILES")
+  "$ROOT/scripts/check-ios-warnings" "${args[@]}"
 }
 # A failed run lists its warnings too, so they can be fixed with the failure; its own status is the one it exits with.
 if [ "$TEST_STATUS" -ne 0 ]; then
@@ -492,12 +538,15 @@ fi
 # The tests run the Debug build from Xcode, which finds frameworks in the build folder. A TestFlight build is
 # Release and installed, so launch one of those too (PILLAR-81). It was built during the tests, so it skips its build
 # here unless an input changed since. In the background, as the tests are, so the traps above stop it at once.
-log "launching the Release build on \"$SIM_NAME\""
-"$ROOT/scripts/check-ios-launch" "$SIM_UDID" </dev/null &
-TEST_PID=$!
+# --ui-only has no launch check.
 LAUNCH_STATUS=0
-wait "$TEST_PID" || LAUNCH_STATUS=$?
-TEST_PID=""
+if [ "$MODE" != ui-only ]; then
+  log "launching the Release build on \"$SIM_NAME\""
+  "$ROOT/scripts/check-ios-launch" "$SIM_UDID" </dev/null &
+  TEST_PID=$!
+  wait "$TEST_PID" || LAUNCH_STATUS=$?
+  TEST_PID=""
+fi
 # A failed launch lists the run's warnings too, as failed tests do, and exits with the launch's status.
 if [ "$LAUNCH_STATUS" -ne 0 ]; then
   check_warnings || true

@@ -58,6 +58,8 @@ if command -v jq >/dev/null; then
       done
   if scripts/test-ios --bogus 2>/dev/null; then echo "test-ios accepted an unknown argument" >&2; exit 1; fi
   echo "ok: test-ios rejects an unknown argument"
+  if scripts/test-ios --no-ui --ui-only 2>/dev/null; then echo "test-ios accepted --no-ui and --ui-only together" >&2; exit 1; fi
+  echo "ok: test-ios rejects --no-ui and --ui-only together"
 else
   echo "skipped: scripts/test-test-ios, scripts/test-check-ios-warnings, scripts/test-ci-tested, the ios/Package.resolved pin check and the scripts/test-ios argument check (no jq on PATH)"
 fi
