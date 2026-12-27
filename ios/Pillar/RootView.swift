@@ -33,15 +33,18 @@ struct RootView: View {
     }
 
     var body: some View {
+        let screen = screen
+        // An exiting splash still intercepts touches. Reveal cached rows in the same update that removes it.
+        let revealsInboxRows = screen == .main && !mail.threads.isEmpty
         ZStack {
-            content
+            content(for: screen)
             if !splashDone {
                 SplashView(start: splashStart)
                     .transition(.opacity)
                     .zIndex(1)
             }
         }
-        .animation(pillarAnimates ? .easeOut(duration: 0.25) : nil, value: splashDone)
+        .animation(pillarAnimates && !revealsInboxRows ? .easeOut(duration: 0.25) : nil, value: splashDone)
         // Once there is a screen to show (a cached inbox needn't wait for the restore), the splash goes when no
         // letter is mid-fall (`SplashGate`).
         .task(id: screen == .starting) {
@@ -57,7 +60,7 @@ struct RootView: View {
         }
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(for screen: Screen) -> some View {
         // One branch for the main view, so it stays (with any thread pushed) when the restore answers.
         switch screen {
         case .main:

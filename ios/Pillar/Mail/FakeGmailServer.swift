@@ -12,6 +12,7 @@ import Synchronization
 ///   never in the inbox, so no sync stores it: only Gmail's search finds it (FR-29, decision 0070). The receipt has two attachments, a text file and a PNG image, and the newsletter an inline logo it shows by `cid:`, whose
 ///   bytes `messages.attachments.get` serves.
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
+/// - `arriving-on-resume-held`: as `arriving`, with history held after the first sync.
 /// - `reordering-held`: as `arriving-held`, with a reply moving the spring fair above the new thread.
 ///   The inbox releases the held history on touch-down.
 /// - `history-failure-held`: serves the fixture, but a held history request fails offline when touch-down releases it.
@@ -62,6 +63,7 @@ final class FakeGmailServer: Sendable {
         case companySubdomain = "company-subdomain"
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
+        case arrivingOnResumeHeld = "arriving-on-resume-held"
         case reorderingHeld = "reordering-held"
         case historyFailureHeld = "history-failure-held"
         case apiDisabled = "api-disabled"
@@ -127,6 +129,12 @@ final class FakeGmailServer: Sendable {
 
     static var holdsHistoryUntilInboxTouch: Bool {
         current.withLock { $0 }?.releasesHistoryOnInboxTouch == true
+    }
+
+    static var hasHeldHistory: Bool {
+        guard let server = current.withLock({ $0 }),
+              server.mode == .arrivingHeld || server.mode == .arrivingOnResumeHeld else { return false }
+        return server.held.withLock { !$0.answers.isEmpty }
     }
 
     static func releaseHeldHistoryOnInboxTouch() {
@@ -364,7 +372,7 @@ final class FakeGmailServer: Sendable {
         switch mode {
         case .archiveRefusedOnce: archivedMessageIDs.withLock { $0.contains("m-lunch-2") }
         case .arrivingHeld, .reorderingHeld: true
-        case .arriving: historyCalls.withLock { $0 } > 1
+        case .arriving, .arrivingOnResumeHeld: historyCalls.withLock { $0 } > 1
         default: false
         }
     }
@@ -390,7 +398,8 @@ final class FakeGmailServer: Sendable {
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }
             return Self.mailbox + [trip] + sentMail
-        case .arriving, .arrivingHeld, .archiveRefusedOnce: return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
+        case .arriving, .arrivingHeld, .arrivingOnResumeHeld, .archiveRefusedOnce:
+            return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
         case .reorderingHeld: return Self.mailbox + [Self.arrival, Self.reply] + sentMail
         }
     }
@@ -426,11 +435,14 @@ final class FakeGmailServer: Sendable {
     /// Runs `answer` for a request of `path`: at once, or once the held answers are released.
     fileprivate func whenAnswerable(_ path: String, run answer: @escaping @Sendable () -> Void) {
         // The full sync replays history once; later history calls are later syncs.
-        if mode == .arriving, path == "history" { historyCalls.withLock { $0 += 1 } }
+        if mode == .arriving || mode == .arrivingOnResumeHeld, path == "history" {
+            historyCalls.withLock { $0 += 1 }
+        }
         let holds = switch mode {
         case .held: true
         case .snoozeMutationHeld: path.hasSuffix("/modify")
         case .arrivingHeld, .reorderingHeld, .historyFailureHeld: path == "history"
+        case .arrivingOnResumeHeld: path == "history" && hasArrived
         default: false
         }
         let atOnce = !holds || held.withLock { held in
