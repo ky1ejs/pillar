@@ -36,11 +36,15 @@ struct AvatarScrollTests {
         let earlier = icons()
         earlier.opened(try store.recordOpenedDomains(messageIDs: (0..<25).map { "m\($0)" }, at: .now) { _ in false })
         let start = ContinuousClock.now
-        try await wait(until: { earlier.version == 25 }, missing: {
-            "\(earlier.version) of 25 icons came, from \(sites.requests.count) requests"
-        })
-        // scripts/test-ios prints this, so a slow run on CI shows whether the icons or the scroll took the time.
-        Attachment.record("25 icons in \(ContinuousClock.now - start)", named: "avatar-scroll-icons.txt")
+        // Ends before the suite's time limit, since an attachment made after that is lost.
+        while earlier.version < 25, ContinuousClock.now - start < .seconds(90) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // scripts/test-ios prints this, but not a failed check's message, so CI's log shows how many icons came and when.
+        Attachment.record(
+            "\(earlier.version) of 25 icons, from \(sites.requests.count) requests, in \(ContinuousClock.now - start)",
+            named: "avatar-scroll-icons.txt")
+        try #require(earlier.version == 25)
         #expect(sites.requests.count == 25)
 
         // The store runs a synchronous read on its caller's thread, so the trace sees which one asked.
@@ -85,18 +89,6 @@ struct AvatarScrollTests {
 
     private static func scrollView(in view: UIView) -> UIScrollView? {
         (view as? UICollectionView) ?? view.subviews.lazy.compactMap(scrollView).first
-    }
-
-    /// Waits for `condition` until the suite's time limit, which cancels the sleep, and then records what is `missing`.
-    private func wait(until condition: () -> Bool, missing: () -> Comment) async throws {
-        while !condition() {
-            do {
-                try await Task.sleep(for: .milliseconds(10))
-            } catch {
-                Issue.record(missing())
-                throw error
-            }
-        }
     }
 }
 
