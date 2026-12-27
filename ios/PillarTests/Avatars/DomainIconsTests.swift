@@ -85,7 +85,7 @@ struct DomainIconsTests {
         try await wait("The icon wasn't kept") { fixture.icons.version > version }
 
         #expect(try fixture.result == "icon")
-        #expect(fixture.sites.urls == ["https://shop.example.com/apple-touch-icon.png"])
+        #expect(fixture.sites.urls == ["https://example.com/apple-touch-icon.png"])
         let icon = try #require(await fixture.icons.icon(for: Self.domain))
         #expect(icon.cgImage?.width == 120 && icon.cgImage?.height == 120)
 
@@ -111,7 +111,7 @@ struct DomainIconsTests {
         defer { fixture.remove() }
         try fixture.open()
         try await wait("No result was kept") { try fixture.result == "noIcon" }
-        #expect(fixture.sites.requests.count == 4, "Two paths, at the domain and at its main domain")
+        #expect(fixture.sites.requests.count == 4, "Two paths, at the main domain and at the domain")
         try fixture.open(hoursLater: 24 * 365)
         try await settle()
         #expect(fixture.sites.requests.count == 4)
@@ -128,7 +128,7 @@ struct DomainIconsTests {
         }
         defer { fixture.remove() }
         try fixture.open()
-        try await wait("The domain and its main domain weren't asked") { fixture.sites.requests.count == 2 }
+        try await wait("The main domain wasn't asked") { fixture.sites.requests.count == 1 }
         try await settle()
         #expect(try fixture.result == nil)
 
@@ -136,11 +136,11 @@ struct DomainIconsTests {
         try fixture.open()
         try fixture.open(hoursLater: 23.9)
         try await settle()
-        #expect(fixture.sites.requests.count == 2, "Asked again within a day")
+        #expect(fixture.sites.requests.count == 1, "Asked again within a day")
 
         try fixture.open(hoursLater: 0.1)
         try await wait("It wasn't tried again a day later") { try fixture.result == "icon" }
-        #expect(fixture.sites.requests.count == 3)
+        #expect(fixture.sites.requests.count == 2)
     }
 
     /// Mail opened offline makes no attempt, so the first open with a connection asks, however soon.
@@ -193,7 +193,7 @@ struct DomainIconsTests {
         let ids = (0..<10).map { "many\($0)" }
         try fixture.store.apply(SyncBatch(messages: ids.map { id in
             Message(id: id, threadID: "t2", internalDate: start, labelIDs: [Label.inboxID], snippet: "",
-                    headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@\(id).example.com")),
+                    headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@\(id).example")),
                     dmarcVerdict: .pass)
         }))
         let domains = try fixture.store.recordOpenedDomains(messageIDs: ids, at: start) { _ in false }

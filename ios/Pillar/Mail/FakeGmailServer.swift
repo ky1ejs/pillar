@@ -12,6 +12,7 @@ import Synchronization
 ///   never in the inbox, so no sync stores it: only Gmail's search finds it (FR-29, decision 0070). The receipt has two attachments, a text file and a PNG image, and the newsletter an inline logo it shows by `cid:`, whose
 ///   bytes `messages.attachments.get` serves.
 /// - `arriving`: as `fixture`, but each sync after the first finds a new thread at the top.
+/// - `arriving-on-resume-held`: as `arriving`, with history held after the first sync.
 /// - `reordering-held`: as `arriving-held`, with a reply moving the spring fair above the new thread.
 ///   The inbox releases the held history on touch-down.
 /// - `history-failure-held`: serves the fixture, but a held history request fails offline when touch-down releases it.
@@ -26,8 +27,8 @@ import Synchronization
 ///   compose bar's truncation.
 /// - `recipients`: as `fixture`, plus three inbox threads from people compose's recipient suggestions find by "may":
 ///   two named Maya Chen, at `maya@example.com` and `mchen@studio.example.com`, and May Patel at `may@example.com`.
-/// - `company-subdomain`: as `fixture`, plus verified mail from a company's subdomain, `news.fernway.example`. Only its
-///   main domain has an icon in the fake-data mode (decision 0109).
+/// - `company-subdomain`: as `fixture`, plus verified mail from two of a company's subdomains, `news.fernway.example` and
+///   `orders.fernway.example`. Only their main domain has an icon in the fake-data mode (decision 0131).
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
@@ -62,6 +63,7 @@ final class FakeGmailServer: Sendable {
         case companySubdomain = "company-subdomain"
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
+        case arrivingOnResumeHeld = "arriving-on-resume-held"
         case reorderingHeld = "reordering-held"
         case historyFailureHeld = "history-failure-held"
         case apiDisabled = "api-disabled"
@@ -127,6 +129,12 @@ final class FakeGmailServer: Sendable {
 
     static var holdsHistoryUntilInboxTouch: Bool {
         current.withLock { $0 }?.releasesHistoryOnInboxTouch == true
+    }
+
+    static var hasHeldHistory: Bool {
+        guard let server = current.withLock({ $0 }),
+              server.mode == .arrivingHeld || server.mode == .arrivingOnResumeHeld else { return false }
+        return server.held.withLock { !$0.answers.isEmpty }
     }
 
     static func releaseHeldHistoryOnInboxTouch() {
@@ -351,6 +359,11 @@ final class FakeGmailServer: Sendable {
         to: "Sam Tester <sam@example.com>", subject: "Your boots are on their way", labels: ["INBOX"],
         plain: "Your walking boots left our workshop this morning. They should reach you on Tuesday.",
         authenticationResults: "mx.google.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=news.fernway.example")
+    private static let otherSubdomainMail = Mail(
+        id: "m-fernway-2", thread: "t-fernway-orders", minutesAgo: 70, from: "Fernway Orders <orders@orders.fernway.example>",
+        to: "Sam Tester <sam@example.com>", subject: "We have your order", labels: ["INBOX"],
+        plain: "Thank you for your order. We will write again when it leaves our workshop.",
+        authenticationResults: "mx.google.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=orders.fernway.example")
 
     /// Enough plain-text mail to flick the inbox without hitting either end.
     private static let scrollingMailbox: [Mail] = (1...60).map { number in
@@ -364,7 +377,7 @@ final class FakeGmailServer: Sendable {
         switch mode {
         case .archiveRefusedOnce: archivedMessageIDs.withLock { $0.contains("m-lunch-2") }
         case .arrivingHeld, .reorderingHeld: true
-        case .arriving: historyCalls.withLock { $0 } > 1
+        case .arriving, .arrivingOnResumeHeld: historyCalls.withLock { $0 } > 1
         default: false
         }
     }
@@ -385,12 +398,13 @@ final class FakeGmailServer: Sendable {
         case .fixture, .inheritedSenderName, .longAddress, .held, .historyFailureHeld, .snoozeMutationHeld: return Self.mailbox + sentMail
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .recipients: return Self.mailbox + Self.recipientMail + sentMail
-        case .companySubdomain: return Self.mailbox + [Self.subdomainMail] + sentMail
+        case .companySubdomain: return Self.mailbox + [Self.subdomainMail, Self.otherSubdomainMail] + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }
             return Self.mailbox + [trip] + sentMail
-        case .arriving, .arrivingHeld, .archiveRefusedOnce: return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
+        case .arriving, .arrivingHeld, .arrivingOnResumeHeld, .archiveRefusedOnce:
+            return Self.mailbox + (hasArrived ? [Self.arrival] : []) + sentMail
         case .reorderingHeld: return Self.mailbox + [Self.arrival, Self.reply] + sentMail
         }
     }
@@ -426,11 +440,14 @@ final class FakeGmailServer: Sendable {
     /// Runs `answer` for a request of `path`: at once, or once the held answers are released.
     fileprivate func whenAnswerable(_ path: String, run answer: @escaping @Sendable () -> Void) {
         // The full sync replays history once; later history calls are later syncs.
-        if mode == .arriving, path == "history" { historyCalls.withLock { $0 += 1 } }
+        if mode == .arriving || mode == .arrivingOnResumeHeld, path == "history" {
+            historyCalls.withLock { $0 += 1 }
+        }
         let holds = switch mode {
         case .held: true
         case .snoozeMutationHeld: path.hasSuffix("/modify")
         case .arrivingHeld, .reorderingHeld, .historyFailureHeld: path == "history"
+        case .arrivingOnResumeHeld: path == "history" && hasArrived
         default: false
         }
         let atOnce = !holds || held.withLock { held in

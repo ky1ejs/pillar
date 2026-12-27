@@ -10,6 +10,9 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var splashStart = Date.now
     @State private var splashDone = false
+    #if DEBUG
+    var onSplashDismissed: (() -> Void)?
+    #endif
 
     enum Screen: Equatable {
         case main
@@ -27,21 +30,34 @@ struct RootView: View {
         }
     }
 
+    static func splashDismissalAnimation(animates: Bool, screen: Screen, hasInboxRows: Bool) -> Animation? {
+        // An exiting splash still intercepts touches. Reveal ready rows in the same update that removes it.
+        guard animates, screen != .main || !hasInboxRows else { return nil }
+        return .easeOut(duration: 0.25)
+    }
+
     private var screen: Screen {
         let hasCachedMail = mail.hasCachedMail && (auth.state != .starting || auth.canShowCachedMailAtLaunch)
         return Self.screen(for: auth.state, hasCachedMail: hasCachedMail)
     }
 
     var body: some View {
+        let screen = screen
         ZStack {
-            content
+            content(for: screen)
             if !splashDone {
                 SplashView(start: splashStart)
                     .transition(.opacity)
                     .zIndex(1)
             }
         }
-        .animation(pillarAnimates ? .easeOut(duration: 0.25) : nil, value: splashDone)
+        .animation(Self.splashDismissalAnimation(
+            animates: pillarAnimates, screen: screen, hasInboxRows: !mail.threads.isEmpty), value: splashDone)
+        #if DEBUG
+        .onChange(of: splashDone) {
+            if splashDone { onSplashDismissed?() }
+        }
+        #endif
         // Once there is a screen to show (a cached inbox needn't wait for the restore), the splash goes when no
         // letter is mid-fall (`SplashGate`).
         .task(id: screen == .starting) {
@@ -57,7 +73,7 @@ struct RootView: View {
         }
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(for screen: Screen) -> some View {
         // One branch for the main view, so it stays (with any thread pushed) when the restore answers.
         switch screen {
         case .main:

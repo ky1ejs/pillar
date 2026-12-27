@@ -120,7 +120,7 @@ final class MailModel {
         store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching, sender: any MailSender,
         drafts: DraftStore, gmailSearch: (any GmailSearching)? = nil, threadFetcher: (any ThreadFetching)? = nil,
         remoteImageCache: RemoteImageCache? = nil, contacts: (any ContactsProviding)? = nil,
-        domainIcons: DomainIcons? = nil
+        domainIcons: DomainIcons? = nil, sharedMailboxes: SharedMailboxDomains? = .bundled
     ) {
         self.store = store
         self.contacts = contacts
@@ -135,6 +135,13 @@ final class MailModel {
         search = SearchModel(searcher: StoredMailSearch(store: store), gmail: gmailSearch)
         hasSynced = (try? store.hasSynced()) ?? false
         drafts.recoverOutgoingSends(in: store)
+        // The list may have grown with this version of the app. Before the first frame, so no row shows a listed
+        // domain's icon.
+        if let sharedMailboxes {
+            do { try store.forgetOpenedDomains(where: sharedMailboxes.contains) } catch {
+                log.error("couldn't forget listed domains: \(Self.diagnostic(for: error), privacy: .public)")
+            }
+        }
         // Immediate: the first value is read here, so a launch with cached mail shows it on its first frame.
         observation = MailStore.inbox.start(
             in: store.reader, scheduling: .immediate,

@@ -110,6 +110,33 @@ struct DomainIconFileTests {
             kind: 0, row: Data(count: 64), extra: Self.chunk("tRNS", Data([0, 0]))))) == [0, 0, 0, 0])
     }
 
+    /// 16-bit grey with transparency, in the pixels or as a `tRNS` colour: the system's thumbnail of it
+    /// is blank at most sizes, 57 and 114 pixels among them.
+    @Test func a16BitGreyPNGWithTransparencyIsTakenAtEverySize() throws {
+        for (width, height) in (32...260).map({ ($0, $0) }) + [(180, 400), (256, 300), (1_024, 1_024)] {
+            let scale = min(1, 120 / Double(max(width, height)))
+            let kept = "\(Int((Double(width) * scale).rounded()))x\(Int((Double(height) * scale).rounded()))"
+            let withAlpha = Self.grey16(width, height, alpha: [0xFF, 0xFF])
+            let withKey = Self.grey16(width, height, extra: Self.chunk("tRNS", Data([0, 1])))
+            for (name, file) in [("alpha", withAlpha), ("tRNS", withKey), ("opaque", Self.grey16(width, height))] {
+                let icon = DomainIconImage.png(from: file)
+                #expect(TestIcon.size(icon) == kept, "\(name) at \(width)x\(height)")
+                #expect(try Self.colour(icon) == [128, 128, 128, 255], "\(name) at \(width)x\(height)")
+            }
+        }
+        #expect(try Self.colour(DomainIconImage.png(from: Self.grey16(57, 57, alpha: [0, 0]))) == [0, 0, 0, 0])
+    }
+
+    /// A 16-bit grey PNG of one mid grey, each pixel followed by `alpha` if there is any.
+    private static func grey16(_ width: Int, _ height: Int, alpha: [UInt8] = [], extra: Data = Data()) -> Data {
+        let header = Data(number(width, 4).reversed()) + Data(number(height, 4).reversed())
+            + Data([16, alpha.isEmpty ? 0 : 4, 0, 0, 0])
+        let row = Data([0]) + Data((0..<width).flatMap { _ in [0x80, 0x00] + alpha })
+        let pixels = (0..<height).reduce(into: Data()) { all, _ in all += row }
+        return Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + chunk("IHDR", header) + extra
+            + chunk("IDAT", packed(pixels)) + chunk("IEND", Data())
+    }
+
     /// 1 MiB of pixels can unpack to 1 GB, and the system's reader draws an image that is cut short.
     @Test func thePixelsMustFillTheImageExactly() {
         #expect(DomainIconFile(rebuilding: Self.png()) != nil)

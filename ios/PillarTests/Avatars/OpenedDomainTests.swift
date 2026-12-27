@@ -25,7 +25,8 @@ struct SharedMailboxDomainsTests {
     @Test func theShippedListHoldsTheWellKnownServicesAndNoLineIsSkipped() throws {
         let list = try #require(SharedMailboxDomains.bundled)
         for domain in ["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
-                       "me.com", "aol.com", "proton.me", "gmx.net", "fastmail.com", "GMAIL.com."] {
+                       "me.com", "aol.com", "proton.me", "gmx.net", "fastmail.com", "GMAIL.com.",
+                       "outlook.cz", "live.de", "hotmail.nl", "yahoo.com.mx", "myyahoo.com", "ada.outlook.com.gr"] {
             #expect(list.contains(domain), "\(domain)")
         }
         #expect(!list.contains("example.com") && !list.contains("com"))
@@ -145,9 +146,9 @@ extension MailModelTests {
         #expect(try openedDomains(store).isEmpty, "No list")
     }
 
-    /// Decision 0106: an open of a company's verified mail asks its domain, and only it, for an icon. A second open asks
-    /// nothing.
-    @Test func openingAVerifiedCompanysMailAsksItsDomainForAnIcon() async throws {
+    /// Decision 0106: an open of a company's verified mail asks its main domain, and only it, for an icon (decision
+    /// 0131). A second open asks nothing.
+    @Test func openingAVerifiedCompanysMailAsksItsMainDomainForAnIcon() async throws {
         defer { FakeGmailServer.serve(.offline) }
         let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
         let mail = try await syncedMail(fakeClient(), sites: sites)
@@ -155,7 +156,7 @@ extension MailModelTests {
         #expect(sites.requests.isEmpty)
 
         try await show(mail.thread(for: ThreadRoute(threadID: "t-news"))) { icons.version > 0 }
-        #expect(sites.urls == ["https://gazette.example.com/apple-touch-icon.png"])
+        #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
         #expect(await icons.icon(for: "gazette.example.com") != nil)
 
         let start = ContinuousClock.now

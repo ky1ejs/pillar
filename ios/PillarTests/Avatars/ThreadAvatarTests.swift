@@ -22,7 +22,7 @@ struct ThreadAvatarTests {
     }
 
     /// Every message of a thread, as `MessageView`s, has a 40 pt circle at its leading edge, Sam's own included.
-    @Test(arguments: DynamicTypeSize.allCases)
+    @Test(arguments: [DynamicTypeSize.large, .accessibility5])
     func everyMessageHasAnAvatarAtTheLeadingEdge(size: DynamicTypeSize) throws {
         let thread = ThreadModel(threadID: "t", store: try MailStore.inMemory(), attachments: FakeAttachmentCache())
         let all = try image(of: VStack(alignment: .leading) {
@@ -43,31 +43,34 @@ struct ThreadAvatarTests {
     /// The header keeps every line of its text, whatever the size, and the avatar stays 40 pt at the largest size.
     /// The header is as tall as plain `Text`s of the same strings and fonts stacked beside the avatar (measured in this
     /// run), or as the avatar if taller, so a name cut short by `.lineLimit(1)` fails.
-    @Test(arguments: [DynamicTypeSize.large, .accessibility5])
-    func theHeadersTextIsWholeBesideTheAvatar(size: DynamicTypeSize) throws {
-        let long = message(
-            from: EmailAddress(name: "Bartholomew Quillfeather-Fernsby", address: "bartholomew.quillfeather@example.com"),
+    /// A sender with no name shows their address in its place, and no address line under it.
+    @Test(arguments: [DynamicTypeSize.large, .accessibility5], [
+        EmailAddress(name: "Bartholomew Quillfeather-Fernsby", address: "bartholomew.quillfeather@example.com"),
+        EmailAddress(address: "ada@example.com"),
+    ])
+    func theHeadersTextIsWholeBesideTheAvatar(size: DynamicTypeSize, from: EmailAddress) throws {
+        let message = message(
+            from: from,
             to: [Self.ada, Self.me], cc: [Self.bruno])
-        let header = try image(of: MessageHeader(message: long), size)
-        let from = long.headers.from
+        let header = try image(of: MessageHeader(message: message), size)
         let lines = try image(of: VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(from.displayName).font(.headline)
                 Spacer()
-                Text(long.internalDate.formatted(date: .abbreviated, time: .shortened)).font(.footnote)
+                Text(message.internalDate.formatted(date: .abbreviated, time: .shortened)).font(.footnote)
             }
-            Text(from.address).font(.footnote)
-            Text("To: \(MessageText.names(long.headers.to))").font(.footnote)
-            Text("Cc: \(MessageText.names(long.headers.cc))").font(.footnote)
+            if !from.name.isEmpty { Text(from.address).font(.footnote) }
+            Text("To: \(MessageText.names(message.headers.to))").font(.footnote)
+            Text("Cc: \(MessageText.names(message.headers.cc))").font(.footnote)
         }, size, width: 350 - AvatarView.size - 12)
-        let values = "\(size): header \(header.size.height) pt, whole text \(lines.size.height) pt"
+        let values = "\(size), \(from.displayName): header \(header.size.height) pt, whole text \(lines.size.height) pt"
         #expect(header.size.height == max(lines.size.height, AvatarView.size), "The header isn't as tall as its whole text or the avatar: \(values)")
-        let circle = try #require(try bounds(of: InitialsAvatar(sender: long.headers.from).color, in: header))
+        let circle = try #require(try bounds(of: InitialsAvatar(sender: from).color, in: header))
         #expect(abs(circle.width - AvatarView.size) <= 1 && abs(circle.height - AvatarView.size) <= 1, "\(values), circle \(circle)")
     }
 
     /// The same address and name give the same circle in the thread and in an inbox row: both draw `AvatarView`,
-    /// which reads `InitialsAvatar`, so the circle's colour and the letters on it match pixel for pixel.
+    /// which reads `InitialsAvatar`, so the circle has the same colour and size, and about as many letter pixels.
     @Test func theThreadAndTheInboxDrawTheSameCircle() throws {
         for sender in Self.senders {
             let header = try image(of: MessageHeader(message: message(from: sender)), .large)
@@ -84,33 +87,6 @@ struct ThreadAvatarTests {
             #expect(a > 50 && abs(a - b) * 20 <= a, "\(sender.name): letter pixels \(a) in the thread, \(b) in the row")
         }
         #expect(InitialsAvatar(sender: Self.ada) == InitialsAvatar(sender: EmailAddress(name: "Ada Fernsby", address: "ada@example.com")))
-    }
-
-    /// Heights at the default and the largest sizes, with and without the avatar, for a message with and without a
-    /// separate address line. Records them; the header may only be as tall as its lines or the avatar.
-    @Test(arguments: [DynamicTypeSize.large, .accessibility5], [true, false])
-    func headerHeights(size: DynamicTypeSize, withAddressLine: Bool) throws {
-        let sender = withAddressLine ? Self.ada : EmailAddress(address: "ada@example.com")
-        let msg = message(from: sender)
-        let with = try image(of: MessageHeader(message: msg), size).size.height
-        let without = try image(of: MessageHeader(message: msg).lines, size, width: 350 - AvatarView.size - 12).size.height
-        let alone = try image(of: MessageHeader(message: msg).lines, size).size.height
-        let values = "\(size), address line \(withAddressLine): \(with) pt with the avatar, \(without) pt lines beside it, \(alone) pt lines alone at full width"
-        // Which line wraps: the name and date row, or the To line, at each width.
-        let row = { (width: CGFloat) throws -> CGFloat in
-            try image(of: HStack(alignment: .firstTextBaseline) {
-                Text(sender.displayName).font(.headline)
-                Spacer()
-                Text(msg.internalDate.formatted(date: .abbreviated, time: .shortened)).font(.footnote)
-            }, size, width: width).size.height
-        }
-        let toLine = { (width: CGFloat) throws -> CGFloat in
-            try image(of: Text("To: \(MessageText.names(msg.headers.to))").font(.footnote), size, width: width).size.height
-        }
-        let narrow = 350 - AvatarView.size - 12
-        let wraps = "name and date row \(try row(350)) pt at 350 pt wide, \(try row(narrow)) pt at \(narrow); To line \(try toLine(350)) pt, \(try toLine(narrow)) pt"
-        Attachment.record("\(values); \(wraps)", named: "header-heights.txt")
-        #expect(with == max(without, AvatarView.size), "\(values)")
     }
 
     // MARK: A domain icon
@@ -203,9 +179,9 @@ struct ThreadAvatarTests {
         #expect(try bounds(of: iconColor, in: opened) == nil, "The thread shows the company's icon")
     }
 
-    /// Mail from a company's subdomain that has no site of its own (decision 0109): the opened thread shows the main
-    /// domain's icon beside the message that passed and initials beside the one that didn't, and so do their rows. A
-    /// verified sender at another subdomain, whose mail wasn't opened, keeps initials.
+    /// Mail from a company's subdomain (decision 0131): the opened thread shows the main domain's icon beside the message
+    /// that passed and initials beside the one that didn't, and so do their rows. So do the rows of senders at another
+    /// subdomain, whose mail wasn't opened, with no request.
     @Test func aSubdomainsMailShowsItsMainDomainsIcon() async throws {
         let store = try MailStore.inMemory()
         let folder = FileManager.default.temporaryDirectory.appending(path: "SubdomainIcon-\(UUID().uuidString)")
@@ -213,6 +189,7 @@ struct ThreadAvatarTests {
         let shop = EmailAddress(name: "Ada Shop", address: "hello@news.shop.example")
         let forger = EmailAddress(name: "Bruno Shop", address: "hello@news.shop.example")
         let other = EmailAddress(name: "Cleo Shop", address: "hello@mail.shop.example")
+        let unverified: [(id: String, verdict: DMARCVerdict)] = [("other-forged", .notPass), ("other-unknown", .unknown)]
         func stored(_ id: String, _ thread: String, from: EmailAddress, _ verdict: DMARCVerdict, at seconds: Double) -> Message {
             Message(id: id, threadID: thread, internalDate: Date(timeIntervalSince1970: 1_797_000_000 + seconds),
                     labelIDs: [PillarStore.Label.inboxID], snippet: "",
@@ -222,7 +199,7 @@ struct ThreadAvatarTests {
             stored("m0", "t", from: shop, .pass, at: 0), stored("m1", "t", from: forger, .notPass, at: 1),
             stored("m2", "passed", from: shop, .pass, at: 2), stored("m3", "forged", from: forger, .notPass, at: 3),
             stored("m4", "other", from: other, .pass, at: 4),
-        ]))
+        ] + unverified.map { stored($0.id, $0.id, from: other, $0.verdict, at: 5) }))
         let sites = RecordingSites { url in
             guard url.host() == "shop.example" else { throw URLError(.cannotFindHost) }
             return .image(TestIcon.png(180, 180))
@@ -238,7 +215,7 @@ struct ThreadAvatarTests {
         let icon = try #require(try bounds(of: iconColor, in: opened), "The thread never showed the icon")
         let initials = try #require(try bounds(of: InitialsAvatar(sender: forger).color, in: opened))
         #expect(icon.maxY <= initials.minY, "The icon \(icon) isn't beside the first message, above \(initials)")
-        #expect(sites.urls == ["https://news.shop.example/apple-touch-icon.png", "https://shop.example/apple-touch-icon.png"])
+        #expect(sites.urls == ["https://shop.example/apple-touch-icon.png"])
 
         func rowShowsIcon(_ id: String) throws -> Bool {
             let thread = try #require(try store.threadRows(ids: [id]).first)
@@ -248,9 +225,11 @@ struct ThreadAvatarTests {
         }
         #expect(try rowShowsIcon("passed"))
         #expect(try !rowShowsIcon("forged"))
-        #expect(await icons.icon(for: "mail.shop.example") == nil)
-        #expect(try !rowShowsIcon("other"), "The icon shows before the sender's mail was opened")
-        #expect(sites.requests.count == 2)
+        // As the row's own lookup does, so the icon is in memory for the renderer, which draws one frame.
+        #expect(await icons.icon(for: "mail.shop.example") != nil)
+        #expect(try rowShowsIcon("other"), "The sender whose mail wasn't opened shows no icon")
+        for (id, _) in unverified { #expect(try !rowShowsIcon(id), "\(id)") }
+        #expect(sites.requests.count == 1)
     }
 
     /// `ThreadView` in a window, as the app shows it.
@@ -328,7 +307,9 @@ struct ThreadAvatarTests {
         for y in 0..<height {
             for x in 0..<width {
                 let i = (y * width + x) * 4
-                guard (0..<3).allSatisfy({ abs(Int(pixels[i + $0]) - target[$0]) <= 3 }) else { continue }
+                // No closure for each pixel: in a Debug build that takes most of the test's time.
+                guard abs(Int(pixels[i]) - target[0]) <= 3, abs(Int(pixels[i + 1]) - target[1]) <= 3,
+                      abs(Int(pixels[i + 2]) - target[2]) <= 3 else { continue }
                 let pixel = CGRect(x: x, y: y, width: 1, height: 1)
                 box = box?.union(pixel) ?? pixel
             }

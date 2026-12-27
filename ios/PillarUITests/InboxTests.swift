@@ -173,7 +173,10 @@ final class InboxTests: XCTestCase {
                 XCTAssertFalse(element(app, "thread-\(id)").exists)
                 screenshot(app, "inbox-short-slow-\(right ? "archive" : "trash")")
             }
-            start.press(forDuration: 0, thenDragTo: end, withVelocity: isFast ? .fast : .slow,
+            // XCTest's .fast peaks near 320 pt/s on this short drag and eases off before
+            // reaching the 26% floor. Give the sampled speed margin over 280 pt/s.
+            let velocity = isFast ? XCUIGestureVelocity(rawValue: 1_500) : .slow
+            start.press(forDuration: 0, thenDragTo: end, withVelocity: velocity,
                         thenHoldForDuration: isFast ? 0.25 : 0)
             XCTAssertTrue(row.disappears(within: 5), "First swipe did not remove \(id)")
             XCTAssertFalse(element(app, "thread-\(id)").exists, "The swipe opened \(id)")
@@ -657,7 +660,7 @@ final class InboxTests: XCTestCase {
         let app = start(auth: "signed-in", gmail: "arriving-held", keepStore: true)
         let garden = element(app, "inbox-row-t-garden")
         XCTAssertTrue(garden.appears(within: 10))
-        // The row exists under the launch splash, which takes a tap meant for it until it has faded.
+        // The row is mounted while the splash is still up.
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed")
         XCTAssertFalse(element(app, "inbox-row-t-new").exists, "The sync ended before the tap")
         garden.tap()
@@ -903,6 +906,59 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(backgrounded, "The app didn't go to the background")
         app.activate()
         XCTAssertTrue(element(app, "inbox-row-t-new").appears(within: 15), "The foreground didn't sync")
+    }
+
+    private enum StartupInput: CaseIterable {
+        case tap, archive, trash
+    }
+
+    @MainActor
+    func testFirstCachedInputDuringHeldColdLaunchSync() throws {
+        for input in StartupInput.allCases {
+            let seed = start(auth: "signed-in", gmail: "fixture")
+            XCTAssertTrue(element(seed, "inbox-row-t-lunch").appears(within: 15))
+            SharedApp.endLaunch()
+            let app = SharedApp.launch(auth: "signed-in", gmail: "arriving-held", keepStore: true)
+            try assertFirstInput(input, app: app)
+        }
+    }
+
+    @MainActor
+    func testFirstCachedInputDuringHeldForegroundSync() throws {
+        let runner = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        for input in StartupInput.allCases {
+            let app = start(auth: "signed-in", gmail: "arriving-on-resume-held")
+            XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15))
+            XCUIApplication(bundleIdentifier: runner).activate()
+            XCTAssertTrue(eventually(within: 15) {
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended
+            })
+            app.activate()
+            try assertFirstInput(input, app: app)
+        }
+    }
+
+    @MainActor
+    private func assertFirstInput(_ input: StartupInput, app: XCUIApplication) throws {
+        defer { SharedApp.releaseGmail() }
+        let history = element(app, "fake-gmail-history-state")
+        let lunch = element(app, "inbox-row-t-lunch")
+        let thread = element(app, "thread-t-lunch")
+        XCTAssertTrue(history.holds(NSPredicate(format: "label == 'held'"), within: 10), "Sync did not reach the held request")
+        XCTAssertTrue(lunch.exists)
+        XCTAssertFalse(element(app, "inbox-row-t-new").exists)
+        switch input {
+        case .tap:
+            lunch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(thread.appears(within: 10), "First input did not open the touched thread")
+        case .archive, .trash:
+            swipe(lunch, right: input == .archive)
+            XCTAssertTrue(lunch.disappears(within: 10), "First input did not remove the touched thread")
+            XCTAssertFalse(thread.exists, "The swipe also opened the touched thread")
+            XCTAssertTrue(element(app, "inbox-row-t-news").exists)
+        }
+        XCTAssertEqual(history.label, "held")
+        screenshot(app, "first-\(input)-during-held-sync")
     }
 
     /// Pull to refresh starts a sync, which lands a new thread.

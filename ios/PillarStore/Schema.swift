@@ -376,7 +376,9 @@ enum Schema {
 
         migrator.registerMigration(senderDomains) { db in
             // Whether Gmail found a DMARC pass for the message's From domain (`DMARCVerdict`, decision 0099). Null for
-            // mail stored before this, whose header `ThreadFetcher.fetchMissingVerdicts` asks for as its thread opens.
+            // mail stored before this, whose header is asked for after a sync if it is in the inbox
+            // (`SyncEngine.startVerdictBackfill`, decision 0132), or as its thread opens
+            // (`ThreadFetcher.fetchMissingVerdicts`).
             try db.alter(table: Table.message) { t in
                 t.add(column: "dmarcVerdict", .text)
             }
@@ -407,7 +409,8 @@ enum Schema {
 
         migrator.registerMigration(iconHosts) { db in
             // Each host asked for an icon, for every domain at or below it (decision 0109): when it was last asked, in
-            // milliseconds since 1970, and what it answered, a `DomainIconResult`, or null while it hasn't.
+            // milliseconds since 1970, and what came of it, a `DomainIconResult`. Until the host answers, that is
+            // `notFound` if DNS didn't find it (decision 0131), and otherwise null.
             try db.create(table: Table.iconHost, options: .withoutRowID) { t in
                 t.primaryKey("host", .text).check { length($0) > 0 }
                 t.column("askedAt", .integer).notNull()
