@@ -134,14 +134,20 @@ private final class ComposeScreen {
     /// the test too: the sheet's own opening focus (`placeCursor`) is set on its first turn, before the field is
     /// focusable, and in a window where nothing else changes it lands only at the next update, which a tap would
     /// make, and the late focus in To would then close the rows the tap opened.
+    /// It takes the key window's turn (`KeyWindowTurn`), which `close()` gives back.
     static func newMail() async throws -> ComposeScreen {
         let model = ComposeModel(
             store: try ComposeFixture.store(), sender: FakeMailSender(), drafts: .temporary(),
             cache: FakeAttachmentCache())
-        let screen = try ComposeScreen(model: model)
+        await KeyWindowTurn.take()
+        let screen: ComposeScreen
+        do { screen = try ComposeScreen(model: model) } catch { KeyWindowTurn.give(); throw error }
+        var ready = false
+        defer { if !ready { screen.close() } }
         #expect(model.openingField == .to)
         try await screen.until("To is there") { screen.shows(ComposeView.ID.to) }
         try await screen.focus(ComposeView.ID.to)
+        ready = true
         return screen
     }
 
@@ -172,6 +178,7 @@ private final class ComposeScreen {
         previousKey?.makeKey()
         model.close()
         setAutomation(automationWasOn)
+        KeyWindowTurn.give()
     }
 
     /// Waits a turn at a time, for up to about 5 seconds, for `condition`, and fails with `what` if it never holds.

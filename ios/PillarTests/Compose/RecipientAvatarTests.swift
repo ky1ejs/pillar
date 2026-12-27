@@ -156,6 +156,8 @@ final class RecipientAvatarTests {
         let auth = AuthModel(
             setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)), secrets: InMemorySecretStore(),
             onSignOut: {})
+        await KeyWindowTurn.take()
+        defer { KeyWindowTurn.give() }
         let host = try ImageHost()
         defer { host.close() }
         host.window.rootViewController = UIHostingController(rootView: MainView(auth: auth, mail: mail))
