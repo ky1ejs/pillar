@@ -1,8 +1,8 @@
-# 0144 — Inbox swipe disarm haptic
+# 0145 — Inbox swipe disarm haptic
 
 Date: 2026-12-26
 
-Written as 0097, a number [0097](0097-bug-reports-take-photos-and-dictation.md) already held; renumbered 0144 (PILLAR-335).
+Written as 0097, a number [0097](0097-bug-reports-take-photos-and-dictation.md) already held; renumbered 0145 (PILLAR-335), since open pull requests held 0140 to 0144.
 
 After trying [0096](0096-inbox-swipe-rearming-and-scroll.md) on iPhone, Kyle asked for an undo bump as the swipe checkmark turns off (PILLAR-247).
 
