@@ -511,16 +511,16 @@ struct RecipientRankingTests {
         defer { try? queue.close() }
         try Self.oweRebuild(queue)
         for _ in 0..<batchesBefore {
-            #expect(try !queue.write { try RecipientIndex.rebuildNextRankingBatch(limit: 2, $0) })
+            #expect(try await !queue.write { try RecipientIndex.rebuildNextRankingBatch(limit: 2, $0) })
         }
-        let pass = try store.reader.read { try Int64.fetchOne($0, sql: "SELECT sendsAfterRowID FROM recipientRankingFill") }
+        let pass = try await store.reader.read { try Int64.fetchOne($0, sql: "SELECT sendsAfterRowID FROM recipientRankingFill") }
         // One batch in, the sends are still being worked out; twelve in, the people are being ranked.
         #expect((pass != nil) == (batchesBefore == 1))
 
         try store.eraseAll()
         #expect(try !Self.rankingBatchIsOwed(store))
         try Self.expectRankingMatchesRows(store)
-        #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientPerson") } == 0)
+        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientPerson") } == 0)
         try await atStorePriority {
             try await store.fillRecipientIndex()
             #expect(try await Self.addresses(store, "m").isEmpty)

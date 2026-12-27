@@ -107,7 +107,7 @@ struct MigrationTests {
             #expect(try Schema.migrator.hasCompletedMigrations(db))
             #expect(try db.tableExists(RecipientIndex.table))
             // Made by this migration and dropped by a later one (`recipientNameTableDropped`).
-            #expect(try !db.tableExists(RecipientIndex.nameTable))
+            #expect(try db.tableExists(RecipientIndex.nameTable) == false)
             #expect(try db.tableExists(RecipientIndex.personNameIndex))
             #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientIndexFill") == 1)
             let snooze = try #require(try Row.fetchOne(db, sql: "SELECT * FROM snooze WHERE editId = 'edit-1'"))

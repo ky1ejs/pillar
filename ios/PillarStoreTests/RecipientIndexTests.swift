@@ -237,13 +237,16 @@ struct RecipientIndexTests {
         #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientName") } == 1)
 
         try Schema.migrator.migrate(queue)
-        try queue.read { db in
-            #expect(try !db.tableExists(RecipientIndex.nameTable))
-            #expect(try String.fetchAll(db, sql: """
+        let (tableKept, triggers, rows) = try queue.read { db in
+            (try db.tableExists(RecipientIndex.nameTable),
+             try String.fetchAll(db, sql: """
                 SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'recipientAddress_name_%'
-                """) == [])
-            #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientAddress") == 1)
+                """),
+             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientAddress"))
         }
+        #expect(!tableKept)
+        #expect(triggers == [])
+        #expect(rows == 1)
         // A row written after it has nothing to write to the dropped table, and both names match.
         try insertMessage("m2", 2, from: "Orla Pike", "orla.pike@example.com")
         let found = try queue.read { db in
