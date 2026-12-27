@@ -13,8 +13,8 @@ name: Mac runner
 # overflow and queue and the outputs test-runs-on and test-studio (decision 0142). ci.yml's changes job counts the
 # jobs already queued for the Studio (scripts/studio-queue) and passes the answer in; when the template's script chose
 # the Studio and the queue is long, test-ios goes to GitHub's runner. Every other job, and every caller that passes no
-# input, such as testflight.yml, reads runs-on and studio as the template chose them. Carry the step over when copying
-# a newer template.
+# input, testflight.yml and ui-tests.yml, reads runs-on and studio as the template chose them, with no API call and no
+# permission beyond contents: read. Carry the step over when copying a newer template.
 #
 # A called workflow's github context is the caller's (GitHub's "Reusing workflows"), so the event, the pull
 # request's head repository, the actor and the triggering actor the script reads are the caller run's. It reads no
