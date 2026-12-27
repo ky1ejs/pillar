@@ -10,6 +10,9 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var splashStart = Date.now
     @State private var splashDone = false
+    #if DEBUG
+    var onSplashDismissed: (() -> Void)?
+    #endif
 
     enum Screen: Equatable {
         case main
@@ -50,6 +53,11 @@ struct RootView: View {
         }
         .animation(Self.splashDismissalAnimation(
             animates: pillarAnimates, screen: screen, hasInboxRows: !mail.threads.isEmpty), value: splashDone)
+        #if DEBUG
+        .onChange(of: splashDone) {
+            if splashDone { onSplashDismissed?() }
+        }
+        #endif
         // Once there is a screen to show (a cached inbox needn't wait for the restore), the splash goes when no
         // letter is mid-fall (`SplashGate`).
         .task(id: screen == .starting) {
