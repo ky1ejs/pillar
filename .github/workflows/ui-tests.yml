@@ -9,6 +9,7 @@ name: UI tests
 #   that already has `ui-tests` doesn't run the suite again.
 # - `opened`, `synchronize` and `reopened`: the pull request's current labels count, so a push to a labelled pull
 #   request runs the suite on its new head.
+# - Never on a pull request a bot wrote, such as Dependabot's (see the runner job).
 # Any other run skips both jobs as a whole, so it takes no runner.
 #
 # No job here has the name of a required check, so nothing this skips can stand in for one. The UI job is named
@@ -28,14 +29,16 @@ permissions:
 # second of the two labels, cancels the older UI run. Any other run, which skips both jobs, gets a group of its own (its
 # run ID), so adding an unrelated label can't cancel a running suite. The condition is the runner job's below.
 concurrency:
-  group: ${{ ((github.event.action == 'labeled' && (github.event.label.name == 'main-fix' || github.event.label.name == 'ui-tests')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'main-fix') || contains(github.event.pull_request.labels.*.name, 'ui-tests')))) && format('ui-tests-pr-{0}', github.event.pull_request.number) || format('ui-tests-run-{0}', github.run_id) }}
+  group: ${{ !endsWith(github.event.pull_request.user.login, '[bot]') && ((github.event.action == 'labeled' && (github.event.label.name == 'main-fix' || github.event.label.name == 'ui-tests')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'main-fix') || contains(github.event.pull_request.labels.*.name, 'ui-tests')))) && format('ui-tests-pr-{0}', github.event.pull_request.number) || format('ui-tests-run-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
   # Where the UI job runs: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
   # This workflow is triggered by pull_request only, as mac-runner.yml's header requires.
   runner:
-    if: ${{ (github.event.action == 'labeled' && (github.event.label.name == 'main-fix' || github.event.label.name == 'ui-tests')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'main-fix') || contains(github.event.pull_request.labels.*.name, 'ui-tests'))) }}
+    # A pull request a bot wrote never runs here, labelled or not: on `labeled` mac-runner.yml's actor is the person who
+    # added the label, so it would send the bot's branch to the Studio (decision 0138).
+    if: ${{ !endsWith(github.event.pull_request.user.login, '[bot]') && ((github.event.action == 'labeled' && (github.event.label.name == 'main-fix' || github.event.label.name == 'ui-tests')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'main-fix') || contains(github.event.pull_request.labels.*.name, 'ui-tests')))) }}
     uses: ./.github/workflows/mac-runner.yml
     permissions:
       contents: read
