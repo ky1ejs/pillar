@@ -92,6 +92,8 @@ scripts/check-ios-warnings|ios
 .xcode-version|ios
 .github/workflows/mac-runner.yml|ios
 scripts/test-scripts|
+scripts/ci-tested|
+scripts/test-ci-tested|
 scripts/test-ci-changed|
 scripts/test-label-pr|
 scripts/test-testflight|
