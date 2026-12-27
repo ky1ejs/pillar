@@ -5,7 +5,9 @@
 # background build too, at once and deletes the simulator it made, and, with the real
 # scripts/check-ios-launch, that nothing regenerates the project while the tests' xcodebuild runs. It also runs
 # --no-ui and --ui-only, passing, failing and cancelled during their tests. Every run here has the UI tests on two
-# clones of the simulator: that run has the most processes to stop.
+# clones of the simulator: that run has the most processes to stop. It checks that each UI and unit test's line comes
+# while xcodebuild runs, that a unit test past its allowance stops the unit tests and fails the run naming it, and that
+# the run's own time limit stops everything with exit 124 after saying where it was (PILLAR-339).
 # scripts/test-ios.test.cjs checks the arguments of both that run and the one on a single simulator.
 # When CI cancels a job, a test-ios that left xcodebuild running held the runner and the CI concurrency group
 # for minutes. It can't check that the real xcodebuild stops on SIGTERM as the stand-in does.
@@ -166,6 +168,39 @@ case "$(cat "$FAKE/mode")" in
       echo "** TEST EXECUTE SUCCEEDED **"
       exit 0
     fi ;;
+  unit-progress)
+    # The unit tests write Swift Testing's lines and XCTest's, as xcodebuild does, in two test bundles: one test
+    # passes, one with arguments runs longer than the quiet wait before it passes, an XCTest test passes and one is
+    # skipped. Once the first test's line is written, the stand-in waits for test-ios to log it, as above.
+    [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
+    echo "Test Suite 'All tests' started at 2026-12-27 12:00:00.000."
+    echo "◇ Test run started."
+    echo "↳ Testing Library Version: 2084"
+    echo "◇ Suite MailTests started."
+    echo "◇ Test sortsByDate() started."
+    echo "✔ Test sortsByDate() passed after 0.250 seconds."
+    for _ in $(seq 100); do grep -qF 'unit test passed: sortsByDate()' "$OUT" && break; sleep 0.1; done
+    ! grep -qF 'unit test passed: sortsByDate()' "$OUT" || echo "xcodebuild saw the first unit test logged" >>"$CALLS"
+    echo "◇ Test fits(viewport:) started."
+    echo "◇ Test case passing 1 argument viewport → .small to fits(viewport:) started."
+    sleep 4
+    echo "✔ Test fits(viewport:) with 12 test cases passed after 4.000 seconds."
+    echo "✔ Suite MailTests passed after 4.250 seconds."
+    echo "✔ Test run with 2 tests in 1 suite passed after 4.250 seconds."
+    echo "Test Suite 'PillarStoreTests.xctest' started at 2026-12-27 12:00:05.000."
+    echo "Test Case '-[PillarStoreTests.StoreTests testOpens]' started."
+    echo "Test Case '-[PillarStoreTests.StoreTests testOpens]' passed (0.500 seconds)."
+    echo "◇ Test run started."
+    echo '➜ Test notOnASimulator() skipped: "needs a device"'
+    echo "✔ Test run with 1 test in 1 suite passed after 0.001 seconds."
+    exit 0 ;;
+  unit-hang)
+    # One unit test passes, and the next never ends.
+    [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
+    echo "◇ Test run started."
+    echo "◇ Test quick() started."
+    echo "✔ Test quick() passed after 0.100 seconds."
+    echo "◇ Test stuck() started." ;;
   hang-ui) [[ "$*" == *-only-testing:PillarUITests* ]] || exit 0 ;;
   hang-unit) [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0 ;;
   fail-build|fail-unit|fail-ui)
@@ -697,7 +732,7 @@ for workers in 1 2; do
   with=""
   for beautify in with without; do
     if [ "$beautify" = with ]; then run_path=$PATH; else run_path=$no_xcbeautify_path; fi
-    PATH="$run_path" PILLAR_UI_TEST_WORKERS=$workers PILLAR_UI_QUIET_SECONDS=2 TEST_IOS_MODE=--ui-only start progress
+    PATH="$run_path" PILLAR_UI_TEST_WORKERS=$workers PILLAR_TEST_QUIET_SECONDS=2 TEST_IOS_MODE=--ui-only start progress
     status=0 && wait "$pid" || status=$?
     label="on $workers simulator(s) $beautify xcbeautify"
     [ "$status" = 0 ] || fail "a --ui-only run $label exited $status: $(cat "$tmp/out")"
@@ -734,7 +769,7 @@ done
 
 # Only the UI tests are logged this way: the unit tests' run and the builds keep their pipeline, and no quiet line
 # comes while they run.
-PILLAR_UI_QUIET_SECONDS=1 TEST_IOS_MODE=--no-ui start progress
+PILLAR_TEST_QUIET_SECONDS=1 TEST_IOS_MODE=--no-ui start progress
 status=0 && wait "$pid" || status=$?
 [ "$status" = 0 ] || fail "a --no-ui run in progress mode exited $status: $(cat "$tmp/out")"
 grep -qE '^test-ios: UI test' "$tmp/out" && fail "a --no-ui run logged UI test lines: $(cat "$tmp/out")"
@@ -743,7 +778,7 @@ pass "a --no-ui run logs no UI test lines"
 # Cancelled during the UI tests, after a test's line was logged: the reader and the still-running ticker stop with
 # the run, as the host sampler does.
 for signal in TERM INT; do
-  PILLAR_UI_TEST_WORKERS=1 PILLAR_UI_QUIET_SECONDS=1 TEST_IOS_MODE=--ui-only start progress-hang
+  PILLAR_UI_TEST_WORKERS=1 PILLAR_TEST_QUIET_SECONDS=1 TEST_IOS_MODE=--ui-only start progress-hang
   cancel_during "the UI tests, once a test was logged," "$signal" xcodebuild.pid child.pid
   grep -qxF 'xcodebuild saw the first test logged' "$CALLS" || fail "the first test wasn't logged before SIG$signal: $(cat "$tmp/out")"
   sleep 1.5
@@ -752,6 +787,144 @@ for signal in TERM INT; do
   [ "$after" = 0 ] || fail "the still-running line went on after SIG$signal: $(cat "$tmp/out")"
   pass "SIG$signal during the UI tests stops the reader of their lines and the still-running ticker with the run"
 done
+
+# --- what a unit run logs while it runs, and its own limits (PILLAR-339) --------------------------------------------
+
+# Each unit test that finishes is logged as it finishes, before xcodebuild ends, from Swift Testing's lines and
+# XCTest's; a test that runs past the quiet wait gives the still-running line, with how long it has run; each bundle's
+# start and end are logged with its count, and so are the phases, the host's numbers and the slowest tests. The same
+# with xcbeautify and without.
+unit_lines() {
+  grep -E '^test-ios: unit test (passed|failed|skipped):' "$tmp/out" | sed -E 's/ \(([0-9]+) finished.*/ (\1 finished)/'
+}
+with=""
+for beautify in with without; do
+  if [ "$beautify" = with ]; then run_path=$PATH; else run_path=$no_xcbeautify_path; fi
+  PATH="$run_path" PILLAR_TEST_QUIET_SECONDS=2 PILLAR_HOST_LOG_SECONDS=1 TEST_IOS_MODE=--no-ui start unit-progress
+  status=0 && wait "$pid" || status=$?
+  label="$beautify xcbeautify"
+  [ "$status" = 0 ] || fail "a --no-ui run $label exited $status: $(cat "$tmp/out")"
+  grep -qxF 'xcodebuild saw the first unit test logged' "$CALLS" \
+    || fail "a unit test's line wasn't logged while xcodebuild ran, $label: $(cat "$tmp/out")"
+  got=$(unit_lines || true)
+  want="test-ios: unit test passed: sortsByDate() in 0.250 s (1 finished)
+test-ios: unit test passed: fits(viewport:) in 4.000 s, 12 cases (2 finished)
+test-ios: unit test passed: StoreTests/testOpens in 0.500 s (3 finished)
+test-ios: unit test skipped: notOnASimulator() without running (4 finished)"
+  [ "$got" = "$want" ] || fail "the unit test lines $label were:
+$got
+not:
+$want"
+  grep -qE '^test-ios: unit test passed: sortsByDate\(\) in 0\.250 s \(1 finished, [0-9]+ s into the unit tests; memory free [^,]+%, swap in use [^,]+ MB, load [^)]+\)$' "$tmp/out" \
+    || fail "a unit test's line $label lacks the count, the time into the tests or the host's numbers: $(cat "$tmp/out")"
+  quiet=$(grep -E '^test-ios: unit tests: none finished for [0-9]+ s' "$tmp/out" | head -1 || true)
+  [[ "$quiet" =~ \;\ running:\ fits\(viewport:\)\ for\ [0-9]+\ s\ \(1\ finished,\ [0-9]+\ s\ into\ the\ unit\ tests\;\ memory\ free ]] \
+    || fail "the unit tests' still-running line $label doesn't name the test and how long it has run: ${quiet:-none}: $(cat "$tmp/out")"
+  for want in "unit tests: xcodebuild's first line came " "unit tests: the first test started " \
+      "unit tests: test bundle 1 started, " "unit tests: test bundle 1 ended: 2 tests in 1 suites, passed after 4.250 s (" \
+      "unit tests: test bundle 2 (PillarStoreTests) started, " "unit tests: test bundle 2 (PillarStoreTests) ended: 1 tests in 1 suites" \
+      "slowest unit test: unit fits(viewport:) 4.000 s" "unit tests' result bundle: " \
+      "phase: generating the project started at " "phase: setting up the simulator ended after " \
+      "phase: Release build (background) started at " "phase: Release build (background) ended after " \
+      "phase: build for testing ended after " "phase: simulator boot ended after " "phase: unit tests started at " \
+      "phase: unit tests ended after " "phase: launch check ended after " "phase: warnings check started at " \
+      "unit tests took "; do
+    grep -qF "test-ios: $want" "$tmp/out" || fail "a --no-ui run $label didn't log \"$want\": $(cat "$tmp/out")"
+  done
+  [ "$(grep -n 'slowest unit test:' "$tmp/out" | head -1 | grep -c 'fits(viewport:)')" = 1 ] \
+    || fail "the slowest unit test isn't listed first, $label: $(cat "$tmp/out")"
+  grep -qE '^test-ios: host: [0-9?]+ cores, [0-9.?]+ GB of memory, macOS [^;]+; time limit 3000 s, unit test allowance 300 s' "$tmp/out" \
+    || fail "a run $label didn't log the host's cores and memory and its limits: $(cat "$tmp/out")"
+  grep -qE '^test-ios: host: memory free [^,]+%, swap in use [^,]+ MB, [^ ]+ pages swapped out in [0-9]+ s, pressure [^,]+, load [^;]+; busiest: ' "$tmp/out" \
+    || fail "a run of more than PILLAR_HOST_LOG_SECONDS logged no host line, $label: $(cat "$tmp/out")"
+  grep -qE '^test-ios: phase: build for testing ended after [0-9]+ s, status 0, [0-9]+ s into the run \(memory free ' "$tmp/out" \
+    || fail "a phase's end line $label lacks its time, status or the host's numbers: $(cat "$tmp/out")"
+  if [ -z "$with" ]; then with=$got; else [ "$got" = "$with" ] || fail "the unit test lines differ without xcbeautify"; fi
+  left=$(pgrep -f "$repo/scripts/test-ios" || true)
+  [ -z "$left" ] || fail "a finished unit run $label left part of test-ios running: $left"
+done
+pass "with xcbeautify and without, each unit test is logged as it finishes, with its bundle, the phases, the host's numbers, the slowest tests and a still-running line"
+
+# A unit test that runs past its allowance stops the unit tests and fails the run, naming it, and stops the
+# background Release build; nothing after the tests runs.
+PILLAR_UNIT_TEST_ALLOWANCE=2 TEST_IOS_MODE=--no-ui start unit-hang hang
+await_pids xcodebuild.pid child.pid release.pid release-child.pid
+procs=("$(cat "$FAKE/xcodebuild.pid")" "$(cat "$FAKE/child.pid")" "$(cat "$FAKE/release.pid")" "$(cat "$FAKE/release-child.pid")")
+for _ in $(seq 150); do alive "$pid" || break; sleep 0.1; done
+if alive "$pid"; then
+  kill -KILL "$pid" "${procs[@]}" 2>/dev/null || true
+  fail "a unit test past its allowance of 2 s didn't end the run within 15 seconds: $(cat "$tmp/out")"
+fi
+status=0 && wait "$pid" || status=$?
+[ "$status" = 1 ] || fail "a run whose unit test went over its allowance exited $status, not 1: $(cat "$tmp/out")"
+sleep 0.2
+for p in "${procs[@]}"; do
+  if alive "$p"; then
+    left=$(states "${procs[@]}")
+    kill -KILL "${procs[@]}" 2>/dev/null || true
+    fail "a unit test past its allowance left a process running: $left"
+  fi
+done
+grep -qE '^test-ios: unit test over its allowance: stuck\(\) has run [0-9]+ s, over the 2 s of PILLAR_UNIT_TEST_ALLOWANCE; stopping the unit tests \(1 finished; ' "$tmp/out" \
+  || fail "the test over its allowance wasn't named: $(cat "$tmp/out")"
+grep -qF 'test-ios: the unit tests were stopped: stuck() ran over its allowance of 2 s' "$tmp/out" \
+  || fail "the run didn't say why the unit tests failed: $(cat "$tmp/out")"
+grep -qF 'test-ios: slowest unit test: unit quick() 0.100 s' "$tmp/out" || fail "the slowest tests weren't listed: $(cat "$tmp/out")"
+grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a run whose unit test went over its allowance still launched the Release build"
+grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose unit test went over its allowance left its simulator"
+pass "a unit test past its allowance stops the unit tests and the background Release build, and fails the run naming it"
+
+# The run's own time limit: during the unit tests, and during the builds, the run says where it was and stops
+# everything it started, with exit 124, well before CI's job limit.
+# limit_run <label> <phase> <pid file>...: waits for the run started before it to stop at its time limit.
+limit_run() {
+  local label=$1 want_phase=$2 name procs=() p
+  shift 2
+  await_pids "$@"
+  for name in "$@"; do procs+=("$(cat "$FAKE/$name")"); done
+  for _ in $(seq 150); do alive "$pid" || break; sleep 0.1; done
+  if alive "$pid"; then
+    kill -KILL "$pid" "${procs[@]}" 2>/dev/null || true
+    fail "a run past its time limit $label didn't stop within 15 seconds: $(cat "$tmp/out")"
+  fi
+  status=0 && wait "$pid" || status=$?
+  [ "$status" = 124 ] || fail "a run past its time limit $label exited $status, not 124: $(cat "$tmp/out")"
+  sleep 0.2
+  for p in "${procs[@]}"; do
+    if alive "$p"; then
+      left=$(states "${procs[@]}")
+      kill -KILL "${procs[@]}" 2>/dev/null || true
+      fail "a run past its time limit $label left a process running: $left"
+    fi
+  done
+  left=$(pgrep -f "$repo/scripts/test-ios" || true)
+  if [ -n "$left" ]; then
+    # shellcheck disable=SC2086 # one process ID a word
+    kill -KILL $left 2>/dev/null || true
+    fail "a run past its time limit $label left part of test-ios running: $left"
+  fi
+  grep -qE '^test-ios: stopping the run: [0-9]+ s since it started, its time limit \(PILLAR_TEST_IOS_TIME_LIMIT=3 s\)' "$tmp/out" \
+    || fail "a run past its time limit $label didn't say why it stopped: $(cat "$tmp/out")"
+  grep -qE "^test-ios: it was in the phase \"$want_phase\", for [0-9]+ s$" "$tmp/out" \
+    || fail "a run past its time limit $label didn't name its phase, $want_phase: $(cat "$tmp/out")"
+  grep -qF 'test-ios: the background Release build was running, for ' "$tmp/out" \
+    || fail "a run past its time limit $label didn't say where the Release build was: $(cat "$tmp/out")"
+  grep -qF 'test-ios: busiest processes: ' "$tmp/out" || fail "a run past its time limit $label didn't list the busiest processes"
+  grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a run past its time limit $label still launched the Release build"
+  grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run past its time limit $label left its simulator"
+  return 0
+}
+PILLAR_TEST_IOS_TIME_LIMIT=3 PILLAR_UNIT_TEST_ALLOWANCE=0 TEST_IOS_MODE=--no-ui start unit-hang hang
+limit_run "in the unit tests" "unit tests" xcodebuild.pid child.pid release.pid release-child.pid
+grep -qE '^test-ios: unit tests: 1 finished; running: stuck\(\) for [0-9]+ s$' "$tmp/out" \
+  || fail "a run past its time limit in the unit tests didn't name the test running: $(cat "$tmp/out")"
+grep -qF 'test-ios: slowest test so far: unit quick() 0.100 s' "$tmp/out" || fail "the slowest tests so far weren't listed: $(cat "$tmp/out")"
+grep -qF "test-ios: xcodebuild's last lines: ◇ Test stuck() started." "$tmp/out" || fail "xcodebuild's last lines weren't printed: $(cat "$tmp/out")"
+pass "a run past its time limit in the unit tests names its phase, the test running, the slowest so far and xcodebuild's last lines, stops everything and exits 124"
+PILLAR_TEST_IOS_TIME_LIMIT=3 start hang hang
+limit_run "in the builds" "build for testing" xcodebuild.pid child.pid xcbeautify.pid release.pid release-child.pid
+grep -qxF 'simctl bootstatus' "$CALLS" && fail "a run past its time limit in the builds still booted the simulator"
+pass "a run past its time limit in the builds names its phase, stops both builds, boots nothing and exits 124"
 
 # --- no regeneration during the tests -----------------------------------------------------------------------------
 
