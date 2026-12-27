@@ -16,6 +16,6 @@
 
 **Alternative.** Refusing redirects to other hosts of the company would lose the icons that 0109 allowed them for.
 
-**Limits.** If DNS stops working between the second path's redirect and the request it leads to, the host is recorded as having no icon until sign-out. On the first path the same failure is caught, since the second path's request then fails too.
+**Limits.** If DNS fails for the redirect's host though it exists, on either path, and no path gives an icon, the host first asked is recorded as having no icon until sign-out. The second path's request doesn't catch this: it goes to the host that has just answered, usually over the connection already open, so it looks nothing up. A phone that loses its connection altogether after the first path's redirect is still caught, since the second path's request then fails too.
 
 **Reopen if.** Icons are found missing for sites that have one behind such a redirect.
