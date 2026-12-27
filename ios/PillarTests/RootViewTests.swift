@@ -1,11 +1,20 @@
 import Foundation
 import PillarStore
 import PillarSync
+import SwiftUI
 import Testing
+import UIKit
 @testable import Pillar
 
 @MainActor
 struct RootViewTests {
+    @Test func splashDismissalSkipsTheFadeWhenInboxRowsAreReady() {
+        #expect(RootView.splashDismissalAnimation(animates: true, screen: .main, hasInboxRows: true) == nil)
+        #expect(RootView.splashDismissalAnimation(animates: true, screen: .main, hasInboxRows: false) != nil)
+        #expect(RootView.splashDismissalAnimation(animates: true, screen: .signIn, hasInboxRows: true) != nil)
+        #expect(RootView.splashDismissalAnimation(animates: false, screen: .signIn, hasInboxRows: false) == nil)
+    }
+
     @Test func viewsHaveStableAccessibilityIdentifiers() {
         // The UI tests find the views by these identifiers, so changing them breaks them.
         #expect(InboxView.ID.list == "root-view")
@@ -54,6 +63,7 @@ struct RootViewTests {
             setup: .configured(google: google, service: FakeMailServiceClient()), secrets: secrets, onSignOut: {})
         let start = Task { await auth.start() }
         while !google.isHoldingARestore { await Task.yield() }
+        defer { google.releaseRestore() }
         #expect(auth.state == .starting)
 
         let empty = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
@@ -68,7 +78,7 @@ struct RootViewTests {
             historyID: "100"))
         let cached = MailModel(store: store, syncer: ScriptedSyncer())
         #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
-        try render(RootView(auth: auth, mail: cached))
+        try await assertCachedRowReceivesTouchAtAnimatedSplashDismissal(auth: auth, mail: cached)
 
         // A pull while the restore is out ends without a sync, so nothing says Gmail can't be reached.
         let refused = ScriptedSyncer { throw AccessTokenError.refreshUnavailable }
@@ -82,6 +92,33 @@ struct RootViewTests {
         #expect(auth.state == .signedIn)
         #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
         #expect(RootView.screen(for: .signedOut(nil), hasCachedMail: true) == .signIn)
+    }
+
+    private func assertCachedRowReceivesTouchAtAnimatedSplashDismissal(auth: AuthModel, mail: MailModel) async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let (dismissals, dismissal) = AsyncStream.makeStream(of: Void.self)
+        let root = RootView(auth: auth, mail: mail, onSplashDismissed: {
+            // Sample after SwiftUI applies the update. XCTest would wait out a fade before sending a tap.
+            DispatchQueue.main.async { dismissal.finish() }
+        })
+        window.rootViewController = UIHostingController(rootView: root.environment(\.pillarAnimates, true))
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        for await _ in dismissals {}
+        window.layoutIfNeeded()
+        let row = try #require(Self.rowTouchView(in: window), "The cached row was not mounted at splash dismissal")
+        let center = CGPoint(x: row.bounds.midX, y: row.bounds.midY)
+        #expect(window.hitTest(row.convert(center, to: window), with: nil) === row,
+                "The cached row did not receive the hit at animated splash dismissal")
+    }
+
+    private static func rowTouchView(in view: UIView) -> RowTouchView? {
+        if let row = view as? RowTouchView { return row }
+        return view.subviews.lazy.compactMap { rowTouchView(in: $0) }.first
     }
 
     @Test func settingsDescribesEveryHandOffState() {

@@ -523,6 +523,9 @@ final class HeldContacts: ContactsProviding {
     }
 
     private let state = Mutex(State())
+    private let heldAddress: String?
+
+    init(heldAddress: String? = nil) { self.heldAddress = heldAddress }
 
     var access: ContactsAccess { state.withLock { $0.access } }
     var reads: Int { state.withLock { $0.reads } }
@@ -536,7 +539,8 @@ final class HeldContacts: ContactsProviding {
     func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
 
     func photo(for address: String) async -> Data? {
-        await withTaskCancellationHandler {
+        guard heldAddress == nil || heldAddress == address else { return nil }
+        return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 state.withLock {
                     $0.reads += 1
@@ -559,6 +563,10 @@ final class HeldContacts: ContactsProviding {
 
     func waitForReads(_ count: Int) async throws {
         try await wait("photo read \(count)") { @MainActor in reads >= count }
+    }
+
+    func waitForCancellation() async throws {
+        try await wait("photo read cancellation") { @MainActor in cancelled > 0 }
     }
 }
 

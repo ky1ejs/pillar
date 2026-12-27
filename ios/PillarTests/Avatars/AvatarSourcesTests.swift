@@ -100,26 +100,66 @@ final class AvatarSourcesTests {
         #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
     }
 
+    // MARK: The main domain's icon
+
+    /// Rows on screen from senders whose mail was never opened, below a company whose icon is on the phone. A verified one
+    /// comes to show it by its own lookup. No other verdict does, nor does a shared mailbox's domain below the company's.
+    /// No site is asked (decision 0131).
+    @Test(arguments: [
+        ("cleo@mail.example.com", DMARCVerdict.pass, true),
+        ("cleo@mail.example.com", .notPass, false), ("cleo@mail.example.com", .unknown, false),
+        ("cleo@relay.example.com", .pass, false), ("cleo@a.relay.example.com", .pass, false),
+    ])
+    func aSenderNeverOpenedShowsItsMainDomainsIcon(
+        address: String, verdict: DMARCVerdict, showsIcon: Bool
+    ) async throws {
+        let icons = try await iconsOnDisk(shared: SharedMailboxDomains(text: "relay.example.com"))
+        let cleo = EmailAddress(name: "Cleo Marsh", address: address)
+        let screen = try Screen(
+            InboxRow(thread: thread(from: cleo, verdict)).padding(40).environment(\.domainIcons, icons))
+        defer { screen.close() }
+        let initials = InitialsAvatar(sender: cleo).color
+        // Longer than a lookup takes.
+        if !showsIcon { try await Task.sleep(for: .milliseconds(500)) }
+        let row = try await screen.shot { $0.count(showsIcon ? Self.icon : initials) > 500 }
+        #expect((row.count(Self.icon) > 500) == showsIcon)
+        #expect((row.count(initials) > 500) == !showsIcon)
+        #expect(sites.urls == ["https://example.com/apple-touch-icon.png"], "The row asked a site")
+    }
+
     // MARK: Reuse
 
     /// One row comes to show other senders while pictures are shown or on their way. In no frame does a sender have a
     /// picture of another's.
     @Test func aReusedRowNeverShowsAnothersPicture() async throws {
         let icons = try await iconsOnDisk()
-        // Slow, so a lookup is out as the row changes hands. Bruno has a photo, Ada is a contact without one.
-        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed, delay: .milliseconds(150)))
+        let contactPhoto = await FakeContacts(access: .allowed).photo(for: Self.bruno.address)
+        let picture = try #require(contactPhoto)
+        let contacts = HeldContacts(heldAddress: Self.bruno.address)
+        let photos = ContactPhotos(contacts: contacts)
         let row = Shown(thread(from: Self.bruno, .notPass))
         let screen = try Screen(
             ReusedRow(shown: row).environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
         defer { screen.close() }
+        defer { contacts.answer(nil) }
+        try await contacts.waitForReads(1)
 
-        /// Draws the row for `sender` for half a second, longer than a lookup takes.
-        func watch(_ sender: EmailAddress, _ verdict: DMARCVerdict, ends: Color, never: [Color], _ when: Comment) async throws {
+        /// Check every frame for half a second, and keep drawing while the expected picture is still on its way.
+        func watch(_ sender: EmailAddress, _ verdict: DMARCVerdict, ends: Color, never: [Color], _ when: Comment,
+                   afterFirstFrame: (() async throws -> Void)? = nil) async throws {
             row.thread = thread(from: sender, verdict)
-            let start = ContinuousClock.now
+            var start = ContinuousClock.now
             var last = try screen.draw()
-            while ContinuousClock.now - start < .milliseconds(500) {
+            var afterFirstFrame = afterFirstFrame
+            while true {
                 for color in never { #expect(last.count(color) == 0, when) }
+                if let action = afterFirstFrame {
+                    afterFirstFrame = nil
+                    try await action()
+                    start = .now
+                }
+                let elapsed = ContinuousClock.now - start
+                if elapsed >= .seconds(5) || (elapsed >= .milliseconds(500) && last.count(ends) > 500) { break }
                 try await Task.sleep(for: .milliseconds(20))
                 last = try screen.draw()
             }
@@ -127,9 +167,21 @@ final class AvatarSourcesTests {
         }
 
         let ada = InitialsAvatar(sender: Self.ada).color, sam = InitialsAvatar(sender: Self.sam).color
-        // Bruno's lookup is still out.
-        try await watch(Self.sam, .pass, ends: sam, never: [Self.sky, Self.icon], "From Bruno's lookup to Sam")
+        // Bruno's lookup answers while the row shows Sam.
+        try await watch(Self.sam, .pass, ends: sam, never: [Self.sky, Self.icon], "From Bruno's lookup to Sam") {
+            try await contacts.waitForCancellation()
+            contacts.answer(picture)
+        }
+
+        func answerSlowly() async throws {
+            try await contacts.waitForReads(2)
+            // The old half-second deadline expired before a lookup this slow could answer.
+            try await Task.sleep(for: .milliseconds(750))
+            contacts.answer(picture)
+        }
+        async let slowAnswer: Void = answerSlowly()
         try await watch(Self.bruno, .notPass, ends: Self.sky, never: [Self.icon, sam], "To Bruno")
+        try await slowAnswer
         try await watch(Self.ada, .pass, ends: Self.icon, never: [Self.sky], "From Bruno's photo to Ada")
         try await watch(Self.sam, .pass, ends: sam, never: [Self.sky, Self.icon], "From Ada's icon to Sam")
         try await watch(Self.ada, .pass, ends: Self.icon, never: [Self.sky, sam], "Back to Ada")
@@ -150,16 +202,16 @@ final class AvatarSourcesTests {
         }
     }
 
-    private func icons(_ store: MailStore) -> DomainIcons {
+    private func icons(_ store: MailStore, shared: SharedMailboxDomains? = .bundled) -> DomainIcons {
         DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
-                    folder: folder, isOnline: { true })
+                    folder: folder, sharedMailboxes: shared, isOnline: { true })
     }
 
     /// The icon of `example.com` is on disk and in memory, as after an open of its mail.
-    private func iconsOnDisk() async throws -> DomainIcons {
+    private func iconsOnDisk(shared: SharedMailboxDomains? = .bundled) async throws -> DomainIcons {
         let store = try MailStore.inMemory()
         try store.apply(SyncBatch(messages: [message("m", from: Self.ada, .pass)]))
-        let icons = icons(store)
+        let icons = icons(store, shared: shared)
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
         for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
         try #require(await icons.icon(for: "example.com") != nil, "The icon never came")

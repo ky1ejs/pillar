@@ -141,6 +141,11 @@ struct PillarApp: App {
                                     .foregroundStyle(.clear)
                                     .allowsHitTesting(false)
                                     .accessibilityIdentifier("fake-gmail-snooze-mutations")
+                                Text(FakeGmailServer.hasHeldHistory ? "held" : "unheld")
+                                    .font(.system(size: 1))
+                                    .foregroundStyle(.clear)
+                                    .allowsHitTesting(false)
+                                    .accessibilityIdentifier("fake-gmail-history-state")
                             }
                         }
                     }
