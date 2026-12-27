@@ -507,21 +507,26 @@ struct RecipientRankingTests {
     func aSignOutDuringTheRebuildEmptiesTheStore(batchesBefore: Int) async throws {
         let folder = try Self.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let (store, queue) = try Self.fileStore(Self.rebuildMail, in: folder)
-        defer { try? queue.close() }
-        try Self.oweRebuild(queue)
-        for _ in 0..<batchesBefore {
-            #expect(try await !queue.write { try RecipientIndex.rebuildNextRankingBatch(limit: 2, $0) })
-        }
-        let pass = try await store.reader.read { try Int64.fetchOne($0, sql: "SELECT sendsAfterRowID FROM recipientRankingFill") }
-        // One batch in, the sends are still being worked out; twelve in, the people are being ranked.
-        #expect((pass != nil) == (batchesBefore == 1))
-
-        try store.eraseAll()
-        #expect(try !Self.rankingBatchIsOwed(store))
-        try Self.expectRankingMatchesRows(store)
-        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientPerson") } == 0)
+        // All of it at the store's priority, so no read here waits on a store queue made at a lower one.
         try await atStorePriority {
+            let (store, queue) = try Self.fileStore(Self.rebuildMail, in: folder)
+            defer { try? queue.close() }
+            try Self.oweRebuild(queue)
+            for _ in 0..<batchesBefore {
+                #expect(try await !queue.write { try RecipientIndex.rebuildNextRankingBatch(limit: 2, $0) })
+            }
+            let pass = try await store.reader.read {
+                try Int64.fetchOne($0, sql: "SELECT sendsAfterRowID FROM recipientRankingFill")
+            }
+            // One batch in, the sends are still being worked out; twelve in, the people are being ranked.
+            #expect((pass != nil) == (batchesBefore == 1))
+
+            try store.eraseAll()
+            #expect(try !Self.rankingBatchIsOwed(store))
+            try Self.expectRankingMatchesRows(store)
+            #expect(try await store.reader.read {
+                try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientPerson")
+            } == 0)
             try await store.fillRecipientIndex()
             #expect(try await Self.addresses(store, "m").isEmpty)
             try store.apply(SyncBatch(messages: [Self.sent("s9", minutes: 9, to: [Self.mara])]))
@@ -535,11 +540,10 @@ struct RecipientRankingTests {
     @Test func aSignOutBesideTheFillLeavesTheStoreEmpty() async throws {
         let folder = try Self.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let (store, queue) = try Self.fileStore(Self.rebuildMail, in: folder)
-        try Self.oweRebuild(queue)
-        try queue.close()
-
         try await atStorePriority {
+            let (store, queue) = try Self.fileStore(Self.rebuildMail, in: folder)
+            try Self.oweRebuild(queue)
+            try queue.close()
             async let fill: Void = store.fillRecipientIndex()
             try store.eraseAll()
             try await fill
