@@ -79,7 +79,7 @@ expect "a docs-only pull request behind main, with an empty BEFORE" "$NONE" pull
 
 # The pull request's own changes still count.
 expect "a service pull request behind main" "service=true ios=false" pull_request "$(pr_merge "$main" "$(branch service/main.go)")"
-expect "an app pull request behind main" "service=false ios=true" pull_request "$(pr_merge "$main" "$(branch ios/App.swift)")"
+expect "an app pull request behind main" "service=false ios=true" pull_request "$(pr_merge "$main" "$(branch ios/New.swift)")"
 expect "a docs-only pull request level with main" "$NONE" pull_request "$(pr_merge "$BASE" "$(branch README.md)")"
 
 # A pull request that changes the scripts that decide selects every target, whatever its copies say.
