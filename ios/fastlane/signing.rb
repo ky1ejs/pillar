@@ -14,8 +14,8 @@ module PillarSigning
   DISTRIBUTION_DIR = "distribution".freeze
   INSTALLER_DIR = "mac_installer_distribution".freeze
 
-  # One certificate or profile and when it expires.
-  Item = Struct.new(:name, :expires_at)
+  # One certificate or profile and when it expires. mac is true for the Mac app's own items.
+  Item = Struct.new(:name, :expires_at, :mac)
 
   module_function
 
@@ -40,7 +40,7 @@ module PillarSigning
     date = plist[%r{<key>ExpirationDate</key>\s*<date>([^<]*)</date>}, 1]
     raise ArgumentError, "#{File.basename(path)} has no Name or ExpirationDate" if name.nil? || date.nil?
 
-    Item.new(name, Time.iso8601(date).utc)
+    Item.new(name, Time.iso8601(date).utc, File.extname(path) == ".provisionprofile")
   end
 
   # Every certificate and profile under a decrypted match repo, soonest to expire first.
@@ -48,7 +48,7 @@ module PillarSigning
     certs = Dir[File.join(root, "certs", "*", "*.cer")].map do |path|
       cert = certificate(path)
       common_name = cert.subject.to_a.find { |key, _, _| key == "CN" }&.at(1)
-      Item.new("#{common_name} (#{File.basename(path)})", cert.not_after.utc)
+      Item.new("#{common_name} (#{File.basename(path)})", cert.not_after.utc, installer_cert?(path))
     end
     profiles = Dir[File.join(root, "profiles", "*", "*.{mobileprovision,provisionprofile}")].map { |path| profile(path) }
     (certs + profiles).sort_by(&:expires_at)
@@ -58,6 +58,15 @@ module PillarSigning
   def expiring(items, days, now: Time.now.utc)
     deadline = now + (days * DAY)
     items.select { |item| item.expires_at <= deadline }
+  end
+
+  # The lanes that renew the expiring items, in order: renew_signing for the Apple Distribution certificate and the
+  # iPhone app's items, then renew_mac_signing for the Mac app's, which exist only once create_mac_signing has run.
+  def renew_lanes(expiring)
+    lanes = []
+    lanes << "renew_signing" if expiring.any? { |item| !item.mac }
+    lanes << "renew_mac_signing" if expiring.any?(&:mac)
+    lanes.map { |lane| "`bundle exec fastlane #{lane}`" }.join(", then ")
   end
 
   # One line per item: its name, its date and the whole days left (negative once expired).
@@ -87,6 +96,10 @@ module PillarSigning
     if paths.empty?
       return "The match repo holds no Apple Distribution certificate. Run `bundle exec fastlane create_signing` " \
              "first: the Mac app signs with the same certificate as the iPhone app."
+    end
+    if paths.any? { |path| !File.exist?(path.sub(/\.cer\z/, ".p12")) }
+      return "An Apple Distribution certificate in the match repo has no key (.p12) beside it, so match would make " \
+             "a second certificate. Restore the key from the repo's history first."
     end
     return nil if paths.none? { |path| cert_expires_within?(path, days, now: now) }
 

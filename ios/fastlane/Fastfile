@@ -66,9 +66,17 @@ end
 # Apple Distribution certificate is the iPhone app's, in certs/distribution, which match reuses while it is valid;
 # the installer certificate for the package is a second type, in certs/mac_installer_distribution.
 def mac_match(**extra)
+  # fail_on_name_taken: once renew_signing has made a new Apple Distribution certificate, sigh can't find the Mac
+  # profile on the old one to delete it, and would make "... macos <timestamp>", a name nothing selects.
   match(type: "appstore", platform: "macos", app_identifier: APP_ID, additional_cert_types: ["mac_installer_distribution"],
-        readonly: false, **extra)
+        readonly: false, fail_on_name_taken: true, **extra)
 rescue FastlaneCore::Interface::FastlaneError => e
+  if e.message.include?("is already taken")
+    UI.user_error!("The Mac profile still names the old Apple Distribution certificate, and Apple takes no second " \
+                   "profile with its name. In Certificates, Identifiers & Profiles, delete the profile " \
+                   "`match AppStore dev.kylejs.pillar macos` (not the iPhone's, which has no `macos`), then run the " \
+                   "lane again.")
+  end
   raise unless e.message =~ /maximum number|already have a current/i
 
   UI.user_error!("Apple's limit on Mac Installer Distribution certificates for the team is reached, so no new one " \
@@ -123,9 +131,8 @@ platform :ios do
         expiring.include?(item) ? UI.error(PillarSigning.line(item)) : UI.success(PillarSigning.line(item))
       end
       unless expiring.empty?
-        UI.user_error!("#{expiring.count} signing item(s) expire within #{days} days. Run " \
-                       "`bundle exec fastlane renew_signing` from ios/ on the owner's Mac for the iPhone app and the " \
-                       "Apple Distribution certificate, then `renew_mac_signing` for the Mac app's items.")
+        UI.user_error!("#{expiring.count} signing item(s) expire within #{days} days. From ios/ on the owner's Mac, " \
+                       "run #{PillarSigning.renew_lanes(expiring)}.")
       end
     end
   end

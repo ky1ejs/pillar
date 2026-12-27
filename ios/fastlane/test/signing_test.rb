@@ -36,6 +36,7 @@ class SigningTest < Minitest::Test
     path = File.join(@root, "certs", dir, "#{id}.cer")
     FileUtils.mkdir_p(File.dirname(path))
     File.binwrite(path, cert(common_name, not_after).to_der)
+    FileUtils.touch(path.sub(/\.cer\z/, ".p12")) # a stand-in: match keeps each certificate's key beside it
     path
   end
 
@@ -169,6 +170,21 @@ class SigningTest < Minitest::Test
     assert_match(/no Apple Distribution certificate/, PillarSigning.distribution_problem(@root, 0, now: NOW))
   end
 
+  def test_a_distribution_certificate_without_its_key_stops_the_mac_lanes
+    cer = write_cert("DIST", "dist", NOW + (200 * DAY))
+    File.delete(cer.sub(/\.cer\z/, ".p12"))
+    assert_match(/no key/, PillarSigning.distribution_problem(@root, 30, now: NOW))
+  end
+
+  def test_the_failure_names_only_the_lanes_the_expiring_items_need
+    write_mac_items(installer_days: 20, profile_days: 100)
+    items = PillarSigning.items(@root)
+    assert_equal "`bundle exec fastlane renew_mac_signing`", PillarSigning.renew_lanes(items.select(&:mac).first(1))
+    assert_equal "`bundle exec fastlane renew_signing`", PillarSigning.renew_lanes(items.reject(&:mac))
+    assert_equal "`bundle exec fastlane renew_signing`, then `bundle exec fastlane renew_mac_signing`",
+                 PillarSigning.renew_lanes(items)
+  end
+
   # The Fastfile can't run here, so these read it: what must hold for the Mac lanes whatever match does.
   def fastfile
     File.read(File.expand_path("../Fastfile", __dir__))
@@ -191,6 +207,7 @@ class SigningTest < Minitest::Test
     assert_match(/platform: "macos"/, call)
     assert_match(/additional_cert_types: \["mac_installer_distribution"\]/, call)
     assert_match(/type: "appstore"/, call)
+    assert_match(/fail_on_name_taken: true/, call)
     refute_match(/nuke|revoke!/, call.sub(/Do not run `match nuke`[^"]*/, ""))
   end
 

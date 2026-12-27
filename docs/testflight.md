@@ -112,7 +112,7 @@ bundle exec fastlane check_signing_expiry
 Add `days:60` for a wider window. It runs on CI as well, given `MATCH_GIT_URL`, `MATCH_GIT_BASIC_AUTHORIZATION` and `MATCH_PASSWORD`.
 
 - **Asks for:** the passphrase, if `MATCH_PASSWORD` isn't set and the login keychain doesn't hold it, and git's credentials for the match repo.
-- **Writes:** nothing. It clones the match repo into a temporary folder, decrypts it there, prints each certificate and profile, the Mac app's included, with its expiry date and the days left, and deletes the folder. It fails when any of them expires within the window, and says to run `renew_signing`, then `renew_mac_signing` for the Mac items. `ios/fastlane/test/signing_test.rb` tests the dates it reads and what counts as expiring.
+- **Writes:** nothing. It clones the match repo into a temporary folder, decrypts it there, prints each certificate and profile, the Mac app's included, with its expiry date and the days left, and deletes the folder. It fails when any of them expires within the window, and names the lanes to run: `renew_signing` for the Apple Distribution certificate and the iPhone items, `renew_mac_signing` for the Mac items. `ios/fastlane/test/signing_test.rb` tests the dates it reads and what counts as expiring.
 
 ## Setting it up
 
@@ -203,7 +203,7 @@ Apple limits each kind of certificate per team, so the Mac installer certificate
 
 ### The Mac lanes
 
-Run from `ios/` on the owner's Mac, with the same `MATCH_GIT_URL`, `MATCH_PASSWORD` and `FASTLANE_TEAM_ID` and the same subshell as for the iPhone lanes above. They refuse to run on CI. They sign in with your Apple ID.
+Run from `ios/` on the owner's Mac, with the same `MATCH_GIT_URL` and `FASTLANE_TEAM_ID` and the same subshell as for the iPhone lanes above. `MATCH_PASSWORD` is needed only if the login keychain doesn't hold the passphrase. They refuse to run on CI. They sign in with your Apple ID.
 
 ```
 bundle exec fastlane create_mac_signing
@@ -217,6 +217,8 @@ bundle exec fastlane renew_mac_signing
 
 When `check_signing_expiry` fails on a Mac item. Add `days:60` for a wider window. It stops, pushing nothing, if the Apple Distribution certificate expires within the window: run `renew_signing` first, which replaces it for both apps, then this lane. Otherwise it replaces the Mac installer certificate if that expires within the window (the old one is removed from the match repo, not revoked), and always makes a new Mac App Store profile that names the current Apple Distribution certificate.
 
+After `renew_signing` has made a new Apple Distribution certificate, first delete the old Mac profile, `match AppStore dev.kylejs.pillar macos`, in Certificates, Identifiers & Profiles (never the iPhone's, which has no `macos`). Apple takes no second profile with that name and the lane never deletes one, so while the old profile is there the lane stops with a message that says so, having pushed at most a new installer certificate. Delete the profile and run the lane again.
+
 `check_signing_expiry` also lists the Mac installer certificate and the Mac profile.
 
 ### Setting it up
@@ -224,7 +226,7 @@ When `check_signing_expiry` fails on a Mac item. Add `days:60` for a wider windo
 In this order, as decision PILLAR-D114 asks of Kyle:
 
 1. In App Store Connect, open the Pillar app (`dev.kylejs.pillar`) and add the macOS platform to it, so the same record takes Mac builds.
-2. On your Mac, with the iPhone app's `create_signing` already run, from `ios/` with `MATCH_GIT_URL`, `MATCH_PASSWORD` and `FASTLANE_TEAM_ID` exported in a subshell, run `bundle exec fastlane create_mac_signing`.
+2. On your Mac, with the iPhone app's `create_signing` already run, from `ios/` with `MATCH_GIT_URL` and `FASTLANE_TEAM_ID` exported in a subshell (and `MATCH_PASSWORD` only if the login keychain doesn't hold the passphrase), run `bundle exec fastlane create_mac_signing`.
 3. After PILLAR-284 merges, turn the Mac upload on, then run the TestFlight workflow by hand from the Actions tab and check its `upload-mac` job is green:
 
    ```
@@ -237,7 +239,7 @@ No new secret is needed. The Mac upload reads the ones the iPhone upload reads, 
 
 ### What renews when
 
-- **Apple Distribution certificate:** once a year, with `renew_signing`, for both apps. Run `renew_mac_signing` right after, so the Mac profile names the new certificate.
+- **Apple Distribution certificate:** once a year, with `renew_signing`, for both apps. Then delete the old Mac profile in the portal and run `renew_mac_signing`, as its section says, so the Mac profile names the new certificate.
 - **Mac installer certificate:** once a year, with `renew_mac_signing`, which replaces it only inside the window.
 - **Mac App Store profile:** with every `renew_mac_signing`. It can't outlast the Apple Distribution certificate it names.
 
