@@ -165,6 +165,12 @@ for want in ' -configuration Release ' "generic/platform=iOS Simulator" ' COMPIL
   grep -q -e "$want" "$tmp/xcodebuild.args" || fail "the build wasn't given '$want': $(cat "$tmp/xcodebuild.args")"
 done
 pass "it builds Release for any simulator, unsigned, with the index store on and the pinned packages"
+# A result Xcode takes from its compilation cache writes no index, so a scan after such a build would pass unseen code
+# (decision 0141).
+forget_calls
+CI_COMPILATION_CACHE="$tmp/store" run ios || fail "the app, where CI keeps a compilation cache: exited non-zero: $(cat "$tmp/err")"
+grep -q COMPILATION_CACHE "$tmp/xcodebuild.args" && fail "its build used the compilation cache: $(cat "$tmp/xcodebuild.args")"
+pass "its build never uses the compilation cache CI keeps"
 for want in '^scan ' ' --config .periphery.yml ' ' --skip-build ' ' --strict ' \
   " --index-store-path $repo/ios/build/DeadCode/DerivedData/Index.noindex/DataStore "; do
   grep -q -e "$want" "$tmp/periphery.args" || fail "the scan wasn't given '$want': $(cat "$tmp/periphery.args")"
