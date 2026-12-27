@@ -1,0 +1,275 @@
+# CI speed: where `test-ios` spends its time, and three ways to shorten it
+
+An assessment, written on 2026-12-27 for task PILLAR-328 (replan PILLAR-327). It measures and recommends; it changes no workflow, script or cache. Every time is in UTC, and every number has its source beside it: a workflow run and job ID, a file and line, or a command. The commands are collected in the pull request that added this page. An estimate is marked as one, with its inputs.
+
+Words used below:
+
+- **The Studio**: the Mac Studio's two CI slots, label `pillar-mac`, each a macOS VM of 6 cores and 8 GB (ky1ejs/homelab `mac/ci/settings.nix` at main's `2df34eb`, lines 15 to 20). Pillar may hold one slot while Cut wants one, and both otherwise (`maxSlots = 1`, line 163).
+- **GitHub's runner**: `xcode-27`, a standard GitHub-hosted runner of 3 M1 cores and 7 GB ([GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), read 2026-12-27).
+- **Wait**: a job's `started_at` less its `created_at`, from GitHub's jobs API. **Run**: `completed_at` less `started_at`.
+
+## Recommendations
+
+| Way | Recommendation | Saving | Cost | Needs from Kyle |
+|---|---|---|---|---|
+| 1. GitHub's runner against the Studio, and the overflow (#229) | **Don't merge #229 as it stands; measure more first.** Its first overflowed job timed out at 60 minutes. | None today: an overflowed `test-ios` fails at its limit, against 11.7 minutes plus the wait on the Studio | No money: `xcode-27` is free for a public repository. A timed-out job is a red check and a re-run | A yes to a measurement with a longer limit (below), before any overflow |
+| 2. More caching | **Do #227's compilation cache (already approved, decision 0141). Do no more than that.** | About 1 minute a job on the Studio, an estimate: about 35 s of build from #222's table and the 22 s cache download (section 3.3) | Studio disk, up to 3 GB | Nothing more: 0141 holds his yes, homelab #251 is merged |
+| 3. Module tests without a simulator | **Do it, in parallel with the simulator, in the Mac app goal's own tasks.** As #224 builds it the module tests run before the boot, one after the other, and save nothing | About 1 minute a job against today's main, 2 against #224 as built: an estimate (section 4.4) | One more process on the 6-core VM while the hosted tests run | A yes to running `test-mac` on GitHub's runner, which changes 0128 |
+
+Beyond the three: the largest single cost on the Studio per merge is now the UI suite, which runs twice for each merge that changes the app (section 5), and the largest cost inside `test-ios` is the hosted bundle's WebKit and view tests, run one after another, with half their time in parameterized tests the CI log doesn't print (section 1.2). Neither is one of the three, and both are bigger than what caching can still save.
+
+How the three bear on each other:
+
+- Caching and the overflow pull against each other. The compilation cache of #227 lives on the Studio's disk, and GitHub's runner can't read it. Main's runs save only the Studio's `-studio` key (decision 0051), so an overflowed job finds no cache (section 2.4).
+- Module tests off the simulator and the overflow: on GitHub's runner the module tests would build GRDB and the modules for macOS from nothing in every job, which #224's own run on the Studio took 53 s for on 6 cores.
+- Module tests off the simulator make #227's compilation cache matter more, since `ios/build/Modules` is not in any cache today (#224, "Not verified").
+
+## 1. Where one `test-ios --no-ui` job spends its time on the Studio
+
+### 1.1 The phases
+
+Six passing jobs on the Studio since pull request #218 merged (2026-12-27 15:48:39), and #218's own run for the reading PILLAR-327 started from. Each phase is the difference of two timestamps in the job's log, read by `phases.py` (the pull request has it and the command).
+
+| Run / job | Branch | Setup | Project and simulator | Build for testing | Boot | Unit tests | Launch check | After | Whole log | Wait |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 52121038419 / 161165796102 (#218, before the merge) | `claude/ci-prs/pillar-311` | 24 | 4 | 42 | 52 | 514 | 22 | 2 | 661 | 4574 |
+| 52132765833 / 161203310872 | `main` | 27 | 5 | 49 | 59 | 512 | 22 | 3 | 677 | 40 |
+| 52137667760 / 161219073925 | `loop/sender-avatars/pillar-288` | 27 | 4 | 43 | 46 | 526 | 22 | 3 | 671 | 5565 |
+| 52143966333 / 161239238745 | `loop/sender-avatars/pillar-324` | 27 | 4 | 46 | 60 | 479 | 25 | 3 | 643 | 2012 |
+| 52151063815 / 161261917774 | `main` | 30 | 5 | 51 | 71 | 521 | 24 | 3 | 706 | 4830 |
+| 52155127369 / 161274983293 | `loop/sender-avatars/pillar-292` | 28 | 4 | 47 | 51 | 598 | 22 | 3 | 753 | 2458 |
+| 52157412665 / 161282269699 | `claude/ci-prs/pillar-321` | 46 | 6 | 69 | 66 | 554 | 23 | 3 | 766 | 673 |
+| **Median of the six since the merge** | | **27.5** | **4.5** | **48** | **59.5** | **523.5** | **22.5** | **3** | **691.5** | **2235** |
+| **Share of the medians' sum, 688.5 s** | | 4% | 1% | 7% | 9% | 76% | 3% | 0.4% | | |
+
+Seconds throughout. What each phase holds:
+
+- **Setup**: from the job's first log line to the "Run scripts/test-ios" step: the checkout and the restore of GitHub's build cache. Every one of these restored the cache (`Cache restored from key: test-ios-macOS-studio-xcode-3bc8c373…`). The restore alone took a median 22 s in 60 runs from 19 to 27 December (decision 0141 on #227's branch, "Context").
+- **Project and simulator**: XcodeGen and creating the simulator, up to "building for testing".
+- **Build for testing**: the script's own line, "built for testing in N s". The Release build for the launch check runs beside it, in the background, and takes 135 to 205 s (`check-ios-launch: built; … (+0 s, N s in all)`), so it is still building through the boot and into the unit tests.
+- **Boot**: "booting" to "unit tests (no retries)".
+- **Unit tests**: the script's own line, "unit tests took N s": the three hosted and hostless test bundles, one `xcodebuild test-without-building` (`scripts/test-ios`, line 429).
+- **Launch check**: "waiting for the background Release build" to "test-ios: passed": installing and launching the Release build twice.
+- **After**: the simulator's deletion, the warnings check and the job's own clean-up. These jobs saved no cache, since the key was unchanged.
+
+Across the 17 passing Studio jobs of `test-ios` since #218 merged, the run was a median 702 s (11.7 minutes), 634 to 768 s, and the wait a median 2744 s (45.7 minutes), 90th percentile 6337 s, at most 10578 s (`stats.py` over the jobs list; the jobs are listed by `list-jobs.sh`). A pull request's `test-ios` waits about four times as long as it runs.
+
+PR 224's run on the Studio (52152960532 / 161268161093, `loop/mac-app/pillar-263`) is left out of the table: it runs the store and sync tests on macOS before the boot (section 4), so its phases differ.
+
+### 1.2 Inside the unit tests
+
+The three bundles run one after another, in one `xcodebuild`. Bundle 1 is `PillarTests`, hosted in the app; bundle 2 `PillarStoreTests` and bundle 3 `PillarSyncTests`, neither with a host app (`ios/project.yml`, lines 182 to 258). The log is held back by xcbeautify until each bundle ends, so a bundle's start is the time inside its own line `Test Suite 'All tests' started at …`, and its end the next bundle's start, or for the last, the line "unit tests took". "Printed" sums the duration beside each passed test that the job's log shows, which is what PILLAR-327's 219 s summed.
+
+| Job | Before the first test | Release build ended, after the tests began | `PillarTests`: wall / printed | `PillarStoreTests` | `PillarSyncTests` |
+|---|---|---|---|---|---|
+| 161165796102 (#218) | 77 | 71 | 310 / 133.4 | 60 / 57.9 | 66 / 27.4 |
+| 161203310872 | 56 | 57 | 323 / 138.4 | 63 / 60.3 | 69 / 29.8 |
+| 161219073925 | 63 | 55 | 343 / 154.0 | 52 / 49.2 | 68 / 28.4 |
+| 161239238745 | 36 | 30 | 319 / 138.2 | 53 / 50.6 | 70 / 30.3 |
+| 161261917774 | 76 | 71 | 326 / 144.9 | 48 / 45.4 | 71 / 30.7 |
+| 161274983293 | 78 | 65 | 381 / 170.0 | 70 / 67.4 | 68 / 29.3 |
+| 161282269699 | 85 | 70 | 342 / 159.4 | 55 / 52.5 | 73 / 32.6 |
+
+For #218's run that is the 295 s PILLAR-327 found: 77 s before the first test, 177 s in `PillarTests` (310 less 133), 2 s in `PillarStoreTests` and 39 s in `PillarSyncTests`. What it is:
+
+**Most of it is tests: the parameterized ones, which the CI log doesn't print.** xcbeautify, which `scripts/test-ios` pipes `xcodebuild` through (line 304), prints no result line for a Swift Testing test that runs with arguments. Swift Testing's own output has one for each, such as `✔ Test aMailThatCappingDoesntFitIsZoomed(viewport:shape:) with 12 test cases passed after 17.665 seconds.`. This was found with the one local run the task allows (below): its raw `ios/build/xcodebuild.log` has 147 lines with "test cases", the result bundle's summary says "147 tests ran with dynamic parameters", and the xcbeautify output of the same run has none (`grep -c "test cases"`: 147 against 0, and 0 in job 161165796102's log). Summing every result line of the raw log per bundle (`rawsum.py`) accounts for each bundle's whole time:
+
+| Bundle, local run | Swift Testing's run | Tests the CI log prints | Parameterized tests, not printed | Sum |
+|---|---|---|---|---|
+| `PillarTests` | 319.7 s | 150.2 s (735 tests) | 169.5 s (96 tests) | 319.7 s |
+| `PillarStoreTests` | 41.7 s | 40.9 s (143) | 0.7 s (13) | 41.6 s |
+| `PillarSyncTests` | 63.5 s | 26.0 s (240) | 37.5 s (38) | 63.4 s |
+
+And the result bundle's action log has each test case's start and duration: in `MailWebPageTests`, the slowest suite, the 109 test cases follow each other with 0.09 s between them in all, over the suite's 146.2 s (`suitegaps.py`). So within the bundles there is no idle time to find: the time is in tests, and about 210 s of it is in parameterized tests the CI log hides. The five suites where the hidden time sits in every CI run read (suite time from the log's "Suite X passed after", less the tests it prints; `suites.py` on jobs 161165796102, 161261917774 and 161274983293):
+
+| Suite | Suite's time | Printed tests | Parameterized, not printed |
+|---|---|---|---|
+| `MailWebPageTests` (`ios/PillarTests/Mail/MailWebViewTests.swift`, line 172) | 158.5 to 174.2 | 52.4 to 59.3 | 106.1 to 114.9 |
+| `MailModelTests` | 25.6 to 35.8 | 7.0 to 14.4 | 16.5 to 26.4 |
+| `DomainIconWalkTests` | 25.0 to 25.7 | 10.2 to 10.5 | 14.8 to 15.2 |
+| `MailImagesTests` | 20.1 to 21.9 | 5.9 to 6.1 | 14.1 to 15.9 |
+| `AvatarSourcesTests` | 16.8 to 23.4 | 7.1 to 9.0 | 9.7 to 14.4 |
+| `SnoozeTests` (`PillarSyncTests`) | 47.9 to 48.8 | 12.4 to 13.2 | 35.5 |
+
+In `PillarTests` the suites' own times add up to the bundle's wall time (307.6 s of 310 in #218's run, 319.7 s of 319.7 locally): its suites run one after another (`MailWebPageTests` is `.serialized` and `@MainActor`, line 170 to 171), so a 6-core VM and the 18-core host take the same five minutes over it.
+
+**Before the first test (36 to 85 s on CI): not found.** In all seven CI jobs the first test starts between 1 s before and 15 s after the background Release build ends (the two columns above move together: 30 and 36 s in one job, 70 and 85 s in another), which points at the Release build holding the VM's 6 cores. But in the local run, on the 18-core host with the Release build done after 72 s, the action log's "Launch PillarTests" section starts 128.0 s after the test action does, and its first suite at 137.1 s, with no section in the log for that time (`actionlog.py`). The host was busy with other sessions and both CI VMs, so the local figure may not carry over. What was tried: the CI log (held back by xcbeautify, so it has no time for anything inside the test action), the result bundle's action log, and the timing of the Release build. What is left to try: a CI run that keeps its result bundle as an artifact, or that times `xcodebuild`'s first output line.
+
+**The local run.** `PILLAR_TEST_SIMULATOR="Pillar Tests 328 @any/bridge-cse_01Pegyd1Q6dVaLTqwJpKdp2X" PILLAR_FETCH_XCODEGEN=1 scripts/test-ios --no-ui` at `5ad513c`, on the Mac Studio's host (its test action ran 20:26:13 to 20:35:37 by the result bundle), passed: "built for testing in 36 s", "unit tests took 566 s", 1,265 tests passed (the result bundle's summary). It ran on an iPhone 18 Pro with iOS 27.0, which this Mac's sessions use, not CI's iPhone Duo with iOS 27.1; the script uses an existing simulator of the name it is given. The simulator was deleted after it.
+
+## 2. GitHub's runner against the Studio, and the overflow
+
+### 2.1 Measured times
+
+| Job | Where | Run | Wait | Source |
+|---|---|---|---|---|
+| `test-ios --no-ui`, today | Studio | median 702 s (11.7 min), 634 to 768 s, 17 jobs | median 2744 s (45.7 min), p90 6337 s | jobs since 2026-12-27 15:48, `stats.py` |
+| `test-ios --no-ui`, today, cold cache | GitHub | **over 3600 s: stopped at its 60-minute limit** | 4 s | run 52159330700, job 161288462678 (#229) |
+| `dead-code-ios`, today | GitHub | median 386 s (6.4 min), 339 to 497 s, 16 jobs | median 3 s, at most 13 s | jobs since 2026-12-27 15:48 |
+| `dead-code-ios`, until #188 | Studio | median 136 s, 109 to 173 s, 12 jobs | median 4108 s | jobs since 2026-12-27 15:48 from runs whose `ci.yml` was from before #188 merged (18:46:31) |
+| `test-ios` with the UI tests, 2026-12-26 | Studio | median 1674 s (27.9 min), 69 jobs | median 766 s | jobs created on 2026-12-26 |
+| `test-ios` with the UI tests, 2026-12-26 | GitHub | never finished: "The hosted runner lost communication with the server" at 60 and 107 min | 7 s and 3 s | #196 (closed): run 52012938746 / job 160819374412 and run 52020084748 / job 160842234393 |
+| `test-ios` with 22 UI tests, 2026-12-19 | Studio | median 335 s (5.6 min), 278 to 372 s, 8 jobs | median 418 s | jobs 155977866165, 155983429989, 155988280188, 155988533093, 155995040786, 155996501289, 155996544301, 155997246227 |
+| `test-ios` with 22 UI tests, 2026-12-19 | GitHub | 840, 954 and 1385 s (median 15.9 min) | 3 s | jobs 155918201139, 155931810930, 155947348505 |
+
+The 2026-12-19 Studio median leaves out the jobs before PILLAR-110 (#90) removed a 600-second wait for diagnostics; those took 872 to 941 s. #196's description gives the 26 December figures over its own window: a median wait of 17.7 and run of 26.4 minutes over 44 jobs. The 2026-12-26 row above is every job created that day.
+
+#229's job: "Restore the build cache" took 0 s (19:25:05 to 19:25:05), so nothing was restored, and "Build and test" was still running when GitHub stopped the job at 20:30:00 ("The job has exceeded the maximum execution time of 1h0m0s", the job's annotation). GitHub kept no log: `gh api repos/ky1ejs/pillar/actions/jobs/161288462678/logs` answers 404 "The specified blob does not exist", as it did for #196's two jobs. The loop's parent read the log while it ran and noted the build's Swift compile time as 690.6 s over 56 tasks and the Release build as 797 s, against 117.5 s over 42 tasks and 165 s in #218's warm Studio run. Those two figures are that reading, not a file anyone can fetch now.
+
+### 2.2 What GitHub allows, and what it costs
+
+- **At once:** GitHub runs at most 5 macOS jobs at a time for an account on the Free, Pro or Team plan, shared between standard and larger runners ([Actions limits](https://docs.github.com/en/actions/reference/limits), read 2026-12-27). `dead-code-ios` takes one of the five for every pull request that changes the app.
+- **Money:** standard GitHub-hosted runners are free in public repositories; larger runners are billed ([Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), read 2026-12-27). `xcode-27` is a standard runner in the reference above, so a minute on it costs Pillar nothing. Which plan Kyle's account is on was not read; it doesn't change either answer.
+
+### 2.3 When each is quicker end to end
+
+End to end is the wait plus the run. On the Studio the run is 11.7 minutes and the wait grows with the jobs ahead. On GitHub's runner the wait is seconds and the run is over 60 minutes cold, which ends in a failed job, not a slow one.
+
+How the Studio's wait grows with the queue a job joins: for each Studio job of the 24 hours to 2026-12-27 20:27, "ahead" is the number of Pillar Studio jobs created before it and not yet started when it was created, which is what #229's script counts (`queue.py`, over the same jobs list).
+
+| Jobs ahead | `test-ios` jobs | Median wait (min) | p90 (min) |
+|---|---|---|---|
+| 0 | 5 | 0.7 | 8.0 |
+| 1 | 3 | 15.9 | 16.1 |
+| 2 | 11 | 17.9 | 34.6 |
+| 3 | 8 | 38.9 | 52.5 |
+| 4 | 13 | 45.4 | 71.3 |
+| 5 | 8 | 58.9 | 86.5 |
+| 6 | 8 | 55.5 | 77.1 |
+| 8 to 10 | 9 | 62.5 to 72.9 | 74.8 to 88.7 |
+| 12 or more | 14 | 62.2 | 104.2 |
+
+From 0 to 5 jobs ahead the median wait rises by about 11.6 minutes a job (0.7 to 58.9), then levels off near an hour. Likely because a deep queue is mostly older runs that a newer push to the same pull request then cancels (`ci.yml` line 34 to 36, `cancel-in-progress: true`), and 36 of the last day's pull request `test-ios` jobs were cancelled. Most of this window is from before #218 took the UI tests out of `test-ios`, when it ran a median 27.9 minutes, so the wait per job ahead is likely lower now; the 17 jobs since #218 are too few to fit it again.
+
+The Studio's own diagnostics agree on the size of the wait. `get_ci`, read at 2026-12-27 20:20:52: over the last 24 hours both slots were busy 92% of the time and a Pillar job was waiting in 95% of the 5-minute samples, with a 90th-percentile wait of 108 minutes, at most 172, and up to 16 queued. Over 168 hours: 58% waiting, p90 83 minutes. At that reading 7 Pillar jobs were queued, the oldest for 108 minutes, while slot 1 had been idle for 18 minutes and slot 2 was parked and held. Over the last week the Studio ran 874 Pillar jobs, a mean 10.3 minutes each, and 99 of Cut's.
+
+So, with today's numbers:
+
+- **The Studio is quicker for every queue length measured.** Even at 12 or more jobs ahead, a median 62 minutes of wait plus 11.7 of run comes in under a cold GitHub job that doesn't finish in 60.
+- **A warm GitHub job was not measured** (section 2.4 says why it can't be yet). An estimate from the one clean comparison, `dead-code-ios`, a Release build and a scan with no simulator: 386 s on GitHub against 136 s on the Studio, 2.8 times as long. At 2.8 times, `test-ios --no-ui` would take about 33 minutes warm on GitHub's runner (an estimate: 2.8 × 702 s; it ignores that the unit tests run in a simulator on 3 cores and 7 GB, where the 26 December UI runs lost the runner). At 33 minutes the overflow would win from 3 jobs ahead (a median 38.9-minute wait plus 11.7 is 50.6), not at 2 (17.9 plus 11.7 is 29.6, still quicker on the Studio), and #229's threshold of 4 would be one job late.
+
+### 2.4 The overflow as #229 builds it
+
+#229 (task PILLAR-332, open, not merged at 2026-12-27 20:30) has `ci.yml`'s `changes` job run `scripts/studio-queue`, which counts this repository's jobs queued for `pillar-mac`, and sends `test-ios` to `xcode-27` when the count is 4 or more (`OVERFLOW_AT=4`, `scripts/studio-queue` line 29 on its branch). Assessed against the task's points:
+
+- **The threshold.** Its comment (lines 24 to 28) assumes about 5 minutes of wait per job ahead and a GitHub job 22 minutes longer than the Studio's. Measured: about 11.6 minutes per job ahead up to 5 (2.3's table), and a GitHub job over 48 minutes longer, since it stopped at 60. With the measured cold time no threshold up to 12 makes the overflow quicker; with the estimated warm time the threshold would be 3. Either way 4 rests on no measurement yet.
+- **Which jobs may overflow.** Only `test-ios`, as #229 has it. The UI suites must not: the two 26 December runs of the whole suite on GitHub's runner lost the runner at 60 and 107 minutes (#196). `dead-code-ios` is on GitHub's runner always (decision 0107).
+- **What an overflowed run finds in GitHub's cache: nothing.** `gh api repos/ky1ejs/pillar/actions/caches` lists 22 caches at 2026-12-27 20:31, and every `test-ios` one has the Studio's key, `test-ios-macOS-studio-xcode-…`. No run has saved the GitHub key since main's runs moved to the Studio, so an overflowed pull request always builds cold, and a cold job doesn't finish within its limit, so it never saves one either. A pull request restores caches of its own merge ref, its base branch and the default branch, and a pull request's cache "cannot be restored by the base branch or other pull requests" ([dependency caching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching), read 2026-12-27). Only a push to main that ran `test-ios` on GitHub's runner, and finished, would make a cache other pull requests could read.
+- **Where the change goes.** #229 adds a step after the template's in `mac-runner.yml` and leaves the template's lines untouched (its evidence, point 6), so the copy-whole rule in `mac-runner.yml`'s header (lines 7 to 10) still holds, with the new step to carry over by hand at the next copy. In homelab's template it would serve every repository, but Cut's workflow alone reads a health check and must never be moved by the queue (homelab `AGENTS.md`, `mac/ci/heartbeat`: "a long queue must not send Cut to GitHub's runners"), so it would be an option off by default. Pillar's own step needs Kyle's yes to the workflow edit (decision 0142, which #229 adds); the template needs a homelab decision.
+- **What it can't do.** It decides when the run starts. A job already queued for the Studio stays there: moving it needs a workflow that cancels and re-runs jobs, with `actions: write`, which Pillar's workflows don't hold (`ci.yml` line 31 to 32 and the `changes` job's `actions: read`).
+- **The cost.** No money (2.2). In the 24 hours to 20:27, 58 of the 85 Studio `test-ios` jobs a runner took joined a queue of 4 or more (`queue.py … test-ios`). Sent to GitHub at 60 minutes each, that is about 3,500 runner minutes a day, free, but at most 5 at once with `dead-code-ios` among them, so at that rate the overflow would itself queue on GitHub's side.
+
+### 2.5 Recommendation
+
+**Measure more first, and don't merge #229 until a warm run on GitHub's runner exists.** The measurement PILLAR-D134 approved, a draft pull request whose own `ci.yml` sends `test-ios` to `xcode-27` twice, can't give a warm number under its own rules: going by #229's run, its first run would be cold and stop at 60 minutes before the "Save the build cache" step, so its second would be cold too. It was not opened for that reason; this page has no warm number. A warm number needs one of these, each Kyle's call:
+
+1. The same draft with `test-ios`'s limit raised for that branch, as #196 did (150 minutes), so the cold run finishes and saves the cache its second run restores. A workflow edit on a branch that is never merged.
+2. One push to main with `MAC_CI_RUNNER` set to `github` for one run, which also leaves main's GitHub-key cache that overflowed pull requests could then restore. A repository setting, and every macOS job of that run goes to GitHub, the two UI suites too, which have not finished there (#196). Its cold `test-ios` would also have to finish inside 60 minutes to save the cache, which #229's did not.
+
+If the warm run comes in near the 33-minute estimate, the overflow pays from about 3 jobs ahead and #229's threshold should come down; it would also need main to keep a fresh GitHub-key cache, which today no job saves. If it comes in near or over 60 minutes, the overflow should not be built: the saving would have to come from the Studio's own queue (sections 4 and 5).
+
+## 3. More caching
+
+### 3.1 What the build cache saves today
+
+| Run / job | Cache | Build for testing | Swift compile |
+|---|---|---|---|
+| 50550462416 / 155978273015 (PR 100's first Studio run, 2026-12-19) | not found | 62 s | 93 tasks, 114.6 s |
+| 50553288310 / 155987003324 (PR 100's next run) | restored | 26 s | 35 tasks, 32.2 s |
+| The six Studio jobs of 1.1 (today) | restored, every one | 43 to 69 s, median 48 | 42 tasks, 119.7 to 184.4 s |
+| 52159330700 / 161288462678 (#229, GitHub's runner, today) | not found | not in the log GitHub kept (2.1) | 56 tasks, 690.6 s, the parent's reading |
+
+On the Studio the cache halved the build on 19 December (62 against 26 s). Today a cached build still compiles 42 tasks for 120 to 184 s of compile time, because a fresh checkout gives every file a new time and Xcode compiles the app's own code again (decision 0141, "Context"). No Studio run since #218 has missed the cache, so today's cold build on the Studio is not measured; the 19 December one is from a smaller app.
+
+### 3.2 What #222 measured, and what #227 does with it
+
+#222 (closed, never merged) timed the build for testing in one Studio job, 52134964746 / 161210339240, on a DerivedData that already held a build. From its closing comment and decision 0141's table on #227's branch:
+
+| Build | Seconds | Tasks answered by the compilation cache |
+|---|---|---|
+| As now: a fresh checkout | 39 | none |
+| As now: one app file edited | 27 | none |
+| An empty compilation cache | 49 | 0 of 648 |
+| A full one, a fresh checkout | 10 | 48 of 49 |
+| A full one, one app file edited | 15 | 42 of 49 |
+
+#227 (open) turns that on for the Studio's jobs: SwiftPM's cache and Xcode's compilation cache on the Studio's own disk, filled only by a push to main that succeeds, and GitHub's build cache skipped when they are there. Its homelab half, ky1ejs/homelab #251, merged at 2026-12-27 20:01 (homelab main `2df34eb`: `caches = [ "swiftpm" "compilation" ]` for Pillar's entry, `mac/ci/settings.nix` line 173). Whether the Studio has applied it was not checked.
+
+### 3.3 What is left to save
+
+| Where | Today | With #227 | Left |
+|---|---|---|---|
+| Studio, build for testing | median 48 s (1.1) | about 10 to 15 s (#222, an estimate for a job that starts with no DerivedData, which #222 did not measure) | about 35 s a job |
+| Studio, restoring GitHub's cache | median 22 s (0141) | 0: skipped | 22 s |
+| Studio, the Release build beside the tests | 135 to 205 s, ending just before the first test starts in every CI run (1.2) | answered by the same cache, not measured | not known: at most the 36 to 85 s before the first test, if the Release build is what holds it back, which 1.2 could not settle |
+| Studio, resolving packages | in the cache already: `scripts/test-ios` keeps package state while `ios/Package.resolved` agrees (0049) | SwiftPM's cache on disk | about 0 |
+| GitHub's runner | no usable cache at all (2.4) | unchanged: the Studio's caches don't reach it | the whole cold build: 690.6 s of compile (the parent's reading) |
+
+So on the Studio more caching is worth about one minute a job, at most two if the Release build answers from the cache too. That is 8 to 16% of an 11.7-minute job, and nothing of the wait the job spends in the queue except through shorter jobs ahead.
+
+### 3.4 Recommendation
+
+**Do #227, which Kyle has already said yes to, and nothing further for now.** Measure its first Studio runs after homelab #251 is applied: the build line, the "compilation cache" lines, and the time before the first test. A cache for GitHub's runner is only worth building if section 2's warm measurement makes the overflow worth having, and it would need main to run `test-ios` on GitHub's runner to save it. The two open decisions from 2026-12-20 overlap here: PILLAR-D50 (a DerivedData cache on the Studio) is the alternative decision 0141 turned down, since DerivedData reuse goes by file times and a fresh checkout defeats it; PILLAR-D49 (a pre-booted simulator) would take the 46 to 71 s boot off the job, but on a 6-core VM the boot already overlaps the Release build, so its saving is likely less than the whole boot (not measured). This page answers neither.
+
+## 4. Module tests without a simulator
+
+### 4.1 The bundles, and which need a simulator
+
+| Bundle | Tests (#224's counts) | Host | Time on the Studio today (1.2) | Could run on macOS? |
+|---|---|---|---|---|
+| `PillarTests` | 787 | the app, `TEST_HOST` (`ios/project.yml` line 256) | 310 to 381 s | Mostly not yet: see below |
+| `PillarStoreTests` | 154 | none | 48 to 70 s | Yes: #224 runs it with `swift test` on macOS |
+| `PillarSyncTests` | 278 | none | 66 to 73 s | Yes: #224 too |
+| `PillarUITests` | 108 | XCUITest | not in `test-ios` (`ui-tests` job, about 26 min) | No |
+
+In `PillarTests`, 21 of its 52 test files name no iOS UI (no `import UIKit`, `SwiftUI` or `WebKit`, no `UIApplication`, `UIImage`, `UIView` or `WKWebView`, no `render(`), and hold 377 of its 831 `@Test` functions (`classify.py`, a reading of the source, not a build). Those 21 files' suites took 5.3 s of the bundle's 324 s in job 161261917774; the other 31 files' suites took 318.4 s. So moving the hosted bundle's logic tests off the simulator saves almost nothing: its time is in WebKit and view suites (1.2's table), which need iOS's UI or a macOS counterpart of it.
+
+### 4.2 What the Mac app goal already plans
+
+The Mac app goal (PILLAR-261, decisions 0125, 0126 and 0128) does this work:
+
+- **PILLAR-263, pull request #224 (open):** `PillarStore` and `PillarSync` become the local package `ios/Modules`, and `scripts/test-modules` runs their tests on the Mac with `swift test`, from `scripts/test-ios`, before the simulator boots.
+- **Decision 0126:** every one of the 13 modules' tests runs on the Mac with no simulator. That includes `MailWeb`, the HTML mail rendering, built for iOS and macOS, so `MailWebPageTests`, today's slowest suite, could run on macOS's WebKit once the code it tests moves there.
+- **PILLAR-270 and decision 0128:** a `test-mac` job in `ci.yml` "with the same needs, if, runner choice … as `test-ios`", and `test-ios` stops running the module tests once `test-mac` does. That job would run on the Studio too, as a second job beside `test-ios`.
+
+This page builds none of it and proposes no overlap: what follows is a measurement of #224's first run and what it shows.
+
+### 4.3 What #224's run on the Studio shows
+
+Run 52152960532, job 161268161093 (`loop/mac-app/pillar-263`, 765 s, against the 702 s median of 1.1):
+
+| Phase | Seconds | Source line |
+|---|---|---|
+| Build for testing | 44 | "built for testing in 44 s" |
+| `scripts/test-modules`: build for macOS | 53 | "test-modules: built in 53 s" |
+| `scripts/test-modules`: tests | 61 | "test-modules: tests took 61 s" (278 tests in 14.4 s, 154 tests in 45.4 s) |
+| Boot | 58 | 18:39:39.74 to 18:40:37.27 |
+| Unit tests, `PillarTests` only | 454 | "unit tests took 454 s" |
+| Launch check | 27 | to "test-ios: passed" |
+
+The two hostless bundles leave the simulator (114 to 143 s there in 1.2's table) and come back as 114 s on macOS, run before the boot, one after the other. The job is no shorter: 765 s against the 702 s median, in one run. Its 53 s build is GRDB and the two modules compiled for macOS, which no cache covers (#224, "Not verified").
+
+### 4.4 What running them in parallel would save
+
+An estimate. `PillarTests` runs its suites one after another (1.2), on the main actor of the app, so the VM's cores are mostly idle while it runs. The local run shows it: `PillarTests` took 319.7 s on the 18-core host and 310 to 381 s on the 6-core VM. If `scripts/test-modules` ran beside the boot and the hosted tests rather than before them, #224's job would lose the 114 s it adds: about 2 minutes against #224 as built, and against today's main, which still runs the two bundles in the simulator, about 1 minute (765 less 114 is 651 s, against the 702 s median). Inputs: job 161268161093's lines above, 1.1's median and 1.2's bundle times; one run of #224, so the estimate is rough. Its risk is the VM's size: decision 0101 measured that a second simulator on this 6-core, 8 GB VM slows every test by as much as it saves; a macOS test process is lighter than a simulator, but that was not measured. Once the compilation cache of #227 covers `ios/build/Modules`, the 53 s build drops too.
+
+A `test-mac` job of its own, as 0128 plans, is the other way to run them in parallel. On the Studio it takes a slot, and Pillar's jobs already wait 45 minutes for one (2.1), so it would make the queue longer for every pull request. On GitHub's runner it would start at once, needs no simulator, and costs nothing, but it would build GRDB and the modules from nothing each time.
+
+### 4.5 Recommendation
+
+**Do it, in the Mac app goal's own tasks: run `scripts/test-modules` in parallel with the simulator inside `test-ios`, and put `test-mac` on GitHub's runner rather than the Studio.** Saving: about 1 minute a `test-ios` job against today's main (an estimate), and no new Studio slot for `test-mac`. Cost: a change to `scripts/test-ios` in #224 or a follow-up, and a measurement of the VM under both loads. From Kyle: `test-mac` on GitHub's runner is a change to 0128's "same runner choice as `test-ios`", so it needs his yes as a new decision. The biggest saving in this area is not the hostless bundles but the hosted bundle's WebKit and view suites, which only move off the simulator when 0126's `MailWeb` and feature modules do.
+
+## 5. Beyond the three: the UI suite, and needless jobs
+
+The UI suite is the Studio's largest job. It runs only on main: `ci.yml`'s `ui-tests` and the TestFlight workflow's `ui-tests`, and on a labelled pull request through `ui-tests.yml` (decisions 0137, 0138, 0139).
+
+| Job | Run | Source |
+|---|---|---|
+| `ci.yml` `ui-tests`, main | 1571 s (26.2 min), passed | run 52145098851 / job 161242827839 |
+| TestFlight `ui-tests`, main | 1571 s (26.2 min), passed | run 52150729776 / job 161260956621 |
+| `ui-tests.yml`, labelled pull request | 1426 s (23.8 min), passed | run 52136261105 / job 161214560964 |
+| `ci.yml` `ui-tests`, main | 2724 s, stopped at its 45-minute limit | run 52132765833 / job 161203311069 |
+
+So a merge that changes the app costs the Studio about 52 minutes of UI suite, in two jobs of 26 minutes, beside a pull request `test-ios` of 11.7. Since #218 merged, Pillar's Studio jobs took 3.8 slot-hours of `test-ios` (21 jobs), 2.0 of `ui-tests` (4 jobs) and 0.4 of `dead-code-ios` (12 jobs, from runs with a `ci.yml` from before #188): the UI suite was a third of the slot time in 4 of 37 jobs (sum of the run of every job a Studio runner took, from the jobs list). PILLAR-312 removes `ci.yml`'s copy for pushes the TestFlight workflow covers, which halves that. The job cut off at 45 minutes is what PILLAR-326 (#230, open) looks into: its log has nothing from the start of the UI tests at 16:39:23 to the cancel at 17:22:23 (#230's description). #230 found a slow mode on this Mac's host in which each UI test's tear-down waits about 120 s in `XCTCrashLogTracker.waitForPendingCrashlogs`, and #224 saw the same 120-second wait locally on every UI test; #230 says it isn't known to happen in CI. Where it does, a UI run's time is not a measurement of the suite.
+
+Needless Studio jobs: a pull request behind main can run `test-ios` for main's own commits when they touch the app (PILLAR-D136, fixed in PILLAR-312), and 36 pull request `test-ios` jobs of the last 24 hours were cancelled by a newer push, some after a runner took them. Each of these holds a slot that a waiting job could use; neither is one of the three ways, and both shorten the queue that sections 2 and 4 depend on.
