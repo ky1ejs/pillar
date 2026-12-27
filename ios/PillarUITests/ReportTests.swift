@@ -81,7 +81,7 @@ extension ReportTests {
     /// written in it black, and its buttons as they are. Two reports, one per state of the mockup, as the suggestions
     /// show in place of the rows under To: over "Find a recipient", with a mail written and "may" in To, the sender,
     /// To's chip and each suggestion row are black; over a written mail with two attachments, the sender, the To
-    /// summary, the subject, the message and both previews are. Cancel, Send, the Cc/Bcc control, Photos, Files and
+    /// summary, the message that an address is already in To, the subject, the message and both previews are. Cancel, Send, the Cc/Bcc control, Photos, Files and
     /// a preview's remove button are never black.
     @MainActor
     func testFocusComposeIsBlackInABugReport() throws {
@@ -101,7 +101,9 @@ extension ReportTests {
 
         SharedApp.endLaunch()
         app = composeOnRecipients()
-        type(app, "maya@example.com, ", into: "compose-to")
+        // Twice, so PILLAR-209's message for an address the mail already has shows under To, and stays.
+        type(app, "maya@example.com, maya@example.com, ", into: "compose-to")
+        XCTAssertEqual(element(app, "compose-notice-to").label, "maya@example.com is already in To")
         type(app, "Weekend plans", into: "compose-subject")
         type(app, "Hi Maya, does Saturday still work?", into: "compose-body")
         let hook = app.buttons["compose-attach-test-file"]
@@ -111,8 +113,8 @@ extension ReportTests {
         XCTAssertTrue(element(app, "compose-attachment-1").appears(within: 5), "The second attachment has no preview")
         XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 5), "The keyboard stayed")
         try checkReport(
-            app, black: ["compose-from", "compose-to-summary", "compose-subject", "compose-body",
-                         "compose-attachment-0", "compose-attachment-1"],
+            app, black: ["compose-from", "compose-to-summary", "compose-notice-to", "compose-subject",
+                         "compose-body", "compose-attachment-0", "compose-attachment-1"],
             shown: ["compose-cancel", "compose-send", "compose-copy-fields", "compose-photos", "compose-files",
                     "compose-remove-attachment-0"],
             named: "write")

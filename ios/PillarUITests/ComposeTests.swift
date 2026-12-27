@@ -1123,6 +1123,8 @@ final class ComposeTests: XCTestCase {
             "compose-to-summary": "To", "compose-copy-fields": "Cc/Bcc", "compose-cc": "Cc", "compose-bcc": "Bcc",
             "compose-subject": "Subject", "compose-body": "Message", "compose-photos": "Photos",
             "compose-files": "Files", "compose-dismiss-keyboard": "Hide Keyboard",
+            // PILLAR-209's message for an address the mail already has, in the row of the field it was typed in.
+            "compose-notice-to": "To notice", "compose-notice-cc": "Cc notice", "compose-notice-bcc": "Bcc notice",
         ]
         if let name = fixed[id] { return name }
         for (prefix, name) in [
@@ -1279,6 +1281,12 @@ final class ComposeTests: XCTestCase {
         // Every row at once: Cc and Bcc shown, an attachment, and To expanded into its chips and entry.
         copyFieldsControl(app).tap()
         type(app, "cleo@example.com", into: "compose-cc")
+        // PILLAR-209's message, read in the row it speaks for, after the field: an address Cc has, typed in Bcc.
+        type(app, "cleo@example.com,", into: "compose-bcc")
+        XCTAssertEqual(element(app, "compose-notice-bcc").label, "cleo@example.com is already in Cc")
+        try assertOrderAndLabels(
+            app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Cc chip", "Cc", "Bcc", "Bcc notice", "Subject", "Message"],
+            "an address the mail already has")
         attachTestFile(app)
         XCTAssertTrue(element(app, "compose-attachment-0").appears(within: 5), "The attachment has no preview")
         summary.tap()

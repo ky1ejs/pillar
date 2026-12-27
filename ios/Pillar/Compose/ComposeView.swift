@@ -260,6 +260,9 @@ struct ComposeView: View {
                     .focused($focus, equals: .subject)
                     .submitLabel(.next)
                     .onSubmit { moveToNextField(from: .subject) }
+                    // Once it holds text, a field's title is no longer its label, and VoiceOver read the subject as an
+                    // unnamed text field (PILLAR-211).
+                    .accessibilityLabel("Subject")
                     .accessibilityIdentifier(ID.subject)
                     .redactedMail()
                     .padding(.horizontal, margin)
@@ -287,6 +290,8 @@ struct ComposeView: View {
     private var message: some View {
         TextField("Message", text: $model.body, selection: $bodySelection, axis: .vertical)
             .focused($focus, equals: .body)
+            // As the subject: written in, the message had no label (PILLAR-211).
+            .accessibilityLabel("Message")
             .accessibilityIdentifier(ID.body)
             .redactedMail()
             .padding(.horizontal, margin)
@@ -654,10 +659,11 @@ struct ComposeView: View {
         // On the next turn, once the sheet's fields are in place: a focus set while the sheet presents is lost. The
         // body's cursor is placed once it has focus, which would otherwise move it.
         Task {
-            if field != .body {
+            if model.kind == .forward {
                 // The field's row first, then the cursor: a kept forward's To, with its recipients, opens as its
                 // summary, which has no field to focus, and a focus set before the field is in place is lost
-                // (PILLAR-211).
+                // (PILLAR-211). Only a forward: a new mail a `mailto:` link fills opens with To as its summary and
+                // no cursor, as testAMailtoLinkOpensComposeFilledIn checks.
                 model.focusMoved(to: field)
                 await Task.yield()
             }
