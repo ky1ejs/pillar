@@ -1,4 +1,4 @@
-# 0097 — Inbox swipe disarm haptic
+# 0134 — Inbox swipe disarm haptic
 
 Date: 2026-12-26
 
