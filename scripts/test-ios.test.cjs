@@ -1,7 +1,8 @@
 // Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the tests are built before the
 // simulator boots, the boot is awaited before any test, unit tests run once, only the UI test target is retried,
-// neither test run collects diagnostics, the UI tests run on clones of the simulator only when asked, and
-// the launch check's Release build starts in the background before the Debug build.
+// neither test run collects diagnostics, the UI tests run on clones of the simulator only when asked,
+// the launch check's Release build starts in the background before the Debug build, and what --no-ui and --ui-only
+// each run.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -47,8 +48,9 @@ const CLONES = JSON.stringify({
   ] },
 });
 
-// env: variables for the run, over the defaults below. clones: what the parallel testing device set holds.
-function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}' } = {}) {
+// env: variables for the run, over the defaults below. clones: what the parallel testing device set holds. args: the
+// script's arguments.
+function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}', args = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
   fs.mkdirSync(path.join(dir, 'root', 'scripts'), { recursive: true });
@@ -94,7 +96,7 @@ case "$*" in
 esac
 exit 0`);
   // Off CI and with no worker count unless the test gives one, whatever the machine running these tests sets.
-  const result = spawnSync('bash', [script], {
+  const result = spawnSync('bash', [script, ...args], {
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CI: '', PILLAR_FETCH_XCODEGEN: '0', PILLAR_UI_TEST_WORKERS: '', ...env },
     encoding: 'utf8',
   });
@@ -231,6 +233,88 @@ test('builds the Release launch check in the background from before the Debug bu
   assert.ok(ui < launch && build < launch, 'the launch must come after the UI tests and the background build');
   assert.strictEqual(log.filter((l) => l.startsWith('check-ios-launch')).length, 3, 'one hash, one background build and one launch');
   assert.strictEqual(log.filter((l) => l.startsWith('generate-ios-project')).length, 1, 'the project is generated once');
+});
+
+// The warning check's call: the last one, which names the test result bundles.
+const warningCheck = (log) => log.filter((l) => l.startsWith('check-ios-warnings') && l.includes('--results')).pop() || '';
+
+test('--no-ui builds with the Release build beside it, runs the unit tests and the launch check, and no UI tests', () => {
+  // Two workers asked for, which --no-ui ignores: it has no UI tests to clone the simulator for.
+  const { result, log } = run(0, false, false, { args: ['--no-ui'], env: { PILLAR_UI_TEST_WORKERS: '2' } });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(log.some((l) => l.startsWith('generate-api --check-hashes')), log.join('\n'));
+  assert.strictEqual(log.filter((l) => l.startsWith('generate-ios-project')).length, 1, log.join('\n'));
+  const debug = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
+  const release = log.indexOf('check-ios-launch --build --generated unknown');
+  const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
+  const unit = unitRuns(log);
+  const launch = log.indexOf('check-ios-launch FAKE-UDID');
+  assert.ok(release >= 0 && release < debug && debug < boot, log.join('\n'));
+  assert.strictEqual(unit.length, 1, log.join('\n'));
+  assert.ok(unit[0].includes('-collect-test-diagnostics never') && !unit[0].includes('-retry-tests-on-failure'), unit[0]);
+  assert.ok(boot < log.indexOf(unit[0]) && log.indexOf(unit[0]) < launch, log.join('\n'));
+  assert.strictEqual(uiRuns(log).length, 0, 'a UI test run started');
+  assert.ok(!log.some((l) => l.includes('-parallel-testing')), 'xcodebuild was asked for clones');
+  assert.ok(!log.some((l) => l.startsWith('xcrun simctl --set testing')), 'it looked for clones');
+  assert.ok(!shutDownBeforeTheLaunch(log), 'the simulator was shut down before the launch check');
+  assert.ok(!result.stderr.includes('UI tests took'), 'the host sampler ran');
+  const check = warningCheck(log);
+  assert.ok(check.includes('build-for-testing.log') && check.includes('LaunchCheck/build.log'), check);
+  assert.ok(check.includes('TestResults.xcresult') && !check.includes('UITestResults.xcresult'), check);
+  assert.ok(check.includes('--touched'), check);
+  assert.ok(log.indexOf(check) > launch, 'the warning check came before the launch');
+  const exported = log.filter((l) => l.startsWith('xcrun xcresulttool export attachments'));
+  assert.ok(exported.length === 1 && exported[0].includes('/TestResults.xcresult'), exported.join('\n'));
+  assert.ok(result.stderr.includes('test-ios: passed'), result.stderr);
+});
+
+test('--ui-only builds and runs the UI tests as today, with no unit tests, Release build or launch check', () => {
+  const { result, log } = run(0, false, false, { args: ['--ui-only'] });
+  assert.strictEqual(result.status, 0, result.stderr);
+  const debug = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
+  const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
+  const ui = uiRuns(log);
+  assert.ok(debug >= 0 && debug < boot, log.join('\n'));
+  assert.strictEqual(ui.length, 1, log.join('\n'));
+  assert.ok(boot < log.indexOf(ui[0]), 'the UI tests started before the boot');
+  for (const arg of ['-retry-tests-on-failure', '-test-iterations 2', '-collect-test-diagnostics never', '-parallel-testing-enabled NO']) {
+    assert.ok(ui[0].includes(arg), `${arg} missing: ${ui[0]}`);
+  }
+  assert.strictEqual(unitRuns(log).length, 0, 'unit tests ran');
+  assert.ok(!log.some((l) => l.startsWith('check-ios-launch')), `the launch check ran: ${log.join('\n')}`);
+  assert.ok(/test-ios: UI tests took \d+ s \(lowest memory free /.test(result.stderr), result.stderr);
+  // Only what this run built and ran: no Release build's log and no unit test bundle, which would be an earlier run's.
+  const check = warningCheck(log);
+  assert.ok(check.includes('build-for-testing.log') && check.includes('UITestResults.xcresult'), check);
+  assert.ok(!check.includes('LaunchCheck/build.log'), check);
+  assert.ok(!check.includes('/TestResults.xcresult'), check);
+  assert.ok(!check.includes('--touched'), check);
+  const exported = log.filter((l) => l.startsWith('xcrun xcresulttool export attachments'));
+  assert.ok(exported.length === 1 && exported[0].includes('UITestResults.xcresult'), exported.join('\n'));
+  assert.ok(result.stderr.includes('test-ios: passed'), result.stderr);
+});
+
+test('--ui-only with PILLAR_UI_TEST_WORKERS=2 runs the UI tests on two clones', () => {
+  const { result, log } = run(0, false, false, { args: ['--ui-only'], env: { PILLAR_UI_TEST_WORKERS: '2' } });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(uiRuns(log)[0].includes('-parallel-testing-enabled YES -parallel-testing-worker-count 2'), uiRuns(log)[0]);
+  assert.ok(log.includes('xcrun simctl shutdown FAKE-UDID'), log.join('\n'));
+});
+
+test('--ui-only fails with the UI tests\' status', () => {
+  const { result, log } = run(1, false, false, { args: ['--ui-only'] });
+  assert.strictEqual(result.status, 65, result.stderr);
+  assert.ok(!log.some((l) => l.startsWith('check-ios-launch')), log.join('\n'));
+  assert.ok(warningCheck(log), 'a failed run did not list its warnings');
+});
+
+test('an unknown argument, or the two modes together, exits 2 with the usage line before anything runs', () => {
+  for (const args of [['--bogus'], ['--no-ui', '--ui-only'], ['--ui-only', '--no-ui'], ['--no-ui', '--no-ui'], ['--no-ui', '--update-packages']]) {
+    const { result, log } = run(0, false, false, { args });
+    assert.strictEqual(result.status, 2, `${args}: ${result.stderr}`);
+    assert.ok(result.stderr.includes('usage: scripts/test-ios [--no-ui | --ui-only | --update-packages]'), result.stderr);
+    assert.deepStrictEqual(log, [], `${args}: something ran`);
+  }
 });
 
 test('a UI test that fails after its retry fails the run', () => {
