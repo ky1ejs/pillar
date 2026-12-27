@@ -585,7 +585,7 @@ run_tests() {
     local heartbeat_pid=$!
     # A time limit for each UI test, so a hung test fails and lets the run go on (decision 0141). 600 s, a whole
     # number of minutes since XCTest rounds an allowance up to the next one, is about ten times the slowest UI test's
-    # 61.7 s median in docs/ui-tests-audit.md, three times the 192 s a test took in a slow local run that passed, and
+    # 61.7 s median in docs/ui-tests-audit.md, nearly three times the 213 s a test took in a slow local run that passed, and
     # above the 491 s of the longest stall decision 0101 found in a test that still passed. It is that long because
     # xcodebuild doesn't retry a test that goes over: a test that only stalled would fail the run. The maximum is the
     # same, so no test can ask for more.
