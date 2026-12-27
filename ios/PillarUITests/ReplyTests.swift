@@ -96,7 +96,9 @@ final class ReplyTests: XCTestCase {
         element(app, "compose-to-summary").tap()
         XCTAssertTrue(app.textFields["compose-subject"].appears(within: 5), "Expanding To didn't show the subject")
         XCTAssertEqual(field(app, "compose-subject").value as? String, "Re: Plans for the spring fair")
-        XCTAssertEqual(field(app, "compose-to").value as? String, "ada@example.com")
+        // To's recipient is a chip, read as its address (PILLAR-208).
+        XCTAssertEqual(element(app, "compose-to-chip-0").value as? String, "ada@example.com")
+        XCTAssertFalse(element(app, "compose-to-chip-1").exists)
         screenshot(app, "reply-filled")
 
         let send = app.buttons["compose-send"]

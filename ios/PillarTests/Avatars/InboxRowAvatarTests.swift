@@ -107,6 +107,63 @@ struct InboxRowAvatarTests {
         #expect(Set(heights.map(\.row)).count == 2, "The snippets don't cover both one line and two: \(heights)")
     }
 
+    // MARK: A domain icon
+
+    /// A row whose avatar sender's newest message passed DMARC shows the domain's icon once it is on disk, in the same
+    /// circle, so the row's height stays. One that didn't pass, or whose verdict is unknown, shows initials.
+    @Test func onlyVerifiedMailShowsItsDomainsIcon() async throws {
+        let store = try MailStore.inMemory()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "RowIcon-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let icons = DomainIcons(
+            store: store,
+            fetcher: DomainIconFetcher(
+                transport: RecordingSites { _ in .image(TestIcon.png(180, 180)) }, trackers: TrackerHosts([])),
+            folder: folder, isOnline: { true })
+        func row(_ verdict: DMARCVerdict, from sender: EmailAddress = Self.ada) throws -> UIImage {
+            var thread = thread(snippet: "Hi")
+            thread.avatarSender = sender
+            thread.avatarVerdict = verdict
+            return try image(of: InboxRow(thread: thread).environment(\.domainIcons, icons), .large)
+        }
+        let initials = InitialsAvatar(sender: Self.ada).color, iconColor = Color(TestIcon.color)
+
+        let before = try row(.pass)
+        #expect(try bounds(of: initials, in: before) != nil && bounds(of: iconColor, in: before) == nil)
+
+        try store.apply(SyncBatch(messages: [Message(
+            id: "m1", threadID: "t1", internalDate: .now, labelIDs: [PillarStore.Label.inboxID], snippet: "",
+            headers: MessageHeaders(subject: "", from: Self.ada), dmarcVerdict: .pass)]))
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["m1"], at: .now) { _ in false })
+        var icon: UIImage?
+        for _ in 0..<500 where icon == nil {
+            try await Task.sleep(for: .milliseconds(10))
+            icon = await icons.icon(for: "example.com")
+        }
+        #expect(icon != nil, "The icon never came")
+
+        let after = try row(.pass)
+        Attachment.record(try #require(after.pngData()), named: "inbox-row-domain-icon.png")
+        let circle = try #require(try bounds(of: iconColor, in: after), "The row shows no icon")
+        let old = try #require(try bounds(of: initials, in: before))
+        let values = "icon \(circle), initials \(old), rows \(after.size.height) and \(before.size.height) pt"
+        expect(try bounds(of: initials, in: after) == nil, "The initials still show", values)
+        expect(
+            abs(circle.midX - old.midX) <= 1 && abs(circle.midY - old.midY) <= 1 && abs(circle.width - old.width) <= 2.5,
+            "The icon isn't in the initials' circle", values)
+        expect(after.size.height == before.size.height, "The icon changes the row's height", values)
+
+        // Another person at the domain shows it too.
+        #expect(try bounds(of: iconColor, in: row(.pass, from: EmailAddress(address: "Bruno@Example.com"))) != nil)
+        for verdict in [DMARCVerdict.notPass, .unknown] {
+            let image = try row(verdict)
+            #expect(try bounds(of: iconColor, in: image) == nil, "\(verdict)")
+            #expect(try bounds(of: initials, in: image) != nil, "\(verdict)")
+        }
+        let elsewhere = EmailAddress(name: "Ada", address: "ada@mail.example.com")
+        #expect(try bounds(of: iconColor, in: row(.pass, from: elsewhere)) == nil, "A subdomain's mail shows it")
+    }
+
     /// Expects `condition`, and on a failure also attaches the message as text. CI's log leaves out the message of a
     /// failed parameterized test, but `scripts/test-ios` prints every text attachment.
     private func expect(

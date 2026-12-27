@@ -34,11 +34,25 @@ final class RecipientSuggestionTests: XCTestCase {
         app.buttons["compose-suggestion-\(index)"]
     }
 
-    /// After a sync, with the fake Gmail offline, "may" in To lists both Maya Chens and May Patel, each with its full
-    /// address, newest mail first, under To and in place of the subject; "studio" lists only the second Maya; a tap
-    /// on a row puts its address in To, keeps the cursor there and takes the list away.
     @MainActor
-    func testTwoMayaChensShowOfflineWithTheirFullAddresses() {
+    private func chip(_ app: XCUIApplication, _ index: Int) -> XCUIElement {
+        element(app, "compose-to-chip-\(index)")
+    }
+
+    /// To's chips, in order, each read as the address VoiceOver reads as its value.
+    @MainActor
+    private func chips(_ app: XCUIApplication) -> [String] {
+        Array((0..<12).lazy.map { self.chip(app, $0) }.prefix { $0.exists }).compactMap { $0.value as? String }
+    }
+
+    /// The goal's check 2 (PILLAR-205, PILLAR-208): after a sync, with a message already written and the fake Gmail
+    /// offline, "may" in To lists both Maya Chens and May Patel, each with its full address, under To and in place of
+    /// the subject. A tap on a row makes that person a chip and keeps the cursor in To; with both Maya Chens as chips
+    /// each shows its address. Backspace in the empty entry selects the last chip and a second removes it. Another
+    /// recipient is added, then the first chip is edited to another address: the message is unchanged, and To holds
+    /// the two final addresses.
+    @MainActor
+    func testTwoMayaChensShowOfflineAndTheFirstCanBeEditedWithoutLosingTheBody() {
         let first = SharedApp.start(auth: "signed-in", gmail: "recipients")
         // The recipients' threads are the inbox's 5th to 7th rows, which a List leaves out of the accessibility tree
         // while they are off screen, as t-may was on CI's runner. The first sync writes the whole inbox (one page of
@@ -54,9 +68,17 @@ final class RecipientSuggestionTests: XCTestCase {
         compose.tap()
         let to = app.textFields["compose-to"]
         XCTAssertTrue(to.appears(within: 10), "The compose sheet didn't open")
+        // The message first.
+        let body = app.textFields["compose-body"]
+        XCTAssertTrue(body.appears(within: 5), "No message field")
+        body.tap()
+        let message = "Hi Maya,\nCoffee at ten on Saturday?"
+        body.typeText(message)
+        XCTAssertTrue(body.holds(NSPredicate(format: "value == %@", message), within: 5),
+                      "The message reads \(String(describing: body.value))")
+
         to.tap()
         to.typeText("may")
-
         XCTAssertTrue(row(app, 2).appears(within: 10), "Three suggestions didn't show for \"may\"")
         XCTAssertFalse(row(app, 3).exists, "More than three people match \"may\"")
         // Each row is one button that reads the name, then the full address.
@@ -67,31 +89,62 @@ final class RecipientSuggestionTests: XCTestCase {
         XCTAssertLessThan(to.frame.maxY, row(app, 0).frame.minY, "The suggestions aren't under To")
         screenshot(app, "suggestions-may")
 
-        to.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3))
-        XCTAssertTrue(row(app, 0).disappears(within: 5), "Clearing the entry left the suggestions")
-        XCTAssertTrue(app.textFields["compose-subject"].appears(within: 5), "The subject didn't come back")
-
-        to.typeText("studio")
-        XCTAssertTrue(row(app, 0).holds(NSPredicate(format: "label == %@", "Maya Chen, mchen@studio.example.com")),
-                      "Got: \(row(app, 0).label)")
-        XCTAssertFalse(row(app, 1).exists, "Someone else matches \"studio\"")
-
+        // A tap makes the person a chip, by name, and leaves the cursor in To after it.
         row(app, 0).tap()
         XCTAssertTrue(row(app, 0).disappears(within: 5), "The suggestions stayed after a tap")
-        XCTAssertTrue(to.holds(NSPredicate(format: "value == %@", "mchen@studio.example.com, ")),
-                      "To reads \(String(describing: to.value))")
+        XCTAssertEqual(chips(app), ["maya@example.com"])
+        XCTAssertEqual(chip(app, 0).label, "Maya Chen")
         XCTAssertTrue(to.value(forKey: "hasKeyboardFocus") as? Bool ?? false, "To lost the cursor")
+        XCTAssertEqual(to.value as? String ?? "", "", "The entry kept text after the pick")
         XCTAssertFalse(element(app, "compose-invalid-to").exists, "The picked address isn't taken as one")
 
-        // Next with the list showing moves on to the subject the list covers, and leaves the entry as typed.
+        // The other Maya Chen: two chips of one name each show their address.
         to.typeText("may")
-        XCTAssertTrue(row(app, 0).appears(within: 10), "No suggestions for \"may\"")
-        app.typeText("\n")
-        let subject = app.textFields["compose-subject"]
-        XCTAssertTrue(subject.holds(NSPredicate(format: "hasKeyboardFocus == true")),
+        XCTAssertTrue(row(app, 1).holds(NSPredicate(format: "label == %@", "Maya Chen, mchen@studio.example.com")),
+                      "Got: \(row(app, 1).label)")
+        row(app, 1).tap()
+        XCTAssertTrue(row(app, 0).disappears(within: 5), "The suggestions stayed after a tap")
+        XCTAssertEqual(chips(app), ["maya@example.com", "mchen@studio.example.com"])
+        XCTAssertEqual(chip(app, 0).label, "maya@example.com")
+        XCTAssertEqual(chip(app, 1).label, "mchen@studio.example.com")
+        screenshot(app, "two-maya-chens")
+
+        // Backspace in the empty entry selects the last chip, and a second removes it.
+        to.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(chip(app, 1).holds(NSPredicate(format: "isSelected == true")), "Backspace didn't select")
+        XCTAssertEqual(chips(app).count, 2)
+        to.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(chip(app, 1).disappears(within: 5), "A second Backspace didn't remove the chip")
+        XCTAssertEqual(chips(app), ["maya@example.com"])
+        XCTAssertEqual(chip(app, 0).label, "Maya Chen", "One Maya Chen left doesn't show her name")
+
+        // Another recipient, typed and ended with a comma.
+        to.typeText("ada@example.com,")
+        XCTAssertTrue(chip(app, 1).appears(within: 5), "A comma didn't make a chip")
+        XCTAssertEqual(chips(app), ["maya@example.com", "ada@example.com"])
+
+        // A tap selects the first chip, and a second turns it back into text in the entry, at its place.
+        chip(app, 0).tap()
+        XCTAssertTrue(chip(app, 0).holds(NSPredicate(format: "isSelected == true")), "A tap didn't select")
+        chip(app, 0).tap()
+        XCTAssertTrue(to.holds(NSPredicate(format: "value == %@", "maya@example.com")),
+                      "The entry reads \(String(describing: to.value))")
+        XCTAssertEqual(chips(app), ["ada@example.com"])
+        // Before the other chip, in reading order: on its line, or a line above it.
+        let entryFrame = to.frame, adaFrame = chip(app, 0).frame
+        XCTAssertTrue(entryFrame.maxY <= adaFrame.minY || (entryFrame.minY < adaFrame.maxY && entryFrame.minX < adaFrame.minX),
+                      "The edited text isn't in the first chip's place: \(entryFrame), \(adaFrame)")
+        to.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "maya@example.com".count))
+        to.typeText("maya.chen@example.com\n")
+        XCTAssertTrue(app.textFields["compose-subject"].holds(NSPredicate(format: "hasKeyboardFocus == true")),
                       "Next didn't move on to the subject")
-        XCTAssertFalse(row(app, 0).exists, "The suggestions stayed after Next")
-        XCTAssertEqual(to.value as? String, "mchen@studio.example.com, may")
+        // With the cursor out of the recipient fields To is its summary, which VoiceOver reads as every address.
+        let summary = app.buttons["compose-to-summary"]
+        XCTAssertTrue(summary.appears(within: 5), "To didn't collapse once the cursor left it")
+        XCTAssertEqual(summary.value as? String, "maya.chen@example.com, ada@example.com")
+        XCTAssertTrue(body.holds(NSPredicate(format: "value == %@", message), within: 5),
+                      "The message changed: \(String(describing: body.value))")
+        screenshot(app, "edited-chip")
 
         app.buttons["compose-cancel"].tap()
         let discard = app.buttons["Discard Draft"]
@@ -154,20 +207,24 @@ final class RecipientSuggestionTests: XCTestCase {
         screenshot(app, "suggestions-contacts-allowed")
 
         row(app, 3).tap()
-        XCTAssertTrue(app.textFields["compose-to"].holds(
-            NSPredicate(format: "value == %@", "maya.okafor@example.com, ")), "The contact's address isn't in To")
+        XCTAssertTrue(row(app, 0).disappears(within: 5), "The suggestions stayed after a tap")
+        XCTAssertEqual(chips(app), ["maya.okafor@example.com"], "The contact isn't a chip in To")
+        XCTAssertEqual(app.textFields["compose-to"].value as? String ?? "", "", "The entry kept text after the pick")
         closeWithoutKeeping(app)
     }
 
-    /// Next from Cc and from Bcc with the list and its "Suggest from Contacts" row showing moves on to the row the
-    /// list covers, and leaves the entry as typed.
+    /// Next from To, Cc and Bcc with the list and its "Suggest from Contacts" row showing moves on to the row the
+    /// list covers, and keeps the entry as typed, as the field's chip.
     @MainActor
-    func testNextFromCcAndBccWithTheListShowingMovesOn() {
+    func testNextFromEachFieldWithTheListShowingMovesOn() {
         let app = typeMay(contacts: "not-asked")
         let copyFields = app.buttons["compose-copy-fields"]
         XCTAssertTrue(copyFields.appears(within: 5), "No Cc/Bcc control")
-        app.textFields["compose-to"].typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3))
-        XCTAssertTrue(row(app, 0).disappears(within: 5), "Clearing the entry left the suggestions")
+        app.typeText("\n")
+        XCTAssertTrue(app.textFields["compose-subject"].holds(NSPredicate(format: "hasKeyboardFocus == true")),
+                      "Next in To didn't move on to the subject")
+        XCTAssertFalse(row(app, 0).exists, "The suggestions stayed after Next in To")
+        XCTAssertEqual(chips(app), ["may"], "To lost its entry")
         copyFields.tap()
         for (id, next) in [("compose-cc", "compose-bcc"), ("compose-bcc", "compose-subject")] {
             let field = app.textFields[id]
@@ -180,7 +237,15 @@ final class RecipientSuggestionTests: XCTestCase {
             XCTAssertTrue(app.textFields[next].holds(NSPredicate(format: "hasKeyboardFocus == true")),
                           "Next in \(id) didn't move on to \(next)")
             XCTAssertFalse(row(app, 0).exists, "The suggestions stayed after Next in \(id)")
-            XCTAssertEqual(field.value as? String, "may", "\(id) lost its entry")
+            XCTAssertEqual(element(app, "\(id)-chip-0").value as? String, "may", "\(id) lost its entry")
+        }
+        // Back to Cc, and Next and Return again: each field's keys still work on its own text view (PILLAR-208).
+        app.textFields["compose-cc"].tap()
+        for (id, next) in [("compose-cc", "compose-bcc"), ("compose-bcc", "compose-subject")] {
+            app.typeText("zed\n")
+            XCTAssertTrue(app.textFields[next].holds(NSPredicate(format: "hasKeyboardFocus == true")),
+                          "Next in \(id) the second time didn't move on to \(next)")
+            XCTAssertEqual(element(app, "\(id)-chip-1").value as? String, "zed", "\(id) lost its second entry")
         }
         closeWithoutKeeping(app)
     }

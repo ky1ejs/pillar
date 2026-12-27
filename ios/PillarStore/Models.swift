@@ -42,6 +42,23 @@ public enum DMARCVerdict: String, Sendable {
     case unknown
 }
 
+/// What a host answered when asked for its icon (decision 0106), or what the walk up from a sender's domain found
+/// (decision 0109). Kept until sign-out, so each host is asked once.
+public enum DomainIconResult: String, Sendable {
+    case icon
+    case noIcon
+}
+
+/// Whether a host may be asked for its icon now, from `MailStore.claimIconHost`.
+public enum IconHostClaim: Equatable, Sendable {
+    /// Yes, and by the caller alone.
+    case claimed
+    /// It has answered already.
+    case answered(DomainIconResult)
+    /// No: it was asked within the last day and gave no answer, or the walk's own claim is gone, as after sign-out.
+    case refused
+}
+
 /// The headers of a message the app shows or needs to reply.
 public struct MessageHeaders: Sendable, Hashable {
     public var subject: String
@@ -334,6 +351,8 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
     /// Whose avatar stands for the thread: the sender of its newest message the account didn't send, or of its
     /// newest message when the account sent them all (decision 0098).
     public var avatarSender: EmailAddress
+    /// The verdict on the message `avatarSender` comes from, which a domain icon needs to be a pass.
+    public var avatarVerdict: DMARCVerdict
     /// The `internalDate` of the thread's newest message. The inbox is sorted by it, newest first.
     public var lastMessageDate: Date
     public var messageCount: Int
@@ -345,13 +364,14 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
     public init(
         id: String, subject: String, snippet: String, senderNames: [String], lastMessageDate: Date,
         messageCount: Int, isUnread: Bool, visibleMessageIDs: Set<String> = [],
-        avatarSender: EmailAddress = EmailAddress(address: "")
+        avatarSender: EmailAddress = EmailAddress(address: ""), avatarVerdict: DMARCVerdict = .unknown
     ) {
         self.id = id
         self.subject = subject
         self.snippet = snippet
         self.senderNames = senderNames
         self.avatarSender = avatarSender
+        self.avatarVerdict = avatarVerdict
         self.lastMessageDate = lastMessageDate
         self.messageCount = messageCount
         self.visibleMessageIDs = visibleMessageIDs
@@ -379,7 +399,8 @@ public struct InboxThread: Sendable, Hashable, Identifiable {
             id: id, subject: first.headers.subject, snippet: last.snippet, senderNames: senderNames,
             lastMessageDate: last.internalDate, messageCount: shown.count,
             isUnread: shown.contains { $0.labelIDs.contains(Label.unreadID) },
-            visibleMessageIDs: Set(shown.map(\.id)), avatarSender: (received ?? last).headers.from)
+            visibleMessageIDs: Set(shown.map(\.id)), avatarSender: (received ?? last).headers.from,
+            avatarVerdict: (received ?? last).dmarcVerdict)
     }
 }
 

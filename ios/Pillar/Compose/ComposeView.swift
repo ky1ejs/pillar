@@ -237,20 +237,18 @@ struct ComposeView: View {
                     .id(ID.status)
                 separator
             }
-            recipients(
-                "To", text: $model.to, id: ID.to, field: .to, collapsed: model.toIsCollapsed
-            ) { copyFieldsControl }
+            recipients("To", id: ID.to, field: .to, collapsed: model.toIsCollapsed) { copyFieldsControl }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier(ID.toRow)
             separator
             suggestions(under: .to)
             if model.isShown(.cc), !model.isUnderSuggestions(.cc) {
-                recipients("Cc", text: $model.cc, id: ID.cc, field: .cc, collapsed: false) { EmptyView() }
+                recipients("Cc", id: ID.cc, field: .cc, collapsed: false) { EmptyView() }
                 separator
                 suggestions(under: .cc)
             }
             if model.isShown(.bcc), !model.isUnderSuggestions(.bcc) {
-                recipients("Bcc", text: $model.bcc, id: ID.bcc, field: .bcc, collapsed: false) { EmptyView() }
+                recipients("Bcc", id: ID.bcc, field: .bcc, collapsed: false) { EmptyView() }
                 separator
                 suggestions(under: .bcc)
             }
@@ -666,9 +664,16 @@ struct ComposeView: View {
     private func moveToNextField(from field: ComposeModel.Field) {
         let next = model.nextField(after: field)
         // The row Next moves to may be under the suggestion list: the list goes first, so the row is there for the
-        // cursor.
-        if model.isUnderSuggestions(next) { model.focusMoved(to: next) }
-        focus = next
+        // cursor, on the next turn: a focus set before the row is in place is lost.
+        guard model.isUnderSuggestions(next) else {
+            focus = next
+            return
+        }
+        model.focusMoved(to: next)
+        Task {
+            await Task.yield()
+            focus = next
+        }
     }
 
     /// An empty mail closes at once; one with text, or a photo still loading, asks whether to keep it.
@@ -727,18 +732,23 @@ struct ComposeView: View {
             .truncationMode(.middle)
     }
 
-    /// A recipient row: its name, the field, and `trailing` at its end, with a line under the field naming any
-    /// entry that isn't an address. At accessibility text sizes the name and `trailing` sit on a line above the field.
+    /// A recipient row: its name, the field's chips and entry (`RecipientChipField`), and `trailing` at its end,
+    /// with a line under the field naming any entry that isn't an address. At accessibility text sizes the name and
+    /// `trailing` sit on a line above the field.
     private func recipients(
-        _ label: String, text: Binding<String>, id: String, field: ComposeModel.Field, collapsed: Bool,
+        _ label: String, id: String, field: ComposeModel.Field, collapsed: Bool,
         @ViewBuilder trailing: () -> some View
     ) -> some View {
         // The field's name stays once it has text. VoiceOver reads it as the field's label.
         let name = Text(label)
             .foregroundStyle(Theme.textSecondary)
             .accessibilityHidden(true)
-        // To grows to as many lines as its addresses need, so none is cut off the edge; Cc and Bcc stay one line.
-        let input = TextField(label, text: text, prompt: Text(""), axis: field == .to ? .vertical : .horizontal)
+        // The entry wraps (a vertical axis), so it is a text view, where Return would type a line break rather than
+        // submit: `RecipientKeys` makes Return move on as Next does in the other fields, keeps a pasted list's
+        // addresses apart, and hears a Backspace in the empty entry, which selects and then removes the last chip.
+        let entry = TextField(
+            label, text: Binding(get: { model.list(field).entry }, set: { model.setEntry(field, $0) }),
+            prompt: Text(""), axis: .vertical)
             .keyboardType(.emailAddress)
             .textContentType(.emailAddress)
             .textInputAutocapitalization(.never)
@@ -746,15 +756,24 @@ struct ComposeView: View {
             .focused($focus, equals: field)
             .submitLabel(.next)
             .onSubmit { moveToNextField(from: field) }
-            // To wraps over lines (a vertical axis), where Return would type a line break rather than submit: its
-            // Return key moves on as Next does in the other fields, and a pasted list keeps its addresses apart.
             .background {
-                if field == .to {
-                    RecipientKeys(isActive: focus == .to) { moveToNextField(from: .to) }
+                RecipientKeys(isActive: focus == field) {
+                    moveToNextField(from: field)
+                } onBackspaceInEmpty: {
+                    model.backspaceInEmptyEntry(field)
+                } onSeparated: { text in
+                    model.setEntry(field, text)
+                    return model.list(field).entry
                 }
             }
             .accessibilityIdentifier(id)
             .redactedMail()
+        let input = RecipientChipField(model: model, field: field, name: label) { chip in
+            model.tapChip(field, chip)
+            focus = field
+        } entry: {
+            entry
+        }
         // While To isn't edited it is one line: the first recipient and the count of the others, then a chevron. A tap
         // anywhere on it expands To and puts the cursor there. VoiceOver reads "To", every address, and a button.
         let summary = Button {
@@ -802,7 +821,7 @@ struct ComposeView: View {
                     trailing()
                 }
             }
-            let invalid = ComposeModel.invalidEntries(text.wrappedValue)
+            let invalid = model.invalidRecipients(field)
             // Not while the suggestions show under the field: the entry being typed isn't an address yet.
             if !invalid.isEmpty, model.suggestionsField != field {
                 Text("Not an address: " + invalid.joined(separator: ", "))

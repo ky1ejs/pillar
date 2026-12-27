@@ -449,6 +449,7 @@ struct ComposeAttachmentTests {
         #expect(model.loadingPhotos.count == 1)
         #expect(model.attachments.isEmpty)
         #expect(!model.canSend, "Send is on while a photo loads")
+        #expect(!model.canStepAside, "A link would drop the photo")
         await model.send()
         #expect(sender.sent.isEmpty, "A mail went while its photo was loading")
         #expect(model.status == .editing)

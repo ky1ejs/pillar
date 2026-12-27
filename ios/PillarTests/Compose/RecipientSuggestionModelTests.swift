@@ -88,17 +88,18 @@ struct RecipientSuggestionModelTests {
 
     /// The lookup is of the current entry, the text after the last separator, and not of an empty one.
     @Test func theLookupIsOfTheCurrentEntry() async throws {
-        #expect(ComposeModel.currentEntry("ada@example.com, may") == "may")
-        #expect(ComposeModel.currentEntry("ada@example.com;bru") == "bru")
-        #expect(ComposeModel.currentEntry("ada@example.com, ") == "")
-        #expect(ComposeModel.currentEntry("may") == "may")
+        #expect(RecipientList(text: "ada@example.com, may").entry == "may")
+        #expect(RecipientList(text: "ada@example.com;bru").entry == "bru")
+        #expect(RecipientList(text: "ada@example.com, ").entry == "")
+        #expect(RecipientList(text: "may").entry == "may")
         let lookup = ScriptedLookup(["may": Self.mays])
         let model = try model(lookup)
         model.focusMoved(to: .to)
-        model.to = "ada@example.com, "
-        model.to = "ada@example.com, may"
+        model.setEntry(.to, "ada@example.com, ")
+        model.setEntry(.to, "may")
         #expect(try await settle { !model.suggestions.isEmpty })
-        #expect(lookup.asked == ["may"])
+        // The chip's address is looked up too, for its name (PILLAR-208); the entry's lookups are of "may" alone.
+        #expect(lookup.asked.filter { !$0.contains("@") } == ["may"])
     }
 
     @Test func clearingTheEntryOrLeavingTheFieldRemovesTheList() async throws {
@@ -138,16 +139,18 @@ struct RecipientSuggestionModelTests {
         model.to = "ada@example.com, may"
         #expect(try await settle { !model.suggestions.isEmpty })
         model.pick(Self.studioMaya)
-        #expect(model.to == "ada@example.com, mchen@studio.example.com, ")
+        #expect(model.to == "ada@example.com, mchen@studio.example.com")
+        #expect(model.list(.to).chips.map(\.text) == ["ada@example.com", "mchen@studio.example.com"])
+        #expect(model.list(.to).entry.isEmpty)
         #expect(model.focused == .to)
         #expect(model.suggestions.isEmpty && model.suggestionsField == nil)
         #expect(model.subject == "Weekend plans" && model.body == "Hi Maya,")
-        #expect(ComposeModel.invalidEntries(model.to).isEmpty)
+        #expect(model.invalidRecipients(.to).isEmpty)
         // Another can be typed after it.
-        model.to += "may"
+        model.setEntry(.to, "may")
         #expect(try await settle { !model.suggestions.isEmpty })
         model.pick(Self.mayPatel)
-        #expect(model.to == "ada@example.com, mchen@studio.example.com, may@example.com, ")
+        #expect(model.to == "ada@example.com, mchen@studio.example.com, may@example.com")
     }
 
     /// An address typed in full isn't suggested back, so the rows below come back without a separator.

@@ -81,6 +81,18 @@ final class ComposeTests: XCTestCase {
         app.textFields[id].exists ? app.textFields[id] : app.textViews[id]
     }
 
+    /// The chips of recipient field `name` ("to", "cc" or "bcc"), in order, each read as the address VoiceOver reads
+    /// as its value (PILLAR-208), and the chip elements themselves.
+    @MainActor
+    private func chips(_ app: XCUIApplication, _ name: String) -> [String] {
+        chipElements(app, name).compactMap { $0.value as? String }
+    }
+
+    @MainActor
+    private func chipElements(_ app: XCUIApplication, _ name: String) -> [XCUIElement] {
+        Array((0..<12).lazy.map { app.descendants(matching: .any)["compose-\(name)-chip-\($0)"] }.prefix { $0.exists })
+    }
+
     /// PILLAR-204: a new mail opens with the keyboard up and the cursor in To.
     @MainActor
     func testANewMailOpensWithTheCursorInTo() {
@@ -127,19 +139,19 @@ final class ComposeTests: XCTestCase {
         focused("compose-cc")
         app.typeText("cleo@example.com\n")
         focused("compose-bcc")
-        XCTAssertEqual(field(app, "compose-cc").value as? String, "cleo@example.com")
+        XCTAssertEqual(chips(app, "cc"), ["cleo@example.com"])
         app.typeText("dev@example.com\n")
         focused("compose-subject")
-        XCTAssertEqual(field(app, "compose-bcc").value as? String, "dev@example.com")
+        XCTAssertEqual(chips(app, "bcc"), ["dev@example.com"])
         // Back in To, with Cc and Bcc filled so they stay shown: Next goes to Cc, and To keeps its address.
         summary.tap()
         focused("compose-to")
         app.typeText("\n")
         focused("compose-cc")
-        XCTAssertEqual(field(app, "compose-cc").value as? String, "cleo@example.com", "Cc lost its text")
+        XCTAssertEqual(chips(app, "cc"), ["cleo@example.com"], "Cc lost its address")
         app.typeText("\n")
         focused("compose-bcc")
-        XCTAssertEqual(field(app, "compose-bcc").value as? String, "dev@example.com", "Bcc lost its text")
+        XCTAssertEqual(chips(app, "bcc"), ["dev@example.com"], "Bcc lost its address")
         app.typeText("\n")
         focused("compose-subject")
         app.typeText("\n")
@@ -246,6 +258,80 @@ final class ComposeTests: XCTestCase {
         }
         XCTAssertTrue(onScreen, "Send isn't on screen", file: file, line: line)
         return send
+    }
+
+    /// A `mailto:` link opens compose filled in. With a mail being written, that mail is kept and offered first.
+    @MainActor
+    func testAMailtoLinkOpensComposeFilledIn() throws {
+        let app = start(gmail: "fixture")
+        // `open` relaunches the app on the link, which `SharedApp` doesn't count, so end that launch after.
+        defer { SharedApp.endLaunch() }
+        app.open(try XCTUnwrap(URL(string: "mailto:ada@example.com?subject=Spring%20fair&body=Hello")))
+        // No field has the cursor, so To shows as its summary.
+        let to = app.buttons["compose-to-summary"]
+        XCTAssertTrue(to.holds(NSPredicate(format: "value == %@", "ada@example.com"), within: 10), "To wasn't filled in")
+        XCTAssertEqual(app.textFields["compose-subject"].value as? String, "Spring fair")
+        type(app, " there", into: "compose-body")
+
+        // Through the system, which hands it to the running app.
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "mailto:bruno@example.com")))
+        let discard = app.buttons["Discard Draft"]
+        XCTAssertTrue(discard.appears(within: 10), "The kept draft wasn't offered")
+        discard.tap()
+        XCTAssertTrue(to.holds(NSPredicate(format: "value == %@", "bruno@example.com"), within: 10),
+                      "The second link didn't open")
+        app.buttons["compose-cancel"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5), "An untouched link's mail asked to be kept")
+    }
+
+    /// Opens `link` through the system, which hands it to the running app.
+    @MainActor
+    private func openLink(_ link: String) throws {
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: link)))
+    }
+
+    @MainActor
+    private func composeIsTo(_ app: XCUIApplication, _ address: String) -> Bool {
+        app.buttons["compose-to-summary"].holds(NSPredicate(format: "value == %@", address), within: 10)
+    }
+
+    /// A link closes Settings, and one that arrives with the kept-draft dialog up takes the dialog over.
+    @MainActor
+    func testAMailtoLinkOpensOverSettingsAndTheDraftDialog() throws {
+        let app = start(gmail: "fixture")
+        app.buttons["settings-button"].tap()
+        XCTAssertTrue(element(app, "sign-out-button").appears(within: 10), "Settings didn't open")
+        try openLink("mailto:ada@example.com")
+        XCTAssertTrue(composeIsTo(app, "ada@example.com"), "The link didn't open over Settings")
+
+        type(app, "Hello", into: "compose-body")
+        app.buttons["compose-cancel"].tap()
+        app.buttons["Keep Draft"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
+        app.buttons["compose-button"].tap()
+        XCTAssertTrue(app.buttons["Discard Draft"].appears(within: 10), "The kept draft wasn't offered")
+        try openLink("mailto:bruno@example.com")
+        XCTAssertTrue(app.buttons["Discard Draft"].appears(within: 10), "The dialog went")
+        app.buttons["Discard Draft"].tap()
+        XCTAssertTrue(composeIsTo(app, "bruno@example.com"), "The dialog didn't take the newer link")
+        app.buttons["compose-cancel"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
+    }
+
+    /// A link closes an attachment's preview, and a second one straight after isn't lost.
+    @MainActor
+    func testMailtoLinksOpenOverAnAttachmentPreview() throws {
+        let app = start(gmail: "fixture")
+        element(app, "inbox-row-t-receipt").tap()
+        let attachment = element(app, "attachment-m-receipt-1-2")
+        XCTAssertTrue(attachment.appears(within: 10), "The receipt's attachment isn't listed")
+        attachment.tap()
+        XCTAssertTrue(element(app, "attachment-preview").appears(within: 10), "Quick Look didn't open")
+        try openLink("mailto:ada@example.com")
+        try openLink("mailto:bruno@example.com")
+        XCTAssertTrue(composeIsTo(app, "bruno@example.com"), "The second link was lost")
+        app.buttons["compose-cancel"].tap()
+        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
     }
 
     /// FR-21: the picker lists the fake's primary address and accepted alias, and not its pending alias, with the
@@ -462,7 +548,7 @@ final class ComposeTests: XCTestCase {
         app.buttons["settings-button"].tap()
         let handOff = element(app, "service-hand-off")
         XCTAssertTrue(handOff.holds(NSPredicate(format: "label CONTAINS %@", "keeps trying"), within: 10))
-        app.buttons["Done"].tap()
+        app.buttons["settings-close"].tap()
         XCTAssertTrue(element(app, "settings-view").disappears(within: 5))
 
         openCompose(app)
@@ -789,11 +875,13 @@ final class ComposeTests: XCTestCase {
         summary.tap()
         let to = app.textFields["compose-to"].exists ? app.textFields["compose-to"] : app.textViews["compose-to"]
         XCTAssertTrue(to.appears(within: 5), "A tap on the summary didn't expand To")
-        let value = to.value as? String
-        XCTAssertEqual(value, all)
-        // Every address is on screen in full: the field grew past one line (the subject's) rather than scrolling.
-        let oneLine = app.textFields["compose-subject"].frame.height
-        XCTAssertGreaterThan(to.frame.height, oneLine * 1.5, "To stayed one line and cut its addresses off")
+        // Every address is a chip, on screen in full: the chips wrap onto another line rather than scrolling, and
+        // none reaches past the sheet's edge (PILLAR-208).
+        XCTAssertEqual(chips(app, "to"), ["ada@example.com", "bruno@example.com", "cleo@example.com"])
+        let shown = chipElements(app, "to")
+        XCTAssertGreaterThan(shown[2].frame.minY, shown[0].frame.maxY, "The chips stayed on one line")
+        XCTAssertTrue(shown.allSatisfy { $0.frame.maxX <= app.windows.firstMatch.frame.maxX },
+                      "A chip runs past the sheet's edge")
         XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5), "The cursor isn't in To")
         XCTAssertFalse(summary.exists)
         screenshot(app, "to-expanded")

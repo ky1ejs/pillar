@@ -149,7 +149,7 @@ struct ContactsSuggestionTests {
         #expect(contacts.reads == 0)
     }
 
-    /// A pick of a contact's address puts it in the field like any typed one.
+    /// A pick of a contact's address becomes a chip like any stored person's.
     @Test func aContactIsPickedLikeAnyone() async throws {
         let model = try model(FakeContacts(access: .allowed), stored: [])
         model.focusMoved(to: .to)
@@ -157,7 +157,9 @@ struct ContactsSuggestionTests {
         #expect(try await settle { !model.suggestions.isEmpty })
         #expect(model.suggestions == [RecipientSuggestion(name: "Theo Brandt", address: "theo@example.com")])
         model.pick(model.suggestions[0])
-        #expect(model.to == "theo@example.com, ")
+        #expect(model.to == "theo@example.com")
+        #expect(model.list(.to).chips.map(\.text) == ["theo@example.com"])
+        #expect(model.list(.to).entry.isEmpty)
     }
 
     // MARK: Slow Contacts

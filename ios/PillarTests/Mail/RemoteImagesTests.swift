@@ -133,7 +133,7 @@ struct RemoteImagesTests {
         #expect(!request.httpShouldHandleCookies)
         #expect(request.cachePolicy == .reloadIgnoringLocalAndRemoteCacheData)
         #expect(request.value(forHTTPHeaderField: "Accept-Encoding") == "identity")
-        let configuration = RemoteImageFetcher.configuration
+        let configuration = RemoteImageFetcher.configuration()
         #expect(configuration.timeoutIntervalForResource == 30, "A trickling host could hold a fetch open")
         #expect(configuration.timeoutIntervalForRequest == 30)
         #expect(configuration.urlCache == nil)
@@ -228,6 +228,101 @@ struct RemoteImagesTests {
         #expect(read <= RemoteImageFetcher.byteLimit, "Passed on \(read) bytes")
     }
 
+    /// Decision 0106: with the domain icons' settings, the app's own transport hands a redirect back without following
+    /// it, and ends a body at their smaller limit. What the request carries over the wire names neither the app nor a
+    /// referrer.
+    @Test func theDomainIconsTransportFollowsNoRedirectAndStopsSooner() async throws {
+        let transport = RemoteImageFetcher.SessionTransport(
+            configuration: RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit),
+            byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false)
+        let target = try await BodyListener(headers: "Content-Type: image/png\r\n", body: Data(count: 4))
+        defer { target.stop() }
+        let redirect = try await BodyListener(
+            status: "301 Moved Permanently", headers: "Location: https://127.0.0.1:\(target.port)/i.png\r\n", body: Data())
+        defer { redirect.stop() }
+        let (response, _) = try await transport.open(redirect.request, trackers: trackers)
+        #expect((response as? HTTPURLResponse)?.statusCode == 301)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(target.asked.isEmpty, "The redirect was followed")
+        let head = redirect.asked.lowercased()
+        #expect(head.hasPrefix("get /i.png ") && head.contains("user-agent: mozilla/5.0\r\n"), "\(head)")
+        for name in ["cookie:", "referer:", "authorization:", "pillar"] { #expect(!head.contains(name), "\(head)") }
+
+        let large = try await BodyListener(headers: "Content-Type: image/png\r\n", body: Data(count: 4 << 20))
+        defer { large.stop() }
+        let (_, body) = try await transport.open(large.request, trackers: trackers)
+        var read = 0
+        await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
+            for try await chunk in body { read += chunk.count }
+        }
+        #expect(read <= DomainIconFetcher.byteLimit, "Passed on \(read) bytes")
+    }
+
+    /// The icons' fetch on the app's own transport, sent to a server on the loopback in place of the domain's site.
+    private struct LoopbackSite: RemoteImageTransport {
+        let base: String
+        private let transport = RemoteImageFetcher.SessionTransport(
+            configuration: RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit),
+            byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false)
+
+        init(base: String) { self.base = base }
+
+        func open(_ request: URLRequest, trackers: TrackerHosts) async throws
+            -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
+            var request = request
+            request.url = URL(string: base + (request.url?.path() ?? ""))
+            return try await transport.open(request, trackers: trackers)
+        }
+    }
+
+    /// Decision 0106: a site that asks for a password has answered that it has no icon. The transport cancels the
+    /// request to refuse, which isn't the app cancelling it.
+    @Test(arguments: ["Basic realm=\"x\"", "Digest realm=\"x\", nonce=\"abc\"", "Negotiate"])
+    func aSiteThatAsksForAPasswordHasNoIcon(challenge: String) async throws {
+        let listener = try await BodyListener(
+            status: "401 Unauthorized", headers: "WWW-Authenticate: \(challenge)\r\n", body: Data())
+        defer { listener.stop() }
+        let fetcher = DomainIconFetcher(
+            transport: LoopbackSite(base: "http://127.0.0.1:\(listener.port)"), trackers: trackers)
+        #expect(try await fetcher.icon(for: "shop.example.com") == nil)
+        #expect(listener.asked.hasPrefix("GET /favicon.ico "), "The second path wasn't asked: \(listener.asked)")
+    }
+
+    /// Decision 0106: a server that breaks off the TLS handshake, here with a plain answer as a sign-in page may, hasn't
+    /// answered for the domain.
+    @Test func aBrokenTLSHandshakeIsNoAnswer() async throws {
+        let listener = try await BodyListener(headers: "Content-Type: text/html\r\n", body: Data())
+        defer { listener.stop() }
+        let fetcher = DomainIconFetcher(
+            transport: LoopbackSite(base: "https://127.0.0.1:\(listener.port)"), trackers: trackers)
+        await #expect(throws: DomainIconFetcher.NoAnswer.self) { try await fetcher.icon(for: "shop.example.com") }
+    }
+
+    /// Decision 0106: a network's proxy that asks for a password, or refuses, never reached the site, so the domain
+    /// hasn't answered. It is refused as a site's request for a password is, but isn't one.
+    @Test(arguments: [
+        ("407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"x\"\r\n"),
+        ("407 Proxy Authentication Required", "Proxy-Authenticate: Digest realm=\"x\", nonce=\"abc\"\r\n"),
+        ("407 Proxy Authentication Required", "Proxy-Authenticate: Negotiate\r\n"),
+        ("407 Proxy Authentication Required", "Proxy-Authenticate: NTLM\r\n"),
+        ("407 Proxy Authentication Required", ""), ("403 Forbidden", ""), ("502 Bad Gateway", ""),
+    ])
+    func aProxyThatRefusesIsNoAnswer(status: String, headers: String) async throws {
+        let proxy = try await BodyListener(status: status, headers: headers, body: Data())
+        defer { proxy.stop() }
+        let configuration = RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit)
+        configuration.connectionProxyDictionary = [
+            "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": Int(proxy.port),
+        ]
+        let fetcher = DomainIconFetcher(
+            transport: RemoteImageFetcher.SessionTransport(
+                configuration: configuration, byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false),
+            trackers: trackers)
+        // Anything thrown leaves the domain with no result. The system has an error of its own for some of these.
+        await #expect(throws: (any Error).self) { try await fetcher.icon(for: "shop.example.com") }
+        #expect(proxy.asked.hasPrefix("CONNECT shop.example.com:443 "), "\(proxy.asked)")
+    }
+
     // MARK: The list
 
     @Test func theListSkipsCommentsAndAnythingButPlainHosts() {
@@ -320,7 +415,7 @@ private final class BodyListener: Sendable {
     /// A request for an image at the listener, as the app's fetch makes it.
     var request: URLRequest { RemoteImageFetcher.request(for: URL(string: "http://127.0.0.1:\(port)/i.png")!) }
 
-    init(headers: String, body: Data) async throws {
+    init(status: String = "200 OK", headers: String, body: Data) async throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: parameters)
@@ -329,8 +424,9 @@ private final class BodyListener: Sendable {
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
-                head.value.withLock { $0 = String(decoding: data ?? Data(), as: UTF8.self) }
-                let answer = "HTTP/1.1 200 OK\r\n" + headers + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                // A connection can close with nothing sent, as when a proxy's challenge is refused.
+                if let data, !data.isEmpty { head.value.withLock { $0 = String(decoding: data, as: UTF8.self) } }
+                let answer = "HTTP/1.1 \(status)\r\n" + headers + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(answer.utf8) + body, completion: .contentProcessed { _ in
                     connection.cancel()
                 })
