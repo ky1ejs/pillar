@@ -104,4 +104,74 @@ CI=true GITHUB_EVENT_NAME=pull_request expect "a pull request on a shallow check
 cd "$tmp/covered"
 CI=true GITHUB_EVENT_NAME=pull_request expect "a covered pull request on a shallow checkout passes" 0 "(compose) is covered"
 
+# A pull request cut before a listed view existed: the base has the view, the branch (cut earlier) doesn't, and the
+# merge commit CI checks out does. The check looks for the listed files there.
+UITESTS=ios/PillarUITests/ReadmeScreenshotTests.swift
+ci_from() { # name of the clone, the base branch; the pull request is the branch `change`
+  git checkout -q -B merge "$2"
+  git merge -q --no-ff -m merge change
+  git clone -q --depth 1 --branch merge "file://$repo" "$tmp/$1"
+}
+cd "$repo"
+git checkout -q -B early "$BASE"; git rm -q "$UITESTS"; git commit -q -m "before the view existed"
+EARLY=$(git rev-parse HEAD)
+git checkout -q -B main-later "$EARLY"; git checkout -q "$BASE" -- "$UITESTS"; git commit -q -m "add the view"
+git checkout -q -B change "$EARLY"; commit "service" service/main.go
+ci_from older main-later
+cd "$tmp/older"
+CI=true GITHUB_EVENT_NAME=pull_request expect "a pull request cut before a listed view existed passes" 0 "no view the README shows changed"
+
+# Main moved a listed view to its listed path after the branch was cut, and the branch edited it at the old path. Git's
+# merge carries the edit to the new path, so the pull request changes a view the README shows. The check reads the
+# branch's commits under the view's old name too, by the same rule.
+cd "$repo"
+OLDINBOX=ios/Pillar/Mail/OldInboxView.swift
+git checkout -q -B moved "$BASE"; git mv "$INBOX" "$OLDINBOX"; git commit -q -m "inbox at its old path"
+OLD=$(git rev-parse HEAD)
+git checkout -q -B main-moved "$OLD"; git mv "$OLDINBOX" "$INBOX"; git commit -q -m "main moves the inbox to its listed path"
+renamed() { # name of the clone; the commits are made on a branch `change` cut from OLD just before
+  ci_from "$1" main-moved
+  cd "$tmp/$1"
+}
+git checkout -q -B change "$OLD"; commit "restyle the inbox" "$OLDINBOX"
+renamed renamed
+CI=true GITHUB_EVENT_NAME=pull_request expect "an edit that lands on a view main moved fails" 1 "(restyle the inbox)"
+
+cd "$repo"; git checkout -q -B change "$OLD"; commit "compose" "$COMPOSE" "$SHOT"; commit "restyle the inbox" "$OLDINBOX"
+renamed renamed-mixed
+CI=true GITHUB_EVENT_NAME=pull_request expect "... also beside a covered change to another view" 1 "(restyle the inbox)"
+
+cd "$repo"; git checkout -q -B change "$OLD"; commit "shots" "$SHOT"; commit "restyle the inbox" "$OLDINBOX"
+renamed renamed-early-shot
+CI=true GITHUB_EVENT_NAME=pull_request expect "... and an earlier screenshot doesn't cover it" 1 "(restyle the inbox)"
+
+cd "$repo"; git checkout -q -B change "$OLD"; commit "restyle the inbox" "$OLDINBOX"; commit "shots" "$SHOT"
+renamed renamed-shot
+CI=true GITHUB_EVENT_NAME=pull_request expect "... but a later screenshot does" 0 "(restyle the inbox) is covered"
+
+cd "$repo"; git checkout -q -B change "$OLD"; commit "restyle the inbox" "$OLDINBOX"
+commit $'why\n\nNo-Screenshot-Change: only a rename'
+renamed renamed-trailer
+CI=true GITHUB_EVENT_NAME=pull_request expect "... and so does a later trailer" 0 "(restyle the inbox) is covered"
+
+# Main replaced the old view with one git can't match to it, and the merge carries the branch's edit there anyway (as a
+# merge that finds renames more loosely can). No commit touches the view under a name the check knows, so it fails.
+cd "$repo"
+git checkout -q -B main-replaced "$OLD"; git rm -q "$OLDINBOX"
+printf 'a\nnew\ninbox\n' >"$INBOX"; git add "$INBOX"; git commit -q -m "main replaces the inbox"
+git checkout -q -B change "$OLD"; commit "restyle the inbox" "$OLDINBOX"
+git checkout -q -B merge main-replaced
+git merge -q --no-ff -m merge change >/dev/null 2>&1 || true
+git rm -q "$OLDINBOX"; echo more >>"$INBOX"; git add "$INBOX"; git commit -q -m merge
+git clone -q --depth 1 --branch merge "file://$repo" "$tmp/replaced"
+cd "$tmp/replaced"
+CI=true GITHUB_EVENT_NAME=pull_request expect "an edit carried to a view under a name the check can't find fails" 1 "can't tell"
+
+# A pull request that removes a listed view, without changing VIEWS, still fails.
+cd "$repo"
+git checkout -q -B change "$BASE"; git rm -q "$COMPOSE"; git commit -q -m "remove compose"
+ci_from removed "$BASE"
+cd "$tmp/removed"
+CI=true GITHUB_EVENT_NAME=pull_request expect "a pull request that removes a listed view fails" 1 "$COMPOSE is in VIEWS"
+
 [ "$FAILURES" = 0 ] || { echo "$FAILURES check-readme-screenshots test(s) failed" >&2; exit 1; }
