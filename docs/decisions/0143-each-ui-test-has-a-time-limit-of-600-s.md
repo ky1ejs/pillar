@@ -1,7 +1,7 @@
 # 0143. Each UI test has a time limit of 600 s, and a UI run logs each test as it finishes
 
 - **Date:** 2026-12-27
-- **Source:** Task PILLAR-326, from replan PILLAR-325, after main's first `ui-tests` job was cancelled at its limit with nothing in its log. Changes one alternative of 0101: the time allowance it left out is now on. 0101's choices stand.
+- **Source:** Task PILLAR-326, from replan PILLAR-325, after main's first `ui-tests` job was cancelled at its limit with nothing in its log. Supersedes one part of 0101: the alternative it rejected, "A time allowance for each test (`-test-timeouts-enabled`)", is now on, for the UI tests. 0101's choices stand.
 
 **Context.** Main's first `ui-tests` job (run 52132765833, job 161203311069) ran `scripts/test-ios --ui-only` and was cancelled at its 45-minute limit. Its log holds nothing from `test-ios: UI tests (a failed test is retried once)` to the cancel, 43 minutes later. xcbeautify writes its output in large blocks when it isn't writing to a terminal, and the UI suite prints too little to fill one before xcodebuild ends; the script's traps, which would log the time and the host line, don't run when CI cancels the job. So nothing said whether a test hung, every test was slow, or tests failed and ran again. A test that hangs had no limit at all: XCTest's time allowance is off unless asked for.
 
