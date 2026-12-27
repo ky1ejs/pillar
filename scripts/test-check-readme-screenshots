@@ -121,6 +121,25 @@ ci_from older main-later
 cd "$tmp/older"
 CI=true GITHUB_EVENT_NAME=pull_request expect "a pull request cut before a listed view existed passes" 0 "no view the README shows changed"
 
+# Main moved a listed view to its listed path after the branch was cut, and the branch edited it at the old path. Git's
+# merge carries the edit to the new path, so the pull request changes a view the README shows.
+cd "$repo"
+OLDINBOX=ios/Pillar/Mail/OldInboxView.swift
+git checkout -q -B moved "$BASE"; git mv "$INBOX" "$OLDINBOX"; git commit -q -m "inbox at its old path"
+OLD=$(git rev-parse HEAD)
+git checkout -q -B main-moved "$OLD"; git mv "$OLDINBOX" "$INBOX"; git commit -q -m "main moves the inbox to its listed path"
+git checkout -q -B change "$OLD"; commit "restyle the inbox" "$OLDINBOX"
+ci_from renamed main-moved
+cd "$tmp/renamed"
+CI=true GITHUB_EVENT_NAME=pull_request expect "an edit that lands on a view main moved fails" 1 "$INBOX"
+
+# The same, with a trailer on one of the branch's commits.
+cd "$repo"
+git checkout -q change; commit $'why\n\nNo-Screenshot-Change: only a rename'
+ci_from renamed-covered main-moved
+cd "$tmp/renamed-covered"
+CI=true GITHUB_EVENT_NAME=pull_request expect "... and passes with a trailer on the branch" 0 "changed under another path"
+
 # A pull request that removes a listed view, without changing VIEWS, still fails.
 cd "$repo"
 git checkout -q -B change "$BASE"; git rm -q "$COMPOSE"; git commit -q -m "remove compose"

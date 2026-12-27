@@ -41,7 +41,7 @@ say() { echo "check-readme-screenshots: $*"; }
 stop() { say "$*" >&2; exit 2; }
 
 if [ $# -eq 2 ]; then
-  base=$1 head=$2 tree=$2
+  base=$1 head=$2 tree=$2 from=''
 elif [ $# -ne 0 ]; then
   echo "usage: scripts/check-readme-screenshots [BASE HEAD]" >&2
   exit 2
@@ -51,13 +51,14 @@ elif [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
       stop "couldn't fetch the pull request's history"
   fi
   # HEAD is the pull request's merge commit: the base's tip, then the pull request's.
-  # The listed files are looked for in the merge commit itself, so a branch cut before one existed still passes.
-  base='HEAD^1' head='HEAD^2' tree=HEAD
+  # The listed files are looked for in the merge commit itself, so a branch cut before one existed still passes, and
+  # what the pull request changes in them is the merge commit against its first parent: the base as it is now.
+  base='HEAD^1' head='HEAD^2' tree=HEAD from='HEAD^1'
 elif [ -n "${CI:-}" ]; then
   say "not a pull request; nothing to check."
   exit 0
 else
-  base=origin/main head=HEAD tree=HEAD
+  base=origin/main head=HEAD tree=HEAD from=''
   if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
     say "skipped: no origin/main in this clone."
     exit 0
@@ -69,6 +70,7 @@ for commit in "$base" "$head" "$tree"; do
 done
 merge_base=$(git merge-base "$base" "$head") || stop "$base and $head have no common ancestor"
 range="$merge_base..$head"
+[ -n "$from" ] || from=$merge_base
 
 # A path that no longer exists would never match again, and the check would pass everything.
 missing=0
@@ -80,7 +82,7 @@ for view in "${VIEWS[@]}"; do
 done
 [ "$missing" = 0 ] || exit 1
 
-if git diff --quiet --no-renames "$merge_base" "$head" -- "${VIEWS[@]}"; then
+if git diff --quiet --no-renames "$from" "$tree" -- "${VIEWS[@]}"; then
   say "ok: no view the README shows changed."
   exit 0
 fi
@@ -92,8 +94,10 @@ covering=$(
 )
 
 uncovered=""
+listed=0
 while IFS= read -r commit; do
   [ -n "$commit" ] || continue
+  listed=1
   by=""
   for c in $covering; do
     if git merge-base --is-ancestor "$commit" "$c"; then by=$c; break; fi
@@ -104,6 +108,26 @@ while IFS= read -r commit; do
     uncovered="$uncovered  $(git log -1 --format='%h (%s)' "$commit")"$'\n'
   fi
 done < <(git rev-list --no-merges --full-history "$range" -- "${VIEWS[@]}")
+
+# A view can change with no commit of the pull request touching its listed path: main moved it after the branch was
+# cut, and the branch edited it at the old path. Which commit did it can't be told, so any covering commit will do.
+if [ "$listed" = 0 ]; then
+  changed=$(git diff --name-only --no-renames "$from" "$tree" -- "${VIEWS[@]}")
+  if [ -n "$covering" ]; then
+    say "ok: changed under another path, and the pull request updates the screenshots or says why not:"
+    printf '  %s\n' $changed
+    exit 0
+  fi
+  {
+    say "FAIL: merging this pull request changes these views the README shows, though none of its commits touches them at"
+    say "these paths (main moved them since the branch was cut):"
+    printf '  %s\n' $changed
+    echo "Rebase on main, run scripts/readme-screenshots on a Mac, look at docs/screenshots/ and commit it, or say why"
+    echo "nothing in the screenshots looks different in a trailer on a commit of the pull request:"
+    echo "  $TRAILER: <why>"
+  } >&2
+  exit 1
+fi
 
 [ -n "$uncovered" ] || exit 0
 {
