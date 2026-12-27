@@ -16,7 +16,11 @@ gh variable set TESTFLIGHT_READY --body false --repo ky1ejs/pillar
 - At 09:23 UTC on the 1st of each month, so TestFlight always holds a build younger than its 90-day limit. GitHub turns this off after 60 days with no activity in the repo.
 - By hand: Actions, TestFlight, Run workflow, on main.
 
-It never runs on a pull request. One upload runs at a time, and a push that lands during an upload waits for it.
+It never runs on a pull request. One run goes at a time, and is never cancelled halfway: a push that lands during a run waits for it, and when a newer push lands too, GitHub cancels the older waiting run, whose commit then shows a cancelled TestFlight run; the newest commit's run covers it.
+
+## The UI tests run first
+
+Each run starts with the `ui-tests` job, which runs the whole UI suite (`scripts/test-ios --ui-only`) on the Mac Studio or GitHub's runner, as the `runner` job chooses ([0050](decisions/0050-macos-jobs-choose-the-mac-studio-or-github.md)). The `upload` job needs it, so it runs only after `ui-tests` passed for the same commit; a failed, cancelled or skipped `ui-tests` skips the upload ([0139](decisions/0139-testflight-runs-the-ui-suite-before-the-upload.md)). This is where main's UI run lives, since no pull request runs the UI tests ([0137](decisions/0137-pull-requests-run-no-ui-tests-and-main-runs-them-in-ui-tests.md)): on a push to main, only when the app changed. `ui-tests` runs even while `TESTFLIGHT_READY` is off, and reads no secret; only `upload` uses the `testflight` environment, on GitHub's runner. Uploads come about 23 to 46 minutes after the merge, and none comes while main's UI run is red.
 
 Swift packages resolve from `ios/project.yml`'s exact pins, but their own dependencies float within their manifests' ranges until a `Package.resolved` is committed (PILLAR-31), so two uploads of the same commit can differ there.
 
