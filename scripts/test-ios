@@ -59,8 +59,8 @@
 # limit of 600 s (XCTest's -test-timeouts-enabled, decision 0143): a test that goes over fails with XCTest's message
 # that it exceeded its allowance, and the run goes on to the next test, about two minutes later. xcodebuild doesn't
 # give such a test its retry, so it fails the run. Each unit test has an allowance of PILLAR_UNIT_TEST_ALLOWANCE
-# seconds, kept by the script, since XCTest's limit doesn't reach Swift Testing: a test that runs longer stops the unit
-# tests, and the run fails, naming it. The launch check's
+# seconds, kept by the script, since XCTest's limit doesn't reach Swift Testing: a test that runs longer while no other
+# test finishes stops the unit tests, and the run fails, naming it. The launch check's
 # Release build (scripts/check-ios-launch --build) runs in the background from the start of the tests' build until it
 # is done, through the boot if need be. With CI's build cache it ends before the tests' build; with no cache it can run
 # on past the boot, untimed on CI.
@@ -747,7 +747,7 @@ test_progress() {
 # test that awaits, and XCTest's doesn't reach Swift Testing, so a hung test would otherwise hold the run to the job's
 # limit. test_heartbeat <UI or unit> <the tests' start, in SECONDS>.
 test_heartbeat() {
-  local kind=$1 since=$2 count last oldest_start nrunning oldest said=$2 running over=""
+  local kind=$1 since=$2 count last oldest_start nrunning oldest said=$2 running over="" missed=""
   local state
   state=$(progress_file "$kind")
   while :; do
@@ -767,7 +767,14 @@ test_heartbeat() {
       log "$kind tests: none finished for $((SECONDS - last)) s$running ($count finished, $((SECONDS - since)) s into the $kind tests; $(host_now))"
       said=$SECONDS
     fi
+    # Only while no other test finishes either: the unit tests run one at a time (the scheme's test targets aren't
+    # parallel), so a test still "running" while others end is one whose end line the reader missed, not a hung one.
+    # It is named once, and the run's time limit still holds.
     if [ "$kind" = unit ] && [ -z "$over" ] && [ "$UNIT_ALLOWANCE" -gt 0 ] && [ -n "$oldest" ] \
+        && [ $((SECONDS - oldest_start)) -ge "$UNIT_ALLOWANCE" ] && [ $((SECONDS - last)) -lt "$UNIT_ALLOWANCE" ]; then
+      [ "$missed" = "$oldest_start $oldest" ] || log "unit tests: $oldest has run $((SECONDS - oldest_start)) s, past the allowance, while others finished: its end line may have been missed"
+      missed="$oldest_start $oldest"
+    elif [ "$kind" = unit ] && [ -z "$over" ] && [ "$UNIT_ALLOWANCE" -gt 0 ] && [ -n "$oldest" ] \
         && [ $((SECONDS - oldest_start)) -ge "$UNIT_ALLOWANCE" ]; then
       over=1
       echo "$oldest" >"$OVER_ALLOWANCE"

@@ -194,6 +194,18 @@ case "$(cat "$FAKE/mode")" in
     echo '➜ Test notOnASimulator() skipped: "needs a device"'
     echo "✔ Test run with 1 test in 1 suite passed after 0.001 seconds."
     exit 0 ;;
+  unit-missed)
+    # A test whose end line never comes, while others go on finishing for 4 s.
+    [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
+    echo "◇ Test run started."
+    echo "◇ Test ghost() started."
+    for i in $(seq 8); do
+      echo "◇ Test next$i() started."
+      sleep 0.5
+      echo "✔ Test next$i() passed after 0.500 seconds."
+    done
+    echo "✔ Test run with 9 tests in 1 suite passed after 4.000 seconds."
+    exit 0 ;;
   unit-hang)
     # One unit test passes, and the next never ends.
     [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
@@ -873,6 +885,17 @@ grep -qF 'test-ios: slowest unit test: unit quick() 0.100 s' "$tmp/out" || fail 
 grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a run whose unit test went over its allowance still launched the Release build"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose unit test went over its allowance left its simulator"
 pass "a unit test past its allowance stops the unit tests and the background Release build, and fails the run naming it"
+
+# A test still "running" past the allowance while others finish is one whose end line was missed: it is named, and
+# the run goes on and passes.
+PILLAR_UNIT_TEST_ALLOWANCE=2 TEST_IOS_MODE=--no-ui start unit-missed
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with a missed end line exited $status: $(cat "$tmp/out")"
+grep -qE '^test-ios: unit tests: ghost\(\) has run [0-9]+ s, past the allowance, while others finished: its end line may have been missed$' "$tmp/out" \
+  || fail "a test past the allowance while others finished wasn't named: $(cat "$tmp/out")"
+[ "$(grep -c 'its end line may have been missed' "$tmp/out")" = 1 ] || fail "the missed end line was named more than once: $(cat "$tmp/out")"
+grep -qF 'over its allowance' "$tmp/out" && fail "a test whose end line was missed stopped the unit tests: $(cat "$tmp/out")"
+pass "a test past its allowance while others finish is named once, as a missed end line, and doesn't stop the run"
 
 # The run's own time limit: during the unit tests, and during the builds, the run says where it was and stops
 # everything it started, with exit 124, well before CI's job limit.
