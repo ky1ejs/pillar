@@ -11,6 +11,7 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 - `.github/`: workflows, Dependabot config and the scripts the workflows run.
 - `docs/approvals.md`: how pull requests into `main` are approved.
 - `docs/testflight.md`: how main reaches TestFlight, and the secrets that needs.
+- `docs/ui-tests-audit.md`: each UI test's verdict under decision 0133 (keep, convert or delete), with its time on CI.
 
 ## Setup and build
 
