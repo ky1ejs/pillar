@@ -1093,17 +1093,24 @@ final class ComposeTests: XCTestCase {
 
     // MARK: Accessibility (PILLAR-211)
 
-    /// The sheet's elements as VoiceOver reaches them: a depth-first walk of one snapshot of the app, leaving out the
-    /// keyboard, which is the system's.
+    /// The kinds of element VoiceOver reads as a control.
+    private static let controls: Set<XCUIElement.ElementType> = [
+        .button, .textField, .textView, .switch, .link, .menuButton,
+    ]
+
+    /// The app's elements as VoiceOver reaches them: a depth-first walk of one snapshot, leaving out the keyboard,
+    /// which is the system's. Each comes with whether it is inside a control with a label, as a menu's own button is
+    /// inside the From control: VoiceOver reads that control as one element, by its label.
     @MainActor
-    private func walk(_ app: XCUIApplication) throws -> [XCUIElementSnapshot] {
-        var found: [XCUIElementSnapshot] = []
-        func visit(_ element: XCUIElementSnapshot) {
+    private func walk(_ app: XCUIApplication) throws -> [(element: XCUIElementSnapshot, inLabelled: Bool)] {
+        var found: [(XCUIElementSnapshot, Bool)] = []
+        func visit(_ element: XCUIElementSnapshot, inLabelled: Bool) {
             guard element.elementType != .keyboard else { return }
-            found.append(element)
-            element.children.forEach(visit)
+            found.append((element, inLabelled))
+            let labelled = inLabelled || (Self.controls.contains(element.elementType) && !element.label.isEmpty)
+            for child in element.children { visit(child, inLabelled: labelled) }
         }
-        visit(try app.snapshot())
+        visit(try app.snapshot(), inLabelled: false)
         return found
     }
 
@@ -1130,23 +1137,29 @@ final class ComposeTests: XCTestCase {
 
     /// Checks that the sheet's controls come in `expected` order, each named by `orderName(_:)`, with repeats in a
     /// row counted once (an attachment's preview and its remove button; one chip after another), and that every
-    /// button, text field and text view in the app outside the keyboard has a label VoiceOver can read.
+    /// button, text field and text view in the app outside the keyboard has a label VoiceOver can read, or is inside
+    /// a control that has.
     @MainActor
     private func assertOrderAndLabels(_ app: XCUIApplication, _ expected: [String], _ state: String,
                                       file: StaticString = #filePath, line: UInt = #line) throws {
         let elements = try walk(app)
         var order: [String] = []
-        for name in elements.compactMap({ Self.orderName($0.identifier) }) where order.last != name {
+        for name in elements.compactMap({ Self.orderName($0.element.identifier) }) where order.last != name {
             order.append(name)
         }
         XCTAssertEqual(order, expected, "The order in \(state)", file: file, line: line)
-        let controls: Set<XCUIElement.ElementType> = [.button, .textField, .textView, .switch, .link, .menuButton]
-        let unlabelled = elements.filter {
-            controls.contains($0.elementType) && !$0.frame.isEmpty
+        let unlabelled = elements.filter { !$0.inLabelled }.map(\.element).filter {
+            Self.controls.contains($0.elementType) && !$0.frame.isEmpty
                 && $0.label.trimmingCharacters(in: .whitespaces).isEmpty
         }
+        if !unlabelled.isEmpty {
+            let tree = XCTAttachment(string: app.debugDescription)
+            tree.name = "unlabelled-\(state)"
+            tree.lifetime = .keepAlways
+            add(tree)
+        }
         XCTAssertTrue(unlabelled.isEmpty,
-                      "Controls with no label in \(state): \(unlabelled.map { "\($0.elementType.rawValue) '\($0.identifier)'" })",
+                      "Controls with no label in \(state): \(unlabelled.map { "\($0.elementType.rawValue) '\($0.identifier)' \($0.frame)" })",
                       file: file, line: line)
     }
 
@@ -1154,22 +1167,26 @@ final class ComposeTests: XCTestCase {
     /// Each is matched by its audit type and the identifier of the element it names, or the label of one without.
     private static let auditExceptions: [(type: XCUIAccessibilityAuditType, element: String, reason: String)] = []
 
-    /// Runs the accessibility audit on the app as it is, in `state`, and fails on any issue not listed in
-    /// `auditExceptions`, attaching what it found.
+    /// Runs the accessibility audit on the app as it is, in `state`, attaches what it found, and returns each issue
+    /// `auditExceptions` doesn't list.
     @MainActor
-    private func audit(_ app: XCUIApplication, _ state: String) throws {
+    private func audit(_ app: XCUIApplication, _ state: String) throws -> [String] {
         var found: [String] = []
+        var failed: [String] = []
+        // Every issue is taken here and judged below, so the test lists all of them, not only the first.
         try app.performAccessibilityAudit { issue in
             let name = issue.element.map { $0.identifier.isEmpty ? $0.label : $0.identifier } ?? ""
             let excepted = Self.auditExceptions.contains { $0.type == issue.auditType && $0.element == name }
-            found.append("\(excepted ? "excepted" : "FAILED") \(issue.auditType.rawValue) '\(name)': "
-                         + issue.compactDescription)
-            return excepted
+            let line = "\(issue.auditType.rawValue) '\(name)': \(issue.compactDescription)"
+            found.append((excepted ? "excepted " : "FAILED ") + line)
+            if !excepted { failed.append(line) }
+            return true
         }
         let report = XCTAttachment(string: found.joined(separator: "\n"))
         report.name = "audit-\(state)"
         report.lifetime = .keepAlways
         add(report)
+        return failed.map { "\(state): \($0)" }
     }
 
     /// Sets the simulator's appearance, and waits for the sheet to draw in it.
@@ -1192,6 +1209,8 @@ final class ComposeTests: XCTestCase {
             SharedApp.endLaunch()
         }
         setAppearance(.light)
+        // Judged at the end, so one run lists every state's issues.
+        var auditFailures: [String] = []
         let app = SharedApp.launch(auth: "signed-in", gmail: "recipients")
         XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The recipients mail didn't sync")
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed")
@@ -1212,7 +1231,7 @@ final class ComposeTests: XCTestCase {
             let name = appearance == .dark ? "dark" : "light"
             setAppearance(appearance)
             screenshot(app, "focus-find-a-recipient-\(name)")
-            try audit(app, "find-a-recipient-\(name)")
+            auditFailures += try audit(app, "find-a-recipient-\(name)")
         }
         setAppearance(.light)
 
@@ -1234,7 +1253,7 @@ final class ComposeTests: XCTestCase {
             let name = appearance == .dark ? "dark" : "light"
             setAppearance(appearance)
             screenshot(app, "focus-write-\(name)")
-            try audit(app, "write-\(name)")
+            auditFailures += try audit(app, "write-\(name)")
         }
         setAppearance(.light)
 
@@ -1259,5 +1278,6 @@ final class ComposeTests: XCTestCase {
              "Photos", "Files", "Hide Keyboard"],
             "every row, writing")
         discardCompose(app)
+        XCTAssertTrue(auditFailures.isEmpty, "The accessibility audit found: \(auditFailures)")
     }
 }

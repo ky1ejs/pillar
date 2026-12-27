@@ -654,6 +654,13 @@ struct ComposeView: View {
         // On the next turn, once the sheet's fields are in place: a focus set while the sheet presents is lost. The
         // body's cursor is placed once it has focus, which would otherwise move it.
         Task {
+            if field != .body {
+                // The field's row first, then the cursor: a kept forward's To, with its recipients, opens as its
+                // summary, which has no field to focus, and a focus set before the field is in place is lost
+                // (PILLAR-211).
+                model.focusMoved(to: field)
+                await Task.yield()
+            }
             focus = field
             guard field == .body else { return }
             await Task.yield()
@@ -770,6 +777,9 @@ struct ComposeView: View {
                     return model.list(field).entry
                 }
             }
+            // A field on a vertical axis is a text view, which doesn't take the field's title as its label: without
+            // this VoiceOver read the entry as an unnamed text field (PILLAR-211).
+            .accessibilityLabel(label)
             .accessibilityIdentifier(id)
             .redactedMail()
         let input = RecipientChipField(model: model, field: field, name: label) { chip in

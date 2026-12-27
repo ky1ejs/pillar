@@ -90,10 +90,7 @@ extension ReportTests {
         type(app, "Weekend plans", into: "compose-subject")
         type(app, "Hi Maya, does Saturday still work?", into: "compose-body")
         let to = app.textViews["compose-to"].exists ? app.textViews["compose-to"] : app.textFields["compose-to"]
-        let summary = app.buttons["compose-to-summary"]
-        XCTAssertTrue(summary.appears(within: 5), "No To row")
-        summary.tap()
-        XCTAssertTrue(to.appears(within: 5), "To didn't expand")
+        XCTAssertTrue(to.appears(within: 5), "No To field")
         to.tap()
         to.typeText("ada@example.com, may")
         XCTAssertTrue(element(app, "compose-suggestion-2").appears(within: 10), "The suggestions didn't show")
@@ -146,11 +143,17 @@ extension ReportTests {
     /// `shown` is not, and each of them is on screen and not black in the app itself.
     @MainActor
     private func checkReport(_ app: XCUIApplication, black: [String], shown: [String], named name: String) throws {
+        // Once the rows have stopped moving: a preview just added slides in.
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
         let screen = app.frame
         let regions = (black + shown).map { id in
             let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
             XCTAssertTrue(element.exists, "No \(id) on screen")
-            return (id, element.frame)
+            // On screen, as much of it as is: an image's preview reads as wide as its filled thumbnail, which the
+            // preview clips (PILLAR-212 has it).
+            let frame = element.frame.intersection(screen)
+            XCTAssertFalse(frame.isEmpty, "\(id) isn't on screen: \(element.frame)")
+            return (id, frame)
         }
         let source = app.screenshot()
         let sourceImage = try XCTUnwrap(source.image.cgImage)
