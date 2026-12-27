@@ -1212,7 +1212,7 @@ final class ComposeTests: XCTestCase {
     @MainActor
     private func setAppearance(_ appearance: XCUIDevice.Appearance) {
         XCUIDevice.shared.appearance = appearance
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
     }
 
     /// The goal's check 5 (PILLAR-211): every control in the sheet has a label, and VoiceOver reaches them in the
@@ -1246,11 +1246,14 @@ final class ComposeTests: XCTestCase {
         XCTAssertEqual(rows.map(\.label), ["Maya Chen, maya@example.com", "Maya Chen, mchen@studio.example.com",
                                            "May Patel, may@example.com"])
         try assertOrderAndLabels(app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Suggestion"], "Find a recipient")
+        // Both captures before either audit, which can take the cursor out of To and so end the suggestions.
         for appearance in [XCUIDevice.Appearance.light, .dark] {
-            let name = appearance == .dark ? "dark" : "light"
             setAppearance(appearance)
-            screenshot(app, "focus-find-a-recipient-\(name)")
-            auditFailures += try audit(app, "find-a-recipient-\(name)")
+            screenshot(app, "focus-find-a-recipient-\(appearance == .dark ? "dark" : "light")")
+        }
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            setAppearance(appearance)
+            auditFailures += try audit(app, "find-a-recipient-\(appearance == .dark ? "dark" : "light")")
         }
         setAppearance(.light)
 
@@ -1271,10 +1274,12 @@ final class ComposeTests: XCTestCase {
             app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Subject", "Message", "Photos", "Files", "Hide Keyboard"],
             "Write")
         for appearance in [XCUIDevice.Appearance.light, .dark] {
-            let name = appearance == .dark ? "dark" : "light"
             setAppearance(appearance)
-            screenshot(app, "focus-write-\(name)")
-            auditFailures += try audit(app, "write-\(name)")
+            screenshot(app, "focus-write-\(appearance == .dark ? "dark" : "light")")
+        }
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            setAppearance(appearance)
+            auditFailures += try audit(app, "write-\(appearance == .dark ? "dark" : "light")")
         }
         setAppearance(.light)
 
