@@ -1160,6 +1160,22 @@ struct SyncEngineTests {
         await engine.setObservers()
     }
 
+    /// Runs a first full sync that stops on page 2: t4 answers 400, once t3, fetched beside it, has reached the fake.
+    /// The sync cancels t3's fetch. Were t3 still on its way, the fake could record it after the sync has thrown, among
+    /// the calls of the test's next sync.
+    private func syncFailsOnPage2(
+        _ engine: SyncEngine, _ gmail: FakeGmail, sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        gmail.fail("threads/t4", with: [400])
+        let t3 = gmail.hold("threads/t3"), t4 = gmail.hold("threads/t4")
+        let sync = Task { try await engine.sync() }
+        await t3.arrived()
+        await t4.arrived()
+        t4.open()
+        await #expect(throws: GmailError.http(status: 400), sourceLocation: sourceLocation) { try await sync.value }
+        t3.open()
+    }
+
     private func inbox(_ store: MailStore) throws -> [String] {
         try store.reader.read { db in try String.fetchAll(db, sql: "SELECT id FROM thread WHERE isInInbox = 1 ORDER BY id") }
     }
@@ -2063,8 +2079,7 @@ struct SyncEngineTests {
     /// were listed, so the full sync starts over rather than finish without a history id.
     @Test func aFullSyncWhoseStartHistoryExpiredStartsOver() async throws {
         let (gmail, store, engine) = setUp()
-        gmail.fail("threads/t4", with: [400])
-        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        await syncFailsOnPage2(engine, gmail)
         gmail.archive(thread: "t1")
         gmail.expireHistory()
 
@@ -2160,8 +2175,7 @@ struct SyncEngineTests {
         path: String, skipping: Int
     ) async throws {
         let (gmail, store, engine) = setUp()
-        gmail.fail("threads/t4", with: [400])
-        await #expect(throws: GmailError.http(status: 400)) { try await engine.sync() }
+        await syncFailsOnPage2(engine, gmail)
         gmail.archive(thread: "t1")
         gmail.clearCalls()
         await syncCancelled(engine, holding: gmail.hold(path, skipping: skipping))
