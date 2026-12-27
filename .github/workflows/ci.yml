@@ -166,7 +166,7 @@ jobs:
     # A failed runner job still skips it (0050's "Limits").
     needs: [ changes, runner ]
     if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && (needs.changes.outputs.ios == 'false' || needs.changes.outputs.test-ios-tested == 'true')) }}
-    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    runs-on: xcode-27
     # Runs took 11 to 33 minutes on 2026-12-13 and 14 (decision 0048); one hung for over an hour on 2026-12-13.
     timeout-minutes: 60
     steps:
@@ -175,7 +175,6 @@ jobs:
           persist-credentials: false
       # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
       - name: Select Xcode
-        if: needs.runner.outputs.studio != 'true'
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
@@ -196,9 +195,9 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
+          key: test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
           restore-keys: |
-            test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-
+            test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-
           path: |
             ios/build/DerivedData
             !ios/build/DerivedData/Logs
