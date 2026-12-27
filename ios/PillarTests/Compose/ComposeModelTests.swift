@@ -1041,15 +1041,13 @@ struct ComposeModelTests {
         #expect(parse(" ,; \n") == [])
     }
 
-    /// PILLAR-333: a quoted name may hold `<` and `>` when its address follows in angle brackets; an unclosed
-    /// quote still doesn't take in the next entry's address.
+    /// PILLAR-333: a quoted name may hold `<` and `>` when its address follows in angle brackets. An unclosed quote
+    /// still doesn't take in the next entry's address (`aPastedEntryThatIsNoAddressIsKeptAsPasted`).
     @Test func aQuotedNameWithAngleBracketsIsOneNamedEntry() {
         #expect(ComposeModel.pastedRecipients("\"Chen <work>\" <maya@example.com>")
                 == [.init(text: "maya@example.com", name: "Chen <work>")])
         #expect(ComposeModel.pastedRecipients("\"Chen > Maya\" <maya@example.com>, b@example.com")
                 == [.init(text: "maya@example.com", name: "Chen > Maya"), .init(text: "b@example.com", name: nil)])
-        #expect(ComposeModel.pastedRecipients("\"Chen <work>\" maya@example.com").map(\.text)
-                == ["\"Chen <work>\"", "maya@example.com"])
     }
 
     /// Criterion 2: text that isn't an address is kept as pasted, and the entries around it are unharmed.
