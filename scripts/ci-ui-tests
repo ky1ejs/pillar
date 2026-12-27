@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Prints whether ci.yml's ui-tests job runs the UI suite for a push to main: one line, true or false. CI's `changes`
+# job runs it on a push, with main's copy, and ui-tests is skipped only on false (decision 0144).
+#
+#   scripts/ci-ui-tests BASE HEAD           true or false, with the reason on stderr
+#   scripts/ci-ui-tests --paths FILE        the paths of FILE's push trigger, one per line, as this script reads them
+#
+# BASE and HEAD are the commit before the push and the pushed commit, in the git repository of the current directory.
+#
+# The TestFlight workflow runs the whole UI suite on each push to main that its push trigger's `paths` start it for
+# (decision 0139), so ci.yml need not run it a second time. It prints false when either holds:
+# - scripts/ci-changed doesn't select the ios target: ui-tests has nothing to test, as for test-ios;
+# - the push adds or changes a file that matches one of the push trigger's paths in HEAD's
+#   .github/workflows/testflight.yml, the copy GitHub reads for this push. The paths are read from that file each time,
+#   so the two lists can't drift apart.
+#
+# Anything else prints true, so ci.yml runs the suite: a change to the app that starts no TestFlight run, such as one
+# to scripts/test-ios alone, and anything it can't be sure of. That is a range it can't work out (no BASE, a BASE of
+# all zeros, a BASE this clone doesn't have or that isn't an ancestor of HEAD); a push trigger it doesn't read (any key
+# under `push` but `branches`, `tags` and `paths`, `paths` or `branches` not in block or bracket form, branches other
+# than main alone, a path other than a plain one or a folder ending in `/**`); a push of more than 300 files, beyond
+# which GitHub's paths filter may not read the one that matches; and a push whose only match is a deleted file. It
+# fails open to "run the suite", at worst twice, never to "run it nowhere". Only a HEAD that isn't a commit, or the
+# wrong arguments, exits non-zero.
+#
+# Runs under the bash 3.2 that macOS ships.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+TESTFLIGHT=.github/workflows/testflight.yml
+# "Diffs are limited to 300 files": GitHub's documentation of `on.push.paths`.
+MAX_FILES=300
+
+runs() {
+  echo "ci-ui-tests: $1, so ci.yml's ui-tests job runs the UI suite." >&2
+  echo true
+  exit 0
+}
+skips() {
+  echo "ci-ui-tests: $1, so ci.yml's ui-tests job is skipped." >&2
+  echo false
+  exit 0
+}
+
+# Reads a workflow on stdin and prints its push trigger's `paths`, one per line. Prints a line starting with
+# "unsupported " instead when the trigger is in a form it doesn't read.
+read_trigger() {
+  awk -v q="'" '
+    function unsupported(why) { print "unsupported " why; bad = 1; exit }
+    /\t/ { unsupported("a tab") }
+    /^[ ]*(#.*)?$/ { next }
+    /^[^ ]/ { on = ($0 ~ /^on:[ ]*$/); push = 0; key = ""; next }
+    !on { next }
+    /^  [^ ]/ { push = ($0 ~ /^  push:[ ]*$/); if (push) pushes++; key = ""; next }
+    !push { next }
+    /^    [^ ]/ {
+      line = $0; sub(/^    /, "", line)
+      k = line; sub(/:.*$/, "", k)
+      v = line; sub(/^[^:]*:[ ]*/, "", v)
+      if (line !~ /^[a-z-]+:/) unsupported("a line under push it cannot read")
+      if (k == "paths") { key = k; seen_paths = 1; if (v != "") unsupported("paths on one line") }
+      else if (k == "branches") { key = k; seen_branches = 1; if (v != "") { if (v !~ /^\[[^]]*\]$/) unsupported("branches it cannot read"); gsub(/[][ ]/, "", v); branches = v } }
+      else if (k == "tags") key = ""
+      else unsupported("the push trigger has " k)
+      next
+    }
+    /^      - / {
+      item = $0; sub(/^      - /, "", item); sub(/[ ]+$/, "", item)
+      first = substr(item, 1, 1); last = substr(item, length(item), 1)
+      if (length(item) >= 2 && first == last && (first == "\"" || first == q)) item = substr(item, 2, length(item) - 2)
+      if (key == "paths") print "path " item
+      else if (key == "branches") branches = branches (branches == "" ? "" : ",") item
+      next
+    }
+    { if (key == "paths" || key == "branches") unsupported("a line under " key " it cannot read") }
+    END {
+      if (bad) exit 0
+      if (pushes != 1) print "unsupported no push trigger"
+      else if (!seen_paths) print "unsupported no paths"
+      else if (!seen_branches || branches != "main") print "unsupported branches other than main alone"
+    }
+  '
+}
+
+# Prints the trigger's paths from a workflow on stdin, or says why it can't and returns 1.
+trigger_paths() {
+  local spec p prefix
+  spec=$(read_trigger) || { echo "its push trigger couldn't be read"; return 1; }
+  if grep -q '^unsupported ' <<<"$spec"; then
+    echo "its push trigger has $(sed -n 's/^unsupported //p' <<<"$spec" | head -1)"
+    return 1
+  fi
+  [ -n "$spec" ] || { echo "its push trigger names no path"; return 1; }
+  while IFS= read -r p; do
+    p=${p#path }
+    prefix=${p%"/**"}
+    case "$prefix" in
+      "" | /* | */ | *//* | *[!A-Za-z0-9._/-]*)
+        echo "its push trigger has the path '$p', which this doesn't read"
+        return 1
+        ;;
+    esac
+  done <<<"$spec"
+  sed 's/^path //' <<<"$spec"
+}
+
+if [ "${1:-}" = --paths ]; then
+  [ "$#" -eq 2 ] || { echo "usage: scripts/ci-ui-tests --paths FILE" >&2; exit 2; }
+  trigger_paths <"$2" || exit 1
+  exit 0
+fi
+if [ "$#" -ne 2 ]; then
+  echo "usage: scripts/ci-ui-tests BASE HEAD | scripts/ci-ui-tests --paths FILE" >&2
+  exit 2
+fi
+base=$1
+head=$2
+
+head_commit=$(git rev-parse --verify --quiet "$head^{commit}") || {
+  echo "ci-ui-tests: HEAD $head is not a commit in this clone." >&2
+  exit 1
+}
+case "$base" in
+  "") runs "no base commit was given" ;;
+  *[!0]*) ;;
+  *) runs "the base is all zeros (a new branch)" ;;
+esac
+base_commit=$(git rev-parse --verify --quiet "$base^{commit}") ||
+  runs "the base $base is not in this clone (a shallow clone, or a force-push dropped it)"
+git merge-base --is-ancestor "$base_commit" "$head_commit" ||
+  runs "the base $base is not an ancestor of $head (a force-push)"
+
+targets=$("$HERE/ci-changed" "$base_commit" "$head_commit") || runs "scripts/ci-changed failed"
+grep -qx ios <<<"$targets" || skips "the push doesn't select the app"
+
+workflow=$(git show "$head_commit:$TESTFLIGHT" 2>/dev/null) || runs "$head_commit has no $TESTFLIGHT"
+paths=$(trigger_paths <<<"$workflow") || runs "$TESTFLIGHT: $paths"
+
+# Whether a path starts the TestFlight workflow: it equals one of its paths, or is inside a folder named as "dir/**".
+starts_testflight() {
+  local p
+  while IFS= read -r p; do
+    case "$p" in
+      */\*\*) [ "${1#"${p%"/**"}/"}" = "$1" ] || return 0 ;;
+      *) [ "$1" = "$p" ] && return 0 ;;
+    esac
+  done <<<"$paths"
+  return 1
+}
+
+# Every changed file, with its status. --no-renames lists a move as a deletion and an addition, so a file moved into
+# a folder counts by its new path, and one moved out of it only as a deletion. -z ends each field with a NUL and never
+# quotes a name. If git fails or the list ends mid-field, it can't tell.
+result=$(
+  git diff -z --name-status --no-renames "$base_commit" "$head_commit" | {
+    n=0 found=""
+    while IFS= read -r -d '' status; do
+      IFS= read -r -d '' path || exit 1
+      n=$((n + 1))
+      if [ -z "$found" ] && [ "$status" != D ] && starts_testflight "$path"; then found=$path; fi
+    done
+    [ -z "$status" ] || exit 1
+    printf '%s %s' "$n" "$found"
+  }
+) || runs "the list of changed files couldn't be read"
+count=${result%% *}
+found=${result#* }
+
+[ "$count" -le "$MAX_FILES" ] || runs "the push changes $count files, more than $MAX_FILES"
+[ -z "$found" ] || skips "$found starts the TestFlight workflow, whose ui-tests job runs the suite"
+runs "the push changes the app, and no file it adds or changes starts the TestFlight workflow"

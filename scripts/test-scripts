@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios,
-# scripts/check-ios-launch, scripts/check-ios-warnings, scripts/ci-changed, scripts/ci-tested,
+# scripts/check-ios-launch, scripts/check-ios-warnings, scripts/ci-changed, scripts/ci-targets, scripts/ci-ui-tests,
+# scripts/ci-tested,
 # .github/scripts/label-pr, scripts/dead-code,
 # the stale check of the app's generated API code in scripts/generate-api, the expiry logic of the signing lanes in
 # ios/fastlane, the Git LFS check and the README screenshots check. It also checks the order of two fixes in scripts/test-ios. Four parts run only where a tool is installed:
@@ -31,6 +32,8 @@ if command -v jq >/dev/null; then
 fi
 scripts/test-check-ios-launch
 scripts/test-ci-changed
+scripts/test-ci-targets
+scripts/test-ci-ui-tests
 scripts/test-label-pr
 scripts/test-generate-api
 # Builds deadcode and runs scripts/dead-code on a fixture module, so it needs Go, and runs the app's check on
