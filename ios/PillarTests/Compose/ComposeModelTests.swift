@@ -431,6 +431,18 @@ struct ComposeModelTests {
         }
     }
 
+    /// PILLAR-333: the subject wraps, so Return would type a line break: a single one typed is the Next key and
+    /// puts nothing in, wherever the cursor is; a paste's line breaks become spaces.
+    @Test func aLineBreakTypedInTheSubjectIsTheNextKey() {
+        #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch") == nil)
+        #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch!") == nil)
+        #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch\n")! == ("Lunch", true))
+        #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lun\nch")! == ("Lunch", true))
+        #expect(ComposeModel.subjectInput(old: "", new: "\n")! == ("", true))
+        #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch on\nFriday\r\n")! == ("Lunch on Friday", false))
+        #expect(ComposeModel.subjectInput(old: "", new: "Spring\n\nfair")! == ("Spring fair", false))
+    }
+
     /// PILLAR-204: Return in To is the Next key and puts nothing in; a paste keeps its addresses apart.
     @Test func aLoneLineBreakInToIsTheNextKey() {
         #expect(ComposeModel.recipientInput("\n") == .next)
@@ -1027,6 +1039,17 @@ struct ComposeModelTests {
         #expect(parse("maya@example.com \"Bruno\" <bruno@example.com>") == ["maya@example.com", "bruno@example.com (Bruno)"])
         #expect(parse("") == [])
         #expect(parse(" ,; \n") == [])
+    }
+
+    /// PILLAR-333: a quoted name may hold `<` and `>` when its address follows in angle brackets; an unclosed
+    /// quote still doesn't take in the next entry's address.
+    @Test func aQuotedNameWithAngleBracketsIsOneNamedEntry() {
+        #expect(ComposeModel.pastedRecipients("\"Chen <work>\" <maya@example.com>")
+                == [.init(text: "maya@example.com", name: "Chen <work>")])
+        #expect(ComposeModel.pastedRecipients("\"Chen > Maya\" <maya@example.com>, b@example.com")
+                == [.init(text: "maya@example.com", name: "Chen > Maya"), .init(text: "b@example.com", name: nil)])
+        #expect(ComposeModel.pastedRecipients("\"Chen <work>\" maya@example.com").map(\.text)
+                == ["\"Chen <work>\"", "maya@example.com"])
     }
 
     /// Criterion 2: text that isn't an address is kept as pasted, and the entries around it are unharmed.

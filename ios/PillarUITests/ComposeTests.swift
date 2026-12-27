@@ -1211,38 +1211,16 @@ final class ComposeTests: XCTestCase {
              + "came alike in 7 runs on three layouts of it. PILLAR-301 will find the text and fix it"),
     ]
 
-    /// The subject's "Text clipped", only on CI's iPhone Duo: the audit names it only with the keyboard down, so
-    /// `checkFocusStates` audits the Write state again that way and excepts there only this, by name. With the
-    /// keyboard up the same issue comes with no element, and is excepted only as often as the keyboard-down audit
-    /// names the subject.
-    private static let subjectClipped: (type: XCUIAccessibilityAuditType, element: String, reason: String) = (
-        .textClipped, "compose-subject",
-        "The subject is a one-line field and doesn't wrap, so on the narrow iPhone Duo, at the largest text "
-            + "sizes, a subject longer than the row shows only in part. At the default size \"Weekend plans\" shows "
-            + "whole. Sweep task PILLAR-212 has letting it wrap")
-
     /// Runs the accessibility audit on the app as it is, in `state`, attaches what it found, and returns each issue
     /// `auditExceptions` doesn't list.
-    /// `clippedWithNoElement` is how many "Text clipped" issues with no element it may except, and `subjectClipped` is
-    /// excepted only where `namesSubject` says. Also returns how many of each it found.
     @MainActor
-    private func audit(_ app: XCUIApplication, _ state: String, clippedWithNoElement: Int = 0,
-                       namesSubject: Bool = false) throws -> (failures: [String], clippedWithNoElement: Int,
-                                                              subjectClipped: Int) {
+    private func audit(_ app: XCUIApplication, _ state: String) throws -> [String] {
         var found: [String] = []
         var failed: [String] = []
-        var clipped = 0
-        var subject = 0
         // Every issue is taken here and judged below, so the test lists all of them, not only the first.
         try app.performAccessibilityAudit { issue in
             let name = issue.element.map { $0.identifier.isEmpty ? $0.label : $0.identifier } ?? ""
-            let unnamedClip = issue.element == nil && issue.auditType == .textClipped
-            let subjectClip = namesSubject && Self.subjectClipped.type == issue.auditType
-                && Self.subjectClipped.element == name
-            if unnamedClip { clipped += 1 }
-            if subjectClip { subject += 1 }
-            let excepted = (unnamedClip && clipped <= clippedWithNoElement) || subjectClip
-                || Self.auditExceptions.contains { $0.type == issue.auditType && $0.element == name }
+            let excepted = Self.auditExceptions.contains { $0.type == issue.auditType && $0.element == name }
                 || Self.stateAuditExceptions.contains {
                     $0.type == issue.auditType && $0.element == name && $0.description == issue.compactDescription
                         && $0.states.contains(state)
@@ -1259,7 +1237,7 @@ final class ComposeTests: XCTestCase {
         report.name = "audit-\(state)"
         report.lifetime = .keepAlways
         add(report)
-        return (failed.map { "\(state): \($0)" }, clipped, subject)
+        return failed.map { "\(state): \($0)" }
     }
 
     /// The goal's check 5 (PILLAR-211): every control in the sheet has a label, and VoiceOver reaches them in the
@@ -1317,7 +1295,7 @@ final class ComposeTests: XCTestCase {
                                  "Find a recipient, \(appearance)")
         // The capture before the audit, which can take the cursor out of To and so end the suggestions.
         screenshot(app, "focus-find-a-recipient-\(appearance)")
-        auditFailures += try audit(app, "find-a-recipient-\(appearance)").failures
+        auditFailures += try audit(app, "find-a-recipient-\(appearance)")
 
         // 02 Write, in a new mail: the audit can take the cursor out of To, which ends the suggestions. To holds the
         // first Maya Chen, whose name the local lookup finds for the summary.
@@ -1339,11 +1317,10 @@ final class ComposeTests: XCTestCase {
         // With the keyboard down first, where the audit names what it finds clipped; then as the mockup draws it.
         app.buttons["compose-dismiss-keyboard"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 5), "The keyboard stayed")
-        let down = try audit(app, "write-keyboard-down-\(appearance)", namesSubject: true)
-        auditFailures += down.failures
+        auditFailures += try audit(app, "write-keyboard-down-\(appearance)")
         field(app, "compose-body").tap()
         XCTAssertTrue(app.buttons["compose-dismiss-keyboard"].appears(within: 5), "No bar above the keyboard")
-        auditFailures += try audit(app, "write-\(appearance)", clippedWithNoElement: down.subjectClipped).failures
+        auditFailures += try audit(app, "write-\(appearance)")
         guard !dark else {
             discardCompose(app)
             return auditFailures

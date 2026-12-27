@@ -241,9 +241,32 @@ final class ComposeModel: Identifiable {
         return order[(index + 1)...].first { showing.contains($0) } ?? .body
     }
 
+    /// A change of the subject from `old` to `new` that put a line break in, which a subject never has, though it
+    /// wraps: the subject to keep, and whether the change was the Return key, which the sheet takes as Next. A
+    /// single line break typed is Return and puts nothing in; a paste's line breaks become single spaces. Nil when
+    /// `new` has no line break.
+    nonisolated static func subjectInput(old: String, new: String) -> (subject: String, isReturn: Bool)? {
+        guard new.contains(where: \.isNewline) else { return nil }
+        let withoutBreaks = new.filter { !$0.isNewline }
+        if new.count == old.count + 1, withoutBreaks == old { return (old, true) }
+        let lines = new.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        return (lines.filter { !$0.isEmpty }.joined(separator: " "), false)
+    }
+
     /// The field Next moves to from `field`, among the rows the sheet shows now.
     func nextField(after field: Field) -> Field {
         Self.nextField(after: field, showing: Set([Field.to, .cc, .bcc, .subject, .body].filter { isShown($0) }))
+    }
+
+    /// The Next key in `field`: the field the cursor moves to, which has it here at once (`focusMoved(to:)`), and
+    /// whether that field's row was under the suggestion list, so that it is in place for the cursor only on the
+    /// next turn. The move ends the lookup of the field left before the sheet's focus follows: a late answer to it,
+    /// from Contacts, could otherwise show its list just after Next and take away the row the cursor moves to.
+    func moveToNextField(from field: Field) -> (next: Field, rowComes: Bool) {
+        let next = nextField(after: field)
+        let rowComes = isUnderSuggestions(next)
+        focusMoved(to: next)
+        return (next, rowComes)
     }
 
     var fromChoice: FromChoice {
@@ -304,6 +327,17 @@ final class ComposeModel: Identifiable {
             let end = next(open + 1) { isBreak($0) || "<>".contains($0) }
             return end < chars.count && chars[end] == ">" ? end : nil
         }
+        // The `"` closing the one at `open`, on its line. A bracket ends the search, so an unclosed quote doesn't take
+        // in the next entry's address, unless the quotes close and a `<address>` follows them: a name in quotes may
+        // hold `<` and `>`, as in `"Chen <work>" <maya@example.com>`.
+        func closingQuote(_ open: Int) -> Int? {
+            let strict = next(open + 1) { "\"<>".contains($0) || $0.isNewline }
+            if strict < chars.count, chars[strict] == "\"" { return strict }
+            let close = next(open + 1) { $0 == "\"" || $0.isNewline }
+            guard close < chars.count, chars[close] == "\"" else { return nil }
+            let after = next(close + 1) { !$0.isWhitespace || $0.isNewline }
+            return after < chars.count && chars[after] == "<" && closing(after) != nil ? close : nil
+        }
         var i = 0
         while i < chars.count {
             let c = chars[i]
@@ -323,8 +357,7 @@ final class ComposeModel: Identifiable {
                 }
                 words = []
                 i = close + 1
-            } else if c == "\"", case let close = next(i + 1, { "\"<>".contains($0) || $0.isNewline }),
-                      close < chars.count, chars[close] == "\"" {
+            } else if c == "\"", let close = closingQuote(i) {
                 words.append((String(chars[(i + 1)..<close]), String(chars[i...close])))
                 i = close + 1
             } else if c == "<" || c == "\"" {
@@ -350,6 +383,13 @@ final class ComposeModel: Identifiable {
     /// being typed. The field marks them, and Send is off while any field has one.
     func invalidRecipients(_ field: Field) -> [String] {
         list(field).entries.filter { !OutgoingMail.isValidAddress($0) }
+    }
+
+    /// The entries `field`'s "Not an address" line names: `invalidRecipients(_:)`, but without the entry being typed
+    /// while the suggestions show under the field, as it isn't an address yet. Its chips that aren't keep their warning.
+    func invalidRecipientsShown(_ field: Field) -> [String] {
+        guard suggestionsField == field else { return invalidRecipients(field) }
+        return list(field).chips.filter { !$0.isAddress }.map(\.text)
     }
 
     // MARK: Cc and Bcc
