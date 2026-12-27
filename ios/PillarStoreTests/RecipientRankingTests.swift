@@ -390,4 +390,183 @@ struct RecipientRankingTests {
             try Self.expectRankingMatchesRows(store)
         }
     }
+
+    // MARK: The rebuild in batches
+
+    /// A store file with the account's send-as list and `messages`, and a second connection to it, which waits for
+    /// the store's writer rather than failing, for a test to step the rebuild through.
+    private static func fileStore(_ messages: [Message], in folder: URL) throws -> (MailStore, DatabaseQueue) {
+        let url = folder.appending(path: "Mail.sqlite")
+        let store = try MailStore(url: url)
+        try store.replaceSendAs([
+            SendAsAddress(address: me.address, displayName: me.name, isPrimary: true, isDefault: true),
+            SendAsAddress(address: alias.address, displayName: alias.name, verificationStatus: "accepted"),
+        ])
+        try store.apply(SyncBatch(messages: messages))
+        var configuration = Configuration()
+        configuration.busyMode = .timeout(10)
+        return (store, try DatabaseQueue(path: url.path(percentEncoded: false), configuration: configuration))
+    }
+
+    private static func temporaryFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// Leaves the ranking as a store indexed before the ranking's migration has it: every row's `isSend` 0, no
+    /// person and no name, and the rebuild owed from the start.
+    private static func oweRebuild(_ queue: DatabaseQueue) throws {
+        try queue.write { db in
+            try db.execute(sql: """
+                UPDATE recipientAddress SET isSend = 0;
+                DELETE FROM recipientPersonName;
+                DELETE FROM recipientPerson;
+                INSERT INTO recipientRankingFill (id) VALUES (1);
+                """)
+        }
+    }
+
+    private static func rankingBatchIsOwed(_ store: MailStore) throws -> Bool {
+        try store.reader.read { try Bool.fetchOne($0, sql: "SELECT EXISTS (SELECT 1 FROM recipientRankingFill)") }
+            ?? false
+    }
+
+    static let rebuildMail = [
+        sent("s1", minutes: 1, to: [mara, milo], cc: [mara]),
+        sent("s2", minutes: 2, to: [mara, bruno]),
+        message("m3", minutes: 3, from: milo, cc: [mina], replyTo: [mabel]),
+        message("a4", minutes: 4, from: alias, to: [mabel, mina]),
+        message("d5", minutes: 5, from: me, to: [mina], labels: [Label.draftID]),
+        message("m6", minutes: 6, from: bruno, to: [me, mara]),
+    ]
+
+    /// The rebuild, a batch per transaction, ends with the ranking the rows give, whatever its batch size: with
+    /// one row a batch every address and every row is a batch of its own, and with more the batches split the
+    /// rows and the addresses in other places. It owes nothing once done.
+    @Test(arguments: [1, 2, 3, 7, 5_000])
+    func theRebuildInBatchesRanksEveryRow(limit: Int) throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (store, queue) = try Self.fileStore(Self.rebuildMail, in: folder)
+        defer { try? queue.close() }
+        try Self.oweRebuild(queue)
+        #expect(try store.reader.read { try RecipientLookup.suggestions(matching: "m", limit: 8, $0) }.isEmpty)
+
+        var batches = 0
+        while try !queue.write({ try RecipientIndex.rebuildNextRankingBatch(limit: limit, $0) }) {
+            batches += 1
+            #expect(batches < 100)
+        }
+        #expect(try !Self.rankingBatchIsOwed(store))
+        try Self.expectRankingMatchesRows(store)
+        let rows = try store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientAddress") } ?? 0
+        if limit == 1 { #expect(batches > rows) }
+        #expect(try queue.write { try RecipientIndex.rebuildNextRankingBatch(limit: limit, $0) })
+    }
+
+    /// Writes between the rebuild's batches, of every kind, to addresses it has ranked and to ones it hasn't yet,
+    /// end with the ranking the rows give.
+    @Test func writesBetweenTheRebuildsBatchesKeepTheRanking() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (store, queue) = try Self.fileStore(Self.rebuildMail, in: folder)
+        defer { try? queue.close() }
+        try Self.oweRebuild(queue)
+
+        let writes: [() throws -> Void] = [
+            { try store.apply(SyncBatch(messages: [Self.sent("s7", minutes: 7, to: [Self.mina], cc: [Self.bruno])])) },
+            { try store.apply(SyncBatch(labelChanges: [LabelChange(messageID: "m3", added: [Label.sentID])])) },
+            { try store.apply(SyncBatch(messages: [Self.sent("d5", minutes: 5, to: [Self.mina, Self.mabel])])) },
+            { try store.apply(SyncBatch(deletedMessageIDs: ["s2"])) },
+            { try store.replaceSendAs([
+                SendAsAddress(address: Self.me.address, displayName: Self.me.name, isPrimary: true, isDefault: true),
+            ]) },
+            { try store.apply(SyncBatch(messages: [Self.message("m3", minutes: 3, from: Self.mabel, to: [Self.milo])])) },
+            { try store.apply(SyncBatch(labelChanges: [LabelChange(messageID: "s1", removed: [Label.sentID])])) },
+            { try store.apply(SyncBatch(deletedMessageIDs: ["m6"])) },
+        ]
+        var next = 0
+        while try !queue.write({ try RecipientIndex.rebuildNextRankingBatch(limit: 2, $0) }) {
+            if next < writes.count {
+                try writes[next]()
+                next += 1
+            }
+        }
+        #expect(next == writes.count)
+        try Self.expectRankingMatchesRows(store)
+        // Writes after it keep it too.
+        try store.apply(SyncBatch(messages: [Self.sent("s8", minutes: 8, to: [Self.milo])]))
+        try Self.expectRankingMatchesRows(store)
+    }
+
+    /// A sign-out partway through the rebuild empties the store and the ranking and owes no more of it, so the
+    /// fill after it does nothing, and mail stored after it is ranked as it is written. Stopped once in each pass:
+    /// working out the sends, and ranking the people.
+    @Test(arguments: [1, 12])
+    func aSignOutDuringTheRebuildEmptiesTheStore(batchesBefore: Int) async throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (store, queue) = try Self.fileStore(Self.rebuildMail, in: folder)
+        defer { try? queue.close() }
+        try Self.oweRebuild(queue)
+        for _ in 0..<batchesBefore {
+            #expect(try !queue.write { try RecipientIndex.rebuildNextRankingBatch(limit: 2, $0) })
+        }
+        let pass = try store.reader.read { try Int64.fetchOne($0, sql: "SELECT sendsAfterRowID FROM recipientRankingFill") }
+        // One batch in, the sends are still being worked out; twelve in, the people are being ranked.
+        #expect((pass != nil) == (batchesBefore == 1))
+
+        try store.eraseAll()
+        #expect(try !Self.rankingBatchIsOwed(store))
+        try Self.expectRankingMatchesRows(store)
+        #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientPerson") } == 0)
+        try await atStorePriority {
+            try await store.fillRecipientIndex()
+            #expect(try await Self.addresses(store, "m").isEmpty)
+            try store.apply(SyncBatch(messages: [Self.sent("s9", minutes: 9, to: [Self.mara])]))
+            #expect(try await Self.addresses(store, "m") == ["mara@example.com"])
+            try Self.expectRankingMatchesRows(store)
+        }
+    }
+
+    /// A sign-out while the fill after launch is rebuilding the ranking waits for one batch, not the whole
+    /// rebuild, and either way leaves the store and the ranking empty with nothing owed.
+    @Test func aSignOutBesideTheFillLeavesTheStoreEmpty() async throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (store, queue) = try Self.fileStore(Self.rebuildMail, in: folder)
+        try Self.oweRebuild(queue)
+        try queue.close()
+
+        try await atStorePriority {
+            async let fill: Void = store.fillRecipientIndex()
+            try store.eraseAll()
+            try await fill
+            #expect(try !Self.rankingBatchIsOwed(store))
+            #expect(try store.recipientFillIsOwed() == false)
+            try Self.expectRankingMatchesRows(store)
+            #expect(try await Self.addresses(store, "m").isEmpty)
+        }
+    }
+
+    /// A store whose rebuild was owed before the rebuild ran in batches starts it from the first row and the
+    /// first address after the migration that records its progress.
+    @Test func aRebuildOwedBeforeTheBatchesStartsFromTheBeginning() throws {
+        let queue = try DatabaseQueue()
+        let migrations = Schema.migrator.migrations
+        let index = try #require(migrations.firstIndex(of: Schema.recipientRankingBatches))
+        try Schema.migrator.migrate(queue, upTo: migrations[index - 1])
+        try queue.write { db in try db.execute(sql: "INSERT INTO recipientRankingFill (id) VALUES (1)") }
+        try Schema.migrator.migrate(queue)
+        let owed = try #require(try queue.read { db in
+            try Row.fetchOne(db, sql: "SELECT id, sendsAfterRowID, afterAddress FROM recipientRankingFill")
+        })
+        #expect(owed["id"] as Int64 == 1)
+        #expect(owed["sendsAfterRowID"] as Int64? == 0)
+        #expect(owed["afterAddress"] as String == "")
+        // With no row in the index, the rebuild works through both passes and clears it.
+        while try !queue.write({ try RecipientIndex.rebuildNextRankingBatch(limit: 10, $0) }) {}
+        #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientRankingFill") } == 0)
+    }
 }

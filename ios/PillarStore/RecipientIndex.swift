@@ -8,9 +8,10 @@ import GRDB
 /// makes an address one entry whatever its case; the domain after its last `@`; the name the message gave it,
 /// trimmed and possibly empty; and the message's date. A message names an address in one role once.
 ///
-/// `recipientName` is an FTS5 index of the rows' names, with the same rowids, kept by triggers, so a prefix match
-/// on a word of a name is an FTS5 prefix query. A prefix match on the address or the domain is a range over the
-/// `(address, internalDate)` or `(domain)` index.
+/// A prefix match on the address or the domain is a range over the `(address, internalDate)` or `(domain)` index; a
+/// prefix match on a word of a name is an FTS5 prefix query on the ranking's `recipientPersonNameIndex`. 0093's own
+/// FTS5 index of every row's name, `recipientName`, is dropped by migration `Schema.recipientNameTableDropped`, since
+/// nothing read it once the lookup matched names through the ranking (decision 0140).
 ///
 /// What a suggestion's ranking reads is not worked out from these rows when the lookup runs, as decision 0093 first
 /// planned: each row's `isSend` and the per-address `recipientPerson` and `recipientPersonName` tables hold it, kept
@@ -18,7 +19,7 @@ import GRDB
 /// answer changes (the "Ranking" extension below, decision 0103).
 ///
 /// `MailStore.apply` rewrites a message's rows in the transaction that writes the message; a message's rows go with
-/// it by the foreign key's cascade, and the trigger takes their names out of `recipientName`. Mail stored before the
+/// it by the foreign key's cascade. Mail stored before the
 /// migration is indexed after launch by `MailStore.fillRecipientIndex`, in batches that each keep what they wrote
 /// (`fillNextBatch`), as the search index is (decision 0059); until it finishes, the index answers from what is
 /// filled so far.
@@ -27,6 +28,7 @@ import GRDB
 /// letter outside ASCII is two entries. Every path folds the same way, since every row is written through `insertSQL`.
 enum RecipientIndex {
     static let table = "recipientAddress"
+    /// 0093's FTS5 index of every row's name, which `createTables` makes and `dropNameTable` drops.
     static let nameTable = "recipientName"
     /// One row (id 1) while the fill of mail stored before the index owes rows (`recordFillOwed`).
     static let fillTable = "recipientIndexFill"
@@ -59,6 +61,17 @@ enum RecipientIndex {
             BEGIN
               DELETE FROM \(nameTable) WHERE rowid = old.rowid;
             END
+            """)
+    }
+
+    /// Drops `createTables`'s name index and the two triggers that keep it, which nothing reads since the lookup
+    /// matches names through `recipientPersonNameIndex` (decision 0140). Run once, by migration
+    /// `Schema.recipientNameTableDropped`.
+    static func dropNameTable(_ db: Database) throws {
+        try db.execute(sql: """
+            DROP TRIGGER \(table)_name_insert;
+            DROP TRIGGER \(table)_name_delete;
+            DROP TABLE \(nameTable);
             """)
     }
 
@@ -182,13 +195,15 @@ enum RecipientIndex {
 /// change of `isSend` moves the address's sends, and a delete, by `apply`'s rewrite of a message or by the cascade
 /// of a deleted message, takes it out. A `SENT` or `DRAFT` label added or removed works out its message's rows
 /// again; a change of the sendable addresses works out every row again (`MailStore.replaceSendAs`, `resyncSends`).
-/// Rows stored before the migration are ranked after launch, all at once, by `rebuildRanking`, which the migration
-/// records as owed.
+/// Rows stored before the migration are ranked after launch by `rebuildNextRankingBatch`, a batch per write
+/// transaction, which the migration records as owed (decision 0140).
 extension RecipientIndex {
     static let personTable = "recipientPerson"
     static let personNameTable = "recipientPersonName"
     static let personNameIndex = "recipientPersonNameIndex"
-    /// One row (id 1) while the rows stored before the ranking are owed a `rebuildRanking`.
+    /// One row (id 1) while the rows stored before the ranking are owed a rebuild (`rebuildNextRankingBatch`), with
+    /// how far it got: `sendsAfterRowID`, the rowid up to which every row's `isSend` was worked out again, null once
+    /// all were, and `afterAddress`, the address up to which every address was ranked afresh.
     static let rankingFillTable = "recipientRankingFill"
 
     /// Whether the index row `row` (a table name or alias, or `new` in a trigger) counts its message as a send to
@@ -313,26 +328,77 @@ extension RecipientIndex {
         try db.execute(sql: resyncSQL(messageID: nil))
     }
 
-    /// When the migration recorded it owed, ranks every row of the index afresh, in the caller's write transaction,
-    /// and clears the record. Rows written since the migration are already counted by the triggers; this replaces
-    /// what they wrote with the same rule worked out over every row.
-    static func rebuildRankingIfOwed(_ db: Database) throws {
-        guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM \(rankingFillTable))") == true else { return }
-        // Emptied first, so the triggers that `isSend`'s update fires find no person to change.
-        try db.execute(sql: """
-            DELETE FROM \(personNameTable);
-            DELETE FROM \(personTable);
-            """)
-        try resyncSends(db)
+    /// Adds the rebuild's progress to its record (migration `Schema.recipientRankingBatches`). A rebuild owed
+    /// from before starts at the first row and the first address.
+    static func recordRankingProgress(_ db: Database) throws {
+        try db.alter(table: rankingFillTable) { t in
+            t.add(column: "sendsAfterRowID", .integer).defaults(to: 0)
+            t.add(column: "afterAddress", .text).notNull().defaults(to: "")
+        }
+    }
+
+    /// Does the next batch of the ranking's rebuild, when the migration recorded it owed, in the caller's write
+    /// transaction, and records how far it got. Returns true when nothing more is owed, having cleared the record.
+    ///
+    /// Rows written since the migration are already ranked by the triggers; the rebuild replaces what the ranking
+    /// holds with the same rule worked out over every row, in two passes, so that no transaction reads more than
+    /// about `limit` rows (decision 0140):
+    /// - first every row's `isSend`, `limit` rows by rowid at a time. A row the pass already did is kept right by the
+    ///   triggers, as a new row is; the `isSend` trigger's change to a person not yet ranked afresh is replaced by
+    ///   the second pass.
+    /// - then the people, from `limit` rows by address at a time and every other row of the last address, so a
+    ///   batch holds every row of each address it ranks: each address's person and names are deleted and written
+    ///   again from its rows. An address ranked afresh is kept right by the triggers from then on; one not yet
+    ///   ranked afresh answers the lookup from what the triggers wrote. The last batch also deletes the people
+    ///   after the last address, which have no row.
+    ///
+    /// One address's rows are never split across batches, so a batch can read more than `limit` rows when one
+    /// address has more: the account's own address, in the To of most mail it receives, is the largest.
+    static func rebuildNextRankingBatch(limit: Int, _ db: Database) throws -> Bool {
+        guard let owed = try Row.fetchOne(db, sql: "SELECT sendsAfterRowID, afterAddress FROM \(rankingFillTable)") else {
+            return true
+        }
+        if let after: Int64 = owed["sendsAfterRowID"] {
+            let end = try Int64.fetchOne(db, sql: """
+                SELECT max(rowid) FROM (SELECT rowid FROM \(table) WHERE rowid > ? ORDER BY rowid LIMIT ?)
+                """, arguments: [after, limit])
+            if let end {
+                try db.execute(sql: """
+                    UPDATE \(table) SET isSend = \(sendSQL(table))
+                    WHERE rowid > ? AND rowid <= ? AND role IN ('to', 'cc') AND isSend <> \(sendSQL(table))
+                    """, arguments: [after, end])
+            }
+            try db.execute(sql: "UPDATE \(rankingFillTable) SET sendsAfterRowID = ?", arguments: [end])
+            return false
+        }
+        let after: String = owed["afterAddress"]
+        // The address of the `limit`th row after `after`, or the last address when fewer rows are left.
+        let end = try String.fetchOne(db, sql: """
+            SELECT address FROM \(table) WHERE address > ? ORDER BY address LIMIT 1 OFFSET ?
+            """, arguments: [after, limit - 1])
+            ?? String.fetchOne(db, sql: "SELECT max(address) FROM \(table) WHERE address > ?", arguments: [after])
+        guard let end else {
+            try db.execute(sql: "DELETE FROM \(personNameTable) WHERE address > ?", arguments: [after])
+            try db.execute(sql: "DELETE FROM \(personTable) WHERE address > ?", arguments: [after])
+            try db.execute(sql: "DELETE FROM \(rankingFillTable)")
+            return true
+        }
+        let range: StatementArguments = [after, end]
+        try db.execute(sql: "DELETE FROM \(personNameTable) WHERE address > ? AND address <= ?", arguments: range)
+        try db.execute(sql: "DELETE FROM \(personTable) WHERE address > ? AND address <= ?", arguments: range)
         try db.execute(sql: """
             INSERT INTO \(personTable) (address, domain, rowCount, sentCount, lastSent, lastSeen)
             SELECT address, min(domain), count(*), sum(isSend), max(CASE WHEN isSend = 1 THEN internalDate END),
                    max(internalDate)
-            FROM \(table) GROUP BY address;
+            FROM \(table) WHERE address > ? AND address <= ? GROUP BY address
+            """, arguments: range)
+        try db.execute(sql: """
             INSERT INTO \(personNameTable) (address, name, rowCount)
-            SELECT address, name, count(*) FROM \(table) WHERE name <> '' GROUP BY address, name;
-            DELETE FROM \(rankingFillTable);
-            """)
+            SELECT address, name, count(*) FROM \(table) WHERE address > ? AND address <= ? AND name <> ''
+            GROUP BY address, name
+            """, arguments: range)
+        try db.execute(sql: "UPDATE \(rankingFillTable) SET afterAddress = ?", arguments: [end])
+        return false
     }
 
     /// Empties the ranking ahead of deleting every message, so the delete trigger, which runs only for an address
