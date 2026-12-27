@@ -1,13 +1,18 @@
 name: TestFlight
 
 # Builds the app from main, signs it and uploads it to TestFlight, on GitHub's macOS runner (decisions 0029, 0031).
-# It runs on a push to main that changes the app, once a month so TestFlight always holds a build younger than
-# its 90-day limit, and by hand from the Actions tab. Never on a pull request: a pull request's code must not
+# It runs on a push to main that changes the app, every hour, once a month so TestFlight always holds a build
+# younger than its 90-day limit, and by hand from the Actions tab. Never on a pull request: a pull request's code must not
 # reach the signing key. docs/testflight.md lists the secrets and the one-time setup.
 #
 # The secrets live in the testflight environment, which only main can use, so no workflow on another branch can
 # read them. The job runs only once the repository variable TESTFLIGHT_READY is true, which the setup sets after
 # limiting that environment: a job that names a missing environment creates it open to every branch.
+#
+# A release, the UI suite and then the upload, runs at most once an hour (decision 0146). The decide job runs
+# scripts/testflight-decide first, and every other job runs only on its answer: a push releases when the last
+# successful upload is over an hour old, the hourly run ships a change a push held, and the monthly run and a run by
+# hand on main release at once.
 #
 # Before the upload, the ui-tests job runs the whole UI suite, and upload needs it, so no build reaches TestFlight
 # from a commit whose UI run didn't pass (decision 0139). ui-tests runs where the runner job chooses, which can be the
@@ -22,34 +27,65 @@ on:
       - 'ios/**'
       - '.xcode-version'
   schedule:
-    # 09:23 UTC on the 1st of each month.
+    # 09:23 UTC on the 1st of each month: it always releases.
     - cron: '23 9 1 * *'
+    # 17 minutes past each hour: it releases a change a push held, once the hour since the last upload is up.
+    # scripts/testflight-decide tells the two apart by these strings.
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 # One run at a time, and never cancelled halfway: a newer push waits for the run in progress, UI suite and upload, and
-# GitHub cancels an older waiting run when a newer one queues (decision 0139).
+# GitHub cancels an older waiting run when a newer one queues (decision 0139). The decide job runs inside the group,
+# so an upload that finished a moment ago is already recorded when it reads (decision 0146).
 concurrency:
   group: testflight
   cancel-in-progress: false
 
 jobs:
+  # Whether this run releases (decision 0146). It reads the last successful upload from the deployments GitHub records
+  # for the testflight environment (deployments: read), and the hourly run also reads this workflow's runs on main
+  # since then (actions: read), so it doesn't run the UI suite again on an app that already ran it. The whole history,
+  # so the hourly run can diff main against the last upload's commit. Linux, so a held run takes no macOS runner.
+  decide:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      deployments: read
+      actions: read
+    outputs:
+      release: ${{ steps.decide.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Decide whether this run releases
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTFLIGHT_SCHEDULE: ${{ github.event.schedule }}
+        run: scripts/testflight-decide
+
   # Where ui-tests runs: the Mac Studio or GitHub's xcode-27 (decision 0050). Its script takes this workflow's push,
-  # schedule and workflow_dispatch runs as trusted ones (decision 0139).
+  # schedule and workflow_dispatch runs as trusted ones (decision 0139). Only for a release.
   runner:
+    needs: decide
+    if: needs.decide.outputs.release == 'true'
     uses: ./.github/workflows/mac-runner.yml
     permissions:
       contents: read
 
-  # The whole UI suite, as ci.yml's ui-tests job runs it, on every run of this workflow on main: a push that changes
-  # the app, the monthly run and a run by hand. A run by hand on another branch skips it, so that run holds the
-  # testflight group for seconds, not a UI suite, and upload is skipped too (decision 0139). Its `if` names no status
-  # check function, so GitHub's default success() also skips it when runner didn't succeed.
+  # The whole UI suite, as ci.yml's ui-tests job runs it, on every run of this workflow that releases (decision 0146).
+  # decide answers false on a branch other than main, so a run by hand there holds the testflight group for seconds,
+  # not a UI suite, and upload is skipped too (decision 0139). Its `if` names no status check function, so GitHub's
+  # default success() also skips it when decide or runner didn't succeed.
   ui-tests:
-    needs: runner
-    if: github.ref == 'refs/heads/main'
+    needs: [decide, runner]
+    if: needs.decide.outputs.release == 'true'
     runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
     # The 107 UI tests took a median 20.7 minutes on the Mac Studio, in the 24 hours to 2026-12-27 12:40 UTC
     # (decision 0137); the rest is the build for testing and the boot.
@@ -91,9 +127,9 @@ jobs:
 
   upload:
     # Waits for ui-tests. Its `if` names no status check function, so GitHub adds success(): a failed, cancelled or
-    # skipped ui-tests skips upload (decision 0139).
-    needs: ui-tests
-    if: vars.TESTFLIGHT_READY == 'true'
+    # skipped ui-tests skips upload (decision 0139), as does a run decide holds (decision 0146).
+    needs: [decide, ui-tests]
+    if: needs.decide.outputs.release == 'true' && vars.TESTFLIGHT_READY == 'true'
     # The Xcode 27 image, as CI's test-ios job uses. .xcode-version picks the Xcode release on it.
     runs-on: xcode-27
     environment: testflight

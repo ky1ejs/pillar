@@ -94,6 +94,8 @@ scripts/check-ios-warnings|ios
 scripts/test-scripts|
 scripts/ci-tested|
 scripts/test-ci-tested|
+scripts/testflight-decide|
+scripts/test-testflight-decide|
 scripts/test-ci-changed|
 scripts/test-label-pr|
 scripts/test-testflight|

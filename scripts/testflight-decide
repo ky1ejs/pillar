@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Decides whether this run of the TestFlight workflow releases: runs the UI suite, then uploads (decision 0146). The
+# workflow's `decide` job runs it first, inside the workflow's concurrency group, so a release that finished a moment
+# ago is already recorded; the `runner`, `ui-tests` and `upload` jobs run only on its answer.
+#
+#   scripts/testflight-decide
+#
+# It prints `release=true` or `release=false`, and appends the same line to GITHUB_OUTPUT when that is set. Each
+# answer comes with a ::notice::, ::warning:: or ::error:: line saying why, which GitHub shows on the run.
+#
+# A release is the UI suite and then the upload. The last upload is the newest deployment GitHub recorded for the
+# testflight environment on main that has a `success` status: the upload job is the only job that names that
+# environment, GitHub records a deployment each time it starts and sets its status as the job ends, so a `success`
+# is an upload that finished. Its time is that status's, and its commit the deployment's. A failed upload doesn't
+# count, so the push that fixes it releases at once.
+#
+# - A push to main releases when the last upload finished more than an hour ago, or there is none. If GitHub doesn't
+#   answer, or answers something it can't read, it releases, as before this check, with a warning.
+# - The hourly run releases when main's app (APP_PATHS) differs from the last upload's, the last upload is over an
+#   hour old, and no run of this workflow on main since that upload ran `ui-tests` to an end (passed, failed or timed
+#   out) on a commit with main's app: a red release, an upload that failed, or a release while uploads were off,
+#   waits for the next push or a run by hand, rather than running the UI suite again every hour. Anything it can't
+#   read or trust releases nothing and exits 1, so the run shows red and GitHub mails it: it never ships an
+#   unchanged main, and never stops shipping without saying so.
+# - The monthly run and a run by hand on main release at once, and read nothing.
+# - A run on any other branch releases nothing, as before (decision 0139).
+#
+# Environment: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA, GITHUB_REPOSITORY and GH_TOKEN, as GitHub sets them (the
+# token needs deployments: read and actions: read); TESTFLIGHT_SCHEDULE, the cron of a scheduled run
+# (github.event.schedule); TESTFLIGHT_NOW, the time in seconds since 1970, for the tests. The hourly run diffs in the
+# git repository of the current directory, which needs the history back to the last upload.
+#
+# Runs under the bash 3.2 that macOS ships. Needs git, gh and jq.
+set -euo pipefail
+
+# The workflow's two crons. scripts/test-testflight-decide checks they are testflight.yml's.
+MONTHLY_CRON="23 9 1 * *"
+HOURLY_CRON="17 * * * *"
+# What a release ships: the paths a push to main starts the workflow for.
+APP_PATHS="ios .xcode-version"
+HOUR=3600
+WORKFLOW=testflight.yml
+ENVIRONMENT=testflight
+# How many of the newest deployments, and runs, to read.
+MAX_DEPLOYMENTS=20
+MAX_RUNS=30
+
+answer() {
+  echo "release=$1"
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "release=$1" >>"$GITHUB_OUTPUT"; fi
+}
+release() { echo "::notice title=TestFlight releases::$1"; answer true; exit 0; }
+hold() { echo "::notice title=TestFlight holds::$1"; answer false; exit 0; }
+hold_warning() { echo "::warning title=TestFlight holds::$1"; answer false; exit 0; }
+# A read that failed: a push releases anyway, the hourly run releases nothing and fails.
+unread() {
+  if [ "$mode" = push ]; then
+    echo "::warning title=TestFlight releases unchecked::$1, so this push releases, as it did before the hourly limit."
+    answer true
+    exit 0
+  fi
+  echo "::error title=TestFlight holds::$1, so the hourly run releases nothing. A push to main that changes the app, or a run by hand on main, releases."
+  answer false
+  exit 1
+}
+
+at() { jq -nr --argjson t "$1" '$t | todate'; }
+now=${TESTFLIGHT_NOW:-$(date -u +%s)}
+case "$now" in *[!0-9]* | "") now=$(date -u +%s) ;; esac
+
+event=${GITHUB_EVENT_NAME:-}
+mode=""
+if [ "${GITHUB_REF:-}" != refs/heads/main ]; then
+  echo "::notice title=TestFlight holds::A run on ${GITHUB_REF:-no ref} runs neither the UI suite nor the upload: only main releases."
+  answer false
+  exit 0
+fi
+case "$event" in
+  workflow_dispatch) release "A run by hand on main releases at once, whatever the hour." ;;
+  push) mode=push ;;
+  schedule)
+    case "${TESTFLIGHT_SCHEDULE:-}" in
+      "$MONTHLY_CRON") release "The monthly run releases, so TestFlight always holds a build younger than its 90-day limit." ;;
+      "$HOURLY_CRON") mode=hourly ;;
+      *)
+        echo "::error title=TestFlight holds::The schedule '${TESTFLIGHT_SCHEDULE:-}' is neither the monthly cron '$MONTHLY_CRON' nor the hourly '$HOURLY_CRON' in scripts/testflight-decide."
+        answer false
+        exit 1 ;;
+    esac ;;
+  *)
+    echo "::error title=TestFlight holds::The event '$event' is none the workflow is started by."
+    answer false
+    exit 1 ;;
+esac
+
+# An owner and a name, of the characters GitHub allows in them: it goes into the paths asked of GitHub's API.
+repo=${GITHUB_REPOSITORY:-}
+case "$repo" in
+  *[!A-Za-z0-9._/-]* | */*/* | /* | */ | "") unread "GITHUB_REPOSITORY doesn't name a repository" ;;
+  */*) ;;
+  *) unread "GITHUB_REPOSITORY doesn't name a repository" ;;
+esac
+for tool in gh jq; do
+  command -v "$tool" >/dev/null || unread "$tool isn't on PATH"
+done
+is_sha() { case "$1" in *[!0-9a-f]* | "") return 1 ;; esac; [ "${#1}" = 40 ]; }
+
+# --- the last successful upload ----------------------------------------------------------------------------------------
+
+# The newest deployments first, as "<id> <commit>" lines.
+deployments=$(gh api -X GET "repos/$repo/deployments" -f "environment=$ENVIRONMENT" -f ref=main \
+    -f "per_page=$MAX_DEPLOYMENTS" 2>/dev/null |
+  jq -r 'sort_by(-.id) | .[] | "\(.id) \(.sha)"' 2>/dev/null) || unread "GitHub didn't list the $ENVIRONMENT deployments"
+
+upload_id="" upload_sha="" upload_time=""
+while read -r id sha; do
+  [ -n "$id" ] || continue
+  case "$id" in *[!0-9]*) unread "GitHub listed a deployment with the id '$id'" ;; esac
+  # The time of its success, if it has one; GitHub may since have added an `inactive` status on top.
+  success=$(gh api -X GET "repos/$repo/deployments/$id/statuses" -f per_page=100 2>/dev/null |
+    jq -r '[.[] | select(.state == "success") | .created_at | fromdateiso8601] | max // empty' 2>/dev/null) ||
+    unread "GitHub didn't list the statuses of deployment $id, or gave one with no time it could read"
+  [ -n "$success" ] || continue
+  is_sha "$sha" || unread "deployment $id names '$sha', which is not a commit"
+  [ "$success" -le "$now" ] || unread "deployment $id succeeded at $(at "$success"), after now ($(at "$now"))"
+  upload_id=$id upload_sha=$sha upload_time=$success
+  break
+done <<<"$deployments"
+
+if [ -n "$upload_id" ]; then
+  age=$((now - upload_time))
+  short=${upload_sha:0:7}
+  upload="the last upload, of $short at $(at "$upload_time") (deployment $upload_id)"
+  next="$(at $((upload_time + HOUR)))"
+fi
+
+# --- a push --------------------------------------------------------------------------------------------------------
+
+if [ "$mode" = push ]; then
+  [ -n "$upload_id" ] || release "No upload from main has succeeded yet, among the newest $MAX_DEPLOYMENTS deployments."
+  [ "$age" -le "$HOUR" ] || release "This push releases: $upload finished $((age / 60)) minutes ago, over an hour."
+  hold "This push is held: $upload finished $((age / 60)) minutes ago, under an hour. A release may run from $next: the first hourly run after then ships what main holds."
+fi
+
+# --- the hourly run --------------------------------------------------------------------------------------------------
+
+head=$(git rev-parse --verify --quiet "${GITHUB_SHA:-}^{commit}" 2>/dev/null) ||
+  unread "main's commit ${GITHUB_SHA:-} is not in this clone"
+
+# shellcheck disable=SC2086 # one path a word
+if [ -n "$upload_id" ]; then
+  git cat-file -e "$upload_sha^{commit}" 2>/dev/null ||
+    unread "the commit of $upload is not in this clone, so it can't tell whether main's app changed since"
+  git diff --quiet "$upload_sha" "$head" -- $APP_PATHS && rc=0 || rc=$?
+  case "$rc" in
+    0) hold "Nothing waits: main's app ($APP_PATHS) at ${head:0:7} is what $upload shipped." ;;
+    1) ;;
+    *) unread "git diff between $short and ${head:0:7} failed with status $rc" ;;
+  esac
+  [ "$age" -gt "$HOUR" ] ||
+    hold "A change waits, but $upload finished $((age / 60)) minutes ago, under an hour. The first hourly run from $next ships it."
+  waiting="main's app at ${head:0:7} differs from $upload, $((age / 60)) minutes ago"
+  since=(-f "created=>=$(at "$upload_time")")
+else
+  waiting="no upload from main has succeeded yet, among the newest $MAX_DEPLOYMENTS deployments"
+  since=()
+fi
+
+# Runs of this workflow on main since that upload, newest first, as "<run> <commit>" lines. Only a run with main's
+# app counts, and only once its ui-tests job ended passed, failed or timed out.
+runs=$(gh api -X GET "repos/$repo/actions/workflows/$WORKFLOW/runs" -f branch=main -f status=completed \
+    -f "per_page=$MAX_RUNS" ${since[@]+"${since[@]}"} 2>/dev/null |
+  jq -r '.workflow_runs[] | "\(.id) \(.head_sha)"' 2>/dev/null) || unread "GitHub didn't list this workflow's runs on main"
+while read -r id sha; do
+  [ -n "$id" ] || continue
+  case "$id" in *[!0-9]*) continue ;; esac
+  is_sha "$sha" || continue
+  git cat-file -e "$sha^{commit}" 2>/dev/null || continue
+  # shellcheck disable=SC2086 # one path a word
+  git diff --quiet "$sha" "$head" -- $APP_PATHS 2>/dev/null || continue
+  ended=$(gh api -X GET "repos/$repo/actions/runs/$id/jobs" -f filter=latest -f per_page=100 2>/dev/null |
+    jq -r '[.jobs[] | select(.name == "ui-tests") | .conclusion // "none"] | first // "none"' 2>/dev/null) ||
+    unread "GitHub didn't list the jobs of run $id"
+  case "$ended" in
+    success | failure | timed_out)
+      hold_warning "Main's app at ${head:0:7} already ran the UI suite since the last upload: ui-tests ended $ended in run $id, on ${sha:0:7}. The hourly run doesn't run it again; a push to main that changes the app, or a run by hand on main, releases." ;;
+  esac
+done <<<"$runs"
+
+release "The hourly run releases: $waiting, and no run since has run the UI suite on this app."
