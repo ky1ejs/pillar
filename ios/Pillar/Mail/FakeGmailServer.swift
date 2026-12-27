@@ -27,8 +27,8 @@ import Synchronization
 ///   compose bar's truncation.
 /// - `recipients`: as `fixture`, plus three inbox threads from people compose's recipient suggestions find by "may":
 ///   two named Maya Chen, at `maya@example.com` and `mchen@studio.example.com`, and May Patel at `may@example.com`.
-/// - `company-subdomain`: as `fixture`, plus verified mail from a company's subdomain, `news.fernway.example`. Only its
-///   main domain has an icon in the fake-data mode (decision 0109).
+/// - `company-subdomain`: as `fixture`, plus verified mail from two of a company's subdomains, `news.fernway.example` and
+///   `orders.fernway.example`. Only their main domain has an icon in the fake-data mode (decision 0131).
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
@@ -359,6 +359,11 @@ final class FakeGmailServer: Sendable {
         to: "Sam Tester <sam@example.com>", subject: "Your boots are on their way", labels: ["INBOX"],
         plain: "Your walking boots left our workshop this morning. They should reach you on Tuesday.",
         authenticationResults: "mx.google.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=news.fernway.example")
+    private static let otherSubdomainMail = Mail(
+        id: "m-fernway-2", thread: "t-fernway-orders", minutesAgo: 70, from: "Fernway Orders <orders@orders.fernway.example>",
+        to: "Sam Tester <sam@example.com>", subject: "We have your order", labels: ["INBOX"],
+        plain: "Thank you for your order. We will write again when it leaves our workshop.",
+        authenticationResults: "mx.google.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=orders.fernway.example")
 
     /// Enough plain-text mail to flick the inbox without hitting either end.
     private static let scrollingMailbox: [Mail] = (1...60).map { number in
@@ -393,7 +398,7 @@ final class FakeGmailServer: Sendable {
         case .fixture, .inheritedSenderName, .longAddress, .held, .historyFailureHeld, .snoozeMutationHeld: return Self.mailbox + sentMail
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .recipients: return Self.mailbox + Self.recipientMail + sentMail
-        case .companySubdomain: return Self.mailbox + [Self.subdomainMail] + sentMail
+        case .companySubdomain: return Self.mailbox + [Self.subdomainMail, Self.otherSubdomainMail] + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }

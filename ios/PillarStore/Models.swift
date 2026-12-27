@@ -50,11 +50,13 @@ public struct MessageWithoutVerdict: Sendable {
     let internalDate: Int64
 }
 
-/// What a host answered when asked for its icon (decision 0106), or what the walk up from a sender's domain found
-/// (decision 0109). Kept until sign-out, so each host is asked once.
+/// What a host answered when asked for its icon (decision 0106), or what the walk for a sender's domain found
+/// (decisions 0109 and 0131). Kept until sign-out, so each host is asked once.
 public enum DomainIconResult: String, Sendable {
     case icon
     case noIcon
+    /// DNS didn't find the host. No answer: it is asked again after a day.
+    case notFound
 }
 
 /// Whether a host may be asked for its icon now, from `MailStore.claimIconHost`.
@@ -63,6 +65,8 @@ public enum IconHostClaim: Equatable, Sendable {
     case claimed
     /// It has answered already.
     case answered(DomainIconResult)
+    /// No: DNS didn't find it within the last day.
+    case notFound
     /// No: it was asked within the last day and gave no answer, or the walk's own claim is gone, as after sign-out.
     case refused
 }

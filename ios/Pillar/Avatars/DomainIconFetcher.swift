@@ -3,7 +3,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// Asks a company's own site for its icon (decision 0106): two well-known paths at one host, never a page.
-/// `hosts(for:)` says which hosts stand for a sender's domain, and in what order (decision 0109). The requests are those of a mail's images (`RemoteImageFetcher`, decision 0069), with no cookie, credential or
+/// `hosts(for:)` says which hosts stand for a sender's domain, and in what order (decisions 0109 and 0131). The requests are those of a mail's images (`RemoteImageFetcher`, decision 0069), with no cookie, credential or
 /// `Referer` and a `User-Agent` that doesn't name the app, under tighter limits. The transport is `URLSession` in the
 /// app, and a fake in tests and the fake-data mode.
 struct DomainIconFetcher: Sendable {
@@ -45,14 +45,15 @@ struct DomainIconFetcher: Sendable {
         case failed
     }
 
-    /// The hosts to ask for the icon of mail from `domain`, as `EmailAddress.domain` gives it, in order: the domain
-    /// itself, then each parent up to the company's main domain, or the top `levelLimit` of them. A tracker's host is
-    /// left out. Empty for a suffix many owners share, and for anything that isn't a public host name. The first call
-    /// reads the Public Suffix List, so call it off the main thread.
+    /// The hosts to ask for the icon of mail from `domain`, as `EmailAddress.domain` gives it, in order (decision 0131):
+    /// the company's main domain, then the domain itself and each parent below the main domain, or the top `levelLimit`
+    /// of them all. A tracker's host is left out. Empty for a suffix many owners share, and for anything that isn't a
+    /// public host name. The first call reads the Public Suffix List, so call it off the main thread.
     func hosts(for domain: String) -> [String] {
-        guard PublicSuffixList.ascii(domain) == domain, let main = suffixes()?.mainDomain(of: domain) else { return [] }
+        guard PublicSuffixList.ascii(domain) == domain, let main = suffixes()?.mainDomain(of: domain), mayAsk(main)
+        else { return [] }
         let labels = domain.split(separator: "."), top = main.split(separator: ".").count
-        return (top..<top + Self.levelLimit).reversed().filter { $0 <= labels.count }
+        return [main] + (top + 1..<top + Self.levelLimit).reversed().filter { $0 <= labels.count }
             .map { labels.suffix($0).joined(separator: ".") }.filter(mayAsk)
     }
 
