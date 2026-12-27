@@ -18,7 +18,7 @@ No existing client gets Kyle's six wants right at once, so build one for him alo
   4. Sending from his personal Gmail address, "picked up from Gmail automatically".
   5. "The basics done well."
   6. Speed and offline: "one of the things to get really right".
-- **Not in the first version** (Kyle's list): "other providers, multiple accounts, AI summaries, send later, unified inbox, a Mac app".
+- **Not in the first version** (Kyle's list): "other providers, multiple accounts, AI summaries, send later, unified inbox, a Mac app". A Mac app was added later, on 2026-12-27, by Kyle's choice at the intake of goal PILLAR-261: see decision [0125](docs/decisions/0125-a-native-mac-app-joins-pillar-on-shared-modules.md).
 
 ## Approach
 
