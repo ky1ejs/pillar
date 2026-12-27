@@ -1191,9 +1191,16 @@ final class ComposeTests: XCTestCase {
                                                states: Set<String>, reason: String)] = [
         (.elementDetection, "", "Potentially inaccessible text", ["find-a-recipient-light", "find-a-recipient-dark"],
          "The recipient rows' names (To, Cc, Bcc) are hidden from VoiceOver, which reads each as its field's label"),
-        (.contrast, "may", "Contrast failed", ["find-a-recipient-dark"],
-         "The typed \"may\" is Theme.textPrimary on Theme.background, 16.5:1 in dark. The audit can sample the "
-             + "blinking caret over its \"y\", the dark accent at 1.9:1 against the text, as a failed attempt showed"),
+        (.contrast, "may", "Contrast failed", ["find-a-recipient-light", "find-a-recipient-dark"],
+         "The typed \"may\" is Theme.textPrimary on Theme.background, 15.8:1 in light and 16.5:1 in dark. The audit "
+             + "can sample the blinking caret over its \"y\", the accent at 3.0:1 against the text in light and 1.9:1 "
+             + "in dark, as a failed attempt showed"),
+        (.contrast, "Photos", "Contrast failed", ["find-a-recipient-light", "find-a-recipient-dark"],
+         "The attachment bar isn't in this state: it shows only once the keyboard is down, and slides in at the "
+             + "sheet's bottom when the audit takes the cursor out of To, so the audit can sample it part way. "
+             + "Settled, its accent on Theme.background is 5.3:1 in light, and the Write states' audits pass it"),
+        (.contrast, "Files", "Contrast failed", ["find-a-recipient-light", "find-a-recipient-dark"],
+         "As Photos, beside it in the attachment bar"),
     ]
 
     /// The issues excepted only when the audit names no element at all (`issue.element` is nil), in the Write states.
