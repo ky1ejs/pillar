@@ -376,6 +376,11 @@ struct RecipientChipTests {
                 .contentShape(RoundedRectangle(cornerRadius: 12))
         }.buttonStyle(.plain).redactedMail(), width: width)
         #expect(chip == reference)
+        // Without letter breaks (a name, or a label that isn't the chip's text), `shown(_:)` still breaks after the
+        // `.`: at that width the text draws as `mchen@studio.` over `example.com`, not `mchen@studio.exam-`.
+        let probeWidth = probe.size.width + 2
+        let shown = try image(Text(RecipientChipField<EmptyView>.shown(address)), width: probeWidth)
+        #expect(shown == (try image(Text("mchen@studio.\nexample.com"), width: probeWidth)))
     }
 
     /// At Accessibility 5 a part too long for one line breaks between letters with no hyphen: the chip draws as
