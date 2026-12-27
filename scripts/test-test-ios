@@ -93,6 +93,8 @@ case "$*" in
   "simctl delete"*) echo "$*" >>"$CALLS" ;;
   # The look for clones the UI tests left, which finds none.
   "simctl --set testing list devices -j") echo "simctl --set testing list" >>"$CALLS"; echo '{"devices": {}}' ;;
+  # The app's paste grant (PILLAR-209), recorded whole so a test can pin its simulator, service and app.
+  "simctl privacy"*) echo "$*" >>"$CALLS" ;;
   "simctl bootstatus"*)
     echo "simctl bootstatus" >>"$CALLS"
     # With $FAKE/boot saying fail, the boot fails once the background Release build is under way.
@@ -219,6 +221,12 @@ grep -qxF 'check-ios-launch --build --generated FAKE-HASH' "$CALLS" \
   || fail "the launch came before the background Release build: $(cat "$CALLS")"
 [ "$(line_of 'check-ios-launch --inputs')" -lt "$(line_of generate-ios-project)" ] \
   || fail "the launch check's inputs weren't hashed before the project was generated: $(cat "$CALLS")"
+[ "$(grep -c '^simctl privacy' "$CALLS")" = 1 ] \
+  || fail "a passing run didn't grant exactly one privacy permission: $(cat "$CALLS")"
+grep -qxF 'simctl privacy SIM-UDID grant pasteboard dev.kylejs.pillar' "$CALLS" \
+  || fail "the paste grant wasn't for the run's simulator and the app alone: $(cat "$CALLS")"
+[ "$(line_of 'simctl bootstatus')" -lt "$(line_of 'simctl privacy SIM-UDID grant pasteboard dev.kylejs.pillar')" ] \
+  || fail "the paste grant came before the simulator booted: $(cat "$CALLS")"
 pass "a passing run hashes the inputs, generates, builds the Release build in the background, then launches it, exits 0 and deletes the simulator"
 
 check_call=$(grep -n '^check-ios-warnings ' "$CALLS" | tail -1)

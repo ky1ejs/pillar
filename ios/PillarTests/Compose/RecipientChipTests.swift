@@ -350,16 +350,32 @@ struct RecipientChipTests {
         try render(ComposeView(model: model, onClose: {}).environment(\.dynamicTypeSize, size))
     }
 
-    /// A wrapped address breaks after a `.`, with no hyphen added: at a width that fits `mchen@studio.exam-`, its chip
-    /// text draws as `mchen@studio.` over `example.com`.
+    /// A wrapped address shows no hyphen it doesn't have: at a width that fits `mchen@studio.exam-`, the chip draws
+    /// `mchen@studio.exam` over `ple.com` (at an accessibility size an address chip breaks between letters). This
+    /// renders the chip itself, so it fails if `chipView` shows its label without `shown(_:)`, where the text system
+    /// adds a hyphen at the break.
     @Test func aWrappedAddressShowsNoHyphenItDoesntHave() throws {
-        func image(_ text: String, width: CGFloat? = nil) throws -> UIImage {
-            try #require(ImageRenderer(content: Text(text).frame(width: width, alignment: .leading)
-                .environment(\.dynamicTypeSize, .accessibility3)).uiImage)
+        let address = "mchen@studio.example.com"
+        func image(_ view: some View, width: CGFloat) throws -> Data {
+            try #require(ImageRenderer(content: view.frame(width: width, height: 200, alignment: .topLeading)
+                .environment(\.dynamicTypeSize, .accessibility3)).uiImage?.pngData())
         }
-        let width = try image("mchen@studio.exam-").size.width + 2
-        let shown = try image(RecipientChipField<EmptyView>.shown("mchen@studio.example.com"), width: width)
-        #expect(shown.pngData() == (try image("mchen@studio.\nexample.com", width: width)).pngData())
+        let probe = try #require(ImageRenderer(content: Text("mchen@studio.exam-").fixedSize()
+            .environment(\.dynamicTypeSize, .accessibility3)).uiImage)
+        // The chip's text area is the probe's width plus a little; its padding adds 16.
+        let width = probe.size.width + 2 + 16
+        let model = try model()
+        model.setEntry(.to, "\(address), ")
+        #expect(chips(model) == [address])
+        let chip = try image(
+            RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() }, width: width)
+        let reference = try image(Button {} label: {
+            Text("mchen@\u{200B}studio.\u{200B}exam\nple.com").foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
+                .contentShape(RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain).redactedMail(), width: width)
+        #expect(chip == reference)
     }
 
     /// At Accessibility 5 a part too long for one line breaks between letters with no hyphen: the chip draws as
