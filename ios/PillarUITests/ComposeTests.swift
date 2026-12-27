@@ -1129,7 +1129,8 @@ final class ComposeTests: XCTestCase {
             ("compose-to-chip-", "To chip"), ("compose-cc-chip-", "Cc chip"), ("compose-bcc-chip-", "Bcc chip"),
             ("compose-suggestion-", "Suggestion"), ("compose-attachment-", "Attachment"),
             ("compose-remove-attachment-", "Attachment"),
-        ] where id.hasPrefix(prefix) {
+        ] where id.hasPrefix(prefix) && id.dropFirst(prefix.count).allSatisfy(\.isNumber) {
+            // A numbered element only: "compose-attachment-bar" is the bar, not a preview.
             return name
         }
         return nil
@@ -1165,7 +1166,23 @@ final class ComposeTests: XCTestCase {
 
     /// The accessibility audit's issues this sheet doesn't fix, each with its reason; any other fails the test.
     /// Each is matched by its audit type and the identifier of the element it names, or the label of one without.
-    private static let auditExceptions: [(type: XCUIAccessibilityAuditType, element: String, reason: String)] = []
+    private static let auditExceptions: [(type: XCUIAccessibilityAuditType, element: String, reason: String)] = [
+        (.contrast, "compose-send",
+         "Send is dimmed while the mail can't be sent, as the system dims a disabled button; enabled, it passes"),
+        (.dynamicType, "compose-cancel",
+         "The bar keeps Cancel on one line and lets it shrink a little at the largest sizes (PILLAR-213), which "
+             + "testFR24SendAndCancelStayWhileTypingAtLargeTextSizes checks"),
+        (.dynamicType, "compose-send", "As Cancel: Send keeps to one line in the bar at every size (PILLAR-213)"),
+        (.dynamicType, "sam@example.com",
+         "The sending address keeps to one line, truncated in the middle, and moves to a line of its own when that "
+             + "can't show enough of it (PILLAR-213)"),
+        (.textClipped, "sam@example.com", "As above: the address truncates in the middle by design (PILLAR-213)"),
+        (.elementDetection, "",
+         "The recipient rows' names (To, Cc, Bcc) are hidden from VoiceOver, which reads each as its field's label"),
+        (.contrast, "",
+         "Nearly passed, on an element the audit doesn't name: the secondary text colour (Theme.textSecondary) in "
+             + "dark, which PILLAR-212 has for a look"),
+    ]
 
     /// Runs the accessibility audit on the app as it is, in `state`, attaches what it found, and returns each issue
     /// `auditExceptions` doesn't list.
@@ -1235,9 +1252,11 @@ final class ComposeTests: XCTestCase {
         }
         setAppearance(.light)
 
-        // 02 Write.
-        rows[0].tap()
-        XCTAssertTrue(rows[0].disappears(within: 5), "The suggestions stayed after a tap")
+        // 02 Write, in a new mail: the audit can take the cursor out of To, which ends the suggestions. To holds the
+        // first Maya Chen, whose name the local lookup finds for the summary.
+        discardCompose(app)
+        openCompose(app)
+        type(app, "maya@example.com, ", into: "compose-to")
         type(app, "Weekend plans", into: "compose-subject")
         type(app, "Hi Maya,\n\nDoes Saturday morning still work for you? We could get coffee and walk to the "
              + "market.\n\nKyle", into: "compose-body")

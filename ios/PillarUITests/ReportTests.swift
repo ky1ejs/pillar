@@ -149,9 +149,9 @@ extension ReportTests {
         let regions = (black + shown).map { id in
             let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
             XCTAssertTrue(element.exists, "No \(id) on screen")
-            // On screen, as much of it as is: an image's preview reads as wide as its filled thumbnail, which the
-            // preview clips (PILLAR-212 has it).
-            let frame = element.frame.intersection(screen)
+            // Within the sheet's margins, as much of it as is: an image's preview reads as wide as its filled
+            // thumbnail, which the preview clips (PILLAR-212 has it).
+            let frame = element.frame.intersection(screen.insetBy(dx: 16, dy: 0))
             XCTAssertFalse(frame.isEmpty, "\(id) isn't on screen: \(element.frame)")
             return (id, frame)
         }
