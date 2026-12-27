@@ -15,7 +15,7 @@
 - XCTest rounds an allowance up to the next whole minute (Apple's documentation of `executionTimeAllowance`), so the limit is a whole number of minutes. The maximum is set to the same, so no test can raise its own.
 - The slowest UI test's median in `docs/ui-tests-audit.md` is 61.7 s (`ComposeTests.testFR24SendAndCancelStayWhileTypingAtLargeTextSizes`); 600 s is about ten times that.
 - On the Mac Studio's host on 2026-12-27, every UI test spent about 122 s after its `Tear Down` before XCTest reported it (below), and the slowest that passed took 213 s (`AvatarTests.testEverySenderShowsTheirPictureAndOnlyAnOpenedCompanyIsAsked`; 192 s in another session's run); 600 s is nearly three times that.
-- 0101 found three test runs that stalled for 252 to 491 s and still passed. 600 s lets such a test pass.
+- 0101 found three test runs that stalled for 252 to 491 s and still passed, in CI (`InboxTests.testASecondSwipeCanStayHeldWhileTheFirstRowIsRemoved` and `testAnimatedSwipesCloseTheGapInBothDirections`, pull request #180). Neither 0101 nor #180 says whether 491 s was the stall alone or the whole test; those tests' medians are 11.4 and 11.6 s, so the test took at most about 503 s, and 600 s lets it pass. The same stall with the 122 s tear-down wait on top, about 625 s, would go over and fail the run.
 - **xcodebuild gave a test that went over no retry.** In a real run with one test made to sleep 420 s against a 300 s limit, XCTest logged `exceeded execution time allowance of 5 minutes` at the limit, restarted the test runner ("Restarting after unexpected exit, crash, or test timeout"), and started the next test 124 s after the limit; the run ended `Failing tests: SignInTests.testFailedSignInShowsTheError()` with no second iteration, though the run had `-retry-tests-on-failure -test-iterations 2`. So a limit that a slow but working test can reach fails the run outright, and the limit sits above the longest stall seen in a passing test rather than near the slowest median.
 - What a hang costs now: the limit plus about two minutes, against the rest of the 45-minute job, where before it held the job to its end.
 
@@ -28,4 +28,4 @@
 - Reading the progress from the result bundle while the tests run, or from `ios/build/xcodebuild.log` with `tail -f`: a second reader of a file that has to be told when to stop, where the pipeline's reader ends with xcodebuild.
 - Making the script stop itself before CI's limit: out of the task's scope.
 
-**Reopen if.** (proposed) A UI test needs longer than 600 s; xcodebuild starts retrying a test that went over, which would allow a lower limit; or the cause of the tear-down wait is found.
+**Reopen if.** (proposed) A UI test needs longer than 600 s, as one would that stalls as 0101's did while the tear-down wait happens too; xcodebuild starts retrying a test that went over, which would allow a lower limit; or the cause of the tear-down wait is found.
