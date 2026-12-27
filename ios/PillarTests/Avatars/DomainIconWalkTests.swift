@@ -10,7 +10,7 @@ import UIKit
 /// The walk up from a sender's subdomain to the company's main domain until a host has an icon (decision 0109), on
 /// made-up sites.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct DomainIconWalkTests {
     /// What a made-up host does when asked for either path.
     enum Site: Sendable {
@@ -52,6 +52,14 @@ struct DomainIconWalkTests {
                 }
             }
             icons = make(suffixes: suffixes)
+            Self.current = self
+        }
+
+        /// The running test's, for `wait` and `settle`.
+        static var current: Fixture?
+        /// The domains whose walk hasn't ended. An open of one asks nothing.
+        var walking: [String]? {
+            (Mirror(reflecting: icons!).descendant("walks") as? [String: Task<Void, Never>])?.keys.sorted()
         }
 
         /// The icons as another launch would make them, on the same store, folder and sites.
@@ -100,16 +108,25 @@ struct DomainIconWalkTests {
             }
         }
 
-        func remove() { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        func remove() { Self.current = nil; try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
     }
 
-    private func wait(_ what: Comment, until condition: () throws -> Bool) async throws {
-        for _ in 0..<500 where try !condition() { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(try condition(), what)
+    /// Up to 20 seconds, within the suite's minute: only a failure takes that long. It says what happened in an issue of
+    /// its own, whose text CI's log prints with the test's name, as an attachment (`scripts/test-ios`).
+    private func wait(_ what: @autoclosure () -> String, until condition: () throws -> Bool) async throws {
+        for _ in 0..<2_000 where try !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        if try condition() { return }
+        let state = try Fixture.current.map {
+            "hosts \($0.hosts.withLock { $0 }), asked \($0.sites.urls), results \(try $0.results), walking \($0.walking ?? [])"
+        }
+        Issue.record("\(what()): \(state ?? "")")
     }
 
-    /// Long enough for a walk of made-up sites to end, or for a request that shouldn't happen to have happened.
-    private func settle() async throws { try await Task.sleep(for: .milliseconds(300)) }
+    /// Until every walk has ended, then long enough for a request that shouldn't happen to have happened.
+    private func settle() async throws {
+        if let fixture = Fixture.current { try await wait("A walk didn't end") { fixture.walking == [] } }
+        try await Task.sleep(for: .milliseconds(300))
+    }
 
     private static func hosts(for domain: String, trackers: [String] = []) -> [String] {
         DomainIconFetcher(transport: RecordingSites { _ in .missing }, trackers: TrackerHosts(trackers)).hosts(for: domain)
@@ -375,7 +392,7 @@ struct DomainIconWalkTests {
             headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@shop.example")), dmarcVerdict: .pass)]))
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
         let expected = if case .icon = favicon { "icon" } else { "noIcon" }
-        try await wait("Not settled") {
+        try await wait("Not settled, favicon \(favicon), asked \(sites.urls)") {
             try store.reader.read { try String.fetchOne($0, sql: "SELECT iconResult FROM openedDomain") } == expected
         }
         #expect(sites.urls == [
@@ -459,6 +476,7 @@ struct DomainIconWalkTests {
         try await wait("Not both asked") {
             try fixture.found("mail.shop.example") == "icon shop.example" && fixture.results["late.example"] == "-"
         }
+        try await settle()
         let count = fixture.sites.requests.count
         fixture.hosts.withLock { $0["late.example"] = .icon }
         fixture.clock.withLock { $0 += 48 * 3_600 }
@@ -523,7 +541,7 @@ struct DomainIconWalkTests {
             try fixture.sites.requests.count == 5
                 && fixture.results == ["a.shop.example": "noIcon", "b.shop.example": "noIcon", "shop.example": "-"]
         }
-        try await settle()
+        try await Task.sleep(for: .milliseconds(300))
         let asked = [
             "https://a.shop.example/apple-touch-icon.png", "https://a.shop.example/favicon.ico",
             "https://b.shop.example/apple-touch-icon.png", "https://b.shop.example/favicon.ico",
