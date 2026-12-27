@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 /// `hosts(for:)` says which hosts stand for a sender's domain, and in what order (decisions 0109 and 0131). The requests are those of a mail's images (`RemoteImageFetcher`, decision 0069), with no cookie, credential or
 /// `Referer` and a `User-Agent` that doesn't name the app, under tighter limits. The transport is `URLSession` in the
 /// app, and a fake in tests and the fake-data mode.
+///
+/// It also fetches the logo file a company's record names (decision 0135), with the same requests and redirect rule.
 struct DomainIconFetcher: Sendable {
     /// The longest one request may take, start to end.
     static let timeLimit: TimeInterval = 10
@@ -18,20 +20,31 @@ struct DomainIconFetcher: Sendable {
     private static let paths = ["/apple-touch-icon.png", "/favicon.ico"]
 
     /// The app's own, which hands redirects back for `redirect(_:from:mainDomain:)` to judge.
-    static let live = DomainIconFetcher(transport: RemoteImageFetcher.SessionTransport(
-        configuration: RemoteImageFetcher.configuration(timeLimit: timeLimit), byteLimit: byteLimit,
-        followsRedirects: false))
+    static let live = DomainIconFetcher(
+        transport: sessionTransport(byteLimit: byteLimit),
+        logoTransport: sessionTransport(byteLimit: CompanyLogoFile.byteLimit))
+
+    private static func sessionTransport(byteLimit: Int) -> RemoteImageFetcher.SessionTransport {
+        RemoteImageFetcher.SessionTransport(
+            configuration: RemoteImageFetcher.configuration(timeLimit: timeLimit), byteLimit: byteLimit,
+            followsRedirects: false)
+    }
 
     private let transport: any RemoteImageTransport
+    /// The same for logos, with their smaller limit.
+    private let logoTransport: any RemoteImageTransport
     /// The hosts never asked. With no list, no domain is.
     private let trackers: TrackerHosts?
     /// Gives the list that tells a main domain. With no list, no domain is asked. A function, since the app's list is
     /// read only once a domain is looked up.
     private let suffixes: @Sendable () -> PublicSuffixList?
 
-    init(transport: any RemoteImageTransport, trackers: TrackerHosts? = try? .bundled(),
+    /// Logos are asked for over `transport` too if no `logoTransport` is given.
+    init(transport: any RemoteImageTransport, logoTransport: (any RemoteImageTransport)? = nil,
+         trackers: TrackerHosts? = try? .bundled(),
          suffixes: @escaping @Sendable () -> PublicSuffixList? = { .bundled }) {
         self.transport = transport
+        self.logoTransport = logoTransport ?? transport
         self.trackers = trackers
         self.suffixes = suffixes
     }
@@ -73,7 +86,9 @@ struct DomainIconFetcher: Sendable {
         guard mayAsk(host), let trackers, let mainDomain = suffixes()?.mainDomain(of: host) else { return nil }
         for path in Self.paths {
             guard let url = URL(string: "https://\(host)\(path)") else { continue }
-            if let body = try await body(at: url, mainDomain: mainDomain, trackers: trackers),
+            // At the second path, the host has answered.
+            if let body = try await body(at: url, over: transport, limit: Self.byteLimit, mainDomain: mainDomain,
+                                         answered: path == Self.paths[0] ? [] : [host], trackers: trackers),
                let icon = await DomainIconImage.decoded(from: body) {
                 return icon
             }
@@ -81,12 +96,33 @@ struct DomainIconFetcher: Sendable {
         return nil
     }
 
-    /// The body of a 200 answer from `url`, or from where it redirects to; nil for any other answer.
-    private func body(at url: URL, mainDomain: String, trackers: TrackerHosts) async throws -> Data? {
+    /// Top-level names no public host is under. A logo's URL comes from a record any domain can publish, so it could
+    /// name a device on the phone's own network.
+    private static let localNames: Set = ["arpa", "corp", "home", "internal", "intranet", "lan", "local", "localhost", "private"]
+
+    /// The logo at `url`, which a company's record names, as `CompanyLogoFile` draws it. Nil when it is no logo the app
+    /// can show, and with no request when `url` isn't https at a public host name on the usual port, or its host is a
+    /// tracker's. Throws as `icon(for:)` does.
+    func logo(at url: URL) async throws -> Data? {
+        guard url.scheme?.lowercased() == "https", url.port == nil, url.user == nil, url.password == nil,
+              let host = url.host()?.lowercased(), mayAsk(host), let trackers, let suffixes = suffixes(),
+              host.split(separator: ".").last.map({ Self.localNames.contains(String($0)) }) == false else { return nil }
+        // A storage service's host can be a public suffix itself, with no main domain. It may not redirect.
+        let body = try await body(
+            at: url, over: logoTransport, limit: CompanyLogoFile.byteLimit,
+            mainDomain: suffixes.mainDomain(of: host) ?? host, answered: [], trackers: trackers)
+        guard let body else { return nil }
+        return await DomainIconImage.decoded(from: body) { CompanyLogoFile($0)?.image().flatMap(DomainIconImage.png(of:)) }
+    }
+
+    /// The body of a 200 answer from `url`, or from where it redirects to; nil for any other answer, and for one of more
+    /// than `limit` bytes. `answered` are the hosts that have answered already, so exist.
+    private func body(
+        at url: URL, over transport: any RemoteImageTransport, limit: Int, mainDomain: String,
+        answered: Set<String>, trackers: TrackerHosts
+    ) async throws -> Data? {
         func host(_ url: URL) -> String { url.host()?.lowercased() ?? "" }
-        // The hosts that have answered, so exist. At the second path, the one asked has.
-        var answered: Set<String> = url.path() == Self.paths[0] ? [] : [host(url)]
-        var url = url
+        var url = url, answered = answered
         for redirects in 0...Self.redirectLimit {
             try Task.checkCancellation()
             do {
@@ -95,7 +131,7 @@ struct DomainIconFetcher: Sendable {
                 guard let http = response as? HTTPURLResponse else { return nil }
                 switch http.statusCode {
                 case 200:
-                    return try await read(body, declared: http.expectedContentLength)
+                    return try await read(body, declared: http.expectedContentLength, limit: limit)
                 case 301, 302, 303, 307, 308:
                     guard let next = redirect(http, from: url, mainDomain: mainDomain),
                           RemoteImages.allows(next, trackers: trackers) else { return nil }
@@ -135,11 +171,13 @@ struct DomainIconFetcher: Sendable {
         return nil
     }
 
-    private func read(_ body: AsyncThrowingStream<Data, any Error>, declared: Int64) async throws -> Data? {
-        guard declared <= Self.byteLimit else { return nil }
+    private func read(
+        _ body: AsyncThrowingStream<Data, any Error>, declared: Int64, limit: Int
+    ) async throws -> Data? {
+        guard declared <= limit else { return nil }
         var data = Data()
         for try await chunk in body {
-            guard data.count + chunk.count <= Self.byteLimit else { return nil }
+            guard data.count + chunk.count <= limit else { return nil }
             data.append(chunk)
         }
         // A cancelled stream ends as a finished one does.
@@ -194,6 +232,11 @@ enum DomainIconImage {
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: min(keptSide, file.longerSide),
               ] as CFDictionary) else { return nil }
+        return png(of: image)
+    }
+
+    /// `image` as a PNG file.
+    static func png(of image: CGImage) -> Data? {
         let png = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil)
         else { return nil }

@@ -32,6 +32,8 @@ import Synchronization
 ///   `news.fernway.example` and `orders.fernway.example`, of which only the main domain has an icon in the fake-data mode
 ///   (decision 0131); verified mail from a shared mailbox; and a thread with Maya, a contact with a photo, that the
 ///   account wrote in last.
+/// - `company-logo`: as `fixture`, plus verified mail from `news.tidewell.example`, whose main domain publishes a logo in
+///   the fake-data mode (decision 0135), and mail that says it is from there and failed Gmail's check.
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
 /// - `empty`: a mailbox with nothing in the inbox.
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
@@ -64,6 +66,7 @@ final class FakeGmailServer: Sendable {
         case scrolling
         case recipients
         case avatars
+        case companyLogo = "company-logo"
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
         case arrivingOnResumeHeld = "arriving-on-resume-held"
@@ -383,6 +386,20 @@ final class FakeGmailServer: Sendable {
              plain: "Yes, and I will bring sandwiches."),
     ]
 
+    /// `company-logo` mode's mail: one that Gmail verified, and one that it didn't.
+    private static let logoMail = [
+        Mail(
+            id: "m-tidewell-1", thread: "t-tidewell", minutesAgo: 60, from: "Tidewell Kettles <hello@news.tidewell.example>",
+            to: "Sam Tester <sam@example.com>", subject: "The copper kettle is back", labels: ["INBOX"],
+            plain: "The copper kettle you asked about is in the shop again, in two sizes.",
+            authenticationResults: "mx.google.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=news.tidewell.example"),
+        Mail(
+            id: "m-tidewell-2", thread: "t-tidewell-forged", minutesAgo: 70, from: "Tidewell Prizes <prizes@tidewell.example>",
+            to: "Sam Tester <sam@example.com>", subject: "You have won a kettle", labels: ["INBOX"],
+            plain: "Answer today to claim your prize.",
+            authenticationResults: "mx.google.com; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=tidewell.example"),
+    ]
+
     /// Enough plain-text mail to flick the inbox without hitting either end.
     private static let scrollingMailbox: [Mail] = (1...60).map { number in
         Mail(id: "m-scroll-\(number)", thread: "t-scroll-\(number)", minutesAgo: Double(number),
@@ -417,6 +434,7 @@ final class FakeGmailServer: Sendable {
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .recipients: return Self.mailbox + Self.recipientMail + sentMail
         case .avatars: return Self.mailbox + Self.avatarMail + sentMail
+        case .companyLogo: return Self.mailbox + Self.logoMail + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }

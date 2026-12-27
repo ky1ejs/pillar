@@ -1,0 +1,72 @@
+# 0135. A company's published logo comes before its website's icon, read by a strict SVG reader of the app's own
+
+- **Date:** 2026-12-27
+- **Source:** PILLAR-292 (goal: sender avatars), from Kyle's answer to PILLAR-D115, option A, "Published logos, before opening": "Pillar looks up the published logo, then the website icon, at the main domain of each verified sender in the inbox."
+- **Supersedes** the alternative in [0106](0106-domain-icons-come-once-from-the-senders-own-domain.md) that sets BIMI aside. Adds a step before the lookup of [0131](0131-a-companys-main-domain-is-asked-for-its-icon-first.md). 0106's limits on a request, 0131's order of hosts and [0099](0099-domain-icons-wait-for-an-opened-mail-that-gmail-verified.md)'s rules on who counts as verified stay.
+
+**Context.** Many companies publish a logo for mail apps, through a standard called BIMI: a DNS record at the company's domain names an SVG file. Of 14 well-known companies checked for PILLAR-D115, 9 do, and 3 of those give the app no icon through their website. An SVG file from any host is untrusted input, in a format that can hold scripts, links and other files.
+
+**Not live yet.** The record comes from a source behind the protocol `CompanyLogoRecords`. The live app has none until the DNS lookup is built (PILLAR-293), so it looks for no logo and stores nothing about one. What starts a lookup is unchanged: opening verified mail.
+
+## The lookup
+
+- **First the logo, then the icon.** For a sender's main domain the app reads the record and fetches the file it names. A usable logo settles the main domain: neither its icon paths nor any host below it is asked.
+- **No logo is an answer.** That is no record, a record that names no file, a URL that may not be asked, an answer other than a 200 or a 5xx, or a file the reader refuses. The icon is asked for at once.
+- **Not knowing doesn't hold up the icon.** If the record can't be read or the file's host can't be reached, the icon is asked for now, and the logo again after a day at the earliest. Losing the connection ends the lookup, as in 0106.
+- **Once.** The answer, a logo or none, is kept in the table `companyLogo` until sign-out. A main domain whose icon is already on the phone is still asked for its logo, once.
+
+**The file's URL.** Only https with no port, user or password, at a public host name that is neither on `TrackerHosts.txt` nor under a name on it. An IP address is refused, and so is a name under `.local`, `.internal`, `.home.arpa` and other names for a private network, since any domain's record could otherwise point the app at a device on the phone's own network. The host may belong to anyone, since companies keep logos on services such as CloudFront.
+
+**The request** is 0106's, with the same headers and 10 seconds. At most 128 KiB is read, and a compressed answer is refused. At most 3 redirects are followed, only to a host with the same main domain as the URL the record names. A host that is itself a public suffix, such as `s3.amazonaws.com`, may not redirect.
+
+**What the file's host learns.** That someone at the user's IP address asked for this company's logo at that moment, and what every request carries (0106). It is asked once. It may be a third company, such as Amazon for a file on CloudFront.
+
+## The reader
+
+`CompanyLogoFile` takes what it knows and refuses the whole file for anything else. It never skips a part it doesn't know, since that would show a wrong logo.
+
+| | Taken |
+|---|---|
+| Elements | `svg` as the root only, `title`, `desc`, `defs`, `g`, `rect`, `polygon`, `path` |
+| Attributes on any element | `id`, `class`, `xml:space`, none of them used |
+| On `svg`, `g` and shapes | `fill`: `none`, `#rgb`, `#rrggbb`, `black`, `white`; `fill-rule`: `nonzero`, `evenodd` |
+| On `svg` | `xmlns`, `viewBox`, both needed; `xmlns:xlink`, `version`, `baseProfile`, `x`, `y`, `width`, `height`, none of them used |
+| On shapes | `d`; `points`; `x`, `y`, `width`, `height`, as numbers or in `px` |
+| Path commands | M, L, H, V, C, Q, Z, in both cases |
+
+So a script, a link, an image, a style, an animation, an event handler and every `url(` refuse the file. A drawing with nothing to see on white is no logo either.
+
+**XML.** The system's `XMLParser` reads the elements, but it handles a DOCTYPE and its entities by its own rules. So the app checks the bytes first and gives the parser neither. A DOCTYPE, an entity declaration, a CDATA section, a processing instruction or an encoding other than UTF-8 refuses the file, also where it stands in a comment. An entity nobody declared is an error of the parser's, which refuses the file too.
+
+**Bounds.**
+
+| Bound | Value |
+|---|---|
+| Bytes | 128 KiB |
+| Elements | 2,000 |
+| Nesting | 32 |
+| Numbers in all paths and polygons, each `z` counted as one | 10,000 |
+| Characters in one number | 40 |
+| Distance of a point from the drawing's corner | 100 times the drawing's side |
+| Time | 2 seconds, checked at every element, path command and shape |
+
+The nine logos of PILLAR-D115 are at most 7.9 KB, which can't hold more than about 4,000 numbers.
+
+**Why the app splits curves itself.** The time is checked between shapes, but nothing can stop the system while it fills one. Filled as it stands, one path of 6,000 numbers whose curves cross each other took 25 seconds, and one of 20,000 took 38 seconds even without smoothed edges. Straight lines with no smoothing don't have that cost. So each curve is drawn as 16 lines, on a canvas of 480 by 480 pixels without smoothing, which is then averaged down to 120 by 120.
+
+**Measured cost.** The costliest allowed file found, one path of 10,000 numbers in wide quadratic curves, takes 0.8 seconds and about 12 MB (an optimised build on the Mac Studio, 2026-12-27). An ordinary logo takes about 1 millisecond. One file is read at a time, on the queue icons are decoded on, so a slow one holds up other pictures only.
+
+**What is kept.** The 120 by 120 drawing, written as a PNG in the icons' folder, with 0106's file protection, backup exclusion, guard on late answers and removal at sign-out. No bytes of the file.
+
+**What shows.** Beside a message that passed DMARC, from a sender not at a shared mailbox domain: a contact's photo, then the published logo of the sender's main domain, then the icon as 0131 has it, then initials. The logo fills the circle, on white.
+
+**Alternatives.** A package that draws SVG, or a web view, takes far more of the format than a logo needs, with costs and requests to guard against. Skipping unknown parts shows more logos, some of them wrong. Asking for the icon first and the logo later makes two requests for most companies.
+
+## Limits
+
+- **The certificate is never checked.** A record can name one (`a=`), which says that the company owns the logo. The app neither fetches nor reads it, so a logo is whatever the domain's DNS names. That is the trust a website's icon has. DNS answers aren't authenticated either.
+- **"None" is kept until sign-out.** A company that publishes its first logo later keeps its icon or initials.
+- **Some real logos are refused.** Among the nine, several use smooth curves (S) and one uses arcs (A). Those companies show their website's icon until PILLAR-294 widens the reader.
+- A public host name can lead to an address on the phone's own network. The request still needs a valid certificate for the name.
+
+**Reopen if.** Companies' first logos are missed because "none" was kept, many real logos are refused, or something would treat the logo as proof of who sent a mail.
