@@ -77,6 +77,11 @@ struct PillarApp: App {
         #endif
     }
 
+    #if DEBUG
+    /// Launched with `AppEnvironment.darkAppearanceArgument`: the app draws dark whatever the device's appearance.
+    private static let forcesDark = ProcessInfo.processInfo.arguments.contains(AppEnvironment.darkAppearanceArgument)
+    #endif
+
     /// Off under UI tests, which wait for animations to settle and test none of them.
     private var animatesUI: Bool {
         #if DEBUG
@@ -102,6 +107,10 @@ struct PillarApp: App {
                 // A new sign-in (a UI test's scenario switch) starts the views afresh, and runs its start().
                 .id(session.generation)
                 .environment(\.pillarAnimates, animatesUI)
+                #if DEBUG
+                // Applies to the window, so sheets over the root draw dark too.
+                .preferredColorScheme(Self.forcesDark ? .dark : nil)
+                #endif
                 // Outside the `id` above, so a report being written survives a UI test's scenario switch. Shake and
                 // screenshot open it behind a "Found a bug?" bar; Settings opens it from a button. The
                 // reporter can add photos, which needs no permission, and dictate, which asks for speech recognition

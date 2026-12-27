@@ -1181,6 +1181,10 @@ final class ComposeTests: XCTestCase {
         (.textClipped, "sam@example.com", "As above: the address truncates in the middle by design (PILLAR-213)"),
         (.elementDetection, "",
          "The recipient rows' names (To, Cc, Bcc) are hidden from VoiceOver, which reads each as its field's label"),
+        (.contrast, "compose-invalid-to",
+         "\"Not an address: may\" shows once the audit takes the cursor out of To, so it isn't in the state audited. "
+             + "Theme.error on the background is 5.2:1 in light and 5.5:1 in dark, past WCAG AA's 4.5:1; the audit "
+             + "samples the footnote's thin, anti-aliased strokes"),
         (.contrast, "",
          "Nearly passed, on an element the audit doesn't name: the secondary text colour (Theme.textSecondary) in "
              + "dark, which PILLAR-212 has for a look"),
@@ -1208,29 +1212,36 @@ final class ComposeTests: XCTestCase {
         return failed.map { "\(state): \($0)" }
     }
 
-    /// Sets the simulator's appearance, and waits for the sheet to draw in it.
-    @MainActor
-    private func setAppearance(_ appearance: XCUIDevice.Appearance) {
-        XCUIDevice.shared.appearance = appearance
-        RunLoop.current.run(until: Date().addingTimeInterval(3))
-    }
-
     /// The goal's check 5 (PILLAR-211): every control in the sheet has a label, and VoiceOver reaches them in the
     /// order Cancel, sender, Send, To (its chips, then its entry), the Cc/Bcc control, Cc and Bcc when shown, Subject,
     /// Message, the attachment previews, Photos, Files and the keyboard dismiss. The accessibility audit passes, but
     /// for the issues `auditExceptions` lists with their reasons, on the mockup's two states, "Find a recipient"
     /// ("may" in To, both Maya Chens and May Patel listed) and "Write" (a Maya Chen summary, "Weekend plans", a short
     /// message, the attachment bar above the keyboard), in light and dark. Each is attached as a capture.
+    ///
+    /// Dark is a launch of its own with `--pillar-dark-appearance` (the app's `AppEnvironment`), which draws the app
+    /// dark: `XCUIDevice.appearance` left the app drawing light on this simulator. So both states are made once in
+    /// each appearance, and the later checks of every row run in light only.
     @MainActor
     func testFocusAccessibilityLabelsAndOrder() throws {
-        defer {
-            XCUIDevice.shared.appearance = .light
-            SharedApp.endLaunch()
-        }
-        setAppearance(.light)
+        defer { SharedApp.endLaunch() }
         // Judged at the end, so one run lists every state's issues.
         var auditFailures: [String] = []
-        let app = SharedApp.launch(auth: "signed-in", gmail: "recipients")
+        for dark in [false, true] {
+            auditFailures += try checkFocusStates(dark: dark)
+        }
+        XCTAssertTrue(auditFailures.isEmpty, "The accessibility audit found: \(auditFailures)")
+    }
+
+    /// One launch of `testFocusAccessibilityLabelsAndOrder`, in light or dark: makes both states, checks their order
+    /// and labels, captures and audits each, and in light goes on to every row. Returns the audit's unexcepted issues.
+    @MainActor
+    private func checkFocusStates(dark: Bool) throws -> [String] {
+        let appearance = dark ? "dark" : "light"
+        var auditFailures: [String] = []
+        SharedApp.endLaunch()
+        let app = SharedApp.launch(auth: "signed-in", gmail: "recipients",
+                                   arguments: dark ? ["--pillar-dark-appearance"] : [])
         XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The recipients mail didn't sync")
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed")
         openCompose(app)
@@ -1240,22 +1251,20 @@ final class ComposeTests: XCTestCase {
         // 01 Find a recipient.
         let to = field(app, "compose-to")
         XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5) && hasKeyboardFocus(to), "The sheet didn't open in To")
+        // A fresh simulator's keyboard first shows its slide-to-type tip over itself, which would be in the capture
+        // and the audit.
+        let tip = app.keyboards.buttons["Continue"]
+        if tip.exists { tip.tap() }
         to.typeText("may")
         let rows = (0..<3).map { app.buttons["compose-suggestion-\($0)"] }
         XCTAssertTrue(rows[2].appears(within: 10), "Three suggestions didn't show for \"may\"")
         XCTAssertEqual(rows.map(\.label), ["Maya Chen, maya@example.com", "Maya Chen, mchen@studio.example.com",
                                            "May Patel, may@example.com"])
-        try assertOrderAndLabels(app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Suggestion"], "Find a recipient")
-        // Both captures before either audit, which can take the cursor out of To and so end the suggestions.
-        for appearance in [XCUIDevice.Appearance.light, .dark] {
-            setAppearance(appearance)
-            screenshot(app, "focus-find-a-recipient-\(appearance == .dark ? "dark" : "light")")
-        }
-        for appearance in [XCUIDevice.Appearance.light, .dark] {
-            setAppearance(appearance)
-            auditFailures += try audit(app, "find-a-recipient-\(appearance == .dark ? "dark" : "light")")
-        }
-        setAppearance(.light)
+        try assertOrderAndLabels(app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Suggestion"],
+                                 "Find a recipient, \(appearance)")
+        // The capture before the audit, which can take the cursor out of To and so end the suggestions.
+        screenshot(app, "focus-find-a-recipient-\(appearance)")
+        auditFailures += try audit(app, "find-a-recipient-\(appearance)")
 
         // 02 Write, in a new mail: the audit can take the cursor out of To, which ends the suggestions. To holds the
         // first Maya Chen, whose name the local lookup finds for the summary.
@@ -1272,16 +1281,13 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(app.buttons["compose-dismiss-keyboard"].appears(within: 5), "No bar above the keyboard")
         try assertOrderAndLabels(
             app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Subject", "Message", "Photos", "Files", "Hide Keyboard"],
-            "Write")
-        for appearance in [XCUIDevice.Appearance.light, .dark] {
-            setAppearance(appearance)
-            screenshot(app, "focus-write-\(appearance == .dark ? "dark" : "light")")
+            "Write, \(appearance)")
+        screenshot(app, "focus-write-\(appearance)")
+        auditFailures += try audit(app, "write-\(appearance)")
+        guard !dark else {
+            discardCompose(app)
+            return auditFailures
         }
-        for appearance in [XCUIDevice.Appearance.light, .dark] {
-            setAppearance(appearance)
-            auditFailures += try audit(app, "write-\(appearance == .dark ? "dark" : "light")")
-        }
-        setAppearance(.light)
 
         // Every row at once: Cc and Bcc shown, an attachment, and To expanded into its chips and entry.
         copyFieldsControl(app).tap()
@@ -1317,6 +1323,6 @@ final class ComposeTests: XCTestCase {
              "Attachment", "Photos", "Files", "Hide Keyboard"],
             "every row, writing")
         discardCompose(app)
-        XCTAssertTrue(auditFailures.isEmpty, "The accessibility audit found: \(auditFailures)")
+        return auditFailures
     }
 }
