@@ -121,7 +121,7 @@ struct ContactPhotosTests {
         let late = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
             var found = 0
-            for _ in 1...1000 where await reads.read({ ran.withLock { $0.append(5) }; return 5 }) != nil { found += 1 }
+            for _ in 1...10_000 where await reads.read({ ran.withLock { $0.append(5) }; return 5 }) != nil { found += 1 }
             return found
         }
         #expect(await late.value == 0)
