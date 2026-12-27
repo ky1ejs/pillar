@@ -562,12 +562,14 @@ final class HeldContacts: ContactsProviding {
     }
 
     func waitForReads(_ count: Int) async throws {
-        try await wait("photo read \(count)") { @MainActor in reads >= count }
+        try await wait("photo read \(count)", seen: { @MainActor in seen }) { @MainActor in reads >= count }
     }
 
     func waitForCancellation() async throws {
-        try await wait("photo read cancellation") { @MainActor in cancelled > 0 }
+        try await wait("photo read cancellation", seen: { @MainActor in seen }) { @MainActor in cancelled > 0 }
     }
+
+    private var seen: String { "Reads: \(reads), cancelled: \(cancelled), still held: \(isHolding)" }
 }
 
 /// Waits for `condition` until the test's time limit, however slow the machine, so only for a suite that has one. The
