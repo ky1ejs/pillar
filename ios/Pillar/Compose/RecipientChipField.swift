@@ -45,7 +45,7 @@ struct RecipientChipField<Entry: View>: View {
             ? Theme.tintFill : chip.isAddress ? Theme.surface : Theme.error.opacity(0.12)
         return Button { tap(chip.id) } label: {
             let shape = typeSize.isAccessibilitySize ? AnyShape(.rect(cornerRadius: 12)) : AnyShape(.capsule)
-            Text(Self.shown(label))
+            Text(Self.shown(label, breaksBetweenLetters: typeSize.isAccessibilitySize && chip.isAddress && label == chip.text))
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 .truncationMode(.middle)
                 .foregroundStyle(foreground)
@@ -70,8 +70,14 @@ struct RecipientChipField<Entry: View>: View {
 
     /// `label` as a chip shows it, with a zero-width space after its `@` and each `.`: a wrapped address breaks
     /// there, rather than where the text system adds a hyphen the address doesn't have (`studio.exam-` / `ple.com`).
-    static func shown(_ label: String) -> String {
-        label.replacing("@", with: "@\u{200B}").replacing(".", with: ".\u{200B}")
+    /// With `breaksBetweenLetters`, for the sizes where a chip wraps, there is one between every two letters too: a
+    /// part too long for a line, which is a few letters at the largest sizes, breaks between letters, again with no
+    /// hyphen (`customerser-` / `vice@example.com`, PILLAR-253). A chip shows letter breaks only when it shows an
+    /// address: a name keeps breaking at its spaces. Only the drawn text changes, never the address.
+    static func shown(_ label: String, breaksBetweenLetters: Bool = false) -> String {
+        let zws = "\u{200B}"
+        let spaced = breaksBetweenLetters ? label.map(String.init).joined(separator: zws) : label
+        return spaced.replacing("@", with: "@\(zws)").replacing(".", with: ".\(zws)")
     }
 }
 
