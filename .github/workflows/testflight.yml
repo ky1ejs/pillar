@@ -29,7 +29,8 @@ on:
   schedule:
     # 09:23 UTC on the 1st of each month: it always releases.
     - cron: '23 9 1 * *'
-    # 17 minutes past each hour: it releases a change a push held, once the hour since the last upload is up.
+    # 17 minutes past each hour: it releases a change a push held, once 45 minutes have passed since the last
+    # successful release began, so it settles at one release an hour (decision 0146).
     # scripts/testflight-decide tells the two apart by these strings.
     - cron: '17 * * * *'
   workflow_dispatch:
@@ -69,6 +70,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TESTFLIGHT_SCHEDULE: ${{ github.event.schedule }}
         run: scripts/testflight-decide
+      # Runs only when the hourly run held because main's app already ran the UI suite. The next hourly run reads this
+      # step's conclusion, so it needn't find the run that ran the suite however many hourly runs held since.
+      - name: Mark the hold for the next hourly run
+        if: steps.decide.outputs.ran == 'true'
+        run: echo "Held, as main's app already ran the UI suite since the last upload."
 
   # Where ui-tests runs: the Mac Studio or GitHub's xcode-27 (decision 0050). Its script takes this workflow's push,
   # schedule and workflow_dispatch runs as trusted ones (decision 0139). Only for a release.

@@ -37,6 +37,11 @@ wf_paths=$(awk '/^    paths:/ {p=1; next} p && /^      - / {sub(/^      - '\''/,
 pass "the script diffs the paths a push to main starts the workflow for"
 grep -qE "if: needs.decide.outputs.release == 'true'" "$WORKFLOW" || fail "no job waits on the decision"
 pass "the workflow reads the decision's answer"
+mark=$(sed -n 's/^MARK_STEP="\(.*\)"$/\1/p' "$DECIDE")
+[ -n "$mark" ] || fail "the script names no mark step"
+grep -A1 -F -- "- name: $mark" "$WORKFLOW" | grep -qF "if: steps.decide.outputs.ran == 'true'" ||
+  fail "testflight.yml has no step '$mark' that runs on the decision's ran=true"
+pass "the decide job's mark step is the one the script reads, and runs on ran=true"
 
 # --- a repository with history ----------------------------------------------------------------------------------------
 
@@ -64,7 +69,9 @@ OLD_APP=$(change ios/App.swift)      # a later app change
 GONE=0123456789abcdef0123456789abcdef01234567 # a commit this clone doesn't have
 
 # The stand-in for gh. It records each call and answers from files in $FAKE: the deployments, a deployment's statuses,
-# the workflow's runs and a run's jobs. $FAKE/down-<kind> makes that kind of call fail, as with no network.
+# the workflow's runs and a run's jobs. $FAKE/down-<kind> makes that kind of call fail, as with no network. Like
+# GitHub, it lists only the runs created at or after a `created=>=` time, a page of `per_page` (30 if not given) at a
+# time.
 fake="$tmp/bin"
 mkdir -p "$fake"
 cat >"$fake/gh" <<'EOF'
@@ -80,6 +87,16 @@ case "$*" in
   *) exit 1 ;;
 esac
 [ ! -e "$FAKE/down-$kind" ] || exit 1
+if [ "$kind" = runs ]; then
+  created="" page=1 per=30
+  for a in "$@"; do
+    case "$a" in created=\>=*) created=${a#created=>=} ;; page=*) page=${a#page=} ;; per_page=*) per=${a#per_page=} ;; esac
+  done
+  jq --arg c "$created" --argjson p "$page" --argjson n "$per" \
+    '{workflow_runs: ([.workflow_runs[] | select($c == "" or .created_at >= $c)] | .[($p - 1) * $n : $p * $n])}' \
+    "$FAKE/$file" 2>/dev/null || cat "$FAKE/$file"
+  exit 0
+fi
 cat "$FAKE/$file"
 EOF
 chmod +x "$fake/gh"
@@ -93,33 +110,38 @@ fresh() {
   echo '[]' >"$FAKE/deployments.json"
   echo '{"workflow_runs": []}' >"$FAKE/runs.json"
 }
-# deployments ID:SHA:STATE@SECONDS_AGO[,STATE@SECONDS_AGO...] ...: the testflight deployments, newest first, each with
-# its statuses newest first.
+# deployments ID:SHA:STATE@SECONDS_AGO[,STATE@SECONDS_AGO...][:BEGAN_AGO] ...: the testflight deployments, newest
+# first, each with its statuses newest first. Each status links run 1000+ID, whose first job GitHub created BEGAN_AGO
+# seconds ago: when that release began (by default half an hour before its success).
 deployments() {
-  local list="" d id sha states statuses s
+  local list="" d id sha states began statuses s ok
   for d in "$@"; do
-    id=${d%%:*}; sha=${d#*:}; sha=${sha%%:*}; states=${d##*:}
+    IFS=: read -r id sha states began <<<"$d"
     list="$list${list:+,}{\"id\": $id, \"sha\": \"$sha\", \"ref\": \"main\", \"environment\": \"testflight\"}"
-    statuses=""
+    statuses="" ok=""
     for s in ${states//,/ }; do
-      statuses="$statuses${statuses:+,}{\"state\": \"${s%@*}\", \"created_at\": \"$(iso $((NOW - ${s#*@})))\"}"
+      [ "${s%@*}" != success ] || ok=${s#*@}
+      statuses="$statuses${statuses:+,}{\"state\": \"${s%@*}\", \"created_at\": \"$(iso $((NOW - ${s#*@})))\", \"log_url\": \"https://github.com/example/pillar/actions/runs/$((1000 + id))/job/1\"}"
     done
     echo "[$statuses]" >"$FAKE/statuses-$id.json"
+    began=${began:-$(( ${ok:-0} + 1800 ))}
+    echo "{\"jobs\": [{\"name\": \"upload\", \"created_at\": \"$(iso $((NOW - began + 600)))\"}, {\"name\": \"decide\", \"created_at\": \"$(iso $((NOW - began)))\"}]}" >"$FAKE/jobs-$((1000 + id)).json"
   done
   echo "[$list]" >"$FAKE/deployments.json"
 }
-# runs ID:SHA:UI_TESTS ...: the workflow's completed runs on main, newest first, with how their ui-tests job ended
-# (none: it has no ui-tests job).
+# runs ID:SHA:UI_TESTS[:CREATED_AGO] ...: the workflow's completed runs on main, newest first, with how their ui-tests
+# job ended (none: it has no ui-tests job; marked: an hourly run held because the app already ran it, and ran the mark
+# step), each created CREATED_AGO seconds ago (a minute by default).
 runs() {
-  local list="" r id sha ui
+  local list="" r id sha ui ago
   for r in "$@"; do
-    id=${r%%:*}; sha=${r#*:}; sha=${sha%%:*}; ui=${r##*:}
-    list="$list${list:+,}{\"id\": $id, \"head_sha\": \"$sha\", \"head_branch\": \"main\", \"status\": \"completed\"}"
-    if [ "$ui" = none ]; then
-      echo '{"jobs": [{"name": "decide", "conclusion": "success"}]}' >"$FAKE/jobs-$id.json"
-    else
-      echo "{\"jobs\": [{\"name\": \"decide\", \"conclusion\": \"success\"}, {\"name\": \"ui-tests\", \"conclusion\": \"$ui\"}]}" >"$FAKE/jobs-$id.json"
-    fi
+    IFS=: read -r id sha ui ago <<<"$r"
+    list="$list${list:+,}{\"id\": $id, \"head_sha\": \"$sha\", \"head_branch\": \"main\", \"status\": \"completed\", \"created_at\": \"$(iso $((NOW - ${ago:-60})))\"}"
+    case "$ui" in
+      none) echo '{"jobs": [{"name": "decide", "conclusion": "success", "steps": [{"name": "Decide whether this run releases", "conclusion": "success"}]}]}' >"$FAKE/jobs-$id.json" ;;
+      marked) echo "{\"jobs\": [{\"name\": \"decide\", \"conclusion\": \"success\", \"steps\": [{\"name\": \"$mark\", \"conclusion\": \"success\"}]}]}" >"$FAKE/jobs-$id.json" ;;
+      *) echo "{\"jobs\": [{\"name\": \"decide\", \"conclusion\": \"success\", \"steps\": [{\"name\": \"$mark\", \"conclusion\": \"skipped\"}]}, {\"name\": \"ui-tests\", \"conclusion\": \"$ui\"}]}" >"$FAKE/jobs-$id.json" ;;
+    esac
   done
   echo "{\"workflow_runs\": [$list]}" >"$FAKE/runs.json"
 }
@@ -133,10 +155,14 @@ expect() {
     "$DECIDE" >"$tmp/out" 2>&1 || status=$?
   [ "$status" = "$status_want" ] || fail "$name: exited $status, want $status_want: $(cat "$tmp/out")"
   grep -qx "release=$want" "$tmp/out" || fail "$name: didn't answer release=$want: $(cat "$tmp/out")"
-  [ "$(cat "$tmp/output")" = "release=$want" ] || fail "$name: GITHUB_OUTPUT holds '$(cat "$tmp/output")': $(cat "$tmp/out")"
+  [ "$(grep -vx 'ran=true' "$tmp/output")" = "release=$want" ] ||
+    fail "$name: GITHUB_OUTPUT holds '$(cat "$tmp/output")': $(cat "$tmp/out")"
   pass "$name: release=$want"
 }
 said() { grep -q -- "$1" "$tmp/out" || fail "it didn't say '$1': $(cat "$tmp/out")"; }
+# marked: the run answered ran=true, so the workflow runs the mark step. unmarked: it didn't.
+marked() { grep -qx 'ran=true' "$tmp/output" || fail "it didn't answer ran=true: $(cat "$tmp/out")"; }
+unmarked() { ! grep -q '^ran=' "$tmp/output" || fail "it answered ran=true: $(cat "$tmp/out")"; }
 asked() { grep -q -- "$1" "$CALLS"; }
 
 # --- a push --------------------------------------------------------------------------------------------------------
@@ -226,25 +252,90 @@ said "::notice"
 asked "actions/workflows/testflight.yml/runs" || fail "it didn't list the workflow's runs: $(cat "$CALLS")"
 asked "branch=main" || fail "it didn't list main's runs only: $(cat "$CALLS")"
 asked "status=completed" || fail "it didn't list completed runs only: $(cat "$CALLS")"
-asked "created=>=$(iso $((NOW - 7200)))" || fail "it didn't list the runs since the upload: $(cat "$CALLS")"
+asked "created=>=$(iso $((NOW - 9000)))" || fail "it didn't list the runs since the upload's release began: $(cat "$CALLS")"
+asked "actions/runs/1011/jobs" || fail "it didn't read the upload's own run: $(cat "$CALLS")"
+unmarked
 fresh
 deployments "11:$UPLOADED:success@7200"
 expect "the hourly run with a new Xcode waiting" true 0 schedule "$XCODE" "$hourly"
 
+# The hourly run counts HOURLY_GAP from when the last upload's release began, not from the upload.
 fresh
-deployments "11:$UPLOADED:success@1800"
-expect "the hourly run with a held change inside the hour" false 0 schedule "$APP" "$hourly"
-said "$(iso $((NOW + 1800)))"
+deployments "11:$UPLOADED:success@600:2400"
+expect "the hourly run 40 minutes after the last release began" false 0 schedule "$APP" "$hourly"
+said "$(iso $((NOW - 2400)))"
+said "$(iso $((NOW + 300)))"
+fresh
+deployments "11:$UPLOADED:success@2700:2700"
+expect "the hourly run exactly 45 minutes after the last release began" false 0 schedule "$APP" "$hourly"
+# A release started at :17 that uploaded 35 minutes later: the next :17 is 25 minutes after the upload, an hour
+# after the release began, and releases, so a change held every hour ships every hour. With the run 14 minutes
+# late, it still does.
+fresh
+deployments "11:$UPLOADED:success@1500:3600"
+expect "the next hourly run after an hourly release that took 35 minutes" true 0 schedule "$APP" "$hourly"
+fresh
+deployments "11:$UPLOADED:success@660:2760"
+expect "an hourly run 14 minutes earlier in its hour than the last one, after a 35-minute release" true 0 schedule "$APP" "$hourly"
+# A release whose run waited in the group: it began when it took the group, after it queued.
+fresh
+deployments "11:$UPLOADED:success@1800:3000"
+runs "32:$DOCS:none:3500"
+expect "the hourly run 50 minutes after the last release began, 30 after its upload" true 0 schedule "$APP" "$hourly"
+fresh
+deployments "11:$UPLOADED:success@600"
+echo '[{"state": "success", "created_at": "'"$(iso $((NOW - 600)))"'"}]' >"$FAKE/statuses-11.json"
+expect "the hourly run whose upload names no run" false 1 schedule "$APP" "$hourly"
+said "::error"
+fresh
+deployments "11:$UPLOADED:success@7200"
+echo '{"jobs": []}' >"$FAKE/jobs-1011.json"
+expect "the hourly run whose upload's run lists no jobs" false 1 schedule "$APP" "$hourly"
 
-# A commit whose app already ran the UI suite since the last upload waits for a push or a run by hand.
-for ended in failure timed_out success; do
+# A commit whose app already ran the UI suite since the last upload waits for a push or a run by hand, and the run
+# that holds it is marked.
+for ended in failure timed_out success marked; do
   fresh
   deployments "11:$UPLOADED:success@7200"
   runs "32:$APP:$ended" "31:$DOCS:none"
-  expect "the hourly run on a commit whose ui-tests ended $ended" false 0 schedule "$APP" "$hourly"
+  expect "the hourly run on a commit whose last run ended $ended" false 0 schedule "$APP" "$hourly"
   said "::warning"
   said "32"
+  marked
 done
+
+# However long main stays red, the newest held hourly run carries the answer: here 150 marked runs, two pages, are
+# newer than the run whose ui-tests failed.
+held=()
+for i in $(seq 300 -1 151); do held+=("$i:$APP:marked:$(((450 - i) * 60))"); done
+fresh
+deployments "11:$UPLOADED:success@198000"
+runs "${held[@]}" "100:$APP:failure:190000"
+expect "the hourly run after 150 marked hourly runs over a failed release" false 0 schedule "$APP" "$hourly"
+said "300"
+marked
+asked " page=2" && fail "it read a second page when the first run it read answered: $(cat "$CALLS")"
+# Runs it can't count, here 150 on another app, page by page until the run whose ui-tests failed.
+others=()
+for i in $(seq 300 -1 151); do others+=("$i:$DOCS:none:$(((450 - i) * 60))"); done
+fresh
+deployments "11:$UPLOADED:success@198000"
+runs "${others[@]}" "100:$APP:failure:190000"
+expect "the hourly run with 150 runs on another app over a failed release" false 0 schedule "$APP" "$hourly"
+said "run 100"
+asked " page=2" || fail "it didn't read the second page: $(cat "$CALLS")"
+asked "per_page=100" || fail "it didn't read 100 runs a page: $(cat "$CALLS")"
+
+# A run that queued in the group while the upload's release ran, and ran after it, counts.
+fresh
+deployments "11:$UPLOADED:success@7200:9000"
+runs "32:$APP:failure:8000"
+expect "the hourly run after a failed run that queued before the upload" false 0 schedule "$APP" "$hourly"
+said "run 32"
+fresh
+deployments "11:$UPLOADED:success@7200:9000"
+runs "32:$APP:failure:9500"
+expect "the hourly run after a failed run from before the upload's release began" true 0 schedule "$APP" "$hourly"
 fresh
 deployments "12:$APP:failure@1200" "11:$UPLOADED:success@7200"
 runs "32:$APP:success"
