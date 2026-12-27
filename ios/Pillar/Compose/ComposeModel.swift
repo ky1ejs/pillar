@@ -297,6 +297,13 @@ final class ComposeModel: Identifiable {
             words = []
         }
         func isBreak(_ c: Character) -> Bool { c == "," || c == ";" || c.isNewline }
+        func next(_ start: Int, _ stop: (Character) -> Bool) -> Int { chars[start...].firstIndex(where: stop) ?? chars.count }
+        func wordEnd(_ start: Int) -> Int { next(start + 1) { isBreak($0) || $0.isWhitespace || $0 == "<" } }
+        // The `>` closing the `<` at `open`. An address holds no break or bracket, so the search stops at one.
+        func closing(_ open: Int) -> Int? {
+            let end = next(open + 1) { isBreak($0) || "<>".contains($0) }
+            return end < chars.count && chars[end] == ">" ? end : nil
+        }
         var i = 0
         while i < chars.count {
             let c = chars[i]
@@ -305,7 +312,7 @@ final class ComposeModel: Identifiable {
                 i += 1
             } else if c.isWhitespace {
                 i += 1
-            } else if c == "<", let close = chars[i...].firstIndex(of: ">") {
+            } else if c == "<", let close = closing(i) {
                 let address = String(chars[(i + 1)..<close]).trimmingCharacters(in: .whitespaces)
                 let name = words.map(\.shown).joined(separator: " ")
                 if OutgoingMail.isValidAddress(address) {
@@ -316,15 +323,23 @@ final class ComposeModel: Identifiable {
                 }
                 words = []
                 i = close + 1
-            } else if c == "\"", let close = chars[(i + 1)...].firstIndex(of: "\"") {
+            } else if c == "\"", case let close = next(i + 1, { "\"<>".contains($0) || $0.isNewline }),
+                      close < chars.count, chars[close] == "\"" {
                 words.append((String(chars[(i + 1)..<close]), String(chars[i...close])))
                 i = close + 1
-            } else {
-                var end = i + 1
-                while end < chars.count, !isBreak(chars[end]), !chars[end].isWhitespace, chars[end] != "<" { end += 1 }
-                let word = String(chars[i..<end])
-                words.append((word, word))
+            } else if c == "<" || c == "\"" {
+                // Unclosed: kept as pasted, to the next word (`<`), or to the next break or through a `<address>` (`"`).
+                var end = c == "<" ? wordEnd(i) : next(i + 1, isBreak)
+                let open = next(i + 1) { "<>".contains($0) || $0.isNewline }
+                if c == "\"", open < chars.count, chars[open] == "<", let close = closing(open) { end = close + 1 }
+                found.append(PastedRecipient(text: (words.map(\.raw) + [String(chars[i..<end])]).joined(separator: " "), name: nil))
+                words = []
                 i = end
+            } else {
+                let word = String(chars[i..<wordEnd(i)])
+                words.append((word, word))
+                if OutgoingMail.isValidAddress(word) { flush() } // A plain address ends its entry, never part of a name.
+                i += word.count
             }
         }
         flush()

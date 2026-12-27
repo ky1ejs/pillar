@@ -969,6 +969,8 @@ struct ComposeModelTests {
         #expect(parse("\"Chen; Maya Q.\" <maya@example.com>; Ada <ada@example.com>\nc@example.com")
                 == ["maya@example.com (Chen; Maya Q.)", "ada@example.com (Ada)", "c@example.com"])
         #expect(parse("<maya@example.com> b@example.com") == ["maya@example.com", "b@example.com"])
+        #expect(parse("maya@example.com Bruno <bruno@example.com>") == ["maya@example.com", "bruno@example.com (Bruno)"])
+        #expect(parse("maya@example.com \"Bruno\" <bruno@example.com>") == ["maya@example.com", "bruno@example.com (Bruno)"])
         #expect(parse("") == [])
         #expect(parse(" ,; \n") == [])
     }
@@ -981,6 +983,13 @@ struct ComposeModelTests {
         #expect(texts("\"Chen, Maya\" <nope>") == ["\"Chen, Maya\" <nope>"])
         #expect(texts("a@example.com <unclosed, b@example.com") == ["a@example.com", "<unclosed", "b@example.com"])
         #expect(texts("\"open, b@example.com") == ["\"open", "b@example.com"])
+        #expect(texts("Maya <maya@example.com, Bruno <bruno@example.com>") == ["Maya <maya@example.com", "bruno@example.com"])
+        #expect(texts("Maya <maya@example.com Bruno <bruno@example.com>") == ["Maya <maya@example.com", "bruno@example.com"])
+        #expect(texts("a@example.com, x <oops, c@example.com, Dora <dora@example.com>")
+                == ["a@example.com", "x <oops", "c@example.com", "dora@example.com"])
+        #expect(ComposeModel.pastedRecipients("\"Chen, Maya <maya@example.com>, \"Bruno\" <bruno@example.com>")
+                == [.init(text: "\"Chen, Maya <maya@example.com>", name: nil), .init(text: "bruno@example.com", name: "Bruno")])
+        #expect(texts("a@example.com, \"Bruno") == ["a@example.com", "\"Bruno"])
     }
 
     @Test func aPastedListBecomesChipsInOrderWithItsNamesAndKeepsAMalformedEntryWithSendOff() throws {
