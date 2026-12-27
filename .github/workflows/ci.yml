@@ -177,8 +177,9 @@ jobs:
             ios/build/LaunchCheck/DerivedData
             !ios/build/LaunchCheck/DerivedData/Logs
             !ios/build/LaunchCheck/DerivedData/Index.noindex
+      # Everything but the UI tests, on a pull request and on main; the ui-tests job below runs them on main (decision 0137).
       - name: Build and test
-        run: scripts/test-ios
+        run: scripts/test-ios --no-ui
       # Saved only when no cache had this exact key, so a run whose key is unchanged skips the upload.
       - name: Save the build cache
         if: steps.build-cache.outputs.cache-hit != 'true'
@@ -213,3 +214,46 @@ jobs:
       # is installed on the runner. It builds Release for the index store and scans that.
       - name: Check for dead code
         run: scripts/dead-code ios
+
+  # The whole UI suite, on each push to main only: no pull request runs the UI tests (decision 0137). It runs where, and
+  # when, test-ios does, and only on a push to main. It is here until the TestFlight workflow runs it before the upload.
+  ui-tests:
+    needs: [ changes, runner ]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.runner.result == 'success' && !(needs.changes.result == 'success' && needs.changes.outputs.ios == 'false') }}
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    # One run at a time, never cancelled: a newer push to main waits, and the newest waiting run replaces an older
+    # waiting one, so the suite always runs on the newest commit. Any other run, which never gets past the `if`, gets a
+    # group of its own (its run ID), so it can't cancel or hold up main's run.
+    concurrency:
+      group: ui-tests-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
+    # The 107 UI tests took a median 20.7 minutes of test-ios's 33.0 on the Mac Studio, in the 24 hours to
+    # 2026-12-27 12:40 UTC (PILLAR-D122); the rest is the build for testing and the boot.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
+      - name: Select Xcode
+        if: needs.runner.outputs.studio != 'true'
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
+          xcodebuild -version
+      # test-ios's build cache, with its key, restore keys and paths (a different path list is a different cache).
+      # Only restored: test-ios saves it.
+      - name: Restore the build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
+          restore-keys: |
+            test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-
+          path: |
+            ios/build/DerivedData
+            !ios/build/DerivedData/Logs
+            !ios/build/DerivedData/Index.noindex
+            ios/build/LaunchCheck/DerivedData
+            !ios/build/LaunchCheck/DerivedData/Logs
+            !ios/build/LaunchCheck/DerivedData/Index.noindex
+      - name: Run the UI tests
+        run: scripts/test-ios --ui-only
