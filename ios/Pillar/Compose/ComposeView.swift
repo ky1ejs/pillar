@@ -804,14 +804,15 @@ struct ComposeView: View {
                 focus = field
             }
         } label: {
-            HStack {
+            // The chevron follows the name, as in the mockup; the spacer after it keeps the whole row the tap target.
+            HStack(spacing: 6) {
                 Text(model.toSummary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Spacer(minLength: 8)
                 Image(systemName: "chevron.down")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Theme.textSecondary)
+                Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
         }

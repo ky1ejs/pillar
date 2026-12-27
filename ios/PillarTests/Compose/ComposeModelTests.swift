@@ -819,6 +819,10 @@ struct ComposeModelTests {
             #expect(model.body == draft.body)
             #expect(model.to == draft.to)
             #expect(model.attachments == draft.attachments)
+            // A kept forward with recipients is collapsed until the cursor goes to To, which the view does first.
+            if draft.kind == .forward {
+                #expect(model.toIsCollapsed, "A kept forward's To wasn't its summary before the cursor went to it")
+            }
             model.focusMoved(to: field)
             switch draft.kind {
             case .reply, .replyAll:

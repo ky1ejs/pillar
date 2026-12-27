@@ -349,7 +349,7 @@ final class ReplyTests: XCTestCase {
         let body = field(app, "compose-body")
         let first = element(app, "compose-attachment-0")
         XCTAssertTrue(first.appears(within: 5), "The forward has no previews")
-        XCTAssertGreaterThan(first.frame.minY, body.frame.minY, "The previews aren't under the message")
+        XCTAssertGreaterThanOrEqual(first.frame.minY, body.frame.maxY - 1, "The previews aren't under the message")
         XCTAssertTrue(element(app, "compose-attachment-1").exists)
         app.typeText("dev@example.com")
         keepDraft(app)

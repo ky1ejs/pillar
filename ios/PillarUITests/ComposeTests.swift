@@ -1179,15 +1179,21 @@ final class ComposeTests: XCTestCase {
          "The sending address keeps to one line, truncated in the middle, and moves to a line of its own when that "
              + "can't show enough of it (PILLAR-213)"),
         (.textClipped, "sam@example.com", "As above: the address truncates in the middle by design (PILLAR-213)"),
-        (.elementDetection, "",
-         "The recipient rows' names (To, Cc, Bcc) are hidden from VoiceOver, which reads each as its field's label"),
         (.contrast, "compose-invalid-to",
          "\"Not an address: may\" shows once the audit takes the cursor out of To, so it isn't in the state audited. "
              + "Theme.error on the background is 5.2:1 in light and 5.5:1 in dark, past WCAG AA's 4.5:1; the audit "
              + "samples the footnote's thin, anti-aliased strokes"),
-        (.contrast, "",
-         "Nearly passed, on an element the audit doesn't name: the secondary text colour (Theme.textSecondary) in "
-             + "dark, which PILLAR-212 has for a look"),
+    ]
+
+    /// As `auditExceptions`, for issues seen only in some states: each also matches the issue's description, and only
+    /// in the states it names.
+    private static let stateAuditExceptions: [(type: XCUIAccessibilityAuditType, element: String, description: String,
+                                               states: Set<String>, reason: String)] = [
+        (.elementDetection, "", "Potentially inaccessible text", ["find-a-recipient-light", "find-a-recipient-dark"],
+         "The recipient rows' names (To, Cc, Bcc) are hidden from VoiceOver, which reads each as its field's label"),
+        (.contrast, "may", "Contrast failed", ["find-a-recipient-dark"],
+         "The typed \"may\" is Theme.textPrimary on Theme.background, 16.5:1 in dark. The audit can sample the "
+             + "blinking caret over its \"y\", the dark accent at 1.9:1 against the text, as a failed attempt showed"),
     ]
 
     /// Runs the accessibility audit on the app as it is, in `state`, attaches what it found, and returns each issue
@@ -1200,6 +1206,10 @@ final class ComposeTests: XCTestCase {
         try app.performAccessibilityAudit { issue in
             let name = issue.element.map { $0.identifier.isEmpty ? $0.label : $0.identifier } ?? ""
             let excepted = Self.auditExceptions.contains { $0.type == issue.auditType && $0.element == name }
+                || Self.stateAuditExceptions.contains {
+                    $0.type == issue.auditType && $0.element == name && $0.description == issue.compactDescription
+                        && $0.states.contains(state)
+                }
             let line = "\(issue.auditType.rawValue) '\(name)': \(issue.compactDescription)"
             found.append((excepted ? "excepted " : "FAILED ") + line)
             if !excepted { failed.append(line) }
