@@ -92,38 +92,6 @@ final class AvatarTests: XCTestCase {
         XCTAssertEqual(iconRequests(in: app), none, "The relaunched app asked again")
     }
 
-    /// Contacts denied, no icon kept and every site out of reach, then Gmail too: initials as soon as a row or a message
-    /// is there, and no error but the inbox's own note once Gmail can't be reached.
-    @MainActor
-    func testWithNoContactsAndNoNetworkEveryAvatarShowsInitials() {
-        var app = SharedApp.launch(auth: "signed-in", gmail: "avatars", arguments: [
-            "--pillar-fake-contacts=denied", "--pillar-fake-icons=unreachable",
-        ])
-        defer { SharedApp.endLaunch() }
-        XCTAssertTrue(row("t-lunch", in: app).appears(within: 15), "The avatars mailbox didn't sync")
-
-        for gmailIsReachable in [true, false] {
-            if !gmailIsReachable {
-                app = SharedApp.start(auth: "offline", gmail: "offline", keepStore: true)
-                XCTAssertTrue(row("t-lunch", in: app).appears(within: 15), "The kept mail didn't show")
-            }
-            for conversation in Self.conversations + [Self.neverOpened] {
-                check(reveal(conversation.id, in: app), shows: [Self.initials], conversation.id, atOnce: true)
-            }
-            attach(app, named: "no-contacts-no-network-\(gmailIsReachable ? "gmail" : "offline")")
-            for conversation in Self.conversations.reversed().prefix(2) {
-                open(Conversation(id: conversation.id, before: Self.initials, after: Self.initials,
-                                  messages: [Self.initials]), in: app, atOnce: true)
-            }
-            XCTAssertEqual(app.alerts.count, 0)
-            let note = app.descendants(matching: .any)["inbox-sync-error"]
-            if gmailIsReachable {
-                XCTAssertTrue(iconRequests(in: app).contains("https://example.com/"), "No site was tried")
-                XCTAssertFalse(note.exists, "Got: \(note.label)")
-            }
-        }
-    }
-
     @MainActor
     private func row(_ threadID: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any)["inbox-row-\(threadID)"]
@@ -154,18 +122,16 @@ final class AvatarTests: XCTestCase {
         return row
     }
 
-    /// `element` comes to show these pictures and no other, each 40 points across; or shows them already, `atOnce`.
+    /// `element` comes to show these pictures and no other, each 40 points across.
     @MainActor
-    private func check(
-        _ element: XCUIElement, shows pictures: [String], _ what: String, atOnce: Bool = false
-    ) {
+    private func check(_ element: XCUIElement, shows pictures: [String], _ what: String) {
         func shown() -> [String: Int] {
             Dictionary(uniqueKeysWithValues: [Self.photo, Self.icon, Self.initials].map {
                 ($0, avatars($0, in: element).count)
             }).filter { $0.value > 0 }
         }
         let expected = Dictionary(grouping: pictures) { $0 }.mapValues(\.count)
-        XCTAssertTrue(eventually(within: atOnce ? 0 : 10) { shown() == expected }, "\(what) shows \(shown()), not \(expected)")
+        XCTAssertTrue(eventually(within: 10) { shown() == expected }, "\(what) shows \(shown()), not \(expected)")
         for picture in expected.keys {
             XCTAssertEqual(avatars(picture, in: element).firstMatch.frame.width, 40, accuracy: 0.5, what)
         }
@@ -182,7 +148,7 @@ final class AvatarTests: XCTestCase {
 
     /// Opens the thread, checks its messages' pictures and goes back.
     @MainActor
-    private func open(_ conversation: Conversation, in app: XCUIApplication, atOnce: Bool = false) {
+    private func open(_ conversation: Conversation, in app: XCUIApplication) {
         // Near its top, since the search bar takes taps over the lower part of the last row.
         let row = reveal(conversation.id, in: app), frame = row.frame
         let point = row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.2)), tapped = point.screenPoint
@@ -190,7 +156,7 @@ final class AvatarTests: XCTestCase {
         let thread = app.descendants(matching: .any)["thread-\(conversation.id)"]
         XCTAssertTrue(thread.appears(within: 10),
                       "\(conversation.id) didn't open. Tapped \(tapped), its row at \(frame). \(onScreen(in: app))")
-        check(thread, shows: conversation.messages, "\(conversation.id), open", atOnce: atOnce)
+        check(thread, shows: conversation.messages, "\(conversation.id), open")
         attach(app, named: "walk-\(conversation.id)")
         let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
         XCTAssertTrue(back.appears(within: 5), "No back button")

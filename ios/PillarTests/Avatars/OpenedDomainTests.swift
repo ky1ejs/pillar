@@ -250,4 +250,64 @@ extension MailModelTests {
         #expect(try openedDomains(store) == ["gazette.example.com"])
         #expect(try store.messagesWithoutVerdict(inThread: "t-news").isEmpty)
     }
+
+    /// Contacts denied, no icon kept and every site out of reach, then Gmail too, on the same store: initials in the first
+    /// frame of the inbox and of a thread, and still once the lookups have failed, with no error but the inbox's own note
+    /// once Gmail can't be reached. Built as the fake-data mode builds its mail.
+    @Test func withNoContactsAndNoNetworkEveryAvatarShowsInitials() async throws {
+        defer { FakeGmailServer.serve(.offline) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "NoNetwork-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let arguments = ["--pillar-fake-contacts=denied", "--pillar-fake-icons=unreachable"]
+        for mode in [FakeGmailServer.Mode.avatars, .offline] {
+            let mail = AppEnvironment.mail(
+                storeURL: folder.appending(path: "Mail.sqlite"), client: fakeClient(mode), accountID: { "account" },
+                attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
+                contacts: FakeContacts(arguments: arguments),
+                iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)), isOnline: { true })
+            await mail.refresh()
+            #expect((mail.syncNote == nil) == (mode == .avatars), "\(mode): \(mail.syncNote ?? "no note")")
+            #expect(mail.threads.count == 9)
+            try await expectInitials(mail.threads.map(\.avatarSender), in: InboxView(mail: mail), mail, "\(mode)-inbox")
+            // Two companies, then two contacts, one of them with a photo.
+            for id in ["t-fernway", "t-news", "t-lunch"] {
+                let thread = mail.thread(for: ThreadRoute(threadID: id))
+                try await expectInitials(
+                    thread.messages.map(\.message.headers.from), in: ThreadView(model: thread), mail, "\(mode)-\(id)")
+            }
+            #expect(FakeDomainIconTransport.requests.contains { $0.hasPrefix("https://example.com/") }, "No site was tried")
+            #expect(mail.domainIcons?.version == 0)
+        }
+    }
+
+    /// `view` shows each sender's initials, by the area their circles' colours fill, at once and after half a second, and
+    /// no alert. A photo or an icon would take a circle's place.
+    private func expectInitials(_ senders: [EmailAddress], in view: some View, _ mail: MailModel, _ name: String) async throws {
+        let host = try ImageHost()
+        defer { host.close() }
+        // Tall enough for every row.
+        host.window.frame = CGRect(x: 0, y: 0, width: 390, height: 1_200)
+        host.window.rootViewController = UIHostingController(rootView: NavigationStack { view }
+            .environment(\.scenePhase, .active).environment(\.contactPhotos, mail.contactPhotos)
+            .environment(\.domainIcons, mail.domainIcons))
+        let format = UIGraphicsImageRendererFormat()
+        (format.scale, format.preferredRange) = (1, .standard)
+        for moment in ["at once", "later"] {
+            if moment == "later" { try await Task.sleep(for: .milliseconds(500)) }
+            host.window.layoutIfNeeded()
+            let image = UIGraphicsImageRenderer(bounds: host.window.bounds, format: format).image { _ in
+                host.window.drawHierarchy(in: host.window.bounds, afterScreenUpdates: true)
+            }
+            Attachment.record(try #require(image.pngData()), named: "\(name)-\(moment).png")
+            let pixels = try Pixels(image)
+            for (color, same) in Dictionary(grouping: senders, by: { InitialsAvatar(sender: $0).color }) {
+                // A 40-point circle covers 1,257 square points, and its letters and edge leave about 0.7 of it in its colour.
+                let circles = Double(pixels.count(color)) / 1_257
+                #expect(circles > Double(same.count) * 0.6 && circles <= Double(same.count),
+                        "\(name), \(moment): \(circles) circles for \(same.map(\.address))")
+            }
+        }
+        #expect(host.window.rootViewController?.presentedViewController == nil, "\(name) shows an alert")
+    }
 }
