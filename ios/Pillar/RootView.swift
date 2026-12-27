@@ -148,8 +148,6 @@ struct MainView: View {
                 }
         }
         .environment(\.threadTriage, triage)
-        .environment(\.contactPhotos, mail.contactPhotos)
-        .environment(\.domainIcons, mail.domainIcons)
         #if DEBUG
         .transformEnvironment(\.inboxSwipeFeedback) { feedback in
             if let swipeFeedback { feedback = swipeFeedback }
@@ -199,6 +197,9 @@ struct MainView: View {
         }
         .onChange(of: showsSettings) { if !showsSettings { settingsCoversMail = false } }
         .onChange(of: mail.mailtoArrivals, initial: true) { openPendingMailto() }
+        // Outside the sheets, so compose's avatars have them too.
+        .environment(\.contactPhotos, mail.contactPhotos)
+        .environment(\.domainIcons, mail.domainIcons)
     }
 
     /// New Mail: offers the kept draft when there is one, else opens a new mail.
