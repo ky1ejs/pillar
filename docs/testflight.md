@@ -107,13 +107,13 @@ Add `days:60` to renew a certificate that expires within 60 days instead of the 
 - **Asks for:** the same as `create_signing`. The passphrase is the one the repo already uses.
 - **Writes:** if the certificate expires within the window, a new Apple Distribution certificate in the Apple account, and the old one removed from the match repo. The old one isn't revoked: it stops working on its own date, and can be revoked in Certificates, Identifiers & Profiles if the account runs out of distribution certificates. On every run, a new App Store profile in the Apple account that names the current certificate, replacing the old profile. Both are pushed to the match repo as a commit and installed on the Mac.
 
-**When the certificate is being replaced, delete the old profile first.** In Certificates, Identifiers & Profiles, delete `match AppStore dev.kylejs.pillar` (the iPhone's, not the Mac's `... macos`). The old profile names the old certificate, so the lane can't find it to replace it, and Apple takes no second profile with the same name. The lane never deletes a profile, and it won't make one under another name: `scripts/testflight` selects only `match AppStore dev.kylejs.pillar`, so a name with a timestamp after it would stop uploads at the archive. When the profile is still there, the lane stops with an error that begins "Apple already holds a profile named" and names what to delete. Where things stand then:
+**When the certificate is being replaced, delete the old profile first.** In Certificates, Identifiers & Profiles, delete `match AppStore dev.kylejs.pillar` (the iPhone's, not the Mac's `... macos`). The old profile names the old certificate, so the lane can't find it to replace it, and Apple takes no second profile with the same name. The lane replaces a profile that names the current certificate and never deletes one that names another, and it won't make one under another name: `scripts/testflight` selects only `match AppStore dev.kylejs.pillar`, so a name with a timestamp after it would stop uploads at the archive. When the profile is still there, the lane stops with an error that begins "Apple already holds a profile named" and names what to delete. Where things stand then:
 
 - The new certificate is already in the Apple account and pushed to the match repo, with the old one removed: match pushes it before it makes the profile.
 - The match repo still holds the old profile, which names the old certificate, so iPhone uploads from CI fail at the archive until the lane has run again.
 - The old profile is still in the Apple account. The old certificate is too, as it isn't revoked.
 
-Delete the profile and run `renew_signing` again, with the same `days:` if you passed one. It keeps the new certificate, makes the profile and pushes it, and uploads work again. Nothing is deleted for you, so a stop loses nothing.
+Delete the profile and run `renew_signing` again, with the same `days:` if you passed one. It keeps the new certificate, makes the profile and pushes it, and uploads work again. The Apple account loses nothing in a stop.
 
 When the certificate isn't being replaced (a profile that expires first, or a capability added to the app ID, as in [Push Notifications](#push-notifications-on-the-app-id)), there is nothing to delete first: the lane finds the profile, deletes it and makes it again in the same run.
 
@@ -258,13 +258,13 @@ No new secret is needed. The Mac upload reads the ones the iPhone upload reads, 
 - **Mac installer certificate:** once a year, with `renew_mac_signing`, which replaces it only inside the window.
 - **Mac App Store profile:** with every `renew_mac_signing`. It can't outlast the Apple Distribution certificate it names.
 
-When `check_signing_expiry` fails, it names the lanes to run, with the same `days:` it ran with. Run them in this order. A new Apple Distribution certificate is the case where the steps in brackets apply; without one, run only the lanes.
+When `check_signing_expiry` fails, it names the lanes to run, with the same `days:` it ran with. Run them in this order. Step 1 applies only while a profile still names a replaced Apple Distribution certificate: this run is replacing it, or an earlier one did and stopped at a profile. Otherwise run only the lanes.
 
-1. Only if the Apple Distribution certificate is listed (it is being replaced): in Certificates, Identifiers & Profiles, delete the iPhone profile `match AppStore dev.kylejs.pillar`, and, if the Mac app is set up, the Mac profile `match AppStore dev.kylejs.pillar macos`. Both name the old certificate, and the lanes never delete a profile.
-2. `bundle exec fastlane renew_signing`, when the certificate or an iPhone item is listed. It stops, with a message that names the profile, if you skipped step 1. It has then already pushed the new certificate, so run it again after deleting the profile. Until it has finished, iPhone and Mac uploads fail at the archive: the match repo holds the new certificate and still the old profiles.
-3. `bundle exec fastlane renew_mac_signing`, when the certificate or a Mac item is listed, once `renew_signing` has finished. It stops at once, pushing nothing, while the Apple Distribution certificate still needs replacing.
+1. Only then: in Certificates, Identifiers & Profiles, delete the iPhone profile `match AppStore dev.kylejs.pillar`, and, if the Mac app is set up, the Mac profile `match AppStore dev.kylejs.pillar macos`. Both name the old certificate, and the lanes delete no profile that does. After a stop the check may not list the certificate, since the match repo already holds the new one, so go by the profiles it or the lane's message names.
+2. `bundle exec fastlane renew_signing`, when the certificate or an iPhone item is listed. It stops, with a message that names the profile, if you skipped step 1. It has then already pushed the new certificate, so delete the profile and run it again with the same `days:`. Until it has finished, iPhone uploads fail at the archive: the match repo holds the new certificate and still the old iPhone profile.
+3. `bundle exec fastlane renew_mac_signing`, when the certificate or a Mac item is listed, once `renew_signing` has finished. It stops at once, pushing nothing, while the Apple Distribution certificate still needs replacing. Until it has finished, Mac uploads fail at the archive, as the repo still holds the old Mac profile; if it stops at that profile, iPhone uploads already work, so delete the Mac profile and run it again.
 
-Run `check_signing_expiry` again to see it pass.
+Run `check_signing_expiry` again, with the same `days:`, to see it pass. It reads dates, not which certificate a profile names, so after a stop it can pass while uploads still fail: the renewal is done when each lane you needed has run to the end.
 
 ## Push Notifications on the app ID
 

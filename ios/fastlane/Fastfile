@@ -99,12 +99,13 @@ def ios_renew_match
 rescue FastlaneCore::Interface::FastlaneError => e
   raise unless PillarSigning.name_taken?(e.message)
 
-  UI.user_error!("Apple already holds a profile named `match AppStore #{APP_ID}`, and it names the old Apple " \
-                 "Distribution certificate, so a second one can't be made under that name. In Certificates, " \
-                 "Identifiers & Profiles, delete that profile (the iPhone's, not `match AppStore #{APP_ID} " \
-                 "macos`), then run `bundle exec fastlane renew_signing` again. Until then the match repo holds " \
-                 "the new certificate but still the old profile, so iPhone uploads from CI fail at the archive. " \
-                 "The old certificate and profile stay in the Apple account.")
+  UI.user_error!("Apple already holds a profile named `match AppStore #{APP_ID}`, so a second one can't be made " \
+                 "under that name. Usually it names the old Apple Distribution certificate. In Certificates, " \
+                 "Identifiers & Profiles, delete that profile if it is still there (the iPhone's, not `match " \
+                 "AppStore #{APP_ID} macos`), then run `bundle exec fastlane renew_signing` again, with the same " \
+                 "days: if you passed one. If this run or an earlier one replaced the certificate, the match repo " \
+                 "holds the new certificate but still the old profile, so iPhone uploads from CI fail at the " \
+                 "archive until the lane has finished.")
 end
 
 # Both Mac lanes reuse the Apple Distribution certificate and never make or replace it.
