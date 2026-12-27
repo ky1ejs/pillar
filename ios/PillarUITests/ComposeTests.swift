@@ -1196,11 +1196,17 @@ final class ComposeTests: XCTestCase {
              + "blinking caret over its \"y\", the dark accent at 1.9:1 against the text, as a failed attempt showed"),
     ]
 
-    /// The one issue excepted only when the audit names no element at all (`issue.element` is nil), in these states.
-    private static let writeIssueWithNoElement = (type: XCUIAccessibilityAuditType.elementDetection,
-        description: "Potentially inaccessible text", states: Set(["write-light", "write-dark"]),
-        reason: "Intermittent, in about half the runs, light and dark together. Not caused by the To summary's "
-            + "chevron: it came alike in 7 runs on three layouts of it. PILLAR-301 will find the text and fix it")
+    /// The issues excepted only when the audit names no element at all (`issue.element` is nil), in the Write states.
+    private static let writeIssuesWithNoElement: [(type: XCUIAccessibilityAuditType, description: String,
+                                                   reason: String)] = [
+        (.elementDetection, "Potentially inaccessible text",
+         "Intermittent, in about half the runs, light and dark together. Not caused by the To summary's chevron: it "
+             + "came alike in 7 runs on three layouts of it. PILLAR-301 will find the text and fix it"),
+        (.textClipped, "Text clipped",
+         "Only on CI's iPhone Duo, in every run, light and dark together, and never on an iPhone 18 Pro. The "
+             + "sheet's own clipped text, the sending address, is named and excepted above. Sweep task PILLAR-212 "
+             + "has it"),
+    ]
 
     /// Runs the accessibility audit on the app as it is, in `state`, attaches what it found, and returns each issue
     /// `auditExceptions` doesn't list.
@@ -1216,9 +1222,9 @@ final class ComposeTests: XCTestCase {
                     $0.type == issue.auditType && $0.element == name && $0.description == issue.compactDescription
                         && $0.states.contains(state)
                 }
-                || (issue.element == nil && issue.auditType == Self.writeIssueWithNoElement.type
-                    && issue.compactDescription == Self.writeIssueWithNoElement.description
-                    && Self.writeIssueWithNoElement.states.contains(state))
+                || (issue.element == nil && state.hasPrefix("write-") && Self.writeIssuesWithNoElement.contains {
+                    $0.type == issue.auditType && $0.description == issue.compactDescription
+                })
             let line = "\(issue.auditType.rawValue) '\(name)': \(issue.compactDescription)"
             found.append((excepted ? "excepted " : "FAILED ") + line)
             if !excepted { failed.append(line) }

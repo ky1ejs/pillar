@@ -149,12 +149,17 @@ extension ReportTests {
         // Once the rows have stopped moving: a preview just added slides in.
         RunLoop.current.run(until: Date().addingTimeInterval(1))
         let screen = app.frame
+        // The sheet's width within its margins, the screen's height: the sending address and Send sit above the
+        // sheet's scrolling area.
+        let area = element(app, "compose-view").frame
+        let sheet = CGRect(x: area.minX + 16, y: screen.minY, width: area.width - 32, height: screen.height)
         let regions = (black + shown).map { id in
             let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
             XCTAssertTrue(element.exists, "No \(id) on screen")
             // Within the sheet's margins, as much of it as is: an image's preview reads as wide as its filled
-            // thumbnail, which the preview clips (PILLAR-212 has it).
-            let frame = element.frame.intersection(screen.insetBy(dx: 16, dy: 0))
+            // thumbnail, which the preview clips (PILLAR-212 has it). The sheet's, not the screen's: on CI's iPhone
+            // Duo the sheet is narrower than the screen.
+            let frame = element.frame.intersection(sheet)
             XCTAssertFalse(frame.isEmpty, "\(id) isn't on screen: \(element.frame)")
             return (id, frame)
         }
