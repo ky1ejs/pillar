@@ -6,6 +6,13 @@ import Testing
 
 @MainActor
 struct RootViewTests {
+    @Test func splashDismissalSkipsTheFadeWhenInboxRowsAreReady() {
+        #expect(RootView.splashDismissalAnimation(animates: true, screen: .main, hasInboxRows: true) == nil)
+        #expect(RootView.splashDismissalAnimation(animates: true, screen: .main, hasInboxRows: false) != nil)
+        #expect(RootView.splashDismissalAnimation(animates: true, screen: .signIn, hasInboxRows: true) != nil)
+        #expect(RootView.splashDismissalAnimation(animates: false, screen: .signIn, hasInboxRows: false) == nil)
+    }
+
     @Test func viewsHaveStableAccessibilityIdentifiers() {
         // The UI tests find the views by these identifiers, so changing them breaks them.
         #expect(InboxView.ID.list == "root-view")

@@ -27,6 +27,12 @@ struct RootView: View {
         }
     }
 
+    static func splashDismissalAnimation(animates: Bool, screen: Screen, hasInboxRows: Bool) -> Animation? {
+        // An exiting splash still intercepts touches. Reveal ready rows in the same update that removes it.
+        guard animates, screen != .main || !hasInboxRows else { return nil }
+        return .easeOut(duration: 0.25)
+    }
+
     private var screen: Screen {
         let hasCachedMail = mail.hasCachedMail && (auth.state != .starting || auth.canShowCachedMailAtLaunch)
         return Self.screen(for: auth.state, hasCachedMail: hasCachedMail)
@@ -34,8 +40,6 @@ struct RootView: View {
 
     var body: some View {
         let screen = screen
-        // An exiting splash still intercepts touches. Reveal cached rows in the same update that removes it.
-        let revealsInboxRows = screen == .main && !mail.threads.isEmpty
         ZStack {
             content(for: screen)
             if !splashDone {
@@ -44,7 +48,8 @@ struct RootView: View {
                     .zIndex(1)
             }
         }
-        .animation(pillarAnimates && !revealsInboxRows ? .easeOut(duration: 0.25) : nil, value: splashDone)
+        .animation(Self.splashDismissalAnimation(
+            animates: pillarAnimates, screen: screen, hasInboxRows: !mail.threads.isEmpty), value: splashDone)
         // Once there is a screen to show (a cached inbox needn't wait for the restore), the splash goes when no
         // letter is mid-fall (`SplashGate`).
         .task(id: screen == .starting) {
