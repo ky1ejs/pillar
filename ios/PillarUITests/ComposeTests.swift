@@ -1090,4 +1090,174 @@ final class ComposeTests: XCTestCase {
     private func hasKeyboardFocus(_ field: XCUIElement) -> Bool {
         (field.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
     }
+
+    // MARK: Accessibility (PILLAR-211)
+
+    /// The sheet's elements as VoiceOver reaches them: a depth-first walk of one snapshot of the app, leaving out the
+    /// keyboard, which is the system's.
+    @MainActor
+    private func walk(_ app: XCUIApplication) throws -> [XCUIElementSnapshot] {
+        var found: [XCUIElementSnapshot] = []
+        func visit(_ element: XCUIElementSnapshot) {
+            guard element.elementType != .keyboard else { return }
+            found.append(element)
+            element.children.forEach(visit)
+        }
+        visit(try app.snapshot())
+        return found
+    }
+
+    /// What each of the sheet's controls is in the order the goal's check 5 names, by its identifier: nil for an
+    /// element the order doesn't name. The Debug-only attach hook is left out: it exists only in a Debug build's
+    /// fake-data mode, for the UI tests.
+    private static func orderName(_ id: String) -> String? {
+        let fixed = [
+            "compose-cancel": "Cancel", "compose-from": "From", "compose-send": "Send", "compose-to": "To",
+            "compose-to-summary": "To", "compose-copy-fields": "Cc/Bcc", "compose-cc": "Cc", "compose-bcc": "Bcc",
+            "compose-subject": "Subject", "compose-body": "Message", "compose-photos": "Photos",
+            "compose-files": "Files", "compose-dismiss-keyboard": "Hide Keyboard",
+        ]
+        if let name = fixed[id] { return name }
+        for (prefix, name) in [
+            ("compose-to-chip-", "To chip"), ("compose-cc-chip-", "Cc chip"), ("compose-bcc-chip-", "Bcc chip"),
+            ("compose-suggestion-", "Suggestion"), ("compose-attachment-", "Attachment"),
+            ("compose-remove-attachment-", "Attachment"),
+        ] where id.hasPrefix(prefix) {
+            return name
+        }
+        return nil
+    }
+
+    /// Checks that the sheet's controls come in `expected` order, each named by `orderName(_:)`, with repeats in a
+    /// row counted once (an attachment's preview and its remove button; one chip after another), and that every
+    /// button, text field and text view in the app outside the keyboard has a label VoiceOver can read.
+    @MainActor
+    private func assertOrderAndLabels(_ app: XCUIApplication, _ expected: [String], _ state: String,
+                                      file: StaticString = #filePath, line: UInt = #line) throws {
+        let elements = try walk(app)
+        var order: [String] = []
+        for name in elements.compactMap({ Self.orderName($0.identifier) }) where order.last != name {
+            order.append(name)
+        }
+        XCTAssertEqual(order, expected, "The order in \(state)", file: file, line: line)
+        let controls: Set<XCUIElement.ElementType> = [.button, .textField, .textView, .switch, .link, .menuButton]
+        let unlabelled = elements.filter {
+            controls.contains($0.elementType) && !$0.frame.isEmpty
+                && $0.label.trimmingCharacters(in: .whitespaces).isEmpty
+        }
+        XCTAssertTrue(unlabelled.isEmpty,
+                      "Controls with no label in \(state): \(unlabelled.map { "\($0.elementType.rawValue) '\($0.identifier)'" })",
+                      file: file, line: line)
+    }
+
+    /// The accessibility audit's issues this sheet doesn't fix, each with its reason; any other fails the test.
+    /// Each is matched by its audit type and the identifier of the element it names, or the label of one without.
+    private static let auditExceptions: [(type: XCUIAccessibilityAuditType, element: String, reason: String)] = []
+
+    /// Runs the accessibility audit on the app as it is, in `state`, and fails on any issue not listed in
+    /// `auditExceptions`, attaching what it found.
+    @MainActor
+    private func audit(_ app: XCUIApplication, _ state: String) throws {
+        var found: [String] = []
+        try app.performAccessibilityAudit { issue in
+            let name = issue.element.map { $0.identifier.isEmpty ? $0.label : $0.identifier } ?? ""
+            let excepted = Self.auditExceptions.contains { $0.type == issue.auditType && $0.element == name }
+            found.append("\(excepted ? "excepted" : "FAILED") \(issue.auditType.rawValue) '\(name)': "
+                         + issue.compactDescription)
+            return excepted
+        }
+        let report = XCTAttachment(string: found.joined(separator: "\n"))
+        report.name = "audit-\(state)"
+        report.lifetime = .keepAlways
+        add(report)
+    }
+
+    /// Sets the simulator's appearance, and waits for the sheet to draw in it.
+    @MainActor
+    private func setAppearance(_ appearance: XCUIDevice.Appearance) {
+        XCUIDevice.shared.appearance = appearance
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+    }
+
+    /// The goal's check 5 (PILLAR-211): every control in the sheet has a label, and VoiceOver reaches them in the
+    /// order Cancel, sender, Send, To (its chips, then its entry), the Cc/Bcc control, Cc and Bcc when shown, Subject,
+    /// Message, the attachment previews, Photos, Files and the keyboard dismiss. The accessibility audit passes, but
+    /// for the issues `auditExceptions` lists with their reasons, on the mockup's two states, "Find a recipient"
+    /// ("may" in To, both Maya Chens and May Patel listed) and "Write" (a Maya Chen summary, "Weekend plans", a short
+    /// message, the attachment bar above the keyboard), in light and dark. Each is attached as a capture.
+    @MainActor
+    func testFocusAccessibilityLabelsAndOrder() throws {
+        defer {
+            XCUIDevice.shared.appearance = .light
+            SharedApp.endLaunch()
+        }
+        setAppearance(.light)
+        let app = SharedApp.launch(auth: "signed-in", gmail: "recipients")
+        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The recipients mail didn't sync")
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed")
+        openCompose(app)
+        XCTAssertTrue(fromPicker(app).holds(NSPredicate(format: "value CONTAINS %@", "sam@example.com"), within: 10),
+                      "The From picker never showed the default address")
+
+        // 01 Find a recipient.
+        let to = field(app, "compose-to")
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5) && hasKeyboardFocus(to), "The sheet didn't open in To")
+        to.typeText("may")
+        let rows = (0..<3).map { app.buttons["compose-suggestion-\($0)"] }
+        XCTAssertTrue(rows[2].appears(within: 10), "Three suggestions didn't show for \"may\"")
+        XCTAssertEqual(rows.map(\.label), ["Maya Chen, maya@example.com", "Maya Chen, mchen@studio.example.com",
+                                           "May Patel, may@example.com"])
+        try assertOrderAndLabels(app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Suggestion"], "Find a recipient")
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            let name = appearance == .dark ? "dark" : "light"
+            setAppearance(appearance)
+            screenshot(app, "focus-find-a-recipient-\(name)")
+            try audit(app, "find-a-recipient-\(name)")
+        }
+        setAppearance(.light)
+
+        // 02 Write.
+        rows[0].tap()
+        XCTAssertTrue(rows[0].disappears(within: 5), "The suggestions stayed after a tap")
+        type(app, "Weekend plans", into: "compose-subject")
+        type(app, "Hi Maya,\n\nDoes Saturday morning still work for you? We could get coffee and walk to the "
+             + "market.\n\nKyle", into: "compose-body")
+        let summary = app.buttons["compose-to-summary"]
+        XCTAssertTrue(summary.appears(within: 5), "To didn't collapse once the cursor left it")
+        XCTAssertEqual(summary.label, "To")
+        XCTAssertEqual(summary.value as? String, "maya@example.com")
+        XCTAssertTrue(app.buttons["compose-dismiss-keyboard"].appears(within: 5), "No bar above the keyboard")
+        try assertOrderAndLabels(
+            app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Subject", "Message", "Photos", "Files", "Hide Keyboard"],
+            "Write")
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            let name = appearance == .dark ? "dark" : "light"
+            setAppearance(appearance)
+            screenshot(app, "focus-write-\(name)")
+            try audit(app, "write-\(name)")
+        }
+        setAppearance(.light)
+
+        // Every row at once: Cc and Bcc shown, an attachment, and To expanded into its chips and entry.
+        copyFieldsControl(app).tap()
+        type(app, "cleo@example.com", into: "compose-cc")
+        attachTestFile(app)
+        XCTAssertTrue(element(app, "compose-attachment-0").appears(within: 5), "The attachment has no preview")
+        summary.tap()
+        XCTAssertTrue(element(app, "compose-to-chip-0").appears(within: 5), "To didn't expand")
+        XCTAssertTrue(eventually(within: 5) { self.hasKeyboardFocus(to) }, "To expanded without the cursor")
+        try assertOrderAndLabels(
+            app,
+            ["Cancel", "From", "Send", "To chip", "To", "Cc/Bcc", "Cc chip", "Cc", "Bcc", "Subject", "Message",
+             "Attachment"],
+            "every row, To expanded")
+        type(app, " Kyle", into: "compose-body")
+        XCTAssertTrue(app.buttons["compose-dismiss-keyboard"].appears(within: 5), "No bar above the keyboard")
+        try assertOrderAndLabels(
+            app,
+            ["Cancel", "From", "Send", "To", "Cc/Bcc", "Cc chip", "Cc", "Bcc", "Subject", "Message", "Attachment",
+             "Photos", "Files", "Hide Keyboard"],
+            "every row, writing")
+        discardCompose(app)
+    }
 }

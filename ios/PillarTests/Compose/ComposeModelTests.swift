@@ -787,6 +787,56 @@ struct ComposeModelTests {
         #expect(!model.isEditable && !model.toIsCollapsed)
     }
 
+    /// PILLAR-211: a draft of each kind, kept and read back from the draft file, reopens in the Focus layout with the
+    /// cursor where its kind puts it: a reply in its message, at the start above the quote, with To as its summary and
+    /// the subject collapsed; a forward in To, with its subject row and the original's attachment; a new mail with no
+    /// field chosen (`openingField`), To as its summary and the subject row showing.
+    @Test func aKeptDraftOfEachKindReopensWhereItsKindPutsTheCursor() throws {
+        let original = Message(
+            id: "m1", threadID: "t1", internalDate: .now, labelIDs: ["INBOX"], snippet: "",
+            headers: MessageHeaders(
+                subject: "Spring fair", from: EmailAddress(name: "Ada Fernsby", address: "ada@example.com"),
+                to: [EmailAddress(address: "sam.alias@example.com")], rfc822MessageID: "<m1@mail.example.com>"))
+        let parts = [
+            MessagePart(partID: "0", mimeType: "text/plain", text: "Are we on?", size: 10),
+            MessagePart(partID: "1", mimeType: "application/pdf", filename: "plan.pdf", attachmentID: "att-1", size: 9),
+        ]
+        let addresses = [ComposeFixture.primary, ComposeFixture.alias]
+        var reply = ReplyRules.draft(.reply, to: original, parts: parts, addresses: addresses)
+        reply.body = "See you there." + reply.body
+        var forward = ReplyRules.draft(.forward, to: original, parts: parts, addresses: addresses)
+        forward.to = "dev@example.com"
+        let new = Draft(id: UUID(), to: "dev@example.com", subject: "Lunch", body: "Friday?")
+
+        for (draft, field) in [(reply, ComposeModel.Field.body), (forward, .to), (new, nil)] {
+            let drafts = DraftStore.temporary()
+            drafts.save(draft)
+            let kept = try #require(drafts.load(), "The \(String(describing: draft.kind)) wasn't kept")
+            let model = try model(drafts: drafts, draft: kept)
+            #expect(model.isKeptDraft)
+            #expect(model.kind == draft.kind)
+            #expect(model.openingField == field, "A kept \(String(describing: draft.kind)) opens in \(String(describing: model.openingField))")
+            #expect(model.body == draft.body)
+            #expect(model.to == draft.to)
+            #expect(model.attachments == draft.attachments)
+            model.focusMoved(to: field)
+            switch draft.kind {
+            case .reply, .replyAll:
+                #expect(model.from == "sam.alias@example.com")
+                #expect(model.toIsCollapsed && model.toSummary == "ada@example.com")
+                #expect(!model.isShown(.subject), "A kept reply reopened with its subject row")
+                #expect(model.body.hasPrefix("See you there.\n\nOn "))
+            case .forward:
+                #expect(!model.toIsCollapsed, "A kept forward reopened with To collapsed under the cursor")
+                #expect(model.isShown(.subject))
+                #expect(model.attachments.map(\.filename) == ["plan.pdf"])
+            case nil:
+                #expect(model.toIsCollapsed && model.toSummary == "dev@example.com")
+                #expect(model.isShown(.subject))
+            }
+        }
+    }
+
     /// A new mail and a forward always show the subject. A reply and a reply all show it only with To expanded, and
     /// a subject with the cursor never hides.
     @Test func theSubjectRowShowsPerKind() throws {

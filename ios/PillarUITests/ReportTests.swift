@@ -76,6 +76,128 @@ final class ReportTests: XCTestCase {
     }
 }
 
+extension ReportTests {
+    /// The goal's check 5 (PILLAR-211, decision 0047): a bug report's screenshot over the compose sheet shows the mail
+    /// written in it black, and its buttons as they are. Two reports, one per state of the mockup, as the suggestions
+    /// show in place of the rows under To: over "Find a recipient", with a mail written and "may" in To, the sender,
+    /// To's chip and each suggestion row are black; over a written mail with two attachments, the sender, the To
+    /// summary, the subject, the message and both previews are. Cancel, Send, the Cc/Bcc control, Photos, Files and
+    /// a preview's remove button are never black.
+    @MainActor
+    func testFocusComposeIsBlackInABugReport() throws {
+        defer { SharedApp.endLaunch() }
+        var app = composeOnRecipients()
+        type(app, "Weekend plans", into: "compose-subject")
+        type(app, "Hi Maya, does Saturday still work?", into: "compose-body")
+        let to = app.textViews["compose-to"].exists ? app.textViews["compose-to"] : app.textFields["compose-to"]
+        let summary = app.buttons["compose-to-summary"]
+        XCTAssertTrue(summary.appears(within: 5), "No To row")
+        summary.tap()
+        XCTAssertTrue(to.appears(within: 5), "To didn't expand")
+        to.tap()
+        to.typeText("ada@example.com, may")
+        XCTAssertTrue(element(app, "compose-suggestion-2").appears(within: 10), "The suggestions didn't show")
+        try checkReport(
+            app, black: ["compose-from", "compose-to-chip-0", "compose-suggestion-0", "compose-suggestion-1",
+                         "compose-suggestion-2"],
+            shown: ["compose-cancel", "compose-send", "compose-copy-fields"], named: "find-a-recipient")
+
+        SharedApp.endLaunch()
+        app = composeOnRecipients()
+        type(app, "maya@example.com, ", into: "compose-to")
+        type(app, "Weekend plans", into: "compose-subject")
+        type(app, "Hi Maya, does Saturday still work?", into: "compose-body")
+        let hook = app.buttons["compose-attach-test-file"]
+        XCTAssertTrue(hook.appears(within: 5), "No Debug attach hook")
+        hook.tap()
+        hook.tap()
+        XCTAssertTrue(element(app, "compose-attachment-1").appears(within: 5), "The second attachment has no preview")
+        XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 5), "The keyboard stayed")
+        try checkReport(
+            app, black: ["compose-from", "compose-to-summary", "compose-subject", "compose-body",
+                         "compose-attachment-0", "compose-attachment-1"],
+            shown: ["compose-cancel", "compose-send", "compose-copy-fields", "compose-photos", "compose-files",
+                    "compose-remove-attachment-0"],
+            named: "write")
+    }
+
+    /// A fresh launch on the fake Gmail's `recipients` mail, with a new mail open and its sender listed.
+    @MainActor
+    private func composeOnRecipients() -> XCUIApplication {
+        let app = SharedApp.launch(auth: "signed-in", gmail: "recipients")
+        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The recipients mail didn't sync")
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10), "The splash stayed")
+        app.buttons["compose-button"].tap()
+        XCTAssertTrue(element(app, "compose-view").appears(within: 10), "The compose sheet didn't open")
+        XCTAssertTrue(app.buttons.matching(identifier: "compose-from").firstMatch
+            .holds(NSPredicate(format: "value CONTAINS %@", "sam@example.com"), within: 10), "No sender")
+        return app
+    }
+
+    @MainActor
+    private func type(_ app: XCUIApplication, _ text: String, into id: String) {
+        let field = app.textFields[id].exists ? app.textFields[id] : app.textViews[id]
+        XCTAssertTrue(field.appears(within: 5), "No field \(id)")
+        field.tap()
+        field.typeText(text)
+    }
+
+    /// Opens a bug report over the app as it is, and checks its screenshot: each element in `black` is black, each in
+    /// `shown` is not, and each of them is on screen and not black in the app itself.
+    @MainActor
+    private func checkReport(_ app: XCUIApplication, black: [String], shown: [String], named name: String) throws {
+        let screen = app.frame
+        let regions = (black + shown).map { id in
+            let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
+            XCTAssertTrue(element.exists, "No \(id) on screen")
+            return (id, element.frame)
+        }
+        let source = app.screenshot()
+        let sourceImage = try XCTUnwrap(source.image.cgImage)
+        let attachment = XCTAttachment(screenshot: source)
+        attachment.name = "compose-report-source-\(name)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        SharedApp.report()
+        XCTAssertTrue(app.textViews.firstMatch.appears(within: 10), "Bugger didn't open")
+        let thumbnail = try XCTUnwrap(app.snapshot().thumbnailFrame(width: 120, height: 180),
+                                      "The report has no attached screenshot")
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: thumbnail.midX, dy: thumbnail.midY)).tap()
+        XCTAssertTrue(app.navigationBars["Annotate"].appears(within: 10), "The attached screenshot didn't open")
+        let image = try XCTUnwrap(app.images.allElementsBoundByIndex.first { $0.frame.width > 200 })
+        let shot = image.screenshot()
+        let report = XCTAttachment(screenshot: shot)
+        report.name = "compose-report-\(name)"
+        report.lifetime = .keepAlways
+        add(report)
+        let reportImage = try XCTUnwrap(shot.image.cgImage)
+        for (id, frame) in regions {
+            XCTAssertLessThan(try blackCoverage(in: sourceImage, of: frame, on: screen), 0.5,
+                              "\(id) is black in the app itself, so the report can't show it was painted")
+            let coverage = try blackCoverage(in: reportImage, of: frame, on: screen)
+            if black.contains(id) {
+                XCTAssertGreaterThan(coverage, 0.98, "\(id) isn't black in the \(name) report (\(coverage))")
+            } else {
+                XCTAssertLessThan(coverage, 0.5, "\(id) is black in the \(name) report (\(coverage))")
+            }
+        }
+    }
+
+    /// The share of black in `region` of the screen, read from `image` of the whole screen, which the report's
+    /// annotation view scales to fit.
+    private func blackCoverage(in image: CGImage, of region: CGRect, on screen: CGRect) throws -> Double {
+        XCTAssertFalse(region.isEmpty)
+        XCTAssertTrue(screen.contains(region), "\(region) isn't on screen")
+        let x = CGFloat(image.width) / screen.width, y = CGFloat(image.height) / screen.height
+        let rect = CGRect(x: (region.minX - screen.minX) * x, y: (region.minY - screen.minY) * y,
+                          width: region.width * x, height: region.height * y).insetBy(dx: 4, dy: 4)
+        let crop = try XCTUnwrap(image.cropping(to: rect))
+        return try XCTUnwrap(BlackBars.coverage(in: crop))
+    }
+}
+
 /// The solid black Bugger paints over a marked view. Text is never this wide.
 enum BlackBars {
     /// The longest run of black pixels along one row of `image`, as a share of its width.
