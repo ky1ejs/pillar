@@ -100,6 +100,51 @@ struct CompanyLogoFileTests {
         }
     }
 
+    /// The app fills shapes itself. The system's own fill, with smoothed edges, gives the same drawing but for a slight
+    /// difference in the shades at an edge.
+    @Test(arguments: ["evenodd", "nonzero"])
+    func aFillIsTheSystemsOwn(rule: String) throws {
+        // Lines that cross, a ring wound each way, level and upright edges on and between pixels, a sliver, and shapes
+        // beyond each side.
+        let outlines: [[(Double, Double)]] = [
+            [(50, 3), (79, 92), (3, 37), (97, 37), (21, 92)], [(10, 10), (90, 10), (90, 90), (10, 90)],
+            [(30, 30), (30, 70), (70, 70), (70, 30)], [(35, 35), (65, 35), (65, 65), (35, 65)],
+            [(0, 0), (100, 0.7), (100, 2.1)], [(-900, 40), (50, 55.5), (900, 48)], [(60, -500), (71.3, 50), (66, 700)],
+        ]
+        for count in 1...outlines.count {
+            let shown = outlines.prefix(count)
+            let d = shown.map { "M" + $0.map { "\($0.0) \($0.1)" }.joined(separator: " ") + "z" }.joined()
+            let image = try #require(Self.image(TestLogo.file("<path fill-rule='\(rule)' d='\(d)'/>")))
+            let pixels = try Self.pixels { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+            let system = try Self.pixels { context in
+                context.translateBy(x: 0, y: 120)
+                context.scaleBy(x: 1.2, y: -1.2)
+                for outline in shown {
+                    context.addLines(between: outline.map { CGPoint(x: $0.0, y: $0.1) })
+                    context.closePath()
+                }
+                context.fillPath(using: rule == "evenodd" ? .evenOdd : .winding)
+            }
+            let differences = zip(pixels, system).map { abs(Int($0) - Int($1)) }
+            #expect(differences.max() ?? 255 <= 64, "\(count) outlines")
+            #expect(differences.filter { $0 > 32 }.count <= 40, "\(count) outlines")
+        }
+    }
+
+    /// What `draw` draws in black on white, 120 pixels a side, as one shade of grey for each.
+    private static func pixels(_ draw: (CGContext) -> Void) throws -> [UInt8] {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(
+            data: nil, width: 120, height: 120, bitsPerComponent: 8, bytesPerRow: 120 * 4,
+            space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
+        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+        draw(context)
+        let bytes = UnsafeRawBufferPointer(start: try #require(context.data), count: 120 * 120 * 4)
+        return stride(from: 0, to: bytes.count, by: 4).map { bytes[$0] }
+    }
+
     // MARK: Refused
 
     /// Each has a shape that would draw, so it is the construct that refuses the file.
@@ -230,7 +275,8 @@ struct CompanyLogoFileTests {
     @Test func theElementsAndTheirDepthAreBounded() {
         // The root is one of them.
         let elements = CompanyLogoFile.elementLimit - 1, depth = CompanyLogoFile.depthLimit - 2
-        #expect(Self.image(TestLogo.file(String(repeating: Self.shape, count: elements))) != nil)
+        // Low, since an unoptimised build could take longer than the time limit for as many over the whole drawing.
+        #expect(Self.image(TestLogo.file(String(repeating: "<rect width='100' height='1'/>", count: elements))) != nil)
         #expect(CompanyLogoFile(TestLogo.file(String(repeating: "<g/>", count: elements + 1))) == nil)
         func nested(_ depth: Int) -> Data {
             TestLogo.file(String(repeating: "<g>", count: depth) + Self.shape + String(repeating: "</g>", count: depth))
@@ -257,28 +303,42 @@ struct CompanyLogoFileTests {
         #expect(file.image() == nil)
     }
 
-    /// Files at the bounds whose lines cross each other as often as they can: the costliest found. Each is drawn, or
-    /// refused at the deadline. Filled by the system as they come, the first two take far longer.
+    /// Files at the bounds, among them the costliest found. Each is drawn, or refused at the deadline: at the reader's own,
+    /// and at one that ends inside a fill in this unoptimised build. The system's own fill, which nothing can stop, takes
+    /// up to 3.8 seconds for the first three.
     @Test func theCostliestFilesEndInTime() throws {
         var random = SystemRandomNumberGenerator()
-        func at() -> Int { Int.random(in: 0...100, using: &random) }
+        func at(_ range: ClosedRange<Double> = 0...100) -> String {
+            String(format: "%.3f", Double.random(in: range, using: &random))
+        }
         let limit = CompanyLogoFile.numberLimit - 2
+        func path(_ start: String, _ count: Int, _ next: (Bool) -> String) -> String {
+            "<path fill-rule='evenodd' d='\(start)" + (0..<count).map { next($0.isMultiple(of: 2)) }.joined(separator: " ") + "'/>"
+        }
+        let rect = "<rect width='100' height='100'/>"
+        let tall = path("M0 0Q", limit / 4) { "\(at()) \(at()) \(at()) \($0 ? 100 : 0)" }
         let files = [
-            ("curves", "C" + (0..<limit / 6).map { $0.isMultiple(of: 2) ? "\(at()) 333 \(at()) -233 \(at()) 100" : "\(at()) -233 \(at()) 333 \(at()) 0" }.joined(separator: " ")),
-            ("wide curves", "C" + (0..<limit / 6).map { $0.isMultiple(of: 2) ? "333 \(at()) -233 \(at()) 100 \(at())" : "-233 \(at()) 333 \(at()) 0 \(at())" }.joined(separator: " ")),
-            ("quads", "Q" + (0..<limit / 4).map { "\(at()) \(at()) \($0.isMultiple(of: 2) ? 100 : 0) \(at())" }.joined(separator: " ")),
-            ("lines", "L" + (0..<limit / 2).map { "\($0.isMultiple(of: 2) ? 100 : 0) \(at())" }.joined(separator: " ")),
-        ].map { ($0.0, TestLogo.file("<path fill-rule='evenodd' d='M0 0\($0.1)'/>")) }
-        let rects = String(repeating: "<rect width='100' height='100'/>", count: CompanyLogoFile.elementLimit - 1)
+            ("flat quads", path("M0 50Q", limit / 4) { _ in "200 \(at(50...50.05)) 0 \(at(50...50.05))" }),
+            ("flat quads, near", path("M0 50Q", limit / 4) { _ in "100 \(at(50...50.05)) 0 \(at(50...50.05))" }),
+            ("steep quads", path("M0 0Q", limit / 4) { _ in "\(at(200...201)) \(at(200...201)) \(at(0...1)) \(at(0...1))" }),
+            ("wide quads", path("M0 0Q", limit / 4) { "\(at()) \(at()) \($0 ? 100 : 0) \(at())" }),
+            ("cubics", path("M0 0C", limit / 6) { "\(at()) \($0 ? 333 : -233) \(at()) \($0 ? -233 : 333) \(at()) \($0 ? 100 : 0)" }),
+            ("uprights", path("M50 0", limit) { $0 ? "V100" : "V0" }),
+            ("rects", String(repeating: rect, count: CompanyLogoFile.elementLimit - 1)),
+            ("tall quads under rects", tall + String(repeating: rect, count: CompanyLogoFile.elementLimit - 2)),
+        ]
         var times: [String] = []
-        for (name, file) in files + [("rects", TestLogo.file(rects))] {
+        for (name, body) in files {
+            let file = TestLogo.file(body)
             #expect(file.count <= CompanyLogoFile.byteLimit)
-            let start = ContinuousClock.now
-            let isDrawn = Self.image(file) != nil
-            let time = ContinuousClock.now - start
-            times.append("\(name): \(time), \(isDrawn ? "drawn" : "refused")")
-            // Past the deadline by no more than the one fill then under way.
-            #expect(time < CompanyLogoFile.timeLimit * 2, "\(name)")
+            for limit in [CompanyLogoFile.timeLimit, .milliseconds(200)] {
+                let start = ContinuousClock.now
+                let isDrawn = CompanyLogoFile(file, timeLimit: limit)?.image() != nil
+                let time = ContinuousClock.now - start
+                times.append("\(name), \(limit): \(time), \(isDrawn ? "drawn" : "nothing drawn")")
+                // The last step before the deadline, and a pause of this test's thread on a busy machine.
+                #expect(time < limit + .milliseconds(250), "\(name)")
+            }
         }
         Attachment.record(Data(times.joined(separator: "\n").utf8), named: "company-logo-costs.txt")
     }

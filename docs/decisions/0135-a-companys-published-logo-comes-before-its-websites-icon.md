@@ -15,7 +15,7 @@
 - **Not knowing doesn't hold up the icon.** If the record can't be read or the file's host can't be reached, the icon is asked for now, and the logo again after a day at the earliest. Losing the connection ends the lookup, as in 0106.
 - **Once.** The answer, a logo or none, is kept in the table `companyLogo` until sign-out. A main domain whose icon is already on the phone is still asked for its logo, once.
 
-**The file's URL.** Only https with no port, user or password, at a public host name that is neither on `TrackerHosts.txt` nor under a name on it. An IP address is refused, and so is a name under `.local`, `.internal`, `.home.arpa` and other names for a private network, since any domain's record could otherwise point the app at a device on the phone's own network. The host may belong to anyone, since companies keep logos on services such as CloudFront.
+**The file's URL.** Only https with no port, user or password, at a public host name that is neither on `TrackerHosts.txt` nor under a name on it. An IP address is refused. So is a name whose top-level domain isn't on the bundled Public Suffix List ([0109](0109-domain-icons-walk-up-to-the-companys-main-domain.md)), or is `arpa` or `onion`, since any domain's record could otherwise point the app at a device on the phone's own network, such as `printer.local` or `nas.mynet`. An icon's host isn't checked against the list this way: it is the domain of a sender that passed DMARC, which Gmail found in public DNS. The host may belong to anyone, since companies keep logos on services such as CloudFront.
 
 **The request** is 0106's, with the same headers and 10 seconds. At most 128 KiB is read, and a compressed answer is refused. At most 3 redirects are followed, only to a host with the same main domain as the URL the record names. A host that is itself a public suffix, such as `s3.amazonaws.com`, may not redirect.
 
@@ -48,13 +48,13 @@ So a script, a link, an image, a style, an animation, an event handler and every
 | Numbers in all paths and polygons, each `z` counted as one | 10,000 |
 | Characters in one number | 40 |
 | Distance of a point from the drawing's corner | 100 times the drawing's side |
-| Time | 2 seconds, checked at every element, path command and shape |
+| Time | 2 seconds, checked at every element and path command, and at every row of pixels each shape fills |
 
 The nine logos of PILLAR-D115 are at most 7.9 KB, which can't hold more than about 4,000 numbers.
 
-**Why the app splits curves itself.** The time is checked between shapes, but nothing can stop the system while it fills one. Filled as it stands, one path of 6,000 numbers whose curves cross each other took 25 seconds, and one of 20,000 took 38 seconds even without smoothed edges. Straight lines with no smoothing don't have that cost. So each curve is drawn as 16 lines, on a canvas of 480 by 480 pixels without smoothing, which is then averaged down to 120 by 120.
+**Why the app fills shapes itself.** Nothing can stop the system while it fills a shape, and what a fill costs depends on the shape. One path of 6,000 numbers whose curves cross each other took it 25 seconds. With each curve split into 16 lines and no smoothing, nearly flat curves on top of each other still took it 3.8 seconds. So the app draws each curve as 16 lines and fills them itself, on a canvas of 480 by 480 pixels, which is then averaged down to 120 by 120. A pixel is filled if its centre is inside. For each row a shape spans, the app looks at each of its lines once and writes each pixel at most once, so no arrangement of the lines costs more, and the time is checked at every row. The drawings match the system's own smoothed fill, for both fill rules, but for slightly different shades at the edges.
 
-**Measured cost.** The costliest allowed file found, one path of 10,000 numbers in wide quadratic curves, takes 0.8 seconds and about 12 MB (an optimised build on the Mac Studio, 2026-12-27). An ordinary logo takes about 1 millisecond. One file is read at a time, on the queue icons are decoded on, so a slow one holds up other pictures only.
+**Measured cost.** The costliest allowed file found is one path of 10,000 numbers in tall quadratic curves under 1,998 rectangles, each over the whole drawing. It takes about 0.08 seconds and 18 MB (an optimised build on the Mac Studio, 2026-12-27), and at most 0.15 seconds at background priority. It came from 24 hand-made hostile files and a search over 400 random mixes of shapes. An ordinary logo takes about 1 millisecond. One file is read at a time, on the queue icons are decoded on, so a slow one holds up other pictures only.
 
 **What is kept.** The 120 by 120 drawing, written as a PNG in the icons' folder, with 0106's file protection, backup exclusion, guard on late answers and removal at sign-out. No bytes of the file.
 
@@ -67,6 +67,7 @@ The nine logos of PILLAR-D115 are at most 7.9 KB, which can't hold more than abo
 - **The certificate is never checked.** A record can name one (`a=`), which says that the company owns the logo. The app neither fetches nor reads it, so a logo is whatever the domain's DNS names. That is the trust a website's icon has. DNS answers aren't authenticated either.
 - **"None" is kept until sign-out.** A company that publishes its first logo later keeps its icon or initials.
 - **Some real logos are refused.** Among the nine, several use smooth curves (S) and one uses arcs (A). Those companies show their website's icon until PILLAR-294 widens the reader.
+- **The list of top-level domains is as old as the app's copy.** A logo at a host under a newer one is refused.
 - A public host name can lead to an address on the phone's own network. The request still needs a valid certificate for the name.
 
 **Reopen if.** Companies' first logos are missed because "none" was kept, many real logos are refused, or something would treat the logo as proof of who sent a mail.

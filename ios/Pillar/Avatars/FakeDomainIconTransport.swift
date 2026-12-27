@@ -40,7 +40,7 @@ struct FakeDomainIconTransport: RemoteImageTransport {
 
 /// The fake-data mode's logo records: one made-up company, `tidewell.example`, publishes a logo, on a host of its own.
 struct FakeCompanyLogos: CompanyLogoRecords {
-    static let url = URL(string: "https://logos.tidewell-files.example/logo.svg")
+    static let url = URL(string: "https://files.example.com/tidewell/logo.svg")
 
     func logoURL(for mainDomain: String) async throws -> URL? { mainDomain == "tidewell.example" ? Self.url : nil }
 

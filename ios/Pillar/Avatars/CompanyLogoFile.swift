@@ -10,28 +10,29 @@ struct CompanyLogoFile {
     static let byteLimit = 128 * 1024
     static let elementLimit = 2_000
     static let depthLimit = 32
-    /// The most numbers in all of a file's paths and polygons together, each `z` counted as one. The time to
-    /// fill one path grows with their square, and nothing can stop a fill once it has begun.
+    /// The most numbers in all of a file's paths and polygons together, each `z` counted as one. The time to fill them
+    /// grows with it.
     static let numberLimit = 10_000
     /// The most characters in one number. Reading one of 100,000 digits is slow.
     private static let numberLength = 40
     /// The farthest a point may be from the drawing's corner, in its pixels.
-    private static let reach = 100 * Double(side)
-    /// Checked at every element, path command and shape. The longest step between two checks, filling one path of
-    /// `numberLimit` numbers, took 0.8 seconds at most (decision 0135).
+    private static let reach = 100 * Double(canvasSide)
+    /// Checked at every element and path command, and at every row of pixels each shape fills. The costliest file found
+    /// takes about 0.08 seconds (decision 0135).
     static let timeLimit = Duration.seconds(2)
-    /// How many lines each curve is drawn as. The system's own can take many seconds to fill where they cross.
+    /// How many lines each curve is drawn as.
     private static let curveLines = 16
-    /// The shapes are filled this many times as large, with no smoothing of their edges, which is slow in the same
-    /// way. Scaling the whole down smooths them.
+    /// The shapes are filled this many times as large, each pixel wholly in or out. Scaling the whole down smooths the
+    /// edges.
     private static let scale = 4
+    private static let canvasSide = side * scale
 
     private let shapes: [Shape]
     private let deadline: ContinuousClock.Instant
 
-    /// One filled outline, in the drawing's pixels.
+    /// One filled outline, in the canvas's pixels. `color` is a pixel as the canvas holds it.
     private struct Shape {
-        let path: CGPath, color: CGColor, rule: CGPathFillRule
+        let lines: [Line], color: UInt32, isEvenOdd: Bool
     }
 
     /// Nil unless every part of the file is one the reader knows, within the bounds and `timeLimit`, which also counts
@@ -74,16 +75,13 @@ struct CompanyLogoFile {
     /// The drawing on white. Nil once the time is up, and when nothing of it can be seen there.
     func image() -> CGImage? {
         let side = Self.side
-        guard let large = Self.canvas(side: side * Self.scale), let small = Self.canvas(side: side) else { return nil }
-        large.setShouldAntialias(false)
-        large.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
-        large.fill(CGRect(x: 0, y: 0, width: large.width, height: large.height))
-        large.scaleBy(x: CGFloat(Self.scale), y: CGFloat(Self.scale))
+        guard let large = Self.canvas(side: Self.canvasSide), let small = Self.canvas(side: side),
+              let start = large.data else { return nil }
+        let count = Self.canvasSide * Self.canvasSide
+        let canvas = start.bindMemory(to: UInt32.self, capacity: count)
+        Self.paint(.max, at: canvas, count: count)
         for shape in shapes {
-            guard ContinuousClock.now < deadline else { return nil }
-            large.setFillColor(shape.color)
-            large.addPath(shape.path)
-            large.fillPath(using: shape.rule)
+            guard fill(shape, on: canvas) else { return nil }
         }
         guard ContinuousClock.now < deadline, let drawing = large.makeImage() else { return nil }
         // At this quality each pixel is the average of the pixels it covers. `high` adds halos at the edges.
@@ -94,6 +92,43 @@ struct CompanyLogoFile {
         let isBlank = UnsafeRawBufferPointer(start: pixels, count: side * side * 4).enumerated()
             .allSatisfy { $0.offset % 4 == 3 || $0.element == 0xFF }
         return isBlank ? nil : small.makeImage()
+    }
+
+    /// Fills `shape` row by row: a pixel is in it if its centre is. False once the time is up. The app does this itself
+    /// because nothing can stop the system's own fill, which takes many seconds for some small files. Here a row costs
+    /// no more than a look at each line and a write to each pixel, whatever the shape.
+    private func fill(_ shape: Shape, on canvas: UnsafeMutablePointer<UInt32>) -> Bool {
+        let side = Self.canvasSide
+        // For each column, how much the winding number changes there, and a bit for each column a line crosses at.
+        var turns = [Int](repeating: 0, count: side + 1)
+        var crossed = [UInt64](repeating: 0, count: side / 64 + 1)
+        let top = shape.lines.map(\.top).min() ?? 0, bottom = shape.lines.map(\.bottom).max() ?? 0
+        for row in top..<bottom {
+            guard ContinuousClock.now < deadline else { return false }
+            for line in shape.lines where line.top <= row && row < line.bottom {
+                let column = line.column(row)
+                turns[column] += line.turn
+                crossed[column / 64] |= 1 << UInt64(column % 64)
+            }
+            var winding = 0, start = 0
+            for word in crossed.indices {
+                while crossed[word] != 0 {
+                    let column = word * 64 + crossed[word].trailingZeroBitCount
+                    crossed[word] &= crossed[word] - 1
+                    if shape.isEvenOdd ? !winding.isMultiple(of: 2) : winding != 0 {
+                        Self.paint(shape.color, at: canvas + row * side + start, count: column - start)
+                    }
+                    winding += turns[column]
+                    turns[column] = 0
+                    start = column
+                }
+            }
+        }
+        return true
+    }
+
+    private static func paint(_ color: UInt32, at start: UnsafeMutablePointer<UInt32>, count: Int) {
+        withUnsafePointer(to: color) { memset_pattern4(start, $0, count * MemoryLayout<UInt32>.size) }
     }
 
     /// A square of `side` pixels in 8-bit colour, with no transparency.
@@ -124,8 +159,8 @@ struct CompanyLogoFile {
             var kind = Kind.container
             var isDrawn = true
             /// Nil for `none`.
-            var color: CGColor? = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
-            var rule = CGPathFillRule.winding
+            var color: UInt32? = 0
+            var isEvenOdd = false
         }
 
         private static let common: Set = ["id", "class", "xml:space"]
@@ -178,12 +213,12 @@ struct CompanyLogoFile {
             }
             switch attributes["fill-rule"] {
             case nil: break
-            case "nonzero": element.rule = .winding
-            case "evenodd": element.rule = .evenOdd
+            case "nonzero": element.isEvenOdd = false
+            case "evenodd": element.isEvenOdd = true
             default: return nil
             }
 
-            let path: CGPath?
+            let lines: [Line]?
             switch name {
             case "svg":
                 guard let frame = Self.frame(attributes) else { return nil }
@@ -198,14 +233,14 @@ struct CompanyLogoFile {
             case "title", "desc":
                 element.kind = .text
                 return element
-            case "rect": path = rect(attributes)
-            case "polygon": path = outline(attributes["points"] ?? "") { $0.polygon() }
-            default: path = outline(attributes["d"] ?? "") { $0.path() }
+            case "rect": lines = rect(attributes)
+            case "polygon": lines = outline(attributes["points"] ?? "") { $0.polygon() }
+            default: lines = outline(attributes["d"] ?? "") { $0.path() }
             }
-            guard let path else { return nil }
+            guard let lines else { return nil }
             element.kind = .shape
             if element.isDrawn, let color = element.color {
-                shapes.append(Shape(path: path, color: color, rule: element.rule))
+                shapes.append(Shape(lines: lines, color: color, isEvenOdd: element.isEvenOdd))
             }
             return element
         }
@@ -227,7 +262,7 @@ struct CompanyLogoFile {
             return ["", "px", "pt", "pc", "in", "cm", "mm", "em", "ex", "%"].contains(text.rest)
         }
 
-        private func rect(_ attributes: [String: String]) -> CGPath? {
+        private func rect(_ attributes: [String: String]) -> [Line]? {
             var values: [Double] = []
             for name in ["x", "y", "width", "height"] {
                 var text = Characters(attributes[name] ?? "0")
@@ -237,21 +272,23 @@ struct CompanyLogoFile {
             }
             guard values[2] >= 0, values[3] >= 0, let start = frame?.point(values[0], values[1]),
                   let end = frame?.point(values[0] + values[2], values[1] + values[3]) else { return nil }
-            return CGPath(rect: CGRect(
-                x: start.x, y: end.y, width: end.x - start.x, height: start.y - end.y), transform: nil)
+            // Only its two sides cross a row.
+            return [Line(from: start, to: CGPoint(x: start.x, y: end.y)),
+                    Line(from: end, to: CGPoint(x: end.x, y: start.y))].compactMap(\.self)
         }
 
         /// What `read` makes of `text`, its numbers taken from those the file has left.
-        private func outline(_ text: String, _ read: (inout Outline) -> Bool) -> CGPath? {
+        private func outline(_ text: String, _ read: (inout Outline) -> Bool) -> [Line]? {
             guard let frame else { return nil }
             var outline = Outline(text: Characters(text), frame: frame, deadline: deadline, numbersLeft: numbersLeft)
             guard read(&outline) else { return nil }
             numbersLeft = outline.numbersLeft
-            return outline.drawn
+            outline.close()
+            return outline.lines
         }
 
-        /// Nil for any way to write a colour that the reader doesn't know.
-        private static func color(_ text: String) -> CGColor? {
+        /// The colour as a pixel. Nil for any way to write one that the reader doesn't know.
+        private static func color(_ text: String) -> UInt32? {
             var digits: Substring
             switch text {
             case "black": digits = "000000"
@@ -262,15 +299,39 @@ struct CompanyLogoFile {
             }
             if digits.utf8.count == 3 { digits = Substring(digits.flatMap { [$0, $0] }) }
             guard digits.utf8.count == 6, digits.allSatisfy({ $0.isASCII && $0.isHexDigit }),
-                  let value = Int(digits, radix: 16) else { return nil }
-            func part(_ shift: Int) -> CGFloat { CGFloat(value >> shift & 0xFF) / 255 }
-            return CGColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: 1)
+                  let value = UInt32(digits, radix: 16) else { return nil }
+            // Red, green and blue in this order in memory, then the unused byte.
+            return UInt32(bigEndian: value << 8)
         }
     }
 
     // MARK: Outlines
 
-    /// Puts the `viewBox` in the middle of the drawing, as large as fits. The drawing's y axis points up.
+    /// A line of an outline, as the rows of pixels it crosses the middle of, from `top` to before `bottom`.
+    private struct Line {
+        let top: Int, bottom: Int
+        /// 1 for a line that goes down, -1 for one that goes up.
+        let turn: Int
+        private let x: Double, y: Double, slope: Double
+
+        /// Nil for a line that crosses no row, as a level one doesn't.
+        init?(from start: CGPoint, to end: CGPoint) {
+            func row(_ y: Double) -> Int { Int(min(max((y - 0.5).rounded(.up), 0), Double(canvasSide))) }
+            top = row(min(start.y, end.y))
+            bottom = row(max(start.y, end.y))
+            guard top < bottom else { return nil }
+            turn = start.y < end.y ? 1 : -1
+            (x, y, slope) = (start.x, start.y, (end.x - start.x) / (end.y - start.y))
+        }
+
+        /// The first column whose pixel's centre isn't left of the line in `row`, or the one after the last.
+        func column(_ row: Int) -> Int {
+            let x = x + (Double(row) + 0.5 - y) * slope
+            return Int(min(max((x - 0.5).rounded(.up), 0), Double(canvasSide)))
+        }
+    }
+
+    /// Puts the `viewBox` in the middle of the canvas, as large as fits.
     private struct Frame {
         private let scale: Double, left: Double, top: Double
 
@@ -280,7 +341,7 @@ struct CompanyLogoFile {
             guard let x = text.number(), let y = text.number(afterSeparator: true),
                   let width = text.number(afterSeparator: true), let height = text.number(afterSeparator: true),
                   text.rest.isEmpty, width > 0, height > 0 else { return nil }
-            let side = Double(CompanyLogoFile.side)
+            let side = Double(canvasSide)
             scale = side / max(width, height)
             left = (side - width * scale) / 2 - x * scale
             top = (side - height * scale) / 2 - y * scale
@@ -291,7 +352,7 @@ struct CompanyLogoFile {
         func point(_ x: Double, _ y: Double) -> CGPoint? {
             let x = x * scale + left, y = y * scale + top
             guard abs(x) <= reach, abs(y) <= reach else { return nil }
-            return CGPoint(x: x, y: Double(side) - y)
+            return CGPoint(x: x, y: y)
         }
     }
 
@@ -301,7 +362,24 @@ struct CompanyLogoFile {
         let frame: Frame
         let deadline: ContinuousClock.Instant
         var numbersLeft: Int
-        let drawn = CGMutablePath()
+        private(set) var lines: [Line] = []
+        /// Where the subpath being drawn began and where it has got to. Nil before the first move.
+        private var ends: (first: CGPoint, last: CGPoint)?
+
+        private mutating func move(to point: CGPoint) {
+            close()
+            ends = (point, point)
+        }
+
+        private mutating func addLine(to point: CGPoint) {
+            if let last = ends?.last, let line = Line(from: last, to: point) { lines.append(line) }
+            ends?.last = point
+        }
+
+        /// Draws the subpath back to where it began, which is also where a line after it starts.
+        mutating func close() {
+            if let first = ends?.first { addLine(to: first) }
+        }
 
         /// The `count` numbers of one command, the first after a separator if `isRepeat`. Nil if there aren't as many, or
         /// too many in all.
@@ -320,12 +398,11 @@ struct CompanyLogoFile {
         mutating func polygon() -> Bool {
             text.skipSpaces()
             while text.next != nil {
-                guard let pair = numbers(2, isRepeat: !drawn.isEmpty), let point = frame.point(pair[0], pair[1])
+                guard let pair = numbers(2, isRepeat: ends != nil), let point = frame.point(pair[0], pair[1])
                 else { return false }
-                if drawn.isEmpty { drawn.move(to: point) } else { drawn.addLine(to: point) }
+                if ends == nil { move(to: point) } else { addLine(to: point) }
                 text.skipSpaces()
             }
-            if !drawn.isEmpty { drawn.closeSubpath() }
             return true
         }
 
@@ -333,19 +410,17 @@ struct CompanyLogoFile {
         mutating func path() -> Bool {
             /// Where the pen is and where its subpath began, in the file's own units.
             var pen = (x: 0.0, y: 0.0), start = pen
-            var isClosed = false
             text.skipSpaces()
             while let letter = text.next {
                 text.skip()
-                guard !drawn.isEmpty || letter == UInt8(ascii: "M") || letter == UInt8(ascii: "m") else { return false }
+                guard ends != nil || letter == UInt8(ascii: "M") || letter == UInt8(ascii: "m") else { return false }
                 let isRelative = letter >= UInt8(ascii: "a"), command = Character(UnicodeScalar(letter | 0x20))
                 guard letter < 0x80, let count = ["m": 2, "l": 2, "h": 1, "v": 1, "c": 6, "q": 4, "z": 0][command]
                 else { return false }
                 if command == "z" {
                     guard numbers(count, isRepeat: false) != nil else { return false }
-                    drawn.closeSubpath()
+                    close()
                     pen = start
-                    isClosed = true
                     text.skipSpaces()
                     continue
                 }
@@ -367,13 +442,13 @@ struct CompanyLogoFile {
                         controls.append(point)
                     }
                     if command == "m", !isRepeat {
-                        drawn.move(to: end)
+                        move(to: end)
                         start = pen
+                    } else if controls.isEmpty {
+                        addLine(to: end)
                     } else {
-                        if isClosed, let point = frame.point(start.x, start.y) { drawn.move(to: point) }
-                        if controls.isEmpty { drawn.addLine(to: end) } else { addCurve(to: end, by: controls) }
+                        addCurve(to: end, by: controls)
                     }
-                    isClosed = false
                     isRepeat = true
                     text.skipSpaces()
                 } while text.isAtNumberOrComma
@@ -382,8 +457,9 @@ struct CompanyLogoFile {
         }
 
         /// A curve with one or two control points, as lines between points along it.
-        private func addCurve(to end: CGPoint, by controls: [CGPoint]) {
-            let points = [drawn.currentPoint] + controls + [end]
+        private mutating func addCurve(to end: CGPoint, by controls: [CGPoint]) {
+            guard let start = ends?.last else { return }
+            let points = [start] + controls + [end]
             for step in 1..<curveLines {
                 let part = CGFloat(step) / CGFloat(curveLines)
                 // De Casteljau: between each point and the next, until one is left.
@@ -393,9 +469,9 @@ struct CompanyLogoFile {
                         CGPoint(x: $0.x + ($1.x - $0.x) * part, y: $0.y + ($1.y - $0.y) * part)
                     }
                 }
-                drawn.addLine(to: between[0])
+                addLine(to: between[0])
             }
-            drawn.addLine(to: end)
+            addLine(to: end)
         }
     }
 

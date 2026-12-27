@@ -96,17 +96,21 @@ struct DomainIconFetcher: Sendable {
         return nil
     }
 
-    /// Top-level names no public host is under. A logo's URL comes from a record any domain can publish, so it could
-    /// name a device on the phone's own network.
-    private static let localNames: Set = ["arpa", "corp", "home", "internal", "intranet", "lan", "local", "localhost", "private"]
+    /// Names on the Public Suffix List that no public website is under: `home.arpa` is for home networks, and `onion` for
+    /// Tor.
+    private static let notWebsites: Set = ["arpa", "onion"]
 
     /// The logo at `url`, which a company's record names, as `CompanyLogoFile` draws it. Nil when it is no logo the app
     /// can show, and with no request when `url` isn't https at a public host name on the usual port, or its host is a
     /// tracker's. Throws as `icon(for:)` does.
+    ///
+    /// The URL comes from a record any domain can publish, so it could name a device on the phone's own network. Its
+    /// top-level domain must therefore be a listed one. An icon's host needs no such check: Gmail has found it in DNS.
     func logo(at url: URL) async throws -> Data? {
         guard url.scheme?.lowercased() == "https", url.port == nil, url.user == nil, url.password == nil,
               let host = url.host()?.lowercased(), mayAsk(host), let trackers, let suffixes = suffixes(),
-              host.split(separator: ".").last.map({ Self.localNames.contains(String($0)) }) == false else { return nil }
+              suffixes.hasListedTopLevel(host), !Self.notWebsites.contains(where: { host.hasSuffix("." + $0) })
+        else { return nil }
         // A storage service's host can be a public suffix itself, with no main domain. It may not redirect.
         let body = try await body(
             at: url, over: logoTransport, limit: CompanyLogoFile.byteLimit,

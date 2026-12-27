@@ -10,9 +10,9 @@ import UIKit
 /// The fetch of the file a company's logo record names (decision 0135).
 @Suite(.timeLimit(.minutes(1)))
 struct CompanyLogoFetchTests {
-    private static let url = "https://files.shop.example/logo.svg"
+    private static let url = "https://files.example.com/logo.svg"
 
-    private func logo(_ sites: RecordingSites, at url: String = url, trackers: [String] = ["tracker.example"]) async throws -> Data? {
+    private func logo(_ sites: RecordingSites, at url: String = url, trackers: [String] = ["example.net"]) async throws -> Data? {
         try await DomainIconFetcher(transport: sites, trackers: TrackerHosts(trackers))
             .logo(at: #require(URL(string: url)))
     }
@@ -26,7 +26,8 @@ struct CompanyLogoFetchTests {
 
     /// Any public host may hold a logo, a storage service's among them, whose name is a public suffix.
     @Test(arguments: [
-        "https://d1234.cloudfront.net/a/logo.svg?v=2", "https://s3.amazonaws.com/shop/logo.svg", "https://SHOP.example/logo.svg",
+        "https://d1234.cloudfront.net/a/logo.svg?v=2", "https://s3.amazonaws.com/shop/logo.svg", "https://EXAMPLE.com/logo.svg",
+        "https://files.example.co.uk/logo.svg", "https://shop.xn--fiqs8s/logo.svg", "https://shop.example.ck/logo.svg",
     ])
     func aPublicHostIsAsked(url: String) async throws {
         let sites = RecordingSites { _ in .image(TestLogo.square) }
@@ -35,15 +36,19 @@ struct CompanyLogoFetchTests {
     }
 
     @Test(arguments: [
-        "http://shop.example/logo.svg", "ftp://shop.example/logo.svg", "file:///logo.svg", "data:image/svg+xml,a", "logo.svg",
-        "//shop.example/logo.svg", "https:///logo.svg", "https:logo.svg",
+        "http://example.com/logo.svg", "ftp://example.com/logo.svg", "file:///logo.svg", "data:image/svg+xml,a", "logo.svg",
+        "//example.com/logo.svg", "https:///logo.svg", "https:logo.svg",
         "https://192.0.2.1/logo.svg", "https://[2001:db8::1]/logo.svg", "https://3221225985/logo.svg", "https://0xc0000201/logo.svg",
-        "https://127.0x1/logo.svg", "https://shop.example:443/logo.svg", "https://shop.example:8443/logo.svg",
-        "https://user@shop.example/logo.svg", "https://user:pass@shop.example/logo.svg", "https://:pass@shop.example/logo.svg",
-        "https://tracker.example/logo.svg", "https://a.tracker.example/logo.svg", "https://tracker.example./logo.svg",
+        "https://127.0x1/logo.svg", "https://example.com:443/logo.svg", "https://example.com:8443/logo.svg",
+        "https://user@example.com/logo.svg", "https://user:pass@example.com/logo.svg", "https://:pass@example.com/logo.svg",
+        "https://example.net/logo.svg", "https://a.example.net/logo.svg", "https://example.net./logo.svg",
         "https://localhost/logo.svg", "https://printer.local/logo.svg", "https://nas.home.arpa/logo.svg",
-        "https://router.lan/logo.svg", "https://a.internal/logo.svg", "https://example/logo.svg", "https://shop..example/logo.svg",
-        "https://shop.example./logo.svg", "https://sh%6Fp.example/logo.svg", "https://shop_a.example/logo.svg",
+        "https://router.lan/logo.svg", "https://a.internal/logo.svg", "https://com/logo.svg", "https://shop..com/logo.svg",
+        "https://example.com./logo.svg", "https://ex%61mple.com/logo.svg", "https://shop_a.example.com/logo.svg",
+        // Top-level names that no public host has, listed as reserved or made up by a network.
+        "https://nas.localdomain/logo.svg", "https://localhost.localdomain/logo.svg", "https://nas.mynet/logo.svg",
+        "https://router.domain/logo.svg", "https://wpad.dhcp/logo.svg", "https://kubernetes.default.svc/logo.svg",
+        "https://a.test/logo.svg", "https://a.b.invalid/logo.svg", "https://shop.example/logo.svg", "https://a.onion/logo.svg",
     ])
     func anyOtherURLIsNotAsked(url: String) async throws {
         let sites = RecordingSites { _ in .image(TestLogo.square) }
@@ -97,18 +102,18 @@ struct CompanyLogoFetchTests {
     }
 
     @Test(arguments: [
-        ("https://www.shop.example/a.svg", true), ("https://shop.example/a.svg", true), ("/a.svg", true),
-        ("https://a.files.shop.example:443/a.svg", true),
-        ("http://files.shop.example/a.svg", false), ("https://other.example/a.svg", false), ("https://example/a.svg", false),
-        ("https://files.shop.example.other.example/a.svg", false), ("https://files.shop.example:8443/a.svg", false),
-        ("https://user@files.shop.example/a.svg", false), ("https://click.shop.example/a.svg", false),
+        ("https://www.example.com/a.svg", true), ("https://example.com/a.svg", true), ("/a.svg", true),
+        ("https://a.files.example.com:443/a.svg", true),
+        ("http://files.example.com/a.svg", false), ("https://example.org/a.svg", false), ("https://com/a.svg", false),
+        ("https://files.example.com.example.org/a.svg", false), ("https://files.example.com:8443/a.svg", false),
+        ("https://user@files.example.com/a.svg", false), ("https://click.example.com/a.svg", false),
         ("https://192.0.2.1/a.svg", false),
     ])
     func aRedirectStaysWithinTheFilesMainDomain(location: String, isFollowed: Bool) async throws {
         let sites = RecordingSites { url in
             url.path() == "/logo.svg" ? .redirect(location, status: 302) : .image(TestLogo.square)
         }
-        #expect((try await logo(sites, trackers: ["click.shop.example"]) != nil) == isFollowed)
+        #expect((try await logo(sites, trackers: ["click.example.com"]) != nil) == isFollowed)
         #expect(sites.requests.count == (isFollowed ? 2 : 1))
     }
 
@@ -136,7 +141,7 @@ struct CompanyLogoFetchTests {
 
     /// Files that name outside URLs, in every form the reader refuses, and one it takes. Only the file itself is asked for.
     @Test func aFileMakesNoRequest() async throws {
-        let outside = "https://other.example/a"
+        let outside = "https://example.org/a"
         let shape = "<rect width='100' height='100'/>"
         let bodies = [
             "<script href='\(outside)'/>", "<script>fetch('\(outside)')</script>", "<image href='\(outside)'/>",
@@ -167,7 +172,7 @@ struct CompanyLogoFetchTests {
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct CompanyLogosTests {
     private nonisolated static let main = "shop.example"
-    private nonisolated static let file = "https://files.shop.example/logo.svg"
+    private nonisolated static let file = "https://files.example.com/logo.svg"
     private nonisolated static let icon = "https://shop.example/apple-touch-icon.png"
 
     /// Answers from a closure, and records the domains asked for.
