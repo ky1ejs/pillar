@@ -3,7 +3,10 @@
 #
 # - create_signing and renew_signing make certificates and profiles in the Apple Developer account, signed in as
 #   the owner, and push them to the match repo. They run on the owner's Mac only and refuse to run on CI.
-# - check_signing_expiry only reads the match repo.
+# - create_mac_signing and renew_mac_signing do the same for the Mac app (decision 0127): its installer certificate
+#   and Mac App Store profile. The Mac app signs with the iPhone app's Apple Distribution certificate, which these
+#   lanes never make, replace or revoke.
+# - check_signing_expiry only reads the match repo, and reports the Mac items too.
 #
 # CI never runs a lane: scripts/testflight fetches the certificate and profile with `fastlane match --readonly`.
 require_relative "signing"
@@ -34,6 +37,51 @@ def days_option(options)
   days = Integer(options[:days] || CHECK_DAYS)
   UI.user_error!("days must be 0 or more.") if days.negative?
   days
+end
+
+# Yields the decrypted match repo's folder, then deletes the copy. Nothing is pushed.
+def with_match_repo
+  require "match"
+  params = FastlaneCore::Configuration.create(Match::Options.available_options, { readonly: true })
+  params.load_configuration_file("Matchfile")
+  storage = Match::Storage.from_params(params)
+  begin
+    storage.download
+    encryption = Match::Encryption.for_storage_mode(params[:storage_mode], {
+      git_url: params[:git_url],
+      s3_bucket: params[:s3_bucket],
+      s3_skip_encryption: params[:s3_skip_encryption],
+      working_directory: storage.working_directory,
+      force_legacy_encryption: params[:force_legacy_encryption]
+    })
+    encryption&.decrypt_files
+    yield storage.working_directory
+  ensure
+    storage.clear_changes
+  end
+end
+
+# The Mac app's match call (decision 0127). Platform macos makes match look for and write only the Mac profile,
+# profiles/appstore/AppStore_dev.kylejs.pillar.provisionprofile, named "match AppStore dev.kylejs.pillar macos". The
+# Apple Distribution certificate is the iPhone app's, in certs/distribution, which match reuses while it is valid;
+# the installer certificate for the package is a second type, in certs/mac_installer_distribution.
+def mac_match(**extra)
+  match(type: "appstore", platform: "macos", app_identifier: APP_ID, additional_cert_types: ["mac_installer_distribution"],
+        readonly: false, **extra)
+rescue FastlaneCore::Interface::FastlaneError => e
+  raise unless e.message =~ /maximum number|already have a current/i
+
+  UI.user_error!("Apple's limit on Mac Installer Distribution certificates for the team is reached, so no new one " \
+                 "was made. Revoke an old one you no longer use in Certificates, Identifiers & Profiles, then run " \
+                 "the lane again. Do not run `match nuke`: it would revoke the iPhone app's certificate too.")
+end
+
+# Both Mac lanes reuse the Apple Distribution certificate and never make or replace it.
+def mac_distribution_cert!(days)
+  with_match_repo do |root|
+    problem = PillarSigning.distribution_problem(root, days)
+    UI.user_error!(problem) if problem
+  end
 end
 
 platform :ios do
@@ -67,34 +115,49 @@ platform :ios do
   desc "Fail when a certificate or profile in the match repo expires within days (default #{CHECK_DAYS})"
   lane :check_signing_expiry do |options|
     days = days_option(options)
-    require "match"
-    params = FastlaneCore::Configuration.create(Match::Options.available_options, { readonly: true })
-    params.load_configuration_file("Matchfile")
-    storage = Match::Storage.from_params(params)
-    begin
-      storage.download
-      encryption = Match::Encryption.for_storage_mode(params[:storage_mode], {
-        git_url: params[:git_url],
-        s3_bucket: params[:s3_bucket],
-        s3_skip_encryption: params[:s3_skip_encryption],
-        working_directory: storage.working_directory,
-        force_legacy_encryption: params[:force_legacy_encryption]
-      })
-      encryption&.decrypt_files
-
-      items = PillarSigning.items(storage.working_directory)
+    with_match_repo do |root|
+      items = PillarSigning.items(root)
       UI.user_error!("The match repo holds no certificate or profile. Run create_signing first.") if items.empty?
       expiring = PillarSigning.expiring(items, days)
       items.each do |item|
         expiring.include?(item) ? UI.error(PillarSigning.line(item)) : UI.success(PillarSigning.line(item))
       end
       unless expiring.empty?
-        UI.user_error!("#{expiring.count} signing item(s) expire within #{days} days. " \
-                       "Run `bundle exec fastlane renew_signing` from ios/ on the owner's Mac.")
+        UI.user_error!("#{expiring.count} signing item(s) expire within #{days} days. Run " \
+                       "`bundle exec fastlane renew_signing` from ios/ on the owner's Mac for the iPhone app and the " \
+                       "Apple Distribution certificate, then `renew_mac_signing` for the Mac app's items.")
       end
-    ensure
-      # Deletes the decrypted copy; nothing is pushed.
-      storage.clear_changes
     end
+  end
+end
+
+# Not in a platform block: run as `bundle exec fastlane create_mac_signing`.
+desc "Owner's Mac, once: create the Mac installer certificate and Mac App Store profile for #{APP_ID} and push them to the match repo"
+lane :create_mac_signing do
+  owner_only!("create_mac_signing")
+  mac_distribution_cert!(0)
+  # Uses what the match repo already holds and makes only what is missing: the installer certificate and the profile.
+  mac_match
+end
+
+desc "Owner's Mac: replace the Mac installer certificate if it expires within days (default #{CHECK_DAYS}) and regenerate the Mac profile"
+lane :renew_mac_signing do |options|
+  owner_only!("renew_mac_signing")
+  days = days_option(options)
+  # Stops, pushing nothing, unless the shared Apple Distribution certificate is fine: renew_signing replaces that one.
+  mac_distribution_cert!(days)
+  require "match"
+  original = Match::Utils.method(:is_cert_valid?)
+  # As in renew_signing, but only the installer certificate is judged by the window. The Apple Distribution
+  # certificate keeps match's own test, so it is never removed here. The old installer certificate is removed from
+  # the match repo, not revoked.
+  Match::Utils.define_singleton_method(:is_cert_valid?) do |path|
+    PillarSigning.mac_cert_valid?(path, days, original)
+  end
+  begin
+    # force regenerates the Mac profile, so it names the current Apple Distribution certificate.
+    mac_match(renew_expired_certs: true, force: true)
+  ensure
+    Match::Utils.define_singleton_method(:is_cert_valid?, original)
   end
 end
