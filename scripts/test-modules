@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Builds the app's modules, the Swift package in ios/Modules (decision 0126), and runs their tests on this Mac, with no
+# simulator. scripts/test-ios runs it, so CI's test-ios job does; run it alone after a change to a module.
+#
+# Usage: scripts/test-modules
+#
+# Exit status: 0 when the build and the tests pass with no compiler warning in the repo's code, 1 when the build or a
+# test fails, 2 on a usage error, 3 when the tests passed but the build gave a warning.
+#
+# Pins: ios/Package.resolved is the one set (decision 0140). The script copies it into the package for the run, builds
+# only from it (--only-use-versions-from-resolved-file), and deletes the copy: while a Package.resolved is there,
+# `scripts/test-ios --update-packages` gets no pins from Xcode. SwiftPM ignores the pins the package doesn't use.
+#
+# Warnings: scripts/check-ios-warnings reads the build's output, as it does the app's, and doesn't count the packages'
+# (decision 0065). A build doesn't repeat the warnings of a file it doesn't compile again, so the files that had one
+# are touched before the next build. Runtime warnings, which Xcode records in a result bundle, aren't seen here.
+#
+# Output: the build's goes to ios/build/modules-build.log, and is shown only if the build fails. The tests' is shown,
+# but for the line each test prints as it starts. The build itself is in ios/build/Modules, which git ignores.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+IOS="$ROOT/ios"
+PACKAGE="$IOS/Modules"
+SCRATCH="$IOS/build/Modules"
+BUILD_LOG="$IOS/build/modules-build.log"
+WARNED_FILES="$IOS/build/modules-warned-files.txt"
+
+log() { echo "test-modules: $*" >&2; }
+die() { echo "test-modules: error: $*" >&2; exit 1; }
+
+[ $# = 0 ] || { echo "usage: scripts/test-modules" >&2; exit 2; }
+command -v swift >/dev/null || die "swift isn't on PATH."
+[ -f "$IOS/Package.resolved" ] || die "ios/Package.resolved is missing. Run scripts/test-ios --update-packages and commit the file."
+
+mkdir -p "$SCRATCH"
+trap 'rm -f "$PACKAGE/Package.resolved"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+cp "$IOS/Package.resolved" "$PACKAGE/Package.resolved"
+# The scratch folder remembers the packages it resolved, and SwiftPM then accepts a file that lacks one of them. So
+# forget that whenever the pins changed, and it checks the file itself, as scripts/test-ios does for Xcode.
+if ! cmp -s "$IOS/Package.resolved" "$SCRATCH/pins"; then
+  rm -f "$SCRATCH/workspace-state.json"
+  cp "$IOS/Package.resolved" "$SCRATCH/pins"
+fi
+
+if [ -f "$WARNED_FILES" ]; then
+  while IFS= read -r file; do
+    [ ! -f "$ROOT/$file" ] || touch "$ROOT/$file"
+  done <"$WARNED_FILES"
+fi
+
+# Runs swift build or swift test on the package. NO_COLOR, since SwiftPM colours a warning even in a file, and the
+# check wouldn't see it.
+swiftpm() {
+  local action=$1
+  shift
+  NO_COLOR=1 swift "$action" --package-path "$PACKAGE" --scratch-path "$SCRATCH" \
+    --only-use-versions-from-resolved-file "$@" </dev/null 2>&1
+}
+
+start=$SECONDS
+build_status=0
+log "building the modules and their tests for this Mac"
+swiftpm build --build-tests >"$BUILD_LOG" || build_status=$?
+warnings=0
+found=$("$ROOT/scripts/check-ios-warnings" --log "$BUILD_LOG" --touched "$WARNED_FILES" 2>&1) || warnings=1
+if [ "$build_status" -ne 0 ]; then
+  cat "$BUILD_LOG" >&2
+  die "the modules don't build (see above)."
+fi
+log "built in $((SECONDS - start)) s"
+
+start=$SECONDS
+test_status=0
+# grep fails when it prints nothing, which is no failure of the tests.
+swiftpm test --skip-build | { grep --line-buffered -v '◇ ' || true; } || test_status=$?
+log "tests took $((SECONDS - start)) s"
+
+# After the tests, so one run shows both.
+[ "$warnings" = 0 ] || echo "$found" >&2
+[ "$test_status" -eq 0 ] || die "the modules' tests failed (see above)."
+if [ "$warnings" != 0 ]; then
+  log "the tests passed, but the build gave warnings (listed above); fix them (decision 0065)."
+  exit 3
+fi
+log "passed"

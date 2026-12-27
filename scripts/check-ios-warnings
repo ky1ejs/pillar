@@ -4,7 +4,8 @@
 #
 # Usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--touched FILE]
 #
-#   --log FILE        xcodebuild's own output (not xcbeautify's). Every warning in it at a file in this repo counts,
+#   --log FILE        xcodebuild's own output (not xcbeautify's), or swift build's without colours, as
+#                     scripts/test-modules makes it. Every warning in it at a file in this repo counts,
 #                     with a line and column or, for a warning about a whole file such as an asset catalog's,
 #                     Info.plist's or the project's, without. ios/build/ holds the Swift packages' checkouts and
 #                     isn't counted: a package's warning is the package's to fix. Warnings with no file, such as the

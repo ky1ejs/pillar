@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Tests scripts/test-modules on Linux or macOS, against a stand-in for swift and the real scripts/check-ios-warnings:
+# that it builds the package and its tests and then runs them, only from ios/Package.resolved's pins; that it leaves no
+# copy of those pins in the package, whichever way it ends; that it forgets SwiftPM's package state when the pins
+# change and only then; and its exit status for a failed build, a failed test, a warning and a wrong argument. It can't
+# check what only the real swift does, such as refusing a resolved file that lacks a package.
+#
+# Needs bash. scripts/test-scripts runs it. Exits 1 on the first failed check.
+#
+# The stand-in is written in single quotes, to expand when it runs.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# A copy of the scripts, with a package of one source file.
+repo="$tmp/repo"
+package="$repo/ios/Modules"
+source_file="$package/Sources/PillarStore/MailStore.swift"
+mkdir -p "$repo/scripts" "$(dirname "$source_file")" "$tmp/bin"
+cp "$ROOT/scripts/test-modules" "$ROOT/scripts/check-ios-warnings" "$repo/scripts/"
+echo '{"pins": []}' >"$repo/ios/Package.resolved"
+echo '// source' >"$source_file"
+state="$repo/ios/build/Modules/workspace-state.json"
+
+# Records each call and whether the package held the pins then. $MODE says what happens: pass, fail-build, fail-test,
+# warn (a warning in the module and one in a package's checkout, coloured unless NO_COLOR is set) or hang-test.
+printf '%s\n' '#!/usr/bin/env bash' \
+  'echo "swift $*" >>"$CALLS"' \
+  'cmp -s "$REPO/ios/Package.resolved" "$REPO/ios/Modules/Package.resolved" || echo "swift ran without the pins" >>"$CALLS"' \
+  'touch "$REPO/ios/build/Modules/workspace-state.json"' \
+  'case "$MODE $1" in' \
+  '  "fail-build build") echo "error: it does not compile"; exit 1 ;;' \
+  '  "warn build")' \
+  '    word=$([ -n "${NO_COLOR:-}" ] && echo "warning:" || printf "\033[33mwarning:")' \
+  '    echo "$REPO/ios/build/Modules/checkouts/GRDB.swift/GRDB/A.swift:1:1: $word a package'"'"'s"' \
+  '    echo "$REPO/ios/Modules/Sources/PillarStore/MailStore.swift:1:1: $word ours" ;;' \
+  '  "fail-test test") echo "✘ Test aTest() failed"; exit 1 ;;' \
+  '  "hang-test test") echo "$$" >"$HUNG"; exec sleep 60 ;;' \
+  '  *" test") echo "◇ Test aTest() started."; echo "✔ Test aTest() passed" ;;' \
+  'esac' >"$tmp/bin/swift"
+chmod +x "$tmp/bin/swift"
+export PATH="$tmp/bin:$PATH" REPO="$repo" CALLS="$tmp/calls" HUNG="$tmp/hung"
+unset GITHUB_ACTIONS NO_COLOR
+
+# run MODE [ARG...]: runs the copy; its status goes in $status and its output in $tmp/out.
+run() {
+  export MODE=$1
+  shift
+  : >"$CALLS"
+  status=0
+  "$repo/scripts/test-modules" "$@" >"$tmp/out" 2>&1 || status=$?
+  [ ! -e "$package/Package.resolved" ] || fail "a run ($MODE) left a Package.resolved in the package"
+}
+
+run pass
+[ "$status" = 0 ] || fail "a passing run exited $status: $(cat "$tmp/out")"
+common="--package-path $package --scratch-path $repo/ios/build/Modules --only-use-versions-from-resolved-file"
+[ "$(cat "$CALLS")" = "swift build $common --build-tests
+swift test $common --skip-build" ] || fail "a passing run called: $(cat "$CALLS")"
+grep -qF '✔ Test aTest() passed' "$tmp/out" || fail "the tests' output wasn't shown: $(cat "$tmp/out")"
+grep -qF 'started' "$tmp/out" && fail "the line a test prints as it starts was shown"
+pass "it builds the package with its tests, then runs them, from ios/Package.resolved's pins, and leaves no copy of them"
+
+echo kept >"$state"
+run pass
+[ "$(cat "$state")" = kept ] || fail "the package state was forgotten though the pins are the same"
+echo '{"pins": ["changed"]}' >"$repo/ios/Package.resolved"
+run pass
+[ "$(cat "$state")" != kept ] || fail "the package state was kept though the pins changed"
+pass "it keeps SwiftPM's package state while the pins are the same, and forgets it when they change"
+
+run fail-build
+[ "$status" = 1 ] || fail "a run whose build failed exited $status, not 1"
+grep -qF 'it does not compile' "$tmp/out" || fail "a failed build's output wasn't shown: $(cat "$tmp/out")"
+grep -q '^swift test' "$CALLS" && fail "the tests ran after a failed build"
+pass "a failed build exits 1, shows why and runs no test"
+
+run fail-test
+[ "$status" = 1 ] || fail "a run with a failed test exited $status, not 1"
+grep -qF '✘ Test aTest() failed' "$tmp/out" || fail "the failed test wasn't shown: $(cat "$tmp/out")"
+grep -qF 'test-modules: passed' "$tmp/out" && fail "a run with a failed test said it passed"
+pass "a failed test exits 1 and is shown"
+
+run warn
+[ "$status" = 3 ] || fail "a run with a warning exited $status, not 3: $(cat "$tmp/out")"
+grep -q '^swift test' "$CALLS" || fail "a warning stopped the tests"
+grep -qF 'ios/Modules/Sources/PillarStore/MailStore.swift:1:1: warning: ours' "$tmp/out" || fail "the warning wasn't listed: $(cat "$tmp/out")"
+grep -qF "a package's" "$tmp/out" && fail "a package's warning was counted: $(cat "$tmp/out")"
+pass "a warning in a module exits 3 after the tests, and a package's warning isn't counted"
+
+touch -t 202001010000 "$source_file"
+run pass
+[ -n "$(find "$source_file" -newer "$repo/scripts/test-modules")" ] || fail "the file the last run found a warning in wasn't touched"
+touch -t 202001010000 "$source_file"
+run pass
+[ -z "$(find "$source_file" -newer "$repo/scripts/test-modules")" ] || fail "a file whose warning is gone was touched again"
+pass "a file with a warning is touched before the next build, until the warning is gone"
+
+run pass --bogus
+[ "$status" = 2 ] || fail "an unknown argument exited $status, not 2"
+[ ! -s "$CALLS" ] || fail "a run with an unknown argument called swift"
+pass "an argument exits 2"
+
+# Stopped during the tests, as scripts/test-ios stops it: every process of the run, the deepest first.
+export MODE=hang-test
+rm -f "$HUNG"
+"$repo/scripts/test-modules" >"$tmp/out" 2>&1 &
+pid=$!
+for _ in $(seq 100); do [ -s "$HUNG" ] && break; sleep 0.1; done
+[ -s "$HUNG" ] || fail "the tests never started: $(cat "$tmp/out")"
+[ -e "$package/Package.resolved" ] || fail "the pins weren't there during the tests"
+kill -TERM "$pid" "$(cat "$HUNG")"
+status=0 && wait "$pid" || status=$?
+[ "$status" != 0 ] || fail "a stopped run exited 0"
+[ ! -e "$package/Package.resolved" ] || fail "a stopped run left a Package.resolved in the package"
+pass "a run stopped during the tests fails and leaves no copy of the pins"
+
+echo "test-test-modules: passed"

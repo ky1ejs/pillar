@@ -272,6 +272,20 @@ grep -q '^xcodebuild ' "$CALLS" || fail "the launch after a source was added sin
 rm "$repo/ios/Pillar/New.swift"
 pass "a launch after --build builds when a source, ios/project.yml or ios/Package.resolved changed, or a source was added"
 
+# What SwiftPM and Xcode write in the modules' package isn't an input: scripts/test-modules writes there between a
+# --build and its launch. A module's source and the package's manifest are.
+MODULES_BEFORE=$("$repo/scripts/check-ios-launch" --inputs)
+mkdir -p "$repo/ios/Modules/.build" "$repo/ios/Modules/.swiftpm" "$repo/ios/Modules/Sources/PillarStore"
+touch "$repo/ios/Modules/.build/a" "$repo/ios/Modules/.swiftpm/a" "$repo/ios/Modules/Package.resolved"
+[ "$("$repo/scripts/check-ios-launch" --inputs)" = "$MODULES_BEFORE" ] || fail "SwiftPM's own files in ios/Modules changed the inputs' hash"
+for input in ios/Modules/Package.swift ios/Modules/Sources/PillarStore/A.swift; do
+  echo '// new' >"$repo/$input"
+  [ "$("$repo/scripts/check-ios-launch" --inputs)" != "$MODULES_BEFORE" ] || fail "$input isn't in the inputs' hash"
+  rm "$repo/$input"
+done
+rm -rf "$repo/ios/Modules"
+pass "a module's source and the package's manifest are inputs, and what SwiftPM writes beside them isn't"
+
 run pass yes stays --build
 echo "0000" >"$STAMP"
 again
