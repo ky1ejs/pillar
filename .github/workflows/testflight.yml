@@ -43,11 +43,13 @@ jobs:
     permissions:
       contents: read
 
-  # The whole UI suite, as ci.yml's ui-tests job runs it, on every run of this workflow: a push to main that changes
-  # the app, the monthly run and a run by hand. It has no `if` of its own, so GitHub's default success() skips it
-  # when runner didn't succeed, and upload is then skipped too.
+  # The whole UI suite, as ci.yml's ui-tests job runs it, on every run of this workflow on main: a push that changes
+  # the app, the monthly run and a run by hand. A run by hand on another branch skips it, so that run holds the
+  # testflight group for seconds, not a UI suite, and upload is skipped too (decision 0139). Its `if` names no status
+  # check function, so GitHub's default success() also skips it when runner didn't succeed.
   ui-tests:
     needs: runner
+    if: github.ref == 'refs/heads/main'
     runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
     # The 107 UI tests took a median 20.7 minutes on the Mac Studio, in the 24 hours to 2026-12-27 12:40 UTC
     # (decision 0137); the rest is the build for testing and the boot.
