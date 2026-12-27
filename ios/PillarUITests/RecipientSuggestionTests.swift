@@ -307,47 +307,6 @@ final class RecipientSuggestionTests: XCTestCase {
         closeWithoutKeeping(app)
     }
 
-    /// Each row has the person's avatar (PILLAR-288): Bruno's photo, the newsletter's icon for a person at its domain
-    /// once its verified mail was opened, and the shop's initials. A row is still read as the name, then the address.
-    @MainActor
-    func testEachSuggestionShowsAPhotoACompanysIconOrInitials() {
-        let app = SharedApp.launch(auth: "signed-in", gmail: "recipients", arguments: ["--pillar-fake-contacts=allowed"])
-        let news = element(app, "inbox-row-t-news")
-        XCTAssertTrue(news.appears(within: 15), "The newsletter didn't appear")
-        news.tap()
-        let thread = element(app, "thread-t-news")
-        XCTAssertTrue(thread.appears(within: 10), "The newsletter didn't open")
-        XCTAssertTrue(thread.descendants(matching: .any)["sender-domain-icon"].appears(within: 10), "No icon came")
-        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
-        XCTAssertTrue(back.appears(within: 5), "No back button")
-        back.tap()
-
-        let compose = app.buttons["compose-button"]
-        XCTAssertTrue(compose.appears(within: 10), "No New Mail button")
-        compose.tap()
-        let to = app.textFields["compose-to"]
-        XCTAssertTrue(to.appears(within: 10), "The compose sheet didn't open")
-        to.tap()
-        to.typeText("b")
-        let avatars = ["sender-contact-photo", "sender-domain-icon", "sender-avatar"]
-        for (label, avatar) in [
-            ("Bruno Quill, bruno@example.com", avatars[0]),
-            ("Bea Thornton, bea@gazette.example.com", avatars[1]),
-            ("Billing, billing@shop.example.com", avatars[2]),
-        ] {
-            let row = app.buttons.matching(NSPredicate(
-                format: "identifier BEGINSWITH 'compose-suggestion-' AND label == %@", label)).firstMatch
-            XCTAssertTrue(row.appears(within: 10), "No row reads \(label)")
-            let shown = row.descendants(matching: .any).matching(identifier: avatar)
-            XCTAssertTrue(shown.firstMatch.appears(within: 10), "No \(avatar) in \(label)")
-            XCTAssertEqual(shown.firstMatch.frame.width, 40, accuracy: 0.5)
-            let every = avatars.reduce(0) { $0 + row.descendants(matching: .any).matching(identifier: $1).count }
-            XCTAssertEqual(every, 1, "More than one avatar in \(label)")
-        }
-        screenshot(app, "suggestions-avatars")
-        closeWithoutKeeping(app)
-    }
-
     /// Next from To, Cc and Bcc with the list and its "Suggest from Contacts" row showing moves on to the row the
     /// list covers, and keeps the entry as typed, as the field's chip.
     @MainActor

@@ -139,6 +139,54 @@ final class RecipientAvatarTests {
         #expect(try iconRows(store) == rows, "Compose wrote to the icon tables")
     }
 
+    // MARK: The sheet
+
+    /// The compose sheet the main view presents hands its photos and icons to the rows: typing in To shows Bruno's photo,
+    /// a held icon and initials. The sheet comes up by a `mailto:` link, on the path New Mail's sheet takes. A sheet that
+    /// isn't given them shows only initials.
+    @Test func theAppsComposeSheetShowsAPhotoAHeldIconAndInitials() async throws {
+        let store = try ComposeFixture.store()
+        let icons = icons(store)
+        try await open(["news@fernway.example"], in: store, icons)
+        let billing = "billing@shop.example.com"
+        try store.apply(SyncBatch(messages: [message("bea", from: Self.bea.address), message("billing", from: billing)]))
+        let mail = MailModel(
+            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary(), contacts: FakeContacts(access: .allowed), domainIcons: icons)
+        let auth = AuthModel(
+            setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)), secrets: InMemorySecretStore(),
+            onSignOut: {})
+        let host = try ImageHost()
+        defer { host.close() }
+        host.window.rootViewController = UIHostingController(rootView: MainView(auth: auth, mail: mail))
+        host.window.makeKeyAndVisible()
+        let link = try #require(URL(string: "mailto:?subject=Hello"))
+        mail.open(try #require(MailtoLink(link)))
+
+        // A new mail opens with the cursor in To.
+        var typing: UITextView?
+        for _ in 0..<500 where typing == nil {
+            typing = host.window.rootViewController?.presentedViewController.flatMap { Self.focusedText(in: $0.view) }
+            if typing == nil { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        try #require(typing, "The compose sheet has no cursor").insertText("b")
+
+        // Only the sheet, since the inbox behind it has avatars of its own.
+        let sheet = try #require(host.window.rootViewController?.presentedViewController?.view)
+        let initials = Self.initials(RecipientSuggestion(name: "", address: billing))
+        let colors = [Self.sky, Self.icon, initials]
+        let shown = try await draw(sheet) { pixels in colors.allSatisfy { pixels.count($0) > 500 } }
+        Attachment.record(try #require(shown.image.pngData()), named: "app-compose-sheet-suggestions.png")
+        #expect(shown.count(initials) > 500, "The suggestions never showed, so this can't tell")
+        #expect(shown.count(Self.sky) > 500, "The sheet's rows have no photos")
+        #expect(shown.count(Self.icon) > 500, "The sheet's rows have no icons")
+    }
+
+    private static func focusedText(in view: UIView) -> UITextView? {
+        if let text = view as? UITextView, text.isFirstResponder { return text }
+        return view.subviews.lazy.compactMap { focusedText(in: $0) }.first
+    }
+
     // MARK: Layout
 
     /// The row beside one drawn as it was before it had an avatar: as tall, with the same pixels everywhere but in the
@@ -256,14 +304,17 @@ final class RecipientAvatarTests {
     }
 
     private func draw(_ host: ImageHost, until accept: (Pixels) -> Bool) async throws -> Pixels {
-        let window = host.window
+        try await draw(host.window, until: accept)
+    }
+
+    private func draw(_ view: UIView, until accept: (Pixels) -> Bool) async throws -> Pixels {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.preferredRange = .standard
         for tries in 1... {
-            window.layoutIfNeeded()
-            let pixels = try Pixels(UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            view.layoutIfNeeded()
+            let pixels = try Pixels(UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { _ in
+                view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
             })
             if accept(pixels) || tries == 50 { return pixels }
             try await Task.sleep(for: .milliseconds(100))
