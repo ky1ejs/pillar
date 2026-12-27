@@ -230,7 +230,7 @@ All of this is a proposal for review. None of it is in Kyle's sources beyond "a 
 
 ## Open decisions
 
-Each has a recommendation. D5 to D10 and D15 were decided on 11 December 2026; the rest are still open. D16 to D22 were added on 27 December 2026.
+Each has a recommendation. D5 to D10 and D15 were decided on 11 December 2026; the rest are still open. D16 to D24 were added on 27 December 2026.
 
 | ID | Decision | Options | Recommendation |
 | --- | --- | --- | --- |
@@ -247,13 +247,15 @@ Each has a recommendation. D5 to D10 and D15 were decided on 11 December 2026; t
 | D12 | Repo layout | A: service in `homelab`, app in a new repo. B: both in one new repo. C: both in `homelab`. | B, decided 11 December: one new public repo for the service and the app. See decision 1 under Decisions for the agent loop. |
 | D14 | Local model for borderline mail | A: rules only. B: add a mac studio model. | A. The DR says "Later, and only if rules aren't enough." |
 | D15 | How the phone reaches the service | A: tailnet-only HTTPS (Tailscale serve). B: Funnel. | A. The DR says "no Funnel". The Tailscale tag and ACL are new work (inferred). **Decided 11 December 2026 (answers on PILLAR-1): A, tailnet-only HTTPS.** |
-| D16 | Cloud host, region and budget | A: Fly.io, one Machine in `iad`. B: Railway. C: a Hetzner server. | A, at about $5 a month with a $10 limit. D16 to D22 are for the friends beta (PILLAR-255); `docs/cloud-move.md` has the reasons. |
+| D16 | Cloud host, region and budget | A: Fly.io, one Machine in `iad`. B: Railway. C: a Hetzner server. | A, at about $5 a month with a $10 limit. D16 to D24 are for the friends beta (PILLAR-255); `docs/cloud-move.md` has the reasons. |
 | D17 | Google project for the friends beta | A: a new project, External, published and unverified. B: change the current one to External. | A. Answer it before setting up Pub/Sub (PILLAR-D89). |
 | D18 | How the app proves who it is to the service | A: a session token the service issues at sign-in. B: Google's ID token on every call. | A. |
 | D19 | How people's data is kept apart | A: a folder and database per person. B: one database with an owner column. | A. |
-| D20 | How a merge reaches the cloud | A: a GitHub Actions job with a deploy token for that one app. B: the homelab's deploy agent. | A. It adds a workflow, so it needs Kyle's yes. |
+| D20 | How a release reaches the cloud | A: a GitHub Actions job that waits for Kyle's approval. B: the homelab's deploy agent, on his command. | A. The NAS still gets every merge. It adds a workflow, so it needs Kyle's yes. |
 | D21 | Friends' bug reports | A: text only. B: the same as Kyle's, screenshots included. C: none. | A. |
 | D22 | How friends get the app | A: an external TestFlight group. B: App Store Connect users. | A. |
+| D23 | How much Gmail access the service holds for friends | A: headers only (`gmail.metadata`), with the phone returning snoozes. B: `gmail.modify`, as now. | A, if a trial with a test account shows Google allows it. |
+| D24 | Who can open the sealed tokens | A: the host's key, with a key per person under it. B: a key service at another provider. C: a key each phone holds. | A. |
 
 D2 (whether speed and offline justify the full client) and D13 (snoozing from Apple Mail) were dropped on 11 December with the sidecar.
 

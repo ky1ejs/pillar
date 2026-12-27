@@ -11,7 +11,7 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 - `.github/`: workflows, Dependabot config and the scripts the workflows run.
 - `docs/approvals.md`: how pull requests into `main` are approved.
 - `docs/testflight.md`: how main reaches TestFlight, and the secrets that needs.
-- `docs/cloud-move.md`: the plan for moving the service to a cloud host for invited friends (PILLAR-255). Not built yet; its open choices are D16 to D22 in `FOUNDING.md`.
+- `docs/cloud-move.md`: the plan for running the service on a cloud host for invited friends, and still on the NAS (PILLAR-255). Not built yet; its open choices are D16 to D24 in `FOUNDING.md`.
 
 ## Setup and build
 
