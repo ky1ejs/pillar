@@ -22,7 +22,8 @@ Nothing else in either workflow changes: no trigger, permission, secret, runner 
 **Reason.** The compilation cache finds a result by a hash of everything that went into it, so a fresh checkout doesn't defeat it, and an old cache costs time, never a wrong result.
 
 The warnings check (0065) reads warnings from the build's log, and a file answered from the cache isn't compiled again. That doesn't hide a warning in CI, because only jobs that succeeded fill the cache, and `test-ios` and `ui-tests` both fail on a warning in the app's code. So the cache must never be saved from a failed job. Xcode's build system also stores a compile's messages with its result and prints them again (read in the source of `swiftlang/swift-build`), but no run here has shown it.
- The build was measured on the Studio on 2026-12-27 (pull request 222, job 161210339240), building for testing on a DerivedData folder that already held a build:
+
+The build was measured on the Studio on 2026-12-27 (pull request 222, job 161210339240), building for testing on a DerivedData folder that already held a build:
 
 | Build | Seconds | Tasks answered |
 |---|---|---|
