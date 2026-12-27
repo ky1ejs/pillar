@@ -116,6 +116,9 @@ EOF
 cat >"$fake/xcodebuild" <<'EOF'
 #!/usr/bin/env bash
 echo "xcodebuild $1" >>"$CALLS"
+printf '%s\n' "$*" >>"$FAKE/xcodebuild.args"
+# What Xcode writes at the end of a build that used its compilation cache.
+[[ "$*" != *COMPILATION_CACHE_ENABLE_CACHING=YES* ]] || echo "note: 48 hits / 49 cacheable tasks (98%)"
 [[ "$*" != *-skip-testing:PillarUITests* ]] || echo "xcodebuild unit tests" >>"$CALLS"
 [[ "$*" != *-only-testing:PillarUITests* ]] || echo "xcodebuild UI tests" >>"$CALLS"
 case "$(cat "$FAKE/mode")" in
@@ -206,6 +209,9 @@ alive() {
 # The named processes' state, for a failure message.
 states() { ps -o pid=,ppid=,stat=,comm= -p "$(IFS=,; echo "$*")" 2>/dev/null | tr '\n' ';' || true; }
 
+# This run's own, if CI sets one.
+unset CI_COMPILATION_CACHE
+
 # --- a run's status -------------------------------------------------------------------------------------------
 
 start pass
@@ -228,6 +234,22 @@ grep -qxF 'simctl privacy SIM-UDID grant pasteboard dev.kylejs.pillar' "$CALLS" 
 [ "$(line_of 'simctl bootstatus')" -lt "$(line_of 'simctl privacy SIM-UDID grant pasteboard dev.kylejs.pillar')" ] \
   || fail "the paste grant came before the simulator booted: $(cat "$CALLS")"
 pass "a passing run hashes the inputs, generates, builds the Release build in the background, then launches it, exits 0 and deletes the simulator"
+
+# Xcode's compilation cache, only where CI names a folder for it, on every action alike (decision 0141).
+grep -q COMPILATION_CACHE "$FAKE/xcodebuild.args" && fail "a run with no CI_COMPILATION_CACHE used one: $(cat "$FAKE/xcodebuild.args")"
+grep -qF 'compilation cache' "$tmp/out" && fail "a run with no CI_COMPILATION_CACHE spoke of one: $(cat "$tmp/out")"
+CI_COMPILATION_CACHE="$tmp/a store" start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with a compilation cache exited $status: $(cat "$tmp/out")"
+grep -vF "COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH=$tmp/a store COMPILATION_CACHE_LIMIT_SIZE=3G" "$FAKE/xcodebuild.args" \
+  && fail "an xcodebuild action went without the compilation cache's settings (above)"
+[ "$(wc -l <"$FAKE/xcodebuild.args")" -ge 3 ] || fail "too few xcodebuild actions: $(cat "$FAKE/xcodebuild.args")"
+grep -qF 'compilation cache, build for testing: 48 hits / 49 cacheable tasks' "$tmp/out" \
+  || fail "the run didn't log how much the cache answered: $(cat "$tmp/out")"
+pass "every xcodebuild action uses the compilation cache CI names, and none does without one"
+start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a passing run exited $status: $(cat "$tmp/out")"
 
 check_call=$(grep -n '^check-ios-warnings ' "$CALLS" | tail -1)
 [ -n "$check_call" ] || fail "a passing run didn't check for warnings: $(cat "$CALLS")"
