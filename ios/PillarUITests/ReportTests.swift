@@ -101,8 +101,9 @@ extension ReportTests {
 
         SharedApp.endLaunch()
         app = composeOnRecipients()
-        // Twice, so PILLAR-209's message for an address the mail already has shows under To, and stays.
-        type(app, "maya@example.com, maya@example.com, ", into: "compose-to")
+        // Twice, so PILLAR-209's message for an address the mail already has shows under To, and stays: it goes
+        // with the next change to a recipient field, so nothing is typed after the second comma.
+        type(app, "maya@example.com, maya@example.com,", into: "compose-to")
         XCTAssertEqual(element(app, "compose-notice-to").label, "maya@example.com is already in To")
         type(app, "Weekend plans", into: "compose-subject")
         type(app, "Hi Maya, does Saturday still work?", into: "compose-body")

@@ -835,11 +835,15 @@ struct ComposeView: View {
                 }
                 if collapsed { summary } else { input }
             } else {
+                // The row's control after its field and chips, whose wrapped lines VoiceOver otherwise read after
+                // it, as it sits on their first line (PILLAR-211).
                 HStack(alignment: .firstTextBaseline) {
                     name.frame(width: labelWidth, alignment: .leading)
                     if collapsed { summary } else { input }
                     trailing()
+                        .accessibilitySortPriority(-1)
                 }
+                .accessibilityElement(children: .contain)
             }
             let invalid = model.invalidRecipients(field)
             // Not while the suggestions show under the field: the entry being typed isn't an address yet.

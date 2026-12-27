@@ -1284,12 +1284,16 @@ final class ComposeTests: XCTestCase {
         // PILLAR-209's message, read in the row it speaks for, after the field: an address Cc has, typed in Bcc.
         type(app, "cleo@example.com,", into: "compose-bcc")
         XCTAssertEqual(element(app, "compose-notice-bcc").label, "cleo@example.com is already in Cc")
+        // To stays as it was when the cursor went to Cc: its summary, or its chip and entry.
+        let toRow = summary.exists ? ["To"] : ["To chip", "To"]
         try assertOrderAndLabels(
-            app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Cc chip", "Cc", "Bcc", "Bcc notice", "Subject", "Message"],
+            app,
+            ["Cancel", "From", "Send"] + toRow
+                + ["Cc/Bcc", "Cc chip", "Cc", "Bcc", "Bcc notice", "Subject", "Message"],
             "an address the mail already has")
         attachTestFile(app)
         XCTAssertTrue(element(app, "compose-attachment-0").appears(within: 5), "The attachment has no preview")
-        summary.tap()
+        if summary.exists { summary.tap() } else { to.tap() }
         XCTAssertTrue(element(app, "compose-to-chip-0").appears(within: 5), "To didn't expand")
         XCTAssertTrue(eventually(within: 5) { self.hasKeyboardFocus(to) }, "To expanded without the cursor")
         try assertOrderAndLabels(
