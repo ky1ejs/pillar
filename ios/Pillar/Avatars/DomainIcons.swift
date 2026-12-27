@@ -18,7 +18,7 @@ final class DomainIcons {
     @ObservationIgnored private let fetcher: DomainIconFetcher
     /// The remote images' cache type on another folder, with a file per host and no limit: an evicted icon would
     /// never be asked for again.
-    @ObservationIgnored private let cache: RemoteImageCache
+    @ObservationIgnored let cache: RemoteImageCache
     /// The domains that never show an icon. With no list, none does.
     @ObservationIgnored private let sharedMailboxes: SharedMailboxDomains?
     @ObservationIgnored private let isOnline: @Sendable () async -> Bool
