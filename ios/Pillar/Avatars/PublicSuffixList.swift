@@ -60,6 +60,11 @@ struct PublicSuffixList: Sendable {
         return suffix > 0 ? names[suffix - 1] : nil
     }
 
+    /// Whether the last part of `host`, in ASCII form, is a top-level domain on the list, which has every public one.
+    func hasListedTopLevel(_ host: String) -> Bool {
+        host.split(separator: ".").last.map(String.init).map { suffixes.contains($0) || wildcards.contains($0) } ?? false
+    }
+
     /// `name` in lower case, with each label in another script in its ASCII form, such as `xn--p1ai`. Nil if it isn't a
     /// host name.
     static func ascii(_ name: String) -> String? {

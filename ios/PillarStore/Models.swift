@@ -71,6 +71,17 @@ public enum IconHostClaim: Equatable, Sendable {
     case refused
 }
 
+/// Whether a main domain may be asked for its published logo now, from `MailStore.claimLogo` (decision 0135).
+public enum LogoClaim: Equatable, Sendable {
+    /// Yes, and by the caller alone.
+    case claimed
+    /// It has answered already.
+    case answered(hasLogo: Bool)
+    /// No: it was asked within the last day and gave no answer, or the domain that led to it is no longer recorded as
+    /// opened, as after sign-out.
+    case refused
+}
+
 /// The headers of a message the app shows or needs to reply.
 public struct MessageHeaders: Sendable, Hashable {
     public var subject: String
