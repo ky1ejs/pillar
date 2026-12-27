@@ -10,7 +10,7 @@
 - **A redirect to a missing host.** That path has no image. The second path is tried, and the host first asked is settled by what the two paths gave.
 - **A host that has answered can't be missing.** If DNS fails for a host that already answered while the same path was asked, or for the host first asked once its first path has answered, the network failed. As before, the attempt ends and nothing is kept.
 - **The host first asked.** A DNS failure on its first request counts as 0109 says: missing only if a host above it answers in the same walk.
-- **A domain listed after it was recorded.** `SharedMailboxDomains.txt` grows. A domain recorded as a company's before it was listed shows no icon and starts no request once it is on the list, or below a domain that is. The list is checked when an icon is shown as well as when mail is opened. What the store and the icon folder hold for it stays until sign-out.
+- **A domain listed after it was recorded.** `SharedMailboxDomains.txt` grows. A domain recorded as a company's before it was listed shows no icon and starts no request once it is on the list, or below a domain that is. At launch, before the first frame, the app deletes such domains from `openedDomain`, and opening mail already checks the list. The icon file, and `iconHost`'s answer for the host, stay until sign-out, and nothing shows them.
 
 **Reason.** The host that sent the redirect has just answered, so the network works. 0109 already accepts that proof for a missing host lower in a walk.
 

@@ -51,7 +51,12 @@ struct DomainIconWalkTests {
                 case nil: throw URLError(.cannotFindHost)
                 }
             }
-            icons = DomainIcons(
+            icons = make(suffixes: suffixes)
+        }
+
+        /// The icons as another launch would make them, on the same store, folder and sites.
+        func make(suffixes: @escaping @Sendable () -> PublicSuffixList? = { .bundled }) -> DomainIcons {
+            DomainIcons(
                 store: store,
                 fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([]), suffixes: suffixes),
                 folder: folder, isOnline: { true }, now: { [self] in clock.withLock { $0 } })
@@ -441,6 +446,52 @@ struct DomainIconWalkTests {
         }
         #expect(fixture.sites.urls.filter { $0.hasPrefix("https://shop.example/") }.count == 1)
         #expect(fixture.sites.requests.count == 6)
+    }
+
+    // MARK: Shared mailboxes
+
+    /// The list of shared mailboxes grew after mail from two domains was opened (decision 0124): one whose company's icon
+    /// is on the phone, and one that hadn't answered.
+    @Test func aDomainListedAfterItWasRecordedShowsNoIconAndAsksNothing() async throws {
+        let fixture = try Fixture(["shop.example": .icon, "late.example": .fails(.timedOut)])
+        defer { fixture.remove() }
+        try fixture.open("mail.shop.example", "late.example")
+        try await wait("Not both asked") {
+            try fixture.found("mail.shop.example") == "icon shop.example" && fixture.results["late.example"] == "-"
+        }
+        let count = fixture.sites.requests.count
+        fixture.hosts.withLock { $0["late.example"] = .icon }
+        fixture.clock.withLock { $0 += 48 * 3_600 }
+
+        // The app's next launch, with `list`.
+        func launch(_ list: SharedMailboxDomains) -> (MailModel, DomainIcons) {
+            let icons = fixture.make()
+            return (MailModel(
+                store: fixture.store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+                drafts: .temporary(), domainIcons: icons, sharedMailboxes: list), icons)
+        }
+        func open(_ list: SharedMailboxDomains, _ icons: DomainIcons) async {
+            let thread = ThreadModel(threadID: "t", store: fixture.store, attachments: FakeAttachmentCache(),
+                                     sharedMailboxes: list, domainIcons: icons)
+            #expect(thread.verifiedMessageIDs.count == 2)
+            await thread.recordOpenedDomains(of: thread.verifiedMessageIDs)
+        }
+        let others = SharedMailboxDomains(text: "mailbox.example")
+        let (_, kept) = launch(others)
+        #expect(await kept.icon(for: "mail.shop.example") != nil, "Forgotten though it isn't listed")
+
+        let listed = SharedMailboxDomains(text: "shop.example\nlate.example")
+        let (_, icons) = launch(listed)
+        #expect(await icons.icon(for: "mail.shop.example") == nil)
+        #expect(icons.iconInMemory(for: "mail.shop.example") == nil)
+        await open(listed, icons)
+        try await settle()
+        #expect(fixture.sites.requests.count == count)
+        #expect(await icons.icon(for: "mail.shop.example") == nil)
+
+        // Off the list, the same open asks, so it was the list that held it back.
+        await open(others, icons)
+        try await wait("Not asked") { fixture.sites.requests.count == count + 1 }
     }
 
     // MARK: Sign-out

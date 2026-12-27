@@ -1056,6 +1056,20 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// Forgets each opened domain that `isShared` now names, and what the walk from it found, so it shows no icon
+    /// (decision 0124). Writes only when there is one.
+    public func forgetOpenedDomains(where isShared: (String) -> Bool) throws {
+        let shared = try reader.read { db in
+            try String.fetchAll(db, sql: "SELECT domain FROM \(Schema.Table.openedDomain)")
+        }.filter(isShared)
+        guard !shared.isEmpty else { return }
+        try writer.write { db in
+            for domain in shared {
+                try db.execute(sql: "DELETE FROM \(Schema.Table.openedDomain) WHERE domain = ?", arguments: [domain])
+            }
+        }
+    }
+
     /// The least time between two requests to one host for its icon, and between two walks up from one domain, when the
     /// first got no answer (decisions 0106 and 0109).
     private static let iconRetryInterval: TimeInterval = 24 * 60 * 60
