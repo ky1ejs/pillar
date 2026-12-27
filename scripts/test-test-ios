@@ -256,6 +256,7 @@ check_call=$(grep -n '^check-ios-warnings ' "$CALLS" | tail -1)
 [ "${check_call%%:*}" -gt "$(line_of 'check-ios-launch SIM-UDID')" ] \
   || fail "the warning check came before the launch: $(cat "$CALLS")"
 for arg in "--log $repo/ios/build/build-for-testing.log" "--log $repo/ios/build/modules-build.log" \
+    "--tests-log $repo/ios/build/modules-tests.log" \
     "--log $repo/ios/build/LaunchCheck/build.log" \
     "--results $repo/ios/build/TestResults.xcresult" "--results $repo/ios/build/UITestResults.xcresult" \
     "--touched $repo/ios/build/warned-files.txt"; do

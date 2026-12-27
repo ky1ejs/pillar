@@ -58,9 +58,10 @@
 # on past the boot, untimed on CI.
 #
 # Warnings: after the tests and the launch check, scripts/check-ios-warnings fails the run on any compiler warning in
-# the repo's own code, from the tests' build, the modules' and the Release build, and on any runtime warning the app's
-# tests recorded (decision 0065). Every test still runs first, so one run lists all of them. An incremental build doesn't repeat
-# the warnings of a file it doesn't compile again, so the files that had one are touched before the next run's build.
+# the repo's own code, from the tests' build, the modules' and the Release build, and on any runtime warning the modules'
+# or the app's tests recorded (decision 0065), but for the one report decision 0140 allows in the modules' tests, which
+# it only counts. Every test still runs first, so one run lists all of them. An incremental build doesn't repeat the
+# warnings of a file it doesn't compile again, so the files that had one are touched before the next run's build.
 #
 # A crash that may not be ours: a UI test can fail with "Critical process xctest crashed in (null)" though neither the
 # app nor its test runner crashed. xcodebuild looks for crash reports by process name, so another process named xctest
@@ -270,9 +271,10 @@ rm -rf "$UNIT_RESULT" "$UI_RESULT"
 # warnings in. Touching those, and each file inside a listed folder such as an asset catalog, makes this run's builds
 # compile them again, so their warnings show again until fixed.
 BUILD_LOG="$BUILD/build-for-testing.log"
-MODULES_BUILD_LOG="$BUILD/modules-build.log" # scripts/test-modules writes it
+MODULES_BUILD_LOG="$BUILD/modules-build.log" # scripts/test-modules writes this one and the next
+MODULES_TESTS_LOG="$BUILD/modules-tests.log"
 WARNED_FILES="$BUILD/warned-files.txt"
-rm -f "$BUILD_LOG" "$MODULES_BUILD_LOG"
+rm -f "$BUILD_LOG" "$MODULES_BUILD_LOG" "$MODULES_TESTS_LOG"
 if [ -f "$WARNED_FILES" ]; then
   while IFS= read -r file; do
     if [ -d "$ROOT/$file" ]; then
@@ -414,7 +416,7 @@ run_tests() {
 
   # The modules' tests, on this Mac with no simulator (decision 0126). They are unit tests, so they run once and a
   # failure stops the run. Before the boot, which would slow their build as it does the one above. Exit 3 means they
-  # passed but their build gave warnings: the check at the end of the run reads that build's log and fails on them.
+  # passed but the build or a test gave warnings: the check at the end of the run reads both logs and fails on them.
   if [ "$MODE" != ui-only ]; then
     log "the modules' tests, on this Mac (scripts/test-modules)"
     local modules_status=0
@@ -567,7 +569,7 @@ done
 # what this run's build found, added when the build ended.
 check_warnings() {
   local args=(--log "$BUILD_LOG")
-  [ "$MODE" = ui-only ] || args+=(--log "$MODULES_BUILD_LOG" --log "$BUILD/LaunchCheck/build.log")
+  [ "$MODE" = ui-only ] || args+=(--log "$MODULES_BUILD_LOG" --tests-log "$MODULES_TESTS_LOG" --log "$BUILD/LaunchCheck/build.log")
   local bundle
   for bundle in "${BUNDLES[@]}"; do args+=(--results "$bundle"); done
   [ "$MODE" = ui-only ] || args+=(--touched "$WARNED_FILES")
