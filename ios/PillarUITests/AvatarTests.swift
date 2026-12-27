@@ -129,12 +129,16 @@ final class AvatarTests: XCTestCase {
         app.descendants(matching: .any)["inbox-row-\(threadID)"]
     }
 
-    /// The thread's row, once the inbox is scrolled to where it can be tapped.
+    /// The thread's row, once the inbox is scrolled to where its top can be tapped: a row partly under the navigation
+    /// bar counts as hittable too, but the bar takes taps there.
     @MainActor @discardableResult
     private func reveal(_ threadID: String, in app: XCUIApplication) -> XCUIElement {
         let row = row(threadID, in: app)
-        for goesDown in [true, true, false, false, false] where !(row.exists && row.isHittable) {
-            if goesDown { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: .slow) }
+        let bar = app.navigationBars.firstMatch
+        func isUnderBar() -> Bool { row.exists && row.frame.minY < bar.frame.maxY }
+        for goesDown in [true, true, false, false, false] {
+            if row.exists, row.isHittable, !isUnderBar() { break }
+            if goesDown && !isUnderBar() { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: .slow) }
             // The inbox ignores a tap while it still scrolls.
             var last = CGRect.null, repeats = 0
             _ = eventually(within: 5) {
@@ -145,7 +149,8 @@ final class AvatarTests: XCTestCase {
                 return repeats >= 3
             }
         }
-        XCTAssertTrue(row.holds(NSPredicate(format: "hittable == true"), within: 5), "\(threadID) isn't in the inbox")
+        XCTAssertTrue(row.holds(NSPredicate(format: "hittable == true"), within: 5) && !isUnderBar(),
+                      "\(threadID) can't be tapped in the inbox. \(onScreen(in: app))")
         return row
     }
 
@@ -166,19 +171,31 @@ final class AvatarTests: XCTestCase {
         }
     }
 
+    /// The bars, alerts, rows and threads on screen, with their frames, for a failure's message: CI keeps no screenshot.
+    @MainActor
+    private func onScreen(in app: XCUIApplication) -> String {
+        let shown = app.descendants(matching: .any).matching(NSPredicate(
+            format: "elementType IN %@ OR identifier BEGINSWITH 'inbox-row-' OR identifier BEGINSWITH 'thread-'",
+            [XCUIElement.ElementType.navigationBar.rawValue, XCUIElement.ElementType.alert.rawValue]))
+        return "On screen: " + shown.allElementsBoundByIndex.map { "\($0.identifier) \($0.frame)" }.joined(separator: ", ")
+    }
+
     /// Opens the thread, checks its messages' pictures and goes back.
     @MainActor
     private func open(_ conversation: Conversation, in app: XCUIApplication, atOnce: Bool = false) {
         // Near its top, since the search bar takes taps over the lower part of the last row.
-        reveal(conversation.id, in: app).coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.2)).tap()
+        let row = reveal(conversation.id, in: app), frame = row.frame
+        let point = row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.2)), tapped = point.screenPoint
+        point.tap()
         let thread = app.descendants(matching: .any)["thread-\(conversation.id)"]
-        XCTAssertTrue(thread.appears(within: 10), "\(conversation.id) didn't open")
+        XCTAssertTrue(thread.appears(within: 10),
+                      "\(conversation.id) didn't open. Tapped \(tapped), its row at \(frame). \(onScreen(in: app))")
         check(thread, shows: conversation.messages, "\(conversation.id), open", atOnce: atOnce)
         attach(app, named: "walk-\(conversation.id)")
         let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
         XCTAssertTrue(back.appears(within: 5), "No back button")
         back.tap()
-        XCTAssertTrue(row(conversation.id, in: app).appears(within: 5), "The inbox didn't come back")
+        XCTAssertTrue(row.appears(within: 5), "The inbox didn't come back")
     }
 
     /// Searches for a word several of the mails hold, checks these results' pictures, and closes the search.
