@@ -21,6 +21,7 @@ Repo-wide settings for the agent loop. Each value carries its source in square b
 - Agent guidance: AGENTS.md at the repo root, written by the first task [given: FOUNDING.md defaults]
 - Build and test, service: `nix shell nixpkgs#go -c scripts/test-service` (go build, go vet, go test -race) [given: FOUNDING.md; answered: Go through nix shell]
 - Build and test, app: `scripts/test-ios` (xcodegen, then xcodebuild test) [given: FOUNDING.md]
+- Build and test, Mac app and modules: `scripts/test-mac` (arrives with PILLAR-270) and `scripts/test-modules` (arrives with PILLAR-263); neither exists until those tasks merge [given: decision 0126, PILLAR-262 task]
 - Other checks: `scripts/test-scripts` (runs `node --test .github/scripts/review-gate.test.cjs` and the LFS check, among others); `bash scripts/engineering/check-actions-pinned.sh`; `bash scripts/engineering/check-apple-project.sh` [inferred: workflows]
 - Merge method: merge commits (`gh pr merge <n> --merge --match-head-commit <sha>`) [given: FOUNDING.md defaults]
 - Approvals: main needs one approval after the latest push and a passing `review-gate` status. The review gate (`review-gate.yml`, `.github/scripts/review-gate.cjs`, decision 0028) passes a pull request whose every push came from an admin's account, Kyle's and so the loop's, and kylejs-bot then approves it. When the gate stays pending on the loop's pull request, follow "When it doesn't pass" in docs/approvals.md; if that doesn't clear it, raise a decision [given: docs/approvals.md]
@@ -29,7 +30,7 @@ Repo-wide settings for the agent loop. Each value carries its source in square b
 - PR media: `loop-media` branch, fixture mail only [given]
 - CI: required checks test-scripts, test-service, test-ios, build-image, actions-pinned, apple-project, review-gate (from the GitHub Actions app). Branches needn't be up to date with main. `publish-image` runs cancelled after quick merges are expected, not a red main [given; ruleset read 2026-12-13]
 - Ask first: adding a dependency beyond the approved list (GRDB, GoogleSignIn-iOS, Bugger 2.1.0, XcodeGen, modernc.org/sqlite); changing OAuth scopes; changing the egress list beyond Google, APNs and orca-api.fly.dev; any change to the deploy workflow or sandbox config; anything in the homelab repo [given: FOUNDING.md decision 5; answered]
-- Never: write `.github/workflows`; sign in to a real account; touch the NAS; put real mail, tokens or addresses in the repo, PRs or media [given]
+- Never: write `.github/workflows/review-gate.yml` or `pr-events.yml`; write any other workflow without Kyle's yes recorded in a decision record that names the workflow and the change (decision 0128 is one); sign in to a real account; touch the NAS; put real mail, tokens or addresses in the repo, PRs or media [given; workflow part changed to match AGENTS.md: PILLAR-D108 point 8, decision 0128]
 
 ## Tracker
 
