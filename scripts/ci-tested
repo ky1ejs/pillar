@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Prints the macOS jobs a push to main need not run again, one name per line: test-ios and dead-code-ios, each when it
+# already passed on this very tree in the pull request the push merged. CI's `changes` job runs it on a push, and a job
+# it names is skipped (decision 0107). On 64 merges of December 2026, 51 ran test-ios a second time on a tree the pull
+# request had passed, a sixth of the app's time on the Mac Studio's two CI slots.
+#
+#   scripts/ci-tested BASE HEAD
+#
+# BASE and HEAD are the commit before the push and the pushed commit, in the git repository of the current directory,
+# with its whole history. It asks GitHub through `gh`, which needs GH_TOKEN with read access to Actions and contents.
+# The repository is GITHUB_REPOSITORY.
+#
+# It names a job only when all of this holds:
+# - HEAD is a merge commit with two parents, the first of them BASE: one pull request, merged with a merge commit.
+# - The change touches none of the paths in NEVER_SKIP below.
+# - A run of ci.yml for the pull request's head commit tested a commit with HEAD's tree. GitHub tests a pull request on
+#   a merge of its head into its base as the base then stood, and records that commit on the run, as the commit the
+#   run read mac-runner.yml from (referenced_workflows). When the base was BASE, that merge and the real one have one
+#   tree. When main had moved on since, the trees differ and the job runs.
+# - In the newest such run, the job's last attempt succeeded.
+#
+# Anything else prints nothing, and says why on stderr: a squash or rebase merge, a push of several commits, a run or
+# commit GitHub doesn't return, a job that failed, was cancelled or never ran. So it fails open to "run the job",
+# never to "skip it", and exits 0 either way. Only the wrong number of arguments exits non-zero.
+#
+# CI_ALWAYS_TEST_MAIN=true prints nothing: the repository variable of that name, which ci.yml passes on, makes every
+# push to main run its jobs again. Set it, then "Re-run all jobs" on a run of main whose jobs this skipped.
+#
+# Runs under the bash 3.2 that macOS ships. Needs git, gh and jq.
+set -euo pipefail
+
+JOBS="test-ios dead-code-ios"
+WORKFLOW=ci.yml
+# How many of the head commit's runs to look at, newest first. A pull request has one run for each push, and a few
+# more if it was closed and reopened.
+MAX_RUNS=10
+
+# A push that changes any of these runs every job again, whatever the pull request tested:
+# - .xcode-version, ios/Package.resolved and ios/project.yml are the key of test-ios's build cache (decisions 0048,
+#   0051). A pull request reads main's cache and never saves one main reads, so only main's run saves the new key.
+# - the workflows, scripts/ci-changed and this script decide what CI runs. After a change to them, main's own run
+#   shows what they now do.
+NEVER_SKIP=".xcode-version ios/Package.resolved ios/project.yml .github/workflows scripts/ci-changed scripts/ci-tested"
+
+none() {
+  echo "ci-tested: $1, so no job is skipped." >&2
+  exit 0
+}
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: scripts/ci-tested BASE HEAD" >&2
+  exit 2
+fi
+base=$1
+head=$2
+
+[ "${CI_ALWAYS_TEST_MAIN:-}" != true ] || none "CI_ALWAYS_TEST_MAIN is true"
+for tool in git gh jq; do
+  command -v "$tool" >/dev/null || none "$tool isn't on PATH"
+done
+# An owner and a name, of the characters GitHub allows in them: it goes into the paths asked of GitHub's API.
+repo=${GITHUB_REPOSITORY:-}
+case "$repo" in
+  *[!A-Za-z0-9._/-]* | */*/* | /* | */ | "") none "GITHUB_REPOSITORY doesn't name a repository" ;;
+  */*) ;;
+  *) none "GITHUB_REPOSITORY doesn't name a repository" ;;
+esac
+
+head_commit=$(git rev-parse --verify --quiet "$head^{commit}") || none "HEAD $head is not a commit in this clone"
+# "<commit> <first parent> <second parent>" for a merge commit of two.
+read -r _ first second more <<<"$(git rev-list --parents -n 1 "$head_commit")"
+[ -n "${second:-}" ] && [ -z "${more:-}" ] || none "$head_commit is not a merge of two commits"
+base_commit=$(git rev-parse --verify --quiet "$base^{commit}" 2>/dev/null) || none "the base $base is not a commit in this clone"
+[ "$base_commit" = "$first" ] || none "the push is more than one merge (its base is not the merge's first parent)"
+
+# shellcheck disable=SC2086 # one path a word
+git diff --quiet "$first" "$head_commit" -- $NEVER_SKIP 2>/dev/null ||
+  none "the merge changes the build cache's key or what CI runs ($NEVER_SKIP)"
+
+tree=$(git rev-parse --verify --quiet "$head_commit^{tree}") || none "$head_commit has no tree"
+
+# The runs of this workflow for the pull request's head commit, newest first, as "<run> <commit it tested>" lines.
+# Only a run GitHub started for a pull request's merge commit counts.
+runs=$(gh api -X GET "repos/$repo/actions/workflows/$WORKFLOW/runs" \
+    -f "head_sha=$second" -f event=pull_request -f "per_page=$MAX_RUNS" 2>/dev/null |
+  jq -r '.workflow_runs[] | select(.event == "pull_request") | .id as $id
+    | [.referenced_workflows[]? | select((.ref // "") | test("^refs/pull/[0-9]+/merge$")) | .sha] | unique
+    | select(length == 1) | "\($id) \(.[0])"' 2>/dev/null) || none "GitHub didn't list the pull request's runs"
+[ -n "$runs" ] || none "no run of $WORKFLOW for the pull request's head $second names the commit it tested"
+
+# The newest run that tested this very tree.
+run=""
+while read -r id tested; do
+  case "$id$tested" in *[!0-9a-f]* | "") continue ;; esac
+  tested_tree=$(gh api "repos/$repo/git/commits/$tested" 2>/dev/null | jq -r '.tree.sha // empty' 2>/dev/null) || continue
+  if [ "$tested_tree" = "$tree" ]; then
+    run=$id
+    break
+  fi
+done <<<"$runs"
+[ -n "$run" ] || none "no run for the pull request's head $second tested the tree of $head_commit (main had moved on)"
+
+# The jobs whose last attempt succeeded in that run.
+passed=$(gh api -X GET "repos/$repo/actions/runs/$run/jobs" -f filter=latest -f per_page=100 2>/dev/null |
+  jq -r '.jobs[] | select(.conclusion == "success") | .name' 2>/dev/null) || none "GitHub didn't list the jobs of run $run"
+
+for job in $JOBS; do
+  if grep -qxF "$job" <<<"$passed"; then
+    echo "ci-tested: $job passed on this tree in run $run of the pull request, so it is skipped." >&2
+    echo "$job"
+  else
+    echo "ci-tested: $job didn't pass in run $run of the pull request, so it runs." >&2
+  fi
+done

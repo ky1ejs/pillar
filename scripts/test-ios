@@ -287,13 +287,22 @@ xcodebuild_action() {
     "$@"
 }
 
+# Prints each issue Swift Testing recorded, from xcodebuild's own log: the test, the case's arguments, the file and
+# line, and the comments and values under it. For a test with arguments xcbeautify prints only "Recorded an issue (1)
+# argument(s)", which names neither the test nor the case (PILLAR-324).
+print_issues() {
+  awk '/✘ Test .* recorded an issue/ { print; issue = 1; next }
+    issue && /^↳/ { print; next }
+    { issue = 0 }' "$1" >&2 || true
+}
+
 run_xcodebuild() {
   # xcbeautify drops the resolver's error, so keep xcodebuild's own output and print that error if the run fails.
   local raw="$BUILD/xcodebuild.log"
   mkdir -p "$BUILD" # a fresh clone has no ios/build yet, and tee can't open its log without it
   if command -v xcbeautify >/dev/null; then
     xcodebuild_action "$@" 2>&1 | tee "$raw" | xcbeautify --renderer "$([ "${GITHUB_ACTIONS:-}" = true ] && echo github-actions || echo terminal)" \
-      || { status=$?; grep -A3 -e 'resolved file was detected' -e 'Could not resolve package dependencies' "$raw" >&2 || true; return "$status"; }
+      || { status=$?; grep -A3 -e 'resolved file was detected' -e 'Could not resolve package dependencies' "$raw" >&2 || true; print_issues "$raw"; return "$status"; }
   else
     xcodebuild_action "$@" 2>&1 | tee "$raw"
   fi

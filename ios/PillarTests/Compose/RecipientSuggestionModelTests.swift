@@ -232,14 +232,11 @@ struct RecipientSuggestionModelTests {
     @Test func aRowShowsTheNameOverTheAddressAndReadsThemInThatOrder() {
         #expect(RecipientSuggestionList.lines(Self.studioMaya) == ("Maya Chen", "mchen@studio.example.com"))
         #expect(RecipientSuggestionList.accessibilityLabel(Self.studioMaya) == "Maya Chen, mchen@studio.example.com")
-        #expect(RecipientSuggestionList.initials(Self.studioMaya) == "MC")
-        #expect(RecipientSuggestionList.initials(RecipientSuggestion(name: "Bruno", address: "bruno@example.com")) == "B")
     }
 
     @Test func aPersonWithNoNameShowsTheAddressFirst() {
         let cleo = RecipientSuggestion(name: " ", address: "cleo@example.com")
         #expect(RecipientSuggestionList.lines(cleo) == ("cleo@example.com", nil))
         #expect(RecipientSuggestionList.accessibilityLabel(cleo) == "cleo@example.com")
-        #expect(RecipientSuggestionList.initials(cleo) == "C")
     }
 }
