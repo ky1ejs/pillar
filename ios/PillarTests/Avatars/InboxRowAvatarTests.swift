@@ -160,8 +160,9 @@ struct InboxRowAvatarTests {
             #expect(try bounds(of: iconColor, in: image) == nil, "\(verdict)")
             #expect(try bounds(of: initials, in: image) != nil, "\(verdict)")
         }
-        let elsewhere = EmailAddress(name: "Ada", address: "ada@mail.example.com")
-        #expect(try bounds(of: iconColor, in: row(.pass, from: elsewhere)) == nil, "A subdomain's mail shows it")
+        let elsewhere = EmailAddress(name: "Ada", address: "ada@example.net")
+        #expect(await icons.icon(for: "example.net") == nil)
+        #expect(try bounds(of: iconColor, in: row(.pass, from: elsewhere)) == nil, "Another company's mail shows it")
     }
 
     /// Expects `condition`, and on a failure also attaches the message as text. CI's log leaves out the message of a

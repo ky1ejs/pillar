@@ -1,20 +1,20 @@
 import Foundation
 import GRDB
-import PillarStore
+@testable import PillarStore
 import PillarSync
 import Synchronization
 import Testing
 import UIKit
 @testable import Pillar
 
-/// The walk up from a sender's subdomain to the company's main domain until a host has an icon (decision 0109), on
-/// made-up sites.
+/// Which hosts are asked for the icon of a sender's domain: the company's main domain, and only if that has none, the
+/// hosts from the sender's domain upward until one has (decisions 0109 and 0131). The sites are made up.
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct DomainIconWalkTests {
     /// What a made-up host does when asked for either path.
     enum Site: Sendable {
-        case icon, noIcon, fails(URLError.Code), breaks(Int), asksForAProxyLogin
+        case icon, noIcon, redirects(String), fails(URLError.Code), breaks(Int), asksForAProxyLogin
     }
 
     /// Opens of verified mail from any domain, on one store and folder, a clock and sites a test can change.
@@ -27,6 +27,7 @@ struct DomainIconWalkTests {
         /// A host that isn't named has no DNS entry.
         let hosts: Mutex<[String: Site]>
         let clock = Mutex(Date(timeIntervalSince1970: 1_797_000_000))
+        let online = Mutex(true)
         /// While true, every request waits.
         let held = Mutex(false)
         /// Requests to these hosts wait too.
@@ -45,6 +46,7 @@ struct DomainIconWalkTests {
                 switch self.hosts.withLock({ $0[url.host() ?? ""] }) {
                 case .icon: return .image(TestIcon.png(64, 64))
                 case .noIcon: return .missing
+                case .redirects(let location): return .redirect(location)
                 case .fails(let code): throw URLError(code)
                 case .breaks(let status): return .init(status: status)
                 case .asksForAProxyLogin: throw RemoteImageFetcher.Failure.proxyAuthentication
@@ -63,11 +65,13 @@ struct DomainIconWalkTests {
         }
 
         /// The icons as another launch would make them, on the same store, folder and sites.
-        func make(suffixes: @escaping @Sendable () -> PublicSuffixList? = { .bundled }) -> DomainIcons {
+        func make(suffixes: @escaping @Sendable () -> PublicSuffixList? = { .bundled },
+                  shared: SharedMailboxDomains? = .bundled) -> DomainIcons {
             DomainIcons(
                 store: store,
                 fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([]), suffixes: suffixes),
-                folder: folder, isOnline: { true }, now: { [self] in clock.withLock { $0 } })
+                folder: folder, sharedMailboxes: shared, isOnline: { [self] in online.withLock { $0 } },
+                now: { [self] in clock.withLock { $0 } })
         }
 
         /// Opens verified mail from each of `domains`, in one thread, `hours` after the last time.
@@ -134,18 +138,18 @@ struct DomainIconWalkTests {
 
     // MARK: Which hosts
 
-    @Test func theHostsGoUpToTheMainDomainAndNoFurther() {
-        #expect(Self.hosts(for: "k7f3.mail.shop.example") == ["k7f3.mail.shop.example", "mail.shop.example", "shop.example"])
+    @Test func theMainDomainComesFirstAndNothingAboveIt() {
+        #expect(Self.hosts(for: "k7f3.mail.shop.example") == ["shop.example", "k7f3.mail.shop.example", "mail.shop.example"])
         #expect(Self.hosts(for: "shop.example") == ["shop.example"])
-        #expect(Self.hosts(for: "news.shop.example.co.uk") == ["news.shop.example.co.uk", "shop.example.co.uk", "example.co.uk"])
-        #expect(Self.hosts(for: "mail.someone.github.io") == ["mail.someone.github.io", "someone.github.io"])
+        #expect(Self.hosts(for: "news.shop.example.co.uk") == ["example.co.uk", "news.shop.example.co.uk", "shop.example.co.uk"])
+        #expect(Self.hosts(for: "mail.someone.github.io") == ["someone.github.io", "mail.someone.github.io"])
         for suffix in ["github.io", "co.uk", "c.kobe.jp", "com", "example"] {
             #expect(Self.hosts(for: suffix).isEmpty, "\(suffix)")
         }
     }
 
     @Test func aDeepDomainStartsAtTheFifthLevel() {
-        let five = ["d.c.b.a.example.co.uk", "c.b.a.example.co.uk", "b.a.example.co.uk", "a.example.co.uk", "example.co.uk"]
+        let five = ["example.co.uk", "d.c.b.a.example.co.uk", "c.b.a.example.co.uk", "b.a.example.co.uk", "a.example.co.uk"]
         #expect(Self.hosts(for: "d.c.b.a.example.co.uk") == five)
         #expect(Self.hosts(for: "e.d.c.b.a.example.co.uk") == five)
         #expect(Self.hosts(for: "x.y.z.e.d.c.b.a.example.co.uk") == five)
@@ -162,7 +166,7 @@ struct DomainIconWalkTests {
     @Test func aTrackersHostIsLeftOutAtEveryLevel() {
         let domain = "a.click.shop.example"
         #expect(Self.hosts(for: domain, trackers: ["click.shop.example"]) == ["shop.example"])
-        #expect(Self.hosts(for: domain, trackers: ["a.click.shop.example"]) == ["click.shop.example", "shop.example"])
+        #expect(Self.hosts(for: domain, trackers: ["a.click.shop.example"]) == ["shop.example", "click.shop.example"])
         #expect(Self.hosts(for: domain, trackers: ["shop.example"]).isEmpty)
     }
 
@@ -174,47 +178,140 @@ struct DomainIconWalkTests {
         #expect(fixture.sites.requests.isEmpty)
     }
 
-    /// The list takes a moment to read, so it is read by the first walk, and off the main thread.
-    @Test func theSuffixListIsReadByAWalkOffTheMainThread() async throws {
+    /// The list takes a moment to read. The first avatar to be looked up reads it, or the first walk, each off the main
+    /// thread, and a view's first frame doesn't.
+    @Test func theSuffixListIsReadOffTheMainThread() async throws {
         let reads = Mutex<[Bool]>([])
-        let fixture = try Fixture(["shop.example": .icon], suffixes: {
+        let suffixes: @Sendable () -> PublicSuffixList? = {
             reads.withLock { $0.append(Thread.isMainThread) }
             return .bundled
-        })
+        }
+        let fixture = try Fixture(["shop.example": .icon], suffixes: suffixes)
         defer { fixture.remove() }
-        #expect(await fixture.icons.icon(for: "shop.example") == nil)
-        #expect(reads.withLock { $0 }.isEmpty)
+        #expect(fixture.icons.iconInMemory(for: "mail.shop.example") == nil)
+        #expect(reads.withLock { $0 }.isEmpty, "Read for a first frame")
+        #expect(await fixture.icons.icon(for: "mail.shop.example") == nil)
+        #expect(reads.withLock { $0 } == [false], "Showing")
+
+        reads.withLock { $0 = [] }
         try fixture.open("shop.example")
         try await wait("No icon") { try fixture.found("shop.example") != nil }
-        #expect(!reads.withLock { $0 }.isEmpty && !reads.withLock { $0 }.contains(true))
+        #expect(!reads.withLock { $0 }.isEmpty && !reads.withLock { $0 }.contains(true), "Asking")
+        let relaunched = fixture.make(suffixes: suffixes)
+        #expect(await relaunched.icon(for: "mail.shop.example") != nil)
+        #expect(!reads.withLock { $0 }.contains(true), "Showing an icon")
     }
 
-    // MARK: The walk
+    // MARK: The main domain first
+
+    /// The main domain has an icon, so no host below it hears of the mail, for this subdomain or the next.
+    @Test func aCompanysIconIsAskedForAtItsMainDomainOnly() async throws {
+        let fixture = try Fixture(["k7f3.mail.shop.example": .icon, "mail.shop.example": .icon, "shop.example": .icon])
+        defer { fixture.remove() }
+        try fixture.open("k7f3.mail.shop.example")
+        try await wait("No icon") { try fixture.found("k7f3.mail.shop.example") == "icon shop.example" }
+        try await settle()
+        #expect(fixture.sites.urls == ["https://shop.example/apple-touch-icon.png"])
+        #expect(fixture.icons.version == 1, "Avatars weren't told")
+        #expect(await fixture.icons.icon(for: "k7f3.mail.shop.example") != nil)
+
+        try fixture.open("m2x9.mail.shop.example")
+        try await wait("No icon") { try fixture.found("m2x9.mail.shop.example") == "icon shop.example" }
+        try await settle()
+        #expect(fixture.sites.requests.count == 1)
+    }
+
+    /// The main domain may redirect to another host of the company, which is the only other one asked.
+    @Test func theMainDomainsRedirectIsFollowedAndNothingElseAsked() async throws {
+        let fixture = try Fixture(["shop.example": .redirects("https://www.shop.example/icon.png"), "www.shop.example": .icon,
+                                   "k7f3.mail.shop.example": .icon, "mail.shop.example": .icon])
+        defer { fixture.remove() }
+        try fixture.open("k7f3.mail.shop.example")
+        try await wait("No icon") { try fixture.found("k7f3.mail.shop.example") == "icon shop.example" }
+        try await settle()
+        #expect(fixture.sites.urls == ["https://shop.example/apple-touch-icon.png", "https://www.shop.example/icon.png"])
+    }
+
+    /// The main domain may have an icon, so while it can't be reached nothing below it is asked. The next attempt is a
+    /// day later.
+    @Test(arguments: [Site.fails(.timedOut), .fails(.secureConnectionFailed), .fails(.serverCertificateUntrusted),
+                      .fails(.cannotConnectToHost), .breaks(503), .asksForAProxyLogin])
+    func whileTheMainDomainCannotBeReachedNothingBelowIsAsked(failure: Site) async throws {
+        let fixture = try Fixture(["shop.example": failure, "a.b.shop.example": .icon, "b.shop.example": .icon])
+        defer { fixture.remove() }
+        let main = "https://shop.example/apple-touch-icon.png"
+        try fixture.open("a.b.shop.example")
+        try await wait("Not asked") { fixture.sites.requests.count == 1 }
+        try await settle()
+        #expect(fixture.sites.urls == [main])
+        #expect(try fixture.found("a.b.shop.example") == nil)
+        #expect(try fixture.results == ["shop.example": "-"], "A failure was kept as an answer")
+
+        try fixture.open("a.b.shop.example", hoursLater: 23.9)
+        try await settle()
+        #expect(fixture.sites.urls == [main], "Asked again within a day")
+        try fixture.open("a.b.shop.example", hoursLater: 0.1)
+        try await wait("Not asked again after a day") { fixture.sites.requests.count == 2 }
+        try await settle()
+        #expect(fixture.sites.urls == [main, main])
+
+        fixture.hosts.withLock { $0["shop.example"] = .icon }
+        try fixture.open("a.b.shop.example", hoursLater: 24)
+        try await wait("No icon") { try fixture.found("a.b.shop.example") == "icon shop.example" }
+        #expect(fixture.sites.urls == [main, main, main])
+    }
+
+    /// Offline, nothing is asked or noted, so the next open with a connection asks at once. A connection lost at the main
+    /// domain ends the walk.
+    @Test func offlineNothingIsAskedOrNoted() async throws {
+        let fixture = try Fixture(["shop.example": .fails(.notConnectedToInternet), "mail.shop.example": .icon])
+        defer { fixture.remove() }
+        fixture.online.withLock { $0 = false }
+        try fixture.open("mail.shop.example")
+        try await settle()
+        #expect(fixture.sites.requests.isEmpty)
+        #expect(try fixture.results.isEmpty)
+        let noted = try await fixture.store.reader.read {
+            try Int.fetchOne($0, sql: "SELECT count(*) FROM openedDomain WHERE iconAskedAt IS NOT NULL")
+        }
+        #expect(noted == 0)
+
+        fixture.online.withLock { $0 = true }
+        try fixture.open("mail.shop.example")
+        try await wait("Not asked") { fixture.sites.requests.count == 1 }
+        try await settle()
+        #expect(fixture.asked == ["shop.example"])
+        #expect(try fixture.found("mail.shop.example") == nil)
+    }
+
+    // MARK: Below a main domain with no icon
 
     @Test func theWalkStopsAtTheFirstIcon() async throws {
-        let fixture = try Fixture(["a.b.shop.example": .noIcon, "b.shop.example": .icon, "shop.example": .icon])
+        let fixture = try Fixture(["shop.example": .noIcon, "a.b.c.shop.example": .noIcon, "b.c.shop.example": .icon,
+                                   "c.shop.example": .icon])
         defer { fixture.remove() }
-        try fixture.open("a.b.shop.example")
-        try await wait("No icon") { try fixture.found("a.b.shop.example") == "icon b.shop.example" }
+        try fixture.open("a.b.c.shop.example")
+        try await wait("No icon") { try fixture.found("a.b.c.shop.example") == "icon b.c.shop.example" }
         #expect(fixture.sites.urls == [
-            "https://a.b.shop.example/apple-touch-icon.png", "https://a.b.shop.example/favicon.ico",
-            "https://b.shop.example/apple-touch-icon.png",
+            "https://shop.example/apple-touch-icon.png", "https://shop.example/favicon.ico",
+            "https://a.b.c.shop.example/apple-touch-icon.png", "https://a.b.c.shop.example/favicon.ico",
+            "https://b.c.shop.example/apple-touch-icon.png",
         ])
         try await wait("Avatars weren't told") { fixture.icons.version == 1 }
-        #expect(await fixture.icons.icon(for: "a.b.shop.example") != nil)
-        #expect(fixture.icons.iconInMemory(for: "a.b.shop.example") != nil)
-        // Neither the host's own mail nor its parent's was opened.
-        #expect(await fixture.icons.icon(for: "b.shop.example") == nil)
+        #expect(await fixture.icons.icon(for: "a.b.c.shop.example") != nil)
+        #expect(fixture.icons.iconInMemory(for: "a.b.c.shop.example") != nil)
+        // Neither the host's own mail nor its parent's was opened, and the main domain has none to show.
+        #expect(await fixture.icons.icon(for: "b.c.shop.example") == nil)
         #expect(await fixture.icons.icon(for: "shop.example") == nil)
     }
 
-    @Test func theWalkStopsAtTheMainDomain() async throws {
+    @Test func theWalkEndsBelowTheMainDomain() async throws {
         let fixture = try Fixture(["news.shop.example.co.uk": .noIcon, "shop.example.co.uk": .noIcon, "example.co.uk": .noIcon,
                                    "co.uk": .icon, "uk": .icon])
         defer { fixture.remove() }
         try fixture.open("news.shop.example.co.uk")
         try await wait("Not settled") { try fixture.found("news.shop.example.co.uk") == "noIcon" }
-        #expect(fixture.asked == ["news.shop.example.co.uk", "shop.example.co.uk", "example.co.uk"])
+        #expect(fixture.asked == ["example.co.uk", "news.shop.example.co.uk", "shop.example.co.uk"])
         #expect(fixture.sites.requests.count == 6)
         try fixture.open("news.shop.example.co.uk", hoursLater: 24 * 365)
         try await settle()
@@ -240,27 +337,66 @@ struct DomainIconWalkTests {
 
     // MARK: A level that fails
 
-    /// A subdomain with no DNS entry: the host above answers, so the network works and the subdomain has no icon.
-    @Test func aSubdomainThatDoesNotExistIsPassed() async throws {
-        let fixture = try Fixture(["shop.example": .icon])
+    /// The main domain has no DNS entry. A host below it answers, before or after another that has none either, so the
+    /// network works, and the ones that weren't found have no icon.
+    @Test(arguments: ["a.b.shop.example", "b.shop.example"], [Site.icon, .noIcon])
+    func aMissingMainDomainIsSettledOnceAHostBelowAnswers(answers: String, site: Site) async throws {
+        let fixture = try Fixture([answers: site])
         defer { fixture.remove() }
-        try fixture.open("k7f3.mail.shop.example")
-        try await wait("No icon") { try fixture.found("k7f3.mail.shop.example") == "icon shop.example" }
-        #expect(fixture.sites.urls == [
-            "https://k7f3.mail.shop.example/apple-touch-icon.png", "https://mail.shop.example/apple-touch-icon.png",
-            "https://shop.example/apple-touch-icon.png",
-        ])
-        #expect(try fixture.results == [
-            "k7f3.mail.shop.example": "noIcon", "mail.shop.example": "noIcon", "shop.example": "icon",
-        ])
-
-        // The next recipient's subdomain asks only itself.
-        try fixture.open("m2x9.mail.shop.example")
-        try await wait("No icon") { try fixture.found("m2x9.mail.shop.example") == "icon shop.example" }
-        #expect(fixture.asked.suffix(1) == ["m2x9.mail.shop.example"] && fixture.sites.requests.count == 4)
+        try fixture.open("a.b.shop.example")
+        try await wait("Not settled") { try fixture.found("a.b.shop.example") != nil }
+        let hasIcon = if case .icon = site { true } else { false }
+        #expect(try fixture.found("a.b.shop.example") == (hasIcon ? "icon \(answers)" : "noIcon"))
+        var expected = ["shop.example": "noIcon", "a.b.shop.example": "noIcon", "b.shop.example": "noIcon"]
+        if hasIcon { expected[answers] = "icon" }
+        // The walk stops at the first icon.
+        if hasIcon, answers == "a.b.shop.example" { expected["b.shop.example"] = nil }
+        #expect(try fixture.results == expected)
+        #expect(fixture.asked == ["shop.example", "a.b.shop.example", "b.shop.example"].filter { expected[$0] != nil })
     }
 
-    /// The same with no icon above: settled, so the missing subdomain isn't looked up every day.
+    /// No host is found, which is also how a network without DNS looks: each is asked, and none is taken to have no icon.
+    @Test func whenDNSFindsNoHostNothingIsKept() async throws {
+        let fixture = try Fixture([:])
+        defer { fixture.remove() }
+        try fixture.open("mail.shop.example")
+        try await wait("The host below wasn't asked") { fixture.sites.requests.count == 2 }
+        try await settle()
+        #expect(fixture.asked == ["shop.example", "mail.shop.example"])
+        #expect(try fixture.found("mail.shop.example") == nil)
+        #expect(try fixture.results == ["mail.shop.example": "-", "shop.example": "-"])
+        try fixture.open("mail.shop.example", hoursLater: 23.9)
+        try await settle()
+        #expect(fixture.sites.requests.count == 2)
+
+        fixture.hosts.withLock { $0 = ["mail.shop.example": .icon, "shop.example": .icon] }
+        try fixture.open("mail.shop.example", hoursLater: 0.1)
+        try await wait("No icon") { try fixture.found("mail.shop.example") == "icon shop.example" }
+        #expect(fixture.sites.requests.count == 3)
+    }
+
+    /// A host that answered on an earlier day says nothing of the network now, so the missing main domain stays open.
+    @Test func anAnswerKeptBelowDoesNotShowThatTheMainDomainIsMissing() async throws {
+        let fixture = try Fixture([:])
+        defer { fixture.remove() }
+        // The version before asked the sender's domain first, and could end there.
+        fixture.online.withLock { $0 = false }
+        try fixture.open("b.shop.example")
+        let before = fixture.clock.withLock { $0 }, host = "b.shop.example"
+        #expect(try fixture.store.claimIconRequest(domain: host, at: before))
+        #expect(try fixture.store.claimIconHost(host, forWalkFrom: host, claimedAt: before) == .claimed)
+        try fixture.store.recordIconAnswer(.noIcon, host: host, claimedAt: before)
+        try await settle()
+        fixture.online.withLock { $0 = true }
+        try fixture.open("b.shop.example", hoursLater: 24)
+        try await wait("Not asked") { fixture.asked == ["shop.example"] }
+        try await settle()
+        #expect(fixture.sites.requests.count == 1)
+        #expect(try fixture.found("b.shop.example") == nil)
+        #expect(try fixture.results == ["b.shop.example": "noIcon", "shop.example": "-"])
+    }
+
+    /// The main domain has just answered, so the network works, and the missing subdomain isn't looked up every day.
     @Test func aMissingSubdomainOfACompanyWithNoIconIsSettled() async throws {
         let fixture = try Fixture(["shop.example": .noIcon])
         defer { fixture.remove() }
@@ -269,30 +405,31 @@ struct DomainIconWalkTests {
         #expect(fixture.sites.requests.count == 3)
     }
 
-    /// A level that fails doesn't end the walk, and once a level above gives an icon it isn't asked again.
+    /// A level below the main domain that fails doesn't end the walk, and once one above it gives an icon it isn't asked
+    /// again.
     @Test(arguments: [Site.fails(.timedOut), .fails(.secureConnectionFailed), .fails(.cannotConnectToHost), .breaks(503),
                       .asksForAProxyLogin])
     func anIconAboveALevelThatFailsSettlesTheWalk(failure: Site) async throws {
-        let fixture = try Fixture(["a.b.shop.example": .noIcon, "b.shop.example": failure, "shop.example": .icon])
+        let fixture = try Fixture(["shop.example": .noIcon, "a.b.shop.example": failure, "b.shop.example": .icon])
         defer { fixture.remove() }
         try fixture.open("a.b.shop.example")
-        try await wait("No icon") { try fixture.found("a.b.shop.example") == "icon shop.example" }
-        #expect(fixture.asked == ["a.b.shop.example", "b.shop.example", "shop.example"])
-        #expect(try fixture.results["b.shop.example"] == "-", "A failure was kept as an answer")
+        try await wait("No icon") { try fixture.found("a.b.shop.example") == "icon b.shop.example" }
+        #expect(fixture.asked == ["shop.example", "a.b.shop.example", "b.shop.example"])
+        #expect(try fixture.results["a.b.shop.example"] == "-", "A failure was kept as an answer")
         let count = fixture.sites.requests.count
         try fixture.open("a.b.shop.example", hoursLater: 48)
         try await settle()
         #expect(fixture.sites.requests.count == count)
     }
 
-    /// With no icon above, a level that failed may still have one: only it is asked again, once a day. A hotel's
+    /// With no icon elsewhere, a level that failed may still have one: only it is asked again, once a day. A hotel's
     /// sign-in page or a proxy's login part way up is no different.
     @Test(arguments: [Site.fails(.timedOut), .fails(.serverCertificateUntrusted), .breaks(503), .asksForAProxyLogin])
     func aLevelThatFailsIsNotSettledAsNoIcon(failure: Site) async throws {
         let fixture = try Fixture(["a.b.shop.example": .noIcon, "b.shop.example": failure, "shop.example": .noIcon])
         defer { fixture.remove() }
         try fixture.open("a.b.shop.example")
-        try await wait("The walk didn't go on") { try fixture.results["shop.example"] == "noIcon" }
+        try await wait("The walk didn't go on") { try fixture.results["b.shop.example"] == "-" }
         try await settle()
         #expect(try fixture.found("a.b.shop.example") == nil)
         #expect(fixture.sites.requests.count == 5)
@@ -311,44 +448,24 @@ struct DomainIconWalkTests {
         #expect(fixture.sites.requests.count == 7)
     }
 
-    /// No level answers: a network whose DNS doesn't work, or a sign-in page in front of every site.
-    @Test(arguments: [URLError.cannotFindHost, .secureConnectionFailed, .timedOut])
-    func whenNoLevelAnswersNothingIsKept(code: URLError.Code) async throws {
-        let fixture = try Fixture(["mail.shop.example": .fails(code), "shop.example": .fails(code)])
-        defer { fixture.remove() }
-        try fixture.open("mail.shop.example")
-        try await wait("The walk didn't go on") { fixture.sites.requests.count == 2 }
-        try await settle()
-        #expect(try fixture.found("mail.shop.example") == nil)
-        #expect(try fixture.results == ["mail.shop.example": "-", "shop.example": "-"])
-        try fixture.open("mail.shop.example", hoursLater: 23.9)
-        try await settle()
-        #expect(fixture.sites.requests.count == 2)
-
-        fixture.hosts.withLock { $0 = ["mail.shop.example": .icon, "shop.example": .icon] }
-        try fixture.open("mail.shop.example", hoursLater: 0.1)
-        try await wait("No icon") { try fixture.found("mail.shop.example") == "icon mail.shop.example" }
-    }
-
-    /// The connection goes part way up. Nothing more is asked, and what stands above isn't taken for the answer.
+    /// The connection goes part way up. Nothing more is asked, and what has answered isn't taken for the whole.
     @Test func losingTheConnectionEndsTheWalk() async throws {
-        let fixture = try Fixture(["shop.example": .icon])
+        let fixture = try Fixture(["shop.example": .noIcon, "a.b.c.shop.example": .noIcon,
+                                   "b.c.shop.example": .fails(.notConnectedToInternet), "c.shop.example": .icon])
         defer { fixture.remove() }
-        try fixture.open("shop.example")
-        try await wait("No icon") { try fixture.found("shop.example") != nil }
-
-        fixture.hosts.withLock { $0["a.b.shop.example"] = .noIcon; $0["b.shop.example"] = .fails(.notConnectedToInternet) }
-        try fixture.open("a.b.shop.example")
-        try await wait("Not asked") { fixture.asked.last == "b.shop.example" }
+        try fixture.open("a.b.c.shop.example")
+        try await wait("Not asked") { fixture.asked.last == "b.c.shop.example" }
         try await settle()
-        #expect(try fixture.found("a.b.shop.example") == nil)
+        #expect(fixture.asked.last == "b.c.shop.example")
+        #expect(try fixture.found("a.b.c.shop.example") == nil)
 
-        fixture.hosts.withLock { $0["b.shop.example"] = .icon }
-        try fixture.open("a.b.shop.example", hoursLater: 24)
-        try await wait("No icon") { try fixture.found("a.b.shop.example") == "icon b.shop.example" }
+        fixture.hosts.withLock { $0["b.c.shop.example"] = .icon }
+        try fixture.open("a.b.c.shop.example", hoursLater: 24)
+        try await wait("No icon") { try fixture.found("a.b.c.shop.example") == "icon b.c.shop.example" }
     }
 
-    /// Only a level above shows that a host doesn't exist. An answer kept from before says nothing of the network now.
+    /// Only an answer in the same walk shows that a host doesn't exist. One kept from before says nothing of the network
+    /// now.
     @Test func aKeptAnswerDoesNotShowThatAHostIsMissing() async throws {
         let fixture = try Fixture(["shop.example": .noIcon])
         defer { fixture.remove() }
@@ -419,30 +536,29 @@ struct DomainIconWalkTests {
     // MARK: Shared results
 
     @Test func aSecondSubdomainAsksOnlyTheHostsNotAskedBefore() async throws {
-        let fixture = try Fixture(["news.shop.example": .noIcon, "mail.shop.example": .noIcon, "shop.example": .icon])
+        let fixture = try Fixture(["shop.example": .noIcon, "x.mail.shop.example": .noIcon, "y.mail.shop.example": .noIcon,
+                                   "mail.shop.example": .icon])
         defer { fixture.remove() }
-        try fixture.open("news.shop.example")
-        try await wait("No icon") { try fixture.found("news.shop.example") == "icon shop.example" }
-        try fixture.open("mail.shop.example")
-        try await wait("No icon") { try fixture.found("mail.shop.example") == "icon shop.example" }
-        try fixture.open("shop.example")
-        try await wait("No icon") { try fixture.found("shop.example") == "icon shop.example" }
-        #expect(fixture.asked == ["news.shop.example", "shop.example", "mail.shop.example"])
-        for domain in ["news.shop.example", "mail.shop.example", "shop.example"] {
+        for domain in ["x.mail.shop.example", "y.mail.shop.example", "mail.shop.example"] {
+            try fixture.open(domain)
+            try await wait("No icon") { try fixture.found(domain) == "icon mail.shop.example" }
             #expect(await fixture.icons.icon(for: domain) != nil, "\(domain)")
         }
+        #expect(fixture.asked == ["shop.example", "x.mail.shop.example", "mail.shop.example", "y.mail.shop.example"])
         let files = try FileManager.default.contentsOfDirectory(atPath: fixture.folder.path(percentEncoded: false))
         #expect(files.count == 1)
     }
 
-    /// Both walks are at the parent while it is being asked.
+    /// Both walks are at the main domain while it is being asked.
     @Test(arguments: [Site.icon, .noIcon])
-    func twoWalksAtOnceAskTheirParentOnce(parent: Site) async throws {
-        let fixture = try Fixture(["shop.example": parent])
+    func twoWalksAtOnceAskTheirMainDomainOnce(main: Site) async throws {
+        let fixture = try Fixture(["shop.example": main])
         defer { fixture.remove() }
         fixture.held.withLock { $0 = true }
         try fixture.open("news.shop.example", "mail.shop.example")
-        try await wait("Not both asked") { fixture.sites.requests.count == 2 }
+        try await wait("Not asked") { fixture.sites.requests.count == 1 }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(fixture.walking == ["mail.shop.example", "news.shop.example"])
         fixture.held.withLock { $0 = false }
         try await wait("Not settled") {
             try fixture.found("news.shop.example") != nil && fixture.found("mail.shop.example") != nil
@@ -452,20 +568,123 @@ struct DomainIconWalkTests {
         #expect(fixture.sites.urls.filter { $0 == "https://shop.example/apple-touch-icon.png" }.count == 1)
     }
 
-    /// Many new subdomains of a company whose main domain never answers: it is asked once a day in all.
-    @Test func aParentThatNeverAnswersIsAskedOnceADayInAll() async throws {
+    /// Many new subdomains of a company whose main domain never answers: it is asked once a day in all, and none of them
+    /// is.
+    @Test func aMainDomainThatNeverAnswersIsAskedOnceADayInAll() async throws {
         let fixture = try Fixture(["shop.example": .fails(.timedOut)])
         defer { fixture.remove() }
         for number in 0..<5 {
             try fixture.open("s\(number).shop.example", hoursLater: 1)
-            try await wait("Not asked") { fixture.sites.urls.contains { $0.contains("s\(number).") } }
             try await settle()
         }
-        #expect(fixture.sites.urls.filter { $0.hasPrefix("https://shop.example/") }.count == 1)
-        #expect(fixture.sites.requests.count == 6)
+        #expect(fixture.sites.urls == ["https://shop.example/apple-touch-icon.png"])
+    }
+
+    // MARK: Showing
+
+    /// A sender's domain nobody opened mail from shows its main domain's icon, with no request, in a later launch too.
+    @Test func anUnopenedSubdomainShowsItsMainDomainsIcon() async throws {
+        let fixture = try Fixture(["shop.example": .icon, "other.example": .noIcon, "mail.other.example": .icon])
+        defer { fixture.remove() }
+        #expect(await fixture.icons.icon(for: "news.shop.example") == nil)
+        try fixture.open("shop.example", "mail.other.example")
+        try await wait("No icons") { fixture.icons.version == 2 }
+        let count = fixture.sites.requests.count
+        for icons in [fixture.icons!, fixture.make()] {
+            #expect(await icons.icon(for: "news.shop.example") != nil)
+            #expect(icons.iconInMemory(for: "news.shop.example") != nil)
+            // An icon below a main domain that has none stands only for the domains whose walk ended there.
+            #expect(await icons.icon(for: "mail.other.example") != nil)
+            #expect(await icons.icon(for: "news.other.example") == nil)
+            #expect(await icons.icon(for: "other.example") == nil)
+        }
+        try await settle()
+        #expect(fixture.sites.requests.count == count)
+    }
+
+    /// A store as the version before the main domain came first leaves it, at the newest migration it had. Every icon it
+    /// showed still shows, also where a walk ended at a subdomain, and no host that answered is asked again.
+    @Test func iconsFromBeforeTheMainDomainCameFirstStillShow() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "DomainIconWalkTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Before.sqlite"), icons = folder.appending(path: "DomainIcons")
+        let asked = Date(timeIntervalSince1970: 1_797_000_000)
+        let settled = ["news.shop.example": "news.shop.example", "a.mail.shop.example": "mail.shop.example",
+                       "shop.example": "shop.example", "news.late.example": "news.late.example"]
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: Schema.iconHosts)
+            try await queue.write { db in
+                let time = Int64(1_797_000_000_000)
+                func add(_ domain: String, _ result: String?, _ host: String?) throws {
+                    try db.execute(sql: """
+                        INSERT INTO openedDomain (domain, openedAt, iconAskedAt, iconResult, iconHost) VALUES (?, 5, ?, ?, ?)
+                        """, arguments: [domain, time, result, host])
+                }
+                for (domain, host) in settled { try add(domain, "icon", host) }
+                try add("news.none.example", "noIcon", nil)
+                try add("b.open.example", nil, nil)
+                let answers: [(String, String?)] = [
+                    ("news.shop.example", "icon"), ("a.mail.shop.example", "noIcon"), ("mail.shop.example", "icon"),
+                    ("shop.example", "icon"), ("news.late.example", "icon"), ("news.none.example", "noIcon"),
+                    ("none.example", "noIcon"), ("b.open.example", nil), ("open.example", "noIcon"),
+                ]
+                for (host, result) in answers {
+                    try db.execute(sql: "INSERT INTO iconHost (host, askedAt, result) VALUES (?, ?, ?)",
+                                   arguments: [host, time, result])
+                }
+            }
+            try queue.close()
+        }
+        // Each host's icon has a width of its own, so the test can tell whose shows.
+        let widths = ["news.shop.example": 40, "mail.shop.example": 41, "shop.example": 42, "news.late.example": 43]
+        let cache = RemoteImageCache(folder: icons, limit: .max)
+        for (host, width) in widths {
+            try await cache.store(TestIcon.png(width, 40), mimeType: "image/png",
+                                  at: #require(URL(string: "https://\(host)")), generation: cache.generation)
+        }
+
+        let store = try MailStore(url: url)
+        let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
+        // A year on.
+        let shown = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+                                folder: icons, isOnline: { true }, now: { asked + 365 * 24 * 60 * 60 })
+        for (domain, host) in settled {
+            #expect(await shown.icon(for: domain)?.cgImage?.width == widths[host], "\(domain)")
+        }
+        #expect(await shown.icon(for: "new.shop.example")?.cgImage?.width == 42, "Not the main domain's")
+        #expect(sites.requests.isEmpty)
+
+        // Opening mail from every one of them asks only the host that never answered.
+        shown.opened(Set(settled.keys).union(["news.none.example", "b.open.example"]))
+        for _ in 0..<2_000 where shown.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(sites.urls == ["https://b.open.example/apple-touch-icon.png"])
+        #expect(await shown.icon(for: "b.open.example")?.cgImage?.width == 64)
     }
 
     // MARK: Shared mailboxes
+
+    /// A shared mailbox's domain below a company's: the company's icon is on the phone, and mail from the mailbox or
+    /// below it never shows it. With no list, nobody's icon shows.
+    @Test func aSharedMailboxBelowACompanyShowsNoIcon() async throws {
+        let fixture = try Fixture(["shop.example": .icon])
+        defer { fixture.remove() }
+        try fixture.open("shop.example")
+        try await wait("No icon") { try fixture.found("shop.example") == "icon shop.example" }
+
+        let icons = fixture.make(shared: SharedMailboxDomains(text: "relay.shop.example"))
+        for domain in ["relay.shop.example", "a.relay.shop.example"] {
+            #expect(await icons.icon(for: domain) == nil, "\(domain)")
+            #expect(icons.iconInMemory(for: domain) == nil, "\(domain)")
+        }
+        // Only the listed domain and what is below it.
+        #expect(await icons.icon(for: "news.shop.example") != nil)
+        #expect(await icons.icon(for: "shop.example") != nil)
+        #expect(await fixture.make(shared: nil).icon(for: "news.shop.example") == nil)
+        #expect(fixture.sites.requests.count == 1)
+    }
 
     /// The list of shared mailboxes grew after mail from two domains was opened (decision 0124): one whose company's icon
     /// is on the phone, and one that hadn't answered.
@@ -483,7 +702,7 @@ struct DomainIconWalkTests {
 
         // The app's next launch, with `list`.
         func launch(_ list: SharedMailboxDomains) -> (MailModel, DomainIcons) {
-            let icons = fixture.make()
+            let icons = fixture.make(shared: list)
             return (MailModel(
                 store: fixture.store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
                 drafts: .temporary(), domainIcons: icons, sharedMailboxes: list), icons)
@@ -515,7 +734,7 @@ struct DomainIconWalkTests {
     // MARK: Sign-out
 
     @Test func signOutClearsEveryLevel() async throws {
-        let fixture = try Fixture(["news.shop.example": .noIcon, "shop.example": .icon])
+        let fixture = try Fixture(["shop.example": .noIcon, "news.shop.example": .icon])
         defer { fixture.remove() }
         try fixture.open("news.shop.example")
         try await wait("No icon") { try fixture.found("news.shop.example") != nil }
@@ -528,27 +747,30 @@ struct DomainIconWalkTests {
 
         try fixture.open("news.shop.example")
         try await wait("The next account's open didn't ask") { try fixture.found("news.shop.example") != nil }
-        #expect(fixture.asked == ["news.shop.example", "shop.example", "news.shop.example", "shop.example"])
+        #expect(fixture.asked == ["shop.example", "news.shop.example", "shop.example", "news.shop.example"])
     }
 
     /// Sign-out while two walks wait on one parent: the answer that comes later goes nowhere, and no walk goes on.
     @Test func signOutPartWayUpKeepsNothing() async throws {
-        let fixture = try Fixture(["a.shop.example": .noIcon, "b.shop.example": .noIcon, "shop.example": .icon])
+        let fixture = try Fixture(["shop.example": .noIcon, "a.mail.shop.example": .noIcon, "b.mail.shop.example": .noIcon,
+                                   "mail.shop.example": .icon])
         defer { fixture.remove() }
-        fixture.heldHosts.withLock { $0 = ["shop.example"] }
-        try fixture.open("a.shop.example", "b.shop.example")
+        fixture.heldHosts.withLock { $0 = ["mail.shop.example"] }
+        try fixture.open("a.mail.shop.example", "b.mail.shop.example")
         try await wait("Not both at the parent") {
-            try fixture.sites.requests.count == 5
-                && fixture.results == ["a.shop.example": "noIcon", "b.shop.example": "noIcon", "shop.example": "-"]
+            try fixture.sites.requests.count == 7
+                && fixture.results == ["shop.example": "noIcon", "a.mail.shop.example": "noIcon",
+                                        "b.mail.shop.example": "noIcon", "mail.shop.example": "-"]
         }
         try await Task.sleep(for: .milliseconds(300))
         let asked = [
-            "https://a.shop.example/apple-touch-icon.png", "https://a.shop.example/favicon.ico",
-            "https://b.shop.example/apple-touch-icon.png", "https://b.shop.example/favicon.ico",
-            "https://shop.example/apple-touch-icon.png",
+            "https://a.mail.shop.example/apple-touch-icon.png", "https://a.mail.shop.example/favicon.ico",
+            "https://b.mail.shop.example/apple-touch-icon.png", "https://b.mail.shop.example/favicon.ico",
+            "https://mail.shop.example/apple-touch-icon.png",
+            "https://shop.example/apple-touch-icon.png", "https://shop.example/favicon.ico",
         ]
         #expect(fixture.sites.urls.sorted() == asked)
-        #expect(try fixture.found("a.shop.example") == nil && fixture.found("b.shop.example") == nil)
+        #expect(try fixture.found("a.mail.shop.example") == nil && fixture.found("b.mail.shop.example") == nil)
         try fixture.store.eraseAll()
         try await fixture.icons.removeAll()
         fixture.heldHosts.withLock { $0 = [] }

@@ -146,9 +146,9 @@ extension MailModelTests {
         #expect(try openedDomains(store).isEmpty, "No list")
     }
 
-    /// Decision 0106: an open of a company's verified mail asks its domain, and only it, for an icon. A second open asks
-    /// nothing.
-    @Test func openingAVerifiedCompanysMailAsksItsDomainForAnIcon() async throws {
+    /// Decision 0106: an open of a company's verified mail asks its main domain, and only it, for an icon (decision
+    /// 0131). A second open asks nothing.
+    @Test func openingAVerifiedCompanysMailAsksItsMainDomainForAnIcon() async throws {
         defer { FakeGmailServer.serve(.offline) }
         let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
         let mail = try await syncedMail(fakeClient(), sites: sites)
@@ -156,7 +156,7 @@ extension MailModelTests {
         #expect(sites.requests.isEmpty)
 
         try await show(mail.thread(for: ThreadRoute(threadID: "t-news"))) { icons.version > 0 }
-        #expect(sites.urls == ["https://gazette.example.com/apple-touch-icon.png"])
+        #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
         #expect(await icons.icon(for: "gazette.example.com") != nil)
 
         let start = ContinuousClock.now

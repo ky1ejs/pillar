@@ -50,8 +50,8 @@ public struct MessageWithoutVerdict: Sendable {
     let internalDate: Int64
 }
 
-/// What a host answered when asked for its icon (decision 0106), or what the walk up from a sender's domain found
-/// (decision 0109). Kept until sign-out, so each host is asked once.
+/// What a host answered when asked for its icon (decision 0106), or what the walk for a sender's domain found
+/// (decisions 0109 and 0131). Kept until sign-out, so each host is asked once.
 public enum DomainIconResult: String, Sendable {
     case icon
     case noIcon
