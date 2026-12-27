@@ -11,4 +11,4 @@
 
 **Reason (the draft's).** The check needs an API change and service work, which this goal leaves alone.
 
-**What reopens it.** Before the cloud friends beta puts Pillar on devices that aren't Kyle's, the forced update check is built as its own goal, and no build goes to anyone else until then (proposed). Kyle saying he wants it inside the Mac app goal reopens it at once.
+**What reopens it.** Before the cloud friends beta puts Pillar on devices that aren't Kyle's, the forced update check is built as its own goal (PILLAR-D108, point 7, approved). No build goes to anyone else until then (proposed). Kyle saying he wants it inside the Mac app goal reopens it at once.

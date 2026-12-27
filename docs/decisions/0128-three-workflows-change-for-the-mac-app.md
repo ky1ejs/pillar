@@ -24,6 +24,6 @@ Kyle's yes covers these changes and no others; a change outside the list is aske
 
 **`.loop/settings.md`.** Its line "Never: write `.github/workflows`" is changed by PILLAR-262 to match `AGENTS.md`: workflows need Kyle's recorded yes, and only the gate workflows are never edited. PILLAR-D108, point 8, approved that change.
 
-**Reason (the draft's, accepted by choosing it).** Each change is the smallest that gives the Mac app the tests, dead code check and target selection the iPhone app already has, and none touches a gate workflow or a secret. Without the `ci.yml` changes the Mac app would have no CI job and would depart from two required rules.
+**Reason (the draft's, accepted by choosing it).** Each change is the smallest that gives the Mac app the tests, dead code check and target selection the iPhone app already has, and none touches a gate workflow or adds a secret; `upload-mac` reads the ones `upload` already reads, from the same main-only environment. Without the `ci.yml` changes the Mac app would have no CI job and would depart from two required rules.
 
 **Reopen if.** A workflow change not listed here is needed, such as a Mac job in a workflow other than these three: it is asked again.

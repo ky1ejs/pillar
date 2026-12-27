@@ -21,7 +21,7 @@ Repo-wide settings for the agent loop. Each value carries its source in square b
 - Agent guidance: AGENTS.md at the repo root, written by the first task [given: FOUNDING.md defaults]
 - Build and test, service: `nix shell nixpkgs#go -c scripts/test-service` (go build, go vet, go test -race) [given: FOUNDING.md; answered: Go through nix shell]
 - Build and test, app: `scripts/test-ios` (xcodegen, then xcodebuild test) [given: FOUNDING.md]
-- Build and test, Mac app and modules: `scripts/test-mac` (arrives with PILLAR-270) and `scripts/test-modules` (arrives with PILLAR-263); neither exists until those tasks merge [given: decision 0126, PILLAR-262 task]
+- Build and test, Mac app and modules: `scripts/test-mac` (arrives with PILLAR-270) and `scripts/test-modules` (arrives with PILLAR-263); neither exists until those tasks merge [given: decisions 0126 and 0128, PILLAR-262 task]
 - Other checks: `scripts/test-scripts` (runs `node --test .github/scripts/review-gate.test.cjs` and the LFS check, among others); `bash scripts/engineering/check-actions-pinned.sh`; `bash scripts/engineering/check-apple-project.sh` [inferred: workflows]
 - Merge method: merge commits (`gh pr merge <n> --merge --match-head-commit <sha>`) [given: FOUNDING.md defaults]
 - Approvals: main needs one approval after the latest push and a passing `review-gate` status. The review gate (`review-gate.yml`, `.github/scripts/review-gate.cjs`, decision 0028) passes a pull request whose every push came from an admin's account, Kyle's and so the loop's, and kylejs-bot then approves it. When the gate stays pending on the loop's pull request, follow "When it doesn't pass" in docs/approvals.md; if that doesn't clear it, raise a decision [given: docs/approvals.md]
