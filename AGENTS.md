@@ -12,6 +12,7 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go and an iOS app. 
 - `docs/approvals.md`: how pull requests into `main` are approved.
 - `docs/testflight.md`: how main reaches TestFlight, and the secrets that needs.
 - `docs/ui-tests-audit.md`: each UI test's verdict under decision 0133 (keep, convert or delete), with its time on CI.
+- `docs/ci-speed.md`: where CI's `test-ios` job spends its time on the Mac Studio, and three ways to shorten CI, measured on 2026-12-27.
 
 ## Setup and build
 
