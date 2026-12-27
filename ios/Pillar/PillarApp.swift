@@ -135,6 +135,7 @@ struct PillarApp: App {
                             StubReportLabel(stub: .shared)
                             FakeGmailSentLabel()
                             FakeGmailAttachmentsLabel()
+                            FakeIconRequestsLabel()
                             TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                                 Text(FakeGmailServer.snoozeMutationStatus)
                                     .font(.system(size: 1))

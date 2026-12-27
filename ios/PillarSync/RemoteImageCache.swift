@@ -194,7 +194,16 @@ public actor RemoteImageCache {
         return (entry.data, entry.mimeType)
     }
 
+    #if DEBUG
+    /// How many image files were read, and how many of them on the main thread, for the tests.
+    public private(set) var fileReads = (all: 0, onMain: 0)
+    #endif
+
     private func readEntry(from location: URL) -> Entry? {
+        #if DEBUG
+        fileReads.all += 1
+        if Thread.isMainThread { fileReads.onMain += 1 }
+        #endif
         guard let data = try? Data(contentsOf: location),
               let entry = try? PropertyListDecoder().decode(Entry.self, from: data),
               entry.mimeType.hasPrefix("image/") else { return nil }

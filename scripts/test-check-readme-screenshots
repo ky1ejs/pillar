@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Tests scripts/check-readme-screenshots on throwaway git repositories: which changes to the README's views it lets
+# through, and how it finds the pull request on CI's shallow checkout.
+#
+# Needs bash and git. scripts/test-scripts runs it. Exits 1 if any check failed.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+CHECK="$ROOT/scripts/check-readme-screenshots"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+# Ignore the machine's git config (signing, hooks, default branch) and CI's own event, and commit as a made-up person.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+unset CI GITHUB_EVENT_NAME
+
+INBOX=ios/Pillar/Mail/InboxView.swift
+COMPOSE=ios/Pillar/Compose/ComposeView.swift
+SHOT=docs/screenshots/snoozed-light.png
+
+repo="$tmp/repo"
+git init -q -b main "$repo"
+cd "$repo"
+# Every path the check names, so a repo starts with none missing. Assets.xcassets is a folder.
+sed -n '/^VIEWS=(/,/^)/p' "$CHECK" | grep '^  ' | while read -r view; do
+  case "$view" in *.swift) ;; *) view="$view/Contents.json" ;; esac
+  mkdir -p "$(dirname "$view")"
+  echo one >"$view"
+done
+mkdir -p docs/screenshots service
+echo one | tee "$SHOT" service/main.go >/dev/null
+git add -A && git commit -q -m base
+BASE=$(git rev-parse HEAD)
+
+start() { git checkout -q -B change "$BASE"; }
+# commit MESSAGE FILE...: changes the files, or none for an empty commit.
+commit() {
+  local message=$1
+  shift
+  for f in "$@"; do echo more >>"$f"; done
+  git add -A && git commit -q --allow-empty -m "$message"
+}
+
+FAILURES=0
+expect() { # name, exit code, text the output must contain, then the check's arguments
+  local name=$1 want=$2 text=$3 out code=0
+  shift 3
+  out=$("$CHECK" "$@" 2>&1) || code=$?
+  if [ "$code" != "$want" ] || ! grep -qF -- "$text" <<<"$out"; then
+    echo "not ok - $name: wanted exit $want and '$text', got exit $code:"
+    printf '    %s\n' "${out//$'\n'/$'\n'    }"
+    FAILURES=$((FAILURES + 1))
+  else
+    echo "ok - $name"
+  fi
+}
+
+start; commit "service" service/main.go
+expect "a change to no view passes" 0 "no view the README shows changed" "$BASE" HEAD
+
+start; commit "inbox" "$INBOX"
+expect "a view change alone fails" 1 "(inbox)" "$BASE" HEAD
+
+start; commit "both" "$INBOX" "$SHOT"
+expect "a view change with a screenshot passes" 0 "(both) is covered" "$BASE" HEAD
+
+start; commit "inbox" "$INBOX"; commit "shots" "$SHOT"
+expect "a later screenshot covers a view change" 0 "(inbox) is covered" "$BASE" HEAD
+
+start; commit "shots" "$SHOT"; commit "compose" "$COMPOSE"
+expect "an earlier screenshot doesn't" 1 "(compose)" "$BASE" HEAD
+
+start; commit "inbox" "$INBOX"; commit $'why\n\nNo-Screenshot-Change: only a rename'
+expect "a later trailer covers a view change" 0 "(inbox) is covered" "$BASE" HEAD
+
+start; commit $'inbox\n\nNo-Screenshot-Change:' "$INBOX"
+expect "a trailer with no reason doesn't" 1 "(inbox)" "$BASE" HEAD
+
+start; git rm -q "$INBOX"; commit $'move\n\nNo-Screenshot-Change: moved'
+expect "a listed view that is gone fails" 1 "$INBOX is in VIEWS" "$BASE" HEAD
+
+expect "a missing commit stops the check" 2 "is not a commit" no-such-commit HEAD
+expect "one argument stops the check" 2 "usage:" HEAD
+
+# main changed a view after the branch left it. That is main's change, not the branch's.
+git checkout -q main; commit "main's inbox" "$INBOX"
+start; commit "service" service/main.go
+expect "a view changed only on main passes" 0 "no view the README shows changed" main HEAD
+
+# CI: a depth 1 checkout of the merge commit, as actions/checkout makes on a pull request.
+git config uploadpack.allowFilter true
+git config uploadpack.allowAnySHA1InWant true
+ci() { # name of the clone; the pull request is the branch `change`
+  git checkout -q -B merge main
+  git merge -q --no-ff -m merge change
+  git clone -q --depth 1 --branch merge "file://$repo" "$tmp/$1"
+}
+start; commit "compose" "$COMPOSE"; ci uncovered
+start; commit "compose" "$COMPOSE"; commit "shots" "$SHOT"; ci covered
+cd "$tmp/uncovered"
+CI=true GITHUB_EVENT_NAME=push expect "a push on CI checks nothing" 0 "not a pull request"
+CI=true GITHUB_EVENT_NAME=pull_request expect "a pull request on a shallow checkout fails" 1 "(compose)"
+cd "$tmp/covered"
+CI=true GITHUB_EVENT_NAME=pull_request expect "a covered pull request on a shallow checkout passes" 0 "(compose) is covered"
+
+[ "$FAILURES" = 0 ] || { echo "$FAILURES check-readme-screenshots test(s) failed" >&2; exit 1; }

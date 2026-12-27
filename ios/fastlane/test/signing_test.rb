@@ -32,15 +32,16 @@ class SigningTest < Minitest::Test
     cert
   end
 
-  def write_cert(id, common_name, not_after)
-    path = File.join(@root, "certs", "distribution", "#{id}.cer")
+  def write_cert(id, common_name, not_after, dir: "distribution")
+    path = File.join(@root, "certs", dir, "#{id}.cer")
     FileUtils.mkdir_p(File.dirname(path))
     File.binwrite(path, cert(common_name, not_after).to_der)
+    FileUtils.touch(path.sub(/\.cer\z/, ".p12")) # a stand-in: match keeps each certificate's key beside it
     path
   end
 
   # A profile as Apple ships it: a plist inside a CMS signature, DER-encoded.
-  def write_profile(name, expires_at)
+  def write_profile(name, expires_at, file: "AppStore_dev.kylejs.pillar.mobileprovision")
     plist = <<~PLIST
       <?xml version="1.0" encoding="UTF-8"?>
       <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -57,7 +58,7 @@ class SigningTest < Minitest::Test
     PLIST
     signer = cert("Example Signer", NOW + (3650 * DAY))
     cms = OpenSSL::PKCS7.sign(signer, @key, plist, [], OpenSSL::PKCS7::BINARY)
-    path = File.join(@root, "profiles", "appstore", "AppStore_dev.kylejs.pillar.mobileprovision")
+    path = File.join(@root, "profiles", "appstore", file)
     FileUtils.mkdir_p(File.dirname(path))
     File.binwrite(path, cms.to_der)
     path
@@ -113,5 +114,104 @@ class SigningTest < Minitest::Test
     signer = cert("Example Signer", NOW + DAY)
     File.binwrite(path, OpenSSL::PKCS7.sign(signer, @key, "<plist></plist>", [], OpenSSL::PKCS7::BINARY).to_der)
     assert_raises(ArgumentError) { PillarSigning.profile(path) }
+  end
+
+  MAC_PROFILE = "AppStore_dev.kylejs.pillar.provisionprofile".freeze
+  MAC_PROFILE_NAME = "match AppStore dev.kylejs.pillar macos".freeze
+
+  def write_mac_items(installer_days:, profile_days:)
+    write_cert("DIST", "Apple Distribution: Example Person (TEAM000000)", NOW + (200 * DAY))
+    write_cert("INST", "3rd Party Mac Developer Installer: Example Person (TEAM000000)", NOW + (installer_days * DAY),
+               dir: PillarSigning::INSTALLER_DIR)
+    write_profile("match AppStore dev.kylejs.pillar", NOW + (200 * DAY))
+    write_profile(MAC_PROFILE_NAME, NOW + (profile_days * DAY), file: MAC_PROFILE)
+  end
+
+  def test_the_check_reports_the_mac_installer_certificate_and_profile
+    write_mac_items(installer_days: 20, profile_days: 100)
+    items = PillarSigning.items(@root)
+    assert_equal 4, items.count
+    assert_equal "3rd Party Mac Developer Installer: Example Person (TEAM000000) (INST.cer)", items.first.name
+    assert_includes items.map(&:name), MAC_PROFILE_NAME
+    assert_equal ["3rd Party Mac Developer Installer: Example Person (TEAM000000) (INST.cer)"],
+                 PillarSigning.expiring(items, 30, now: NOW).map(&:name)
+  end
+
+  def test_a_mac_profile_expiring_soon_fails_the_check
+    write_mac_items(installer_days: 200, profile_days: 5)
+    assert_equal [MAC_PROFILE_NAME], PillarSigning.expiring(PillarSigning.items(@root), 30, now: NOW).map(&:name)
+  end
+
+  def test_mac_items_all_fine_pass_the_check
+    write_mac_items(installer_days: 200, profile_days: 200)
+    assert_empty PillarSigning.expiring(PillarSigning.items(@root), 30, now: NOW)
+  end
+
+  def test_only_the_installer_certificate_is_renewed_for_expiring_soon
+    installer = write_cert("INST", "installer", NOW + (10 * DAY), dir: PillarSigning::INSTALLER_DIR)
+    dist = write_cert("DIST", "dist", NOW + (10 * DAY))
+    asked = []
+    original = ->(path) { asked << path; true }
+    refute PillarSigning.mac_cert_valid?(installer, 30, original, now: NOW)
+    assert PillarSigning.mac_cert_valid?(dist, 30, original, now: NOW)
+    # The distribution certificate is judged by match's own test, never by the window.
+    assert_equal [dist], asked
+    assert PillarSigning.mac_cert_valid?(installer, 5, original, now: NOW)
+  end
+
+  def test_the_mac_lanes_need_a_good_apple_distribution_certificate
+    assert_match(/no Apple Distribution certificate/, PillarSigning.distribution_problem(@root, 30, now: NOW))
+    write_cert("DIST", "dist", NOW + (10 * DAY))
+    assert_match(/renew_signing/, PillarSigning.distribution_problem(@root, 30, now: NOW))
+    assert_nil PillarSigning.distribution_problem(@root, 5, now: NOW)
+    # An installer certificate alone is not a distribution certificate.
+    FileUtils.rm_rf(File.join(@root, "certs", "distribution"))
+    write_cert("INST", "installer", NOW + (200 * DAY), dir: PillarSigning::INSTALLER_DIR)
+    assert_match(/no Apple Distribution certificate/, PillarSigning.distribution_problem(@root, 0, now: NOW))
+  end
+
+  def test_a_distribution_certificate_without_its_key_stops_the_mac_lanes
+    cer = write_cert("DIST", "dist", NOW + (200 * DAY))
+    File.delete(cer.sub(/\.cer\z/, ".p12"))
+    assert_match(/no key/, PillarSigning.distribution_problem(@root, 30, now: NOW))
+  end
+
+  def test_the_failure_names_only_the_lanes_the_expiring_items_need
+    write_mac_items(installer_days: 20, profile_days: 100)
+    items = PillarSigning.items(@root)
+    assert_equal "`bundle exec fastlane renew_mac_signing`", PillarSigning.renew_lanes(items.select(&:mac).first(1))
+    assert_equal "`bundle exec fastlane renew_signing`", PillarSigning.renew_lanes(items.reject(&:mac))
+    assert_equal "`bundle exec fastlane renew_signing`, then `bundle exec fastlane renew_mac_signing`",
+                 PillarSigning.renew_lanes(items)
+  end
+
+  # The Fastfile can't run here, so these read it: what must hold for the Mac lanes whatever match does.
+  def fastfile
+    File.read(File.expand_path("../Fastfile", __dir__))
+  end
+
+  def lane_body(name)
+    fastfile[/^lane :#{name} do.*?^end$/m] || flunk("lane #{name} not found")
+  end
+
+  def test_the_mac_lanes_are_owner_only_and_check_the_shared_certificate_first
+    %w[create_mac_signing renew_mac_signing].each do |name|
+      body = lane_body(name)
+      assert_match(/owner_only!\("#{name}"\)/, body)
+      assert_operator body.index("mac_distribution_cert!"), :<, body.index("mac_match")
+    end
+  end
+
+  def test_the_mac_match_call_uses_the_mac_platform_and_the_installer_certificate
+    call = fastfile[/^def mac_match.*?^end$/m]
+    assert_match(/platform: "macos"/, call)
+    assert_match(/additional_cert_types: \["mac_installer_distribution"\]/, call)
+    assert_match(/type: "appstore"/, call)
+    assert_match(/fail_on_name_taken: true/, call)
+    refute_match(/nuke|revoke!/, call.sub(/Do not run `match nuke`[^"]*/, ""))
+  end
+
+  def test_nothing_in_the_fastfile_names_the_match_repo
+    refute_match(%r{https?://|git@}, fastfile)
   end
 end
