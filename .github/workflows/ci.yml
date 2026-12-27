@@ -62,7 +62,8 @@ jobs:
       - name: Work out the targets the change touches
         id: targets
         env:
-          # Empty on a pull request: there scripts/ci-targets compares the merge commit with its first parent.
+          # Ignored on a pull request, where scripts/ci-targets compares the merge commit with its first parent. It is
+          # empty there except on `synchronize`, which carries the branch's earlier head.
           BEFORE: ${{ github.event.before }}
         run: |
           # This runs the PR's own copy of scripts/ci-targets and scripts/ci-changed, so a change to either selects

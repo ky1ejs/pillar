@@ -3,7 +3,7 @@
 # CI's `changes` job writes these lines as its outputs, and every job that builds, tests or checks a target runs only
 # when its line says true (decisions 0038, 0092, 0144).
 #
-#   scripts/ci-targets pull_request HEAD    HEAD is the merge commit GitHub tests for the pull request
+#   scripts/ci-targets pull_request HEAD [BEFORE]    HEAD is the merge commit GitHub tests; BEFORE is ignored
 #   scripts/ci-targets push HEAD BEFORE     HEAD is the pushed commit and BEFORE the commit before the push
 #
 # The change is scripts/ci-changed's, from a base to HEAD. On a pull request the base is HEAD's first parent: main as
@@ -26,7 +26,7 @@ TARGETS="service ios"
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
-  echo "usage: scripts/ci-targets pull_request HEAD | scripts/ci-targets push HEAD BEFORE" >&2
+  echo "usage: scripts/ci-targets pull_request HEAD [BEFORE] |scripts/ci-targets push HEAD BEFORE" >&2
   exit 2
 }
 
@@ -34,8 +34,9 @@ usage() {
 event=$1
 head=$2
 case "$event" in
-  # BEFORE is empty on a pull request's event; ci.yml passes it anyway.
-  pull_request) [ "$#" -eq 2 ] || { [ "$#" -eq 3 ] && [ -z "$3" ]; } || usage ;;
+  # ci.yml passes the event's `before` on every event. On a pull request it is ignored: empty on most actions, and on
+  # `synchronize` (a push to the branch) the branch's earlier head, which is not the base.
+  pull_request) [ "$#" -le 3 ] || usage ;;
   push) [ "$#" -eq 3 ] || usage ;;
   *) usage ;;
 esac

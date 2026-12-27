@@ -76,6 +76,8 @@ got=$("$CI_CHANGED" "$BASE" "$merge" 2>/dev/null | tr '\n' ' ')
 pass "the event's old base would select ios for a docs-only pull request behind main"
 expect "a docs-only pull request behind main" "$NONE" pull_request "$merge"
 expect "a docs-only pull request behind main, with an empty BEFORE" "$NONE" pull_request "$merge" ""
+# A synchronize event (a push to the pull request) carries the branch's earlier head as BEFORE. It is not the base.
+expect "a docs-only pull request behind main, with the earlier head as BEFORE" "$NONE" pull_request "$merge" "$BASE"
 
 # The pull request's own changes still count.
 expect "a service pull request behind main" "service=true ios=false" pull_request "$(pr_merge "$main" "$(branch service/main.go)")"
@@ -111,7 +113,7 @@ expect "a push from a base this clone doesn't have" "$ALL" push "$pushed" 123456
 
 # Errors fail rather than skip: a head that isn't a commit, an unknown event, the wrong arguments.
 for args in "pull_request no-such-revision" "push no-such-revision $BASE" "workflow_dispatch $pushed" "pull_request" \
-  "pull_request $merge $BASE" "push $pushed" "push $pushed $BASE extra"; do
+  "pull_request $merge $BASE extra" "push $pushed" "push $pushed $BASE extra"; do
   # shellcheck disable=SC2086 # one argument a word
   if "$CI_TARGETS" $args >/dev/null 2>&1; then fail "ci-targets $args: exited 0"; fi
 done
