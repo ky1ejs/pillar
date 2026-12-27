@@ -684,7 +684,7 @@ for workers in 1 2; do
     [ "$status" = 0 ] || fail "a --ui-only run $label exited $status: $(cat "$tmp/out")"
     grep -qxF 'xcodebuild saw the first test logged' "$CALLS" \
       || fail "a UI test's line wasn't logged while xcodebuild ran, $label: $(cat "$tmp/out")"
-    got=$(progress_lines)
+    got=$(progress_lines || true)
     want="test-ios: UI test passed: InboxTests/testArchive (1 finished)
 test-ios: UI test failed: ComposeTests/testFlaky (2 finished)
 test-ios: UI test passed: ComposeTests/testFlaky (3 finished)
@@ -695,7 +695,7 @@ not:
 $want"
     grep -qE '^test-ios: UI test passed: InboxTests/testArchive in 1\.250 s \(1 finished, [0-9]+ s into the UI tests; memory free [^,]+%, swap in use [^,]+ MB, load [^)]+\)$' "$tmp/out" \
       || fail "a UI test's line $label lacks its time, the count, the time into the UI tests or the host's numbers: $(cat "$tmp/out")"
-    quiet=$(grep -E '^test-ios: UI tests: none finished for [0-9]+ s' "$tmp/out" | head -1)
+    quiet=$(grep -E '^test-ios: UI tests: none finished for [0-9]+ s' "$tmp/out" | head -1 || true)
     [ -n "$quiet" ] || fail "a test past the quiet wait gave no still-running line, $label: $(cat "$tmp/out")"
     [[ "$quiet" =~ \(3\ finished,\ [0-9]+\ s\ into\ the\ UI\ tests\;\ memory\ free\ .*%,\ swap\ in\ use\ .*\ MB,\ load\ .*\)$ ]] \
       || fail "the still-running line $label lacks the count, the time or the host's numbers: $quiet"
