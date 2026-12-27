@@ -2,6 +2,7 @@
 
 - **Date:** 2026-12-26
 - **Source:** The yes given in an agent session on the Mac Studio on 2026-12-26. The session offered "say yes to the `ci.yml` edit for option 1 and I'll open it", where option 1 read "Cut slot work first. No hardware change. Skipping repeated main merges frees 17.4% of Pillar's slot time, and moving `dead-code-ios` to GitHub's runner about 10%". Its user answered "Yes". AGENTS.md asks for Kyle's yes to a workflow edit: this record takes that answer as his, and his merge of the pull request confirms it.
+- **Source of the limit:** Kyle's yes at the agent loop's intake on 2026-12-27, to the question whether the goal should also raise `test-ios`'s limit: "Yes, raise it to 60 in #188".
 - **Supersedes, in part:**
   - 0092: a push to main running every job of a target its change selects. `test-ios` and `dead-code-ios` are now also skipped when the merged pull request already passed them on the same tree.
   - 0050: `dead-code-ios` running where `mac-runner.yml`'s runner job chooses. It now always runs on GitHub's `xcode-27` runner. `test-ios` is unchanged.
@@ -21,8 +22,9 @@
 - **It fails open.** A squash or rebase merge, a push of several commits, a run or commit GitHub doesn't return, a job that failed, was cancelled or never ran, or the script failing: each names nothing, and the jobs run. In `ci.yml` a job is skipped only when `changes` succeeded and said exactly `true`, as for the targets (0052).
 - **`CI_ALWAYS_TEST_MAIN` turns it off.** With that repository variable set to `true`, every push to main runs its jobs again. "Re-run all jobs" on a run of main then runs the ones it skipped.
 - **`dead-code-ios` runs on GitHub's `xcode-27` runner for every run,** with a 30-minute limit. It no longer needs the `runner` job, and always selects the Xcode release in `.xcode-version`.
+- **`test-ios`'s limit goes from 45 to 60 minutes.** Of 22 `test-ios` runs on the Mac Studio from 26 December 19:40 to 27 December 02:08 UTC, 12 clean passes took 30.8 to 43.9 minutes (median 33.0). Three runs with a failed or retried UI test took 42.9, 44.0 and 44.4 minutes, each with a 602-second wait for diagnostics that pull request 180 has since removed. One was stopped by the limit at 45.4 minutes (job 160869848326, "The job has exceeded the maximum execution time of 45m0s"). A clean pass now comes within two minutes of the limit. A run stopped there is thrown away and run again from the start, which holds one of the Studio's two slots for longer than letting it finish would have. A hung run, as in 0048, still ends at the limit.
 
-These are the edits to `ci.yml` the yes covers: the `changes` job gains `actions: read`, the outputs `test-ios-tested` and `dead-code-ios-tested` and the step that runs `scripts/ci-tested` on a push; the `if` of `test-ios` and of `dead-code-ios` gains the skip; `dead-code-ios` loses `needs: runner`, runs on `xcode-27`, selects Xcode on every run and gets `timeout-minutes: 30`; the comments beside them and at the top of the file say so. No other workflow is edited. `mac-runner.yml`'s header still says `dead-code-ios` runs on its output, which is no longer true: that file is outside the yes.
+These are the edits to `ci.yml` the yeses cover: the `changes` job gains `actions: read`, the outputs `test-ios-tested` and `dead-code-ios-tested` and the step that runs `scripts/ci-tested` on a push; the `if` of `test-ios` and of `dead-code-ios` gains the skip; `dead-code-ios` loses `needs: runner`, runs on `xcode-27`, selects Xcode on every run and gets `timeout-minutes: 30`; `test-ios`'s `timeout-minutes` goes from 45 to 60, with the comment above it left as it was; the comments beside the skip and at the top of the file say so. No other workflow is edited. `mac-runner.yml`'s header still says `dead-code-ios` runs on its output, which is no longer true: that file is outside the yes.
 
 **Checked before any run of CI.**
 
@@ -39,6 +41,7 @@ What no test shows is the skip on a real push, since a pull request's run never 
 - A second sample of the same tree. A test that fails only now and then shows that on pull requests alone.
 - The engineering rules have a push to the default branch run every target (`any-tech.md`, CI), so that a break a pull request's narrowed run let through shows on the next merge. 0092 already narrowed a push to the targets its change selects. This narrows it further only where the pull request ran the same job on the same tree, so the run it skips could not have shown more.
 - `dead-code-ios` takes about 6 minutes where it took 2.3, on a runner with 3 cores.
+- A `test-ios` run that hangs holds its slot for 60 minutes, not 45.
 
 **Limits.**
 

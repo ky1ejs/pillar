@@ -168,7 +168,7 @@ jobs:
     if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && (needs.changes.outputs.ios == 'false' || needs.changes.outputs.test-ios-tested == 'true')) }}
     runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
     # Runs took 11 to 33 minutes on 2026-12-13 and 14 (decision 0048); one hung for over an hour on 2026-12-13.
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
