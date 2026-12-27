@@ -1296,6 +1296,8 @@ final class ComposeTests: XCTestCase {
             ["Cancel", "From", "Send"] + toRow
                 + ["Cc/Bcc", "Cc chip", "Cc", "Bcc", "Bcc notice", "Subject", "Message"],
             "an address the mail already has")
+        // The attachment bar shows over the keyboard while the message has the cursor.
+        field(app, "compose-body").tap()
         attachTestFile(app)
         XCTAssertTrue(element(app, "compose-attachment-0").appears(within: 5), "The attachment has no preview")
         if summary.exists { summary.tap() } else { to.tap() }
@@ -1303,15 +1305,16 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(eventually(within: 5) { self.hasKeyboardFocus(to) }, "To expanded without the cursor")
         try assertOrderAndLabels(
             app,
-            ["Cancel", "From", "Send", "To chip", "To", "Cc/Bcc", "Cc chip", "Cc", "Bcc", "Subject", "Message",
-             "Attachment"],
+            // The notice stays until the next change to a recipient field.
+            ["Cancel", "From", "Send", "To chip", "To", "Cc/Bcc", "Cc chip", "Cc", "Bcc", "Bcc notice", "Subject",
+             "Message", "Attachment"],
             "every row, To expanded")
         type(app, " Kyle", into: "compose-body")
         XCTAssertTrue(app.buttons["compose-dismiss-keyboard"].appears(within: 5), "No bar above the keyboard")
         try assertOrderAndLabels(
             app,
-            ["Cancel", "From", "Send", "To", "Cc/Bcc", "Cc chip", "Cc", "Bcc", "Subject", "Message", "Attachment",
-             "Photos", "Files", "Hide Keyboard"],
+            ["Cancel", "From", "Send", "To", "Cc/Bcc", "Cc chip", "Cc", "Bcc", "Bcc notice", "Subject", "Message",
+             "Attachment", "Photos", "Files", "Hide Keyboard"],
             "every row, writing")
         discardCompose(app)
         XCTAssertTrue(auditFailures.isEmpty, "The accessibility audit found: \(auditFailures)")
