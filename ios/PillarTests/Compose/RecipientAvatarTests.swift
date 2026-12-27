@@ -76,6 +76,25 @@ final class RecipientAvatarTests {
         }
     }
 
+    /// Below a company whose icon is held (decision 0131), a recipient whose own domain's mail was never opened shows
+    /// that icon. One at a shared mailbox's domain there, or below it, shows initials.
+    @Test func aRecipientBelowACompanyShowsItsIconUnlessAtASharedMailbox() async throws {
+        let store = try MailStore.inMemory()
+        let icons = icons(store, shared: SharedMailboxDomains(text: "relay.fernway.example"))
+        try await open(["news@fernway.example"], in: store, icons)
+        for (address, showsIcon) in [
+            ("cleo@studio.fernway.example", true), ("cleo@relay.fernway.example", false),
+            ("cleo@a.relay.fernway.example", false),
+        ] {
+            let person = RecipientSuggestion(name: "Cleo Marsh", address: address)
+            let row = try await shown(
+                person, photos: nil, icons: icons, settling: showsIcon ? .zero : .milliseconds(500)
+            ) { $0.count(showsIcon ? Self.icon : Self.initials(person)) > 500 }
+            #expect((row.count(Self.icon) > 500) == showsIcon, "\(address)")
+            #expect((row.count(Self.initials(person)) > 500) == !showsIcon, "\(address)")
+        }
+    }
+
     // MARK: No request
 
     /// The compose sheet opens and shows people in To, Cc and Bcc: one whose icon is held, and two who wrote verified
@@ -179,9 +198,9 @@ final class RecipientAvatarTests {
         InitialsAvatar(sender: EmailAddress(name: person.name, address: person.address)).color
     }
 
-    private func icons(_ store: MailStore) -> DomainIcons {
+    private func icons(_ store: MailStore, shared: SharedMailboxDomains? = .bundled) -> DomainIcons {
         DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
-                    folder: folder, isOnline: { true })
+                    folder: folder, sharedMailboxes: shared, isOnline: { true })
     }
 
     private func iconsOnDisk(from address: String) async throws -> DomainIcons {

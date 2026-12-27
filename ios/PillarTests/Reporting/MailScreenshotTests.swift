@@ -157,7 +157,7 @@ struct MailScreenshotTests {
         let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotRecipient-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         var sale = Fixture.message(
-            "m-sale", thread: "t-sale", minutes: 60, from: EmailAddress(address: "news@shop.example.com"), subject: "Sale")
+            "m-sale", thread: "t-sale", minutes: 60, from: EmailAddress(address: "news@fernway.example"), subject: "Sale")
         sale.dmarcVerdict = .pass
         try store.apply(SyncBatch(messages: [sale]))
         let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
@@ -165,7 +165,7 @@ struct MailScreenshotTests {
             store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true })
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m-sale"], at: .now) { _ in false })
         let photos = ContactPhotos(contacts: FakeContacts(access: .allowed))
-        let people = [Fixture.ada, Fixture.bruno, EmailAddress(name: "Bea Thornton", address: "bea@shop.example.com")]
+        let people = [Fixture.ada, Fixture.bruno, EmailAddress(name: "Bea Thornton", address: "bea@fernway.example")]
             .map { RecipientSuggestion(name: $0.name, address: $0.address) }
         let cover = Cover()
         cover.isCovered = true
