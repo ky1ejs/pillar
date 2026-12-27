@@ -38,6 +38,10 @@
 # (decision 0065). Every test still runs first, so one run lists all of them. An incremental build doesn't repeat
 # the warnings of a file it doesn't compile again, so the files that had one are touched before the next run's build.
 #
+# A crash that may not be ours: a UI test can fail with "Critical process xctest crashed in (null)" though neither the
+# app nor its test runner crashed. xcodebuild looks for crash reports by process name, so another process named xctest
+# that crashes on the same Mac, such as another session's tests, can cause it. The UI tests' one retry covers it.
+#
 # Derived data, test results and the fetched XcodeGen go in ios/build/, which git ignores.
 set -euo pipefail
 
