@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Says whether test-ios should go to GitHub's runner because too many of this repository's jobs already wait for the
+# Mac Studio (decision 0142). CI's `changes` job runs it, and mac-runner.yml sends test-ios to GitHub's runner when it
+# says overflow=true and the run would otherwise go to the Studio.
+#
+#   scripts/studio-queue
+#
+# It prints two lines, for $GITHUB_OUTPUT:
+#   overflow=true or overflow=false
+#   reason=<the count and the threshold, or why there is no count>
+# and says the same on stderr. It counts the jobs whose status is queued and whose labels hold the Studio's label,
+# across the repository's runs that are queued or in progress, leaving out the run doing the counting
+# (GITHUB_RUN_ID). It counts jobs, not runs: a run reads in_progress while one job runs and another waits.
+#
+# The Studio's label is read from mac-runner.yml's STUDIO_LABEL line, so it stays written in one place.
+#
+# It asks GitHub through `gh`, which needs GH_TOKEN with read access to Actions. The repository is GITHUB_REPOSITORY.
+# When the count can't be made (a tool is missing, GitHub refuses or answers something unexpected), it prints
+# overflow=false with the reason, so test-ios stays where mac-runner.yml chooses, and exits 0. Only arguments exit
+# non-zero.
+#
+# Runs under the bash 3.2 that macOS ships. Needs gh and jq.
+set -euo pipefail
+
+# test-ios overflows when this many jobs, or more, already wait for the Studio. Over the week to 2026-12-27 the mean
+# Pillar job on the Studio took 10.3 minutes on its two slots, so each job queued ahead adds about 5 minutes of wait.
+# GitHub's runner is estimated at 22 minutes more per job than the Studio, so the overflow wins from 4 queued jobs
+# (about 20 minutes of wait) onward. PILLAR-328 tunes it from measured runs.
+OVERFLOW_AT=4
+# How many runs of each status to read. More than this many runs queued or in progress at once undercounts, which only
+# keeps test-ios on the Studio.
+MAX_RUNS=100
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+MAC_RUNNER="$ROOT/.github/workflows/mac-runner.yml"
+
+say() {
+  echo "studio-queue: overflow=$1: $2" >&2
+  echo "overflow=$1"
+  echo "reason=$2"
+  exit 0
+}
+none() { say false "the Studio's queue couldn't be counted ($1), so test-ios stays where mac-runner.yml chooses"; }
+
+if [ "$#" -ne 0 ]; then
+  echo "usage: scripts/studio-queue" >&2
+  exit 2
+fi
+
+for tool in gh jq; do
+  command -v "$tool" >/dev/null || none "$tool isn't on PATH"
+done
+# An owner and a name, of the characters GitHub allows in them: it goes into the paths asked of GitHub's API.
+repo=${GITHUB_REPOSITORY:-}
+case "$repo" in
+  *[!A-Za-z0-9._/-]* | */*/* | /* | */ | "") none "GITHUB_REPOSITORY doesn't name a repository" ;;
+  */*) ;;
+  *) none "GITHUB_REPOSITORY doesn't name a repository" ;;
+esac
+own_run=${GITHUB_RUN_ID:-}
+case "$own_run" in
+  "" | *[!0-9]*) none "GITHUB_RUN_ID isn't a run's ID" ;;
+esac
+
+labels=$(sed -n 's/^ *STUDIO_LABEL: *//p' "$MAC_RUNNER" 2>/dev/null) || none "mac-runner.yml can't be read"
+case "$labels" in
+  "" | *[!A-Za-z0-9._-]*) none "mac-runner.yml doesn't name one Studio label" ;;
+esac
+label=$labels
+
+# The IDs of the repository's runs that are queued or in progress, but this one.
+run_ids=""
+for status in queued in_progress; do
+  ids=$(gh api -X GET "repos/$repo/actions/runs" -f "status=$status" -f "per_page=$MAX_RUNS" 2>/dev/null |
+    jq -r '.workflow_runs | if type == "array" then .[].id else error("no runs") end' 2>/dev/null) ||
+    none "GitHub didn't list the $status runs"
+  run_ids="$run_ids $ids"
+done
+
+queued=0
+# Each run once: one that started between the two lists is in both.
+# shellcheck disable=SC2086 # one ID a word
+for id in $(printf '%s\n' $run_ids | sort -u); do
+  case "$id" in "" | *[!0-9]*) none "GitHub listed a run with the ID '$id'" ;; esac
+  [ "$id" != "$own_run" ] || continue
+  n=$(gh api -X GET "repos/$repo/actions/runs/$id/jobs" -f filter=latest -f per_page=100 2>/dev/null |
+    jq --arg l "$label" '.jobs | if type == "array" then
+      [.[] | select(.status == "queued" and ((.labels // []) | index($l)))] | length
+      else error("no jobs") end' 2>/dev/null) || none "GitHub didn't list the jobs of run $id"
+  case "$n" in "" | *[!0-9]*) none "GitHub's jobs of run $id couldn't be counted" ;; esac
+  queued=$((queued + n))
+done
+
+if [ "$queued" -ge "$OVERFLOW_AT" ]; then
+  say true "$queued jobs of $repo are queued for $label, at or over the overflow threshold of $OVERFLOW_AT"
+fi
+say false "$queued jobs of $repo are queued for $label, under the overflow threshold of $OVERFLOW_AT"
