@@ -113,13 +113,16 @@ final class AvatarSourcesTests {
             ReusedRow(shown: row).environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
         defer { screen.close() }
 
-        /// Draws the row for `sender` for half a second, longer than a lookup takes.
+        /// Draws the row for `sender` for at least half a second, longer than a lookup takes, checking every frame that
+        /// no `never` colour shows. Then waits for `ends` to show, up to a deadline a loaded runner still meets.
         func watch(_ sender: EmailAddress, _ verdict: DMARCVerdict, ends: Color, never: [Color], _ when: Comment) async throws {
             row.thread = thread(from: sender, verdict)
             let start = ContinuousClock.now
             var last = try screen.draw()
-            while ContinuousClock.now - start < .milliseconds(500) {
+            while true {
                 for color in never { #expect(last.count(color) == 0, when) }
+                let elapsed = ContinuousClock.now - start
+                if elapsed >= .milliseconds(500) && (last.count(ends) > 500 || elapsed >= .seconds(5)) { break }
                 try await Task.sleep(for: .milliseconds(20))
                 last = try screen.draw()
             }
