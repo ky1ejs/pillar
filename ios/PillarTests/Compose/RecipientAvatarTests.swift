@@ -1,0 +1,267 @@
+import GRDB
+import PillarStore
+import PillarSync
+import SwiftUI
+import Testing
+import UIKit
+@testable import Pillar
+
+/// The avatars in compose's recipient suggestions (decision 0136): a contact's photo, or else the icon the phone holds
+/// for the address's domain, or else initials, with nothing asked of any site. Made-up people and domains.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+final class RecipientAvatarTests {
+    private static let bruno = RecipientSuggestion(name: "Bruno Quill", address: "bruno@example.com")
+    /// At the domain of a company whose verified mail was opened, though none came from her.
+    private static let bea = RecipientSuggestion(name: "Bea Thornton", address: "Bea@Fernway.example")
+    private static let ada = RecipientSuggestion(name: "Ada Fernsby", address: "ada@example.com")
+    /// The sky in Bruno's picture, which fills most of it.
+    private static let sky = Color(hex: 0x00C8E6)
+    private static let icon = Color(TestIcon.color)
+
+    private let folder = FileManager.default.temporaryDirectory.appending(path: "RecipientAvatar-\(UUID().uuidString)")
+    private let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    // MARK: Which picture
+
+    /// Bruno is a contact with a photo and Ada one without. Bea's address has a held icon in another case. No message
+    /// or verdict is involved.
+    @Test func aRowShowsAPhotoOrAHeldIconOrInitials() async throws {
+        let icons = try await iconsOnDisk(from: "news@fernway.example")
+        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed))
+        for (person, color) in [(Self.bruno, Self.sky), (Self.bea, Self.icon), (Self.ada, Self.initials(Self.ada))] {
+            let row = try await shown(person, photos: photos, icons: icons) { $0.count(color) > 500 }
+            Attachment.record(try #require(row.image.pngData()), named: "suggestion-\(person.name).png")
+            #expect(row.count(color) > 500, "\(person.name)")
+            for other in [Self.sky, Self.icon, Self.initials(person)] where other != color {
+                #expect(row.count(other) == 0, "\(person.name) shows a second picture")
+            }
+        }
+    }
+
+    /// A contact's photo comes before their company's icon, and the icon shows while Contacts can't be read, which the
+    /// row never asks for.
+    @Test func aPhotoComesBeforeTheIconAndContactsAreNeverAskedFor() async throws {
+        let icons = try await iconsOnDisk(from: "news@fernway.example")
+        let people = [FakeContacts.Person(name: "Bea Thornton", addresses: ["bea@fernway.example"], photo: "contact-photo-bruno")]
+        let allowed = ContactPhotos(contacts: FakeContacts(access: .allowed, people: people))
+        let photo = try await shown(Self.bea, photos: allowed, icons: icons) { $0.count(Self.sky) > 500 }
+        #expect(photo.count(Self.sky) > 500 && photo.count(Self.icon) == 0)
+
+        let contacts = FakeContacts(people: people)
+        let without = try await shown(Self.bea, photos: ContactPhotos(contacts: contacts), icons: icons) {
+            $0.count(Self.icon) > 500
+        }
+        #expect(without.count(Self.icon) > 500 && without.count(Self.sky) == 0)
+        #expect(contacts.requests == 0 && contacts.photoReads.isEmpty)
+    }
+
+    /// A domain whose mail was never opened has no icon on the phone, nor has one that only looks like the company's.
+    /// Opened, verified mail from a shared mailbox gives none either.
+    @Test func aRecipientWithNoHeldIconOrAtASharedMailboxShowsInitials() async throws {
+        let store = try MailStore.inMemory()
+        let icons = icons(store)
+        try await open(["news@fernway.example", "noor@example.gmail.com"], in: store, icons)
+        #expect(await icons.icon(for: "fernway.example") != nil, "No icon is held, so this can't tell")
+        for address in ["cleo@elsewhere.example", "cleo@fernvvay.example", "noor@example.gmail.com", "cleo", ""] {
+            let person = RecipientSuggestion(name: "Cleo Marsh", address: address)
+            let domain = EmailAddress(address: address).domain
+            // Read first, so the row has the lookup's answer in its first frames.
+            if let domain { #expect(await icons.icon(for: domain) == nil, "\(address)") }
+            let row = try await shown(person, photos: nil, icons: icons, settling: .milliseconds(300)) { _ in true }
+            #expect(row.count(Self.initials(person)) > 500, "\(address) shows no initials")
+            #expect(row.count(Self.icon) == 0, "\(address) shows an icon")
+        }
+    }
+
+    // MARK: No request
+
+    /// The compose sheet opens and shows people in To, Cc and Bcc: one whose icon is held, and two who wrote verified
+    /// mail that was never opened. No site is asked, and the tables of opened domains and asked hosts stay as they were.
+    @Test func composingAsksNoSiteAndRecordsNoDomain() async throws {
+        let store = try ComposeFixture.store()
+        let icons = icons(store)
+        try await open(["news@fernway.example"], in: store, icons)
+        let unopened = ["bea@orchard.example", "bea@news.orchard.example"]
+        try store.apply(SyncBatch(messages: unopened.enumerated().map { message("u\($0)", from: $1) }))
+        let asked = sites.urls, rows = try iconRows(store)
+        #expect(!asked.isEmpty && rows.count == 2, "Opening mail records nothing, so this can't tell: \(asked), \(rows)")
+
+        let people = [Self.bea] + unopened.map { RecipientSuggestion(name: "Bea Orchard", address: $0) }
+        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed))
+        let model = ComposeModel(
+            store: store, sender: FakeMailSender(), drafts: .temporary(), cache: FakeAttachmentCache(),
+            suggest: { _ in people })
+        model.toggleCopyFields()
+        let screen = try show(ComposeView(model: model) {}, photos, icons)
+        defer { screen.close() }
+        for field in [ComposeModel.Field.to, .cc, .bcc] {
+            // The sheet reports its own cursor, which a test's window may never give it, so say where it is.
+            model.focusMoved(to: field)
+            switch field {
+            case .cc: model.cc = "bea"
+            case .bcc: model.bcc = "bea"
+            default: model.to = "bea"
+            }
+            for _ in 0..<500 where model.suggestionsField != field { try await Task.sleep(for: .milliseconds(10)) }
+            let shown = try await draw(screen) {
+                $0.count(Self.icon) > 500 && $0.count(Self.initials(people[1])) > 500
+            }
+            Attachment.record(try #require(shown.image.pngData()), named: "compose-suggestions-\(field).png")
+            #expect(model.suggestionsField == field && model.suggestions.count == 3)
+            #expect(shown.count(Self.icon) > 500, "\(field): the held icon doesn't show")
+            #expect(shown.count(Self.initials(people[1])) > 500, "\(field): a domain never opened shows no initials")
+        }
+        // Time for a walk to have begun.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(sites.urls == asked, "Compose asked a site")
+        #expect(try iconRows(store) == rows, "Compose wrote to the icon tables")
+    }
+
+    // MARK: Layout
+
+    /// The row beside one drawn as it was before it had an avatar: as tall, with the same pixels everywhere but in the
+    /// circle, which is as large as the old one, and so 40 points at the default text size.
+    @Test(arguments: DynamicTypeSize.allCases)
+    func theRowKeepsItsHeightAndItsLines(size: DynamicTypeSize) throws {
+        for person in [Self.ada, RecipientSuggestion(name: "", address: "ada@example.com")] {
+            // Covered, since `ImageRenderer` can't draw the mark that blacks the row out of a bug report.
+            let row = try image(
+                of: RecipientSuggestionList(suggestions: [person]) { _ in }.environment(\.mailIsCovered, true), size)
+            let old = try image(of: OldRow(suggestion: person), size)
+            Attachment.record(try #require(row.pngData()), named: "suggestion-row-\(size).png")
+            #expect(row.size == old.size, "\(size): \(row.size) now, \(old.size) before")
+            let circle = try #require(try Pixels(row).bounds(Self.initials(person)), "\(size): no avatar")
+            let before = try #require(try Pixels(old).bounds(OldRow.fill), "\(size): no old circle")
+            #expect(
+                abs(circle.midX - before.midX) <= 0.5 && abs(circle.midY - before.midY) <= 0.5
+                    && abs(circle.width - before.width) <= 1 && abs(circle.height - before.height) <= 1,
+                "\(size): the circle is \(circle), and was \(before)")
+            if size == .large { #expect(abs(circle.width - 40) <= 1, "\(circle)") }
+            let lines = CGRect(x: before.maxX + 1, y: 0, width: row.size.width - before.maxX - 1, height: row.size.height)
+            #expect(try pixels(row, in: lines) == pixels(old, in: lines), "\(size): the lines moved")
+        }
+    }
+
+    /// The row as it was, with its circle in a plain colour.
+    private struct OldRow: View {
+        static let fill = Color(hex: 0x00C800)
+        let suggestion: RecipientSuggestion
+        @ScaledMetric(relativeTo: .body) private var circle = 40
+
+        var body: some View {
+            let lines = RecipientSuggestionList.lines(suggestion)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Circle().fill(Self.fill).frame(width: circle, height: circle)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lines.first).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                        if let second = lines.second {
+                            Text(second).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                Divider().padding(.horizontal, 16)
+            }
+        }
+    }
+
+    // MARK: Helpers
+
+    private static func initials(_ person: RecipientSuggestion) -> Color {
+        InitialsAvatar(sender: EmailAddress(name: person.name, address: person.address)).color
+    }
+
+    private func icons(_ store: MailStore) -> DomainIcons {
+        DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+                    folder: folder, isOnline: { true })
+    }
+
+    private func iconsOnDisk(from address: String) async throws -> DomainIcons {
+        let store = try MailStore.inMemory()
+        let icons = icons(store)
+        try await open([address], in: store, icons)
+        return icons
+    }
+
+    /// Stores verified mail from each address and opens it, as a thread does, until the first one's icon is held.
+    private func open(_ addresses: [String], in store: MailStore, _ icons: DomainIcons) async throws {
+        let shared = try #require(SharedMailboxDomains.bundled)
+        try store.apply(SyncBatch(messages: addresses.enumerated().map { message("o\($0)", from: $1) }))
+        icons.opened(try store.recordOpenedDomains(messageIDs: addresses.indices.map { "o\($0)" }, at: .now) {
+            shared.contains($0)
+        })
+        for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(icons.version > 0, "The icon never came")
+    }
+
+    private func message(_ id: String, from address: String) -> Message {
+        Message(
+            id: id, threadID: id, internalDate: Date(timeIntervalSince1970: 1_797_000_000),
+            labelIDs: [PillarStore.Label.inboxID], snippet: "",
+            headers: MessageHeaders(subject: "News", from: EmailAddress(address: address)), dmarcVerdict: .pass)
+    }
+
+    /// Every row of the two tables the icons keep, as text.
+    private func iconRows(_ store: MailStore) throws -> [String] {
+        try store.reader.read { db in
+            try ["openedDomain", "iconHost"].flatMap { table in
+                try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY 1").map { "\(table) \($0)" }
+            }
+        }
+    }
+
+    private func show(_ view: some View, _ photos: ContactPhotos?, _ icons: DomainIcons) throws -> ImageHost {
+        let host = try ImageHost()
+        host.window.rootViewController = UIHostingController(
+            rootView: view.environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+        return host
+    }
+
+    /// A list of one person in a window, once `accept` takes it, or after about 5 seconds.
+    private func shown(
+        _ person: RecipientSuggestion, photos: ContactPhotos?, icons: DomainIcons, settling: Duration = .zero,
+        until accept: (Pixels) -> Bool
+    ) async throws -> Pixels {
+        let screen = try show(RecipientSuggestionList(suggestions: [person]) { _ in }, photos, icons)
+        defer { screen.close() }
+        try await Task.sleep(for: settling)
+        return try await draw(screen, until: accept)
+    }
+
+    private func draw(_ host: ImageHost, until accept: (Pixels) -> Bool) async throws -> Pixels {
+        let window = host.window
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        for tries in 1... {
+            window.layoutIfNeeded()
+            let pixels = try Pixels(UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            })
+            if accept(pixels) || tries == 50 { return pixels }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        fatalError("Unreachable")
+    }
+
+    private func image(of view: some View, _ size: DynamicTypeSize) throws -> UIImage {
+        let renderer = ImageRenderer(content: view.frame(width: 350).environment(\.dynamicTypeSize, size))
+        renderer.scale = 3
+        return try #require(renderer.uiImage)
+    }
+
+    /// The bytes of `box`, in points.
+    private func pixels(_ image: UIImage, in box: CGRect) throws -> Data {
+        let scaled = box.applying(CGAffineTransform(scaleX: image.scale, y: image.scale)).integral
+        let part = try #require(image.cgImage?.cropping(to: scaled))
+        return try #require(UIImage(cgImage: part).pngData())
+    }
+}

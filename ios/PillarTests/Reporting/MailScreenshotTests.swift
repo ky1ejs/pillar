@@ -151,6 +151,44 @@ struct MailScreenshotTests {
         #expect(shown.blackRows > 0.1, "Too little of the list is black")
     }
 
+    /// So are their avatars (decision 0136): a photo, a held icon and initials show only with the marks off.
+    @Test func theRecipientSuggestionsAvatarsAreBlack() async throws {
+        let store = try Fixture.store()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotRecipient-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var sale = Fixture.message(
+            "m-sale", thread: "t-sale", minutes: 60, from: EmailAddress(address: "news@shop.example.com"), subject: "Sale")
+        sale.dmarcVerdict = .pass
+        try store.apply(SyncBatch(messages: [sale]))
+        let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
+        let icons = DomainIcons(
+            store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true })
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["m-sale"], at: .now) { _ in false })
+        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed))
+        let people = [Fixture.ada, Fixture.bruno, EmailAddress(name: "Bea Thornton", address: "bea@shop.example.com")]
+            .map { RecipientSuggestion(name: $0.name, address: $0.address) }
+        let cover = Cover()
+        cover.isCovered = true
+        let screen = try Screen(SuggestionsHost(people: people, cover: cover)
+            .environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+        defer { screen.close() }
+        // Each at least half of one 40-point circle, at one pixel a point.
+        let covered = try await screen.capture(until: {
+            $0.avatarPixels > 600 && $0.photoPixels > 600 && $0.iconPixels > 600
+        })
+        #expect(
+            covered.avatarPixels > 600 && covered.photoPixels > 600 && covered.iconPixels > 600,
+            "Not all three show without the marks, so this can't tell them black")
+
+        cover.isCovered = false
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        Attachment.record(shown.data, named: "suggestions-avatars-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The suggestion rows aren't black")
+        #expect(
+            shown.avatarPixels == 0 && shown.photoPixels == 0 && shown.iconPixels == 0,
+            "In the shot: initials \(shown.avatarPixels), photo \(shown.photoPixels), icon \(shown.iconPixels) px")
+    }
+
     @Test func theThreadIsBlack() async throws {
         // Both multiline messages fit above the fold and give the coverage check enough rows to count.
         let store = try Fixture.store(
@@ -246,6 +284,19 @@ struct MailScreenshotTests {
         thread.opener.preview = nil
         let uncovered = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
         #expect(uncovered.longestBlackRun > 0.5, "The thread isn't black again once the preview goes")
+    }
+}
+
+private struct SuggestionsHost: View {
+    let people: [RecipientSuggestion]
+    let cover: Cover
+
+    var body: some View {
+        VStack {
+            RecipientSuggestionList(suggestions: people) { _ in }
+            Spacer()
+        }
+        .environment(\.mailIsCovered, cover.isCovered)
     }
 }
 
