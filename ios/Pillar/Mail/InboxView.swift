@@ -619,9 +619,48 @@ enum InboxSwipe {
         isInStore == isVisible
     }
 
-    /// Once the drag has locked horizontally, feedback and release use the same horizontal threshold.
-    static func isArmed(horizontalTravel: CGFloat, rowWidth: CGFloat) -> Bool {
-        rowWidth > 0 && abs(horizontalTravel) >= rowWidth / 3
+    struct Arming {
+        private static let sampleWindow: TimeInterval = 0.08
+        private static let fastSpeed: CGFloat = 280
+
+        private var previousTravel: CGFloat = 0
+        private var previousTime: TimeInterval
+        private var lastFastTime: TimeInterval?
+        private var fastDirection: FloatingPointSign?
+
+        init(timestamp: TimeInterval) {
+            previousTime = timestamp
+        }
+
+        /// A fast outward sample can earn the shorter distance for this direction.
+        /// Holding or easing back within that distance keeps the checkmark steady.
+        mutating func update(horizontalTravel: CGFloat, rowWidth: CGFloat, timestamp: TimeInterval) -> Bool {
+            let elapsed = timestamp - previousTime
+            let delta = horizontalTravel - previousTravel
+            let direction = horizontalTravel.sign
+            if previousTravel.sign != direction || (delta != 0 && delta.sign != direction) {
+                lastFastTime = nil
+            }
+            previousTime = timestamp
+            previousTravel = horizontalTravel
+
+            let travel = abs(horizontalTravel)
+            let outwardTravel = min(abs(delta), travel)
+            if elapsed > 0, elapsed <= Self.sampleWindow, delta.sign == direction,
+               outwardTravel >= Self.fastSpeed * elapsed {
+                lastFastTime = timestamp
+            }
+            guard rowWidth > 0, travel >= rowWidth * 0.26 else {
+                fastDirection = nil
+                return false
+            }
+            if fastDirection != direction { fastDirection = nil }
+            // A sample may cross the floor while the finger is already easing off its peak speed.
+            if let lastFastTime, timestamp - lastFastTime <= Self.sampleWindow {
+                fastDirection = direction
+            }
+            return fastDirection != nil || travel >= rowWidth * 0.30
+        }
     }
 
     struct Feedback {
@@ -733,6 +772,7 @@ final class RowTouchRecognizer: UIGestureRecognizer {
     private var initialBounds = CGRect.zero
     private var isSwiping = false
     private var leftTapSlop = false
+    private var arming: InboxSwipe.Arming?
     private weak var pausedScrollPan: UIPanGestureRecognizer?
     #if DEBUG
     var onScrollPanTrace: ((String) -> Void)?
@@ -750,6 +790,7 @@ final class RowTouchRecognizer: UIGestureRecognizer {
         }
         activeTouch = touch
         origin = touch.location(in: nil)
+        arming = InboxSwipe.Arming(timestamp: touch.timestamp)
         initialBounds = row.convert(row.bounds, to: nil)
     }
 
@@ -772,7 +813,7 @@ final class RowTouchRecognizer: UIGestureRecognizer {
                 return
             }
         }
-        guard onSwipe?(movement.dx, isArmed(horizontalTravel: movement.dx)) == true else {
+        guard onSwipe?(movement.dx, isArmed(horizontalTravel: movement.dx, timestamp: activeTouch.timestamp)) == true else {
             finish(.cancelled)
             return
         }
@@ -794,7 +835,7 @@ final class RowTouchRecognizer: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let activeTouch, touches.contains(activeTouch) else { return }
         let movement = displacement(activeTouch)
-        if isSwiping, let width = view?.bounds.width, isArmed(horizontalTravel: movement.dx),
+        if isSwiping, let width = view?.bounds.width, isArmed(horizontalTravel: movement.dx, timestamp: activeTouch.timestamp),
            onSwipe?(movement.dx, true) == true {
             finish(.swipe(movement.dx, width))
         } else {
@@ -817,11 +858,13 @@ final class RowTouchRecognizer: UIGestureRecognizer {
         }
         isSwiping = false
         leftTapSlop = false
+        arming = nil
         super.reset()
     }
 
-    private func isArmed(horizontalTravel: CGFloat) -> Bool {
-        InboxSwipe.isArmed(horizontalTravel: horizontalTravel, rowWidth: view?.bounds.width ?? 0)
+    private func isArmed(horizontalTravel: CGFloat, timestamp: TimeInterval) -> Bool {
+        arming?.update(horizontalTravel: horizontalTravel, rowWidth: view?.bounds.width ?? 0,
+                       timestamp: timestamp) == true
     }
 
     private func displacement(_ touch: UITouch) -> CGVector {
