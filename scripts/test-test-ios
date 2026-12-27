@@ -73,7 +73,7 @@ chmod +x "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api"
 
 fake="$tmp/bin"
 mkdir -p "$fake"
-export PATH="$fake:$PATH" FAKE="$tmp/fake" CALLS="$tmp/calls"
+export PATH="$fake:$PATH" FAKE="$tmp/fake" CALLS="$tmp/calls" OUT="$tmp/out"
 unset GITHUB_ACTIONS
 # The UI tests on two clones, which is not the script's default: the script then also shuts the simulator down for
 # them and looks for clones to delete as it ends, beside sampling the host while they run, as every run does.
@@ -136,6 +136,36 @@ case "$(cat "$FAKE/mode")" in
     echo "xcodebuild end $1" >>"$CALLS"
     exit 0 ;;
   fail) exit 65 ;;
+  progress | progress-hang)
+    # The UI tests write xcodebuild's own lines for each test, as on one simulator or, with workers, on clones: one
+    # test passes, one fails and passes its retry, and one runs longer than the quiet wait before it passes. Once the
+    # first test's line is written, the stand-in waits for test-ios to log it and records that it did, so the check
+    # knows the line came while xcodebuild still ran. progress-hang runs until stopped after that first line.
+    [[ "$*" == *-only-testing:PillarUITests* ]] || exit 0
+    started() { [ "${PILLAR_UI_TEST_WORKERS:-1}" -gt 1 ] || echo "Test Case '-[PillarUITests.$1 $2]' started (Iteration $3 of 2)."; }
+    ended() {
+      if [ "${PILLAR_UI_TEST_WORKERS:-1}" -gt 1 ]; then
+        echo "Test case '$1.$2()' $3 on 'Clone 1 of Pillar Tests - Pillar (4321)' ($4 seconds)"
+      else
+        echo "Test Case '-[PillarUITests.$1 $2]' $3 ($4 seconds)."
+      fi
+    }
+    echo "    t =     0.00s Start Test at 2026-12-27 12:00:00.000"
+    started InboxTests testArchive 1
+    ended InboxTests testArchive passed 1.250
+    for _ in $(seq 100); do grep -qF 'UI test passed: InboxTests/testArchive' "$OUT" && break; sleep 0.1; done
+    ! grep -qF 'UI test passed: InboxTests/testArchive' "$OUT" || echo "xcodebuild saw the first test logged" >>"$CALLS"
+    if [ "$(cat "$FAKE/mode")" = progress ]; then
+      started ComposeTests testFlaky 1
+      ended ComposeTests testFlaky failed 2.500
+      started ComposeTests testFlaky 2
+      ended ComposeTests testFlaky passed 2.000
+      started ComposeTests testSlow 1
+      sleep 4
+      ended ComposeTests testSlow passed 4.000
+      echo "** TEST EXECUTE SUCCEEDED **"
+      exit 0
+    fi ;;
   hang-ui) [[ "$*" == *-only-testing:PillarUITests* ]] || exit 0 ;;
   hang-unit) [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0 ;;
   fail-build|fail-unit|fail-ui)
@@ -612,6 +642,96 @@ for signal in TERM INT; do
   TEST_IOS_MODE=--ui-only start hang-ui
   cancel_during "--ui-only's UI tests" "$signal" xcodebuild.pid child.pid
   pass "SIG$signal during --ui-only's UI tests stops them and the host sampler, launches nothing and deletes the simulator"
+done
+
+# --- what a UI run logs while it runs -----------------------------------------------------------------------------
+
+# PATH with xcbeautify taken out: each folder on it that holds one, the stand-in's or a real one, is replaced by a
+# folder of links to everything else in it.
+path_without_xcbeautify() {
+  local dir dirs out="" n=0 entry
+  IFS=: read -r -a dirs <<<"$PATH"
+  for dir in "${dirs[@]}"; do
+    if [ -e "$dir/xcbeautify" ]; then
+      n=$((n + 1))
+      mkdir -p "$tmp/no-xcbeautify-$n"
+      for entry in "$dir"/*; do
+        [ "${entry##*/}" = xcbeautify ] || ln -sf "$entry" "$tmp/no-xcbeautify-$n/"
+      done
+      dir="$tmp/no-xcbeautify-$n"
+    fi
+    out="$out${out:+:}$dir"
+  done
+  echo "$out"
+}
+no_xcbeautify_path=$(path_without_xcbeautify)
+PATH="$no_xcbeautify_path" command -v xcbeautify >/dev/null && fail "the PATH without xcbeautify still finds one"
+
+# Each UI test that finishes is logged as it finishes, before xcodebuild ends, and a retried test twice; a test that
+# runs past the quiet wait (2 s here, 60 s in a real run) gives the still-running line, naming the test where
+# xcodebuild has said which. The lines are the same with xcbeautify and without, on one simulator and on clones.
+# progress_lines: the run's UI test lines, without the times, which differ from run to run.
+progress_lines() {
+  grep -E '^test-ios: UI test (passed|failed|skipped):' "$tmp/out" | sed -E 's/ in [0-9.]+ s \(([0-9]+) finished.*/ (\1 finished)/'
+}
+for workers in 1 2; do
+  with=""
+  for beautify in with without; do
+    if [ "$beautify" = with ]; then run_path=$PATH; else run_path=$no_xcbeautify_path; fi
+    PATH="$run_path" PILLAR_UI_TEST_WORKERS=$workers PILLAR_UI_QUIET_SECONDS=2 TEST_IOS_MODE=--ui-only start progress
+    status=0 && wait "$pid" || status=$?
+    label="on $workers simulator(s) $beautify xcbeautify"
+    [ "$status" = 0 ] || fail "a --ui-only run $label exited $status: $(cat "$tmp/out")"
+    grep -qxF 'xcodebuild saw the first test logged' "$CALLS" \
+      || fail "a UI test's line wasn't logged while xcodebuild ran, $label: $(cat "$tmp/out")"
+    got=$(progress_lines)
+    want="test-ios: UI test passed: InboxTests/testArchive (1 finished)
+test-ios: UI test failed: ComposeTests/testFlaky (2 finished)
+test-ios: UI test passed: ComposeTests/testFlaky (3 finished)
+test-ios: UI test passed: ComposeTests/testSlow (4 finished)"
+    [ "$got" = "$want" ] || fail "the UI test lines $label were:
+$got
+not:
+$want"
+    grep -qE '^test-ios: UI test passed: InboxTests/testArchive in 1\.250 s \(1 finished, [0-9]+ s into the UI tests; memory free [^,]+%, swap in use [^,]+ MB, load [^)]+\)$' "$tmp/out" \
+      || fail "a UI test's line $label lacks its time, the count, the time into the UI tests or the host's numbers: $(cat "$tmp/out")"
+    quiet=$(grep -E '^test-ios: UI tests: none finished for [0-9]+ s' "$tmp/out" | head -1)
+    [ -n "$quiet" ] || fail "a test past the quiet wait gave no still-running line, $label: $(cat "$tmp/out")"
+    [[ "$quiet" =~ \(3\ finished,\ [0-9]+\ s\ into\ the\ UI\ tests\;\ memory\ free\ .*%,\ swap\ in\ use\ .*\ MB,\ load\ .*\)$ ]] \
+      || fail "the still-running line $label lacks the count, the time or the host's numbers: $quiet"
+    if [ "$workers" = 1 ]; then
+      [[ "$quiet" == *"; running: ComposeTests/testSlow ("* ]] || fail "the still-running line on one simulator doesn't name the test: $quiet"
+    else
+      [[ "$quiet" != *running:* ]] || fail "the still-running line on clones names a test xcodebuild didn't: $quiet"
+    fi
+    grep -qE '^test-ios: UI tests took [0-9]+ s.* \(lowest memory free ' "$tmp/out" || fail "the UI tests' summary line changed, $label: $(cat "$tmp/out")"
+    # The same lines with xcbeautify and without.
+    if [ -z "$with" ]; then with=$got; else [ "$got" = "$with" ] || fail "the UI test lines differ without xcbeautify on $workers simulator(s)"; fi
+    left=$(pgrep -f "$repo/scripts/test-ios" || true)
+    [ -z "$left" ] || fail "a finished UI run $label left part of test-ios running: $left"
+  done
+  pass "on $workers simulator(s), with xcbeautify and without, each UI test is logged as it finishes, a retried test twice, and a quiet wait gives the still-running line"
+done
+
+# Only the UI tests are logged this way: the unit tests' run and the builds keep their pipeline, and no quiet line
+# comes while they run.
+PILLAR_UI_QUIET_SECONDS=1 TEST_IOS_MODE=--no-ui start progress
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a --no-ui run in progress mode exited $status: $(cat "$tmp/out")"
+grep -qE '^test-ios: UI test' "$tmp/out" && fail "a --no-ui run logged UI test lines: $(cat "$tmp/out")"
+pass "a --no-ui run logs no UI test lines"
+
+# Cancelled during the UI tests, after a test's line was logged: the reader and the still-running ticker stop with
+# the run, as the host sampler does.
+for signal in TERM INT; do
+  PILLAR_UI_TEST_WORKERS=1 PILLAR_UI_QUIET_SECONDS=1 TEST_IOS_MODE=--ui-only start progress-hang
+  cancel_during "the UI tests, once a test was logged," "$signal" xcodebuild.pid child.pid
+  grep -qxF 'xcodebuild saw the first test logged' "$CALLS" || fail "the first test wasn't logged before SIG$signal: $(cat "$tmp/out")"
+  sleep 1.5
+  grep -qF 'stopping the test run' "$tmp/out" || fail "SIG$signal didn't stop the test run: $(cat "$tmp/out")"
+  after=$(sed -n '/stopping the test run/,$p' "$tmp/out" | grep -c 'UI tests: none finished' || true)
+  [ "$after" = 0 ] || fail "the still-running line went on after SIG$signal: $(cat "$tmp/out")"
+  pass "SIG$signal during the UI tests stops the reader of their lines and the still-running ticker with the run"
 done
 
 # --- no regeneration during the tests -----------------------------------------------------------------------------
