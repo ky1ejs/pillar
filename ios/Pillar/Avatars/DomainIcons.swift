@@ -70,7 +70,8 @@ final class DomainIcons {
         /// The host's result, and whether it came now rather than from the store.
         case answered(DomainIconResult, isNew: Bool)
         /// DNS found no such host for the request claimed then, which is also how a network without DNS looks.
-        case notFound(claimedAt: Date)
+        /// Nil for an earlier walk's request: an answer in this walk says nothing of the network then.
+        case notFound(claimedAt: Date?)
         /// The network or the host failed, now or within the last day.
         case unreached
     }
@@ -93,8 +94,9 @@ final class DomainIcons {
                 case .answered(let result, let isNew):
                     hasIcon = result == .icon
                     if isNew { networkWorks = true }
-                case .notFound(let claimedAt):
+                case .notFound(let claimedAt?):
                     notFound.append((host, claimedAt))
+                case .notFound(nil): allReached = false
                 case .unreached:
                     // The main domain comes first. It may have an icon, so no host below it is asked meanwhile.
                     if host == hosts.first { return false }
@@ -134,6 +136,7 @@ final class DomainIcons {
     ) async throws -> Level {
         switch try store.claimIconHost(host, forWalkFrom: domain, claimedAt: claimedAt) {
         case .answered(let result): return .answered(result, isNew: false)
+        case .notFound: return .notFound(claimedAt: nil)
         case .refused: return .unreached
         case .claimed: break
         }
@@ -141,6 +144,7 @@ final class DomainIcons {
         do {
             icon = try await fetcher.icon(for: host)
         } catch DomainIconFetcher.NoAnswer.notFound {
+            try store.recordIconAnswer(.notFound, host: host, claimedAt: claimedAt)
             return .notFound(claimedAt: claimedAt)
         } catch DomainIconFetcher.NoAnswer.offline {
             throw DomainIconFetcher.NoAnswer.offline

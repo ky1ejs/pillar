@@ -1130,9 +1130,10 @@ public final class MailStore: Sendable {
             let asked = try Row.fetchOne(
                 db, sql: "SELECT askedAt, result FROM \(Schema.Table.iconHost) WHERE host = ?", arguments: [host])
             if let asked {
-                if let result = (asked["result"] as String?).flatMap(DomainIconResult.init) { return .answered(result) }
+                let result = (asked["result"] as String?).flatMap(DomainIconResult.init)
+                if let result, result != .notFound { return .answered(result) }
                 let dayBefore = date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970
-                if asked["askedAt"] as Int64 > dayBefore { return .refused }
+                if asked["askedAt"] as Int64 > dayBefore { return result == .notFound ? .notFound : .refused }
             }
             try db.execute(sql: """
                 INSERT OR REPLACE INTO \(Schema.Table.iconHost) (host, askedAt)

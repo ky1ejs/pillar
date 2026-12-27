@@ -107,7 +107,7 @@ struct DomainIconWalkTests {
             get throws {
                 try store.reader.read { db in
                     Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT host, result FROM iconHost")
-                        .map { ($0["host"] as String, $0["result"] as String? ?? "-") })
+                        .map { ($0["host"] as String, ($0["result"] as String?).flatMap { $0 == "notFound" ? nil : $0 } ?? "-") })
                 }
             }
         }
@@ -373,6 +373,19 @@ struct DomainIconWalkTests {
         try fixture.open("mail.shop.example", hoursLater: 0.1)
         try await wait("No icon") { try fixture.found("mail.shop.example") == "icon shop.example" }
         #expect(fixture.sites.requests.count == 3)
+    }
+
+    /// DNS finds neither the main domain nor the first subdomain opened. Others opened that day are asked.
+    @Test func otherSubdomainsAreAskedWhileTheMainDomainIsMissing() async throws {
+        let fixture = try Fixture(["b.shop.example": .icon, "c.shop.example": .noIcon])
+        defer { fixture.remove() }
+        try fixture.open("a.shop.example")
+        try await settle()
+        try fixture.open("b.shop.example", "c.shop.example", hoursLater: 1)
+        try await settle()
+        #expect(Set(fixture.asked) == ["shop.example", "a.shop.example", "b.shop.example", "c.shop.example"])
+        #expect(try fixture.sites.requests.count == 5 && fixture.results["shop.example"] == "-")
+        #expect(try fixture.found("b.shop.example") == "icon b.shop.example" && fixture.found("c.shop.example") == nil)
     }
 
     /// A host that answered on an earlier day says nothing of the network now, so the missing main domain stays open.

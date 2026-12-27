@@ -55,6 +55,8 @@ public struct MessageWithoutVerdict: Sendable {
 public enum DomainIconResult: String, Sendable {
     case icon
     case noIcon
+    /// DNS didn't find the host. No answer: it is asked again after a day.
+    case notFound
 }
 
 /// Whether a host may be asked for its icon now, from `MailStore.claimIconHost`.
@@ -63,6 +65,8 @@ public enum IconHostClaim: Equatable, Sendable {
     case claimed
     /// It has answered already.
     case answered(DomainIconResult)
+    /// No: DNS didn't find it within the last day.
+    case notFound
     /// No: it was asked within the last day and gave no answer, or the walk's own claim is gone, as after sign-out.
     case refused
 }

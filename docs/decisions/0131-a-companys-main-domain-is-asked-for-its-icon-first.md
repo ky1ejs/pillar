@@ -4,7 +4,7 @@
 - **Source:** PILLAR-291 (goal: sender avatars), from two answers of Kyle's.
   - PILLAR-D103: "Just walk up the subdomains until you find an image".
   - PILLAR-D115, option A, "Published logos, before opening": "Pillar looks up the published logo, then the website icon, at the main domain of each verified sender in the inbox. Closest to Gmail. Senders' logo hosts see a request when mail arrives. Replaces the open-first rule from PILLAR-D96." This record covers only the main domain. The published logo and the lookups before an open are later tasks, so an open is still the only thing that starts a request.
-- **Supersedes,** in [0109](0109-domain-icons-walk-up-to-the-companys-main-domain.md): its order ("Why it starts at the full domain"), its rule that a sender's domain shows an icon only after its own walk, and its "Launch doesn't read it" about the Public Suffix List. 0109's limits on a walk, its redirect rule and its handling of the list stay, and so do [0099](0099-domain-icons-wait-for-an-opened-mail-that-gmail-verified.md), [0106](0106-domain-icons-come-once-from-the-senders-own-domain.md) and [0124](0124-a-redirect-to-a-missing-host-is-no-image-at-that-path.md).
+- **Supersedes,** in [0109](0109-domain-icons-walk-up-to-the-companys-main-domain.md): its order ("Why it starts at the full domain"), its rule that a sender's domain shows an icon only after its own walk, its "A host that fails doesn't end the walk" where that host is the main domain, its rule that a host DNS doesn't find has no icon only if a host above it answers, and its "Launch doesn't read it" about the Public Suffix List. 0109's limits on a walk, its redirect rule and its handling of the list stay, and so do [0099](0099-domain-icons-wait-for-an-opened-mail-that-gmail-verified.md), [0106](0106-domain-icons-come-once-from-the-senders-own-domain.md) and [0124](0124-a-redirect-to-a-missing-host-is-no-image-at-that-path.md).
 
 **Context.** Kyle saw that many companies whose logos Gmail and Apple Mail show had none in Pillar. One cause was that an icon belonged to each sender's domain. Mail from a subdomain never opened showed initials, even with the company's icon on the phone.
 
@@ -12,7 +12,7 @@
 
 - **An icon.** No other host is asked, for this sender or any other below `shop.example`.
 - **No icon.** The hosts below the main domain are asked from the sender's domain upward, `k7f3.mail.shop.example` and then `mail.shop.example`. The first icon settles that sender's domain. The limit is still five hosts, the main domain among them, and trackers' hosts are left out.
-- **DNS doesn't find it.** The hosts below are asked too. The main domain is recorded as having no icon only if one of them answers in the same walk, which shows that the network works.
+- **DNS doesn't find it.** The hosts below are asked too. The main domain is recorded as having no icon only if one of them answers in the same walk, which shows that the network works. Another subdomain opened within a day has its own hosts asked without asking the main domain again. An answer there doesn't record the main domain as having no icon, since DNS may have been down when it was asked.
 - **It can't be reached:** a timeout, a 5xx, a failed handshake, a bad certificate or a proxy's refusal. Nothing below is asked in that attempt and nothing is kept, since the main domain may have an icon. The next attempt is at an open a day later or more.
 
 **A missing host below the main domain.** 0109 took a host DNS doesn't find as having no icon if a host above it answered in the same walk. The main domain now answers before the hosts below it, so any answer in the walk counts, whether it comes before or after. An answer kept from an earlier walk still doesn't.
@@ -31,7 +31,7 @@
 **Limits.**
 
 - A product's own icon at a subdomain no longer shows where its company has one, unless it was found before this.
-- A main domain is asked at most once a day while it gives no answer, for all its subdomains together, and a second subdomain opened that day waits. So where DNS finds neither the main domain nor the subdomain opened first each day, the others' own hosts aren't asked.
+- A main domain is asked at most once a day while it gives no answer, for all its subdomains together. If it couldn't be reached, a second subdomain opened that day waits. If DNS didn't find it because the network's DNS was down, a second subdomain opened that day can settle on its own icon, though the main domain has one.
 - If DNS stops working after the main domain has answered that it has no icon, a host below it that exists can be recorded as having none until sign-out.
 
 **Reopen if.** Senders' own icons are missed at subdomains, or companies whose main domain can't be reached turn out to be common.
