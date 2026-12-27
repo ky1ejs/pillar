@@ -1,0 +1,21 @@
+# 0124. A redirect to a host DNS doesn't find is no image at that path
+
+- **Date:** 2026-12-26
+- **Source:** PILLAR-257 (goal: sender avatars), from the review of [0109](0109-domain-icons-walk-up-to-the-companys-main-domain.md)'s change: https://github.com/ky1ejs/pillar/pull/194#discussion_r5062806512. Corrects [0106](0106-domain-icons-come-once-from-the-senders-own-domain.md)'s rule that an unknown host always ends the attempt, and adds to 0109 and [0099](0099-domain-icons-wait-for-an-opened-mail-that-gmail-verified.md). The rest of all three stays.
+
+**Context.** Since 0109 a redirect may lead to any host of the company. When DNS didn't find that host, the app took it for a failure of the network: it never tried `/favicon.ico`, and asked the site again each day its mail was opened.
+
+**Choice.**
+
+- **A redirect to a missing host.** That path has no image. The second path is tried, and the host first asked is settled by what the two paths gave.
+- **A host that has answered can't be missing.** If DNS fails for a host that already answered while the same path was asked, or for the host first asked once its first path has answered, the network failed. As before, the attempt ends and nothing is kept.
+- **The host first asked.** A DNS failure on its first request counts as 0109 says: missing only if a host above it answers in the same walk.
+- **A domain listed after it was recorded.** `SharedMailboxDomains.txt` grows. A domain recorded as a company's before it was listed shows no icon and starts no request once it is on the list, or below a domain that is. The list is checked when an icon is shown as well as when mail is opened. What the store and the icon folder hold for it stays until sign-out.
+
+**Reason.** The host that sent the redirect has just answered, so the network works. 0109 already accepts that proof for a missing host lower in a walk.
+
+**Alternative.** Refusing redirects to other hosts of the company would lose the icons that 0109 allowed them for.
+
+**Limits.** If DNS stops working between the second path's redirect and the request it leads to, the host is recorded as having no icon until sign-out. On the first path the same failure is caught, since the second path's request then fails too.
+
+**Reopen if.** Icons are found missing for sites that have one behind such a redirect.

@@ -182,26 +182,39 @@ enum DomainIconImage {
     }
 
     /// `data`'s largest image as a PNG of at most 120 pixels a side. Nil unless it is one `DomainIconFile` takes and it
-    /// decodes whole. It is drawn as 8-bit sRGB first, since the system can't write some thumbnails, such as a 16-bit
-    /// grey one 57 pixels wide, as a PNG.
+    /// decodes whole.
     static func png(from data: Data) -> Data? {
         guard let file = DomainIconFile(rebuilding: data),
               let source = CGImageSourceCreateWithData(file.data as CFData, nil),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+              // Nothing is decoded until an image is drawn.
+              let whole = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let image = isGrey16(whole) ? scaled(whole) : CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: min(keptSide, file.longerSide),
-              ] as CFDictionary),
-              let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(
-                data: nil, width: thumbnail.width, height: thumbnail.height, bitsPerComponent: 8, bytesPerRow: 0,
-                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.draw(thumbnail, in: CGRect(x: 0, y: 0, width: thumbnail.width, height: thumbnail.height))
-        guard let image = context.makeImage() else { return nil }
+              ] as CFDictionary) else { return nil }
         let png = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil)
         else { return nil }
         CGImageDestinationAddImage(destination, image, nil)
         return CGImageDestinationFinalize(destination) ? png as Data : nil
+    }
+
+    private static func isGrey16(_ image: CGImage) -> Bool {
+        image.bitsPerComponent == 16 && image.colorSpace?.model == .monochrome
+    }
+
+    /// `image` in 8-bit colour, at most `keptSide` pixels a side. For 16-bit grey, since the system's thumbnail of one
+    /// with transparency is blank, and can't be written as a PNG, unless its width is a multiple of 4.
+    private static func scaled(_ image: CGImage) -> CGImage? {
+        let scale = min(1, Double(keptSide) / Double(max(image.width, image.height)))
+        let width = Int((Double(image.width) * scale).rounded()), height = Int((Double(image.height) * scale).rounded())
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 }

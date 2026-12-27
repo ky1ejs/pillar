@@ -110,21 +110,20 @@ struct DomainIconFileTests {
             kind: 0, row: Data(count: 64), extra: Self.chunk("tRNS", Data([0, 0]))))) == [0, 0, 0, 0])
     }
 
-    /// 16-bit grey with transparency, in the pixels or as a `tRNS` colour: the system can't write most thumbnails of it
-    /// as a PNG, at 57 and 114 pixels among others.
+    /// 16-bit grey with transparency, in the pixels or as a `tRNS` colour: the system's thumbnail of it
+    /// is blank at most sizes, 57 and 114 pixels among them.
     @Test func a16BitGreyPNGWithTransparencyIsTakenAtEverySize() throws {
         for (width, height) in (32...260).map({ ($0, $0) }) + [(180, 400), (256, 300), (1_024, 1_024)] {
             let scale = min(1, 120 / Double(max(width, height)))
             let kept = "\(Int((Double(width) * scale).rounded()))x\(Int((Double(height) * scale).rounded()))"
             let withAlpha = Self.grey16(width, height, alpha: [0xFF, 0xFF])
             let withKey = Self.grey16(width, height, extra: Self.chunk("tRNS", Data([0, 1])))
-            for (name, file) in [("alpha", withAlpha), ("tRNS", withKey)] {
+            for (name, file) in [("alpha", withAlpha), ("tRNS", withKey), ("opaque", Self.grey16(width, height))] {
                 let icon = DomainIconImage.png(from: file)
                 #expect(TestIcon.size(icon) == kept, "\(name) at \(width)x\(height)")
+                #expect(try Self.colour(icon) == [128, 128, 128, 255], "\(name) at \(width)x\(height)")
             }
         }
-        let pixel = try Self.colour(DomainIconImage.png(from: Self.grey16(57, 57, alpha: [0xFF, 0xFF])))
-        #expect(pixel[0] == pixel[1] && pixel[1] == pixel[2] && pixel[3] == 255 && (100...156).contains(pixel[0]), "\(pixel)")
         #expect(try Self.colour(DomainIconImage.png(from: Self.grey16(57, 57, alpha: [0, 0]))) == [0, 0, 0, 0])
     }
 
