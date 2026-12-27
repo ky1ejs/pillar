@@ -106,20 +106,33 @@ final class AvatarSourcesTests {
     /// picture of another's.
     @Test func aReusedRowNeverShowsAnothersPicture() async throws {
         let icons = try await iconsOnDisk()
-        // Slow, so a lookup is out as the row changes hands. Bruno has a photo, Ada is a contact without one.
-        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed, delay: .milliseconds(150)))
+        let contactPhoto = await FakeContacts(access: .allowed).photo(for: Self.bruno.address)
+        let picture = try #require(contactPhoto)
+        let contacts = HeldContacts(heldAddress: Self.bruno.address)
+        let photos = ContactPhotos(contacts: contacts)
         let row = Shown(thread(from: Self.bruno, .notPass))
         let screen = try Screen(
             ReusedRow(shown: row).environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
         defer { screen.close() }
+        defer { contacts.answer(nil) }
+        try await contacts.waitForReads(1)
 
-        /// Draws the row for `sender` for half a second, longer than a lookup takes.
-        func watch(_ sender: EmailAddress, _ verdict: DMARCVerdict, ends: Color, never: [Color], _ when: Comment) async throws {
+        /// Check every frame for half a second, and keep drawing while the expected picture is still on its way.
+        func watch(_ sender: EmailAddress, _ verdict: DMARCVerdict, ends: Color, never: [Color], _ when: Comment,
+                   afterFirstFrame: (() async throws -> Void)? = nil) async throws {
             row.thread = thread(from: sender, verdict)
-            let start = ContinuousClock.now
+            var start = ContinuousClock.now
             var last = try screen.draw()
-            while ContinuousClock.now - start < .milliseconds(500) {
+            var afterFirstFrame = afterFirstFrame
+            while true {
                 for color in never { #expect(last.count(color) == 0, when) }
+                if let action = afterFirstFrame {
+                    afterFirstFrame = nil
+                    try await action()
+                    start = .now
+                }
+                let elapsed = ContinuousClock.now - start
+                if elapsed >= .seconds(5) || (elapsed >= .milliseconds(500) && last.count(ends) > 500) { break }
                 try await Task.sleep(for: .milliseconds(20))
                 last = try screen.draw()
             }
@@ -127,9 +140,21 @@ final class AvatarSourcesTests {
         }
 
         let ada = InitialsAvatar(sender: Self.ada).color, sam = InitialsAvatar(sender: Self.sam).color
-        // Bruno's lookup is still out.
-        try await watch(Self.sam, .pass, ends: sam, never: [Self.sky, Self.icon], "From Bruno's lookup to Sam")
+        // Bruno's lookup answers while the row shows Sam.
+        try await watch(Self.sam, .pass, ends: sam, never: [Self.sky, Self.icon], "From Bruno's lookup to Sam") {
+            try await contacts.waitForCancellation()
+            contacts.answer(picture)
+        }
+
+        func answerSlowly() async throws {
+            try await contacts.waitForReads(2)
+            // The old half-second deadline expired before a lookup this slow could answer.
+            try await Task.sleep(for: .milliseconds(750))
+            contacts.answer(picture)
+        }
+        async let slowAnswer: Void = answerSlowly()
         try await watch(Self.bruno, .notPass, ends: Self.sky, never: [Self.icon, sam], "To Bruno")
+        try await slowAnswer
         try await watch(Self.ada, .pass, ends: Self.icon, never: [Self.sky], "From Bruno's photo to Ada")
         try await watch(Self.sam, .pass, ends: sam, never: [Self.sky, Self.icon], "From Ada's icon to Sam")
         try await watch(Self.ada, .pass, ends: Self.icon, never: [Self.sky, sam], "Back to Ada")
