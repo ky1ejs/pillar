@@ -58,7 +58,8 @@ final class AvatarTests: XCTestCase {
         }
         reveal("t-lunch", in: app)
         attach(app, named: "walk-inbox-before")
-        search(in: app, shows: ["t-lunch": Self.photo, "t-alias": Self.initials, "t-news": Self.initials])
+        search(in: app, shows: ["t-lunch": Self.photo, "t-picnic": Self.photo, "t-alias": Self.initials,
+                                "t-news": Self.initials, "t-fernway": Self.initials])
         XCTAssertEqual(iconRequests(in: app), none, "The inbox or the search asked for an icon")
 
         for conversation in Self.conversations {
@@ -72,7 +73,8 @@ final class AvatarTests: XCTestCase {
         for conversation in Self.conversations where conversation.after == Self.icon { open(conversation, in: app) }
         reveal("t-lunch", in: app)
         attach(app, named: "walk-inbox")
-        search(in: app, shows: ["t-lunch": Self.photo, "t-alias": Self.initials, "t-news": Self.icon])
+        search(in: app, shows: ["t-lunch": Self.photo, "t-picnic": Self.photo, "t-alias": Self.initials,
+                                "t-news": Self.icon, "t-fernway": Self.icon])
         XCTAssertEqual(iconRequests(in: app), none + [
             "https://example.com/apple-touch-icon.png", "https://example.com/favicon.ico",
             "https://gazette.example.com/apple-touch-icon.png",

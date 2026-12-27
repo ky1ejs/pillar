@@ -12,8 +12,8 @@ import UIKit
 @Suite(.timeLimit(.minutes(2)))
 struct AvatarScrollTests {
     /// 500 threads, each from another person, at 25 companies whose icons an earlier launch left on disk. Scrolling from
-    /// the first to the last looks their photos up in Contacts and their icons in the store, never on the main thread,
-    /// and asks no company's site. The files are read by `RemoteImageCache`, an actor, so never on the main thread.
+    /// the first to the last looks their photos up through `NewestFirstReads`, as `LiveContacts` does, and their icons in
+    /// the store and on disk, never on the main thread, and asks no company's site.
     @Test func scrollingALongInboxLooksNothingUpOnTheMainThread() async throws {
         let store = try MailStore.inMemory()
         let folder = FileManager.default.temporaryDirectory.appending(path: "AvatarScroll-\(UUID().uuidString)")
@@ -68,8 +68,11 @@ struct AvatarScrollTests {
         #expect(contacts.lookups.all.contains(Self.address(499)), "The scroll never reached the last thread")
         #expect(contacts.lookups.all.count > 250, "Only \(contacts.lookups.all.count) photos were looked up")
         #expect(storeLookups.all.count >= 25, "Only \(storeLookups.all.count) icons were looked up")
-        #expect(contacts.lookups.onMain == 0, "Contacts was read on the main thread")
+        #expect(contacts.lookups.onMain == 0, "A photo was read on the main thread")
         #expect(storeLookups.onMain == 0, "The store was read for an icon on the main thread")
+        let files = try await #require(mail.domainIcons).cache.fileReads
+        #expect(files.all >= 25, "Only \(files.all) icon files were read")
+        #expect(files.onMain == 0, "An icon file was read on the main thread")
         #expect(sites.requests.count == 25, "The scroll asked a site")
     }
 
@@ -101,17 +104,21 @@ private final class Lookups: Sendable {
     }
 }
 
-/// An allowed Contacts with no photos, which notes the thread of each lookup.
+/// An allowed Contacts with no photos, which reads as `LiveContacts` does, through `NewestFirstReads`, and notes the
+/// thread each read runs on. The thread of `photo(for:)` says nothing: Swift picks it by the function's isolation.
 private final class WatchedContacts: ContactsProviding {
     let lookups = Lookups()
+    private let reads = NewestFirstReads(label: "test")
 
     var access: ContactsAccess { .allowed }
     func requestAccess() async -> ContactsAccess { access }
     func people(matching text: String) async -> [RecipientSuggestion] { [] }
     func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
 
-    func photo(for address: String) async -> Data? {
-        lookups.record(address)
-        return nil
+    @MainActor func photo(for address: String) async -> Data? {
+        await reads.read { [lookups] in
+            lookups.record(address)
+            return nil
+        }
     }
 }
