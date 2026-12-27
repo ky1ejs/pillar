@@ -49,7 +49,7 @@
 # Tests: the tests are built first, then the simulator is booted and awaited (simctl bootstatus) before any test runs.
 # Unit tests run once; UI tests (PillarUITests) get one retry, and run on clones of the simulator if
 # PILLAR_UI_TEST_WORKERS is above 1. Neither waits to collect diagnostics after a failed test. Each UI test has a time
-# limit of 600 s (XCTest's -test-timeouts-enabled, decision 0141): a test that goes over fails with XCTest's message
+# limit of 600 s (XCTest's -test-timeouts-enabled, decision 0143): a test that goes over fails with XCTest's message
 # that it exceeded its allowance, and the run goes on to the next test, about two minutes later. xcodebuild doesn't
 # give such a test its retry, so it fails the run. The unit tests have no limit. The launch check's
 # Release build (scripts/check-ios-launch --build) runs in the background from the start of the tests' build until it
@@ -583,7 +583,7 @@ run_tests() {
     local sampler_pid=$!
     ui_heartbeat >/dev/null </dev/null &
     local heartbeat_pid=$!
-    # A time limit for each UI test, so a hung test fails and lets the run go on (decision 0141). 600 s, a whole
+    # A time limit for each UI test, so a hung test fails and lets the run go on (decision 0143). 600 s, a whole
     # number of minutes since XCTest rounds an allowance up to the next one, is about ten times the slowest UI test's
     # 61.7 s median in docs/ui-tests-audit.md, nearly three times the 213 s a test took in a slow local run that passed, and
     # above the 491 s of the longest stall decision 0101 found in a test that still passed. It is that long because

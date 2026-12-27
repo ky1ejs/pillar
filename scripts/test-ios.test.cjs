@@ -353,7 +353,7 @@ test('prints the text attachments when a UI test fails after its retry, and stil
   assert.ok(!log.includes('check-ios-launch FAKE-UDID'), 'a failed run still launched the Release build');
 });
 
-// The time limit per UI test (decision 0141): XCTest's timeouts on, 600 s by default and at most.
+// The time limit per UI test (decision 0143): XCTest's timeouts on, 600 s by default and at most.
 const TIME_LIMIT = ['-test-timeouts-enabled YES', '-default-test-execution-time-allowance 600', '-maximum-test-execution-time-allowance 600'];
 
 test('the UI tests run with a time limit of 600 s per test, and the unit tests and the build without one', () => {

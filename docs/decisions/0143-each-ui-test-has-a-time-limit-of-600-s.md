@@ -1,4 +1,4 @@
-# 0141. Each UI test has a time limit of 600 s, and a UI run logs each test as it finishes
+# 0143. Each UI test has a time limit of 600 s, and a UI run logs each test as it finishes
 
 - **Date:** 2026-12-27
 - **Source:** Task PILLAR-326, from replan PILLAR-325, after main's first `ui-tests` job was cancelled at its limit with nothing in its log. Changes one alternative of 0101: the time allowance it left out is now on. 0101's choices stand.
