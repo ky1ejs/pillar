@@ -619,9 +619,48 @@ enum InboxSwipe {
         isInStore == isVisible
     }
 
-    /// The release uses the same threshold as the drag feedback. Crossing it earlier cannot commit the action.
-    static func isArmed(_ movement: CGVector, rowWidth: CGFloat) -> Bool {
-        rowWidth > 0 && abs(movement.dx) >= rowWidth / 3 && abs(movement.dx) > 2 * abs(movement.dy)
+    struct Arming {
+        private static let sampleWindow: TimeInterval = 0.08
+        private static let fastSpeed: CGFloat = 280
+
+        private var previousTravel: CGFloat = 0
+        private var previousTime: TimeInterval
+        private var lastFastTime: TimeInterval?
+        private var fastDirection: FloatingPointSign?
+
+        init(timestamp: TimeInterval) {
+            previousTime = timestamp
+        }
+
+        /// A fast outward sample can earn the shorter distance for this direction.
+        /// Holding or easing back within that distance keeps the checkmark steady.
+        mutating func update(horizontalTravel: CGFloat, rowWidth: CGFloat, timestamp: TimeInterval) -> Bool {
+            let elapsed = timestamp - previousTime
+            let delta = horizontalTravel - previousTravel
+            let direction = horizontalTravel.sign
+            if previousTravel.sign != direction || (delta != 0 && delta.sign != direction) {
+                lastFastTime = nil
+            }
+            previousTime = timestamp
+            previousTravel = horizontalTravel
+
+            let travel = abs(horizontalTravel)
+            let outwardTravel = min(abs(delta), travel)
+            if elapsed > 0, elapsed <= Self.sampleWindow, delta.sign == direction,
+               outwardTravel >= Self.fastSpeed * elapsed {
+                lastFastTime = timestamp
+            }
+            guard rowWidth > 0, travel >= rowWidth * 0.26 else {
+                fastDirection = nil
+                return false
+            }
+            if fastDirection != direction { fastDirection = nil }
+            // A sample may cross the floor while the finger is already easing off its peak speed.
+            if let lastFastTime, timestamp - lastFastTime <= Self.sampleWindow {
+                fastDirection = direction
+            }
+            return fastDirection != nil || travel >= rowWidth * 0.30
+        }
     }
 
     struct Feedback {
@@ -721,6 +760,10 @@ final class RowTouchView: UIView {
 }
 
 final class RowTouchRecognizer: UIGestureRecognizer {
+    private static let touchSlop: CGFloat = 10
+    private static let directionRatio: CGFloat = 1.125
+    private static let ambiguousDragLimit: CGFloat = 18
+
     var onBegin: (() -> Bool)?
     var onSwipe: ((CGFloat, Bool) -> Bool)?
     var onFinish: ((RowTouchResult) -> Void)?
@@ -728,6 +771,8 @@ final class RowTouchRecognizer: UIGestureRecognizer {
     private var origin = CGPoint.zero
     private var initialBounds = CGRect.zero
     private var isSwiping = false
+    private var leftTapSlop = false
+    private var arming: InboxSwipe.Arming?
     private weak var pausedScrollPan: UIPanGestureRecognizer?
     #if DEBUG
     var onScrollPanTrace: ((String) -> Void)?
@@ -745,6 +790,7 @@ final class RowTouchRecognizer: UIGestureRecognizer {
         }
         activeTouch = touch
         origin = touch.location(in: nil)
+        arming = InboxSwipe.Arming(timestamp: touch.timestamp)
         initialBounds = row.convert(row.bounds, to: nil)
     }
 
@@ -753,15 +799,26 @@ final class RowTouchRecognizer: UIGestureRecognizer {
         let movement = displacement(activeTouch)
         let isBeginningSwipe = !isSwiping
         if isBeginningSwipe {
-            guard hypot(movement.dx, movement.dy) > 10 else { return }
-            guard abs(movement.dx) > 2 * abs(movement.dy) else {
-                finish(.cancelled)
+            let horizontal = abs(movement.dx)
+            let vertical = abs(movement.dy)
+            let distance = hypot(horizontal, vertical)
+            guard distance > Self.touchSlop else { return }
+            leftTapSlop = true
+            guard horizontal > vertical * Self.directionRatio else {
+                // Give a near-diagonal first sample room to settle. Yield to vertical and
+                // persistently ambiguous drags before they can turn into mail actions.
+                if vertical > horizontal * Self.directionRatio || distance >= Self.ambiguousDragLimit {
+                    finish(.cancelled)
+                }
                 return
             }
-            isSwiping = true
         }
-        let accepted = onSwipe?(movement.dx, canCommit(movement)) == true
-        guard accepted, let scroll = (view as? RowTouchView)?.scrollView else { return }
+        guard onSwipe?(movement.dx, isArmed(horizontalTravel: movement.dx, timestamp: activeTouch.timestamp)) == true else {
+            finish(.cancelled)
+            return
+        }
+        isSwiping = true
+        guard let scroll = (view as? RowTouchView)?.scrollView else { return }
         let pan = scroll.panGestureRecognizer
         if isBeginningSwipe, pan.isEnabled {
             // Disable only the touch pan, so the list can still maintain its layout and scroll anchor.
@@ -778,13 +835,14 @@ final class RowTouchRecognizer: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let activeTouch, touches.contains(activeTouch) else { return }
         let movement = displacement(activeTouch)
-        if let width = view?.bounds.width, canCommit(movement) {
-            _ = onSwipe?(movement.dx, true)
+        if isSwiping, let width = view?.bounds.width, isArmed(horizontalTravel: movement.dx, timestamp: activeTouch.timestamp),
+           onSwipe?(movement.dx, true) == true {
             finish(.swipe(movement.dx, width))
         } else {
             // A prior deletion can move this cell while the finger is held.
             let inside = initialBounds.contains(activeTouch.location(in: nil))
-            finish(!isSwiping && inside && hypot(movement.dx, movement.dy) <= 10 ? .tap : .cancelled)
+            let isTap = !leftTapSlop && inside && hypot(movement.dx, movement.dy) <= Self.touchSlop
+            finish(isTap ? .tap : .cancelled)
         }
     }
 
@@ -799,11 +857,14 @@ final class RowTouchRecognizer: UIGestureRecognizer {
             onFinish?(.cancelled)
         }
         isSwiping = false
+        leftTapSlop = false
+        arming = nil
         super.reset()
     }
 
-    private func canCommit(_ movement: CGVector) -> Bool {
-        InboxSwipe.isArmed(movement, rowWidth: view?.bounds.width ?? 0)
+    private func isArmed(horizontalTravel: CGFloat, timestamp: TimeInterval) -> Bool {
+        arming?.update(horizontalTravel: horizontalTravel, rowWidth: view?.bounds.width ?? 0,
+                       timestamp: timestamp) == true
     }
 
     private func displacement(_ touch: UITouch) -> CGVector {
@@ -880,7 +941,7 @@ struct InboxRow: View {
                             .fontWeight(thread.isUnread ? .semibold : .regular)
                             .lineLimit(1)
                     }
-                    AvatarView(sender: thread.avatarSender)
+                    AvatarView(sender: thread.avatarSender, verdict: thread.avatarVerdict)
                 }
                 Text(HTMLText.decodeEntities(thread.snippet))
                     .font(.subheadline)

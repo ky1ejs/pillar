@@ -4,11 +4,16 @@ import SwiftUI
 /// The people matching a recipient field's current entry, under that field's row in the compose sheet, as the
 /// mockup's "Find a recipient" draws them: a circle with the person's initials, the name, and the full address under
 /// it, so two people with one name can be told apart. A person with no name shows the address first, with an initial
-/// from it. Each row is one button, and mail in a bug report's screenshot (`redactedMail()`).
+/// from it. Each row is one button, and mail in a bug report's screenshot (`redactedMail()`). While Contacts access
+/// was never asked, the list ends with a "Suggest from Contacts" row, whose tap asks (decision 0105).
 struct RecipientSuggestionList: View {
     let suggestions: [RecipientSuggestion]
     /// The rows' inset from the sheet's edges, as the sheet's other rows have.
     var margin: CGFloat = 16
+    /// Whether the list ends with the "Suggest from Contacts" row.
+    var offersContacts = false
+    /// A tap on "Suggest from Contacts".
+    var askForContacts: () -> Void = {}
     let pick: (RecipientSuggestion) -> Void
     /// The circle's size, which grows with the text size.
     @ScaledMetric(relativeTo: .body) private var circle = 40
@@ -17,6 +22,7 @@ struct RecipientSuggestionList: View {
     enum ID {
         static let list = "compose-suggestions"
         static func row(_ index: Int) -> String { "compose-suggestion-\(index)" }
+        static let contacts = "compose-suggest-contacts"
     }
 
     var body: some View {
@@ -32,9 +38,35 @@ struct RecipientSuggestionList: View {
                 Divider()
                     .padding(.horizontal, margin)
             }
+            if offersContacts {
+                Button(action: askForContacts) { contactsRow }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(ID.contacts)
+                Divider()
+                    .padding(.horizontal, margin)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(ID.list)
+    }
+
+    /// The row that asks for Contacts: no mail, so not redacted.
+    private var contactsRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "person.crop.circle")
+                .font(.title2)
+                .foregroundStyle(Color.accentColor)
+                .frame(width: circle, height: circle)
+                .accessibilityHidden(true)
+            Text("Suggest from Contacts")
+                .font(.body)
+                .foregroundStyle(Color.accentColor)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, margin)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
     }
 
     private func row(_ suggestion: RecipientSuggestion) -> some View {

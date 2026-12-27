@@ -20,6 +20,7 @@ enum Schema {
         static let outgoingSend = "outgoingSend"
         static let snooze = "snooze"
         static let openedDomain = "openedDomain"
+        static let iconHost = "iconHost"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -42,6 +43,9 @@ enum Schema {
     static let archiveRetry = "v13: archive replay recovery"
     static let recipientIndex = "recipient index: every address in stored mail"
     static let senderDomains = "sender domains: each message's DMARC verdict and the domains opened"
+    static let recipientRanking = "recipient ranking: one row per address, with its sends"
+    static let domainIcons = "domain icons: what each opened domain answered"
+    static let iconHosts = "domain icons: what each host answered, for the domains below it"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -382,6 +386,45 @@ enum Schema {
                 t.primaryKey("domain", .text).check { length($0) > 0 }
                 t.column("openedAt", .integer).notNull()
             }
+        }
+
+        migrator.registerMigration(recipientRanking) { db in
+            // One row per address in the recipient index, with what compose's ranking reads, kept by triggers
+            // (`RecipientIndex.createRanking`, decision 0103). Nothing here reads the index's rows: the rows stored
+            // already are ranked after launch by `MailStore.fillRecipientIndex`, which this records as owed.
+            try RecipientIndex.createRanking(db)
+        }
+
+        migrator.registerMigration(domainIcons) { db in
+            // When the domain was last asked for its icon, in milliseconds since 1970, and what came of it, a
+            // `DomainIconResult` (decision 0106). Both null for a domain never asked, as those recorded before this
+            // are: the next open of their mail asks.
+            try db.alter(table: Table.openedDomain) { t in
+                t.add(column: "iconAskedAt", .integer)
+                t.add(column: "iconResult", .text)
+            }
+        }
+
+        migrator.registerMigration(iconHosts) { db in
+            // Each host asked for an icon, for every domain at or below it (decision 0109): when it was last asked, in
+            // milliseconds since 1970, and what it answered, a `DomainIconResult`, or null while it hasn't.
+            try db.create(table: Table.iconHost, options: .withoutRowID) { t in
+                t.primaryKey("host", .text).check { length($0) > 0 }
+                t.column("askedAt", .integer).notNull()
+                t.column("result", .text)
+            }
+            // `iconAskedAt` and `iconResult` are now about the walk up from the domain, and `iconHost` is the host whose
+            // icon it ended at. Before this, a domain's own host was the only one asked. An icon it gave stays. A
+            // domain without one walks at its next open, and its own host's answer spares that a request.
+            try db.alter(table: Table.openedDomain) { t in
+                t.add(column: "iconHost", .text)
+            }
+            try db.execute(sql: """
+                INSERT INTO iconHost (host, askedAt, result)
+                  SELECT domain, iconAskedAt, iconResult FROM openedDomain WHERE iconAskedAt IS NOT NULL;
+                UPDATE openedDomain SET iconHost = domain WHERE iconResult = 'icon';
+                UPDATE openedDomain SET iconAskedAt = NULL, iconResult = NULL WHERE iconResult = 'noIcon';
+                """)
         }
 
         return migrator

@@ -68,9 +68,26 @@ final class ComposeModel: Identifiable {
     private(set) var addresses: [SendAsAddress] = []
     /// The address picked, from `addresses`.
     var from: String? { didSet { keep() } }
-    var to: String { didSet { keep(); recipientsChanged(.to) } }
-    var cc: String { didSet { keep(); recipientsChanged(.cc) } }
-    var bcc: String { didSet { keep(); recipientsChanged(.bcc) } }
+    /// The recipient fields as chips, with the entry being typed among them (PILLAR-208). The draft keeps each as
+    /// text (`to`, `cc`, `bcc`), as it always has.
+    private(set) var toList: RecipientList { didSet { recipientListChanged(.to, from: oldValue) } }
+    private(set) var ccList: RecipientList { didSet { recipientListChanged(.cc, from: oldValue) } }
+    private(set) var bccList: RecipientList { didSet { recipientListChanged(.bcc, from: oldValue) } }
+    /// Each recipient field as the draft keeps it and the send reads it: every chip and the entry, in order, with a
+    /// comma and a space between. Setting one reads the text as a field would show it: every entry before the last
+    /// separator is a chip, and the text after it, if any, the entry being typed.
+    var to: String {
+        get { toList.text }
+        set { toList = RecipientList(text: newValue) }
+    }
+    var cc: String {
+        get { ccList.text }
+        set { ccList = RecipientList(text: newValue) }
+    }
+    var bcc: String {
+        get { bccList.text }
+        set { bccList = RecipientList(text: newValue) }
+    }
     var subject: String { didSet { keep() } }
     var body: String { didSet { keep() } }
     /// The files attached, in the order they were added; a forward's original attachments first.
@@ -88,9 +105,9 @@ final class ComposeModel: Identifiable {
     /// Where a forward's original attachments are fetched from.
     @ObservationIgnored private let cache: any AttachmentCaching
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
-    /// A reply or forward as `ReplyRules` filled it in, before any change: it isn't worth keeping or asking about.
-    /// Nil for a new mail and a kept draft, and from the first send on: a draft a send was tried with is kept, and
-    /// Cancel asks about it, even with nothing changed (PILLAR-D45, A).
+    /// A reply, forward or `mailto:` link's mail as it was filled in, before any change: it isn't worth keeping or
+    /// asking about. Nil for a blank new mail and a kept draft, and from the first send on: a draft a send was tried
+    /// with is kept, and Cancel asks about it, even with nothing changed (PILLAR-D45, A).
     @ObservationIgnored private var untouched: Draft?
     /// Picks the From when the listed addresses no longer hold the one picked, or first arrive: a reply's own rule
     /// (`ReplyRules.from`), so a reply opened before the first send-as listing still goes from the alias it was
@@ -110,17 +127,24 @@ final class ComposeModel: Identifiable {
     /// the latest, so an older keystroke's never replaces a newer one's.
     @ObservationIgnored private var lookup: Task<Void, Never>?
     @ObservationIgnored private var lookupCount = 0
+    /// The phone's Contacts, which suggestions also come from once allowed (decision 0105); nil for none.
+    @ObservationIgnored private let contacts: (any ContactsProviding)?
+    /// The contacts the last Contacts read found for the current field, kept so the rows from stored mail don't
+    /// drop them while the next read runs.
+    @ObservationIgnored private var contactRows: [RecipientSuggestion] = []
 
     /// - Parameters:
     ///   - draft: the kept draft to carry on with, or nil for a new mail.
-    ///   - prefilled: with no kept draft, a reply or forward as `ReplyRules` filled it in.
+    ///   - prefilled: with no kept draft, a reply or forward as `ReplyRules` filled it in, or a `mailto:` link's mail.
     ///   - pickFrom: for `prefilled`, its From rule; nil for the default address.
     ///   - cache: fetches the bytes of a forward's original attachments.
     ///   - suggest: finds the people matching a recipient entry; nil for the store's lookup.
+    ///   - contacts: the phone's Contacts, for suggestions once allowed; nil for none.
     init(
         store: MailStore, sender: any MailSender, drafts: DraftStore, cache: any AttachmentCaching,
         draft: Draft? = nil, prefilled: Draft? = nil, pickFrom: (([SendAsAddress]) -> String?)? = nil,
-        suggest: (@Sendable (String) async -> [RecipientSuggestion])? = nil
+        suggest: (@Sendable (String) async -> [RecipientSuggestion])? = nil,
+        contacts: (any ContactsProviding)? = nil
     ) {
         let isPrefilled = draft == nil && prefilled != nil
         let kept = draft
@@ -130,9 +154,11 @@ final class ComposeModel: Identifiable {
         isKeptDraft = kept != nil
         threading = draft.threading
         from = draft.from
-        to = draft.to
-        cc = draft.cc
-        bcc = draft.bcc
+        // Every entry a draft holds is a chip, the invalid ones too: one written before chips (PILLAR-208) holds
+        // the same text a draft holds now.
+        toList = RecipientList(text: draft.to).committed()
+        ccList = RecipientList(text: draft.cc).committed()
+        bccList = RecipientList(text: draft.bcc).committed()
         subject = draft.subject
         body = draft.body
         attachments = draft.attachments
@@ -148,6 +174,8 @@ final class ComposeModel: Identifiable {
         self.drafts = drafts
         self.cache = cache
         self.suggest = suggest ?? { text in (try? await store.recipientSuggestions(matching: text)) ?? [] }
+        self.contacts = contacts
+        contactsAccess = contacts?.access
         self.pickFrom = pickFrom ?? { addresses in (addresses.first(where: \.isDefault) ?? addresses.first)?.address }
         // Immediate: the picker is filled on the sheet's first frame, and again when a sync replaces the list.
         observation = MailStore.sendableAddressList.start(
@@ -160,6 +188,7 @@ final class ComposeModel: Identifiable {
         // After the picker's first fill, which may have picked a From.
         if isPrefilled { untouched = currentDraft }
         isOpening = false
+        lookUpNames()
     }
 
     /// Whether this opened a kept draft, not a new mail.
@@ -231,15 +260,15 @@ final class ComposeModel: Identifiable {
     }
 
     /// The entries of a recipient field: split on commas, semicolons and spaces.
-    static func entries(_ text: String) -> [String] {
+    nonisolated static func entries(_ text: String) -> [String] {
         text.components(separatedBy: CharacterSet(charactersIn: ",;").union(.whitespacesAndNewlines))
             .filter { !$0.isEmpty }
     }
 
-    /// The entries of a recipient field that aren't one plain address, as typed. The field marks them, and Send is
-    /// off while any field has one.
-    static func invalidEntries(_ text: String) -> [String] {
-        entries(text).filter { !OutgoingMail.isValidAddress($0) }
+    /// The entries of `field` that aren't one plain address, as typed: its chips in the error style, and the entry
+    /// being typed. The field marks them, and Send is off while any field has one.
+    func invalidRecipients(_ field: Field) -> [String] {
+        list(field).entries.filter { !OutgoingMail.isValidAddress($0) }
     }
 
     // MARK: Cc and Bcc
@@ -268,16 +297,23 @@ final class ComposeModel: Identifiable {
         switch field {
         case .to, .body: true
         case .subject: showsSubjectWithoutCursor
-        case .cc: showsCopyFields || !Self.invalidEntries(cc).isEmpty || (!isEditable && !Self.entries(cc).isEmpty)
-        case .bcc: showsCopyFields || !Self.invalidEntries(bcc).isEmpty || (!isEditable && !Self.entries(bcc).isEmpty)
+        case .cc: showsCopyFields || !invalidRecipients(.cc).isEmpty || (!isEditable && !ccList.entries.isEmpty)
+        case .bcc: showsCopyFields || !invalidRecipients(.bcc).isEmpty || (!isEditable && !bccList.entries.isEmpty)
         }
     }
 
     // MARK: The To summary and a reply's subject
 
-    /// Where the summary finds the name the app knows for an address, or nil for none. One lookup function, which a
-    /// later task feeds from stored mail (PILLAR-208): until then every address shows as itself.
-    @ObservationIgnored var knownName: (String) -> String? = { _ in nil }
+    /// The names the app knows for addresses, by the address in lower case: from a suggestion picked, or from the
+    /// local lookup (`suggest`) once an address is a chip. The chips and the To summary both read them.
+    private(set) var names: [String: String] = [:]
+    /// The addresses whose name has been looked up, or is being, in lower case, so each is asked once.
+    @ObservationIgnored private var namesAsked: Set<String> = []
+
+    /// The name the app knows for `address`, or nil for none.
+    func name(for address: String) -> String? {
+        names[address.lowercased()]
+    }
 
     /// Whether the sheet has expanded To from its summary, by a tap on it. Kept until the cursor leaves the
     /// recipient fields (`focusMoved(to:)`).
@@ -285,25 +321,24 @@ final class ComposeModel: Identifiable {
 
     /// The To row's summary while To isn't being edited: the first recipient, by its known name or else its address,
     /// then "+N" for the N others, as "Maya Chen +3". Empty for no recipient.
-    var toSummary: String { Self.summary(of: to, name: knownName) }
+    var toSummary: String { Self.summary(of: toList.entries, name: name(for:)) }
 
-    /// The summary of a recipient field's text, with `name` giving the name known for an address.
-    static func summary(of text: String, name: (String) -> String?) -> String {
-        let all = entries(text)
+    /// The summary of a recipient field's entries, its chips', with `name` giving the name known for an address.
+    static func summary(of all: [String], name: (String) -> String?) -> String {
         guard let first = all.first else { return "" }
         let shown = name(first).map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 } ?? first
         return all.count > 1 ? "\(shown) +\(all.count - 1)" : shown
     }
 
     /// Every address in To, which VoiceOver reads as the collapsed row's value.
-    var toAddresses: String { Self.entries(to).joined(separator: ", ") }
+    var toAddresses: String { toList.entries.joined(separator: ", ") }
 
     /// Whether To shows as its summary rather than its field: it has a recipient, every entry is an address, and the
     /// cursor is in no recipient field and the reader hasn't tapped the summary. A To with an entry that isn't an
     /// address stays expanded, with its error line, and so does one the mail can no longer change for good. A send
     /// under way (`.sending`) keeps the collapse, so the rows don't jump as it goes out.
     var toIsCollapsed: Bool {
-        guard !mailIsFixed, !expandsTo, !Self.entries(to).isEmpty, Self.invalidEntries(to).isEmpty else { return false }
+        guard !mailIsFixed, !expandsTo, !toList.entries.isEmpty, invalidRecipients(.to).isEmpty else { return false }
         return focused != .to && focused != .cc && focused != .bcc
     }
 
@@ -334,7 +369,7 @@ final class ComposeModel: Identifiable {
     /// What the Cc/Bcc control reads, and VoiceOver with it: "Cc/Bcc" while both are empty, otherwise which of them
     /// hold addresses and how many, such as "Cc 2" or "Cc 1, Bcc 1".
     var copyIndicator: String {
-        let counts = [("Cc", Self.entries(cc).count), ("Bcc", Self.entries(bcc).count)].filter { $0.1 > 0 }
+        let counts = [("Cc", ccList.entries.count), ("Bcc", bccList.entries.count)].filter { $0.1 > 0 }
         return counts.isEmpty ? "Cc/Bcc" : counts.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
     }
 
@@ -345,11 +380,19 @@ final class ComposeModel: Identifiable {
 
     /// The cursor moved to `field`, or out of every field: the Cc and Bcc rows close again once both are empty and
     /// neither has the cursor. The row the cursor leaves hides then if `staysWithoutCursor(_:)` is false for it.
+    ///
+    /// A recipient field the cursor leaves turns its entry into a chip, and a chip selected in it is no longer.
     func focusMoved(to field: Field?) {
         focused = field
+        for other in [Field.to, .cc, .bcc] where other != field {
+            if !list(other).entry.isEmpty { commitEntry(other) }
+        }
+        if let selected = selectedChip, !list(field ?? .subject).chips.contains(where: { $0.id == selected }) {
+            selectedChip = nil
+        }
         if field != .to, field != .cc, field != .bcc { expandsTo = false }
         lookUpSuggestions()
-        guard showsCopyFields, field != .cc, field != .bcc, Self.entries(cc).isEmpty, Self.entries(bcc).isEmpty
+        guard showsCopyFields, field != .cc, field != .bcc, ccList.entries.isEmpty, bccList.entries.isEmpty
         else { return }
         showsCopyFields = false
     }
@@ -364,6 +407,12 @@ final class ComposeModel: Identifiable {
     private(set) var suggestions: [RecipientSuggestion] = []
     /// The field whose row the suggestions show under, or nil while there are none.
     private(set) var suggestionsField: Field?
+    /// Where Contacts access stands, or nil with no Contacts to suggest from.
+    private(set) var contactsAccess: ContactsAccess?
+    /// Whether the list ends with the "Suggest from Contacts" row: while Contacts access was never asked and the list
+    /// shows people from stored mail. Only with them, so an entry no one matches, such as a new address being typed,
+    /// never covers the rows below. Compose never asks by itself; only a tap on the row does.
+    private(set) var offersContacts = false
 
     /// Whether `field`'s row is under the suggestion list, which shows in place of the rows below its field: Cc, Bcc,
     /// the subject, the attachments and the message are hidden under To's list, as the mockup draws it.
@@ -373,41 +422,145 @@ final class ComposeModel: Identifiable {
         return order.firstIndex(of: field)! > order.firstIndex(of: suggestionsField)!
     }
 
-    /// The text after the last separator (a comma, a semicolon or white space) of a recipient field: the entry being
-    /// typed, empty just after a separator.
-    static func currentEntry(_ text: String) -> String {
-        let separators = CharacterSet(charactersIn: ",;").union(.whitespacesAndNewlines)
-        let scalars = text.unicodeScalars
-        guard let last = scalars.lastIndex(where: separators.contains) else { return text }
-        return String(scalars[scalars.index(after: last)...])
-    }
-
-    /// A tap on a suggestion: its address takes the place of the current entry, followed by a separator, so the next
-    /// can be typed in the same field, which keeps the cursor. The list goes, its entry now empty.
+    /// A tap on a suggestion: the person becomes a chip, with their name, in place of the entry, and the entry,
+    /// empty, stays after it, so the next can be typed in the same field, which keeps the cursor. The list goes.
     func pick(_ suggestion: RecipientSuggestion) {
         guard isEditable, let field = suggestionsField else { return }
-        let text = recipients(field)
-        let entry = Self.currentEntry(text).unicodeScalars.count
-        let kept = String(String.UnicodeScalarView(text.unicodeScalars.dropLast(entry)))
-        setRecipients(field, kept + suggestion.address + ", ")
-    }
-
-    private func recipients(_ field: Field) -> String {
-        switch field {
-        case .to: to
-        case .cc: cc
-        case .bcc: bcc
-        case .subject, .body: ""
+        let name = suggestion.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty {
+            names[suggestion.address.lowercased()] = name
+            namesAsked.insert(suggestion.address.lowercased())
+        }
+        updateList(field) { list in
+            list.entry = ""
+            list.insertChip(suggestion.address)
         }
     }
 
-    private func setRecipients(_ field: Field, _ text: String) {
+    // MARK: Chips
+
+    /// The chip selected, by a tap or a Backspace in an empty entry, in whichever field: a Backspace removes it, and
+    /// a second tap edits it. Nil for none.
+    private(set) var selectedChip: RecipientChip.ID?
+
+    /// `field`'s chips and entry.
+    func list(_ field: Field) -> RecipientList {
         switch field {
-        case .to: to = text
-        case .cc: cc = text
-        case .bcc: bcc = text
+        case .to: toList
+        case .cc: ccList
+        case .bcc: bccList
+        case .subject, .body: RecipientList()
+        }
+    }
+
+    private func updateList(_ field: Field, _ change: (inout RecipientList) -> Void) {
+        guard isEditable else { return }
+        switch field {
+        case .to: change(&toList)
+        case .cc: change(&ccList)
+        case .bcc: change(&bccList)
         case .subject, .body: break
         }
+    }
+
+    /// A tap on "Suggest from Contacts": shows the system prompt, and, once allowed fully or for a limited set,
+    /// looks the entry up again with contacts. Denied, the row goes and nothing else changes.
+    func askForContacts() async {
+        guard let contacts, contactsAccess == .notAsked else { return }
+        let access = await contacts.requestAccess()
+        guard !isClosed else { return }
+        contactsAccess = access
+        lookUpSuggestions()
+    }
+
+    /// The rows the list shows: stored mail's people in their order, then contacts no stored row has, by name, then
+    /// address, each address once, ignoring case; at most `limit`.
+    static func merge(stored: [RecipientSuggestion], contacts: [RecipientSuggestion], limit: Int)
+        -> [RecipientSuggestion] {
+        var seen = Set<String>()
+        var rows: [RecipientSuggestion] = []
+        for person in stored where seen.insert(person.address.lowercased()).inserted { rows.append(person) }
+        let others = contacts.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.address.lowercased() < $1.address.lowercased() : order == .orderedAscending
+        }
+        for person in others where seen.insert(person.address.lowercased()).inserted { rows.append(person) }
+        return Array(rows.prefix(limit))
+    }
+
+    /// The entry of `field` as it is typed: text up to a comma, a semicolon or white space becomes a chip, and the
+    /// text after it stays the entry. Typing takes any chip's selection away.
+    func setEntry(_ field: Field, _ text: String) {
+        guard text != list(field).entry else { return }
+        selectedChip = nil
+        updateList(field) { $0.type(text) }
+    }
+
+    /// Return, Next, or the cursor leaving: `field`'s entry, if any, becomes a chip, and the entry moves to the end.
+    func commitEntry(_ field: Field) {
+        updateList(field) { $0 = $0.committed() }
+    }
+
+    /// Backspace in `field`'s empty entry: the first selects the chip before the entry, and a second removes it. A
+    /// chip already selected in the field is removed.
+    func backspaceInEmptyEntry(_ field: Field) {
+        let list = list(field)
+        if let selected = selectedChip, list.chips.contains(where: { $0.id == selected }) {
+            removeChip(field, selected)
+        } else if list.entryIndex > 0 {
+            selectedChip = list.chips[list.entryIndex - 1].id
+        }
+    }
+
+    /// A tap on a chip: the first selects it, and a second turns it back into the entry's text, at its place, so it
+    /// can be corrected. An entry being typed becomes a chip first.
+    func tapChip(_ field: Field, _ id: RecipientChip.ID) {
+        guard isEditable, list(field).chips.contains(where: { $0.id == id }) else { return }
+        guard selectedChip == id else {
+            selectedChip = id
+            return
+        }
+        selectedChip = nil
+        updateList(field) { $0.edit(id) }
+    }
+
+    /// Removes a chip, as VoiceOver's Remove action and a second Backspace do.
+    func removeChip(_ field: Field, _ id: RecipientChip.ID) {
+        if selectedChip == id { selectedChip = nil }
+        updateList(field) { $0.remove(id) }
+    }
+
+    /// What a chip shows: the name the app knows for its address, unless another chip in the sheet with another
+    /// address has the same name, when it shows its address; and the address, or the text as typed, otherwise.
+    func chipLabel(_ chip: RecipientChip) -> String {
+        guard chip.isAddress, let name = name(for: chip.text) else { return chip.text }
+        let all = [toList, ccList, bccList].flatMap(\.chips)
+        let shared = all.contains { other in
+            other.text.lowercased() != chip.text.lowercased() && self.name(for: other.text) == name
+        }
+        return shared ? chip.text : name
+    }
+
+    /// Looks up the name stored mail gives each chip's address with none known yet, through the same local lookup
+    /// the suggestions use, once per address.
+    private func lookUpNames() {
+        let addresses = [toList, ccList, bccList].flatMap(\.chips).filter(\.isAddress).map { $0.text.lowercased() }
+        let suggest = suggest
+        for address in addresses where namesAsked.insert(address).inserted {
+            Task { [weak self] in
+                let found = await suggest(address)
+                guard let self, !self.isClosed,
+                      let match = found.first(where: { $0.address.lowercased() == address }) else { return }
+                let name = match.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty, self.names[address] == nil { self.names[address] = name }
+            }
+        }
+    }
+
+    private func recipientListChanged(_ field: Field, from old: RecipientList) {
+        keep()
+        if old.text != list(field).text || old.entry != list(field).entry { recipientsChanged(field) }
+        if old.chips != list(field).chips { lookUpNames() }
     }
 
     private func recipientsChanged(_ field: Field) {
@@ -420,31 +573,56 @@ final class ComposeModel: Identifiable {
     /// or a mail that can't change, the list goes at once. A list under another field goes at once too; one under
     /// this field stays until the new lookup answers, so it doesn't flicker as each letter is typed. The person whose
     /// address the entry already is isn't suggested.
+    ///
+    /// With Contacts allowed, they are read beside stored mail's lookup, and stored mail's rows show as soon as they
+    /// are found, never waiting on Contacts; contacts join them when their read answers. Until then, the contacts
+    /// the last read found that still match stay.
     private func lookUpSuggestions() {
         lookupCount += 1
         lookup?.cancel()
         lookup = nil
-        let entry = focused.map { Self.currentEntry(recipients($0)) } ?? ""
+        let entry = focused.map { list($0).entry } ?? ""
         guard !isClosed, isEditable, let field = focused, [.to, .cc, .bcc].contains(field), !entry.isEmpty else {
-            showSuggestions([], under: nil)
+            contactRows = []
+            showSuggestions([], offering: false, under: nil)
             return
         }
-        if suggestionsField != field { showSuggestions([], under: nil) }
+        if suggestionsField != field {
+            contactRows = []
+            showSuggestions([], offering: false, under: nil)
+        }
         let count = lookupCount
         let suggest = suggest
+        let contacts = contactsAccess?.canRead == true ? contacts : nil
+        let asks = contactsAccess == .notAsked
+        // The "Suggest from Contacts" row is one of the list's rows.
+        let limit = Self.suggestionLimit - (asks ? 1 : 0)
+        let notTheEntry = { (person: RecipientSuggestion) in person.address.lowercased() != entry.lowercased() }
+        let kept = contactRows.filter { ContactMatch.matches(entry, name: $0.name, address: $0.address) }
         lookup = Task { [weak self] in
+            async let read = contacts?.people(matching: entry)
             let found = await suggest(entry)
             guard let self, !Task.isCancelled, count == self.lookupCount, !self.isClosed else { return }
             // An entry already typed in full is no one to suggest: without this, typing a whole address left the
             // list over the rows below until a separator, and a tap on the subject then missed it.
-            let shown = Array(found.filter { $0.address.lowercased() != entry.lowercased() }
-                .prefix(Self.suggestionLimit))
-            self.showSuggestions(shown, under: shown.isEmpty ? nil : field)
+            let stored = found.filter(notTheEntry)
+            let offers = asks && !stored.isEmpty
+            self.contactRows = kept
+            self.showSuggestions(Self.merge(stored: stored, contacts: kept, limit: limit), offering: offers,
+                                 under: field)
+            guard let people = await read else { return }
+            guard !Task.isCancelled, count == self.lookupCount, !self.isClosed else { return }
+            self.contactRows = people.filter(notTheEntry)
+            self.showSuggestions(Self.merge(stored: stored, contacts: self.contactRows, limit: limit),
+                                 offering: offers, under: field)
         }
     }
 
-    private func showSuggestions(_ found: [RecipientSuggestion], under field: Field?) {
+    private func showSuggestions(_ found: [RecipientSuggestion], offering: Bool, under field: Field?) {
+        let field = found.isEmpty && !offering ? nil : field
+        let offering = field != nil && offering
         if suggestions != found { suggestions = found }
+        if offersContacts != offering { offersContacts = offering }
         if suggestionsField != field { suggestionsField = field }
     }
 
@@ -464,6 +642,16 @@ final class ComposeModel: Identifiable {
 
     var isSending: Bool { status == .sending }
 
+    /// Whether the sheet can close for a `mailto:` link with nothing lost: what is written is already the kept
+    /// draft, or queued. Not during a send or a photo's load, nor while the sheet says which address a sent mail went
+    /// from.
+    var canStepAside: Bool {
+        switch status {
+        case .editing, .failed, .unconfirmed, .queued: loadingPhotos.isEmpty
+        case .sending, .sentFromAnother, .sent: false
+        }
+    }
+
     /// Whether the fields can still change: not while sending, and not once the mail has gone or may have.
     var isEditable: Bool {
         guard !isClosed else { return false }
@@ -475,8 +663,8 @@ final class ComposeModel: Identifiable {
 
     var canSend: Bool {
         guard isEditable, pickedAddress != nil, loadingPhotos.isEmpty else { return false }
-        let fields = [to, cc, bcc]
-        return fields.contains { !Self.entries($0).isEmpty } && fields.allSatisfy { Self.invalidEntries($0).isEmpty }
+        let fields: [Field] = [.to, .cc, .bcc]
+        return fields.contains { !list($0).entries.isEmpty } && fields.allSatisfy { invalidRecipients($0).isEmpty }
     }
 
     /// What the sheet says under the fields, if anything.
@@ -699,9 +887,9 @@ final class ComposeModel: Identifiable {
         drafts.save(currentDraft)
         let mail = OutgoingMail(
             draftID: id, from: EmailAddress(name: picked.displayName, address: picked.address),
-            to: Self.entries(to).map { EmailAddress(address: $0) },
-            cc: Self.entries(cc).map { EmailAddress(address: $0) },
-            bcc: Self.entries(bcc).map { EmailAddress(address: $0) },
+            to: toList.entries.map { EmailAddress(address: $0) },
+            cc: ccList.entries.map { EmailAddress(address: $0) },
+            bcc: bccList.entries.map { EmailAddress(address: $0) },
             subject: subject, body: body, attachments: files,
             inReplyTo: threading?.inReplyTo, references: threading?.references ?? [])
         do {
@@ -874,5 +1062,94 @@ final class ComposeModel: Identifiable {
             drafts.delete(id: id)
             drafts.recoverOutgoingSends(in: store)
         }
+    }
+}
+
+/// One recipient in a field: an address, or text that isn't one, kept as typed so it can be corrected.
+struct RecipientChip: Identifiable, Equatable {
+    let id: UUID
+    /// The address, or the text as typed.
+    let text: String
+
+    init(_ text: String) {
+        id = UUID()
+        self.text = text
+    }
+
+    /// Whether the text is one plain address; a chip that isn't shows in the error style and keeps Send off.
+    var isAddress: Bool { OutgoingMail.isValidAddress(text) }
+}
+
+/// A recipient field's chips, and the entry being typed among them: at the end, or at a chip's place while that chip
+/// is edited. Its `text` is what the draft keeps.
+struct RecipientList: Equatable {
+    private(set) var chips: [RecipientChip] = []
+    /// The text being typed, with no separator in it.
+    var entry = ""
+    /// Where the entry sits among the chips: the count of chips before it.
+    private(set) var entryIndex = 0
+
+    init() {}
+
+    /// The field as `text` reads: every entry before its last separator a chip, and the text after it the entry.
+    init(text: String) {
+        type(text)
+    }
+
+    /// Every chip's text, with the entry at its place if it has any: what the mail is sent to.
+    var entries: [String] {
+        var all = chips.map(\.text)
+        if !entry.isEmpty { all.insert(entry, at: entryIndex) }
+        return all
+    }
+
+    /// The field as the draft keeps it: its entries with a comma and a space between.
+    var text: String { entries.joined(separator: ", ") }
+
+    /// This list with the entry, if any, a chip at its place, and the entry, empty, at the end.
+    func committed() -> RecipientList {
+        var list = self
+        if !list.entry.isEmpty {
+            list.chips.insert(RecipientChip(list.entry), at: list.entryIndex)
+            list.entry = ""
+        }
+        list.entryIndex = list.chips.count
+        return list
+    }
+
+    /// Takes `text` as the entry's new text: each entry in it before its last separator becomes a chip, in order,
+    /// and what follows the last separator stays the entry.
+    mutating func type(_ text: String) {
+        let separators = CharacterSet(charactersIn: ",;").union(.whitespacesAndNewlines)
+        let scalars = text.unicodeScalars
+        guard let last = scalars.lastIndex(where: separators.contains) else {
+            entry = text
+            return
+        }
+        for piece in ComposeModel.entries(String(scalars[..<last])) { insertChip(piece) }
+        entry = String(scalars[scalars.index(after: last)...])
+    }
+
+    /// Puts a chip of `text` at the entry's place, before the entry.
+    mutating func insertChip(_ text: String) {
+        chips.insert(RecipientChip(text), at: entryIndex)
+        entryIndex += 1
+    }
+
+    /// Turns chip `id` back into the entry's text, at its place. An entry being typed becomes a chip first.
+    mutating func edit(_ id: RecipientChip.ID) {
+        if !entry.isEmpty {
+            chips.insert(RecipientChip(entry), at: entryIndex)
+            entryIndex += 1
+        }
+        guard let index = chips.firstIndex(where: { $0.id == id }) else { return }
+        entry = chips.remove(at: index).text
+        entryIndex = index
+    }
+
+    mutating func remove(_ id: RecipientChip.ID) {
+        guard let index = chips.firstIndex(where: { $0.id == id }) else { return }
+        chips.remove(at: index)
+        if index < entryIndex { entryIndex -= 1 }
     }
 }

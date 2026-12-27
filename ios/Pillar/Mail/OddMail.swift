@@ -6,8 +6,8 @@ import Foundation
 /// mode. Every person in them is made up, on example.com.
 ///
 /// Each is a file in `Mail/OddMail/`, copied into the Debug app only (`project.yml`), except the long mail, which
-/// is built here so no 1 MB file is in git, and the two layout mails (17 and 18), built here so their markup reads
-/// as it is. The files' bodies are base64url, as Gmail sends them; each one's subject repeats its note.
+/// is built here so no 1 MB file is in git, and mails 17 to 21, built here so their markup and text read as they
+/// are. The files' bodies are base64url, as Gmail sends them; each one's subject repeats its note.
 enum OddMail {
     struct Fixture: Sendable, Hashable, CustomStringConvertible {
         let number: Int
@@ -47,6 +47,10 @@ enum OddMail {
         Fixture(number: 17, file: nil,
                 note: "a notification laid out in tables, styled from its head, with a comment before its doctype"),
         Fixture(number: 18, file: nil, note: "plain HTML with links, and no font, colour or style of its own"),
+        Fixture(number: 19, file: nil,
+                note: "a newsletter made for the device's width, in a box 650 pixels wide, with rules for wide screens"),
+        Fixture(number: 20, file: nil, note: "one text/plain part with web addresses and an email address in it"),
+        Fixture(number: 21, file: nil, note: "a text/plain part of about 20 KB with a web address in it"),
     ]
 
     /// The fixture's `messages.get` JSON.
@@ -57,6 +61,12 @@ enum OddMail {
                                   date: "1796148000000", image: notificationImage)
             case 18: return built(fixture, html: plainNotification, from: "Ada Fernsby <notify@example.com>",
                                   date: "1796155200000")
+            case 19: return built(fixture, html: responsiveNewsletter, from: "Hollow Lane News <news@example.com>",
+                                  date: "1796158800000")
+            case 20: return built(fixture, plain: plainWithLinks, from: "Example Tasks <tasks@example.com>",
+                                  date: "1796162400000")
+            case 21: return built(fixture, plain: longPlain, from: "Example Tasks <tasks@example.com>",
+                                  date: "1796166000000")
             default: return longMail(fixture)
             }
         }
@@ -125,6 +135,67 @@ enum OddMail {
         <a id="coloured" style="color:#666666" href="https://code.example.com/settings/notifications">unsubscribe</a>.
         </p>
         """
+
+    /// Mail 19: shaped like the newsletter in PILLAR-251. Its viewport asks for the device's width, but one outer box
+    /// is 650 pixels wide, and rules for screens of 525 pixels or more widen the margins.
+    static let responsiveNewsletter = """
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Weekend reads</title>
+        <style>
+        body { margin: 0; background: #e5e5ea; }
+        .column { max-width: 650px; margin: 0 auto; background: #ffffff; }
+        .inset { margin: 0 25px; }
+        .inset h1 { margin: 0; padding: 28px 0 8px; font: bold 30px/30px Helvetica, Arial, sans-serif; }
+        .inset p { margin: 0; padding: 0 0 12px; font: 15px/20px Helvetica, Arial, sans-serif; color: #666666; }
+        .picture { padding-bottom: 75%; margin: 0 0 10px; background: #3b6ea5; }
+        @media only screen and (min-width: 525px) { .inset { margin: 0 75px !important; } }
+        </style></head>
+        <body>
+        <div id="outer" style="box-sizing:border-box;margin:0 auto;max-width:none;width:650px">
+        <div class="column"><div class="inset" id="inset">
+        <h1 id="heading">Good morning from Hollow Lane</h1>
+        <p>Here's what to read this weekend.</p>
+        <div class="picture"></div>
+        <p id="story">The bakery on Elm Street has a new oven, and the garden club has too many tulips.</p>
+        </div></div></div>
+        </body></html>
+        """
+
+    /// Mail 20: shaped like the notification in PILLAR-252, with no HTML part.
+    static let plainWithLinks = """
+        This task waits on your answer:
+
+        HOLLOW-7  Should the map show footpaths?
+        https://tasks.example.com/hollow-lane/HOLLOW-7
+
+        Questions? Write to tasks@example.com.
+        """
+
+    /// Mail 21: long enough that its links are looked for off the main thread (`PlainMailText`).
+    static let longPlain = "All of this week's notes: https://tasks.example.com/hollow-lane/notes\n\n"
+        + String(repeating: "A made-up note from Hollow Lane.\n", count: 600)
+
+    /// A fixture built here with one text/plain part.
+    private static func built(_ fixture: Fixture, plain: String, from: String, date: String) -> [String: Any] {
+        let data = Data(plain.utf8)
+        return [
+            "id": fixture.messageID, "threadId": fixture.threadID, "labelIds": ["INBOX"],
+            "snippet": fixture.note, "sizeEstimate": data.count, "historyId": "2000", "internalDate": date,
+            "payload": [
+                "partId": "", "mimeType": "text/plain", "filename": "",
+                "headers": [
+                    ["name": "From", "value": from],
+                    ["name": "To", "value": "Sam Tester <sam@example.com>"],
+                    ["name": "Subject", "value": "Odd mail: " + fixture.note],
+                    ["name": "Message-ID", "value": "<\(fixture.messageID)@mail.example.com>"],
+                    ["name": "Content-Type", "value": "text/plain; charset=UTF-8"],
+                ],
+                "body": ["size": data.count, "data": base64URL(data)],
+            ] as [String: Any],
+        ]
+    }
 
     /// A fixture built here: `html` as its one HTML part, and with `image`, a `cid:` image part beside it, as
     /// multipart/related. The image's bytes are the fake's logo (`attachment(_:)`).

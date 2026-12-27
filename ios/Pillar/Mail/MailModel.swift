@@ -79,6 +79,8 @@ final class MailModel {
     /// The bytes of stored messages' parts, such as inline images (decision 0053). Emptied with the store.
     let attachments: any AttachmentCaching
     let remoteImageCache: RemoteImageCache?
+    /// The icons of the companies whose verified mail was opened; nil where none are fetched (decision 0106).
+    let domainIcons: DomainIcons?
     /// Sends what compose writes.
     let sender: any MailSender
     /// Compose's one local draft, deleted with the rest of the account's mail.
@@ -87,6 +89,10 @@ final class MailModel {
     let search: SearchModel
     /// Fetches a search result out of the inbox as it opens; nil where the app can't reach Gmail.
     let threadFetcher: (any ThreadFetching)?
+    /// The phone's Contacts, for compose's suggestions once allowed (decision 0105); nil for none.
+    let contacts: (any ContactsProviding)?
+    /// The contacts' photos for the avatars, once Contacts is allowed (decision 0108); nil for none.
+    let contactPhotos: ContactPhotos?
 
     /// The inbox, newest first, as the store last delivered it.
     private(set) var threads: [InboxThread] = []
@@ -96,6 +102,11 @@ final class MailModel {
     /// Whether the store holds a finished sync, so an empty inbox means no mail rather than mail still to come.
     private(set) var hasSynced: Bool
     private(set) var syncsRunning = 0
+    /// A `mailto:` link still to open in compose. It waits here while the sign-in screen, or a sheet that can't close
+    /// yet, is up; `MainView` takes it.
+    private(set) var pendingMailto: MailtoLink?
+    /// How many links have arrived, so the views see each one, the same link tapped again included.
+    private(set) var mailtoArrivals = 0
 
     private var outgoingActivity: [MailStore.OutgoingOutcome] = []
     @ObservationIgnored private var outgoingObservation: AnyDatabaseCancellable?
@@ -108,12 +119,16 @@ final class MailModel {
     init(
         store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching, sender: any MailSender,
         drafts: DraftStore, gmailSearch: (any GmailSearching)? = nil, threadFetcher: (any ThreadFetching)? = nil,
-        remoteImageCache: RemoteImageCache? = nil
+        remoteImageCache: RemoteImageCache? = nil, contacts: (any ContactsProviding)? = nil,
+        domainIcons: DomainIcons? = nil
     ) {
         self.store = store
+        self.contacts = contacts
+        contactPhotos = contacts.map { ContactPhotos(contacts: $0) }
         self.syncer = syncer
         self.attachments = attachments
         self.remoteImageCache = remoteImageCache
+        self.domainIcons = domainIcons
         self.sender = sender
         self.drafts = drafts
         self.threadFetcher = threadFetcher
@@ -138,7 +153,8 @@ final class MailModel {
     /// The model of the thread `route` opens.
     func thread(for route: ThreadRoute) -> ThreadModel {
         ThreadModel(threadID: route.threadID, store: store, attachments: attachments,
-                    fetcher: route.fromSearch ? threadFetcher : nil, verdictFetcher: threadFetcher)
+                    fetcher: route.fromSearch ? threadFetcher : nil, verdictFetcher: threadFetcher,
+                    domainIcons: domainIcons)
     }
 
     #if DEBUG
@@ -268,7 +284,8 @@ final class MailModel {
 
     /// A compose sheet: on the kept draft, or a new mail when `draft` is nil.
     func compose(_ draft: Draft?) -> ComposeModel {
-        opened(ComposeModel(store: store, sender: sender, drafts: drafts, cache: attachments, draft: draft))
+        opened(ComposeModel(
+            store: store, sender: sender, drafts: drafts, cache: attachments, draft: draft, contacts: contacts))
     }
 
     /// A Reply, Reply All or Forward of `item`, filled in by `ReplyRules` from the store alone, so it opens offline.
@@ -277,7 +294,25 @@ final class MailModel {
         let draft = ReplyRules.draft(kind, to: item.message, parts: item.bodyParts, addresses: addresses)
         return opened(ComposeModel(
             store: store, sender: sender, drafts: drafts, cache: attachments, prefilled: draft,
-            pickFrom: { ReplyRules.from(item.message, addresses: $0) }))
+            pickFrom: { ReplyRules.from(item.message, addresses: $0) }, contacts: contacts))
+    }
+
+    /// Takes in a `mailto:` link, over any still waiting.
+    func open(_ link: MailtoLink) {
+        pendingMailto = link
+        mailtoArrivals += 1
+    }
+
+    /// The link waiting, which then waits no more.
+    func takePendingMailto() -> MailtoLink? {
+        defer { pendingMailto = nil }
+        return pendingMailto
+    }
+
+    /// A new mail filled in from a `mailto:` link.
+    func compose(_ link: MailtoLink) -> ComposeModel {
+        opened(ComposeModel(
+            store: store, sender: sender, drafts: drafts, cache: attachments, prefilled: link.draft, contacts: contacts))
     }
 
     private func opened(_ compose: ComposeModel) -> ComposeModel {
@@ -289,6 +324,9 @@ final class MailModel {
     /// with it. Safe to run more than once.
     func eraseAll() async throws {
         openCompose?.close()
+        pendingMailto = nil
+        contactPhotos?.drop()
+        domainIcons?.cancelRequests()
         search.end()
         await syncer.cancel()
         guard !store.isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
@@ -318,6 +356,11 @@ final class MailModel {
             log.error("couldn't remove the remote image files: \(String(describing: error), privacy: .public)")
         }
         do {
+            try await domainIcons?.removeAll()
+        } catch {
+            log.error("couldn't remove the domain icon files: \(String(describing: error), privacy: .public)")
+        }
+        do {
             try await attachments.removeAllFiles()
         } catch {
             log.error("couldn't remove the attachment files: \(String(describing: error), privacy: .public)")
@@ -328,6 +371,7 @@ final class MailModel {
     /// A UI test's scenario switch (`UITestScenarios`): stops any sync and starts over as a launch would, on the
     /// store emptied or, as with `--pillar-keep-store`, as the last scenario left it.
     func startOver(keepingStore: Bool) async {
+        pendingMailto = nil
         search.end()
         await syncer.cancel()
         if !keepingStore {
@@ -439,15 +483,18 @@ final class ThreadModel {
     @ObservationIgnored private let fetcher: (any ThreadFetching)?
     @ObservationIgnored private let verdictFetcher: (any ThreadFetching)?
     @ObservationIgnored private let sharedMailboxes: SharedMailboxDomains?
+    @ObservationIgnored private let domainIcons: DomainIcons?
     @ObservationIgnored private var fetched = false
 
     /// - Parameters:
     ///   - fetcher: given for a thread opened from search results, which `fetchIfOutOfInbox()` fetches.
     ///   - verdictFetcher: given for every thread where the app can reach Gmail, for `fetchMissingVerdicts()`.
     ///   - sharedMailboxes: the domains never recorded as a company's. With no list, none is recorded.
+    ///   - domainIcons: asks each recorded domain for its icon, once.
     init(
         threadID: String, store: MailStore, attachments: any AttachmentCaching, fetcher: (any ThreadFetching)? = nil,
-        verdictFetcher: (any ThreadFetching)? = nil, sharedMailboxes: SharedMailboxDomains? = SharedMailboxDomains.bundled
+        verdictFetcher: (any ThreadFetching)? = nil, sharedMailboxes: SharedMailboxDomains? = SharedMailboxDomains.bundled,
+        domainIcons: DomainIcons? = nil
     ) {
         self.threadID = threadID
         self.attachments = attachments
@@ -455,6 +502,7 @@ final class ThreadModel {
         self.fetcher = fetcher
         self.verdictFetcher = verdictFetcher
         self.sharedMailboxes = sharedMailboxes
+        self.domainIcons = domainIcons
         opener = AttachmentOpener(cache: attachments)
         observation = MailStore.threadMessages(id: threadID).start(
             in: store.reader, scheduling: .immediate,
@@ -521,15 +569,17 @@ final class ThreadModel {
         messages.filter { $0.message.dmarcVerdict == .pass }.map(\.id)
     }
 
-    /// Records the company domains of `messageIDs`, which the thread view has on screen, as opened (decision 0099).
+    /// Records the company domains of `messageIDs`, which the thread view has on screen, as opened (decision 0099), and
+    /// has each asked for its icon if it still has to be. Nothing else in the app starts such a request (decision 0106).
     func recordOpenedDomains(of messageIDs: [String]) async {
         guard !messageIDs.isEmpty, let sharedMailboxes else { return }
         let store = store
         do {
             // Off the main actor: a sync may hold the store's writer.
-            try await Task.detached(priority: .userInitiated) {
+            let domains = try await Task.detached(priority: .userInitiated) {
                 try store.recordOpenedDomains(messageIDs: messageIDs, at: .now, isShared: sharedMailboxes.contains)
             }.value
+            domainIcons?.opened(domains)
         } catch {
             Logger(subsystem: "dev.kylejs.pillar", category: "mail")
                 .error("couldn't record opened domains: \(MailModel.diagnostic(for: error), privacy: .public)")

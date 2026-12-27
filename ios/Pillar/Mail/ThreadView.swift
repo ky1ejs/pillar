@@ -53,6 +53,7 @@ struct ThreadView: View {
     @State private var snoozePickerCoversMail = false
     @Environment(\.threadTriage) private var triage
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.mailtoArrivals) private var mailtoArrivals
     @State private var archiving = false
     @State private var archiveFailed = false
     @Environment(\.mailIsCovered) private var coveredFromAbove
@@ -170,23 +171,29 @@ struct ThreadView: View {
                 .redactedMail()
                 .onSheetCovering { previewCoversMail = $0 }
         }
+        .onChange(of: mailtoArrivals) {
+            snoozePicker = nil
+            model.opener.preview = nil
+        }
         .onChange(of: model.opener.preview) { if model.opener.preview == nil { previewCoversMail = false } }
     }
 }
 
-/// One message of a thread.
-struct MessageView: View {
-    let item: ThreadMessage
-    /// Where the message's inline images come from.
-    let attachments: any AttachmentCaching
-    /// Opens the message's attachments.
-    let opener: AttachmentOpener
-    /// Opens a Reply, Reply All or Forward of the message; nil shows no actions.
-    var remoteImageCache: RemoteImageCache?
-    var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
+/// A message's header: its sender's name, date, address and To and Cc lines, with the sender's avatar at the leading
+/// edge, beside them.
+struct MessageHeader: View {
+    let message: Message
 
     var body: some View {
-        let message = item.message
+        HStack(alignment: .top, spacing: 12) {
+            AvatarView(sender: message.headers.from, verdict: message.dmarcVerdict)
+                .frame(width: AvatarView.size, height: AvatarView.size)
+            lines
+        }
+    }
+
+    /// The header's text, beside the avatar.
+    var lines: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(message.headers.from.displayName).font(.headline)
@@ -208,6 +215,54 @@ struct MessageView: View {
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A mail's body as plain text, selectable, with its web links tappable. A view of its own, so the links are looked
+/// for again only when the text changes, not each time the thread is drawn. A long text shows at once and gets its
+/// links when they are found, off the main thread: 1 MB takes about a second.
+struct PlainMailText: View {
+    let text: String
+    /// The long text last looked through, and it with its links.
+    @State private var found: (text: String, linked: AttributedString)?
+
+    /// The longest text, in UTF-8 bytes, whose links are looked for as it is drawn.
+    private static let short = 10_000
+
+    var body: some View {
+        Text(shown)
+            .textSelection(.enabled)
+            .task(id: text) {
+                guard text.utf8.count > Self.short, found?.text != text else { return }
+                let text = text
+                let linked = await Task.detached { MessageText.linked(text) }.value
+                if !Task.isCancelled { found = (text, linked) }
+            }
+    }
+
+    private var shown: AttributedString {
+        if text.utf8.count <= Self.short { return MessageText.linked(text) }
+        if let found, found.text == text { return found.linked }
+        return AttributedString(text)
+    }
+}
+
+/// One message of a thread.
+struct MessageView: View {
+    let item: ThreadMessage
+    /// Where the message's inline images come from.
+    let attachments: any AttachmentCaching
+    /// Opens the message's attachments.
+    let opener: AttachmentOpener
+    /// Opens a Reply, Reply All or Forward of the message; nil shows no actions.
+    var remoteImageCache: RemoteImageCache?
+    var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
+
+    var body: some View {
+        let message = item.message
+        VStack(alignment: .leading, spacing: 6) {
+            MessageHeader(message: message)
             let content = MessageContent(item)
             switch content.body {
             case .html(let html):
@@ -221,8 +276,7 @@ struct MessageView: View {
                     footer(content)
                 }
             case .plain(let text):
-                Text(text)
-                    .textSelection(.enabled)
+                PlainMailText(text: text)
                     .padding(.top, 4)
                     .accessibilityIdentifier(ThreadView.ID.body(message.id))
                 footer(content)

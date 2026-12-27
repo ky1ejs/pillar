@@ -20,8 +20,16 @@ public struct RecipientSuggestion: Sendable, Hashable {
 /// A match is a prefix, ignoring case, of the address, of the domain after its `@`, or of a word of a name the
 /// address was given; text with an `@` matches addresses only. Text of several words matches a name whose words
 /// start with each of them. Each address is one result, with the newest non-empty name stored mail gave it, so two
-/// people with one name and two addresses are two results. Results come newest mail first: by the newest stored
-/// message that names the address, in any role. PILLAR-206 ranks them by who was emailed instead.
+/// people with one name and two addresses are two results.
+///
+/// Results are ranked by who was emailed (PILLAR-206, decision 0103). An address the account emailed, in the To or
+/// Cc of a message with Gmail's `SENT` label or from a sendable address (the primary address or an accepted alias,
+/// `MailStore.fetchSendableAddresses`'s rule, compared without case), comes before every address it never emailed.
+/// Among emailed addresses, more sent messages rank higher, and for equal counts the newer send. Among the rest, the
+/// newer stored mail naming the address in any role ranks higher. Ties left after that go by address, so the order is
+/// the same on every call for the same store. The counts come from the ranking's one row per address, which
+/// triggers keep in step with the index, the message's labels and the send-as list (`RecipientIndex`, "Ranking").
+/// Until the ranking of rows stored before it is filled after launch, the lookup answers from what is ranked so far.
 enum RecipientLookup {
     static func suggestions(matching text: String, limit: Int, _ db: Database) throws -> [RecipientSuggestion] {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -31,30 +39,38 @@ enum RecipientLookup {
         var arguments: [String: (any DatabaseValueConvertible)?] = [
             "low": typed, "high": typed + "\u{10FFFF}", "limit": limit,
         ]
+        // The matches and the ranking read the ranking's one row per address (`RecipientIndex.personTable`), not the
+        // index's rows, so a text that thousands of addresses match ranks thousands of rows, not every row naming
+        // them.
         var hits = """
-            SELECT address FROM \(RecipientIndex.table) WHERE address >= :low AND address < :high
-            UNION SELECT address FROM \(RecipientIndex.table) WHERE domain >= :low AND domain < :high
+            SELECT address FROM \(RecipientIndex.personTable) WHERE address >= :low AND address < :high
+            UNION SELECT address FROM \(RecipientIndex.personTable) WHERE domain >= :low AND domain < :high
             """
         // Text with an `@` is the start of an address, so it isn't matched against names: "may@" is May's address,
         // not every May.
         if !typed.contains("@"), let names = namePrefixQuery(typed) {
             hits += """
 
-                UNION SELECT r.address FROM \(RecipientIndex.nameTable) n
-                JOIN \(RecipientIndex.table) r ON r.rowid = n.rowid
-                WHERE \(RecipientIndex.nameTable) MATCH :names
+                UNION SELECT n.address FROM \(RecipientIndex.personNameIndex) f
+                JOIN \(RecipientIndex.personNameTable) n ON n.id = f.rowid
+                WHERE \(RecipientIndex.personNameIndex) MATCH :names
                 """
             arguments["names"] = names
         }
+        // Only the rows kept look up their name, the newest non-empty one, through the index's rows.
         return try Row.fetchAll(db, sql: """
-            WITH hit(address) AS (\(hits))
-            SELECT h.address,
-              (SELECT x.name FROM \(RecipientIndex.table) x WHERE x.address = h.address AND x.name <> ''
-               ORDER BY x.internalDate DESC, x.rowid DESC LIMIT 1) AS name,
-              (SELECT max(x.internalDate) FROM \(RecipientIndex.table) x WHERE x.address = h.address) AS latest
-            FROM hit h
-            ORDER BY latest DESC, h.address
-            LIMIT :limit
+            WITH hit(address) AS (\(hits)),
+            ranked AS (
+              SELECT p.address, p.sentCount, p.lastSent, p.lastSeen
+              FROM hit h JOIN \(RecipientIndex.personTable) p ON p.address = h.address
+              ORDER BY p.sentCount DESC, p.lastSent DESC, p.lastSeen DESC, p.address
+              LIMIT :limit
+            )
+            SELECT k.address,
+              (SELECT x.name FROM \(RecipientIndex.table) x WHERE x.address = k.address AND x.name <> ''
+               ORDER BY x.internalDate DESC, x.rowid DESC LIMIT 1) AS name
+            FROM ranked k
+            ORDER BY k.sentCount DESC, k.lastSent DESC, k.lastSeen DESC, k.address
             """, arguments: StatementArguments(arguments)).map { row in
             RecipientSuggestion(name: row["name"] ?? "", address: row["address"])
         }
@@ -71,7 +87,8 @@ enum RecipientLookup {
 }
 
 extension MailStore {
-    /// The people in stored mail matching `text`, at most `limit`, newest mail first (`RecipientLookup`). Reads the
+    /// The people in stored mail matching `text`, at most `limit`, the people the account emailed first
+    /// (`RecipientLookup`). Reads the
     /// local store only, on the store's reader rather than the caller's thread.
     public func recipientSuggestions(matching text: String, limit: Int = 8) async throws -> [RecipientSuggestion] {
         try await reader.read { db in try RecipientLookup.suggestions(matching: text, limit: limit, db) }

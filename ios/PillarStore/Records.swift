@@ -122,7 +122,7 @@ extension InboxThread: FetchableRecord {
         subject = row["subject"]
         snippet = row["snippet"]
         senderNames = ThreadSummary.splitSenderNames(row["senderNames"])
-        avatarSender = Self.avatarSender(column: row["avatarSender"])
+        (avatarSender, avatarVerdict) = Self.avatarSender(column: row["avatarSender"])
         lastMessageDate = Date(millisecondsSince1970: row["lastMessageDate"])
         messageCount = row["messageCount"]
         let ids: String = row["visibleMessageIDs"]
@@ -140,13 +140,17 @@ extension InboxThread: FetchableRecord {
         """
     }
 
-    /// The thread's avatar sender, as an address, `ThreadSummary.separator` and a name: the sender of the newest
-    /// message the thread shows that the account didn't send, or of the newest it shows when the account sent them
-    /// all. Read with the row, so it follows the messages, their labels and the send-as list with no write of its
-    /// own (decision 0098). As in decision 0093, the account sent a message that has the `SENT` label or is from a
-    /// sendable address (`MailStore.fetchSendableAddresses`'s rule).
+    /// The thread's avatar sender, as its message's DMARC verdict, the address's bytes in hex and the name, with
+    /// `ThreadSummary.separator` between them. The address is in hex because its sender chose every byte of it: one
+    /// that held the separator would otherwise be cut there, and the row would show another domain than the one the
+    /// verdict is for.
     ///
-    /// The address and name come from the row `max` picks, which SQLite defines for a query whose one `min` or
+    /// It is the sender of the newest message the thread shows that the account didn't send, or of the newest it shows
+    /// when the account sent them all. Read with the row, so it follows the messages, their labels and the send-as list
+    /// with no write of its own (decision 0098). As in decision 0093, the account sent a message that has the `SENT`
+    /// label or is from a sendable address (`MailStore.fetchSendableAddresses`'s rule).
+    ///
+    /// The verdict, address and name come from the row `max` picks, which SQLite defines for a query whose one `min` or
     /// `max` is that one. Its key puts mail from others above the account's own, then orders by date and id as
     /// the summary does. So each thread's messages are read once, by the index on `message(threadId)`, where
     /// `ORDER BY` would sort them for every row. The label ids and the status are this module's constants, so
@@ -161,7 +165,7 @@ extension InboxThread: FetchableRecord {
                       SELECT lower(address) FROM \(Schema.Table.sendAs)
                       WHERE isPrimary = 1 OR verificationStatus = '\(SendAsAddress.acceptedStatus)'),
                     shown.internalDate, shown.id)) IS NULL,
-                '', shown.fromAddress || char(31) || shown.fromName)
+                '', ifnull(shown.dmarcVerdict, '') || char(31) || hex(shown.fromAddress) || char(31) || shown.fromName)
          FROM \(Schema.Table.message) shown
          WHERE shown.threadId = \(thread).id
            AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) hidden
@@ -169,10 +173,29 @@ extension InboxThread: FetchableRecord {
         """
     }
 
-    /// The address and name `avatarSenderSQL` joined, both empty for a thread that shows no message.
-    private static func avatarSender(column: String) -> EmailAddress {
-        let parts = column.split(separator: ThreadSummary.separator, maxSplits: 1, omittingEmptySubsequences: false)
-        return EmailAddress(name: parts.count > 1 ? String(parts[1]) : "", address: String(parts[0]))
+    /// What `avatarSenderSQL` joined: an empty sender and no verdict for a thread that shows no message.
+    private static func avatarSender(column: String) -> (sender: EmailAddress, verdict: DMARCVerdict) {
+        let parts = column.split(separator: ThreadSummary.separator, maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return (EmailAddress(address: ""), .unknown) }
+        return (EmailAddress(name: String(parts[2]), address: text(hex: parts[1])),
+                DMARCVerdict(rawValue: String(parts[0])) ?? .unknown)
+    }
+
+    /// The text whose UTF-8 bytes SQLite's `hex` wrote as `hex`.
+    private static func text(hex: Substring) -> String {
+        func value(_ digit: UInt8) -> UInt8 { digit <= UInt8(ascii: "9") ? digit - 48 : digit - 55 }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(hex.utf8.count / 2)
+        var high: UInt8?
+        for digit in hex.utf8 {
+            if let first = high {
+                bytes.append(value(first) << 4 | value(digit))
+                high = nil
+            } else {
+                high = digit
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// Reads the scope in the same database snapshot as the summary. Bind the hidden label IDs.

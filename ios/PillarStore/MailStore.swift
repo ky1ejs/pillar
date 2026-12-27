@@ -234,6 +234,8 @@ public final class MailStore: Sendable {
     /// gives.
     public func fillRecipientIndex() async throws {
         try await Task.detached(priority: .userInitiated) { [self] in
+            // The ranking of the rows stored before it (decision 0103) first, in one transaction.
+            try await writer.write { db in try RecipientIndex.rebuildRankingIfOwed(db) }
             while try await !writer.write({ db in
                 try RecipientIndex.fillNextBatch(limit: Self.recipientFillBatchSize, db)
             }) {}
@@ -324,6 +326,8 @@ public final class MailStore: Sendable {
     /// transaction. Pass only a complete, successful listing: an address it lacks is gone from the account.
     public func replaceSendAs(_ addresses: [SendAsAddress]) throws {
         try writer.write { db in
+            let sendable = { Set(try Self.fetchSendableAddresses(db).map { $0.address.lowercased() }) }
+            let before = try sendable()
             try db.execute(sql: "DELETE FROM \(Schema.Table.sendAs)")
             for (position, entry) in addresses.enumerated() {
                 try db.execute(sql: """
@@ -336,6 +340,9 @@ public final class MailStore: Sendable {
                         entry.verificationStatus, position,
                     ])
             }
+            // Which mail counts as sent depends on the sendable addresses: rank the recipients again when they
+            // change (decision 0103).
+            if try sendable() != before { try RecipientIndex.resyncSends(db) }
         }
     }
 
@@ -1020,7 +1027,12 @@ public final class MailStore: Sendable {
     ///
     /// The account sent a message that has the `SENT` label or is from an address it may send from, as
     /// `RecipientIndex` decides it.
-    public func recordOpenedDomains(messageIDs: [String], at date: Date, isShared: (String) -> Bool) throws {
+    ///
+    /// Returns the domains that count, whether or not an earlier open had recorded them.
+    @discardableResult
+    public func recordOpenedDomains(
+        messageIDs: [String], at date: Date, isShared: (String) -> Bool
+    ) throws -> Set<String> {
         try writer.write { db in
             let senders = try String.fetchAll(db, sql: """
                 SELECT m.fromAddress FROM \(Schema.Table.message) m
@@ -1032,12 +1044,89 @@ public final class MailStore: Sendable {
                     + StatementArguments([DMARCVerdict.pass.rawValue, Label.sentID])
                     + StatementArguments(ThreadSummary.hiddenLabelIDs))
             let own = Set(try Self.fetchSendableAddresses(db).map { $0.address.lowercased() })
+            var domains = Set<String>()
             for sender in senders where !own.contains(sender.lowercased()) {
                 guard let domain = EmailAddress(address: sender).domain, !isShared(domain) else { continue }
                 try db.execute(sql: """
                     INSERT INTO \(Schema.Table.openedDomain) (domain, openedAt) VALUES (?, ?) ON CONFLICT DO NOTHING
                     """, arguments: [domain, date.millisecondsSince1970])
+                domains.insert(domain)
             }
+            return domains
+        }
+    }
+
+    /// The least time between two requests to one host for its icon, and between two walks up from one domain, when the
+    /// first got no answer (decisions 0106 and 0109).
+    private static let iconRetryInterval: TimeInterval = 24 * 60 * 60
+
+    /// Whether a walk up from the opened `domain` may look for its icon at `date`. If so, notes it, so no other open
+    /// starts one too, and none does within a day. Once `recordIconResult` keeps what a walk found, none ever does.
+    /// False for a domain not recorded as opened, as every one is after sign-out, and in the memory store that stands
+    /// in for one that couldn't be opened, since that forgets the answer at the next launch.
+    public func claimIconRequest(domain: String, at date: Date) throws -> Bool {
+        guard !isUnavailableFallback else { return false }
+        return try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.openedDomain) SET iconAskedAt = ?
+                WHERE domain = ? AND iconResult IS NULL AND (iconAskedAt IS NULL OR iconAskedAt <= ?)
+                """, arguments: [
+                    date.millisecondsSince1970, domain,
+                    date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970,
+                ])
+            return db.changesCount == 1
+        }
+    }
+
+    /// Whether the walk from `domain` claimed at `date` may ask `host` for its icon. If so, notes that it is being
+    /// asked, so no other walk asks it too, and none does within a day of a request that got no answer.
+    public func claimIconHost(_ host: String, forWalkFrom domain: String, claimedAt date: Date) throws -> IconHostClaim {
+        try writer.write { db in
+            let asked = try Row.fetchOne(
+                db, sql: "SELECT askedAt, result FROM \(Schema.Table.iconHost) WHERE host = ?", arguments: [host])
+            if let asked {
+                if let result = (asked["result"] as String?).flatMap(DomainIconResult.init) { return .answered(result) }
+                let dayBefore = date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970
+                if asked["askedAt"] as Int64 > dayBefore { return .refused }
+            }
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO \(Schema.Table.iconHost) (host, askedAt)
+                SELECT ?, iconAskedAt FROM \(Schema.Table.openedDomain) WHERE domain = ? AND iconAskedAt = ?
+                """, arguments: [host, domain, date.millisecondsSince1970])
+            return db.changesCount == 1 ? .claimed : .refused
+        }
+    }
+
+    /// Keeps what `host` answered to the request claimed at `claimedAt`, for every domain at or below it. Does nothing
+    /// when that claim is gone, as it is after sign-out.
+    public func recordIconAnswer(_ result: DomainIconResult, host: String, claimedAt: Date) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.iconHost) SET result = ? WHERE host = ? AND askedAt = ?
+                """, arguments: [result.rawValue, host, claimedAt.millisecondsSince1970])
+        }
+    }
+
+    /// Keeps what the walk from `domain` claimed at `claimedAt` found: with an icon, the `host` that gave it, or the
+    /// domain's own if none is named. Does nothing when that claim is gone, as it is after sign-out, even if the next
+    /// account has opened mail from the same domain.
+    public func recordIconResult(
+        _ result: DomainIconResult, domain: String, host: String? = nil, claimedAt: Date
+    ) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.openedDomain) SET iconResult = ?, iconHost = ? WHERE domain = ? AND iconAskedAt = ?
+                """, arguments: [
+                    result.rawValue, result == .icon ? host ?? domain : nil, domain, claimedAt.millisecondsSince1970,
+                ])
+        }
+    }
+
+    /// The host whose icon stands for `domain`: the one a walk up from it ended at. Nil if there is none, or not yet.
+    public func iconHost(for domain: String) throws -> String? {
+        try reader.read { db in
+            try String.fetchOne(
+                db, sql: "SELECT iconHost FROM \(Schema.Table.openedDomain) WHERE domain = ?", arguments: [domain])
         }
     }
 
@@ -1047,12 +1136,14 @@ public final class MailStore: Sendable {
         try writer.write { db in
             defer { mailWrites.withLock { $0 += 1 } }
             outgoingSession.withLock { $0 += 1 }
-            // Messages cascade to their labels, body parts and recipient index rows.
+            // Messages cascade to their labels, body parts and recipient index rows. The ranking goes first, so its
+            // triggers have nothing to change per row.
+            try RecipientIndex.eraseRanking(db)
             for table in [
                 Schema.Table.message, Schema.Table.thread, Schema.Table.label, Schema.Table.syncState,
                 Schema.Table.sendAs,
                 Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox, Schema.Table.outgoingSend,
-                Schema.Table.snooze, Schema.Table.openedDomain,
+                Schema.Table.snooze, Schema.Table.openedDomain, Schema.Table.iconHost,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }

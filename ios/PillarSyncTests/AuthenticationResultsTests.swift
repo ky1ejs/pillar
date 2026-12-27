@@ -147,7 +147,11 @@ struct MissingVerdictTests {
         gmail.setAuthenticationResults(["mx.google.com; dmarc=fail header.from=gazette.example.com", Self.pass], of: "m2")
         let url = folder.appending(path: "Mail.sqlite")
         let store = try MailStore(url: url)
-        try await SyncEngine(client: gmail.client(), store: store).sync()
+        let engine = SyncEngine(client: gmail.client(), store: store)
+        try await engine.sync()
+        // The sync leaves the send-as refresh running, and it writes the store. Wait for it to end: the queue below
+        // sets no busy timeout, so it would fail with "database is locked" if the refresh were writing.
+        await engine.sendAsRefreshEnded()
         #expect(try verdicts(store) == ["m1": "pass", "m2": "notPass", "m3": "unknown", "m4": "unknown", "other": "unknown"])
         let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
         try await queue.write { try $0.execute(sql: "UPDATE message SET dmarcVerdict = NULL") }

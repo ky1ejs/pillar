@@ -56,6 +56,35 @@ final class InboxTests: XCTestCase {
         screenshot(app, "thread")
     }
 
+    /// PILLAR-252: a web address in a plain text mail is a link, and a tap on it leaves for the browser.
+    @MainActor
+    func testALinkInAPlainTextMailOpensTheBrowser() {
+        let app = start(auth: "signed-in", gmail: "odd-mail")
+        let row = element(app, "inbox-row-t-odd-20")
+        XCTAssertTrue(row.appears(within: 15), "The plain text mail didn't reach the inbox")
+        row.tap()
+        let link = app.links["https://tasks.example.com/hollow-lane/HOLLOW-7"]
+        XCTAssertTrue(link.appears(within: 10), "The address isn't a link: \(app.debugDescription)")
+        screenshot(app, "plain-text-link")
+        link.tap()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15), "The link didn't open the browser")
+        safari.terminate()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+    }
+
+    /// A long plain text mail gets its links too, which are looked for off the main thread.
+    @MainActor
+    func testALongPlainTextMailHasItsLinks() {
+        let app = start(auth: "signed-in", gmail: "odd-mail")
+        let row = element(app, "inbox-row-t-odd-21")
+        XCTAssertTrue(row.appears(within: 15), "The long plain text mail didn't reach the inbox")
+        row.tap()
+        let link = app.links["https://tasks.example.com/hollow-lane/notes"]
+        XCTAssertTrue(link.appears(within: 10), "The address isn't a link")
+    }
+
     @MainActor
     func testArchiveFromThreadDetail() {
         let app = start(auth: "signed-in", gmail: "fixture")
@@ -133,15 +162,22 @@ final class InboxTests: XCTestCase {
             let row = element(app, "inbox-row-\(id)")
             XCTAssertTrue(row.exists, "A previous swipe removed \(id)")
             let target = try swipeTarget(for: row, in: app)
-            // Travel 36% of the row, which is over the new threshold and under the old one.
-            let start = target.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.32 : 0.68, dy: 0.5))
-            let end = target.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.68 : 0.32, dy: 0.5))
-            start.press(forDuration: 0, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+            // 31% exceeds the normal threshold. The same 28% drag only commits at fast speed.
+            let isFast = id == "t-alias" || id == "t-garden"
+            let left: CGFloat = isFast ? 0.36 : 0.345
+            let start = target.coordinate(withNormalizedOffset: CGVector(dx: right ? left : 1 - left, dy: 0.5))
+            let end = target.coordinate(withNormalizedOffset: CGVector(dx: right ? 1 - left : left, dy: 0.5))
+            if isFast {
+                start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+                XCTAssertTrue(row.exists, "Slow 28% swipe removed \(id)")
+                XCTAssertFalse(element(app, "thread-\(id)").exists)
+                screenshot(app, "inbox-short-slow-\(right ? "archive" : "trash")")
+            }
+            start.press(forDuration: 0, thenDragTo: end, withVelocity: isFast ? .fast : .slow,
+                        thenHoldForDuration: isFast ? 0.25 : 0)
             XCTAssertTrue(row.disappears(within: 5), "First swipe did not remove \(id)")
             XCTAssertFalse(element(app, "thread-\(id)").exists, "The swipe opened \(id)")
-            if id == "t-lunch" || id == "t-news" {
-                screenshot(app, right ? "inbox-after-right-swipe-archive" : "inbox-after-left-swipe-trash")
-            }
+            screenshot(app, "inbox-\(isFast ? "fast" : "slow")-\(right ? "archive" : "trash")")
         }
     }
 
@@ -227,8 +263,8 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
         let row = element(app, "inbox-row-t-lunch")
         let target = try swipeTarget(for: row, in: app)
-        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
-        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.5))
+        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.5))
 
         for velocity in [XCUIGestureVelocity.slow, .fast] {
             left.press(forDuration: 0, thenDragTo: right, withVelocity: velocity, thenHoldForDuration: 0)
@@ -268,8 +304,8 @@ final class InboxTests: XCTestCase {
 
         assertRequests([])
         let target = try swipeTarget(for: lunch, in: app)
-        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
-        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        let left = target.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.5))
+        let right = target.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.5))
         left.press(forDuration: 0, thenDragTo: right, withVelocity: .slow, thenHoldForDuration: 0)
         right.press(forDuration: 0, thenDragTo: left, withVelocity: .slow, thenHoldForDuration: 0)
         XCTAssertTrue(lunch.exists)
@@ -323,7 +359,7 @@ final class InboxTests: XCTestCase {
         let bounds = target.frame
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let start = origin.withOffset(CGVector(dx: bounds.minX + bounds.width * 0.3, dy: bounds.midY))
-        let drift = start.withOffset(CGVector(dx: bounds.width * 0.32, dy: -bounds.width * 0.145))
+        let drift = start.withOffset(CGVector(dx: bounds.width * 0.28, dy: -bounds.width * 0.196))
         let top = row.frame.minY
         start.press(forDuration: 0, thenDragTo: drift, withVelocity: .slow, thenHoldForDuration: 0.15)
         XCTAssertTrue(row.exists, "The short swipe should cancel on release")
@@ -346,6 +382,49 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(eventually(within: 5) { !row.exists || row.frame.minY < top - 20 },
                       "A vertical-first drag should scroll after the cancelled swipe")
         screenshot(app, "inbox-after-vertical-scroll")
+    }
+
+    @MainActor
+    func testDiagonalSwipesInEitherDirection() throws {
+        SharedApp.endLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--pillar-fake-auth=signed-in", "--pillar-fake-service=ok", "--pillar-fake-gmail=scrolling",
+            "--pillar-test-scroll-pan",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let list = element(app, "root-view")
+        let first = element(app, "inbox-row-t-scroll-1")
+        XCTAssertTrue(first.appears(within: 15))
+        XCTAssertTrue(element(app, "splash-view").disappears(within: 10))
+
+        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
+        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        lower.press(forDuration: 0, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.4)
+        XCTAssertTrue(eventually(within: 5) { !first.exists || first.frame.maxY < list.frame.minY })
+
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'inbox-row-t-scroll-'"))
+        for (horizontal, vertical): (CGFloat, CGFloat) in [(1, -1), (-1, -1), (1, 1), (-1, 1)] {
+            let center = list.frame.midY
+            let visibleRow = try XCTUnwrap(rows.allElementsBoundByIndex.first { abs($0.frame.midY - center) < 40 })
+            let row = element(app, visibleRow.identifier)
+            let bounds = try swipeTarget(for: row, in: app).frame
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: bounds.midX - horizontal * bounds.width / 4, dy: bounds.midY))
+            let end = start.withOffset(
+                CGVector(dx: horizontal * bounds.width * 0.44, dy: vertical * bounds.width * 0.3692))
+            start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+            let trace = try XCTUnwrap((list.value as? String)?.components(separatedBy: ";scroll-pan=").dropFirst().last,
+                                      "The diagonal drag never claimed the list pan")
+            let fields = trace.split(separator: ",")
+            XCTAssertEqual(fields.count, 3, trace)
+            XCTAssertGreaterThan(try XCTUnwrap(Int(fields[0])), 1, "The row lost the touch after pausing the pan")
+            XCTAssertEqual(try XCTUnwrap(Int(fields[1])), 0, "The list pan remained enabled")
+            XCTAssertLessThanOrEqual(try XCTUnwrap(Double(fields[2])), 1, "The list moved while the swipe was locked")
+            XCTAssertTrue(row.disappears(within: 5), "The diagonal swipe did not remove its row")
+        }
+        screenshot(app, "inbox-after-diagonal-swipes")
     }
 
     @MainActor
