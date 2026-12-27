@@ -104,4 +104,28 @@ CI=true GITHUB_EVENT_NAME=pull_request expect "a pull request on a shallow check
 cd "$tmp/covered"
 CI=true GITHUB_EVENT_NAME=pull_request expect "a covered pull request on a shallow checkout passes" 0 "(compose) is covered"
 
+# A pull request cut before a listed view existed: the base has the view, the branch (cut earlier) doesn't, and the
+# merge commit CI checks out does. The check looks for the listed files there.
+UITESTS=ios/PillarUITests/ReadmeScreenshotTests.swift
+ci_from() { # name of the clone, the base branch; the pull request is the branch `change`
+  git checkout -q -B merge "$2"
+  git merge -q --no-ff -m merge change
+  git clone -q --depth 1 --branch merge "file://$repo" "$tmp/$1"
+}
+cd "$repo"
+git checkout -q -B early "$BASE"; git rm -q "$UITESTS"; git commit -q -m "before the view existed"
+EARLY=$(git rev-parse HEAD)
+git checkout -q -B main-later "$EARLY"; git checkout -q "$BASE" -- "$UITESTS"; git commit -q -m "add the view"
+git checkout -q -B change "$EARLY"; commit "service" service/main.go
+ci_from older main-later
+cd "$tmp/older"
+CI=true GITHUB_EVENT_NAME=pull_request expect "a pull request cut before a listed view existed passes" 0 "no view the README shows changed"
+
+# A pull request that removes a listed view, without changing VIEWS, still fails.
+cd "$repo"
+git checkout -q -B change "$BASE"; git rm -q "$COMPOSE"; git commit -q -m "remove compose"
+ci_from removed "$BASE"
+cd "$tmp/removed"
+CI=true GITHUB_EVENT_NAME=pull_request expect "a pull request that removes a listed view fails" 1 "$COMPOSE is in VIEWS"
+
 [ "$FAILURES" = 0 ] || { echo "$FAILURES check-readme-screenshots test(s) failed" >&2; exit 1; }

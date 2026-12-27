@@ -41,7 +41,7 @@ say() { echo "check-readme-screenshots: $*"; }
 stop() { say "$*" >&2; exit 2; }
 
 if [ $# -eq 2 ]; then
-  base=$1 head=$2
+  base=$1 head=$2 tree=$2
 elif [ $# -ne 0 ]; then
   echo "usage: scripts/check-readme-screenshots [BASE HEAD]" >&2
   exit 2
@@ -51,19 +51,20 @@ elif [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
       stop "couldn't fetch the pull request's history"
   fi
   # HEAD is the pull request's merge commit: the base's tip, then the pull request's.
-  base='HEAD^1' head='HEAD^2'
+  # The listed files are looked for in the merge commit itself, so a branch cut before one existed still passes.
+  base='HEAD^1' head='HEAD^2' tree=HEAD
 elif [ -n "${CI:-}" ]; then
   say "not a pull request; nothing to check."
   exit 0
 else
-  base=origin/main head=HEAD
+  base=origin/main head=HEAD tree=HEAD
   if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
     say "skipped: no origin/main in this clone."
     exit 0
   fi
 fi
 
-for commit in "$base" "$head"; do
+for commit in "$base" "$head" "$tree"; do
   git rev-parse --verify --quiet "$commit^{commit}" >/dev/null || stop "$commit is not a commit in this clone"
 done
 merge_base=$(git merge-base "$base" "$head") || stop "$base and $head have no common ancestor"
@@ -72,7 +73,7 @@ range="$merge_base..$head"
 # A path that no longer exists would never match again, and the check would pass everything.
 missing=0
 for view in "${VIEWS[@]}"; do
-  if ! git cat-file -e "$head:$view" 2>/dev/null; then
+  if ! git cat-file -e "$tree:$view" 2>/dev/null; then
     say "FAIL: $view is in VIEWS in scripts/check-readme-screenshots but not in the repo. Point it at the view's new path." >&2
     missing=1
   fi
