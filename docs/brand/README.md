@@ -16,7 +16,7 @@ Rendered from the catalogue's assets, not captured on a device.
 
 ## Mark
 
-The flat-capped pillar box, in 120 × 200 units. `PillarMarkDrawing` (in `ios/Modules/Sources/PillarUI/PillarMark.swift`) draws it, and the launch images `LaunchMark.svg` and `LaunchMark-Dark.svg` hold the same shapes. Change them together, or the splash jumps as it takes over from the launch screen. `BrandAssetsTests` checks that the launch image's size matches the splash's layout.
+The flat-capped pillar box, in 120 × 200 units. `PillarMarkDrawing` (in `ios/Modules/Sources/PillarUI/PillarMark.swift`) draws it, and the launch images `LaunchMark.svg` and `LaunchMark-Dark.svg` hold the same shapes. Change them together, or the splash jumps as it takes over from the launch screen. `SplashLayoutTests` checks that the launch image's size matches the splash's layout.
 
 ## Wordmark
 

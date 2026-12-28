@@ -6,7 +6,7 @@ import SwiftUI
 public struct SplashView: View {
     static let markHeight: CGFloat = 96
     static let gap: CGFloat = 20
-    public static let accessibilityIdentifier = "splash-view"
+    static let accessibilityIdentifier = "splash-view"
 
     /// When the letter loop started; `RootView` times the splash's exit by the same moment.
     var start = Date.now

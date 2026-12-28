@@ -10,6 +10,11 @@ struct SplashLayoutTests {
     private static let ios = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
+    /// The UI tests find the splash by this identifier, written out in them, so changing it breaks them.
+    @Test func theSplashHasTheIdentifierTheUITestsLookFor() {
+        #expect(SplashView.accessibilityIdentifier == "splash-view")
+    }
+
     /// The width and height an SVG file's root element declares.
     private func size(of path: String) throws -> CGSize {
         let svg = try String(contentsOf: Self.ios.appending(path: path), encoding: .utf8)

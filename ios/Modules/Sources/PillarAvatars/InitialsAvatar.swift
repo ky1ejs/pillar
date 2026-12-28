@@ -1,4 +1,5 @@
 import PillarStore
+import PillarUI
 import SwiftUI
 
 /// What stands for a sender with no picture: initials from the name, on a colour picked by the address.
@@ -47,8 +48,8 @@ struct InitialsAvatar: Equatable {
 
     // MARK: Colour
 
-    /// The initials' colour, in both appearances: the brand's letter colour (`Brand.letter` in the app).
-    static let foreground = Color(hex: 0xF6F1E7)
+    /// The initials' colour, in both appearances: the brand's letter colour.
+    static let foreground = Brand.letter
 
     /// The circles' colours, the same in both appearances. `foreground` has a contrast of at least 4.5 to 1 on each,
     /// which a test checks. None is a red: in the interface, red means an error (`Theme.error`). Changing the order

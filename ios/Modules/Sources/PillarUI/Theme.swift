@@ -19,14 +19,15 @@ public enum Theme {
 
 /// The fixed brand colours the pillar box is painted in. Unlike `Theme`, these don't change with the appearance.
 /// The red belongs to the mark and the icon; in the interface, red means an error (`Theme.error`).
-enum Brand {
+package enum Brand {
     static let pillarRed = Color(hex: 0xC41E2A)
     /// The body's edges, for the shading that makes it read as a cylinder.
     static let pillarEdge = Color(hex: 0x9A1722)
     static let capRed = Color(hex: 0x8E1520)
     static let capShadow = Color(hex: 0x6A0E17)
     static let ink = Color(hex: 0x16181D)
-    static let letter = Color(hex: 0xF6F1E7)
+    /// `package`: the avatars' initials are drawn in this colour.
+    package static let letter = Color(hex: 0xF6F1E7)
     static let letterDim = Color(hex: 0xE9E2D4)
     static let addressLine = Color(hex: 0xD8CFBE)
     /// The black base, lifted so it shows on the dark background.

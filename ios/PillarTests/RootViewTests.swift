@@ -30,7 +30,6 @@ struct RootViewTests {
         #expect(SettingsView.ID.signOut == "sign-out-button")
         #expect(SettingsView.ID.handOff == "service-hand-off")
         #expect(SettingsView.ID.linkService == "link-service-button")
-        #expect(SplashView.accessibilityIdentifier == "splash-view")
     }
 
     @Test func viewsBuildTheirBodies() throws {

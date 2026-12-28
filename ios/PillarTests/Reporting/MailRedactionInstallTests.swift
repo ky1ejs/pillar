@@ -18,8 +18,9 @@ struct MailRedactionInstallTests {
         #expect(failures.count == 1, "An installed redactor stops the app")
     }
 
-    /// What `RootView` reads: the root's install is in its environment.
-    @Test func theRootInstallsBuggersRedactor() async throws {
+    /// A view below the modifier `PillarApp` applies finds a redactor in its environment. That `PillarApp` applies it
+    /// is checked by `RootView` and `scripts/check-ios-launch`, which fail without one.
+    @Test func installsMailRedactionReachesTheViewsBelowIt() async throws {
         let probe = Probe()
         let screen = try Screen(Reader(probe: probe).installsMailRedaction())
         defer { screen.close() }

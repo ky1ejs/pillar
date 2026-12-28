@@ -66,7 +66,7 @@ let package = Package(
         // The avatars: contacts' photos, companies' logos and icons, and initials. The fake pictures of Debug builds are
         // in its code and PillarContacts', since a resource can't be left out of the Release app (decision 0150).
         .target(
-            name: "PillarAvatars", dependencies: ["PillarStore", "PillarSync", "PillarContacts"],
+            name: "PillarAvatars", dependencies: ["PillarStore", "PillarSync", "PillarContacts", "PillarUI"],
             resources: [.copy("PublicSuffixList.dat"), .copy("SharedMailboxDomains.txt")], swiftSettings: extensionSafe),
         // Tests/PillarAvatarsTests/Shared is also compiled into the app's own tests (ios/project.yml).
         .testTarget(
