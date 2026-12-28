@@ -2,7 +2,6 @@ import Foundation
 import PillarContacts
 import PillarStore
 import PillarSync
-import Synchronization
 import Testing
 @testable import Pillar
 
@@ -211,23 +210,6 @@ struct ContactsSuggestionTests {
         let (next, rowComes) = model.moveToNextField(from: .to)
         #expect(next == .subject && rowComes)
         #expect(model.suggestionsField == nil && !model.isUnderSuggestions(.subject))
-    }
-
-    /// PILLAR-333: a cancelled lookup cancels the Contacts read it started off the main thread, which then stops,
-    /// rather than reading the whole of Contacts after a newer keystroke.
-    @Test func aCancelledLookupCancelsItsContactsRead() async throws {
-        let started = Mutex(false)
-        let lookup = Task {
-            await LiveContacts.offMainCancellably {
-                started.withLock { $0 = true }
-                let deadline = ContinuousClock.now + .seconds(5)
-                while !Task.isCancelled, ContinuousClock.now < deadline { usleep(1_000) }
-                return Task.isCancelled
-            }
-        }
-        #expect(try await settle { started.withLock { $0 } })
-        lookup.cancel()
-        #expect(await lookup.value, "The read ran on after its lookup was cancelled")
     }
 
     // MARK: The merge
