@@ -38,9 +38,9 @@ MAX_RUNS=10
 # A push that changes any of these runs every job again, whatever the pull request tested:
 # - .xcode-version, ios/Package.resolved and ios/project.yml are the key of test-ios's build cache (decisions 0048,
 #   0051). A pull request reads main's cache and never saves one main reads, so only main's run saves the new key.
-# - the workflows, scripts/ci-changed and this script decide what CI runs. After a change to them, main's own run
-#   shows what they now do.
-NEVER_SKIP=".xcode-version ios/Package.resolved ios/project.yml .github/workflows scripts/ci-changed scripts/ci-tested"
+# - the workflows, scripts/ci-changed, scripts/ci-targets and this script decide what CI runs. After a change to
+#   them, main's own run shows what they now do.
+NEVER_SKIP=".xcode-version ios/Package.resolved ios/project.yml .github/workflows scripts/ci-changed scripts/ci-targets scripts/ci-tested"
 
 none() {
   echo "ci-tested: $1, so no job is skipped." >&2
