@@ -6,9 +6,13 @@ import Testing
 /// `DraftStore` wrote at commit 66b7043, while it was in the app target, byte for byte (run on a Mac). Never edit one
 /// to make a test pass: an installed build may hold a file like it.
 struct DraftFormatTests {
-    /// A reply with every field set and a file attached in compose.
+    /// A reply to all with every field set and a file attached in compose.
     private static let reply = #"""
         {"to":"Ada Fernsby <ada@example.com>, bruno","subject":"Re: Spring fair","unconfirmed":true,"attachments":[{"mimeType":"text\/plain","id":"A2D4C6E8-1357-4B9D-8ACE-0F1E2D3C4B5A","source":{"file":{}},"filename":"Stall list.txt","size":33}],"id":"6F1B2A9C-0D3E-4C57-8A41-2B7E90C5D101","cc":"cleo@example.com","kind":"replyAll","from":"sam.alias@example.com","body":"Hi Ada,\n\nSee \"plan\/v2\" 😀 café.\n","bcc":"dev@example.com","threading":{"inReplyTo":"<fair-2@mail.example.com>","threadID":"t-fair","references":["<fair-1@mail.example.com>","<fair-2@mail.example.com>"]}}
+        """#
+    /// A reply to the sender alone.
+    private static let plainReply = #"""
+        {"id":"D85A1C3E-7F42-4B60-A9D1-6E2C0B4F8A04","bcc":"","subject":"Re: Bike shed key","kind":"reply","cc":"","unconfirmed":false,"attachments":[],"threading":{"threadID":"t-shed","inReplyTo":"<shed-1@mail.example.com>","references":["<shed-1@mail.example.com>"]},"to":"Bruno Vale <bruno@example.com>","body":"It's under the blue pot."}
         """#
     /// A forward, whose attachment is still a part of the original.
     private static let forward = #"""
@@ -68,7 +72,7 @@ struct DraftFormatTests {
     }
 
     /// What this build writes has the same fields, names and values, so a build before it would open it too.
-    @Test(arguments: [reply, forward, new])
+    @Test(arguments: [reply, plainReply, forward, new])
     func aDraftIsWrittenAsAnEarlierBuildWroteIt(json: String) throws {
         let old = try draftFile(json)
         let new = try draftFile()
