@@ -106,7 +106,9 @@ struct MigrationTests {
         try queue.read { db in
             #expect(try Schema.migrator.hasCompletedMigrations(db))
             #expect(try db.tableExists(RecipientIndex.table))
-            #expect(try db.tableExists(RecipientIndex.nameTable))
+            // Made by this migration and dropped by a later one (`recipientNameTableDropped`).
+            #expect(try db.tableExists(RecipientIndex.nameTable) == false)
+            #expect(try db.tableExists(RecipientIndex.personNameIndex))
             #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientIndexFill") == 1)
             let snooze = try #require(try Row.fetchOne(db, sql: "SELECT * FROM snooze WHERE editId = 'edit-1'"))
             #expect((snooze["returnAt"] as Double) == 1_900_000_000)
