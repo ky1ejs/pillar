@@ -12,13 +12,18 @@
 #
 # It names a job only when all of this holds:
 # - HEAD is a merge commit with two parents, the first of them BASE: one pull request, merged with a merge commit.
-# - The change touches none of the paths in NEVER_SKIP below, and none of the lines of ci.yml that write the build
-#   cache's key or what it holds (CACHE_LINES below): the build cache's key, which only main's run saves.
+# - The change touches none of the paths in NEVER_SKIP below: the build cache's key, which only main's run saves.
+# - The change leaves the job's own definition as it was: ci.yml with every other job taken out, so its top-level
+#   settings and the job itself, and, for test-ios, the `runner` job and mac-runner.yml, which choose where it runs
+#   (job_inputs below). Then main runs the very steps the pull request ran, with the same `if`s on the event and the
+#   same cache steps, and a change to any of those runs the job on main. A change to the other jobs, the other
+#   workflows or CI's scripts doesn't hold the skip back (decision 0147).
 # - A run of ci.yml for the pull request's head commit tested a commit with HEAD's tree. GitHub tests a pull request on
 #   a merge of its head into its base as the base then stood, and records that commit on the run, as the commit the
 #   run read mac-runner.yml from (referenced_workflows). When the base was BASE, that merge and the real one have one
 #   tree. When main had moved on since, the trees differ and the job runs.
-# - In the newest such run, the job's last attempt succeeded.
+# - In the newest such run, the job's last attempt succeeded, and, for test-ios, ran on the Mac Studio, where main's
+#   push runs it: a pull request a bot opened runs it on GitHub's runner (mac-runner.yml), whose steps differ.
 #
 # Anything else prints nothing, and says why on stderr: a squash or rebase merge, a push of several commits, a run or
 # commit GitHub doesn't return, a job that failed, was cancelled or never ran. So it fails open to "run the job",
@@ -40,15 +45,33 @@ MAX_RUNS=10
 # ios/Package.resolved and ios/project.yml are the key of test-ios's build cache (decisions 0048, 0051). A pull request
 # reads main's cache and never saves one main reads, so only main's run saves the new key.
 NEVER_SKIP=".xcode-version ios/Package.resolved ios/project.yml"
-# ci.yml itself writes the rest of that key, and what the cache holds: the key and restore-keys lines (hashFiles), the
-# cached paths (ios/build/) and the cache action's pins. A push that changes any line of ci.yml matching this, but a
-# comment, runs every job again too, for the same reason.
 CI_YML=.github/workflows/ci.yml
-CACHE_LINES='actions/cache|hashFiles\(|ios/build/|(^|[[:space:]])(key|restore-keys):'
-# Any other change to CI's own files is skipped like any other change (decision 0147): the workflows, scripts/ci-changed,
-# scripts/ci-targets, scripts/ci-ui-tests and this script. A pull request's run reads its workflows and scripts from the
-# commit it tests, so with one tree it ran test-ios and dead-code-ios exactly as main would, and neither job runs any of
-# the push-only steps that main's `changes` job runs, which run on main whether the jobs are skipped or not.
+MAC_RUNNER=.github/workflows/mac-runner.yml
+
+# job_inputs JOB: the jobs of ci.yml that make JOB's definition, the job and those it takes its runner from, then a
+# colon, then the other workflows it uses. ci.yml's top-level settings (on, permissions, concurrency, env, defaults)
+# count for every job. The rest of ci.yml, the other workflows and the scripts are left out: a pull request's run
+# reads them from the commit it tests, and neither job runs a push-only step of them (decision 0147).
+job_inputs() {
+  case "$1" in
+    test-ios) echo "test-ios runner:$MAC_RUNNER" ;;
+    dead-code-ios) echo "dead-code-ios:" ;;
+  esac
+}
+
+# job_lines COMMIT JOB...: COMMIT's ci.yml with every job but the named ones taken out, and comments and blank lines
+# left out. A job starts at a line of two spaces' indent under `jobs:`. Anything it can't place, such as a `jobs:` line
+# with more on it or a job indented otherwise, is kept, so it differs when it changes. Empty when COMMIT has no
+# ci.yml, so a ci.yml added or removed differs.
+job_lines() {
+  local commit=$1
+  shift
+  { git show "$commit:$CI_YML" 2>/dev/null || true; } | { grep -Ev '^[[:space:]]*(#|$)' || true; } |
+    awk -v keep=" $* " '
+      /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); job = ""; print; next }
+      injobs && /^  [A-Za-z0-9_-]+:/ { job = $0; sub(/^  /, "", job); sub(/:.*/, "", job) }
+      !injobs || job == "" || index(keep, " " job " ") { print }'
+}
 
 none() {
   echo "ci-tested: $1, so no job is skipped." >&2
@@ -85,13 +108,34 @@ base_commit=$(git rev-parse --verify --quiet "$base^{commit}" 2>/dev/null) || no
 git diff --quiet "$first" "$head_commit" -- $NEVER_SKIP 2>/dev/null ||
   none "the merge changes the build cache's key ($NEVER_SKIP)"
 
-# The lines of a commit's ci.yml that make the cache's key or what it holds, comments left out. Empty when the commit
-# has no ci.yml, so a ci.yml added or removed differs.
-cache_lines() {
-  { git show "$1:$CI_YML" 2>/dev/null || true; } | { grep -Ev '^[[:space:]]*#' || true; } | { grep -E "$CACHE_LINES" || true; }
+# The jobs whose definition the merge leaves as it was. Only they are asked about.
+candidates=""
+for job in $JOBS; do
+  inputs=$(job_inputs "$job")
+  # shellcheck disable=SC2086 # one job a word
+  if [ "$(job_lines "$first" ${inputs%%:*})" != "$(job_lines "$head_commit" ${inputs%%:*})" ]; then
+    echo "ci-tested: the merge changes $job's definition in $CI_YML, so it runs." >&2
+    continue
+  fi
+  # shellcheck disable=SC2086 # one path a word
+  if [ -n "${inputs#*:}" ] && ! git diff --quiet "$first" "$head_commit" -- ${inputs#*:} 2>/dev/null; then
+    echo "ci-tested: the merge changes ${inputs#*:}, which $job runs on, so it runs." >&2
+    continue
+  fi
+  candidates="$candidates $job"
+done
+[ -n "$candidates" ] || none "the merge changes the definition of every job it could skip"
+
+# The label of the Mac Studio's runner, from the merged mac-runner.yml: where a push to main runs test-ios.
+studio_label=$({ git show "$head_commit:$MAC_RUNNER" 2>/dev/null || true; } |
+  sed -n 's/^[[:space:]]*STUDIO_LABEL:[[:space:]]*\([A-Za-z0-9._-]*\)[[:space:]]*$/\1/p') || studio_label=""
+studio_label=${studio_label%%$'\n'*}
+# on_studio LABELS: whether a job's comma-joined runner labels include the Studio's.
+on_studio() {
+  [ -n "$studio_label" ] || return 1
+  case ",$1," in *",$studio_label,"*) return 0 ;; esac
+  return 1
 }
-[ "$(cache_lines "$first")" = "$(cache_lines "$head_commit")" ] ||
-  none "the merge changes the build cache's key or paths in $CI_YML"
 
 tree=$(git rev-parse --verify --quiet "$head_commit^{tree}") || none "$head_commit has no tree"
 
@@ -116,15 +160,19 @@ while read -r id tested; do
 done <<<"$runs"
 [ -n "$run" ] || none "no run for the pull request's head $second tested the tree of $head_commit (main had moved on)"
 
-# The jobs whose last attempt succeeded in that run.
+# The jobs whose last attempt succeeded in that run, as "<name> <its runner labels, joined by commas>" lines.
 passed=$(gh api -X GET "repos/$repo/actions/runs/$run/jobs" -f filter=latest -f per_page=100 2>/dev/null |
-  jq -r '.jobs[] | select(.conclusion == "success") | .name' 2>/dev/null) || none "GitHub didn't list the jobs of run $run"
+  jq -r '.jobs[] | select(.conclusion == "success") | "\(.name) \((.labels // []) | join(","))"' 2>/dev/null) ||
+  none "GitHub didn't list the jobs of run $run"
 
-for job in $JOBS; do
-  if grep -qxF "$job" <<<"$passed"; then
+for job in $candidates; do
+  labels=$(awk -v job="$job" '$1 == job { print $2; exit }' <<<"$passed")
+  if ! grep -q "^$job " <<<"$passed"; then
+    echo "ci-tested: $job didn't pass in run $run of the pull request, so it runs." >&2
+  elif [ "$job" = test-ios ] && ! on_studio "$labels"; then
+    echo "ci-tested: $job passed in run $run of the pull request on '$labels', not the Mac Studio's '${studio_label:-?}' where main runs it, so it runs." >&2
+  else
     echo "ci-tested: $job passed on this tree in run $run of the pull request, so it is skipped." >&2
     echo "$job"
-  else
-    echo "ci-tested: $job didn't pass in run $run of the pull request, so it runs." >&2
   fi
 done
