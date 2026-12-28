@@ -1,3 +1,4 @@
+import PillarAuth
 import SwiftUI
 
 /// The signed-out screen: one "Sign in with Google" button, with what went wrong above it.

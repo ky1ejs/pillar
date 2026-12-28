@@ -1,4 +1,5 @@
 import Foundation
+import PillarService
 import os
 
 /// Hands this install's APNs token to the mail service (FR-33), so the service can send it silent pushes.

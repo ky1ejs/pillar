@@ -1,3 +1,4 @@
+import PillarAuth
 import PillarAvatars
 import PillarContacts
 import PillarStore
