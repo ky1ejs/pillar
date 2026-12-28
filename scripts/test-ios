@@ -160,6 +160,12 @@ esac
 # its 60 minutes: a job cut off at its limit kept no log on GitHub's runner (job 161288462678, PILLAR-339). 300 s is
 # about 17 times the slowest unit test's 17.7 s on the Studio (docs/ci-speed.md, section 1.2).
 TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-3000}
+# Draft pull request #235 only, never merged: its ui-tests job runs --ui-only on GitHub's runner with a limit of 150
+# minutes (PILLAR-D141 A), so a UI-only run stops itself at 8400 s, 140 minutes, and not at 3000 s, which would cut it
+# short. The job's 150 minutes leave 10 for its setup and clean-up.
+if [ "$MODE" = ui-only ] && [ -z "${PILLAR_TEST_IOS_TIME_LIMIT:-}" ]; then
+  TIME_LIMIT=8400
+fi
 UNIT_ALLOWANCE=${PILLAR_UNIT_TEST_ALLOWANCE:-300}
 TEST_QUIET=${PILLAR_TEST_QUIET_SECONDS:-60}
 HOST_EVERY=${PILLAR_HOST_LOG_SECONDS:-60}
