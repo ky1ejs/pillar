@@ -122,7 +122,7 @@ struct ComposeModelTests {
     }
 
     /// An address typed as Cc's entry and never committed is checked for duplicates when Send is tapped: the mail
-    /// goes without it, and the message says where it is. A kept draft isn't changed (0123).
+    /// goes without it, and the message says where it is. The kept draft is not covered here.
     @Test func sendCommitsAnUncommittedEntryBeforeTheDuplicateCheck() async throws {
         let sender = FakeMailSender()
         let model = try model(sender: sender)
