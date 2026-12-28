@@ -1008,6 +1008,11 @@ final class ComposeModel: Identifiable {
     /// Before any request it refuses a mail certainly over Gmail's limit (`OutgoingMail.maxMessageBytes`). It then
     /// fetches a forward's attachments not yet fetched, and refuses, sending nothing, when one can't be.
     func send() async {
+        guard canSend, pickedAddress != nil else { return }
+        // An entry still being typed counts among the fields' addresses, so it is committed first: an address the
+        // mail already has is dropped then (`notice`), as when the cursor leaves the field. Send is checked again,
+        // since the entry may have turned out not to be an address.
+        for field in [Field.to, .cc, .bcc] where !list(field).entry.isEmpty { commitEntry(field) }
         guard canSend, let picked = pickedAddress else { return }
         untouched = nil
         let minimum = OutgoingMail.minimumEncodedSize(attachmentSizes: attachments.map(\.size), text: body)

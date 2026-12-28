@@ -121,6 +121,24 @@ struct ComposeModelTests {
         #expect(model.canSend, "A Bcc alone is a recipient")
     }
 
+    /// An address typed as Cc's entry and never committed is checked for duplicates when Send is tapped: the mail
+    /// goes without it, and the message says where it is. A kept draft isn't changed (0123).
+    @Test func sendCommitsAnUncommittedEntryBeforeTheDuplicateCheck() async throws {
+        let sender = FakeMailSender()
+        let model = try model(sender: sender)
+        model.subject = "Hi"
+        model.setEntry(.to, "maya@example.com,")
+        model.setEntry(.cc, "MAYA@example.com")
+        #expect(model.canSend)
+
+        await model.send()
+
+        let sent = try #require(sender.sent.first)
+        #expect(sent.mail.to.map(\.address) == ["maya@example.com"])
+        #expect(sent.mail.cc.isEmpty)
+        #expect(model.notice == .init(field: .cc, text: "MAYA@example.com is already in To"))
+    }
+
     // MARK: Send (FR-24)
 
     /// FR-24: Send hands the send service one mail from the picked address, with each field as typed, and closes
