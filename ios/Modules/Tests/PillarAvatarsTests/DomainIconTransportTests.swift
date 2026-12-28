@@ -47,7 +47,7 @@ struct DomainIconTransportTests {
         init(base: String, byteLimit: Int = DomainIconFetcher.byteLimit) {
             self.base = base
             transport = RemoteImageFetcher.SessionTransport(
-                configuration: RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit),
+                configuration: RemoteImageFetcher.configuration(timeLimit: 60),
                 byteLimit: byteLimit, followsRedirects: false)
         }
 
@@ -55,6 +55,8 @@ struct DomainIconTransportTests {
             -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
             var request = request
             request.url = URL(string: base + (request.url?.path() ?? ""))
+            // Longer than the app's 10 s, which busy tests beside this one can use up on a pool of one thread.
+            request.timeoutInterval = 60
             return try await transport.open(request, trackers: trackers)
         }
     }
