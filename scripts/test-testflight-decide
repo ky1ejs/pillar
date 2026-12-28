@@ -316,18 +316,44 @@ said "run 100"
 asked " page=2" || fail "it didn't read the second page: $(cat "$CALLS")"
 asked "per_page=100" || fail "it didn't read 100 runs a page: $(cat "$CALLS")"
 
-# GitHub lists at most 1,000 runs to a filtered call (decision 0150). 1,000 on another app, 10 full pages, with no end
-# in them: the hourly run can't tell, so it releases nothing and fails, naming the cap, and asks for no 11th page.
+# GitHub lists at most 1,000 runs to a filtered call (decision 0152). 1,000 on another app, 10 full pages, with no end
+# in them: the hourly run releases, says it is the cap, and asks for no 11th page.
 cap=()
 for i in $(seq 3999 -1 3000); do cap+=("$i:$DOCS:none"); done
 fresh
 deployments "11:$UPLOADED:success@7200"
 runs "${cap[@]}"
-expect "the hourly run after 1,000 runs on another app" false 1 schedule "$APP" "$hourly"
-said "::error"
-said "1000 runs"
+expect "the hourly run after 1,000 runs on another app" true 0 schedule "$APP" "$hourly"
+said "::notice"
+said "1,000 runs"
 asked " page=10" || fail "it didn't read the tenth page: $(cat "$CALLS")"
 asked " page=11" && fail "it asked for an 11th page: $(cat "$CALLS")"
+# The case that shows failing here would hold a release that is due: 999 runs on the uploaded app, and a run on main's
+# app whose ui-tests ended cancelled, so it ran no UI suite to an end. It releases, with the same line.
+fresh
+deployments "11:$UPLOADED:success@7200"
+upl=()
+for i in $(seq 3999 -1 3001); do upl+=("$i:$UPLOADED:none"); done
+runs "${upl[@]}" "3000:$APP:cancelled"
+expect "the hourly run over a cancelled UI run and 999 runs on the uploaded app" true 0 schedule "$APP" "$hourly"
+said "1,000 runs"
+asked " page=11" && fail "it asked for an 11th page: $(cat "$CALLS")"
+# After such a release, its run's ui-tests ended on main's app: the next hourly run finds it on the first page, holds,
+# and reads no more, however many runs lie under it.
+fresh
+deployments "11:$UPLOADED:success@7200"
+runs "4000:$APP:failure" "${cap[@]}"
+expect "the next hourly run after a release at the cap, whose UI run failed" false 0 schedule "$APP" "$hourly"
+said "run 4000"
+marked
+asked " page=2" && fail "it read a second page when the newest run answered: $(cat "$CALLS")"
+# The same when that release's UI run passed and its upload failed: the deployment is still the old one.
+fresh
+deployments "12:$APP:failure@600" "11:$UPLOADED:success@7200"
+runs "4000:$APP:success" "${cap[@]}"
+expect "the next hourly run after a release at the cap, whose upload failed" false 0 schedule "$APP" "$hourly"
+said "run 4000"
+asked " page=2" && fail "it read a second page when the newest run answered: $(cat "$CALLS")"
 # The same 1,000 runs, with the one that ended ui-tests last on the tenth page, still answer from it.
 fresh
 deployments "11:$UPLOADED:success@7200"
