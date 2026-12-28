@@ -15,7 +15,8 @@ import UIKit
 struct AvatarScrollTests {
     /// 500 threads, each from another person, at 25 companies whose icons an earlier launch left on disk. Scrolling from
     /// the first to the last looks their photos up, looks their icons up in the store and on disk, never on the main
-    /// thread, and asks no company's site. `NewestFirstReadsTests` has that `LiveContacts` reads no photo there either.
+    /// thread, and asks no company's site. `NewestFirstReadsTests` has that `LiveContacts` reads photos on a queue of
+    /// their own.
     @Test func scrollingALongInboxLooksNothingUpOnTheMainThread() async throws {
         let store = try MailStore.inMemory()
         let folder = FileManager.default.temporaryDirectory.appending(path: "AvatarScroll-\(UUID().uuidString)")

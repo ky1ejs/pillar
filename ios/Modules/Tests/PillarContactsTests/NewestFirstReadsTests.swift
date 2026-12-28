@@ -44,10 +44,13 @@ struct NewestFirstReadsTests {
         #expect(ran.withLock { $0 } == [4, 2, 1], "A read of a task cancelled beforehand ran")
     }
 
-    /// `LiveContacts` reads Contacts, which blocks, for avatars that ask on the main thread.
-    @Test func noReadRunsOnTheMainThread() async {
-        let reads = NewestFirstReads(label: "test")
-        for _ in 0..<20 { #expect(await reads.read { Thread.isMainThread } == false) }
+    /// A read of Contacts blocks its thread, so it runs on neither the main thread, where the avatars ask, nor one of
+    /// Swift's own, of which there are few.
+    @Test func everyReadRunsOnItsOwnQueue() async {
+        let reads = NewestFirstReads(label: "test.reads")
+        for _ in 0..<20 {
+            #expect(await reads.read { String(cString: __dispatch_queue_get_label(nil)) } == "test.reads")
+        }
     }
 
     /// Until the test's time limit, which cancels the sleep.
