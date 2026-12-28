@@ -2,9 +2,10 @@
 # Fails when the app's build or its tests gave a warning (decision 0065). scripts/test-ios runs it after the tests,
 # so a run with warnings tests everything first and then fails with one list of what to fix.
 #
-# Usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--touched FILE]
+# Usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--tests-log FILE]... [--touched FILE]
 #
-#   --log FILE        xcodebuild's own output (not xcbeautify's). Every warning in it at a file in this repo counts,
+#   --log FILE        xcodebuild's own output (not xcbeautify's), or swift build's without colours, as
+#                     scripts/test-modules makes it. Every warning in it at a file in this repo counts,
 #                     with a line and column or, for a warning about a whole file such as an asset catalog's,
 #                     Info.plist's or the project's, without. ios/build/ holds the Swift packages' checkouts and
 #                     isn't counted: a package's warning is the package's to fix. Warnings with no file, such as the
@@ -14,6 +15,9 @@
 #                     State's value outside of being installed on a View", the Thread Performance Checker's priority
 #                     inversions, and any issue a test records as a warning. A bundle that doesn't exist is skipped,
 #                     as when the run stopped before those tests.
+#   --tests-log FILE  The output of tests that scripts/test-modules ran with Xcode's runtime checkers. Every runtime
+#                     warning in it counts, as in a bundle, but for the one report decision 0140 allows, which is
+#                     counted in a line of its own. One that doesn't exist is skipped too.
 #   --touched FILE    Where to write the repo's files and folders (an asset catalog) that had a compiler warning,
 #                     one path per line. An incremental build compiles only what changed and doesn't repeat the
 #                     warnings of what it doesn't, so scripts/test-ios touches what is listed here, and each file
@@ -27,13 +31,15 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 LOGS=()
 RESULTS=()
+TESTS_LOGS=()
 TOUCHED=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --log) [ $# -ge 2 ] || { echo "check-ios-warnings: --log needs a file" >&2; exit 2; }; LOGS+=("$2"); shift 2 ;;
     --results) [ $# -ge 2 ] || { echo "check-ios-warnings: --results needs a bundle" >&2; exit 2; }; RESULTS+=("$2"); shift 2 ;;
+    --tests-log) [ $# -ge 2 ] || { echo "check-ios-warnings: --tests-log needs a file" >&2; exit 2; }; TESTS_LOGS+=("$2"); shift 2 ;;
     --touched) [ $# -ge 2 ] || { echo "check-ios-warnings: --touched needs a file" >&2; exit 2; }; TOUCHED=$2; shift 2 ;;
-    *) echo "usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--touched FILE]" >&2; exit 2 ;;
+    *) echo "usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--tests-log FILE]... [--touched FILE]" >&2; exit 2 ;;
   esac
 done
 
@@ -82,12 +88,38 @@ for bundle in ${RESULTS[@]+"${RESULTS[@]}"}; do
     [ -z "$found" ] || runtime+="$found"$'\n'
   done <<<"$tests"
 done
+# From tests run outside Xcode: a checker's report, a line of the system's log in the runtime issues' subsystem, as
+# "category: message", and an issue a test recorded as a warning. A line of the log that names no subsystem, not even
+# null, counts too: it could be any, so the log isn't in the form scripts/test-modules asks for.
+#
+# The one allowed report (decision 0140, until PILLAR-336 ends it). Only a line that is exactly this is left out, so a
+# line that holds it and another report counts, as does one for a thread of another class.
+ALLOWED="Thread Performance Checker: Thread running at User-initiated quality-of-service class waiting on a thread"
+ALLOWED+=" without a QoS class specified (base priority 0). Investigate ways to avoid priority inversions"
+allowed=0
+for file in ${TESTS_LOGS[@]+"${TESTS_LOGS[@]}"}; do
+  [ -f "$file" ] || { log "no tests' output at $file, so it is skipped"; continue; }
+  allowed=$((allowed + $(grep -acxF "$ALLOWED" "$file" || true)))
+  runtime+=$({ LC_ALL=C grep -avxF "$ALLOWED" "$file" || true; } | LC_ALL=C sed -nE \
+    -e 's/^.*((Thread Performance|Main Thread) Checker: .*)$/\1/p' \
+    -e 's/^.*subsystem:"com\.apple\.runtime-issues"(,category:"([^"]*)")?[^}]*\}[[:space:]]*/\2: /p' \
+    -e '/OSLOG [^{]* L [^{]*\{[^}]*,subsystem:/!s/^.*OSLOG [^{]* L [^{]*\{[^}]*\}?[[:space:]]*/a log line with no subsystem: /p' \
+    -e 's/^[^ ]* (.* recorded a warning.*)$/\1/p')$'\n'
+done
 runtime=$(printf '%s' "$runtime" | sed '/^$/d' | sort -u)
 
 # --- Report -----------------------------------------------------------------------------------------------------
 
+other=""
+if [ "$allowed" -gt 0 ]; then
+  other=" other"
+  # scripts/test-modules repeats what follows "allowed: ".
+  log "allowed: priority inversion reports in the modules' tests, \"waiting on a thread without a QoS class" \
+    "specified\": $allowed. They are known, and decision 0140 lets them pass."
+fi
+
 if [ -z "$compiler" ] && [ -z "$runtime" ]; then
-  log "no warnings"
+  log "no$other warnings"
   exit 0
 fi
 

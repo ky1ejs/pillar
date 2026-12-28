@@ -79,9 +79,10 @@ BUILT="$WORK/DerivedData/Build/Products/Release-iphonesimulator/Pillar.app"
 STAMP="$WORK/built-from"
 
 # What the Release build depends on, hashed into the stamp:
-# - every file under ios/ but ios/build (build output) and ios/Pillar.xcodeproj (generated from ios/project.yml),
-#   by path and content: the sources, ios/project.yml, ios/Package.resolved and the xcconfigs, the git-ignored
-#   Pillar.local.xcconfig and PillarSigning.local.xcconfig among them;
+# - every file under ios/ but ios/build (build output), ios/Pillar.xcodeproj (generated from ios/project.yml) and what
+#   SwiftPM and Xcode write in ios/Modules, which the app's build doesn't read (scripts/test-modules puts a
+#   Package.resolved there while it runs), by path and content: the sources, ios/project.yml, ios/Package.resolved and
+#   the xcconfigs, the git-ignored Pillar.local.xcconfig and PillarSigning.local.xcconfig among them;
 # - this script, which holds the build's settings and stand-in config, and scripts/generate-ios-project, which names
 #   the XcodeGen release;
 # - the Xcode in use (the path, and its Info.plist, which holds its version and build) and this Mac's architecture.
@@ -92,7 +93,8 @@ if command -v shasum >/dev/null; then SHA=(shasum -a 256); else SHA=(sha256sum);
 # Each step's failure is the function's: a hash of part of the inputs must not pass for the whole.
 build_inputs() {
   local xcode=${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)} plist
-  (cd "$IOS" && find . \( -path ./build -o -path ./Pillar.xcodeproj \) -prune -o -type f -print0 \
+  (cd "$IOS" && find . \( -path ./build -o -path ./Pillar.xcodeproj -o -path ./Modules/.build \
+    -o -path ./Modules/.swiftpm -o -path ./Modules/Package.resolved \) -prune -o -type f -print0 \
     | LC_ALL=C sort -z | xargs -0 "${SHA[@]}") || return 1
   (cd "$ROOT" && "${SHA[@]}" scripts/check-ios-launch scripts/generate-ios-project) || return 1
   if [ -n "$xcode" ] && [ -f "$xcode/../Info.plist" ]; then
