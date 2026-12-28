@@ -308,6 +308,11 @@ expect_merge "a merge that adds a step to dead-code-ios with an if on the ref" "
     "      - name: Main only\n        if: github.ref == 'refs/heads/main'\n        run: scripts/dead-code ios --strict\n      - name: Check for dead code")"
 expect_merge "a merge that changes dead-code-ios's runner" "test-ios" \
   "$(edit_on "$APP" .github/workflows/ci.yml 'runs-on: xcode-27' 'runs-on: macos-latest')"
+# Layouts job_lines can't split by job: an anchor, which another job's alias would read, and a quoted job key.
+expect_merge "a merge that adds an anchor to ci.yml's changes job" "" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '      - name: Work out the targets' '      - &targets\n        name: Work out the targets')"
+expect_merge "a merge that quotes a job key in ci.yml" "" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '  ui-tests:' '  "ui-tests":')"
 # Where test-ios runs: the runner job and mac-runner.yml. dead-code-ios runs on its own label, and is still skipped.
 expect_merge "a merge that changes ci.yml's runner job" "dead-code-ios" \
   "$(edit_on "$APP" .github/workflows/ci.yml 'uses: ./.github/workflows/mac-runner.yml' 'uses: ./.github/workflows/mac-runner-2.yml')"

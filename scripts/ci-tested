@@ -17,7 +17,8 @@
 #   settings and the job itself, and, for test-ios, the `runner` job and mac-runner.yml, which choose where it runs
 #   (job_inputs below). Then main runs the very steps the pull request ran, with the same `if`s on the event and the
 #   same cache steps, and a change to any of those runs the job on main. A change to the other jobs, the other
-#   workflows or CI's scripts doesn't hold the skip back (decision 0147).
+#   workflows or CI's scripts doesn't hold the skip back (decision 0147). A change to a ci.yml, on either side, with a
+#   YAML anchor or alias or a job key it can't read, such as a quoted one, changes every job's definition.
 # - A run of ci.yml for the pull request's head commit tested a commit with HEAD's tree. GitHub tests a pull request on
 #   a merge of its head into its base as the base then stood, and records that commit on the run, as the commit the
 #   run read mac-runner.yml from (referenced_workflows). When the base was BASE, that merge and the real one have one
@@ -73,6 +74,16 @@ job_lines() {
       !injobs || job == "" || index(keep, " " job " ") { print }'
 }
 
+# odd_layout COMMIT: whether COMMIT's ci.yml has what job_lines can't split by job: a YAML anchor or alias, which can
+# carry one job's lines into another, or a line at a job's indent that isn't a plain job key, such as a quoted one.
+odd_layout() {
+  { git show "$1:$CI_YML" 2>/dev/null || true; } | { grep -Ev '^[[:space:]]*(#|$)' || true; } |
+    awk '/^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/) }
+      /^[[:space:]]*(-[[:space:]]+)*([^#:]*:[[:space:]]+)?[&*][A-Za-z0-9_-]/ { found = 1 }
+      injobs && /^  [^[:space:]]/ && !/^  [A-Za-z0-9_-]+:/ { found = 1 }
+      END { exit !found }'
+}
+
 none() {
   echo "ci-tested: $1, so no job is skipped." >&2
   exit 0
@@ -107,6 +118,11 @@ base_commit=$(git rev-parse --verify --quiet "$base^{commit}" 2>/dev/null) || no
 # shellcheck disable=SC2086 # one path a word
 git diff --quiet "$first" "$head_commit" -- $NEVER_SKIP 2>/dev/null ||
   none "the merge changes the build cache's key ($NEVER_SKIP)"
+
+if ! git diff --quiet "$first" "$head_commit" -- "$CI_YML" 2>/dev/null &&
+  { odd_layout "$first" || odd_layout "$head_commit"; }; then
+  none "the merge changes $CI_YML, which has an anchor, an alias or a job key job_lines can't read"
+fi
 
 # The jobs whose definition the merge leaves as it was. Only they are asked about.
 candidates=""
