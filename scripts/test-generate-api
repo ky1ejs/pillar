@@ -13,7 +13,7 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
-generated=ios/Pillar/Service/Generated
+generated=ios/Modules/Sources/PillarService/Generated
 files=(scripts/generate-api api/openapi.yaml api/swift/openapi-generator-config.yaml
   ios/Tools/OpenAPIGenerator/Package.swift ios/Tools/OpenAPIGenerator/Package.resolved)
 

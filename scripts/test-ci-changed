@@ -162,7 +162,7 @@ expect_both() {
 }
 expect_both "a Go tool bump in api/ (pull request 94)" "service" "service" api/go.mod api/go.sum
 expect_both "a contract change" "service ios" "service ios" api/openapi.yaml
-expect_both "a contract change with its generated code" "service ios" "service ios" api/openapi.yaml service/internal/server/models.gen.go ios/Pillar/Service/Generated/Types.swift
+expect_both "a contract change with its generated code" "service ios" "service ios" api/openapi.yaml service/internal/server/models.gen.go ios/Modules/Sources/PillarService/Generated/Types.swift
 expect_both "a change to the app's generator settings" "ios" "ios" api/swift/openapi-generator-config.yaml
 expect_both "a service-only change" "service" "service" service/main.go
 expect_both "an app-only change" "ios" "ios" ios/App.swift

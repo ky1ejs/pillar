@@ -15,6 +15,8 @@ let extensionSafe: [SwiftSetting] = [.unsafeFlags(["-application-extension"])]
 // The same version as ios/project.yml's, which the app target's own use of GRDB needs: the two must match, or the
 // project doesn't resolve. ios/Package.resolved holds the pin.
 let grdb: Target.Dependency = .product(name: "GRDB-dynamic", package: "GRDB.swift")
+let openAPIRuntime: Target.Dependency = .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime")
+let openAPIURLSession: Target.Dependency = .product(name: "OpenAPIURLSession", package: "swift-openapi-urlsession")
 
 let package = Package(
     name: "Modules",
@@ -24,9 +26,14 @@ let package = Package(
         .library(name: "PillarSync", targets: ["PillarSync"]),
         .library(name: "PillarContacts", targets: ["PillarContacts"]),
         .library(name: "PillarAvatars", targets: ["PillarAvatars"]),
+        .library(name: "PillarService", targets: ["PillarService"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
+        // The runtime and the URLSession transport of the mail service's client, which scripts/generate-api generates
+        // from api/openapi.yaml into Sources/PillarService/Generated/ (decision 0040).
+        .package(url: "https://github.com/apple/swift-openapi-runtime", exact: "1.13.4"),
+        .package(url: "https://github.com/apple/swift-openapi-urlsession", exact: "1.4.0"),
     ],
     targets: [
         // The local mail store (threads, messages, labels, history id), which the app, the sync engine and later
@@ -58,6 +65,17 @@ let package = Package(
         .testTarget(
             name: "PillarAvatarsTests",
             dependencies: ["PillarAvatars", "PillarContacts", "PillarStore", "PillarSync", "PillarSyncTesting", grdb]),
+
+        // The mail service's client, over the code generated from api/openapi.yaml, which stays internal to it. It uses
+        // PillarSync for the snooze protocol the client also answers (decision 0149).
+        .target(
+            name: "PillarService",
+            dependencies: ["PillarSync", openAPIRuntime, openAPIURLSession],
+            // What scripts/generate-api's stale check reads, beside the generated code; not a resource.
+            exclude: ["Generated/generated.sha256"],
+            swiftSettings: extensionSafe),
+        // Against a stub transport and a URLProtocol stub.
+        .testTarget(name: "PillarServiceTests", dependencies: ["PillarService", openAPIRuntime, openAPIURLSession]),
     ],
     // Swift 6 brings complete strict concurrency checking, which ios/project.yml sets for the app's own targets.
     swiftLanguageModes: [.v6]

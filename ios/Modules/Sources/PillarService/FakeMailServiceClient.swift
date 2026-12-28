@@ -2,104 +2,65 @@
 import Foundation
 import PillarSync
 
-struct RegisteredDevice: Equatable, Sendable {
-    var id: String
-    var token: String
-    var environment: String
-}
-
 /// A mail service that answers from a script, for unit tests and for UI tests (selected by a launch argument,
 /// see `AppEnvironment`). Debug builds only.
-actor FakeMailServiceClient: MailServiceClient, SnoozeService {
+public actor FakeMailServiceClient: MailServiceClient, SnoozeService {
     /// Answers to give, in order; the last one repeats. Empty means success.
     private var answers: [MailServiceError?]
     private let status: Result<ServiceAuthStatus, MailServiceError>
-    private(set) var postedCodes: [String] = []
-    private(set) var statusRequests = 0
-    /// Device registrations and removals asked of the fake, in order (`registerDevice`, `unregisterDevice`).
-    private(set) var registered: [RegisteredDevice] = []
-    private(set) var unregistered: [String] = []
-    /// Answers for the next device calls, one each, before they succeed. Nil entries succeed.
-    private var deviceAnswers: [MailServiceError?] = []
-    private var holdsNextRegistration = false
-    private var heldRegistration: CheckedContinuation<Void, Never>?
+    package private(set) var postedCodes: [String] = []
+    package private(set) var statusRequests = 0
     private var holdsNextPost = false
     private var held: CheckedContinuation<MailServiceError?, Never>?
     private var holdsNextStatus = false
     private var heldStatus: CheckedContinuation<Void, Never>?
 
-    init(
-        answers: [MailServiceError?] = [],
-        status: Result<ServiceAuthStatus, MailServiceError> = .success(ServiceAuthStatus(configured: true, signedIn: true)),
-        snoozeUnreachable: Bool = false
-    ) {
+    public init(answers: [MailServiceError?] = [], snoozeUnreachable: Bool = false) {
         self.answers = answers
-        self.status = status
+        status = .success(ServiceAuthStatus(signedIn: true))
         self.snoozeUnreachable = snoozeUnreachable
     }
 
+    package init(answers: [MailServiceError?] = [], status: Result<ServiceAuthStatus, MailServiceError>) {
+        self.answers = answers
+        self.status = status
+        snoozeUnreachable = false
+    }
+
     /// Makes the next post wait, in flight, until `release(answering:)`.
-    func holdNextPost() {
+    package func holdNextPost() {
         holdsNextPost = true
     }
 
     /// Whether a post is waiting in flight.
-    var isHoldingAPost: Bool { held != nil }
+    package var isHoldingAPost: Bool { held != nil }
 
     /// Finishes the held post with this answer (nil: success).
-    func release(answering answer: MailServiceError?) {
+    package func release(answering answer: MailServiceError?) {
         held?.resume(returning: answer)
         held = nil
     }
 
     /// Makes the next status check wait, in flight, until `releaseStatus()`.
-    func holdNextStatus() {
+    package func holdNextStatus() {
         holdsNextStatus = true
     }
 
     /// Whether a status check is waiting in flight.
-    var isHoldingAStatusCheck: Bool { heldStatus != nil }
+    package var isHoldingAStatusCheck: Bool { heldStatus != nil }
 
     /// Finishes the held status check with the scripted status.
-    func releaseStatus() {
+    package func releaseStatus() {
         heldStatus?.resume()
         heldStatus = nil
     }
 
-    /// Makes the next device calls answer these, in order, before they succeed again.
-    func failNextDeviceCalls(_ answers: [MailServiceError?]) {
-        deviceAnswers = answers
-    }
+    /// Takes every device. The app's tests of `PushRegistration` use a service of their own (`DeviceService`).
+    public func registerDevice(id: String, token: String, environment: String) async throws(MailServiceError) {}
 
-    /// Makes the next `registerDevice` wait, in flight, until `releaseRegistration()`; it then succeeds.
-    func holdNextRegistration() {
-        holdsNextRegistration = true
-    }
+    public func unregisterDevice(id: String) async throws(MailServiceError) {}
 
-    /// Whether a `registerDevice` is waiting in flight.
-    var isHoldingARegistration: Bool { heldRegistration != nil }
-
-    func releaseRegistration() {
-        heldRegistration?.resume()
-        heldRegistration = nil
-    }
-
-    func registerDevice(id: String, token: String, environment: String) async throws(MailServiceError) {
-        registered.append(RegisteredDevice(id: id, token: token, environment: environment))
-        if holdsNextRegistration {
-            holdsNextRegistration = false
-            await withCheckedContinuation { heldRegistration = $0 }
-            return
-        }
-        if !deviceAnswers.isEmpty, let answer = deviceAnswers.removeFirst() { throw answer }
-    }
-
-    func unregisterDevice(id: String) async throws(MailServiceError) {
-        unregistered.append(id)
-        if !deviceAnswers.isEmpty, let answer = deviceAnswers.removeFirst() { throw answer }
-    }
-
-    func postAuthCode(_ code: String) async throws(MailServiceError) {
+    public func postAuthCode(_ code: String) async throws(MailServiceError) {
         postedCodes.append(code)
         if holdsNextPost {
             holdsNextPost = false
@@ -114,27 +75,27 @@ actor FakeMailServiceClient: MailServiceClient, SnoozeService {
     private var snoozes = [String: Date]()
     private let snoozeUnreachable: Bool
 
-    func snoozeSchedules() throws -> SnoozeSchedules? {
+    public func snoozeSchedules() throws -> SnoozeSchedules? {
         if snoozeUnreachable { throw MailServiceError.unreachable }
         return nil
     }
 
-    func deliverSnooze(threadID: String, returnAt: Date?) throws {
+    public func deliverSnooze(threadID: String, returnAt: Date?) throws {
         if snoozeUnreachable { throw MailServiceError.unreachable }
         snoozes[threadID] = returnAt
     }
 
-    func hasAppliedSnooze(threadID: String, returnAt: Date) throws -> Bool? {
+    public func hasAppliedSnooze(threadID: String, returnAt: Date) throws -> Bool? {
         if snoozeUnreachable { throw MailServiceError.unreachable }
         return snoozes[threadID] == returnAt
     }
 
-    func hasPendingSnoozeWork(threadID: String, cancelling: Bool) throws -> Bool? {
+    public func hasPendingSnoozeWork(threadID: String, cancelling: Bool) throws -> Bool? {
         if snoozeUnreachable { throw MailServiceError.unreachable }
         return snoozes[threadID] != nil
     }
 
-    func authStatus() async throws(MailServiceError) -> ServiceAuthStatus {
+    public func authStatus() async throws(MailServiceError) -> ServiceAuthStatus {
         statusRequests += 1
         if holdsNextStatus {
             holdsNextStatus = false
