@@ -1,4 +1,4 @@
-# 0140. The recipient ranking's rebuild after launch runs in batches, and 0093's name index is dropped
+# 0148. The recipient ranking's rebuild after launch runs in batches, and 0093's name index is dropped
 
 - **Date:** 2026-12-27
 - **Source:** PILLAR-334 (goal: Focus Composer & Recipient Autocomplete, the sweep's entries from PILLAR-206). Supersedes 0093's `recipientName` table and its triggers, and 0103's one write transaction for ranking the rows stored before it.

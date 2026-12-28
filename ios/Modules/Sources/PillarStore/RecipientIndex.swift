@@ -11,7 +11,7 @@ import GRDB
 /// A prefix match on the address or the domain is a range over the `(address, internalDate)` or `(domain)` index; a
 /// prefix match on a word of a name is an FTS5 prefix query on the ranking's `recipientPersonNameIndex`. 0093's own
 /// FTS5 index of every row's name, `recipientName`, is dropped by migration `Schema.recipientNameTableDropped`, since
-/// nothing read it once the lookup matched names through the ranking (decision 0140).
+/// nothing read it once the lookup matched names through the ranking (decision 0148).
 ///
 /// What a suggestion's ranking reads is not worked out from these rows when the lookup runs, as decision 0093 first
 /// planned: each row's `isSend` and the per-address `recipientPerson` and `recipientPersonName` tables hold it, kept
@@ -65,7 +65,7 @@ enum RecipientIndex {
     }
 
     /// Drops `createTables`'s name index and the two triggers that keep it, which nothing reads since the lookup
-    /// matches names through `recipientPersonNameIndex` (decision 0140). Run once, by migration
+    /// matches names through `recipientPersonNameIndex` (decision 0148). Run once, by migration
     /// `Schema.recipientNameTableDropped`.
     static func dropNameTable(_ db: Database) throws {
         try db.execute(sql: """
@@ -196,7 +196,7 @@ enum RecipientIndex {
 /// of a deleted message, takes it out. A `SENT` or `DRAFT` label added or removed works out its message's rows
 /// again; a change of the sendable addresses works out every row again (`MailStore.replaceSendAs`, `resyncSends`).
 /// Rows stored before the migration are ranked after launch by `rebuildNextRankingBatch`, a batch per write
-/// transaction, which the migration records as owed (decision 0140).
+/// transaction, which the migration records as owed (decision 0148).
 extension RecipientIndex {
     static let personTable = "recipientPerson"
     static let personNameTable = "recipientPersonName"
@@ -342,7 +342,7 @@ extension RecipientIndex {
     ///
     /// Rows written since the migration are already ranked by the triggers; the rebuild replaces what the ranking
     /// holds with the same rule worked out over every row, in two passes, so that no transaction reads more than
-    /// about `limit` rows (decision 0140):
+    /// about `limit` rows (decision 0148):
     /// - first every row's `isSend`, `limit` rows by rowid at a time. A row the pass already did is kept right by the
     ///   triggers, as a new row is; the `isSend` trigger's change to a person not yet ranked afresh is replaced by
     ///   the second pass.

@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# Tests scripts/ci-ui-tests on throwaway git repositories: for which pushes to main ci.yml's ui-tests job runs the UI
+# suite, and for which it leaves it to the TestFlight workflow (decision 0144). It also checks that the real
+# testflight.yml's push trigger is one the script reads, and that ci.yml's changes and ui-tests jobs use the script's
+# answer, so neither side can drift unseen.
+#
+# Needs bash and git. scripts/test-scripts runs it. Exits 1 on the first failed check.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+CI_UI_TESTS="$ROOT/scripts/ci-ui-tests"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# --- the repo's own workflows ----------------------------------------------------------------------------------------
+
+# The real trigger parses, to the paths it holds today. When testflight.yml's push paths change, the script follows
+# them by itself; this line changes with them, and so do decision 0144 and AGENTS.md's CI paragraph.
+got=$("$CI_UI_TESTS" --paths "$ROOT/.github/workflows/testflight.yml" | tr '\n' ' ')
+[ "$got" = "ios/** .xcode-version " ] || fail "testflight.yml's push paths read as '$got', want 'ios/** .xcode-version '"
+pass "testflight.yml's push trigger reads as ios/** and .xcode-version"
+
+# ci.yml runs the script on a push, and ui-tests skips only on its 'false', inside the changes job's success clause.
+ci="$ROOT/.github/workflows/ci.yml"
+# shellcheck disable=SC2016 # the lines of ci.yml, as written there
+grep -qF 'ui=$(scripts/ci-ui-tests "$BASE" "$GITHUB_SHA") || ui=""' "$ci" || fail "ci.yml's changes job doesn't run scripts/ci-ui-tests"
+# shellcheck disable=SC2016 # as above
+grep -qF 'ui-tests: ${{ steps.ui.outputs.ui-tests }}' "$ci" || fail "ci.yml's changes job has no ui-tests output"
+grep -qF "!(needs.changes.result == 'success' && (needs.changes.outputs.ios == 'false' || needs.changes.outputs.ui-tests == 'false'))" "$ci" ||
+  fail "ci.yml's ui-tests job doesn't skip on the changes job's ui-tests output"
+pass "ci.yml's ui-tests job skips only on the script's false"
+
+# --- pushes ----------------------------------------------------------------------------------------------------------
+
+# Ignore the machine's git config (signing, hooks, default branch), and commit as a made-up person.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+
+repo="$tmp/repo"
+git init -q -b main "$repo"
+cd "$repo"
+mkdir -p docs service ios/Pillar scripts .github/workflows
+for f in README.md docs/approvals.md service/main.go ios/App.swift ios/Pillar/View.swift scripts/test-ios .xcode-version \
+  .github/workflows/mac-runner.yml; do
+  echo one >"$f"
+done
+cp "$ROOT/.github/workflows/testflight.yml" .github/workflows/testflight.yml
+git add -A && git commit -q -m base
+BASE=$(git rev-parse HEAD)
+
+# change FROM FILE...: a commit on FROM that changes these files; prints it.
+change() {
+  local from=$1
+  shift
+  git checkout -q --detach "$from"
+  for f in "$@"; do
+    mkdir -p "$(dirname "$f")"
+    echo two >>"$f"
+  done
+  git add -A && git commit -q -m change
+  git rev-parse HEAD
+}
+
+# expect NAME WANT BASE HEAD: ci-ui-tests BASE HEAD prints exactly WANT, true (ci.yml runs the suite) or false.
+expect() {
+  local name=$1 want=$2 got
+  got=$("$CI_UI_TESTS" "$3" "$4" 2>"$tmp/err") || fail "$name: ci-ui-tests exited non-zero: $(cat "$tmp/err")"
+  [ "$got" = "$want" ] || fail "$name: printed '$got', want '$want' ($(cat "$tmp/err"))"
+  if [ "$want" = true ]; then pass "$name: ci.yml runs the UI suite"; else pass "$name: ci.yml leaves it to TestFlight"; fi
+}
+
+# The five pushes of the task's criterion 4.
+expect "a push that changes only scripts/test-ios" true "$BASE" "$(change "$BASE" scripts/test-ios)"
+expect "a push that changes only a file under ios/" false "$BASE" "$(change "$BASE" ios/Pillar/View.swift)"
+expect "a push that changes scripts/test-ios and a file under ios/" false "$BASE" "$(change "$BASE" scripts/test-ios ios/App.swift)"
+expect "a push that changes only docs" false "$BASE" "$(change "$BASE" README.md docs/approvals.md)"
+docs=$(change "$BASE" README.md)
+expect "a push from a base of all zeros" true 0000000000000000000000000000000000000000 "$docs"
+grep -q "all zeros" "$tmp/err" || fail "a base of all zeros: no reason on stderr"
+
+# More ranges it can't work out.
+expect "a push with no base" true "" "$docs"
+expect "a push from a base this clone doesn't have" true 1234567890abcdef1234567890abcdef12345678 "$docs"
+expect "a force-push (base not an ancestor of head)" true "$(change "$BASE" ios/App.swift)" "$docs"
+if "$CI_UI_TESTS" "$BASE" no-such-revision >/dev/null 2>&1; then fail "a bad head: exited 0"; fi
+pass "a head that isn't a commit exits non-zero"
+if "$CI_UI_TESTS" "$BASE" >/dev/null 2>&1; then fail "one argument: exited 0"; fi
+pass "one argument exits non-zero"
+
+# Other pushes.
+expect "a push that changes only .xcode-version" false "$BASE" "$(change "$BASE" .xcode-version)"
+expect "a push that adds a file under ios/" false "$BASE" "$(change "$BASE" ios/Pillar/New.swift)"
+expect "a push that changes only the service" false "$BASE" "$(change "$BASE" service/main.go)"
+expect "a push that changes only mac-runner.yml, which selects the app" true "$BASE" "$(change "$BASE" .github/workflows/mac-runner.yml)"
+expect "a push that changes scripts/test-ios and the service" true "$BASE" "$(change "$BASE" scripts/test-ios service/main.go)"
+expect "no change" false "$BASE" "$BASE"
+
+# Only a deletion under ios/: whether GitHub's paths filter starts TestFlight for it isn't something this checks,
+# so ci.yml runs the suite. A move into ios/ adds a file there, which starts it.
+git checkout -q --detach "$BASE"
+git rm -q ios/Pillar/View.swift && echo two >>scripts/test-ios && git commit -q -am delete
+expect "a push that deletes a file under ios/ and changes scripts/test-ios" true "$BASE" "$(git rev-parse HEAD)"
+git checkout -q --detach "$BASE"
+git mv scripts/test-ios ios/moved-test-ios && git commit -q -m move
+expect "a push that moves a file into ios/" false "$BASE" "$(git rev-parse HEAD)"
+
+# More files than GitHub's paths filter reads: it may not have seen the one under ios/.
+git checkout -q --detach "$BASE"
+mkdir -p docs/many
+i=0
+while [ "$i" -lt 300 ]; do echo x >"docs/many/$i.md"; i=$((i + 1)); done
+echo two >>ios/App.swift && echo two >>scripts/test-ios && git add -A && git commit -q -m many
+expect "a push of 302 files, one under ios/" true "$BASE" "$(git rev-parse HEAD)"
+grep -q "more than 300" "$tmp/err" || fail "a push of 302 files: no reason on stderr"
+git checkout -q --detach "$BASE"
+i=0
+mkdir -p docs/many
+while [ "$i" -lt 298 ]; do echo x >"docs/many/$i.md"; i=$((i + 1)); done
+echo two >>ios/App.swift && echo two >>scripts/test-ios && git add -A && git commit -q -m many
+expect "a push of 300 files, one under ios/" false "$BASE" "$(git rev-parse HEAD)"
+
+# --- triggers it reads, and those it doesn't -------------------------------------------------------------------------
+
+# trigger NAME: commits .github/workflows/testflight.yml as the lines on stdin, on top of BASE; prints the commit.
+trigger() {
+  git checkout -q --detach "$BASE"
+  cat >.github/workflows/testflight.yml
+  git add -A && git commit -q -m "trigger: $1"
+  git rev-parse HEAD
+}
+# with_trigger NAME WANT FILE: a push that changes FILE, after a commit that gave testflight.yml the trigger on stdin.
+with_trigger() {
+  local name=$1 want=$2 file=$3 from
+  from=$(trigger "$name")
+  expect "$name" "$want" "$from" "$(change "$from" "$file")"
+}
+
+# The paths come from the pushed commit's testflight.yml: a path added there is read at once.
+with_trigger "a trigger that also names scripts/test-ios, for a push of scripts/test-ios" false scripts/test-ios <<'EOF'
+name: TestFlight
+on:
+  push:
+    branches: [ main ]
+    # A comment.
+    paths:
+      - 'ios/**'
+      - "scripts/test-ios"
+      - .xcode-version
+  workflow_dispatch:
+jobs: {}
+EOF
+with_trigger "a trigger in block style, for a push under ios/" false ios/App.swift <<'EOF'
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'ios/**'
+EOF
+# Anything else it reads as "can't tell", so ci.yml runs the suite.
+with_trigger "a trigger with paths-ignore" true ios/App.swift <<'EOF'
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'docs/**'
+EOF
+with_trigger "a trigger with no paths" true ios/App.swift <<'EOF'
+on:
+  push:
+    branches: [ main ]
+EOF
+with_trigger "a trigger for another branch" true ios/App.swift <<'EOF'
+on:
+  push:
+    branches: [ release ]
+    paths:
+      - 'ios/**'
+EOF
+with_trigger "a trigger with no branches" true ios/App.swift <<'EOF'
+on:
+  push:
+    paths:
+      - 'ios/**'
+EOF
+with_trigger "a trigger with a wildcard inside a path" true ios/App.swift <<'EOF'
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'ios/*.swift'
+EOF
+with_trigger "a trigger with a negated path" true ios/App.swift <<'EOF'
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'ios/**'
+      - '!ios/App.swift'
+EOF
+with_trigger "a trigger with paths on one line" true ios/App.swift <<'EOF'
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'ios/**' ]
+EOF
+with_trigger "a trigger with its list at the key's indent" true ios/App.swift <<'EOF'
+on:
+  push:
+    branches: [ main ]
+    paths:
+    - 'ios/**'
+EOF
+with_trigger "a trigger with no push" true ios/App.swift <<'EOF'
+on:
+  workflow_dispatch:
+EOF
+with_trigger "a trigger written on one line" true ios/App.swift <<'EOF'
+on: [ push ]
+EOF
+git checkout -q --detach "$BASE"
+git rm -q .github/workflows/testflight.yml && echo two >>ios/App.swift && git commit -q -am "no testflight"
+expect "a push that deletes testflight.yml" true "$BASE" "$(git rev-parse HEAD)"

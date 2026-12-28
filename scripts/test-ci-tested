@@ -170,7 +170,7 @@ expect "the newer of two runs on this tree failed test-ios" "dead-code-ios" "$B0
 # --- merges it never skips for -------------------------------------------------------------------------------------
 
 for path in .xcode-version ios/Package.resolved ios/project.yml .github/workflows/ci.yml .github/workflows/mac-runner.yml \
-  scripts/ci-changed scripts/ci-tested; do
+  scripts/ci-changed scripts/ci-targets scripts/ci-tested; do
   head=$(commit_on "$B0" ios/App.swift "$path")
   tested=$(merge_into "$B0" "$head")
   merged=$(merge_into "$B0" "$head")

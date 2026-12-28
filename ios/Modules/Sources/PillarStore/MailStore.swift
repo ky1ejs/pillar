@@ -234,7 +234,7 @@ public final class MailStore: Sendable {
     /// gives.
     public func fillRecipientIndex() async throws {
         try await Task.detached(priority: .userInitiated) { [self] in
-            // The ranking of the rows stored before it (decision 0103) first, a batch per transaction (decision 0140).
+            // The ranking of the rows stored before it (decision 0103) first, a batch per transaction (decision 0148).
             while try await !writer.write({ db in
                 try RecipientIndex.rebuildNextRankingBatch(limit: Self.recipientRankingBatchSize, db)
             }) {}

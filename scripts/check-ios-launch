@@ -79,9 +79,10 @@ BUILT="$WORK/DerivedData/Build/Products/Release-iphonesimulator/Pillar.app"
 STAMP="$WORK/built-from"
 
 # What the Release build depends on, hashed into the stamp:
-# - every file under ios/ but ios/build (build output) and ios/Pillar.xcodeproj (generated from ios/project.yml),
-#   by path and content: the sources, ios/project.yml, ios/Package.resolved and the xcconfigs, the git-ignored
-#   Pillar.local.xcconfig and PillarSigning.local.xcconfig among them;
+# - every file under ios/ but ios/build (build output), ios/Pillar.xcodeproj (generated from ios/project.yml) and what
+#   SwiftPM and Xcode write in ios/Modules, which the app's build doesn't read (scripts/test-modules puts a
+#   Package.resolved there while it runs), by path and content: the sources, ios/project.yml, ios/Package.resolved and
+#   the xcconfigs, the git-ignored Pillar.local.xcconfig and PillarSigning.local.xcconfig among them;
 # - this script, which holds the build's settings and stand-in config, and scripts/generate-ios-project, which names
 #   the XcodeGen release;
 # - the Xcode in use (the path, and its Info.plist, which holds its version and build) and this Mac's architecture.
@@ -92,7 +93,8 @@ if command -v shasum >/dev/null; then SHA=(shasum -a 256); else SHA=(sha256sum);
 # Each step's failure is the function's: a hash of part of the inputs must not pass for the whole.
 build_inputs() {
   local xcode=${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)} plist
-  (cd "$IOS" && find . \( -path ./build -o -path ./Pillar.xcodeproj \) -prune -o -type f -print0 \
+  (cd "$IOS" && find . \( -path ./build -o -path ./Pillar.xcodeproj -o -path ./Modules/.build \
+    -o -path ./Modules/.swiftpm -o -path ./Modules/Package.resolved \) -prune -o -type f -print0 \
     | LC_ALL=C sort -z | xargs -0 "${SHA[@]}") || return 1
   (cd "$ROOT" && "${SHA[@]}" scripts/check-ios-launch scripts/generate-ios-project) || return 1
   if [ -n "$xcode" ] && [ -f "$xcode/../Info.plist" ]; then
@@ -162,17 +164,26 @@ build_release() {
   log "building the Release configuration for the simulator"
   # For any simulator, so a build made with --build, before there is a simulator to name, is the one the launch
   # reuses. Only this Mac's architecture, to save build time: the archive is a device build either way. No dSYMs and
-  # no index, which the check doesn't read; they change nothing in the app bundle.
+  # no index, which the check doesn't read; they change nothing in the app bundle. Xcode's compilation cache where CI
+  # keeps one, with scripts/test-ios's settings (decision 0141).
+  local cache=()
+  if [ -n "${CI_COMPILATION_CACHE:-}" ]; then
+    cache=(COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$CI_COMPILATION_CACHE" COMPILATION_CACHE_LIMIT_SIZE=3G)
+  fi
   if ! xcodebuild build -project "$IOS/Pillar.xcodeproj" -scheme Pillar -configuration Release \
       -destination "generic/platform=iOS Simulator" -derivedDataPath "$WORK/DerivedData" \
       -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
       CODE_SIGNING_ALLOWED=NO ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=NO \
       DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO \
+      ${cache[@]+"${cache[@]}"} \
       PILLAR_GOOGLE_IOS_CLIENT_ID="$STAND_IN_CLIENT_ID" PILLAR_GOOGLE_URL_SCHEME="$STAND_IN_SCHEME" \
       PILLAR_GOOGLE_SERVER_CLIENT_ID="$STAND_IN_SERVER_ID" PILLAR_SERVICE_BASE_URL="$STAND_IN_URL" \
       >"$WORK/build.log" 2>&1; then
     grep -E 'error:' "$WORK/build.log" | head -20 >&2 || true
     die "the Release build failed; its log is ios/build/LaunchCheck/build.log."
+  fi
+  if [ -n "${CI_COMPILATION_CACHE:-}" ]; then
+    log "compilation cache, Release build: $(grep -Eo '[0-9]+ hits / [0-9]+ cacheable tasks' "$WORK/build.log" | tail -1 | grep . || echo "no count in xcodebuild's log")"
   fi
 }
 

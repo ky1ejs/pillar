@@ -446,12 +446,12 @@ enum Schema {
 
         migrator.registerMigration(recipientNameTableDropped) { db in
             // 0093's FTS5 index of every recipient index row's name, which nothing reads since the lookup matches
-            // names through the ranking's `recipientPersonNameIndex` (decision 0140).
+            // names through the ranking's `recipientPersonNameIndex` (decision 0148).
             try RecipientIndex.dropNameTable(db)
         }
 
         migrator.registerMigration(recipientRankingBatches) { db in
-            // How far the ranking's rebuild after launch got, so it runs in batches (decision 0140).
+            // How far the ranking's rebuild after launch got, so it runs in batches (decision 0148).
             try RecipientIndex.recordRankingProgress(db)
         }
 

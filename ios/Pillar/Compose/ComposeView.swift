@@ -260,6 +260,9 @@ struct ComposeView: View {
                     .focused($focus, equals: .subject)
                     .submitLabel(.next)
                     .onSubmit { moveToNextField(from: .subject) }
+                    // Once it holds text, a field's title is no longer its label, and VoiceOver read the subject as an
+                    // unnamed text field (PILLAR-211).
+                    .accessibilityLabel("Subject")
                     .accessibilityIdentifier(ID.subject)
                     .redactedMail()
                     .padding(.horizontal, margin)
@@ -287,6 +290,8 @@ struct ComposeView: View {
     private var message: some View {
         TextField("Message", text: $model.body, selection: $bodySelection, axis: .vertical)
             .focused($focus, equals: .body)
+            // As the subject: written in, the message had no label (PILLAR-211).
+            .accessibilityLabel("Message")
             .accessibilityIdentifier(ID.body)
             .redactedMail()
             .padding(.horizontal, margin)
@@ -654,6 +659,14 @@ struct ComposeView: View {
         // On the next turn, once the sheet's fields are in place: a focus set while the sheet presents is lost. The
         // body's cursor is placed once it has focus, which would otherwise move it.
         Task {
+            if model.kind == .forward {
+                // The field's row first, then the cursor: a kept forward's To, with its recipients, opens as its
+                // summary, which has no field to focus, and a focus set before the field is in place is lost
+                // (PILLAR-211). Only a forward: a new mail a `mailto:` link fills opens with To as its summary and
+                // no cursor, as testAMailtoLinkOpensComposeFilledIn checks.
+                model.focusMoved(to: field)
+                await Task.yield()
+            }
             focus = field
             guard field == .body else { return }
             await Task.yield()
@@ -770,6 +783,9 @@ struct ComposeView: View {
                     return model.list(field).entry
                 }
             }
+            // A field on a vertical axis is a text view, which doesn't take the field's title as its label: without
+            // this VoiceOver read the entry as an unnamed text field (PILLAR-211).
+            .accessibilityLabel(label)
             .accessibilityIdentifier(id)
             .redactedMail()
         let input = RecipientChipField(model: model, field: field, name: label) { chip in
@@ -788,14 +804,15 @@ struct ComposeView: View {
                 focus = field
             }
         } label: {
-            HStack {
+            // The chevron follows the name, as in the mockup; the spacer after it keeps the whole row the tap target.
+            HStack(spacing: 6) {
                 Text(model.toSummary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Spacer(minLength: 8)
                 Image(systemName: "chevron.down")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Theme.textSecondary)
+                Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
         }
@@ -819,11 +836,15 @@ struct ComposeView: View {
                 }
                 if collapsed { summary } else { input }
             } else {
+                // The row's control after its field and chips, whose wrapped lines VoiceOver otherwise read after
+                // it, as it sits on their first line (PILLAR-211).
                 HStack(alignment: .firstTextBaseline) {
                     name.frame(width: labelWidth, alignment: .leading)
                     if collapsed { summary } else { input }
                     trailing()
+                        .accessibilitySortPriority(-1)
                 }
+                .accessibilityElement(children: .contain)
             }
             let invalid = model.invalidRecipients(field)
             // Not while the suggestions show under the field: the entry being typed isn't an address yet.
