@@ -1,4 +1,5 @@
 import Foundation
+import MailFeature
 import PillarContacts
 import PillarStore
 import PillarSync

@@ -3,7 +3,7 @@ import PillarStore
 import PillarSync
 import Synchronization
 import Testing
-@testable import Pillar
+@testable import MailFeature
 
 /// A searcher that holds every search until the test releases it, in any order, and then answers it from a real
 /// store, as the app's would.

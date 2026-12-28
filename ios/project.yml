@@ -89,6 +89,8 @@ targets:
       # Google's SDK and the Keychain. Only app targets link it (decision 0126).
       - package: Modules
         product: PillarAuthLive
+      - package: Modules
+        product: MailFeature
       # Embedded here, once, for the app and the modules in it. XcodeGen links a package product without embedding it
       # unless told to, and the app then crashes at launch with "Library not loaded: @rpath/GRDB-dynamic.framework"
       # (PILLAR-81). Tests run from Xcode found it in the build folder, so only an installed build showed it;
@@ -144,6 +146,8 @@ targets:
       - path: PillarTests
       # The made-up sites, pictures and Contacts that these tests share with the module's own.
       - path: Modules/Tests/PillarAvatarsTests/Shared
+      # The scripted syncer, the attachment cache that counts and the made-up mail, shared the same way.
+      - path: Modules/Tests/MailFeatureTests/Shared
     dependencies:
       - target: Pillar
       # The tests import the modules too, but don't link them: they use the app's copy, through

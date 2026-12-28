@@ -1,3 +1,4 @@
+import MailFeature
 import PillarAvatars
 import PillarStore
 import PillarSync
@@ -25,7 +26,7 @@ struct ThreadAvatarTests {
     /// Every message of a thread, as `MessageView`s, has a 40 pt circle at its leading edge, Sam's own included.
     @Test(arguments: [DynamicTypeSize.large, .accessibility5])
     func everyMessageHasAnAvatarAtTheLeadingEdge(size: DynamicTypeSize) throws {
-        let thread = ThreadModel(threadID: "t", store: try MailStore.inMemory(), attachments: FakeAttachmentCache())
+        let thread = openThread("t", in: try MailStore.inMemory())
         let all = try image(of: VStack(alignment: .leading) {
             ForEach(Self.senders, id: \.address) { sender in
                 MessageView(
@@ -239,8 +240,7 @@ struct ThreadAvatarTests {
 
         init(store: MailStore, icons: DomainIcons) throws {
             host = try ImageHost()
-            let model = ThreadModel(
-                threadID: "t", store: store, attachments: FakeAttachmentCache(), domainIcons: icons)
+            let model = openThread("t", in: store, domainIcons: icons)
             host.window.rootViewController = UIHostingController(
                 rootView: NavigationStack { ThreadView(model: model) }
                     .environment(\.scenePhase, .active).environment(\.domainIcons, icons))
