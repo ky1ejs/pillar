@@ -88,6 +88,66 @@ struct AvatarScrollTests {
         #expect(sites.requests.count == 25, "The scroll asked a site")
     }
 
+    /// A sync brought mail from 30 companies, and then 30 more came with nothing to say so. Scrolling past all of it and
+    /// back, and searching for the newer mail, asks only the 30 main domains the sync led to (decision 0157).
+    @Test func scrollingAndSearchingStartNoLookup() async throws {
+        let store = try MailStore.inMemory()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "AvatarScroll-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try store.replaceSendAs([SendAsAddress(address: "sam@own.example", isPrimary: true, isDefault: true)])
+        func add(_ numbers: Range<Int>, _ word: String) throws {
+            try store.apply(SyncBatch(messages: numbers.map { number in
+                Message(
+                    id: "m\(number)", threadID: "t\(number)",
+                    internalDate: Date(timeIntervalSince1970: 1_797_000_000 - Double(number) * 60),
+                    labelIDs: [PillarStore.Label.inboxID], snippet: "",
+                    headers: MessageHeaders(
+                        subject: "\(word) \(number)",
+                        from: EmailAddress(name: "Person \(number)", address: "news@mail.firm\(number).example")),
+                    dmarcVerdict: .pass)
+            }, historyID: "100"))
+        }
+        try add(0..<30, "Synced")
+        let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
+        let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true })
+        icons.isActive = true
+        icons.inboxChanged()
+        let asked = (0..<30).map { "https://firm\($0).example/apple-touch-icon.png" }.sorted()
+        try await wait("the sync's lookups", seen: { "Asked \(sites.urls)" }) { sites.requests.count == 30 }
+        #expect(sites.urls.sorted() == asked)
+
+        try add(30..<60, "Later")
+        let contacts = WatchedContacts()
+        let mail = MailModel(
+            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary(), contacts: contacts, domainIcons: icons)
+        let host = try ImageHost()
+        defer { host.close() }
+        host.window.rootViewController = UIHostingController(rootView: NavigationStack { InboxView(mail: mail) }
+            .environment(\.scenePhase, .active)
+            .environment(\.contactPhotos, mail.contactPhotos).environment(\.domainIcons, mail.domainIcons))
+        host.window.layoutIfNeeded()
+        let list = try #require(Self.scrollView(in: host.window), "The inbox has no list")
+        let last = "news@mail.firm59.example"
+        for _ in 0..<1_000 where !contacts.lookups.all.contains(last) {
+            let end = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+            list.contentOffset.y = min(end, list.contentOffset.y + list.bounds.height / 2)
+            list.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(contacts.lookups.all.contains(last), "The scroll never reached the last thread")
+        list.contentOffset.y = -list.adjustedContentInset.top
+        list.layoutIfNeeded()
+
+        mail.search.setEditing(true)
+        mail.search.text = "Later"
+        try await wait("the search") { mail.search.results.count == 30 }
+        // Long enough for a request that shouldn't happen to have happened.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(sites.urls.sorted() == asked)
+        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM openedDomain") } == 0)
+    }
+
     private static func address(_ number: Int) -> String { "person\(number)@company\(number % 25).example" }
 
     private static func scrollView(in view: UIView) -> UIScrollView? {
