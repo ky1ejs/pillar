@@ -7,7 +7,7 @@ import WebKit
 @testable import Pillar
 
 /// The pages of the mails read last, kept so that opening one again shows its images at once (decision
-/// 0159). Fixture markup only, with images served inside this process.
+/// 0162). Fixture markup only, with images served inside this process.
 @MainActor
 struct KeptMailPagesTests {
     private static let html = """
@@ -39,6 +39,9 @@ struct KeptMailPagesTests {
         close(page, key("a"), in: kept)
         #expect(kept.take(key("b")) == nil)
         #expect(kept.take(key("a", html: "<p>Changed</p>")) == nil)
+        // A mail's font can follow the system text size, which its height was measured at.
+        let larger = KeptMailPages.Key(messageID: "a", html: Self.html, parts: [], textSize: .accessibilityLarge)
+        #expect(kept.take(larger) == nil)
         let back = try #require(kept.take(key("a")))
         #expect(back === page)
         #expect(back.height != nil)
@@ -121,13 +124,14 @@ struct KeptMailPagesTests {
         #expect(reloads == [true])
     }
 
-    /// Sign-out as the app runs it.
+    /// Sign-out as the app runs it, through the hook that making the pages for a mail model installs.
     @Test func erasingTheMailDropsThePages() async throws {
         let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        close(try await loadedPage(), key("a"), in: mail.keptPages)
-        #expect(mail.keptPages.messageIDs == ["a"])
+        let kept = KeptMailPages(mail: mail)
+        close(try await loadedPage(), key("a"), in: kept)
+        #expect(kept.messageIDs == ["a"])
         try await mail.eraseAll()
-        #expect(mail.keptPages.messageIDs.isEmpty)
+        #expect(kept.messageIDs.isEmpty)
     }
 
     @Test func signOutDropsThePagesAndTheOneStillShown() async throws {
@@ -235,12 +239,12 @@ struct KeptMailPagesTests {
                 Text("Inbox").navigationDestination(for: Int.self) { id in
                     ScrollView {
                         LazyVStack {
-                            MailWebView(html: html, accessibilityID: "m-\(id)", remoteImageCache: cache,
-                                        keptPages: kept) { EmptyView() }
+                            MailWebView(html: html, accessibilityID: "m-\(id)", remoteImageCache: cache) { EmptyView() }
                         }
                     }
                 }
             }
+            .environment(\.keptMailPages, kept)
         }
     }
 

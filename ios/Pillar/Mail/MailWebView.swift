@@ -458,6 +458,8 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     var onHeight: ((CGFloat) -> Void)?
     /// The last height reported, nil until the page is measured.
     private(set) var height: CGFloat?
+    /// The scroll view's zoom at the load's first measurement, before the mail shows and a reader can pinch it.
+    private var openingScale: CGFloat?
     /// Called when the content process ends and the page won't load the mail again, so the caller can show the
     /// mail another way instead of leaving a blank view.
     var onGiveUp: (() -> Void)?
@@ -569,11 +571,21 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
 
     func endKeeping() { onKeptPageLost = nil }
 
+    /// Undoes the reader's pinch zoom, so the mail opens again as a new page would. `pageZoom`, which fits a wide mail
+    /// to the view, stays.
+    func undoReaderZoom() {
+        let scrollView = webView.scrollView
+        guard let openingScale, scrollView.zoomScale != openingScale || scrollView.contentOffset != .zero else { return }
+        scrollView.setZoomScale(openingScale, animated: false)
+        scrollView.contentOffset = .zero
+    }
+
     private func show(_ html: String) async throws {
         let trackers = try trackers ?? Self.bundledTrackers.get()
         let rules = try await Self.ruleList(MailHTML.rules)
         self.html = html
         loadedAt = nil
+        openingScale = nil
         measuredWidth = nil
         measurement += 1
         fitsAgain = false
@@ -744,6 +756,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             guard this == measurement, let measured = (value as? NSNumber)?.doubleValue else { return }
             let height = MailHeight.height(measured: measured * webView.pageZoom)
             self.height = height
+            openingScale = openingScale ?? webView.scrollView.zoomScale
             onHeight?(height)
         }
     }
@@ -841,9 +854,8 @@ struct MailWebView<Footer: View>: View {
     /// Where its `cid:` images come from (FR-27), or nil to show none.
     var images: MailImages?
     var remoteImageCache: RemoteImageCache?
-    /// Where the page comes from when the mail was read a moment ago, and goes when this view does; nil keeps none.
-    var keptPages: KeptMailPages?
     @ViewBuilder var footer: () -> Footer
+    @Environment(\.keptMailPages) private var keptPages
     @State private var measuredHeight: CGFloat?
     @State private var reopened = ReopenedMailPage()
     @State private var failed = false

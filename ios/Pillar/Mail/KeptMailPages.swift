@@ -1,8 +1,14 @@
 import PillarStore
+import SwiftUI
 import UIKit
 
+extension EnvironmentValues {
+    /// Where a mail's web view comes from when the mail was read a moment ago, and goes when it closes; nil keeps none.
+    @Entry var keptMailPages: KeptMailPages?
+}
+
 /// The web views of the mails read last, kept loaded so that opening one again shows it whole, images and all, at
-/// once (decision 0159). A new page can't: it starts a web content process, parses and checks the mail, and
+/// once (decision 0162). A new page can't: it starts a web content process, parses and checks the mail, and
 /// draws its text before its images, even with every image on disk.
 ///
 /// A page is kept once its view is gone, which is half a second after the thread starts to close. A mail opened again
@@ -10,7 +16,8 @@ import UIKit
 /// a mail again still retries one that didn't. Sign-out and a memory warning drop every page.
 @MainActor
 final class KeptMailPages {
-    /// What a page shows. A mail whose body or parts changed since matches no kept page.
+    /// What a page shows, and the system text size it was measured at, which a mail's font can follow. A mail whose body,
+    /// parts or text size changed since matches no kept page.
     struct Key: Equatable {
         // periphery:ignore - read by the synthesised ==
         let messageID: String
@@ -18,6 +25,17 @@ final class KeptMailPages {
         let html: String
         // periphery:ignore - read by the synthesised ==
         let parts: [MessagePart]
+        // periphery:ignore - read by the synthesised ==
+        let textSize: UIContentSizeCategory
+
+        @MainActor
+        init(messageID: String, html: String, parts: [MessagePart],
+             textSize: UIContentSizeCategory = UIApplication.shared.preferredContentSizeCategory) {
+            self.messageID = messageID
+            self.html = html
+            self.parts = parts
+            self.textSize = textSize
+        }
     }
 
     /// Each page has a web content process of its own, so few are kept.
@@ -35,12 +53,24 @@ final class KeptMailPages {
     private(set) var generation = 0
     private var memoryWarnings: Task<Void, Never>?
 
-    init() {
+    /// The app's pages for `mail`, which drops them when it erases its own mail. The app has no other way to make them,
+    /// so they can't be left out of a sign-out.
+    convenience init(mail: MailModel) {
+        self.init(installHook: mail.setKeptPagesHook)
+    }
+
+    #if DEBUG
+    /// For tests: pages no mail model drops.
+    convenience init() { self.init(installHook: { _ in }) }
+    #endif
+
+    private init(installHook: (@escaping @MainActor () -> Void) -> Void) {
         memoryWarnings = Task { [weak self] in
             let warnings = NotificationCenter.default.notifications(
                 named: UIApplication.didReceiveMemoryWarningNotification).map { _ in () }
             for await _ in warnings { self?.pages = [] }
         }
+        installHook { [weak self] in self?.removeAll() }
     }
 
     deinit { memoryWarnings?.cancel() }
@@ -64,6 +94,7 @@ final class KeptMailPages {
             // At once, not when the new view calls `show`: the closing one may go before that, and must not keep it.
             closing?.owner = nil
             shown.removeAll { $0.page.page === closing }
+            closing?.undoReaderZoom()
             return closing
         }
         let page = pages.remove(at: index).page
@@ -78,6 +109,7 @@ final class KeptMailPages {
         shown.removeAll { $0.page.page == nil || $0.page.page === page }
         guard generation == self.generation, page.isComplete else { return }
         pages.removeAll { $0.key == key }
+        page.undoReaderZoom()
         pages.append((key, page))
         if pages.count > Self.limit { pages.removeFirst() }
         page.beginKeeping { [weak self, weak page] in self?.pages.removeAll { $0.page === page } }

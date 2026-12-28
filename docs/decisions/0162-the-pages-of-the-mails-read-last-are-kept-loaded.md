@@ -1,4 +1,4 @@
-# 0159. The pages of the mails read last are kept loaded
+# 0162. The pages of the mails read last are kept loaded
 
 - **Date:** 2026-12-28
 - **Source:** Kyle's report on 2026-12-28, with recordings of Pillar and Apple Mail opening the same mail twice; follows [0072](0072-remote-images-are-cached-on-disk.md), whose task (PILLAR-155) was for images to show at once on re-open.
@@ -6,11 +6,11 @@
 
 **Context.** On Kyle's iPhone, a mail opened again showed its text at once and its logo about 0.3 s later, though the logo was on disk. Mail showed both in the first frame. Each open made a new `WKWebView`, which starts a web content process, parses the mail, runs the image check, asks for each image again and draws it after the text. Reading the images was not the slow part: on the simulator, eight images from the disk cache arrived within about 20 ms of the mail's text. What held the logo back for 0.3 s on the phone was not measured further.
 
-**Choice.** `KeptMailPages`, owned by `MailModel`, keeps the web views of the last 4 HTML messages whose view has gone. A message opened again with the same ID, HTML and inline parts gets its page back, with its height known before the first layout.
+**Choice.** `KeptMailPages`, which the app makes once beside its `MailModel` and hands to the views through the environment, keeps the web views of the last 4 HTML messages whose view has gone. A message opened again with the same ID, HTML and inline parts, at the same system text size, gets its page back, with its height known before the first layout. A reader's pinch zoom is undone, so the mail opens at its normal size, as a new page does.
 
 - **Which pages.** Only a page that finished loading, was measured, and got every image it asked for. A mail opened offline is loaded again, so its images are retried, as before.
 - **A thread that is still closing.** SwiftUI lets go of a popped view about 0.5 s after the pop starts, and a mail can be tapped again before that. The page is then taken from the closing thread. Each page records the view that has it, so the closing one can't hand it back or change it later.
-- **When they go.** All of them at sign-out and at a memory warning. Sign-out also advances a generation, so a page still on screen then is never kept. A kept page whose content process iOS ends is dropped, not loaded again.
+- **When they go.** All of them at sign-out, through a hook on `MailModel` that making the pages installs, and at a memory warning. Sign-out also advances a generation, so a page still on screen then is never kept. A kept page whose content process iOS ends is dropped, not loaded again.
 - **Privacy.** A kept page passed the check when it loaded and makes no new request, so a sender learns nothing from a second open.
 
 **What it is worth.** On the simulator, from the push to the image drawn: 825 to 1,303 ms with a new page, 18 to 39 ms with a kept one (three or four opens each). Not measured on a phone.

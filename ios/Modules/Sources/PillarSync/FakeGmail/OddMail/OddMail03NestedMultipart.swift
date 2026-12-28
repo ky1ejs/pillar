@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let nestedMultipart = #"""
 {
   "id": "m-odd-03",
   "threadId": "t-odd-03",
@@ -169,3 +172,7 @@
     ]
   }
 }
+
+"""#
+}
+#endif

@@ -117,23 +117,6 @@ struct MailModelTests {
         #expect(InboxSwipe.canFinishDeparture(isInStore: restored, isVisible: true))
     }
 
-    /// FR-24, FR-27: the fake-data mode's receipt has an attachment, stored by a sync as a part behind an attachment
-    /// id, whose bytes `messages.attachments.get` serves.
-    @Test func theFakeServerServesAFixtureAttachment() async throws {
-        let client = GmailClient(
-            tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
-        let store = try MailStore.inMemory()
-        try await SyncEngine(client: client, store: store).sync()
-
-        let part = try #require(try store.bodyPart(messageID: "m-receipt-1", partID: "1"))
-        #expect(part.attachmentID == "att-receipt-1" && part.filename == "receipt.txt" && part.text == nil)
-        let bytes = try await client.attachment(messageID: "m-receipt-1", attachmentID: "att-receipt-1")
-        #expect(String(decoding: bytes, as: UTF8.self) == "Made-up receipt\nOne lunch voucher: $18.00\n")
-        await #expect(throws: GmailError.notFound) {
-            try await client.attachment(messageID: "m-receipt-1", attachmentID: "att-other")
-        }
-    }
-
     /// FR-27 with the fake Gmail offline: the newsletter's inline logo isn't on disk and can't be fetched, so it
     /// stays empty while the rest of the mail renders. The next time the message opens with a connection, the
     /// cache fetches it and it shows.
@@ -192,29 +175,6 @@ struct MailModelTests {
         #expect(mail.threads.isEmpty)
         #expect(mail.hasCachedMail)
         #expect(mail.content == .empty)
-    }
-
-    /// FR-24: the fake-data mode's Gmail takes a reply through `messages.send`, keeps its raw bytes and serves it in
-    /// its thread, so the next sync stores it there.
-    @Test func theFakeServerTakesASentReplyIntoItsThread() async throws {
-        let client = GmailClient(
-            tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
-        let store = try MailStore.inMemory()
-        let engine = SyncEngine(client: client, store: store)
-        try await engine.sync()
-        try store.replaceSendAs([SendAsAddress(address: "sam@example.com", isPrimary: true, isDefault: true)])
-        let reply = OutgoingMail(
-            draftID: UUID(), from: EmailAddress(name: "Sam Tester", address: "sam@example.com"),
-            to: [EmailAddress(name: "Ada Fernsby", address: "ada@example.com")], subject: "Re: Lunch on Friday",
-            body: "See you at 12:15.", inReplyTo: "<m-lunch-2@mail.example.com>")
-
-        let sent = try await MailSenders.gmail(client: client, store: store).send(reply, threadID: "t-lunch")
-        try await engine.sync()
-
-        #expect(sent == .sent(SentMail(messageID: "m-sent-1", threadID: "t-lunch", fromCheck: .matches)))
-        #expect(FakeGmailServer.received.count == 1)
-        #expect(try store.messageIDs(inThreads: ["t-lunch"]) == ["t-lunch": ["m-lunch-1", "m-lunch-2", "m-sent-1"]])
-        #expect(try store.bodyPart(messageID: "m-sent-1", partID: "0")?.text == "See you at 12:15.")
     }
 
     @Test func theInboxRendersFromTheStoreAtOnceWithNoSync() throws {

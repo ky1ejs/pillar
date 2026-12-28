@@ -53,8 +53,8 @@ import Synchronization
 ///
 /// The held modes wait on the UI test, not on the clock: a test releases them once it has checked what the wait is
 /// for. `UITestScenarios` passes the release on, so they are for launches with `--pillar-ui-tests`.
-final class FakeGmailServer: Sendable {
-    enum Mode: String, Sendable, CaseIterable {
+public final class FakeGmailServer: Sendable {
+    public enum Mode: String, Sendable, CaseIterable {
         case fixture, arriving, archived, held, offline
         case snoozeMutationHeld = "snooze-mutation-held"
         case archiveRefusedOnce = "archive-refused-once"
@@ -79,7 +79,7 @@ final class FakeGmailServer: Sendable {
     static let longAddress = "samantha.tester.with.a.very.long.name@example.com"
 
     static let host = "gmail.fake.test"
-    static let baseURL = URL(string: "https://\(host)/gmail/v1/users/me/")!
+    public static let baseURL = URL(string: "https://\(host)/gmail/v1/users/me/")!
 
     /// The server the protocol answers from. One per process.
     fileprivate static let current = Mutex<FakeGmailServer?>(nil)
@@ -105,7 +105,7 @@ final class FakeGmailServer: Sendable {
     }
 
     /// Starts serving `mode`, and returns a session whose requests reach it.
-    static func start(_ mode: Mode) -> URLSession {
+    public static func start(_ mode: Mode) -> URLSession {
         serve(mode)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FakeGmailProtocol.self]
@@ -115,7 +115,7 @@ final class FakeGmailServer: Sendable {
     /// Serves `mode` from now on, to every session `start` returned, as a launch on it would: from a fresh server,
     /// whose syncs count from the first. A UI test's scenario switch calls it. Answers the old server still held
     /// go out, so no request is left waiting.
-    static func serve(_ mode: Mode) {
+    public static func serve(_ mode: Mode) {
         let old = current.withLock { current in
             defer { current = FakeGmailServer(mode: mode) }
             return current
@@ -124,7 +124,7 @@ final class FakeGmailServer: Sendable {
     }
 
     /// Lets the current server's held answers go, and every later one at once.
-    static func releaseHeldAnswers() {
+    public static func releaseHeldAnswers() {
         current.withLock { $0 }?.releaseHeldAnswers()
     }
 
@@ -132,50 +132,50 @@ final class FakeGmailServer: Sendable {
         mode == .reorderingHeld || mode == .historyFailureHeld
     }
 
-    static var holdsHistoryUntilInboxTouch: Bool {
+    public static var holdsHistoryUntilInboxTouch: Bool {
         current.withLock { $0 }?.releasesHistoryOnInboxTouch == true
     }
 
-    static var hasHeldHistory: Bool {
+    public static var hasHeldHistory: Bool {
         guard let server = current.withLock({ $0 }),
               server.mode == .arrivingHeld || server.mode == .arrivingOnResumeHeld else { return false }
         return server.held.withLock { !$0.answers.isEmpty }
     }
 
-    static func releaseHeldHistoryOnInboxTouch() {
+    public static func releaseHeldHistoryOnInboxTouch() {
         guard let server = current.withLock({ $0 }), server.releasesHistoryOnInboxTouch else { return }
         server.releaseHeldAnswers()
     }
 
     /// The raw messages the current server's `messages.send` took, in order.
-    static var received: [Data] {
+    public static var received: [Data] {
         current.withLock { $0 }?.sent.withLock { $0.map(\.raw) } ?? []
     }
 
     /// The thread the current server put its last sent mail in, with that mail's raw bytes: the thread the send named,
     /// or a new `t-sent-<n>` when it named none.
-    static var lastSent: (thread: String, raw: Data)? {
+    public static var lastSent: (thread: String, raw: Data)? {
         current.withLock { $0 }?.sent.withLock { $0.last.map { ($0.mail.thread, $0.raw) } }
     }
 
     /// The message ids of the current server's `messages.attachments.get` requests, in order, each counted when it
     /// arrives, whether or not the mode answers it.
-    static var attachmentRequests: [String] {
+    public static var attachmentRequests: [String] {
         current.withLock { $0 }?.attachmentRequests.withLock { $0 } ?? []
     }
 
-    static var archiveAttemptCount: Int {
+    public static var archiveAttemptCount: Int {
         current.withLock { $0 }?.archiveAttempts.withLock { $0 } ?? 0
     }
 
     /// The archives the current server had accepted when its first history request arrived.
-    static var archivesBeforeHistory: Set<String>? {
+    public static var archivesBeforeHistory: Set<String>? {
         current.withLock { $0 }?.archivesAtFirstHistory.withLock { $0 }
     }
 
     private let snoozeMutations = Mutex((arrived: 0, applied: 0))
 
-    static var snoozeMutationStatus: String {
+    public static var snoozeMutationStatus: String {
         current.withLock { server in
             server?.snoozeMutations.withLock { "snoozes=\($0.arrived)/\($0.applied)" } ?? ""
         }
@@ -246,7 +246,7 @@ final class FakeGmailServer: Sendable {
     }
 
     /// The newsletter's made-up logo: a 160 by 48 PNG of green and yellow stripes.
-    static let logo = Data(base64Encoded: """
+    public static let logo = Data(base64Encoded: """
         iVBORw0KGgoAAAANSUhEUgAAAKAAAAAwCAIAAAAZy+Y5AAAAkElEQVR42u3bMQ0AIAxFwTpCBisGkIsXZDAzdiIpl/z5kfRmYq9uhRdOANgAG2ADbIAN\
         sF3AbY7Usg/ov+0DBgwAMADA+oD1AesD1gcM2IEAAwAMALA+YH3A+oABOxBgAIABANYHrA9YH7A+YMAOBBgAYH3A+oD1AesDBuxAtYB9kfbD3wAb\
         YANsgA2wAf5oB8fOqsK6DuDNAAAAAElFTkSuQmCC

@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let emptyHTMLPart = #"""
 {
   "id": "m-odd-09",
   "threadId": "t-odd-09",
@@ -87,3 +90,7 @@
     ]
   }
 }
+
+"""#
+}
+#endif

@@ -572,7 +572,7 @@ struct InboxView: View {
     private func destination(_ route: ThreadRoute) -> some View {
         ThreadView(
             model: mail.thread(for: route),
-            remoteImageCache: mail.remoteImageCache, keptPages: mail.keptPages, onReply: onReply)
+            remoteImageCache: mail.remoteImageCache, onReply: onReply)
     }
 
     /// NFR-1: the first time threads show, time the launch.
