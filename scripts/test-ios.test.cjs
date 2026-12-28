@@ -2,8 +2,9 @@
 // build, beside the modules' tests on 6 cores or more and after them on fewer, the boot is awaited before any test,
 // each mode builds from its own scheme, unit tests run once, only the UI test target is retried,
 // neither test run collects diagnostics, the UI tests run on clones of the simulator only when asked,
-// the launch check's Release build starts in the background before the Debug build, and what --no-ui and --ui-only
-// each run.
+// the launch check's Release build starts in the background before the Debug build, what --no-ui and --ui-only
+// each run, that only the UI tests have a time limit per test, and that a UI run logs each test as it finishes, in
+// both forms of xcodebuild's lines. scripts/test-test-ios checks that those lines come while xcodebuild runs.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -50,8 +51,9 @@ const CLONES = JSON.stringify({
 });
 
 // env: variables for the run, over the defaults below. clones: what the parallel testing device set holds. args: the
-// script's arguments. cores: how many the machine has. failBuild: the build for testing fails.
-function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}', args = [], cores = 8, failBuild = false } = {}) {
+// script's arguments. uiLines: what the UI tests' xcodebuild prints. cores: how many the machine has. failBuild: the
+// build for testing fails.
+function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}', args = [], uiLines = '', cores = 8, failBuild = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
   fs.mkdirSync(path.join(dir, 'root', 'scripts'), { recursive: true });
@@ -66,6 +68,8 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}
   fs.writeFileSync(cloneList, clones);
   const calls = path.join(dir, 'calls.log');
   fs.writeFileSync(calls, '');
+  const uiOutput = path.join(dir, 'ui-output.txt');
+  fs.writeFileSync(uiOutput, uiLines);
   // Every other script test-ios can call (the project generator, the generated API check, the Release launch
   // check and any it gains later) is a stand-in that records its call and passes. These tests are of how test-ios
   // drives simctl and xcodebuild; each of those scripts has its own test.
@@ -82,6 +86,7 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}
 exit 1`);
   write('xcodebuild', `echo "xcodebuild $*" >> "${calls}"
 if [ "$1" = build-for-testing ] && [ "${failBuild}" = true ]; then exit 65; fi
+if [ "$1" = test-without-building ]; then cat "${uiOutput}"; fi
 if [ "$1" = test-without-building ] && [[ "$*" == *-only-testing:PillarUITests* ]] && [ "${uiFailsTwice}" = 1 ]; then exit 65; fi`);
   write('xcrun', `echo "xcrun $*" >> "${calls}"
 case "$*" in
@@ -421,6 +426,73 @@ test('prints the text attachments when a UI test fails after its retry, and stil
   assert.strictEqual(result.status, 65, result.stderr);
   assert.ok(result.stderr.includes('test-ios: InboxTests/testCold(): cold launch 123 ms'), result.stderr);
   assert.ok(!log.includes('check-ios-launch FAKE-UDID'), 'a failed run still launched the Release build');
+});
+
+// The time limit per UI test (decision 0143): XCTest's timeouts on, 600 s by default and at most.
+const TIME_LIMIT = ['-test-timeouts-enabled YES', '-default-test-execution-time-allowance 600', '-maximum-test-execution-time-allowance 600'];
+
+test('the UI tests run with a time limit of 600 s per test, and the unit tests and the build without one', () => {
+  for (const args of [[], ['--ui-only']]) {
+    const { result, log } = run(0, false, false, { args });
+    assert.strictEqual(result.status, 0, result.stderr);
+    for (const arg of TIME_LIMIT) assert.ok(uiRuns(log)[0].includes(arg), `${args}: ${arg} missing: ${uiRuns(log)[0]}`);
+  }
+  const { result, log } = run(0, false, false, { args: ['--no-ui'] });
+  assert.strictEqual(result.status, 0, result.stderr);
+  const others = log.filter((l) => l.startsWith('xcodebuild') && !l.includes('-only-testing:PillarUITests'));
+  assert.ok(others.length >= 2, log.join('\n'));
+  for (const call of others) assert.ok(!call.includes('timeout') && !call.includes('time-allowance'), call);
+});
+
+// xcodebuild's lines for a UI run on one simulator in which testFlaky fails and passes its retry and testHangs goes
+// over its time limit, and on clones. The clones' form of the time limit's line is the one-simulator form's, by
+// analogy with their other lines: no run here has shown it.
+const OVER_REST = "The test may have hung; check Xcode's test report for additional diagnostics. If the test requires additional time, use -[XCTestCase executionTimeAllowance] or one of xcodebuild's command-line overrides.";
+const ONE_SIMULATOR = [
+  "Test Case '-[PillarUITests.InboxTests testArchive]' started (Iteration 1 of 2).",
+  '    t =     1.00s Tear Down',
+  "Test Case '-[PillarUITests.InboxTests testArchive]' passed (6.903 seconds).",
+  "Test Case '-[PillarUITests.ComposeTests testFlaky]' started (Iteration 1 of 2).",
+  "Test Case '-[PillarUITests.ComposeTests testFlaky]' failed (12.000 seconds).",
+  "Test Case '-[PillarUITests.ComposeTests testFlaky]' started (Iteration 2 of 2).",
+  "Test Case '-[PillarUITests.ComposeTests testFlaky]' passed (10.500 seconds).",
+  // A test over its time limit, as a real run printed it: no "failed" line follows.
+  "Test Case '-[PillarUITests.SignInTests testHangs]' started (Iteration 1 of 2).",
+  `Test Case '-[PillarUITests.SignInTests testHangs]' exceeded execution time allowance of 5 minutes. ${OVER_REST}`,
+  'Restarting after unexpected exit, crash, or test timeout; summary will include totals from previous launches.',
+  // A unit test's line, which a UI run never prints, isn't counted.
+  "Test Case '-[PillarTests.MailModelTests testSort]' passed (0.001 seconds).",
+].join('\n');
+const CLONES_LINES = [
+  "Test case 'InboxTests.testArchive()' passed on 'Clone 1 of Pillar Tests - Pillar (4321)' (6.903 seconds)",
+  "Test case 'ComposeTests.testFlaky()' failed on 'Clone 2 of Pillar Tests - Pillar (4322)' (12.000 seconds)",
+  "Test case 'ComposeTests.testFlaky()' passed on 'Clone 2 of Pillar Tests - Pillar (4322)' (10.500 seconds)",
+  `Test case 'SignInTests.testHangs()' exceeded execution time allowance of 5 minutes. ${OVER_REST}`,
+].join('\n');
+
+test('logs each UI test run that finishes, a retried test twice, on one simulator and on clones alike', () => {
+  for (const [uiLines, workers] of [[ONE_SIMULATOR, '1'], [CLONES_LINES, '2']]) {
+    const { result } = run(0, false, false, { args: ['--ui-only'], uiLines, env: { PILLAR_UI_TEST_WORKERS: workers } });
+    assert.strictEqual(result.status, 0, result.stderr);
+    const lines = result.stderr.split('\n').filter((l) => l.startsWith('test-ios: UI test '))
+      .map((l) => l.replace(/ s into the UI tests; .*/, ''));
+    assert.deepStrictEqual(lines.map((l) => l.replace(/, \d+$/, '')), [
+      'test-ios: UI test passed: InboxTests/testArchive in 6.903 s (1 finished',
+      'test-ios: UI test failed: ComposeTests/testFlaky in 12.000 s (2 finished',
+      'test-ios: UI test passed: ComposeTests/testFlaky in 10.500 s (3 finished',
+      'test-ios: UI test failed: SignInTests/testHangs over its time allowance of 5 minutes (4 finished',
+    ], `${workers} worker(s):\n${result.stderr}`);
+    assert.ok(/UI test passed: InboxTests\/testArchive in 6\.903 s \(1 finished, \d+ s into the UI tests; memory free \S+%, swap in use \S+ MB, load \S+\)/.test(result.stderr), result.stderr);
+    // The summary after the UI tests stays as it was.
+    assert.ok(/test-ios: UI tests took \d+ s(?: on 2 clones)? \(lowest memory free /.test(result.stderr), result.stderr);
+  }
+});
+
+// The stand-in prints the lines in every test run, the unit tests' too, which aren't read for them.
+test('the unit tests\' run logs no UI test lines', () => {
+  const { result } = run(0, false, false, { args: ['--no-ui'], uiLines: ONE_SIMULATOR });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(!result.stderr.includes('test-ios: UI test'), result.stderr);
 });
 
 test('leaves the checkout\'s own ios/build alone', () => {
