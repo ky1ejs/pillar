@@ -1,7 +1,7 @@
 import Foundation
 import PillarStore
 import Testing
-@testable import Pillar
+@testable import PillarSync
 
 struct MessageTextTests {
     private func part(_ type: String, _ text: String?) -> MessagePart {
@@ -89,5 +89,6 @@ struct MessageTextTests {
         #expect(Set([today, thisYear, lastYear]).count == 3)
         #expect(today.contains(":"))
         #expect(lastYear.contains("2025"))
+        #expect(!thisYear.contains("2026"))
     }
 }

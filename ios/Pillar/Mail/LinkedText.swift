@@ -1,4 +1,5 @@
 import Foundation
+import PillarSync
 
 extension MessageText {
     /// Plain text with each web address in it as a link. Only what a tapped link in an HTML mail may open

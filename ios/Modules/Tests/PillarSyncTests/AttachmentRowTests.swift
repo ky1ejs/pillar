@@ -1,7 +1,7 @@
 import Foundation
 import PillarStore
 import Testing
-@testable import Pillar
+@testable import PillarSync
 
 /// FR-27 (PILLAR-125): which parts a message lists as attachments, and what each row shows.
 @Suite(.timeLimit(.minutes(1)))
@@ -17,7 +17,12 @@ struct AttachmentRowTests {
     /// FR-27: a message's inline image, shown in the body by `cid:`, isn't listed; its PDF attachment is, with its
     /// filename, size and an icon for its type.
     @Test func anInlineImageIsLeftOutAndAnAttachmentListed() {
-        let rows = AttachmentRow.rows(messageID: InlineFixture.messageID, parts: InlineFixture.parts)
+        let parts = [
+            part("1", "text/html", text: "<p>Hello</p><img src='cid:logo.1@mail.example.com' alt=''>"),
+            part("2", "image/png", filename: "logo.png", attachmentID: "att-2", contentID: "logo.1@mail.example.com"),
+            part("3", "application/pdf", filename: "agenda.pdf", attachmentID: "att-3", size: 9),
+        ]
+        let rows = AttachmentRow.rows(messageID: "m-inline", parts: parts)
         #expect(rows.map(\.partID) == ["3"])
         let row = rows[0]
         #expect(row.filename == "agenda.pdf")
@@ -30,6 +35,8 @@ struct AttachmentRowTests {
         let parts = [part("0", "text/plain", text: "Hello"), part("1", "text/html", text: "<p>Hello</p>")]
         #expect(AttachmentRow.rows(messageID: "m1", parts: parts).isEmpty)
         #expect(AttachmentRow.rows(messageID: "m1", parts: []).isEmpty)
+        let kept = part("0", "text/plain", text: "Hello", inlineData: Data("Hello".utf8))
+        #expect(AttachmentRow.rows(messageID: "m1", parts: [kept]).isEmpty, "Body text with its bytes kept is a row")
     }
 
     /// FR-27: every part with bytes that the body doesn't show is listed, in the message's order: an image no
@@ -71,6 +78,25 @@ struct AttachmentRowTests {
         #expect(rows.map(\.partID) == (mimeType == "application/octet-stream" ? ["0.2", "1"] : ["1"]))
         let namedICS = part("1", mimeType, filename: "invite.ics", inlineData: bytes)
         #expect(AttachmentRow.rows(messageID: "m1", parts: [alternative, namedICS]).map(\.filename) == ["invite.ics"])
+    }
+
+    /// Decision 0076: a part sent as plain bytes, with an image's name, is left out only when the message holds its
+    /// bytes and they are an image of the type the name says. Any other keeps its row, so nothing is hidden.
+    @Test func aGenericPartIsLeftOutOnlyIfItsBytesAreTheImageItsNameSays() throws {
+        // One grey pixel.
+        let png = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg=="))
+        func rows(_ filename: String, attachmentID: String? = nil, inlineData: Data?) -> [String] {
+            AttachmentRow.rows(messageID: "m1", parts: [
+                part("1", "text/html", text: "<img src='cid:logo@example.com'>"),
+                part("2", "application/octet-stream", filename: filename, attachmentID: attachmentID,
+                     contentID: "logo@example.com", inlineData: inlineData),
+            ]).map(\.filename)
+        }
+        #expect(rows("logo.png", inlineData: png) == [])
+        #expect(rows("logo.png", attachmentID: "a2", inlineData: nil) == ["logo.png"], "Its bytes aren't known yet")
+        #expect(rows("logo.png", inlineData: Data("<html>Not an image</html>".utf8)) == ["logo.png"])
+        #expect(rows("logo.jpeg", inlineData: png) == ["logo.jpeg"], "A PNG named as a JPEG")
     }
 
     @Test func anInvalidSourceSetKeepsTheImageAttachmentRow() {

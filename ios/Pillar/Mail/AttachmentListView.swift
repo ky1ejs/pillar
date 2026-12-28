@@ -1,3 +1,4 @@
+import PillarSync
 import QuickLook
 import SwiftUI
 import UIKit

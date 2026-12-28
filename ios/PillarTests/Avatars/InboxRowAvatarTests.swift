@@ -1,5 +1,6 @@
 import PillarAvatars
 import PillarStore
+import PillarSync
 import SwiftUI
 import Testing
 import UIKit

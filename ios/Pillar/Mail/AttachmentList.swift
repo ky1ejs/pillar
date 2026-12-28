@@ -1,8 +1,6 @@
 import Foundation
 import Observation
-import PillarStore
 import PillarSync
-import UniformTypeIdentifiers
 
 /// A file for Quick Look to show, while its sheet is up.
 struct AttachmentPreview: Identifiable, Equatable {

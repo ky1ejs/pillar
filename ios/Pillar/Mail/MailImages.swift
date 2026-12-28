@@ -1,8 +1,6 @@
 import Foundation
-import ImageIO
 import PillarStore
 import PillarSync
-import UniformTypeIdentifiers
 import WebKit
 
 /// Where a mail's web view gets the bytes of its `cid:` images (FR-27): the message's own parts that its HTML
@@ -33,7 +31,7 @@ struct MailImages: Sendable {
         guard let part = InlineImages.part(named: url, in: parts),
               let mimeType = InlineImages.imageMIMEType(of: part) else { throw Failure.noSuchPart }
         let data = try await cache.contents(messageID: messageID, partID: part.partID)
-        guard Self.confirmsType(of: part, mimeType: mimeType, bytes: data) else { throw Failure.invalidImage }
+        guard InlineImages.confirmsType(of: part, mimeType: mimeType, bytes: data) else { throw Failure.invalidImage }
         return (data, mimeType)
     }
 }

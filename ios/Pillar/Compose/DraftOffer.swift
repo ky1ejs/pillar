@@ -1,4 +1,5 @@
 import PillarStore
+import PillarSync
 
 /// The kept-draft dialog's question, asked when New Mail, Reply, Reply All, Forward or a `mailto:` link finds a
 /// draft kept (decision 0062). A reply waits here as its inputs only: no compose sheet is built for it, so nothing

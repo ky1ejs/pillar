@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import PillarStore
 import UniformTypeIdentifiers
 
@@ -38,7 +39,7 @@ public enum InlineImages {
     }
 
     /// Declared images carry their type in the message. An inferred image type needs matching bytes.
-    static func confirmsType(of part: MessagePart, mimeType: String, bytes: Data?) -> Bool {
+    public static func confirmsType(of part: MessagePart, mimeType: String, bytes: Data?) -> Bool {
         guard part.mimeType.lowercased() == "application/octet-stream" else { return true }
         guard let bytes, let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let identifier = CGImageSourceGetType(source) as String?

@@ -4,29 +4,29 @@ import UniformTypeIdentifiers
 
 /// One attachment of a message as its list shows it (FR-27): its safe filename, a readable size and an icon for
 /// its type.
-struct AttachmentRow: Identifiable, Hashable, Sendable {
-    let messageID: String
-    let partID: String
+public struct AttachmentRow: Identifiable, Hashable, Sendable {
+    public let messageID: String
+    public let partID: String
     /// The name the mail gave it, made safe (`AttachmentFileName.safe`): what the row and Quick Look show.
-    let filename: String
+    public let filename: String
     /// The filename as the mail gave it, which the cache makes safe again when it names the file.
-    let originalFilename: String?
-    let mimeType: String
+    public let originalFilename: String?
+    public let mimeType: String
     /// In bytes, as Gmail reports it.
-    let size: Int
+    public let size: Int
 
     /// Message id and part id: a part id is unique only within its message.
-    var id: [String] { [messageID, partID] }
+    public var id: [String] { [messageID, partID] }
 
     /// The size as the Files app writes it, such as "12 KB".
-    var sizeText: String { ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file) }
+    public var sizeText: String { ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file) }
 
     /// An SF Symbol for the attachment's type: by its MIME type, or by its name's extension when the MIME type
     /// says nothing, such as `application/octet-stream`.
-    var systemImage: String { Self.systemImage(mimeType: mimeType, filename: filename) }
+    public var systemImage: String { Self.systemImage(mimeType: mimeType, filename: filename) }
 
     /// The SF Symbol `systemImage` describes, for any file by its MIME type and name, such as one attached in compose.
-    static func systemImage(mimeType: String, filename: String) -> String {
+    public static func systemImage(mimeType: String, filename: String) -> String {
         let declared = UTType(mimeType: mimeType).flatMap { $0.isDynamic || $0 == .data ? nil : $0 }
         guard let type = declared ?? UTType(filenameExtension: (filename as NSString).pathExtension) else {
             return "doc"
@@ -43,10 +43,10 @@ struct AttachmentRow: Identifiable, Hashable, Sendable {
     /// and isn't the body (a plain or HTML text part with no filename and no attachment id, as `MessageText.body`
     /// reads it) or an inline image whose type the message establishes (decisions 0053 and 0076). A
     /// message with none has an empty list.
-    static func rows(messageID: String, parts: [MessagePart]) -> [AttachmentRow] {
+    public static func rows(messageID: String, parts: [MessagePart]) -> [AttachmentRow] {
         let inline = Set(InlineImages.shownInline(in: parts).compactMap { part -> String? in
             guard let mimeType = InlineImages.imageMIMEType(of: part),
-                  MailImages.confirmsType(of: part, mimeType: mimeType, bytes: part.inlineData)
+                  InlineImages.confirmsType(of: part, mimeType: mimeType, bytes: part.inlineData)
             else { return nil }
             return part.partID
         })
