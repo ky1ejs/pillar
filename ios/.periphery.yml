@@ -1,4 +1,4 @@
-# Periphery: unused Swift declarations in the app and its two frameworks. scripts/dead-code ios runs it (decision
+# Periphery: unused Swift declarations in the app and its modules (ios/Modules). scripts/dead-code ios runs it (decision
 # 0046); don't run `periphery scan` by hand, which builds Debug and reports the #if DEBUG code as unused.
 #
 # What a finding means and what to do with it:
@@ -10,7 +10,7 @@
 #   alive): put `// periphery:ignore - <the reason>` on the line above it. Nothing else is silenced.
 
 project: Pillar.xcodeproj
-# The scheme whose targets ship: the app, PillarStore and PillarSync.
+# The scheme whose targets ship: the app, and the modules it links, PillarStore and PillarSync.
 schemes:
   - Pillar
 # scripts/dead-code builds Release first and passes the index store.
