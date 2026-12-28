@@ -1,3 +1,4 @@
+import PillarUI
 import SwiftUI
 
 /// A recipient field's chips, one removable chip per recipient, with the entry being typed among them (PILLAR-208):

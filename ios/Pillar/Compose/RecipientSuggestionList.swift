@@ -1,5 +1,6 @@
 import PillarAvatars
 import PillarStore
+import PillarUI
 import SwiftUI
 
 /// The people matching a recipient field's current entry, under that field's row in the compose sheet, as the

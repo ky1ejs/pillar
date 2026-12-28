@@ -1,5 +1,6 @@
 import ImageIO
 import PillarSync
+import PillarUI
 import SwiftUI
 
 /// An attachment under the compose sheet's message (PILLAR-210): a small thumbnail of an image from its kept file, or

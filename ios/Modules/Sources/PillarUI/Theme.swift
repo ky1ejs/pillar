@@ -1,19 +1,20 @@
 import SwiftUI
 
-/// Pillar's colour tokens. Each is a colour set in Assets.xcassets with a light and a dark value, so views pick
-/// the right one for the appearance without asking. `docs/brand/README.md` has the values and what each is for.
-enum Theme {
-    static let background = Color("Background")
-    static let surface = Color("Surface")
-    static let textPrimary = Color("TextPrimary")
-    static let textSecondary = Color("TextSecondary")
+/// Pillar's colour tokens. Each is a colour set in this module's Assets.xcassets (loaded from `Bundle.module`) with a
+/// light and a dark value, so views pick the right one for the appearance without asking. `docs/brand/README.md` has
+/// the values and what each is for.
+public enum Theme {
+    public static let background = Color("Background", bundle: .module)
+    public static let surface = Color("Surface", bundle: .module)
+    public static let textPrimary = Color("TextPrimary", bundle: .module)
+    public static let textSecondary = Color("TextSecondary", bundle: .module)
     // Links, toolbar icons and the unread dot are brass through the app's accent colour (`AccentColor`), which
     // controls take without being told, so no token names it.
     /// Filled buttons: a lighter brass in both appearances, with `onTint` (Ink) labels.
-    static let tintFill = Color("TintFill")
-    static let onTint = Color("OnTint")
+    public static let tintFill = Color("TintFill", bundle: .module)
+    public static let onTint = Color("OnTint", bundle: .module)
     /// Errors and destructive actions. Pillar Red, which nothing else in the interface uses, so an error stands out.
-    static let error = Color("Error")
+    public static let error = Color("Error", bundle: .module)
 }
 
 /// The fixed brand colours the pillar box is painted in. Unlike `Theme`, these don't change with the appearance.
@@ -48,5 +49,5 @@ extension Color {
 extension EnvironmentValues {
     /// Whether Pillar's own animations run. The app turns them off under UI tests, which wait for animations to
     /// settle; Reduce Motion turns them off too (`PillarMark`).
-    @Entry var pillarAnimates: Bool = true
+    @Entry public var pillarAnimates: Bool = true
 }

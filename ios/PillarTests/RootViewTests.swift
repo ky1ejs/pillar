@@ -4,6 +4,7 @@ import PillarAuth
 import PillarService
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
 import Testing
 import UIKit
@@ -40,7 +41,7 @@ struct RootViewTests {
         )
         let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
         let opener = ComposeOpener(mail: mail)
-        try render(RootView(auth: auth, mail: mail, composeOpener: opener))
+        try render(RootView(auth: auth, mail: mail, composeOpener: opener).installsMailRedaction())
         try render(MainView(auth: auth, mail: mail, composeOpener: opener))
         try render(SettingsView(auth: auth))
         try render(SplashView())
@@ -103,7 +104,8 @@ struct RootViewTests {
             // Sample after SwiftUI applies the update. XCTest would wait out a fade before sending a tap.
             DispatchQueue.main.async { dismissal.finish() }
         })
-        window.rootViewController = UIHostingController(rootView: root.environment(\.pillarAnimates, true))
+        let installed = root.environment(\.pillarAnimates, true).installsMailRedaction()
+        window.rootViewController = UIHostingController(rootView: installed)
         window.isHidden = false
         defer {
             window.isHidden = true

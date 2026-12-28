@@ -88,7 +88,7 @@ struct ComposeOpenerTests {
         let host = try ImageHost()
         defer { host.close() }
         host.window.rootViewController = UIHostingController(
-            rootView: RootView(auth: auth, mail: mail, composeOpener: opener))
+            rootView: RootView(auth: auth, mail: mail, composeOpener: opener).installsMailRedaction())
         opener.open(try link())
         try await Task.sleep(for: .milliseconds(300))
         #expect(opener.pendingMailto != nil, "The sign-in screen took the link")

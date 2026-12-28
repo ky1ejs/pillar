@@ -26,7 +26,8 @@ VIEWS=(
   ios/Modules/Sources/PillarAvatars/AvatarView.swift
   ios/Modules/Sources/PillarAvatars/InitialsAvatar.swift
   ios/Pillar/Assets.xcassets
-  ios/Pillar/Brand/Theme.swift
+  ios/Modules/Sources/PillarUI/Resources/Assets.xcassets
+  ios/Modules/Sources/PillarUI/Theme.swift
   ios/Pillar/Compose/ComposeView.swift
   ios/Pillar/Compose/RecipientChipField.swift
   ios/Pillar/Mail/InboxView.swift

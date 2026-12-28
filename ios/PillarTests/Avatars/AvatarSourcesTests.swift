@@ -249,7 +249,8 @@ final class AvatarSourcesTests {
             arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
             onSignOut: { try await mail.eraseAll() })
         await auth.start()
-        let screen = try Screen(RootView(auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail)))
+        let root = RootView(auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail))
+        let screen = try Screen(root.installsMailRedaction())
         defer { screen.close() }
         try await contacts.waitForReads(1)
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m1"], at: .now) { _ in false })
@@ -548,7 +549,9 @@ private struct PhasedRoot: View {
     let composeOpener: ComposeOpener
 
     var body: some View {
-        RootView(auth: auth, mail: mail, composeOpener: composeOpener).environment(\.scenePhase, phase.value)
+        RootView(auth: auth, mail: mail, composeOpener: composeOpener)
+            .environment(\.scenePhase, phase.value)
+            .installsMailRedaction()
     }
 }
 

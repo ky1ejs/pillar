@@ -5,6 +5,7 @@ import PillarAvatars
 import PillarContacts
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
 import Synchronization
 import Testing
