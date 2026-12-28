@@ -1009,6 +1009,10 @@ final class ComposeModel: Identifiable {
     /// fetches a forward's attachments not yet fetched, and refuses, sending nothing, when one can't be.
     func send() async {
         guard canSend, let picked = pickedAddress else { return }
+        // An entry still being typed counts among the fields' addresses, so it is committed first: an address the
+        // mail already has is dropped then (`notice`), as when the cursor leaves the field. That can't change
+        // `canSend`: the entry was already counted, and the address it duplicates stays in the mail.
+        for field in [Field.to, .cc, .bcc] where !list(field).entry.isEmpty { commitEntry(field) }
         untouched = nil
         let minimum = OutgoingMail.minimumEncodedSize(attachmentSizes: attachments.map(\.size), text: body)
         guard minimum <= OutgoingMail.maxMessageBytes else {
