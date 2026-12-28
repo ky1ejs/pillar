@@ -54,11 +54,12 @@ targets_for() {
     service/* | docs/service.md | scripts/test-service | scripts/build | scripts/test-dead-code)
       echo "service" ;;
     # The Mac app's own files (decision 0128).
-    ios/PillarMac/* | ios/PillarMacTests/* | scripts/test-mac)
+    ios/PillarMac/* | ios/PillarMacTests/* | ios/Config/PillarMac.xcconfig | scripts/test-mac)
       echo "mac" ;;
-    # What both apps are built from and tested with: the modules, the project's spec, the packages' pins, the Xcode
-    # release, the scripts both test scripts run, and the workflow that chooses where the macOS jobs run (decision 0050).
-    ios/Modules/* | ios/project.yml | ios/Package.resolved | scripts/test-modules | scripts/check-ios-warnings | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml)
+    # What both apps are built from and tested with: the modules, the project's spec, the build settings in ios/Config
+    # (PillarMac.xcconfig includes Pillar.xcconfig), the packages' pins, the Xcode release, the scripts both test scripts
+    # run, and the workflow that chooses where the macOS jobs run (decision 0050).
+    ios/Modules/* | ios/project.yml | ios/Config/* | ios/Package.resolved | scripts/test-modules | scripts/check-ios-warnings | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml)
       echo "ios mac" ;;
     # The iPhone app, its scripts, and the rest of ios/, such as the signing lanes and the dead code check's config.
     # apple-project doesn't use this mapping: it reads every workflow and files anywhere in the repo, so it runs on
