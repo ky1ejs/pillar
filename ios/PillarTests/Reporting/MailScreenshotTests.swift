@@ -155,7 +155,7 @@ struct MailScreenshotTests {
         try store.replaceSendAs([SendAsAddress(address: "sam@example.com", displayName: "Sam Tester", isPrimary: true,
                                                isDefault: true)])
         let mail = MailModel(store: store, syncer: ScriptedSyncer())
-        let compose = mail.compose(nil)
+        let compose = ComposeOpener(mail: mail).compose(nil)
         compose.to = "ada@example.com"
         compose.subject = "Lunch on Friday"
         compose.body = "Are we still on for Friday?"

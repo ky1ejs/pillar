@@ -38,8 +38,9 @@ struct RootViewTests {
             onSignOut: {}
         )
         let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        try render(RootView(auth: auth, mail: mail))
-        try render(MainView(auth: auth, mail: mail))
+        let opener = ComposeOpener(mail: mail)
+        try render(RootView(auth: auth, mail: mail, composeOpener: opener))
+        try render(MainView(auth: auth, mail: mail, composeOpener: opener))
         try render(SettingsView(auth: auth))
         try render(SplashView())
         try render(PillarMark(height: 72, posting: true))
@@ -82,7 +83,7 @@ struct RootViewTests {
         // A pull while the restore is out ends without a sync, so nothing says Gmail can't be reached.
         let refused = ScriptedSyncer { throw AccessTokenError.refreshUnavailable }
         let pulled = MailModel(store: store, syncer: refused)
-        await MainView(auth: auth, mail: pulled).pullToRefresh()
+        await MainView(auth: auth, mail: pulled, composeOpener: ComposeOpener(mail: pulled)).pullToRefresh()
         #expect(refused.calls == 0)
         #expect(pulled.syncNote == nil)
 
@@ -97,7 +98,7 @@ struct RootViewTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let (dismissals, dismissal) = AsyncStream.makeStream(of: Void.self)
-        let root = RootView(auth: auth, mail: mail, onSplashDismissed: {
+        let root = RootView(auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail), onSplashDismissed: {
             // Sample after SwiftUI applies the update. XCTest would wait out a fade before sending a tap.
             DispatchQueue.main.async { dismissal.finish() }
         })

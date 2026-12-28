@@ -153,15 +153,16 @@ final class RecipientAvatarTests {
         let mail = MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
             drafts: .temporary(), contacts: FakeContacts(access: .allowed), domainIcons: icons)
+        let opener = ComposeOpener(mail: mail)
         let auth = AuthModel(
             setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)), secrets: InMemorySecretStore(),
             onSignOut: {})
         let host = try ImageHost()
         defer { host.close() }
-        host.window.rootViewController = UIHostingController(rootView: MainView(auth: auth, mail: mail))
+        host.window.rootViewController = UIHostingController(rootView: MainView(auth: auth, mail: mail, composeOpener: opener))
         host.window.makeKeyAndVisible()
         let link = try #require(URL(string: "mailto:?subject=Hello"))
-        mail.open(try #require(MailtoLink(link)))
+        opener.open(try #require(MailtoLink(link)))
 
         // A new mail opens with the cursor in To.
         var typing: UITextView?

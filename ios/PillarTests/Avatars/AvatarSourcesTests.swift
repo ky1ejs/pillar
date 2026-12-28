@@ -247,7 +247,7 @@ final class AvatarSourcesTests {
             arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
             onSignOut: { try await mail.eraseAll() })
         await auth.start()
-        let screen = try Screen(RootView(auth: auth, mail: mail))
+        let screen = try Screen(RootView(auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail)))
         defer { screen.close() }
         try await contacts.waitForReads(1)
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m1"], at: .now) { _ in false })
@@ -412,6 +412,7 @@ extension MailModelTests {
             attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
             iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: [])), logoRecords: FakeCompanyLogos(),
             isOnline: { true })
+        let opener = ComposeOpener(mail: mail)
         await mail.refresh()
         let asked = FakeDomainIconTransport.requests.count
         let auth = AuthModel(setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)),
@@ -450,7 +451,7 @@ extension MailModelTests {
             #expect((37...40).contains(box.width) && box.height <= 40, "\(place): \(box)")
         }
 
-        let before = try await shot("before", MainView(auth: auth, mail: mail)) { $0.count(company) > 500 && $0.count(forger) > 500 }
+        let before = try await shot("before", MainView(auth: auth, mail: mail, composeOpener: opener)) { $0.count(company) > 500 && $0.count(forger) > 500 }
         #expect(before.count(logo) == 0 && before.count(company) > 500 && before.count(forger) > 500)
 
         let forged = try await shot("forged", thread("t-tidewell-forged")) { $0.count(forger) > 500 }
@@ -458,7 +459,7 @@ extension MailModelTests {
         #expect(!FakeDomainIconTransport.requests.dropFirst(asked).contains { $0.contains("tidewell") }, "The forged mail asked for the logo")
 
         try expectOneLogo(await shot("thread", thread("t-tidewell")) { $0.count(logo) > 300 }, "The thread")
-        let inbox = try await shot("inbox", MainView(auth: auth, mail: mail)) { $0.count(logo) > 300 && $0.count(forger) > 500 }
+        let inbox = try await shot("inbox", MainView(auth: auth, mail: mail, composeOpener: opener)) { $0.count(logo) > 300 && $0.count(forger) > 500 }
         try expectOneLogo(inbox, "The inbox")
         // Other senders in the inbox can have the colour of its initials too.
         #expect(inbox.count(company) <= before.count(company) - 500, "The row still shows its initials")
@@ -467,7 +468,7 @@ extension MailModelTests {
         #expect(again.count(logo) == 0 && again.count(forger) > 500)
 
         mail.search.text = "copper"
-        let search = try await shot("search", MainView(auth: auth, mail: mail)) { $0.count(logo) > 300 && $0.count(forger) == 0 }
+        let search = try await shot("search", MainView(auth: auth, mail: mail, composeOpener: opener)) { $0.count(logo) > 300 && $0.count(forger) == 0 }
         try expectOneLogo(search, "The search")
         #expect(search.count(forger) == 0, "The search shows the inbox")
     }

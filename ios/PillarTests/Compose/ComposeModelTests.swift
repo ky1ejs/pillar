@@ -389,7 +389,7 @@ struct ComposeModelTests {
         let mail = MailModel(
             store: try ComposeFixture.store(), syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
             sender: FakeMailSender(), drafts: drafts)
-        mail.compose(nil).to = "ada@example.com"
+        ComposeOpener(mail: mail).compose(nil).to = "ada@example.com"
         #expect(drafts.load() != nil)
         try await mail.eraseAll()
         #expect(drafts.load() == nil)
@@ -652,6 +652,7 @@ struct ComposeModelTests {
     @Test func aReplyWaitingOnTheDraftOfferLeavesTheKeptDraftAlone() async throws {
         let store = try MailStore.inMemory()
         let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        let opener = ComposeOpener(mail: mail)
         var kept = Draft(id: UUID())
         kept.to = "dev@example.com"
         mail.drafts.save(kept)
@@ -666,10 +667,10 @@ struct ComposeModelTests {
 
         try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
         try await Task.sleep(for: .milliseconds(200))
-        let continued = offer.continueDraft(in: mail)
+        let continued = offer.continueDraft(with: opener)
         #expect(continued.id == kept.id)
         #expect(continued.to == "dev@example.com")
-        let reply = try offer.discardDraft(in: mail)
+        let reply = try offer.discardDraft(with: opener)
         #expect(reply.to == "ada@example.com")
         #expect(reply.from == "sam.alias@example.com")
         #expect(mail.drafts.load() == nil)
