@@ -304,8 +304,6 @@ final class MailModel {
         forgetComposeLink?()
         contactPhotos?.drop()
         domainIcons?.cancelRequests()
-        // Also when the erase fails, which leaves the account signed in.
-        defer { domainIcons?.allowRequests() }
         search.end()
         await syncer.cancel()
         guard !store.isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }

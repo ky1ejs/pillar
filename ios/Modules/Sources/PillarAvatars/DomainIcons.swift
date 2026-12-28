@@ -46,7 +46,7 @@ public final class DomainIcons {
     @ObservationIgnored public var isActive = false {
         didSet { if isActive { startInboxLookups() } }
     }
-    /// Set from `cancelRequests()` to `allowRequests()`. Nothing starts meanwhile, though the mail may still be stored.
+    /// Set from `cancelRequests()` until `removeAll()` ends. Nothing starts meanwhile, though the mail may still be stored.
     @ObservationIgnored private var isStopped = false
     /// Set until the inbox is read for a call of `inboxChanged()`.
     @ObservationIgnored private var inboxOwed = false
@@ -487,7 +487,7 @@ public final class DomainIcons {
     // MARK: Sign-out
 
     /// Stops every walk and every lookup for the inbox, under way or waiting, and their requests. None starts until
-    /// `allowRequests()`: the mail that would lead to one may be stored for a while yet.
+    /// `removeAll()` ends: the mail that would lead to one is stored until then, and stays if the erase fails.
     public func cancelRequests() {
         isStopped = true
         waiting = []
@@ -505,8 +505,8 @@ public final class DomainIcons {
         logoRequests = [:]
     }
 
-    /// The sign-out has ended, or failed and left the account's mail: lookups start again, with those asked for meanwhile.
-    public func allowRequests() {
+    /// The account's mail and icons are gone, so lookups may start again. A failed erase never gets here.
+    private func allowRequests() {
         isStopped = false
         startWaiting()
         startInboxLookups()
