@@ -273,6 +273,10 @@ grep -qxF 'simctl privacy SIM-UDID grant pasteboard dev.kylejs.pillar' "$CALLS" 
   || fail "the paste grant came before the simulator booted: $(cat "$CALLS")"
 pass "a passing run hashes the inputs, generates, builds the Release build in the background, then launches it, exits 0 and deletes the simulator"
 
+# With no mode, every action is from the Pillar scheme, which has both test targets (decision 0153).
+[ "$(grep -c -- '-scheme Pillar ' "$FAKE/xcodebuild.args")" = "$(wc -l <"$FAKE/xcodebuild.args" | tr -d ' ')" ] \
+  || fail "a run with no mode ran an xcodebuild action from another scheme than Pillar: $(cat "$FAKE/xcodebuild.args")"
+
 # Xcode's compilation cache, only where CI names a folder for it, on every action alike (decision 0141).
 grep -q COMPILATION_CACHE "$FAKE/xcodebuild.args" && fail "a run with no CI_COMPILATION_CACHE used one: $(cat "$FAKE/xcodebuild.args")"
 grep -qF 'compilation cache' "$tmp/out" && fail "a run with no CI_COMPILATION_CACHE spoke of one: $(cat "$tmp/out")"
@@ -624,7 +628,10 @@ order=$(grep -E '^(xcodebuild (build-for-testing|unit tests)|simctl bootstatus|c
   | sed 's/^check-ios-warnings .*/check-ios-warnings/' | paste -sd, -)
 [ "$order" = "xcodebuild build-for-testing,simctl bootstatus,xcodebuild unit tests,check-ios-launch SIM-UDID,check-ios-warnings" ] \
   || fail "--no-ui ran its stages in the order $order"
-pass "--no-ui builds, boots, runs the unit tests, launches the Release build and checks warnings, with no UI tests, sampler or clones"
+# Every action from the scheme with only the unit tests, so the build makes no UI test bundle (decision 0153).
+[ "$(grep -c -- '-scheme Pillar-NoUI ' "$FAKE/xcodebuild.args")" = "$(wc -l <"$FAKE/xcodebuild.args" | tr -d ' ')" ] \
+  || fail "--no-ui ran an xcodebuild action from another scheme than Pillar-NoUI: $(cat "$FAKE/xcodebuild.args")"
+pass "--no-ui builds from Pillar-NoUI, boots, runs the unit tests, launches the Release build and checks warnings, with no UI tests, sampler or clones"
 
 # --ui-only builds for testing, boots and runs the UI tests, then checks for warnings in only that build and those
 # tests: no unit tests, Release build or launch check, and no log or bundle an earlier run left for them.
@@ -648,8 +655,11 @@ order=$(grep -E '^(xcodebuild (build-for-testing|UI tests)|simctl bootstatus|che
   | sed 's/^check-ios-warnings .*/check-ios-warnings/' | paste -sd, -)
 [ "$order" = "xcodebuild build-for-testing,simctl bootstatus,xcodebuild UI tests,check-ios-warnings" ] \
   || fail "--ui-only ran its stages in the order $order"
+# Every action from the scheme with only the UI tests, so the build makes no unit test bundle (decision 0153).
+[ "$(grep -c -- '-scheme Pillar-UIOnly ' "$FAKE/xcodebuild.args")" = "$(wc -l <"$FAKE/xcodebuild.args" | tr -d ' ')" ] \
+  || fail "--ui-only ran an xcodebuild action from another scheme than Pillar-UIOnly: $(cat "$FAKE/xcodebuild.args")"
 rm -rf "$repo/ios/build/LaunchCheck"
-pass "--ui-only builds, boots, runs the UI tests and checks only their warnings, with no unit tests, Release build or launch"
+pass "--ui-only builds from Pillar-UIOnly, boots, runs the UI tests and checks only their warnings, with no unit tests, Release build or launch"
 
 # A failed stage fails each mode with its status.
 TEST_IOS_MODE=--no-ui start fail-unit hang
