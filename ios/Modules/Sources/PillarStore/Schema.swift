@@ -22,6 +22,7 @@ enum Schema {
         static let openedDomain = "openedDomain"
         static let iconHost = "iconHost"
         static let companyLogo = "companyLogo"
+        static let inboxLookup = "inboxLookup"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -50,6 +51,8 @@ enum Schema {
     static let companyLogos = "company logos: whether each main domain has published one"
     static let recipientNameTableDropped = "recipient index: drop the name table the lookup no longer reads"
     static let recipientRankingBatches = "recipient ranking: rebuilt in batches"
+    static let inboxLookups = "company pictures: the lookups of each main domain made for mail in the inbox"
+    static let logoRecordsMissing = "company logos: on how many days each main domain had no record"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -453,6 +456,24 @@ enum Schema {
         migrator.registerMigration(recipientRankingBatches) { db in
             // How far the ranking's rebuild after launch got, so it runs in batches (decision 0148).
             try RecipientIndex.recordRankingProgress(db)
+        }
+
+        migrator.registerMigration(inboxLookups) { db in
+            // Each main domain looked up with none of its mail opened (decision 0157): when it last was, in milliseconds
+            // since 1970, and how many times, which is limited.
+            try db.create(table: Table.inboxLookup, options: .withoutRowID) { t in
+                t.primaryKey("domain", .text).check { length($0) > 0 }
+                t.column("askedAt", .integer).notNull()
+                t.column("tries", .integer).notNull()
+            }
+        }
+
+        migrator.registerMigration(logoRecordsMissing) { db in
+            // On how many days DNS said that the main domain has no logo record (decision 0155). `inboxLookup.tries` can't
+            // tell: it counts lookups of any outcome, and none that an open made.
+            try db.alter(table: Table.companyLogo) { t in
+                t.add(column: "daysWithoutRecord", .integer).notNull().defaults(to: 0)
+            }
         }
 
         return migrator

@@ -9,16 +9,17 @@ import os
 
 /// Where a company's record of its published logo comes from (decision 0135).
 public protocol CompanyLogoRecords: Sendable {
-    /// The URL of the logo that the record of `mainDomain` names, or nil if it has no record or its record names none.
-    /// Throws when that can't be told now.
+    /// The URL of the logo that the record of `mainDomain` names, or nil if its record names none. Throws `NoAnswer.notFound`
+    /// if DNS says there is no record, which is also how a failing DNS server looks, and another error if it can't tell.
     func logoURL(for mainDomain: String) async throws -> URL?
 }
 
-/// The pictures of the companies whose verified mail the user has opened (decision 0106). After an open, a walk looks
-/// for the logo the company's main domain publishes (decision 0135), and if there is none asks that domain for its
-/// website's icon. Only if that has no icon does it ask the sender's domain, then each parent below the main
-/// domain, until a host has one (decisions 0109 and 0131). Each host is asked once, for every domain at or below it, and
-/// what it answered is kept until sign-out: the result in the store, the icon in a folder of its own.
+/// The pictures of the companies whose verified mail is in the inbox or was opened (decisions 0106 and 0157). For mail in
+/// the inbox, it looks for the logo the company's main domain publishes (decision 0135), and if there is none asks that
+/// domain for its website's icon. It asks nothing below that domain. After an open, a walk does the same, and only if the
+/// main domain has no icon asks the sender's domain, then each parent below the main domain, until a host has one
+/// (decisions 0109 and 0131). Each host is asked once, for every domain at or below it, and what it answered is kept until
+/// sign-out: the result in the store, the icon in a folder of its own.
 @Observable @MainActor
 public final class DomainIcons {
     /// Changes when an icon lands on disk or all are removed, so avatars on screen look again.
@@ -40,6 +41,21 @@ public final class DomainIcons {
     @ObservationIgnored private var walks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var waiting: [String] = []
     private static let limit = 3
+    /// Whether the app is in use. No lookup for mail in the inbox starts while it isn't: those that wait start once it is.
+    /// One under way ends.
+    @ObservationIgnored public var isActive = false {
+        didSet { if isActive { startInboxLookups() } }
+    }
+    /// Set from `cancelRequests()` until `removeAll()` ends. Nothing starts meanwhile, though the mail may still be stored.
+    @ObservationIgnored private var isStopped = false
+    /// Set until the inbox is read for a call of `inboxChanged()`.
+    @ObservationIgnored private var inboxOwed = false
+    @ObservationIgnored private var inboxRead: Task<Void, Never>?
+    /// The companies in the inbox still to look up, newest mail first, as it was last read, and the lookups under way, by
+    /// main domain. The list may be out of date by the time a company's turn comes: the store then decides whether it may
+    /// still be asked.
+    @ObservationIgnored private var inboxWaiting: [InboxCompany] = []
+    @ObservationIgnored private var inboxLookups: [String: Task<Void, Never>] = [:]
     /// The hosts being asked, each for every walk that comes to it meanwhile.
     @ObservationIgnored private var requests: [String: Task<Level, any Error>] = [:]
     /// The same for the main domains whose logo is being looked up.
@@ -70,13 +86,15 @@ public final class DomainIcons {
     // MARK: Asking
 
     /// The user has opened verified mail from `domains`, which the store has recorded: looks for the icon of each that
-    /// isn't settled yet. The one thing that starts a request.
+    /// isn't settled yet. This and `inboxChanged()` are all that starts a request. It never waits for a place that a lookup
+    /// for the inbox has.
     public func opened(_ domains: Set<String>) {
         for domain in domains where walks[domain] == nil && !waiting.contains(domain) { waiting.append(domain) }
         startWaiting()
     }
 
     private func startWaiting() {
+        guard !isStopped else { return }
         while walks.count < Self.limit, !waiting.isEmpty {
             let domain = waiting.removeFirst(), generation = cache.generation
             walks[domain] = Task {
@@ -85,7 +103,138 @@ public final class DomainIcons {
                 walks[domain] = nil
                 if found { version += 1 }
                 startWaiting()
+                startInboxLookups()
             }
+        }
+    }
+
+    /// A company whose verified mail is in the inbox, by its main domain, with that mail.
+    private struct InboxCompany {
+        let mainDomain: String
+        let messageID: String
+    }
+
+    /// The inbox may hold mail newly known to be verified, as after a sync: looks up the main domain of each company in it
+    /// that isn't settled yet, newest mail first (decision 0157). Returns at once.
+    public func inboxChanged() {
+        inboxOwed = true
+        startInboxLookups()
+    }
+
+    /// Reads the inbox if that is owed, and starts what waits, at most `limit` at once with the walks of opened mail.
+    private func startInboxLookups() {
+        guard isActive, !isStopped else { return }
+        let generation = cache.generation
+        if inboxOwed, inboxRead == nil {
+            inboxOwed = false
+            // At GRDB's own priority (decision 0065).
+            inboxRead = Task(priority: .userInitiated) {
+                let companies = await unsettledInboxCompanies()
+                guard cache.generation == generation, !Task.isCancelled else { return }
+                inboxRead = nil
+                inboxWaiting = companies
+                startInboxLookups()
+            }
+        }
+        // While the inbox is read, the list is the one from before, whose order may be old. One being looked up now stays on
+        // the list: that lookup may be refused for a message that has gone, while this one names another.
+        while inboxRead == nil, walks.count + inboxLookups.count < Self.limit,
+              let next = inboxWaiting.firstIndex(where: { inboxLookups[$0.mainDomain] == nil }) {
+            let company = inboxWaiting.remove(at: next)
+            inboxLookups[company.mainDomain] = Task(priority: .userInitiated) {
+                let found = await lookUp(company, generation: generation)
+                guard cache.generation == generation, !Task.isCancelled else { return }
+                inboxLookups[company.mainDomain] = nil
+                if found { version += 1 }
+                startInboxLookups()
+            }
+        }
+    }
+
+    /// The companies in the inbox that may be asked now, each once. None offline, so nothing is noted then: the next sync
+    /// tries again. None without the list of shared mailboxes, nor without the Public Suffix List, which gives no domain
+    /// a main one.
+    nonisolated private func unsettledInboxCompanies() async -> [InboxCompany] {
+        guard let sharedMailboxes, await isOnline() else { return [] }
+        do {
+            var messages: [String: String] = [:], mainDomains: [String] = []
+            for sender in try await store.verifiedInboxSenders() where !sharedMailboxes.contains(sender.domain) {
+                guard let main = fetcher.hostBeforeAnOpen(for: sender.domain), messages[main] == nil else { continue }
+                messages[main] = sender.messageID
+                mainDomains.append(main)
+            }
+            return try await store.unsettledMainDomains(mainDomains, forLogos: logoRecords != nil, at: now())
+                .compactMap { main in messages[main].map { InboxCompany(mainDomain: main, messageID: $0) } }
+        } catch {
+            log(error)
+            return []
+        }
+    }
+
+    /// Whether `company`'s main domain gave a picture now: its logo, or else its icon. Asks nothing below that domain.
+    /// Offline, nothing is asked or noted. `company` comes from a list that may be old, so the store decides here, and again
+    /// before each request, whether its mail still allows one.
+    nonisolated private func lookUp(_ company: InboxCompany, generation: Int) async -> Bool {
+        guard await isOnline(), await mayStartInboxLookup(), !Task.isCancelled else { return false }
+        let date = now(), cause = Cause.inInbox(messageID: company.messageID)
+        do {
+            guard try store.claimInboxLookup(company.mainDomain, forInboxMessage: company.messageID, at: date)
+            else { return false }
+            var noRecordAt: Date?
+            switch try await logo(of: company.mainDomain, for: cause, at: date, generation: generation) {
+            case .found: return true
+            case .kept: return false
+            case .none: break
+            case .noRecord(let claimedAt): noRecordAt = claimedAt
+            }
+            guard cache.generation == generation, !Task.isCancelled else { return false }
+            let level = try await level(at: company.mainDomain, for: cause, claimedAt: date, generation: generation)
+            guard cache.generation == generation, !Task.isCancelled, case .answered(let result, isNew: true) = level
+            else { return false }
+            // The site answered, so the network works and the logo's name has no record.
+            if let noRecordAt {
+                try store.recordLogoAnswer(hasLogo: false, mainDomain: company.mainDomain, claimedAt: noRecordAt)
+            }
+            return result == .icon
+        } catch {
+            log(error)
+        }
+        return false
+    }
+
+    /// Whether the app is still in use. If not, the inbox is read again once it is, for the company that isn't asked now.
+    private func mayStartInboxLookup() -> Bool {
+        if !isActive { inboxOwed = true }
+        return isActive
+    }
+
+    /// The mail that leads to a request. The store lets one be claimed only while it holds this, so none is after
+    /// sign-out.
+    private enum Cause {
+        /// The walk of a sender's domain recorded as opened.
+        case opened(String)
+        /// Verified mail in the inbox.
+        case inInbox(messageID: String)
+    }
+
+    /// Throws when a request of the lookup of `mainDomain` may no longer be made. What a walk asks for stays allowed until
+    /// sign-out, which cancels it.
+    nonisolated private func checkMayGoOn(_ mainDomain: String, for cause: Cause) throws {
+        guard case .inInbox(let messageID) = cause else { return }
+        guard try store.mayGoOnAsking(mainDomain, forInboxMessage: messageID) else { throw CancellationError() }
+    }
+
+    nonisolated private func claim(_ host: String, for cause: Cause, at date: Date) throws -> IconHostClaim {
+        switch cause {
+        case .opened(let domain): try store.claimIconHost(host, forWalkFrom: domain, claimedAt: date)
+        case .inInbox(let messageID): try store.claimIconHost(host, forInboxMessage: messageID, at: date)
+        }
+    }
+
+    nonisolated private func claimLogo(of mainDomain: String, for cause: Cause, at date: Date) throws -> LogoClaim {
+        switch cause {
+        case .opened(let domain): try store.claimLogo(mainDomain: mainDomain, forMailFrom: domain, at: date)
+        case .inInbox(let messageID): try store.claimLogo(mainDomain: mainDomain, forInboxMessage: messageID, at: date)
         }
     }
 
@@ -106,6 +255,9 @@ public final class DomainIcons {
         case found, kept
         /// None the app can show, or that isn't known yet.
         case none
+        /// DNS has no record, by the lookup claimed then. Like `Level.notFound`, no answer until the network is known to work,
+        /// or until it has been the answer on three days, which the store counts.
+        case noRecord(claimedAt: Date)
     }
 
     /// Whether the walk for `domain` found a picture. Offline, nothing is asked or noted, so the next open tries.
@@ -115,11 +267,13 @@ public final class DomainIcons {
         let date = now(), hosts = fetcher.hosts(for: domain)
         do {
             guard let mainDomain = hosts.first else { return false }
+            var noRecordAt: Date?
             // First, and also where an icon has settled the domain, since the logo shows in its place.
-            switch try await logo(of: mainDomain, from: domain, at: date, generation: generation) {
+            switch try await logo(of: mainDomain, for: .opened(domain), at: date, generation: generation) {
             case .found: return true
             case .kept: return false
             case .none: break
+            case .noRecord(let claimedAt): noRecordAt = claimedAt
             }
             guard cache.generation == generation, !Task.isCancelled,
                   try store.claimIconRequest(domain: domain, at: date) else { return false }
@@ -127,7 +281,7 @@ public final class DomainIcons {
             var notFound: [(host: String, claimedAt: Date)] = []
             var networkWorks = false, allReached = true
             for host in hosts {
-                let level = try await level(at: host, from: domain, claimedAt: date, generation: generation)
+                let level = try await level(at: host, for: .opened(domain), claimedAt: date, generation: generation)
                 guard cache.generation == generation, !Task.isCancelled else { return false }
                 var hasIcon = false
                 switch level {
@@ -147,6 +301,10 @@ public final class DomainIcons {
                         try store.recordIconAnswer(.noIcon, host: missing.host, claimedAt: missing.claimedAt)
                     }
                     notFound = []
+                    if let claimedAt = noRecordAt {
+                        try store.recordLogoAnswer(hasLogo: false, mainDomain: mainDomain, claimedAt: claimedAt)
+                    }
+                    noRecordAt = nil
                 }
                 if hasIcon {
                     try store.recordIconResult(.icon, domain: domain, host: host, claimedAt: date)
@@ -160,10 +318,12 @@ public final class DomainIcons {
         return false
     }
 
-    /// What `host` gives: asks it, unless it has answered or another walk is asking it now.
-    private func level(at host: String, from domain: String, claimedAt: Date, generation: Int) async throws -> Level {
+    /// What `host` gives: asks it, unless it has answered or is being asked now.
+    private func level(at host: String, for cause: Cause, claimedAt: Date, generation: Int) async throws -> Level {
         if let request = requests[host] { return try await request.value }
-        let request = Task { try await ask(host, from: domain, claimedAt: claimedAt, generation: generation) }
+        // Sign-out may have come since the caller last looked, and it can't cancel a request that is made after it.
+        try Task.checkCancellation()
+        let request = Task { try await ask(host, for: cause, claimedAt: claimedAt, generation: generation) }
         requests[host] = request
         // After a sign-out the place may be a later request's.
         defer { if requests[host] == request { requests[host] = nil } }
@@ -172,9 +332,9 @@ public final class DomainIcons {
 
     /// Asks `host` if the store allows it, and keeps its icon and its answer. Throws when the walk should end.
     nonisolated private func ask(
-        _ host: String, from domain: String, claimedAt: Date, generation: Int
+        _ host: String, for cause: Cause, claimedAt: Date, generation: Int
     ) async throws -> Level {
-        switch try store.claimIconHost(host, forWalkFrom: domain, claimedAt: claimedAt) {
+        switch try claim(host, for: cause, at: claimedAt) {
         case .answered(let result): return .answered(result, isNew: false)
         case .notFound: return .notFound(claimedAt: nil)
         case .refused: return .unreached
@@ -182,7 +342,7 @@ public final class DomainIcons {
         }
         let icon: Data?
         do {
-            icon = try await fetcher.icon(for: host)
+            icon = try await fetcher.icon(for: host) { try checkMayGoOn(host, for: cause) }
         } catch DomainIconFetcher.NoAnswer.notFound {
             try store.recordIconAnswer(.notFound, host: host, claimedAt: claimedAt)
             return .notFound(claimedAt: claimedAt)
@@ -202,12 +362,13 @@ public final class DomainIcons {
         return .answered(result, isNew: true)
     }
 
-    /// The logo of `mainDomain`: looks it up, unless that is settled or another walk is at it now.
-    private func logo(of mainDomain: String, from domain: String, at date: Date, generation: Int) async throws -> Logo {
+    /// The logo of `mainDomain`: looks it up, unless that is settled or it is being looked up now.
+    private func logo(of mainDomain: String, for cause: Cause, at date: Date, generation: Int) async throws -> Logo {
         guard let logoRecords else { return .none }
         if let request = logoRequests[mainDomain] { return try await request.value }
+        try Task.checkCancellation()
         let request = Task {
-            try await lookUpLogo(of: mainDomain, in: logoRecords, from: domain, at: date, generation: generation)
+            try await lookUpLogo(of: mainDomain, in: logoRecords, for: cause, at: date, generation: generation)
         }
         logoRequests[mainDomain] = request
         defer { if logoRequests[mainDomain] == request { logoRequests[mainDomain] = nil } }
@@ -217,18 +378,28 @@ public final class DomainIcons {
     /// Looks the logo up if the store allows it, and keeps it and the answer. A record that can't be read or a file that
     /// can't be reached keeps nothing, and doesn't hold up the icon. Throws when the walk should end.
     nonisolated private func lookUpLogo(
-        of mainDomain: String, in records: any CompanyLogoRecords, from domain: String, at date: Date, generation: Int
+        of mainDomain: String, in records: any CompanyLogoRecords, for cause: Cause, at date: Date, generation: Int
     ) async throws -> Logo {
-        switch try store.claimLogo(mainDomain: mainDomain, forMailFrom: domain, at: date) {
+        switch try claimLogo(of: mainDomain, for: cause, at: date) {
         case .answered(let hasLogo): return hasLogo ? .kept : .none
         case .refused: return .none
         case .claimed: break
         }
         var logo: Data?
         do {
-            if let url = try await records.logoURL(for: mainDomain) {
+            let url: URL?
+            do {
+                url = try await records.logoURL(for: mainDomain)
+            } catch DomainIconFetcher.NoAnswer.notFound {
+                // With no connection, the system's resolver says that there is no record.
+                guard await isOnline() else { throw DomainIconFetcher.NoAnswer.offline }
+                guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
+                try store.recordNoLogoRecord(mainDomain: mainDomain, claimedAt: date)
+                return .noRecord(claimedAt: date)
+            }
+            if let url {
                 try Task.checkCancellation()
-                logo = try await fetcher.logo(at: url)
+                logo = try await fetcher.logo(at: url) { try checkMayGoOn(mainDomain, for: cause) }
             }
         } catch DomainIconFetcher.NoAnswer.offline {
             throw DomainIconFetcher.NoAnswer.offline
@@ -245,7 +416,7 @@ public final class DomainIcons {
         return logo == nil ? .none : .found
     }
 
-    /// Leaves the domain out of the log: it says whose mail was opened.
+    /// Leaves the domain out of the log: it says who writes to the user.
     nonisolated private func log(_ error: any Error) {
         Logger(subsystem: "dev.kylejs.pillar", category: "mail")
             .notice("no domain icon: \(String(describing: type(of: error)), privacy: .public)")
@@ -342,15 +513,30 @@ public final class DomainIcons {
 
     // MARK: Sign-out
 
-    /// Stops every walk under way or waiting, and their requests.
+    /// Stops every walk and every lookup for the inbox, under way or waiting, and their requests. None starts until
+    /// `removeAll()` ends: the mail that would lead to one is stored until then, and stays if the erase fails.
     public func cancelRequests() {
+        isStopped = true
         waiting = []
+        inboxOwed = false
+        inboxRead?.cancel()
+        inboxRead = nil
+        inboxWaiting = []
+        for lookup in inboxLookups.values { lookup.cancel() }
+        inboxLookups = [:]
         for walk in walks.values { walk.cancel() }
         for request in requests.values { request.cancel() }
         for request in logoRequests.values { request.cancel() }
         walks = [:]
         requests = [:]
         logoRequests = [:]
+    }
+
+    /// The account's mail and icons are gone, so lookups may start again. A failed erase never gets here.
+    private func allowRequests() {
+        isStopped = false
+        startWaiting()
+        startInboxLookups()
     }
 
     /// With the store erased: removes every icon. A request that ends later keeps nothing.
@@ -361,6 +547,7 @@ public final class DomainIcons {
             cancelRequests()
             inMemory.removeAllObjects()
             version += 1
+            allowRequests()
         }
         try await cache.removeAllFiles()
     }

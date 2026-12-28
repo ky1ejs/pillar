@@ -144,7 +144,7 @@ enum AppEnvironment {
             storeURL: try? MailStore.defaultURL(), client: GmailClient(tokens: session), accountID: accountID,
             draftURL: try? DraftStore.defaultURL(),
             snoozeService: snoozeService.map { HTTPMailServiceClient(baseURL: $0.serviceBaseURL) },
-            contacts: liveContacts(), iconFetcher: .live)
+            contacts: liveContacts(), iconFetcher: .live, logoRecords: CompanyLogoDNS.live)
     }
 
     /// The mail service the app registers its push token with: the real one for a configured build, a fake on fakes,
@@ -166,8 +166,7 @@ enum AppEnvironment {
     ///     images and the domain icons go beside it.
     ///   - contacts: the phone's Contacts for compose's suggestions and the avatars' photos, or nil for none.
     ///   - iconFetcher: asks companies' sites for their icons; nil asks for none and shows none.
-    ///   - logoRecords: says which logo each company publishes; nil looks for none. The live app has no source yet
-    ///     (decision 0135).
+    ///   - logoRecords: says which logo each company publishes (decision 0155); nil looks for none.
     ///   - isOnline: whether the network is usable, asked before each request for an icon.
     static func mail(
         storeURL: URL?, client: GmailClient, accountID: @escaping @MainActor @Sendable () -> String? = { nil },
@@ -204,10 +203,6 @@ enum AppEnvironment {
         // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system
         // empties the temporary one.
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
-        // The sync fetches inbox mail's inline images ahead into the same cache the thread view reads, so a message
-        // opened while its image is on the way joins that fetch (decision 0071).
-        let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID,
-                                snoozeService: snoozeService)
         let imagesFolder = attachmentsFolder?.deletingLastPathComponent().appending(path: "RemoteImages")
             ?? (try? RemoteImageCache.defaultFolder())
         let iconsFolder = imagesFolder?.deletingLastPathComponent()
@@ -217,12 +212,19 @@ enum AppEnvironment {
                 DomainIcons(store: store, fetcher: fetcher, logoRecords: logoRecords, folder: $0, isOnline: isOnline)
             }
         }
+        // Verified mail in the inbox has its company looked up, whichever of the two learns that it is verified
+        // (decision 0157). Neither waits for that.
+        let onVerifiedMail: @Sendable () -> Void = { Task { @MainActor in icons?.inboxChanged() } }
+        // The sync fetches inbox mail's inline images ahead into the same cache the thread view reads, so a message
+        // opened while its image is on the way joins that fetch (decision 0071).
+        let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID,
+                                snoozeService: snoozeService, onVerifiedMail: onVerifiedMail)
         return MailModel(
             store: store, syncer: syncer,
             attachments: attachments,
             sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draftURL),
             gmailSearch: GmailThreadSearch(client: client, store: store),
-            threadFetcher: ThreadFetcher(client: client, store: store),
+            threadFetcher: ThreadFetcher(client: client, store: store, onVerifiedMail: onVerifiedMail),
             remoteImageCache: imagesFolder.map { RemoteImageCache(folder: $0) }, contacts: contacts,
             domainIcons: icons)
     }

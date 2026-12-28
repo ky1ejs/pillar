@@ -4,48 +4,72 @@ import os
 
 /// The one mail being written, as compose keeps it on this iPhone: never in Gmail's Drafts (decision 0081). The
 /// recipient fields are kept as typed, so a draft comes back exactly as it was left, invalid entries included.
-struct Draft: Codable, Equatable, Sendable {
+public struct Draft: Codable, Equatable, Sendable {
     /// What a draft started as, other than a new mail (`ReplyRules`).
-    enum Kind: String, Codable, Sendable {
+    public enum Kind: String, Codable, Sendable {
         case reply, replyAll, forward
     }
 
     /// How a reply joins the thread it answers. Kept in the draft, so a reply refused for want of a connection still
     /// lands in its thread when it is sent later (decision 0081).
-    struct Threading: Codable, Equatable, Sendable {
+    public struct Threading: Codable, Equatable, Sendable {
         /// Gmail's id of the thread the reply is sent into.
-        var threadID: String
+        public var threadID: String
         /// The `Message-ID` of the mail replied to, angle brackets included.
-        var inReplyTo: String?
+        public var inReplyTo: String?
         /// The thread's message ids, oldest first: the original's `References`, then its `Message-ID`.
-        var references: [String]
+        public var references: [String]
+
+        public init(threadID: String, inReplyTo: String? = nil, references: [String]) {
+            self.threadID = threadID
+            self.inReplyTo = inReplyTo
+            self.references = references
+        }
     }
 
     /// The mail's `Message-ID` is made from it (`OutgoingMail.draftID`), so every send of this draft carries the same
     /// id.
-    var id: UUID
+    public var id: UUID
     /// The From address picked, or nil for the account's default.
-    var from: String?
-    var to = ""
-    var cc = ""
-    var bcc = ""
-    var subject = ""
-    var body = ""
+    public var from: String?
+    public var to = ""
+    public var cc = ""
+    public var bcc = ""
+    public var subject = ""
+    public var body = ""
     /// A send of this draft may have reached Gmail: one is out, or was when the app was killed, or it ended with its
     /// outcome unknown (`SendError.unconfirmed`). Compose never sends this draft again. A send that fails for certain
     /// clears it.
-    var unconfirmed = false
+    public var unconfirmed = false
     /// A reply or a forward, or nil for a new mail. Optional, as `threading` is, so a draft file written before
     /// replies existed still reads.
-    var kind: Kind?
+    public var kind: Kind?
     /// A reply's place in its thread; nil for a new mail and a forward, which start threads of their own.
-    var threading: Threading?
+    public var threading: Threading?
     /// The files attached, in the order they show. A file added in compose has its bytes beside the draft
     /// (`DraftStore`); a forward's attachment is a part of the original until a send fetches it.
-    var attachments: [DraftAttachment] = []
+    public var attachments: [DraftAttachment] = []
+
+    public init(
+        id: UUID, from: String? = nil, to: String = "", cc: String = "", bcc: String = "", subject: String = "",
+        body: String = "", unconfirmed: Bool = false, kind: Kind? = nil, threading: Threading? = nil,
+        attachments: [DraftAttachment] = []
+    ) {
+        self.id = id
+        self.from = from
+        self.to = to
+        self.cc = cc
+        self.bcc = bcc
+        self.subject = subject
+        self.body = body
+        self.unconfirmed = unconfirmed
+        self.kind = kind
+        self.threading = threading
+        self.attachments = attachments
+    }
 
     /// Whether nothing has been written or attached in it. A From picked alone isn't worth keeping.
-    var isEmpty: Bool {
+    public var isEmpty: Bool {
         attachments.isEmpty
             && [to, cc, bcc, subject, body].allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
@@ -54,7 +78,7 @@ struct Draft: Codable, Equatable, Sendable {
 extension Draft {
     /// Reads a draft file, one written before a field existed included: `kind`, `threading` and `attachments` may be
     /// missing.
-    init(from decoder: any Decoder) throws {
+    public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
         from = try container.decodeIfPresent(String.self, forKey: .from)
@@ -71,8 +95,8 @@ extension Draft {
 }
 
 /// A file attached to a draft (FR-24): its name, type and size as the row shows them, and where its bytes are.
-struct DraftAttachment: Codable, Equatable, Identifiable, Sendable {
-    enum Source: Codable, Equatable, Sendable {
+public struct DraftAttachment: Codable, Equatable, Identifiable, Sendable {
+    public enum Source: Codable, Equatable, Sendable {
         /// The bytes are in a file beside the draft, named by the attachment's id (`DraftStore.fileURL(of:draft:)`).
         case file
         /// A forward's attachment: part `partID` of stored message `messageID`, whose bytes the attachment cache
@@ -80,15 +104,23 @@ struct DraftAttachment: Codable, Equatable, Identifiable, Sendable {
         case original(messageID: String, partID: String)
     }
 
-    var id: UUID
+    public var id: UUID
     /// The name the mail gives it, as typed by no one: a picked file's own name, or a forward's safe name
     /// (`AttachmentFileName.safe`).
-    var filename: String
+    public var filename: String
     /// Such as `application/pdf`.
-    var mimeType: String
+    public var mimeType: String
     /// In bytes: the file's, or the size Gmail gives the original's part.
-    var size: Int
-    var source: Source
+    public var size: Int
+    public var source: Source
+
+    public init(id: UUID, filename: String, mimeType: String, size: Int, source: Source) {
+        self.id = id
+        self.filename = filename
+        self.mimeType = mimeType
+        self.size = size
+        self.source = source
+    }
 }
 
 /// Keeps one `Draft` in a JSON file, written whole on each change, so it survives the app being killed. Sign-out
@@ -97,8 +129,12 @@ struct DraftAttachment: Codable, Equatable, Identifiable, Sendable {
 /// The bytes of the files attached in compose are kept beside it, one file per attachment under a folder per draft:
 /// `<name>-attachments/<draft id>/<attachment id>`, next to `<name>.json`. They go with the draft: a send that
 /// went, Discard and sign-out remove them, and keeping another draft removes the folders of every other.
-struct DraftStore: Sendable {
+public struct DraftStore: Sendable {
     let url: URL
+
+    public init(url: URL) {
+        self.url = url
+    }
 
     /// The folder holding every draft's attachment folder.
     var attachmentsRoot: URL {
@@ -112,12 +148,12 @@ struct DraftStore: Sendable {
     }
 
     /// Where the bytes of attachment `attachmentID` of draft `draftID` are kept.
-    func fileURL(of attachmentID: UUID, draft draftID: UUID) -> URL {
+    public func fileURL(of attachmentID: UUID, draft draftID: UUID) -> URL {
         attachmentsFolder(draft: draftID).appending(path: attachmentID.uuidString, directoryHint: .notDirectory)
     }
 
     /// Keeps `data` as the bytes of attachment `attachmentID` of draft `draftID`.
-    func keepFile(_ data: Data, as attachmentID: UUID, draft draftID: UUID) throws {
+    public func keepFile(_ data: Data, as attachmentID: UUID, draft draftID: UUID) throws {
         try makeFolder(draft: draftID)
         try data.write(
             to: fileURL(of: attachmentID, draft: draftID),
@@ -126,7 +162,7 @@ struct DraftStore: Sendable {
 
     /// Copies the file at `source` in as the bytes of attachment `attachmentID` of draft `draftID`, without reading
     /// it whole into memory. Returns its size in bytes.
-    func copyFile(at source: URL, as attachmentID: UUID, draft draftID: UUID) throws -> Int {
+    public func copyFile(at source: URL, as attachmentID: UUID, draft draftID: UUID) throws -> Int {
         try makeFolder(draft: draftID)
         let destination = fileURL(of: attachmentID, draft: draftID)
         try? FileManager.default.removeItem(at: destination)
@@ -138,17 +174,17 @@ struct DraftStore: Sendable {
     }
 
     /// The bytes kept for attachment `attachmentID` of draft `draftID`.
-    func fileData(of attachmentID: UUID, draft draftID: UUID) throws -> Data {
+    public func fileData(of attachmentID: UUID, draft draftID: UUID) throws -> Data {
         try Data(contentsOf: fileURL(of: attachmentID, draft: draftID))
     }
 
     /// Removes the bytes kept for attachment `attachmentID` of draft `draftID`.
-    func removeFile(of attachmentID: UUID, draft draftID: UUID) {
+    public func removeFile(of attachmentID: UUID, draft draftID: UUID) {
         try? FileManager.default.removeItem(at: fileURL(of: attachmentID, draft: draftID))
     }
 
     /// Where the app keeps its draft: `Application Support/Pillar/Draft.json`, beside the store.
-    static func defaultURL() throws -> URL {
+    public static func defaultURL() throws -> URL {
         let folder = try FileManager.default
             .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appending(path: "Pillar", directoryHint: .isDirectory)
@@ -164,7 +200,7 @@ struct DraftStore: Sendable {
     }
 
     /// The draft to offer, taking a durable Gmail result into account if Compose was interrupted.
-    func load(in store: MailStore) -> Draft? {
+    public func load(in store: MailStore) -> Draft? {
         guard var draft = load() else { return nil }
         switch try? store.outgoingOutcome(draftID: draft.id) {
         case .delivered, .queued, .replayRefused, .deliveredFromAnother: return nil
@@ -177,7 +213,7 @@ struct DraftStore: Sendable {
 
     /// Retries local cleanup on launch and when a draft goes away. An unreadable draft file may still
     /// need its result, so only a confirmed missing file permits cleanup without a draft ID.
-    func recoverOutgoingSends(in store: MailStore) {
+    public func recoverOutgoingSends(in store: MailStore) {
         do {
             if let draft = try readDraft() {
                 switch try store.outgoingOutcome(draftID: draft.id) {
@@ -203,7 +239,7 @@ struct DraftStore: Sendable {
 
     /// Replaces the kept draft with `draft`, or deletes it when `draft` is empty. The attachment files of any other
     /// draft go with the draft they belonged to.
-    func save(_ draft: Draft) {
+    public func save(_ draft: Draft) {
         guard !draft.isEmpty else { return delete() }
         do {
             try JSONEncoder().encode(draft)
@@ -220,14 +256,14 @@ struct DraftStore: Sendable {
     }
 
     /// Deletes the kept draft and every attachment file.
-    func delete() {
+    public func delete() {
         try? FileManager.default.removeItem(at: url)
         try? FileManager.default.removeItem(at: attachmentsRoot)
     }
 
     /// Deletes draft `id`'s attachment files, and the kept draft only when it is the one `id` names, so a compose
     /// sheet clears its own draft and never another mail kept beside it.
-    func delete(id: UUID) {
+    public func delete(id: UUID) {
         try? FileManager.default.removeItem(at: attachmentsFolder(draft: id))
         if let folders = try? FileManager.default.contentsOfDirectory(atPath: attachmentsRoot.path), folders.isEmpty {
             try? FileManager.default.removeItem(at: attachmentsRoot)
@@ -237,7 +273,7 @@ struct DraftStore: Sendable {
     }
 
     /// An explicit discard also forgets any unresolved send for this draft.
-    func discard(id: UUID, in store: MailStore) throws {
+    public func discard(id: UUID, in store: MailStore) throws {
         try store.deleteOutgoingSend(draftID: id)
         delete(id: id)
     }
@@ -253,7 +289,7 @@ struct DraftStore: Sendable {
 extension DraftStore {
     /// Debug builds only, for tests and previews: a draft file of its own in the temporary folder, so models made
     /// side by side don't share one.
-    static func temporary() -> DraftStore {
+    public static func temporary() -> DraftStore {
         DraftStore(url: FileManager.default.temporaryDirectory.appending(path: "PillarDraft-\(UUID()).json"))
     }
 }

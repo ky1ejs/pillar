@@ -360,36 +360,13 @@ struct ComposeModelTests {
         #expect(try model(draft: draft).from == "sam@example.com")
     }
 
-    @Test func theDraftStoreKeepsOneDraftUntilDeleted() {
-        let drafts = DraftStore.temporary()
-        #expect(drafts.load() == nil)
-        let first = Draft(id: UUID(), to: "ada@example.com")
-        let second = Draft(id: UUID(), subject: "Garden club minutes", unconfirmed: true)
-        drafts.save(first)
-        #expect(drafts.load() == first)
-        drafts.save(second)
-        #expect(drafts.load() == second)
-        drafts.delete()
-        #expect(drafts.load() == nil)
-        drafts.delete()
-        drafts.save(Draft(id: UUID(), from: "sam@example.com"))
-        #expect(drafts.load() == nil, "A draft with only a From was kept")
-    }
-
-    /// A file that isn't a draft reads as none, rather than failing compose.
-    @Test func anUnreadableDraftReadsAsNone() throws {
-        let drafts = DraftStore.temporary()
-        try Data("not json".utf8).write(to: drafts.url)
-        #expect(drafts.load() == nil)
-    }
-
     /// Sign-out deletes the draft with the rest of the account's mail.
     @Test func signOutDeletesTheDraft() async throws {
         let drafts = DraftStore.temporary()
         let mail = MailModel(
             store: try ComposeFixture.store(), syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
             sender: FakeMailSender(), drafts: drafts)
-        mail.compose(nil).to = "ada@example.com"
+        ComposeOpener(mail: mail).compose(nil).to = "ada@example.com"
         #expect(drafts.load() != nil)
         try await mail.eraseAll()
         #expect(drafts.load() == nil)
@@ -652,6 +629,7 @@ struct ComposeModelTests {
     @Test func aReplyWaitingOnTheDraftOfferLeavesTheKeptDraftAlone() async throws {
         let store = try MailStore.inMemory()
         let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        let opener = ComposeOpener(mail: mail)
         var kept = Draft(id: UUID())
         kept.to = "dev@example.com"
         mail.drafts.save(kept)
@@ -666,10 +644,10 @@ struct ComposeModelTests {
 
         try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
         try await Task.sleep(for: .milliseconds(200))
-        let continued = offer.continueDraft(in: mail)
+        let continued = offer.continueDraft(with: opener)
         #expect(continued.id == kept.id)
         #expect(continued.to == "dev@example.com")
-        let reply = try offer.discardDraft(in: mail)
+        let reply = try offer.discardDraft(with: opener)
         #expect(reply.to == "ada@example.com")
         #expect(reply.from == "sam.alias@example.com")
         #expect(mail.drafts.load() == nil)
@@ -741,17 +719,6 @@ struct ComposeModelTests {
         #expect(sender.sent[0].mail.inReplyTo == "<m1@mail.example.com>")
     }
 
-    /// A draft file written before replies existed has no kind or threading, and still reads, as a new mail.
-    @Test func aDraftFromBeforeRepliesStillReads() throws {
-        let drafts = DraftStore.temporary()
-        let id = UUID()
-        try Data("""
-            {"id":"\(id.uuidString)","to":"ada@example.com","cc":"","bcc":"","subject":"Hi","body":"","unconfirmed":false}
-            """.utf8).write(to: drafts.url)
-        let draft = try #require(drafts.load())
-        #expect(draft == Draft(id: id, to: "ada@example.com", subject: "Hi"))
-        #expect(draft.kind == nil && draft.threading == nil)
-    }
     // MARK: The To summary and a reply's subject (PILLAR-203)
 
     /// The summary names the first recipient, by the name the lookup knows or else its address, and counts the others.

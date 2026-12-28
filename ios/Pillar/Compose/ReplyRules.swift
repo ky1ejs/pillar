@@ -1,5 +1,6 @@
 import Foundation
 import PillarStore
+import PillarSync
 
 /// Works out the draft a Reply, Reply All or Forward opens with, from the message it answers and the addresses the
 /// account may send from (FR-22, and the reply and forward parts of FR-24). Plain rules, with no view and no store,

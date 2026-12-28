@@ -78,6 +78,14 @@ public struct DomainIconFetcher: Sendable {
             .map { labels.suffix($0).joined(separator: ".") }.filter(mayAsk)
     }
 
+    /// The one host that may be asked for mail from `domain` before any of its mail is opened (decision 0157): the company's
+    /// main domain, or none when that is a name under a suffix from the Public Suffix List's private section. Call it as
+    /// `hosts(for:)` is.
+    func hostBeforeAnOpen(for domain: String) -> String? {
+        guard let main = hosts(for: domain).first, suffixes()?.isUnderPrivateSuffix(main) == false else { return nil }
+        return main
+    }
+
     /// Whether `host` is a public host name that isn't a tracker's. It comes from a mail's header, so anything else in
     /// it, such as a port, a path or an IP address, means no request.
     private func mayAsk(_ host: String) -> Bool {
@@ -89,14 +97,16 @@ public struct DomainIconFetcher: Sendable {
 
     /// The icon `host` gives, as `DomainIconImage` keeps it, or nil when it has none. Throws when that isn't known:
     /// `NoAnswer`, or an error of the system's own, such as a proxy's refusal; and `CancellationError` when cancelled.
-    /// Any of them ends it with no further request.
-    func icon(for host: String) async throws -> Data? {
+    /// Any of them ends it with no further request, and so does an error `beforeRequest` throws. That is called right before
+    /// each request, redirects included.
+    func icon(for host: String, beforeRequest: () throws -> Void = {}) async throws -> Data? {
         guard mayAsk(host), let trackers, let mainDomain = suffixes()?.mainDomain(of: host) else { return nil }
         for path in Self.paths {
             guard let url = URL(string: "https://\(host)\(path)") else { continue }
             // At the second path, the host has answered.
             if let body = try await body(at: url, over: transport, limit: Self.byteLimit, mainDomain: mainDomain,
-                                         answered: path == Self.paths[0] ? [] : [host], trackers: trackers),
+                                         answered: path == Self.paths[0] ? [] : [host], trackers: trackers,
+                                         beforeRequest: beforeRequest),
                let icon = await DomainIconImage.decoded(from: body) {
                 return icon
             }
@@ -104,25 +114,21 @@ public struct DomainIconFetcher: Sendable {
         return nil
     }
 
-    /// Names on the Public Suffix List that no public website is under: `home.arpa` is for home networks, and `onion` for
-    /// Tor.
-    private static let notWebsites: Set = ["arpa", "onion"]
-
     /// The logo at `url`, which a company's record names, as `CompanyLogoFile` draws it. Nil when it is no logo the app
     /// can show, and with no request when `url` isn't https at a public host name on the usual port, or its host is a
     /// tracker's. Throws as `icon(for:)` does.
     ///
     /// The URL comes from a record any domain can publish, so it could name a device on the phone's own network. Its
     /// top-level domain must therefore be a listed one. An icon's host needs no such check: Gmail has found it in DNS.
-    func logo(at url: URL) async throws -> Data? {
+    func logo(at url: URL, beforeRequest: () throws -> Void = {}) async throws -> Data? {
         guard url.scheme?.lowercased() == "https", url.port == nil, url.user == nil, url.password == nil,
               let host = url.host()?.lowercased(), mayAsk(host), let trackers, let suffixes = suffixes(),
-              suffixes.hasListedTopLevel(host), !Self.notWebsites.contains(where: { host.hasSuffix("." + $0) })
-        else { return nil }
+              suffixes.isInPublicDNS(host) else { return nil }
         // A storage service's host can be a public suffix itself, with no main domain. It may not redirect.
         let body = try await body(
             at: url, over: logoTransport, limit: CompanyLogoFile.byteLimit,
-            mainDomain: suffixes.mainDomain(of: host) ?? host, answered: [], trackers: trackers)
+            mainDomain: suffixes.mainDomain(of: host) ?? host, answered: [], trackers: trackers,
+            beforeRequest: beforeRequest)
         guard let body else { return nil }
         return await DomainIconImage.decoded(from: body) { CompanyLogoFile($0)?.image().flatMap(DomainIconImage.png(of:)) }
     }
@@ -131,12 +137,13 @@ public struct DomainIconFetcher: Sendable {
     /// than `limit` bytes. `answered` are the hosts that have answered already, so exist.
     private func body(
         at url: URL, over transport: any RemoteImageTransport, limit: Int, mainDomain: String,
-        answered: Set<String>, trackers: TrackerHosts
+        answered: Set<String>, trackers: TrackerHosts, beforeRequest: () throws -> Void
     ) async throws -> Data? {
         func host(_ url: URL) -> String { url.host()?.lowercased() ?? "" }
         var url = url, answered = answered
         for redirects in 0...Self.redirectLimit {
             try Task.checkCancellation()
+            try beforeRequest()
             do {
                 let (response, body) = try await transport.open(
                     RemoteImageFetcher.request(for: url, timeLimit: Self.timeLimit), trackers: trackers)

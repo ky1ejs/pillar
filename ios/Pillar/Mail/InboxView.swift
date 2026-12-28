@@ -1,6 +1,7 @@
 import GRDB
 import PillarAvatars
 import PillarStore
+import PillarSync
 import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass

@@ -38,7 +38,8 @@ struct ContactPhotosTests {
             setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)), secrets: InMemorySecretStore(),
             onSignOut: {})
         let phase = Phase()
-        let (window, close) = try show(PhasedView(phase: phase) { MainView(auth: auth, mail: mail) })
+        let opener = ComposeOpener(mail: mail)
+        let (window, close) = try show(PhasedView(phase: phase) { MainView(auth: auth, mail: mail, composeOpener: opener) })
         defer { close() }
         let ada = DrawnInitials(sender: Self.ada).color, bruno = DrawnInitials(sender: Self.bruno).color
 

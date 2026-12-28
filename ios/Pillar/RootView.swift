@@ -1,6 +1,7 @@
 import PillarAuth
 import PillarAvatars
 import PillarStore
+import PillarSync
 import SwiftUI
 
 /// The app's root: the sign-in screen when signed out, the main view when signed in, under the splash while the
@@ -8,8 +9,10 @@ import SwiftUI
 struct RootView: View {
     let auth: AuthModel
     let mail: MailModel
+    let composeOpener: ComposeOpener
     @Environment(\.pillarAnimates) private var pillarAnimates
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var splashStart = Date.now
     @State private var splashDone = false
     #if DEBUG
@@ -60,6 +63,9 @@ struct RootView: View {
             if splashDone { onSplashDismissed?() }
         }
         #endif
+        // Companies in the inbox are looked up only while the app is in use (decision 0157). A push that launches the app
+        // in the background shows no view, so it starts none.
+        .onChange(of: scenePhase, initial: true) { mail.domainIcons?.isActive = scenePhase == .active }
         // Once there is a screen to show (a cached inbox needn't wait for the restore), the splash goes when no
         // letter is mid-fall (`SplashGate`).
         .task(id: screen == .starting) {
@@ -79,7 +85,7 @@ struct RootView: View {
         // One branch for the main view, so it stays (with any thread pushed) when the restore answers.
         switch screen {
         case .main:
-            MainView(auth: auth, mail: mail)
+            MainView(auth: auth, mail: mail, composeOpener: composeOpener)
         case .starting:
             Theme.background.ignoresSafeArea()
         case .signIn:
@@ -94,6 +100,7 @@ struct RootView: View {
 struct MainView: View {
     let auth: AuthModel
     let mail: MailModel
+    let composeOpener: ComposeOpener
     @Environment(\.scenePhase) private var scenePhase
     @State private var showsSettings = false
     /// True only while Settings fully covers the mail, so a bug report's screenshot shows Settings unmarked.
@@ -160,10 +167,10 @@ struct MainView: View {
             DraftOffer.title(unconfirmed: mail.drafts.load(in: mail.store)?.unconfirmed == true),
             isPresented: $offersDraft, titleVisibility: .visible
         ) {
-            Button("Continue Draft") { compose = draftOffer.continueDraft(in: mail) }
+            Button("Continue Draft") { compose = draftOffer.continueDraft(with: composeOpener) }
             Button("Discard Draft", role: .destructive) {
                 do {
-                    compose = try draftOffer.discardDraft(in: mail)
+                    compose = try draftOffer.discardDraft(with: composeOpener)
                 } catch {
                     showsDiscardError = true
                 }
@@ -174,7 +181,7 @@ struct MainView: View {
         } message: {
             Text("The draft is still here. Try discarding it again.")
         }
-        .environment(\.mailtoArrivals, mail.mailtoArrivals)
+        .environment(\.mailtoArrivals, composeOpener.mailtoArrivals)
         .sheet(item: $compose, onDismiss: composeDismissed) { model in
             ComposeView(model: model) { compose = nil }
                 .onAppear { composeIsUp = true }
@@ -198,7 +205,7 @@ struct MainView: View {
                 .onSheetCovering { settingsCoversMail = $0 }
         }
         .onChange(of: showsSettings) { if !showsSettings { settingsCoversMail = false } }
-        .onChange(of: mail.mailtoArrivals, initial: true) { openPendingMailto() }
+        .onChange(of: composeOpener.mailtoArrivals, initial: true) { openPendingMailto() }
         // Outside the sheets, so compose's avatars have them too.
         .environment(\.contactPhotos, mail.contactPhotos)
         .environment(\.domainIcons, mail.domainIcons)
@@ -209,7 +216,7 @@ struct MainView: View {
         if mail.drafts.load(in: mail.store) != nil {
             offer(DraftOffer(reply: nil))
         } else {
-            compose = mail.compose(nil)
+            compose = composeOpener.compose(nil)
         }
     }
 
@@ -219,7 +226,7 @@ struct MainView: View {
         if mail.drafts.load(in: mail.store) != nil {
             offer(DraftOffer(reply: (kind, item)))
         } else {
-            compose = mail.reply(kind, to: item)
+            compose = composeOpener.reply(kind, to: item)
         }
     }
 
@@ -231,21 +238,21 @@ struct MainView: View {
     /// Opens the `mailto:` link waiting, if any: as New Mail, the kept draft is offered first. A sheet in the way is
     /// closed, keeping its draft, and the link opens once it has gone; one that can't close yet keeps the link waiting.
     private func openPendingMailto() {
-        guard mail.pendingMailto != nil else { return }
+        guard composeOpener.pendingMailto != nil else { return }
         if showsSettings {
             showsSettings = false
         } else if let open = compose, composeIsUp {
             guard open.canStepAside else { return }
             open.close()
             compose = nil
-        } else if let link = mail.takePendingMailto() {
+        } else if let link = composeOpener.takePendingMailto() {
             // A compose sheet still waiting to show gives way to the newer link.
             compose?.close()
             compose = nil
             if mail.drafts.load(in: mail.store) != nil {
                 offer(DraftOffer(reply: nil, mailto: link))
             } else {
-                compose = mail.compose(link)
+                compose = composeOpener.compose(link)
             }
         }
     }
@@ -267,5 +274,14 @@ struct MainView: View {
         await mail.grantGmailAccess(googleListedTheScope: auth.googleListsGmailAccess) {
             await auth.requestGmailAccess()
         }
+    }
+}
+
+extension ComposeOpener {
+    /// The compose of `mail`, whose sign-out closes it. The app and the tests build every opener here.
+    convenience init(mail: MailModel) {
+        self.init(
+            store: mail.store, sender: mail.sender, drafts: mail.drafts, attachments: mail.attachments,
+            contacts: mail.contacts, installHooks: mail.setComposeHooks(close:forgetLink:))
     }
 }

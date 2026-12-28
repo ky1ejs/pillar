@@ -7,6 +7,7 @@ import SwiftUI
 struct PillarApp: App {
     @State private var session: AppSession
     @State private var mail: MailModel
+    @State private var composeOpener: ComposeOpener
     // periphery:ignore - nothing reads it: the app holds the monitor so it keeps watching for the network's return.
     @State private var network: NetworkMonitor
     /// Nil when the build has no service to send reports to; reporting is then off.
@@ -60,6 +61,7 @@ struct PillarApp: App {
         _push = State(initialValue: push)
         _session = State(initialValue: session)
         _mail = State(initialValue: mail)
+        _composeOpener = State(initialValue: ComposeOpener(mail: mail))
         _network = State(initialValue: Self.makeNetworkMonitor(session: session, mail: mail, push: push))
         #if DEBUG
         let scenarios = UITestScenarios.listen(arguments: arguments) { arguments in
@@ -96,11 +98,11 @@ struct PillarApp: App {
     var body: some Scene {
         WindowGroup {
             let auth = session.auth
-            RootView(auth: auth, mail: mail)
+            RootView(auth: auth, mail: mail, composeOpener: composeOpener)
                 .task { await auth.start() }
                 .onOpenURL { url in
                     // A `mailto:` link opens compose; anything else is Google's redirect.
-                    if let link = MailtoLink(url) { mail.open(link) } else { auth.handle(url) }
+                    if let link = MailtoLink(url) { composeOpener.open(link) } else { auth.handle(url) }
                 }
                 // A session in place (sign-in, or a launch that restores one): register for silent pushes.
                 .onChange(of: auth.isSignedIn, initial: true) { _, signedIn in

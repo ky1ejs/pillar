@@ -114,6 +114,7 @@ public actor SyncEngine {
     /// Set when a sync ends while a backfill runs, which then runs once more: the sync shows Gmail can be reached
     /// again, and the run under way may be ending on the network's loss.
     private var verdictBackfillOwed = false
+    private let onVerifiedMail: (@Sendable () -> Void)?
     #if DEBUG
     /// For tests: the last backfill started, kept after it ends or `cancel()` drops it.
     private var lastVerdictBackfill: Task<Void, Never>?
@@ -145,12 +146,17 @@ public actor SyncEngine {
     ///     on the first one this engine runs, so a renamed or deleted label shows within that bound. A label id the
     ///     last listing lacked, named in history, lists them at the end of that sync. A sync lists at most once,
     ///     with one `labels.list` call, always after its history replay (see `refreshLabels`).
+    ///   - onVerifiedMail: told when the inbox may hold mail newly known to be verified (decision 0157): after each sync
+    ///     that succeeds, after each page of older mail's verdicts, and once the account's own addresses are first
+    ///     stored. The sync waits for it, so it returns at once.
     public init(
         client: GmailClient, store: MailStore, pageSize: Int = 100, fetchConcurrency: Int = 4,
         labelRefreshInterval: Int = 10, redecodeBatchSize: Int = 50, attachments: (any AttachmentCaching)? = nil,
         accountID: (@MainActor @Sendable () -> String?)? = nil,
-        archiveNow: @escaping @Sendable () -> Date = { Date() }, snoozeService: (any SnoozeService)? = nil
+        archiveNow: @escaping @Sendable () -> Date = { Date() }, snoozeService: (any SnoozeService)? = nil,
+        onVerifiedMail: (@Sendable () -> Void)? = nil
     ) {
+        self.onVerifiedMail = onVerifiedMail
         self.archiveNow = archiveNow
         self.snoozeService = snoozeService
         self.attachments = attachments
@@ -1030,7 +1036,10 @@ public actor SyncEngine {
         }
         // No suspension from the cancellation check to the write, so a cancel() that follows can't be overtaken.
         do {
+            let isFirst = try store.sendableAddresses().isEmpty
             try store.replaceSendAs(addresses)
+            // The sync's own call found no sender while there were none (`MailStore.verifiedInboxSenders`).
+            if isFirst { onVerifiedMail?() }
         } catch {
             Logger(subsystem: "pillar.sync", category: "sendAs").error("Storing the send-as addresses failed")
         }
@@ -1443,13 +1452,15 @@ public actor SyncEngine {
     /// sync that `cancel()` cut off starts none.
     private func startVerdictBackfill() {
         guard !Task.isCancelled else { return }
+        // For the verdicts the sync itself stored.
+        onVerifiedMail?()
         if verdictBackfill != nil {
             verdictBackfillOwed = true
             return
         }
         verdictBackfillCount += 1
         let id = verdictBackfillCount
-        let backfill = VerdictBackfill(client: client, store: store)
+        let backfill = VerdictBackfill(client: client, store: store, onStored: onVerifiedMail)
         // At GRDB's own priority, as the redecode pass runs (decision 0065).
         let task = Task(priority: .userInitiated) { await self.runVerdictBackfill(backfill, id) }
         verdictBackfill = (id, task)
