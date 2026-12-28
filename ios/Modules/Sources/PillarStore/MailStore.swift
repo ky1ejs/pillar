@@ -1055,6 +1055,48 @@ public final class MailStore: Sendable {
         }
     }
 
+    /// The senders whose company may be looked up though no mail was opened (decision 0157): of each inbox thread, newest
+    /// first, the sender its avatar stands for (decision 0098), if Gmail found a DMARC pass for that message and the
+    /// account didn't send it. Each domain comes once, with its newest message. Empty until the account's own addresses
+    /// are stored, since its own mail can't be told from others' before that.
+    ///
+    /// Through GRDB's async `read`, so call it at `.userInitiated` (decision 0065).
+    public func verifiedInboxSenders() async throws -> [VerifiedInboxSender] {
+        try await reader.read { db in
+            guard try !Self.fetchSendableAddresses(db).isEmpty else { return [] }
+            var domains = Set<String>()
+            return try Row.fetchAll(db, sql: InboxThread.inboxSendersSQL, arguments: [DMARCVerdict.pass.rawValue])
+                .compactMap { row in
+                    guard let domain = EmailAddress(address: row["fromAddress"]).domain,
+                          domains.insert(domain).inserted else { return nil }
+                    return VerifiedInboxSender(messageID: row["id"], domain: domain)
+                }
+        }
+    }
+
+    /// Those of `mainDomains` that may be asked at `date` for their icon or, with `forLogos`, their logo, in the order
+    /// given. A domain with a logo is settled, and so is one that has answered both questions. One that was asked within
+    /// a day and gave no answer waits. This claims nothing: `claimLogo` and `claimIconHost` decide as each is asked. Call
+    /// it as `verifiedInboxSenders` is.
+    public func unsettledMainDomains(_ mainDomains: [String], forLogos: Bool, at date: Date) async throws -> [String] {
+        guard !isUnavailableFallback else { return [] }
+        let dayBefore = date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970
+        return try await reader.read { db in
+            let withLogo = Set(try String.fetchAll(
+                db, sql: "SELECT domain FROM \(Schema.Table.companyLogo) WHERE hasLogo"))
+            let logoNotAsked = Set(try String.fetchAll(
+                db, sql: "SELECT domain FROM \(Schema.Table.companyLogo) WHERE hasLogo IS NOT NULL OR askedAt > ?",
+                arguments: [dayBefore]))
+            let iconNotAsked = Set(try String.fetchAll(db, sql: """
+                SELECT host FROM \(Schema.Table.iconHost) WHERE result IN (?, ?) OR askedAt > ?
+                """, arguments: [DomainIconResult.icon.rawValue, DomainIconResult.noIcon.rawValue, dayBefore]))
+            return mainDomains.filter { domain in
+                !withLogo.contains(domain)
+                    && (forLogos && !logoNotAsked.contains(domain) || !iconNotAsked.contains(domain))
+            }
+        }
+    }
+
     /// Records, as opened on `date`, the From domain of each of `messageIDs` that its thread shows, that Gmail found
     /// a DMARC pass for, that the account didn't send, and whose domain `isShared` doesn't call a shared mailbox's
     /// (decision 0099). A domain keeps the date it was first opened. Call it only when the user has opened the
@@ -1131,6 +1173,30 @@ public final class MailStore: Sendable {
     /// Whether the walk from `domain` claimed at `date` may ask `host` for its icon. If so, notes that it is being
     /// asked, so no other walk asks it too, and none does within a day of a request that got no answer.
     public func claimIconHost(_ host: String, forWalkFrom domain: String, claimedAt date: Date) throws -> IconHostClaim {
+        try claimIconHost(
+            host, at: date, whereExists: "SELECT 1 FROM \(Schema.Table.openedDomain) WHERE domain = ? AND iconAskedAt = ?",
+            [domain, date.millisecondsSince1970])
+    }
+
+    /// The same for the main domain of the sender of `messageID`, with nothing opened (decision 0157). Refused once that is
+    /// no longer verified mail in the inbox, as after sign-out or an archive, and in the memory store that stands in for
+    /// one that couldn't be opened.
+    public func claimIconHost(_ host: String, forInboxMessage messageID: String, at date: Date) throws -> IconHostClaim {
+        guard !isUnavailableFallback else { return .refused }
+        return try claimIconHost(
+            host, at: date, whereExists: Self.verifiedInboxMessageSQL, [messageID, DMARCVerdict.pass.rawValue])
+    }
+
+    /// Finds a message in an inbox thread by its id, if it has the verdict bound second.
+    private static let verifiedInboxMessageSQL = """
+        SELECT 1 FROM \(Schema.Table.message) m JOIN \(Schema.Table.thread) t ON t.id = m.threadId
+        WHERE m.id = ? AND m.dmarcVerdict = ? AND t.isInInbox = 1
+        """
+
+    /// Claims `host` if it may be asked and the query `reason`, which stands for what led to it, finds a row.
+    private func claimIconHost(
+        _ host: String, at date: Date, whereExists reason: String, _ arguments: StatementArguments
+    ) throws -> IconHostClaim {
         try writer.write { db in
             let asked = try Row.fetchOne(
                 db, sql: "SELECT askedAt, result FROM \(Schema.Table.iconHost) WHERE host = ?", arguments: [host])
@@ -1141,9 +1207,8 @@ public final class MailStore: Sendable {
                 if asked["askedAt"] as Int64 > dayBefore { return result == .notFound ? .notFound : .refused }
             }
             try db.execute(sql: """
-                INSERT OR REPLACE INTO \(Schema.Table.iconHost) (host, askedAt)
-                SELECT ?, iconAskedAt FROM \(Schema.Table.openedDomain) WHERE domain = ? AND iconAskedAt = ?
-                """, arguments: [host, domain, date.millisecondsSince1970])
+                INSERT OR REPLACE INTO \(Schema.Table.iconHost) (host, askedAt) SELECT ?, ? WHERE EXISTS (\(reason))
+                """, arguments: [host, date.millisecondsSince1970] + arguments)
             return db.changesCount == 1 ? .claimed : .refused
         }
     }
@@ -1194,6 +1259,20 @@ public final class MailStore: Sendable {
     /// that got no answer. Refused in the memory store that stands in for one that couldn't be opened, as in
     /// `claimIconRequest`.
     public func claimLogo(mainDomain: String, forMailFrom domain: String, at date: Date) throws -> LogoClaim {
+        try claimLogo(
+            mainDomain, at: date, whereExists: "SELECT 1 FROM \(Schema.Table.openedDomain) WHERE domain = ?", [domain])
+    }
+
+    /// The same for the main domain of the sender of `messageID`, with nothing opened, on the terms of
+    /// `claimIconHost(_:forInboxMessage:at:)`.
+    public func claimLogo(mainDomain: String, forInboxMessage messageID: String, at date: Date) throws -> LogoClaim {
+        try claimLogo(
+            mainDomain, at: date, whereExists: Self.verifiedInboxMessageSQL, [messageID, DMARCVerdict.pass.rawValue])
+    }
+
+    private func claimLogo(
+        _ mainDomain: String, at date: Date, whereExists reason: String, _ arguments: StatementArguments
+    ) throws -> LogoClaim {
         guard !isUnavailableFallback else { return .refused }
         return try writer.write { db in
             let asked = try Row.fetchOne(
@@ -1205,9 +1284,8 @@ public final class MailStore: Sendable {
                 if asked["askedAt"] as Int64 > dayBefore { return .refused }
             }
             try db.execute(sql: """
-                INSERT OR REPLACE INTO \(Schema.Table.companyLogo) (domain, askedAt)
-                SELECT ?, ? FROM \(Schema.Table.openedDomain) WHERE domain = ?
-                """, arguments: [mainDomain, date.millisecondsSince1970, domain])
+                INSERT OR REPLACE INTO \(Schema.Table.companyLogo) (domain, askedAt) SELECT ?, ? WHERE EXISTS (\(reason))
+                """, arguments: [mainDomain, date.millisecondsSince1970] + arguments)
             return db.changesCount == 1 ? .claimed : .refused
         }
     }

@@ -209,6 +209,127 @@ struct SenderDomainTests {
         #expect(try store.claimIconRequest(domain: "shop.example.com", at: Fixtures.start))
     }
 
+    // MARK: Verified mail in the inbox (decision 0157)
+
+    /// Newest thread first, each domain once with its newest message, and only mail that passed, from others, in the
+    /// inbox. `InboxLookupTests` has each sender that doesn't count.
+    @Test func theInboxesVerifiedSendersComeNewestFirst() async throws {
+        try await atStorePriority {
+            let store = try MailStore.inMemory()
+            func add(_ id: String, _ minutes: Double, _ address: String, _ verdict: DMARCVerdict = .pass, thread: String? = nil,
+                     labels: Set<String> = [Label.inboxID]) throws {
+                var message = Fixtures.message(
+                    id, thread: thread ?? id, minutes: minutes, from: EmailAddress(address: address), labels: labels)
+                message.dmarcVerdict = verdict
+                try store.apply(SyncBatch(messages: [message]))
+            }
+            try add("m1", 1, "a@one.example")
+            try add("m2", 3, "b@Two.example")
+            try add("m3", 2, "c@three.example")
+            try add("m4", 4, "d@one.example")
+            try add("m5", 5, "e@failed.example", .notPass)
+            try add("m6", 6, "f@archived.example", labels: [])
+            try add("m7", 0, "g@four.example", thread: "answered")
+            try add("m8", 7, Fixtures.me.address, thread: "answered", labels: [Label.sentID])
+            #expect(try await store.verifiedInboxSenders().isEmpty, "The account's own addresses aren't known yet")
+
+            try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
+            #expect(try await store.verifiedInboxSenders() == [
+                VerifiedInboxSender(messageID: "m7", domain: "four.example"),
+                VerifiedInboxSender(messageID: "m4", domain: "one.example"),
+                VerifiedInboxSender(messageID: "m2", domain: "two.example"),
+                VerifiedInboxSender(messageID: "m3", domain: "three.example"),
+            ])
+        }
+    }
+
+    /// The query runs after every sync: it reads the inbox by its index and each thread's messages by theirs.
+    @Test func theSendersQueryScansNeitherThreadsNorMessages() throws {
+        let store = try MailStore.inMemory()
+        let plan = try store.reader.read { db in
+            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + InboxThread.inboxSendersSQL, arguments: ["pass"])
+                .map { $0["detail"] as String }
+        }
+        #expect(plan.contains { $0.contains("SEARCH thread USING") && $0.contains("(isInInbox=?)") }, "plan: \(plan)")
+        #expect(plan.contains { $0.contains("SEARCH shown USING INDEX") && $0.hasSuffix("(threadId=?)") }, "plan: \(plan)")
+        #expect(!plan.contains { $0.contains("SCAN") && $0 != "SCAN sendAs" && $0 != "SCAN avatar" }, "plan: \(plan)")
+    }
+
+    /// Inbox mail claims its main domain with nothing opened, once a day until it answers. Mail that didn't pass, was
+    /// archived or went with a sign-out claims nothing.
+    @Test func onlyVerifiedInboxMailClaimsItsMainDomain() throws {
+        let store = try MailStore.inMemory(), host = "example.com"
+        let start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
+        func claims(_ id: String, _ date: Date) throws -> [String] {
+            ["\(try store.claimIconHost(host, forInboxMessage: id, at: date))",
+             "\(try store.claimLogo(mainDomain: host, forInboxMessage: id, at: date))"]
+        }
+        let refused = ["refused", "refused"], claimed = ["claimed", "claimed"]
+        #expect(try claims("m1", start) == refused, "No such mail")
+        try store.apply(SyncBatch(messages: [message("m1", verdict: .notPass)]))
+        #expect(try claims("m1", start) == refused, "It failed")
+        try store.apply(SyncBatch(messages: [message("m1", labels: [])]))
+        #expect(try claims("m1", start) == refused, "It is archived")
+
+        try store.apply(SyncBatch(messages: [message("m1")]))
+        #expect(try claims("m1", start) == claimed)
+        #expect(try claims("m1", start + day - 1) == refused, "Within a day")
+        #expect(try claims("m1", start + day) == claimed)
+        try store.recordIconAnswer(.noIcon, host: host, claimedAt: start + day)
+        try store.recordLogoAnswer(hasLogo: false, mainDomain: host, claimedAt: start + day)
+        #expect(try claims("m1", start + 9 * day) == ["answered(PillarStore.DomainIconResult.noIcon)", "answered(hasLogo: false)"])
+        #expect(try opened(store).isEmpty)
+
+        try store.eraseAll()
+        #expect(try claims("m1", start + 9 * day) == refused, "Signed out")
+    }
+
+    @Test func theFallbackStoreClaimsNothingForTheInbox() async throws {
+        try await atStorePriority { [self] in
+            let store = try MailStore.inMemory(isUnavailableFallback: true)
+            try store.apply(SyncBatch(messages: [message("m1")]))
+            #expect(try store.claimIconHost("example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
+            #expect(try store.claimLogo(mainDomain: "example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
+            #expect(try await store.unsettledMainDomains(["example.com"], forLogos: true, at: Fixtures.start).isEmpty)
+        }
+    }
+
+    /// Which main domains are still to ask, by what each gave for its icon and its logo.
+    @Test func aMainDomainIsSettledByALogoOrBothAnswers() async throws {
+        try await atStorePriority { [self] in
+            let store = try MailStore.inMemory(), start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
+            try store.apply(SyncBatch(messages: [message("m1")]))
+            func ask(_ host: String, icon: DomainIconResult?) throws {
+                #expect(try store.claimIconHost(host, forInboxMessage: "m1", at: start) == .claimed)
+                if let icon { try store.recordIconAnswer(icon, host: host, claimedAt: start) }
+            }
+            func ask(_ host: String, hasLogo: Bool?) throws {
+                #expect(try store.claimLogo(mainDomain: host, forInboxMessage: "m1", at: start) == .claimed)
+                if let hasLogo { try store.recordLogoAnswer(hasLogo: hasLogo, mainDomain: host, claimedAt: start) }
+            }
+            try ask("icon", icon: .icon)
+            try ask("none", icon: .noIcon)
+            try ask("missing", icon: .notFound)
+            try ask("silent", icon: nil)
+            try ask("logo", hasLogo: true)
+            try ask("both", hasLogo: false)
+            try ask("both", icon: .noIcon)
+            try ask("nologo", hasLogo: false)
+            try ask("logosilent", hasLogo: nil)
+            try ask("logosilent", icon: .icon)
+            let all = ["new", "icon", "none", "missing", "silent", "logo", "both", "nologo", "logosilent"]
+            func unsettled(logos: Bool, _ date: Date) async throws -> [String] {
+                try await store.unsettledMainDomains(all, forLogos: logos, at: date)
+            }
+            // The app looks for icons alone, then for logos too.
+            #expect(try await unsettled(logos: false, start + day - 1) == ["new", "nologo"])
+            #expect(try await unsettled(logos: false, start + day) == ["new", "missing", "silent", "nologo"])
+            #expect(try await unsettled(logos: true, start + day - 1) == ["new", "icon", "none", "missing", "silent", "nologo"])
+            #expect(try await unsettled(logos: true, start + day)
+                == ["new", "icon", "none", "missing", "silent", "nologo", "logosilent"])
+        }
+    }
+
     // MARK: Each host's answer (decision 0109)
 
     /// A host is claimed for one walk at a time, once a day until it answers, and its answer serves every other walk.

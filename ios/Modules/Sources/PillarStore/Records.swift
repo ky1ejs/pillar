@@ -156,22 +156,48 @@ extension InboxThread: FetchableRecord {
     /// `ORDER BY` would sort them for every row. The label ids and the status are this module's constants, so
     /// they are written into the SQL and callers have nothing more to bind.
     private static func avatarSenderSQL(thread: String) -> String {
-        let hidden = ThreadSummary.hiddenLabelIDs.map { "'\($0)'" }.joined(separator: ", ")
-        return """
-        (SELECT iif(max(printf('%d%020d%s',
+        """
+        (SELECT iif(\(avatarKeySQL) IS NULL,
+                '', ifnull(shown.dmarcVerdict, '') || char(31) || hex(shown.fromAddress) || char(31) || shown.fromName)
+         \(avatarMessagesSQL(thread: thread))) AS avatarSender
+        """
+    }
+
+    /// The greatest key of the messages `avatarMessagesSQL` reads: 1 for mail from others or 0 for the account's own, then
+    /// the date in 20 digits, then the message's id.
+    private static let avatarKeySQL = """
+        max(printf('%d%020d%s',
                     NOT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) sent
                                 WHERE sent.messageId = shown.id AND sent.labelId = '\(Label.sentID)')
                     AND lower(shown.fromAddress) NOT IN (
                       SELECT lower(address) FROM \(Schema.Table.sendAs)
                       WHERE isPrimary = 1 OR verificationStatus = '\(SendAsAddress.acceptedStatus)'),
-                    shown.internalDate, shown.id)) IS NULL,
-                '', ifnull(shown.dmarcVerdict, '') || char(31) || hex(shown.fromAddress) || char(31) || shown.fromName)
-         FROM \(Schema.Table.message) shown
+                    shown.internalDate, shown.id))
+        """
+
+    /// The messages a thread's avatar can stand for: those it shows.
+    private static func avatarMessagesSQL(thread: String) -> String {
+        let hidden = ThreadSummary.hiddenLabelIDs.map { "'\($0)'" }.joined(separator: ", ")
+        return """
+        FROM \(Schema.Table.message) shown
          WHERE shown.threadId = \(thread).id
            AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.messageLabel) hidden
-                           WHERE hidden.messageId = shown.id AND hidden.labelId IN (\(hidden)))) AS avatarSender
+                           WHERE hidden.messageId = shown.id AND hidden.labelId IN (\(hidden)))
         """
     }
+
+    /// The `id` and `fromAddress` of each inbox thread's avatar message, in the inbox's order, where the account didn't
+    /// send it and its verdict is the one bound (`MailStore.verifiedInboxSenders`).
+    static let inboxSendersSQL = """
+        WITH avatar AS MATERIALIZED (
+          SELECT thread.id AS threadId, thread.lastMessageDate AS lastMessageDate,
+                 (SELECT \(avatarKeySQL) \(avatarMessagesSQL(thread: "thread"))) AS avatarKey
+          FROM thread WHERE thread.isInInbox = 1)
+        SELECT m.id, m.fromAddress FROM avatar
+        JOIN \(Schema.Table.message) m ON m.id = substr(avatar.avatarKey, 22)
+        WHERE substr(avatar.avatarKey, 1, 1) = '1' AND m.dmarcVerdict = ?
+        ORDER BY avatar.lastMessageDate DESC, avatar.threadId DESC
+        """
 
     /// What `avatarSenderSQL` joined: an empty sender and no verdict for a thread that shows no message.
     private static func avatarSender(column: String) -> (sender: EmailAddress, verdict: DMARCVerdict) {

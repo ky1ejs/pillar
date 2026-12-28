@@ -4,7 +4,8 @@ import PillarStore
 /// Asks Gmail for the DMARC verdicts of inbox mail stored before the app read them, so a row can show its company's
 /// icon without its thread being opened (decision 0132). `SyncEngine` runs it in the background after each sync that
 /// succeeds. It asks for the header `ThreadFetcher.fetchMissingVerdicts` asks for and stores what that stores. Reading
-/// a verdict isn't an open: it asks no sender's domain for anything and records none.
+/// a verdict isn't an open, so it records no domain, and the backfill itself asks only Gmail. What `onStored` starts, once
+/// verdicts are in, asks the main domains of the companies they verify (decision 0157).
 ///
 /// It reads the store, not a list of its own, so a run cut short, by sign-out, a lost connection or the app closing,
 /// is carried on by the run after the next sync, which asks only for what is still owed.
@@ -31,6 +32,8 @@ struct VerdictBackfill: Sendable {
     /// and for what the user opens.
     var pause = Duration.seconds(20)
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// Told after each page that stored a verdict. It returns at once.
+    var onStored: (@Sendable () -> Void)?
 
     /// Asks for each owed message, newest first. The store is read again for each page, so a message whose thread was
     /// opened or archived meanwhile isn't asked for. Throws only when the store fails or the run is cancelled, and
@@ -45,6 +48,7 @@ struct VerdictBackfill: Sendable {
             // the store: its messages are gone.
             try Task.checkCancellation()
             try store.storeVerdicts(answers.verdicts)
+            if !answers.verdicts.isEmpty { onStored?() }
             result.stored += answers.verdicts.count
             result.skipped += answers.skipped
             result.stoppedEarly = answers.stopped
