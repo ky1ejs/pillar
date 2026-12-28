@@ -94,10 +94,19 @@ struct MailScreenshotTests {
             "In the shot: initials \(shown.avatarPixels), photo \(shown.photoPixels), icon \(shown.iconPixels) px")
     }
 
-    /// So is the logo a company publishes (decision 0135), here in the color of `TestIcon`.
-    @Test func aCompanysLogoIsBlack() async throws {
+    /// So is the logo a company publishes (decision 0135), here in the color of `TestIcon`, and the icon its home page names
+    /// (decision 0159).
+    @Test(arguments: [true, false])
+    func aCompanysLogoOrTheIconItsPageNamesIsBlack(isLogo: Bool) async throws {
         let logo = TestLogo.file("<rect width='100' height='100' fill='#ff00ff'/>")
-        let sites = RecordingSites { url in url.path() == "/logo.svg" ? .image(logo) : .missing }
+        let sites = RecordingSites { url in
+            switch url.path() {
+            case "/logo.svg" where isLogo: .image(logo)
+            case "/": .page("<link rel=icon href=/named.png>")
+            case "/named.png": .image(TestIcon.png(180, 180))
+            default: .missing
+            }
+        }
         let store = try Fixture.store()
         let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotLogo-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -109,7 +118,7 @@ struct MailScreenshotTests {
         let mail = MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
             drafts: .temporary(), domainIcons: DomainIcons(
-                store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: LogoRecords(), folder: folder,
+                store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: isLogo ? LogoRecords() : nil, folder: folder,
                 isOnline: { true }))
         mail.domainIcons?.opened(try store.recordOpenedDomains(messageIDs: ["m5"], at: .now) { _ in false })
         let cover = Cover()
@@ -118,14 +127,14 @@ struct MailScreenshotTests {
         cover.isCovered = true
         // At least half of a 40-point circle, at one pixel a point.
         let covered = try await screen.capture(until: { $0.iconPixels > 600 })
-        #expect(covered.iconPixels > 600, "The logo doesn't show without the marks, so this can't tell it black")
+        #expect(covered.iconPixels > 600, "The picture doesn't show without the marks, so this can't tell it black")
 
         cover.isCovered = false
         let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
-        Attachment.record(shown.data, named: "inbox-company-logo-capture.png")
+        Attachment.record(shown.data, named: "inbox-company-\(isLogo ? "logo" : "named-icon")-capture.png")
         #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
-        #expect(shown.iconPixels == 0, "The logo shows in the shot")
-        #expect(sites.urls == ["https://example.com/logo.svg"])
+        #expect(shown.iconPixels == 0, "The picture shows in the shot")
+        #expect(sites.urls.last == "https://example.com/\(isLogo ? "logo.svg" : "named.png")")
     }
 
     private struct LogoRecords: CompanyLogoRecords {

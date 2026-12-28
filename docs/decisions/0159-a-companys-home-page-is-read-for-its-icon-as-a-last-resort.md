@@ -1,0 +1,59 @@
+# 0159. A company's home page is read for the icon it names, as a last resort, and an icon may be a JPEG
+
+- **Date:** 2026-12-28
+- **Source:** PILLAR-366 (goal: sender avatars), from Kyle's answer to PILLAR-D143, option A, "Yes, as a last resort": "A new task reads the home page's icon line when nothing else is found, and accepts JPEG icons. Companies already marked as having no icon are asked once more. It starts after the avatar code has moved into its module (PILLAR-265), as PILLAR-D118 says." Where the answer leaves a detail open, this is the loop's choice.
+- **Supersedes,** in [0106](0106-domain-icons-come-once-from-the-senders-own-domain.md): "No page is fetched or read", "Only PNG and ICO", and its alternative about reading the home page. For a main domain with no icon it adds a step to the walk of [0131](0131-a-companys-main-domain-is-asked-for-its-icon-first.md) and to the lookup of [0157](0157-verified-mail-in-the-inbox-has-its-companys-main-domain-looked-up.md), whose rules on who is asked, when and how often stay. So do 0106's limits on a request and [0109](0109-domain-icons-walk-up-to-the-companys-main-domain.md)'s on redirects.
+
+**Context.** Some companies whose picture Gmail shows had initials in Pillar. Two shops' sites were looked at. Neither publishes a logo or has a file at either usual path. Each names its icon in its home page, about 25,000 bytes into a page of about 870,000. One is a PNG. The other is a JPEG whose link says it is a PNG.
+
+## When a page is asked for
+
+- **After everything else.** The main domain publishes no logo, and it answered at both paths with nothing the app can use. Then `https://<main domain>/` is asked for, and the icon it names.
+- **Only the main domain's.** If the page gives no icon, the hosts below are walked after an open as 0131 has it. Their pages are never asked for.
+- **Once.** The answer, an icon or none, is kept until sign-out in a table of its own, `homePage`. An icon is then the main domain's, as one from a path is: kept, shown, hidden in a bug report and removed in the same ways.
+- **A failure keeps nothing.** The page is asked for again a day later at the earliest, and before an open only within 0157's three lookups. Meanwhile nothing below the main domain is asked, as when the main domain itself can't be reached (0131).
+- **Not while the logo is unknown.** If the logo couldn't be looked up, the page waits until it can, and so do the hosts below. Kyle was told that the page is only for a company with no published logo. The two paths don't wait ([0135](0135-a-companys-published-logo-comes-before-its-websites-icon.md)).
+- **Companies kept as having no icon** from before this are asked for their page once, not for their paths. That happens at the next lookup for the inbox or the next open, also where the sender's own walk had ended. A company that had used its three lookups for the inbox gets one back.
+- **A main domain that DNS doesn't find** has no page. One kept as having no icon from before may be such a domain. Its page is then looked up once a day, on days its mail is opened, until a host below it answers. The hosts below are asked meanwhile.
+
+## What is read
+
+- **The request** is 0106's, with `Accept: text/html`: https, no cookie, `Referer` or name of the app, 10 seconds, and at most three redirects within the company. Only a 200 answer of type `text/html` counts.
+- **The start of the page:** up to `</head>` or `<body`, and at most 256 KiB, ten times what the two pages need. Then the connection is ended. A little more can have arrived by then, up to the transport's 1 MiB.
+- **Only `link` elements** whose `rel` has the word `icon` or `apple-touch-icon`. Comments, and the content of scripts, styles, titles and templates, are stepped over as a browser does. The app runs nothing, and loads nothing but the icon. A `<base>` is ignored.
+- **At most two icons.** Those with the most pixels an avatar can use come first, by the page's `sizes`. Without that, an `apple-touch-icon` counts as 180 pixels a side and an `icon` as 32. An SVG is left out, since the icon check takes none, and so are the two paths already asked for.
+- **Only at the company:** https on the usual port, at a host with the same main domain that isn't a tracker's, with no name or password in the address. A `data:` address is refused.
+- **The address is used as the page gives it.** The two shops' addresses set the size, 32 pixels, in `width` and `height`. A larger one would look sharper, but a rewritten address is one the site never gave out, and may answer nothing.
+
+## JPEG
+
+The file check takes a JPEG by its bytes, whatever type the site or the page declares, from any of the places an icon comes from. 0106's limits hold: 1 MiB, and sides of 32 to 1024 pixels.
+
+- **What the system's reader sees** is a file that `DomainIconFile` writes again: the frame's header, the tables and the pixels, each checked, with a header of the app's own. Exif with its thumbnail, colour profiles, comments and any other part never reach it. The compressed pixels do, as they came.
+- **Taken:** baseline and progressive, 8 bits, in grey or in brightness and two tints. Each colour must have been drawn, and the file must have its end.
+- **Refused:** more than 32 passes over the image, four inks, colours stored as red, green and blue, and every other kind of frame. The usual encoders make about ten passes. Without a limit, 1 MiB could hold 60,000, each over the whole image.
+- **What that loses.** An icon turned by its Exif data shows unturned. Without its profile, a wide-gamut icon looks slightly different, as a PNG does. Unlike a PNG's, a JPEG's pixels aren't unpacked by the app first, so one damaged inside can show partly grey.
+
+## What the site learns
+
+One more request to a site that has just answered two: that someone at the user's IP address asked for its home page, then its icon. It names no mail or address. The page can put the icon at any host of the company's, or in an address made for this request, but it learns no more from that than from the page's request. A site's visitor count may include the request. No other company is asked.
+
+A lookup before an open makes at most 20 requests with every redirect, where 0157 had eight, and a walk after one at most 52, where 0109 had 40. After the update, each company with no icon costs one request for its page, and usually one for the icon.
+
+## Measured cost
+
+An optimised build on the Mac Studio, 2026-12-28. The tests repeat the costliest files in an unoptimised build and attach their times.
+
+- **Reading a page** takes one step for each byte, and the reader compares bytes, never `String`. Of 24 kinds of hostile page at the limit, the slowest takes 0.006 seconds: links with 510 sizes each. Text takes 0.0006. At most 64 icons are kept from a page, and 2,048 bytes of a value.
+- **Reading a JPEG** takes at most 0.008 seconds and 5.2 MB, in 18 files. The costliest are noise of the largest size, at about 1 MiB. 32 thin passes take 0.004 seconds, and 330,000 restarts 0.005. The PNGs of 0106 cost more.
+
+**Alternatives.** An HTML parser, or a web view, would read a page as a browser does, with far more code facing an untrusted page. A site's web manifest names icons too, at the cost of another request. Asking for the page first would spare many companies the two paths, and fetch a page from every one of them.
+
+**Limits.**
+
+- An icon named after the first 256 KiB, added by a script, or at a host of another domain isn't found.
+- A site that compresses its page though asked not to gives none, since the transport refuses it (0069).
+- A company whose page never answers this app holds up the hosts below its main domain. So does one whose logo can't be looked up.
+- A page in UTF-16 names nothing the app can read.
+
+**Reopen if.** Companies' icons are missed because they are at a shop system's own domain, the 32-pixel icons look too coarse, or pages that never answer hide icons at subdomains.
