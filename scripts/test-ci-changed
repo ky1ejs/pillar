@@ -86,7 +86,10 @@ scripts/dead-code|service ios
 scripts/test-dead-code|service
 ios/.periphery.yml|ios
 ios/App.swift|ios
+ios/Modules/Package.swift|ios
+ios/Modules/Sources/PillarStore/MailStore.swift|ios
 scripts/test-ios|ios
+scripts/test-modules|ios
 scripts/generate-ios-project|ios
 scripts/check-ios-launch|ios
 scripts/check-ios-warnings|ios
@@ -102,6 +105,7 @@ scripts/test-ci-changed|
 scripts/test-label-pr|
 scripts/test-testflight|
 scripts/test-test-ios|
+scripts/test-test-modules|
 scripts/test-check-ios-launch|
 scripts/test-check-ios-warnings|
 scripts/test-ios.test.cjs|
