@@ -486,6 +486,10 @@ enum Schema {
                 t.column("askedAt", .integer).notNull()
                 t.column("result", .text)
             }
+            // On how many days a request for the logo got no answer, which holds the page back only so long.
+            try db.alter(table: Table.companyLogo) { t in
+                t.add(column: "daysWithoutAnswer", .integer).notNull().defaults(to: 0)
+            }
             // A company kept as having no icon is asked once more. One that has had all three of its lookups for the inbox
             // gets one back for that.
             try db.execute(sql: """

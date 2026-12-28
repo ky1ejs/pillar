@@ -1294,29 +1294,28 @@ public final class MailStore: Sendable {
 
     /// Whether the home page of `mainDomain` may be asked at `date` for the icon it names, for mail from the opened `domain`
     /// at or below it (decision 0161). If so, notes it, so nothing else asks too, and nothing does within a day of a request
-    /// that got no answer. Nil unless the main domain is kept as having no icon at the usual paths. Refused, with nothing
-    /// noted, while `logoMayExist`: the page is only for a company that publishes no logo.
+    /// that got no answer. Nil unless the main domain is kept as having no icon at the usual paths. While the logo isn't known,
+    /// ask `homePageWaitsForLogo` first.
     public func claimHomePage(
-        of mainDomain: String, logoMayExist: Bool, forMailFrom domain: String, at date: Date
+        of mainDomain: String, forMailFrom domain: String, at date: Date
     ) throws -> IconHostClaim? {
         try claimHomePage(
-            of: mainDomain, logoMayExist: logoMayExist, at: date,
+            of: mainDomain, at: date,
             whereExists: "SELECT 1 FROM \(Schema.Table.openedDomain) WHERE domain = ?", [domain])
     }
 
     /// The same for the main domain of the sender of `messageID`, with nothing opened, on the terms of
     /// `claimIconHost(_:forInboxMessage:at:)`.
     public func claimHomePage(
-        of mainDomain: String, logoMayExist: Bool, forInboxMessage messageID: String, at date: Date
+        of mainDomain: String, forInboxMessage messageID: String, at date: Date
     ) throws -> IconHostClaim? {
         try claimHomePage(
-            of: mainDomain, logoMayExist: logoMayExist, at: date, whereExists: Self.inboxLookupReasonSQL,
+            of: mainDomain, at: date, whereExists: Self.inboxLookupReasonSQL,
             Self.inboxLookupReason(mainDomain, messageID))
     }
 
     private func claimHomePage(
-        of mainDomain: String, logoMayExist: Bool, at date: Date, whereExists reason: String,
-        _ arguments: StatementArguments
+        of mainDomain: String, at date: Date, whereExists reason: String, _ arguments: StatementArguments
     ) throws -> IconHostClaim? {
         guard !isUnavailableFallback else { return .refused }
         return try writer.write { db in
@@ -1324,9 +1323,26 @@ public final class MailStore: Sendable {
                 db, sql: "SELECT result FROM \(Schema.Table.iconHost) WHERE host = ?", arguments: [mainDomain])
             guard icon == DomainIconResult.noIcon.rawValue else { return nil }
             return try Self.claim(
-                db, table: Schema.Table.homePage, key: "domain", mainDomain, at: date,
-                whereExists: logoMayExist ? "SELECT 1 WHERE 0" : reason, logoMayExist ? [] : arguments)
+                db, table: Schema.Table.homePage, key: "domain", mainDomain, at: date, whereExists: reason, arguments)
         }
+    }
+
+    /// Whether the home page of `mainDomain`, not asked with success yet, waits for a logo that isn't known: the page is only
+    /// for a company that publishes none. Once requests for the logo got no answer on three days, the page waits no more, so
+    /// that a name DNS always fails for doesn't hide the icon (decision 0161).
+    public func homePageWaitsForLogo(mainDomain: String) throws -> Bool {
+        try reader.read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM \(Schema.Table.iconHost) WHERE host = :domain AND result = :noIcon)
+                  AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.homePage) WHERE domain = :domain AND result IN (:icon, :noIcon))
+                  AND NOT EXISTS (
+                    SELECT 1 FROM \(Schema.Table.companyLogo)
+                    WHERE domain = :domain AND CASE WHEN hasLogo IS NULL THEN daysWithoutAnswer >= :days ELSE hasLogo = 0 END)
+                """, arguments: [
+                    "domain": mainDomain, "icon": DomainIconResult.icon.rawValue, "noIcon": DomainIconResult.noIcon.rawValue,
+                    "days": Self.daysWithoutLogoLimit,
+                ])
+        } == true
     }
 
     /// Keeps what the home page of `mainDomain` gave to the request claimed at `claimedAt`. An icon is then the main domain's,
@@ -1420,8 +1436,9 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// On how many days "no such record" must be the answer before it is kept as no logo by itself.
-    private static let daysWithoutRecordLimit = 3
+    /// On how many days "no such record" must be the answer before it is kept as no logo by itself, and on how many there
+    /// must be no answer before the home page stops waiting for one.
+    private static let daysWithoutLogoLimit = 3
 
     /// Notes that DNS said `mainDomain` has no logo record, to the request claimed at `claimedAt`. The third such answer is
     /// kept as no logo (decision 0155). Claims are a day apart, so each is on a day of its own. Call it once for a claim. Does
@@ -1432,7 +1449,18 @@ public final class MailStore: Sendable {
                 UPDATE \(Schema.Table.companyLogo) SET daysWithoutRecord = daysWithoutRecord + 1,
                   hasLogo = CASE WHEN daysWithoutRecord + 1 >= ? THEN 0 END
                 WHERE domain = ? AND askedAt = ? AND hasLogo IS NULL
-                """, arguments: [Self.daysWithoutRecordLimit, mainDomain, claimedAt.millisecondsSince1970])
+                """, arguments: [Self.daysWithoutLogoLimit, mainDomain, claimedAt.millisecondsSince1970])
+        }
+    }
+
+    /// Notes that the request for the logo of `mainDomain` claimed at `claimedAt` got no answer. The logo stays unknown and is
+    /// asked for again. As with `recordNoLogoRecord`, call it once for a claim, and it does nothing when that claim is gone.
+    public func recordNoLogoAnswer(mainDomain: String, claimedAt: Date) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.companyLogo) SET daysWithoutAnswer = daysWithoutAnswer + 1
+                WHERE domain = ? AND askedAt = ? AND hasLogo IS NULL
+                """, arguments: [mainDomain, claimedAt.millisecondsSince1970])
         }
     }
 

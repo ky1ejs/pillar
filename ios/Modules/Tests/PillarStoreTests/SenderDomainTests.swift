@@ -357,7 +357,7 @@ struct SenderDomainTests {
             #expect(try store.claimIconHost("example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
             #expect(try store.claimLogo(mainDomain: "example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
             #expect(try store.claimHomePage(
-                of: "example.com", logoMayExist: false, forInboxMessage: "m1", at: Fixtures.start) == .refused)
+                of: "example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
             #expect(try await store.unsettledMainDomains(["example.com"], forLogos: true, at: Fixtures.start).isEmpty)
         }
     }
@@ -400,7 +400,7 @@ struct SenderDomainTests {
 
             // With no icon at the paths, the home page is the last to ask (decision 0161).
             for (host, answer) in [("none", nil), ("both", DomainIconResult.noIcon)] {
-                #expect(try store.claimHomePage(of: host, logoMayExist: false, forInboxMessage: "m1", at: start) == .claimed)
+                #expect(try store.claimHomePage(of: host, forInboxMessage: "m1", at: start) == .claimed)
                 if let answer { try store.recordHomePageAnswer(answer, mainDomain: host, claimedAt: start) }
             }
             #expect(try await unsettled(logos: false, start + day - 1) == ["new", "nologo"])
@@ -408,14 +408,14 @@ struct SenderDomainTests {
         }
     }
 
-    /// A home page is claimed only for a main domain kept as having no icon, only once it is known to publish no logo, once a
-    /// day until it answers, and never after. An icon is then the main domain's.
+    /// A home page is claimed only for a main domain kept as having no icon, once a day until it answers, and never
+    /// after. An icon is then the main domain's.
     @Test func aHomePageIsClaimedOnceADayUntilItAnswers() throws {
         let store = try MailStore.inMemory()
         let start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
         let sender = "gazette.example.com", main = "example.com"
-        func claim(_ date: Date, logoMayExist: Bool = false) throws -> IconHostClaim? {
-            try store.claimHomePage(of: main, logoMayExist: logoMayExist, forMailFrom: sender, at: date)
+        func claim(_ date: Date) throws -> IconHostClaim? {
+            try store.claimHomePage(of: main, forMailFrom: sender, at: date)
         }
         try store.apply(SyncBatch(messages: [message("m1")]))
         try store.recordOpenedDomains(messageIDs: ["m1"], at: start) { _ in false }
@@ -425,8 +425,7 @@ struct SenderDomainTests {
         #expect(try claim(start) == nil, "The paths haven't answered")
         try store.recordIconAnswer(.noIcon, host: main, claimedAt: start)
 
-        #expect(try claim(start, logoMayExist: true) == .refused)
-        #expect(try store.claimHomePage(of: main, logoMayExist: false, forMailFrom: "example.net", at: start) == .refused)
+        #expect(try store.claimHomePage(of: main, forMailFrom: "example.net", at: start) == .refused)
         #expect(try claim(start) == .claimed)
         #expect(try claim(start + day - 1) == .refused)
         #expect(try claim(start + day) == .claimed)
@@ -442,6 +441,40 @@ struct SenderDomainTests {
 
         try store.eraseAll()
         #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM homePage") } == 0)
+    }
+
+    /// The page waits for a logo that isn't known, until requests for it got no answer on three days. The logo is asked for
+    /// again all the same. A late answer doesn't count, and sign-out forgets the days.
+    @Test func aHomePageWaitsThreeDaysForTheLogo() throws {
+        let store = try MailStore.inMemory()
+        let start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
+        let sender = "gazette.example.com", main = "example.com"
+        func waits() throws -> Bool { try store.homePageWaitsForLogo(mainDomain: main) }
+        func claimLogo(_ date: Date) throws -> LogoClaim { try store.claimLogo(mainDomain: main, forMailFrom: sender, at: date) }
+        for isFirstAccount in [true, false] {
+            try store.apply(SyncBatch(messages: [message("m1")]))
+            try store.recordOpenedDomains(messageIDs: ["m1"], at: start) { _ in false }
+            #expect(try store.claimIconRequest(domain: sender, at: start))
+            #expect(try !waits(), "The paths haven't answered, so there is no page to ask")
+            #expect(try store.claimIconHost(main, forWalkFrom: sender, claimedAt: start) == .claimed)
+            try store.recordIconAnswer(.noIcon, host: main, claimedAt: start)
+            #expect(try waits(), "The logo wasn't asked for")
+            for number in 0..<3 {
+                let date = start + Double(number) * day
+                #expect(try claimLogo(date) == .claimed)
+                #expect(try waits(), "Day \(number + 1)")
+                if number > 0 { try store.recordNoLogoAnswer(mainDomain: main, claimedAt: date - day) }
+                if number == 2, isFirstAccount { continue }
+                try store.recordNoLogoAnswer(mainDomain: main, claimedAt: date)
+                #expect(try waits() == (number < 2), "Day \(number + 1)")
+            }
+            if isFirstAccount { try store.eraseAll() }
+        }
+        #expect(try claimLogo(start + 3 * day) == .claimed)
+        try store.recordLogoAnswer(hasLogo: true, mainDomain: main, claimedAt: start + 3 * day)
+        #expect(try waits(), "It has a logo")
+        try store.recordLogoAnswer(hasLogo: false, mainDomain: main, claimedAt: start + 3 * day)
+        #expect(try !waits())
     }
 
     // MARK: Each host's answer (decision 0109)

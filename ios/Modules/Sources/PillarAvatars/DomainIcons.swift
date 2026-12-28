@@ -246,15 +246,11 @@ public final class DomainIcons {
     }
 
     nonisolated private func claimHomePage(
-        of mainDomain: String, logo: Logo, for cause: Cause, at date: Date
+        of mainDomain: String, for cause: Cause, at date: Date
     ) throws -> IconHostClaim? {
-        var mayExist = false
-        if case .unknown = logo { mayExist = true }
-        return switch cause {
-        case .opened(let domain):
-            try store.claimHomePage(of: mainDomain, logoMayExist: mayExist, forMailFrom: domain, at: date)
-        case .inInbox(let messageID):
-            try store.claimHomePage(of: mainDomain, logoMayExist: mayExist, forInboxMessage: messageID, at: date)
+        switch cause {
+        case .opened(let domain): try store.claimHomePage(of: mainDomain, forMailFrom: domain, at: date)
+        case .inInbox(let messageID): try store.claimHomePage(of: mainDomain, forInboxMessage: messageID, at: date)
         }
     }
 
@@ -387,12 +383,22 @@ public final class DomainIcons {
 
     /// What the home page of `mainDomain` gives (decision 0161): asks for it, unless it has answered or is being asked now.
     /// Nil unless the main domain has answered that it has no icon at the usual paths; `hasAnswered` says that it did just
-    /// now. While `logo` is unknown the page isn't asked for, since it is only for a company that publishes none.
-    private func homePage(
+    /// now. The page is only for a company that publishes no logo. So while `logo` is unknown it isn't asked for, until that
+    /// has gone on for three days. "No such record" is no logo here, also before it is settled.
+    nonisolated private func homePage(
         of mainDomain: String, hasAnswered: Bool, logo: Logo, for cause: Cause, claimedAt: Date, generation: Int
     ) async throws -> Level? {
+        // Before the shared request, which a lookup that knows the logo may be about to make.
+        if case .unknown = logo, try store.homePageWaitsForLogo(mainDomain: mainDomain) { return .unreached }
+        return try await homePage(
+            of: mainDomain, hasAnswered: hasAnswered, for: cause, claimedAt: claimedAt, generation: generation)
+    }
+
+    private func homePage(
+        of mainDomain: String, hasAnswered: Bool, for cause: Cause, claimedAt: Date, generation: Int
+    ) async throws -> Level? {
         try await once(mainDomain, in: \.pageRequests) { [self] in
-            guard let claim = try claimHomePage(of: mainDomain, logo: logo, for: cause, at: claimedAt) else { return nil }
+            guard let claim = try claimHomePage(of: mainDomain, for: cause, at: claimedAt) else { return nil }
             return try await answer(of: mainDomain, to: claim, claimedAt: claimedAt, generation: generation) {
                 try await fetcher.iconNamedByHomePage(of: mainDomain, hasAnswered: hasAnswered) {
                     try checkMayGoOn(mainDomain, for: cause)
@@ -491,6 +497,8 @@ public final class DomainIcons {
         } catch {
             try Task.checkCancellation()
             log(error)
+            // The mail that led here may no longer ask, which says nothing of the logo.
+            if !(error is CancellationError) { try store.recordNoLogoAnswer(mainDomain: mainDomain, claimedAt: date) }
             return .unknown
         }
         if let logo {

@@ -285,6 +285,35 @@ struct HomePageIconTests {
         func logoURL(for mainDomain: String) async throws -> URL? { try await answer() }
     }
 
+    /// What DNS says of the logo's name.
+    enum Record: Sendable { case names(String), missing, fails }
+
+    /// Made-up DNS that answers every name alike, and counts them.
+    private final class DNS: Sendable {
+        private let record: Mutex<Record>
+        private let count = Mutex(0)
+        private let event = Mutex<(@Sendable () async throws -> Void)?>(nil)
+
+        init(_ record: Record) { self.record = Mutex(record) }
+
+        var asked: Int { count.withLock { $0 } }
+        func answer(_ record: Record) { self.record.withLock { $0 = record } }
+        /// Does `event` before each answer.
+        func before(_ event: @escaping @Sendable () async throws -> Void) { self.event.withLock { $0 = event } }
+
+        var records: Records {
+            Records { [self] in
+                count.withLock { $0 += 1 }
+                try await event.withLock { $0 }?()
+                switch record.withLock({ $0 }) {
+                case .names(let url): return URL(string: url)
+                case .missing: throw DomainIconFetcher.NoAnswer.notFound
+                case .fails: throw DomainIconFetcher.NoAnswer.failed
+                }
+            }
+        }
+    }
+
     /// An account whose mail a test stores and opens, with the app in use. `shop.example` has no icon at the usual paths,
     /// and its page names one.
     @MainActor
@@ -295,8 +324,8 @@ struct HomePageIconTests {
         let clock = Mutex(start)
         /// What each URL answers; any other is missing.
         let answers: Mutex<[String: @Sendable () async throws -> Reply]>
-        private(set) var sites: RecordingSites!
-        private(set) var icons: DomainIcons!
+        var sites: RecordingSites!
+        var icons: DomainIcons!
 
         init(store: MailStore? = nil, records: Records? = nil) throws {
             self.store = try store ?? .inMemory()
@@ -355,6 +384,32 @@ struct HomePageIconTests {
                 return ["walks", "inboxLookups"].allSatisfy {
                     (mirror.descendant($0) as? [String: Task<Void, Never>])?.isEmpty == true
                 } && mirror.descendant("inboxRead").map { Mirror(reflecting: $0).children.isEmpty } == true
+            }
+        }
+
+        /// Looks up the company of `news.shop.example`, by an open or for the inbox.
+        func ask(_ isOpened: Bool) async throws {
+            if isOpened { try await open("news.shop.example") } else { try await lookUpInbox() }
+        }
+
+        /// Stores its mail, as if both paths had answered on an earlier day.
+        func keepNoIcon() throws {
+            try add("news.shop.example")
+            let date = start - 86_400
+            #expect(try store.claimIconHost("shop.example", forInboxMessage: "news.shop.example", at: date) == .claimed)
+            try store.recordIconAnswer(.noIcon, host: "shop.example", claimedAt: date)
+        }
+
+        /// What is kept of the company's logo. Nil if nothing is.
+        var logo: String? {
+            get throws {
+                try store.reader.read { db in
+                    try Row.fetchOne(db, sql: "SELECT * FROM companyLogo WHERE domain = 'shop.example'").map { row in
+                        let hasLogo = (row["hasLogo"] as Bool?).map { $0 ? "logo" : "none" } ?? "unknown"
+                        return "\(hasLogo), \(row["daysWithoutRecord"] as Int) without a record, "
+                            + "\(row["daysWithoutAnswer"] as Int) without an answer"
+                    }
+                }
             }
         }
 
@@ -466,11 +521,14 @@ struct HomePageIconTests {
 
     // MARK: A store from before
 
-    /// A store as the version before leaves it, at its newest migration: a company kept as having no icon, which has had all
+    /// A store as an earlier version leaves it, by default the one that didn't look for logos: a company kept as having no icon, which has had all
     /// its lookups for the inbox, and whose sender's walk is settled.
-    private func storeFromBefore(at url: URL, settled: Bool = true) async throws -> MailStore {
+    private func storeFromBefore(
+        at url: URL, settled: Bool = true, version: String = Schema.inboxLookups,
+        adding add: @escaping @Sendable (Database) throws -> Void = { _ in }
+    ) async throws -> MailStore {
         let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
-        try Schema.migrator.migrate(queue, upTo: Schema.inboxLookups)
+        try Schema.migrator.migrate(queue, upTo: version)
         let asked = Self.start.millisecondsSince1970 - 2 * 86_400_000
         try await queue.write { db in
             try db.execute(sql: """
@@ -478,6 +536,7 @@ struct HomePageIconTests {
                   ('good.example', ?, 'icon');
                 INSERT INTO inboxLookup (domain, askedAt, tries) VALUES ('shop.example', ?, 3), ('good.example', ?, 3);
                 """, arguments: [asked, asked, asked, asked, asked])
+            try add(db)
             if settled {
                 try db.execute(sql: """
                     INSERT INTO openedDomain (domain, openedAt, iconAskedAt, iconResult) VALUES ('news.shop.example', 5, ?, 'noIcon')
@@ -562,6 +621,275 @@ struct HomePageIconTests {
         try await fixture.open("mail.shop.example")
         try await fixture.lookUpInbox()
         #expect(!fixture.sites.urls.contains(Self.page))
+    }
+
+    // MARK: With the logo's record (decision 0155)
+
+    /// No such record, then neither path: the page is asked for in the same lookup, and the site's answer settles that there is
+    /// no logo, whatever becomes of the page.
+    @Test(arguments: [false, true], [false, true])
+    func withNoRecordThePageIsAskedForInTheSameLookup(isOpened: Bool, pageAnswers: Bool) async throws {
+        let dns = DNS(.missing), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        if !pageAnswers { fixture.answer(Self.page) { throw URLError(.timedOut) } }
+        try fixture.add("news.shop.example")
+        try await fixture.ask(isOpened)
+        #expect(fixture.sites.urls == Self.paths("shop.example") + [Self.page] + (pageAnswers ? [Self.icon] : []))
+        #expect(try fixture.logo == "none, 1 without a record, 0 without an answer")
+        #expect(try fixture.pages == ["shop.example": pageAnswers ? "icon" : "-"])
+        fixture.pass(days: 1)
+        try await fixture.ask(isOpened)
+        #expect(dns.asked == 1)
+        #expect(fixture.sites.urls.filter { $0 == Self.page }.count == (pageAnswers ? 1 : 2))
+    }
+
+    /// The paths answered before, so only the page can show that the network works. Until it answers, "no such record" isn't
+    /// kept.
+    @Test(arguments: [false, true], [URLError.Code.timedOut, .cannotFindHost, nil])
+    func thePagesAnswerSettlesThatThereIsNoRecord(isOpened: Bool, code: URLError.Code?) async throws {
+        let dns = DNS(.missing), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        try fixture.keepNoIcon()
+        let page = try #require(fixture.answers.withLock { $0 }[Self.page])
+        // Nothing below answers either.
+        for url in Self.paths("news.shop.example") { fixture.answer(url) { throw URLError(.timedOut) } }
+        if let code { fixture.answer(Self.page) { throw URLError(code) } }
+        try await fixture.ask(isOpened)
+        #expect(fixture.sites.urls.first == Self.page)
+        #expect(try fixture.logo == "\(code == nil ? "none" : "unknown"), 1 without a record, 0 without an answer")
+        guard code != nil else {
+            #expect(fixture.sites.urls == [Self.page, Self.icon])
+            return
+        }
+        fixture.answer(Self.page, page)
+        fixture.pass(days: 1)
+        try await fixture.ask(isOpened)
+        #expect(dns.asked == 2)
+        #expect(fixture.sites.urls.suffix(2) == [Self.page, Self.icon])
+        #expect(try fixture.logo == "none, 2 without a record, 0 without an answer")
+    }
+
+    /// The logo can never be looked up, by its name or by its file. The page waits for two days, and is asked for on the third:
+    /// before an open that is the last of the three lookups. The logo is still asked for, and shows once there is one.
+    @Test(arguments: [Record.fails, .names(logo)], [false, true])
+    func aLogoThatNeverAnswersDoesNotHideTheIcon(record: Record, isOpened: Bool) async throws {
+        let dns = DNS(record), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        fixture.answer(Self.logo) { .init(status: 503) }
+        try fixture.add("news.shop.example")
+        for day in 1...3 {
+            for _ in 0..<2 { try await fixture.ask(isOpened) }
+            #expect(dns.asked == day)
+            #expect(fixture.sites.urls.filter { $0 != Self.logo }
+                == Self.paths("shop.example") + (day == 3 ? [Self.page, Self.icon] : []), "Day \(day)")
+            #expect(try fixture.logo == "unknown, 0 without a record, \(day) without an answer")
+            fixture.pass(days: 1)
+        }
+        #expect(await fixture.icons.icon(for: "news.shop.example") != nil)
+
+        fixture.answer(Self.logo) { .image(TestLogo.square) }
+        dns.answer(.names(Self.logo))
+        try await fixture.ask(true)
+        #expect(await fixture.icons.logo(for: "shop.example") != nil)
+        #expect(fixture.sites.urls.filter { $0 == Self.page }.count == 1)
+    }
+
+    /// Nor does it hide an icon at a host below: with none on the page either, the hosts below are walked that day.
+    @Test func aLogoThatNeverAnswersDoesNotHideAnIconBelow() async throws {
+        let dns = DNS(.fails), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        fixture.answer(Self.page) { .page("") }
+        let below = "https://news.shop.example/apple-touch-icon.png"
+        fixture.answer(below) { .image(TestIcon.png(64, 64)) }
+        for _ in 1...3 {
+            #expect(!fixture.sites.urls.contains(below))
+            try await fixture.open("news.shop.example")
+            fixture.pass(days: 1)
+        }
+        #expect(fixture.sites.urls == Self.paths("shop.example") + [Self.page, below])
+    }
+
+    /// Mail archived while the logo is asked for ends the lookup, which says nothing of the logo, so no day is counted.
+    @Test func aLookupThatMayNotGoOnIsNoFailureOfTheLogo() async throws {
+        let dns = DNS(.names(Self.logo)), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        try fixture.add("news.shop.example")
+        dns.before { [unowned fixture] in try fixture.add("news.shop.example", labels: []) }
+        try await fixture.lookUpInbox()
+        #expect(fixture.sites.urls.isEmpty)
+        #expect(try fixture.logo == "unknown, 0 without a record, 0 without an answer")
+    }
+
+    /// A record whose logo the app can't take gives no picture, so the lookup goes on to the paths and the page. All of it is
+    /// settled at once.
+    @Test(arguments: ["http://files.example.com/logo.svg", logo], [false, true])
+    func aRefusedLogoLeadsToThePage(url: String, isOpened: Bool) async throws {
+        let dns = DNS(.names(url)), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        fixture.answer(Self.logo) { .image(TestLogo.file("<image/>")) }
+        try fixture.add("news.shop.example")
+        for _ in 0..<3 {
+            try await fixture.ask(isOpened)
+            fixture.pass(days: 1)
+        }
+        #expect(fixture.sites.urls
+            == (url == Self.logo ? [Self.logo] : []) + Self.paths("shop.example") + [Self.page, Self.icon])
+        #expect(dns.asked == 1)
+        #expect(try fixture.logo == "none, 0 without a record, 0 without an answer")
+    }
+
+    /// One walk finds that there is no record. Another starts as the paths are asked, when that isn't settled and the name was
+    /// asked today already. The second doesn't keep the first from the page.
+    @Test func aWalkThatDoesNotKnowTheLogoHoldsNoOtherUp() async throws {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let dns = DNS(.missing), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        fixture.answer(Self.paths("shop.example")[1]) {
+            for await _ in gate { break }
+            return .missing
+        }
+        try fixture.startWalk("news.shop.example")
+        try await wait("the second path") { fixture.sites.urls.count == 2 }
+        try fixture.startWalk("mail.shop.example")
+        try await Task.sleep(for: .milliseconds(200))
+        release.finish()
+        try await fixture.end()
+        #expect(dns.asked == 1)
+        #expect(fixture.sites.urls == Self.paths("shop.example") + [Self.page, Self.icon])
+    }
+
+    /// A store from the version that first looked for logos in DNS, by what it kept of the logo of a company with no icon.
+    struct KeptLogo: Sendable {
+        let hasLogo: String, daysWithoutRecord: Int, names: Int, urls: [String]
+    }
+
+    @Test(arguments: [
+        KeptLogo(hasLogo: "0", daysWithoutRecord: 1, names: 0, urls: [page, icon]),
+        KeptLogo(hasLogo: "1", daysWithoutRecord: 0, names: 0, urls: []),
+        KeptLogo(hasLogo: "NULL", daysWithoutRecord: 2, names: 1, urls: [page, icon]),
+        KeptLogo(hasLogo: "NULL", daysWithoutRecord: 0, names: 1, urls: [page, icon]),
+    ], [false, true])
+    func aStoreThatKnowsOfLogosIsAskedOnlyForThePage(kept: KeptLogo, isOpened: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "HomePageIconTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try await storeFromBefore(at: folder.appending(path: "Before.sqlite"), version: Schema.logoRecordsMissing) {
+            try $0.execute(sql: """
+                INSERT INTO companyLogo (domain, askedAt, hasLogo, daysWithoutRecord)
+                VALUES ('shop.example', 5, \(kept.hasLogo), \(kept.daysWithoutRecord))
+                """)
+        }
+        let dns = DNS(.missing), fixture = try Fixture(store: store, records: dns.records)
+        defer { fixture.remove() }
+        try fixture.add("news.shop.example")
+        for _ in 0..<3 {
+            try await fixture.ask(isOpened)
+            fixture.pass(days: 1)
+        }
+        #expect(dns.asked == kept.names && fixture.sites.urls == kept.urls)
+        #expect(try fixture.logo?.hasPrefix(kept.hasLogo == "1" ? "logo" : "none") == true)
+    }
+
+    // MARK: A lookup with every step
+
+    /// Before an open, one lookup with every redirect: one name, then 24 requests, for the main domain and its logo's file.
+    @Test func aWholeLookupHasALimit() async throws {
+        let dns = DNS(.names("https://files.example.com/0")), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        let links = (1...5).map { "<link rel=icon href=/icon\($0)>" }.joined()
+        fixture.sites = RecordingSites { url in
+            let redirects = url.query()?.count ?? 0
+            if redirects < 3 { return .redirect(url.path() + "?" + String(repeating: "x", count: redirects + 1)) }
+            return url.path() == "/" ? .page(links) : .image(Data("no picture".utf8))
+        }
+        fixture.icons = fixture.make(records: dns.records)
+        try fixture.add("k7f3.mail.shop.example")
+        for _ in 0..<5 {
+            try await fixture.lookUpInbox()
+            fixture.pass(days: 1)
+        }
+        #expect(dns.asked == 1)
+        let urls = fixture.sites.requests.compactMap(\.url)
+        #expect(urls.filter { $0.query() == nil }.map(\.absoluteString) == ["https://files.example.com/0"]
+            + Self.paths("shop.example") + [Self.page, "https://shop.example/icon1", "https://shop.example/icon2"])
+        #expect(urls.count == 24)
+        #expect(Set(urls.compactMap { $0.host() }) == ["files.example.com", "shop.example"])
+    }
+
+    /// Each step of a lookup that comes to the last: the name, the logo's file, both paths, the page and the icon.
+    private nonisolated static let steps = ["name", logo] + paths("shop.example") + [page, icon]
+
+    /// A fixture whose lookup goes through every step, and does `event` right before the one at `step` is answered.
+    private func fixture(
+        at step: String, _ event: @escaping @Sendable (Fixture) async throws -> Void
+    ) throws -> Fixture {
+        let dns = DNS(.names(Self.logo)), fixture = try Fixture(records: dns.records)
+        fixture.answer(Self.logo) { .image(TestLogo.file("<image/>")) }
+        if step == "name" {
+            dns.before { [unowned fixture] in try await event(fixture) }
+        } else {
+            let before = fixture.answers.withLock { $0 }[step]
+            fixture.answer(step) { [unowned fixture] in
+                try await event(fixture)
+                return try await before?() ?? .missing
+            }
+        }
+        return fixture
+    }
+
+    private func stepsUpTo(_ step: String) throws -> [String] {
+        Array(Self.steps.prefix(through: try #require(Self.steps.firstIndex(of: step))))
+    }
+
+    @Test(arguments: steps)
+    func mailArchivedAtAnyStepEndsTheLookup(step: String) async throws {
+        let fixture = try fixture(at: step) { try $0.add("news.shop.example", labels: []) }
+        defer { fixture.remove() }
+        try fixture.add("news.shop.example")
+        try await fixture.lookUpInbox()
+        #expect(try ["name"] + fixture.sites.urls == stepsUpTo(step))
+    }
+
+    /// Sign-out as a step is answered: nothing more is asked, and nothing is kept.
+    @Test(arguments: steps, [false, true])
+    func signOutAtAnyStepKeepsNothing(step: String, isOpened: Bool) async throws {
+        let (over, isOver) = AsyncStream<Void>.makeStream()
+        let fixture = try fixture(at: step) { fixture in
+            // In a task of its own, which ignores the cancellation, as an answer already on its way would.
+            try await Task { @MainActor in
+                fixture.icons.cancelRequests()
+                try fixture.store.eraseAll()
+                try await fixture.icons.removeAll()
+            }.value
+            isOver.finish()
+        }
+        defer { fixture.remove() }
+        try fixture.add("news.shop.example")
+        if isOpened { try fixture.startWalk("news.shop.example") } else { fixture.icons.inboxChanged() }
+        for await _ in over {}
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try ["name"] + fixture.sites.urls == stepsUpTo(step))
+        #expect(try fixture.pages.isEmpty && fixture.hosts.isEmpty && fixture.logo == nil && fixture.files.isEmpty)
+    }
+
+    /// The app is left as a step is answered: that lookup ends as it would have, and the next company's starts only once the
+    /// app is in use again.
+    @Test(arguments: steps)
+    func leavingTheAppAtAnyStepStartsNoOtherLookup(step: String) async throws {
+        let fixture = try fixture(at: step) { fixture in
+            await MainActor.run { fixture.icons.isActive = false }
+            try fixture.add("other.example")
+            await MainActor.run { fixture.icons.inboxChanged() }
+        }
+        defer { fixture.remove() }
+        try fixture.add("news.shop.example")
+        try await fixture.lookUpInbox()
+        #expect(["name"] + fixture.sites.urls == Self.steps)
+        #expect(await fixture.icons.icon(for: "news.shop.example") != nil)
+        fixture.icons.isActive = true
+        try await wait("the other company") { fixture.sites.urls.contains("https://other.example/") }
+        try await fixture.end()
+        #expect(!fixture.sites.urls.dropFirst(Self.steps.count - 1).contains { $0.contains("shop.example") })
     }
 
     // MARK: No answer
