@@ -8,8 +8,8 @@ import PackageDescription
 // Libraries are static, the package default, so a module's code is in the binary that links it. GRDB is the exception:
 // every module and target that uses it links its dynamic product, which the app embeds once (decision 0140).
 
-// Every module is compiled as code an app extension may call, so a later extension can link any of them. The compiler
-// then refuses an API extensions can't use, such as UIApplication.shared.
+// Every module but PillarAuthLive is compiled as code an app extension may call, so a later extension can link any of
+// them. The compiler then refuses an API extensions can't use, such as UIApplication.shared.
 let extensionSafe: [SwiftSetting] = [.unsafeFlags(["-application-extension"])]
 
 // The same version as ios/project.yml's, which the app target's own use of GRDB needs: the two must match, or the
@@ -28,9 +28,13 @@ let package = Package(
         .library(name: "PillarAvatars", targets: ["PillarAvatars"]),
         .library(name: "PillarService", targets: ["PillarService"]),
         .library(name: "PillarAuth", targets: ["PillarAuth"]),
+        .library(name: "PillarAuthLive", targets: ["PillarAuthLive"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
+        // Google Sign-In. Its own dependencies (AppAuth, GTMAppAuth, GTMSessionFetcher, AppCheck, GoogleUtilities) are
+        // pinned by ios/Package.resolved.
+        .package(url: "https://github.com/google/GoogleSignIn-iOS", exact: "10.1.0"),
         // The runtime and the URLSession transport of the mail service's client, which scripts/generate-api generates
         // from api/openapi.yaml into Sources/PillarService/Generated/ (decision 0040).
         .package(url: "https://github.com/apple/swift-openapi-runtime", exact: "1.13.4"),
@@ -82,6 +86,14 @@ let package = Package(
         .target(name: "PillarAuth", dependencies: ["PillarService", "PillarSync"], swiftSettings: extensionSafe),
         // On the fakes, with secrets in memory.
         .testTarget(name: "PillarAuthTests", dependencies: ["PillarAuth", "PillarService", "PillarSync"]),
+
+        // What sign-in runs on in a shipped app: Google's SDK, the Keychain and the network's state. Only app targets
+        // link it. Not extension-safe: the SDK's sign-in calls are marked unavailable in extensions.
+        .target(
+            name: "PillarAuthLive",
+            dependencies: ["PillarAuth", .product(name: "GoogleSignIn", package: "GoogleSignIn-iOS")]),
+        // The SDK's constants and the Keychain queries as values: no test calls the SDK or the Keychain.
+        .testTarget(name: "PillarAuthLiveTests", dependencies: ["PillarAuthLive", "PillarAuth"]),
     ],
     // Swift 6 brings complete strict concurrency checking, which ios/project.yml sets for the app's own targets.
     swiftLanguageModes: [.v6]
