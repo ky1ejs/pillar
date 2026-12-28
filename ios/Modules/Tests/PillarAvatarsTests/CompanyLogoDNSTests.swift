@@ -300,7 +300,7 @@ struct TXTQueryTests {
             ([alias, .init(data: Self.two)], [Self.two]),
             ([alias, .init(error: kDNSServiceErr_NoSuchRecord)], []),
             ([.init(data: Array(repeating: 1, count: 60_000))], [Array(repeating: 1, count: 4_097)]),
-            ((0..<200).map { .init(flags: Self.more, data: CompanyLogoRecordTests.data("\($0)")) }, []),
+            ((0..<200).map { .init(flags: Self.more, data: CompanyLogoRecordTests.data("\($0)")) }, [[]]),
         ] as [([FakeDNSService.Reply], [[UInt8]])] {
             let system = FakeDNSService(replies)
             #expect(try await records(system) == expected)
@@ -357,6 +357,7 @@ struct TXTQueryTests {
             try? await Task.sleep(for: .milliseconds(300))
             return records
         }
+        while system.freed == 0 { try await Task.sleep(for: .milliseconds(1)) }
         try await Task.sleep(for: .milliseconds(150))
         lookup.cancel()
         #expect(try await lookup.value == [Self.one])

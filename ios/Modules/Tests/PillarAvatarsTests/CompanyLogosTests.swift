@@ -331,6 +331,29 @@ struct CompanyLogosTests {
         #expect(await fixture.icons.logo(for: Self.main) != nil)
     }
 
+    /// "No such record" is kept only once a site answers in the same walk, since a failing DNS server says it too.
+    /// `isHeld`: the main domain's icon is on the phone already, so the walk asks no site.
+    @Test(arguments: [
+        (nil, nil, false, false), (.cannotFindHost, nil, false, false), (.cannotFindHost, .cannotFindHost, false, nil),
+        (.timedOut, nil, false, nil), (nil, nil, true, nil),
+    ] as [(URLError.Code?, URLError.Code?, Bool, Bool?)])
+    func noRecordIsKeptOnlyOnceASiteAnswers(main: URLError.Code?, below: URLError.Code?, isHeld: Bool, kept: Bool?) async throws {
+        let fixture = try Fixture(records: Records { _ in throw DomainIconFetcher.NoAnswer.notFound })
+        defer { fixture.remove() }
+        if isHeld { try await fixture.open("mail.shop.example", with: fixture.make(records: nil)) }
+        fixture.answers.withLock { answers in
+            if let main { answers[Self.icon] = { throw URLError(main) } }
+            if let below { answers["https://news.shop.example/apple-touch-icon.png"] = { throw URLError(below) } }
+        }
+        try await fixture.open("news.shop.example")
+        #expect(try fixture.kept == [Self.main: kept])
+        try await fixture.open("news.shop.example", hoursLater: 23.9)
+        #expect(fixture.records.asked.count == 1, "Asked again within a day")
+        fixture.records.change { _ in URL(string: Self.file) }
+        try await fixture.open("news.shop.example", hoursLater: 0.1)
+        #expect(try fixture.kept == [Self.main: kept ?? true])
+    }
+
     // MARK: Once
 
     /// An icon the app found before it looked for logos.

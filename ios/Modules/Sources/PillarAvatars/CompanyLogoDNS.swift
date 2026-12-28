@@ -24,7 +24,9 @@ public struct CompanyLogoDNS: CompanyLogoRecords {
         guard let suffixes = suffixes(), suffixes.mainDomain(of: mainDomain) == mainDomain,
               suffixes.isInPublicDNS(mainDomain) else { throw DomainIconFetcher.NoAnswer.failed }
         // The dot at the end keeps the system from trying the network's search domains.
-        return CompanyLogoRecord.logoURL(in: try await records("default._bimi.\(mainDomain)."))
+        let found = try await records("default._bimi.\(mainDomain).")
+        guard !found.isEmpty else { throw DomainIconFetcher.NoAnswer.notFound }
+        return CompanyLogoRecord.logoURL(in: found)
     }
 }
 
@@ -97,7 +99,7 @@ struct DNSServiceCalls: Sendable {
 /// queue, after which the system makes no call.
 actor TXTQuery {
     static let timeLimit: Duration = .seconds(5)
-    /// More records than this at one name are none: no company's logo has them.
+    /// More records than this at one name are read as one that names no logo: no company's logo has them.
     static let recordLimit = 64
 
     private let queue = DispatchSerialQueue(label: "dev.kylejs.pillar.logo-records", qos: .utility)
@@ -170,7 +172,7 @@ actor TXTQuery {
                 found.append(record)
             }
         }
-        if found.count > Self.recordLimit { return finish(.success([])) }
+        if found.count > Self.recordLimit { return finish(.success([[]])) }
         // The records of one answer come one call each, all but the last with this flag.
         if !found.isEmpty, flags & DNSServiceFlags(kDNSServiceFlagsMoreComing) == 0 { finish(.success(found)) }
     }

@@ -38,17 +38,21 @@ The bytes are whatever the domain publishes, and nothing authenticates them. So 
 | What the system says | Taken as |
 |---|---|
 | A record | the logo it names, or none |
-| No such record, or no such name | none, kept until sign-out |
+| No such record, or no such name, and then a site answers in the same walk | none, kept until sign-out |
+| The same, and no site answers | can't tell |
 | The same, but the phone is offline by then | can't tell |
 | Any other error, or nothing within 5 seconds | can't tell |
 
 With "can't tell", nothing is kept, and the main domain is asked again after a day at the earliest. Offline, nothing is asked. The phone's connection is checked again after "no such record", since without a DNS server the system says exactly that (seen on macOS 27 on an interface with none).
 
+A failing DNS server, and a network that counts as connected but has none, look like "no such record" too. So it is held to [0109](0109-domain-icons-walk-up-to-the-companys-main-domain.md)'s rule for hosts: kept only once the main domain, or a host below it, answers a request for an icon later in that walk.
+
 At most three lookups run at once, since each is part of one of the three walks of 0106. Sign-out cancels them.
 
 ## Limits
 
-- **A failing DNS server looks like "no record".** The system reports a resolver's `SERVFAIL` as no such record, with nothing to tell the two apart, and says the same on a network that counts as connected but has no DNS server. A company first looked up then has no logo until sign-out.
+- **A failure of the logo's name alone looks like "no record".** If DNS fails for `default._bimi.` while the company's site answers, nothing tells the two apart, and the company has no logo until sign-out.
+- **A company whose icon was settled earlier** gets no request to its site, so "no such record" is never confirmed. It is looked up again on each day its mail is opened, which only DNS sees.
 - **An alias can lead anywhere.** The system follows a `CNAME`, which companies use to have a service publish their record. One that leads to a `.local` name wasn't tried, so it isn't known whether it could bring up the Local Network prompt.
 - DNS answers aren't authenticated, so a network can put a logo of its own in place of a company's. It shows only beside mail Gmail verified, and stays until sign-out.
 - A company under a top-level domain newer than the app's list has no logo.

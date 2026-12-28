@@ -9,8 +9,8 @@ import os
 
 /// Where a company's record of its published logo comes from (decision 0135).
 public protocol CompanyLogoRecords: Sendable {
-    /// The URL of the logo that the record of `mainDomain` names, or nil if it has no record or its record names none.
-    /// Throws when that can't be told now.
+    /// The URL of the logo that the record of `mainDomain` names, or nil if its record names none. Throws `NoAnswer.notFound`
+    /// if DNS says there is no record, which is also how a failing DNS server looks, and another error if it can't tell.
     func logoURL(for mainDomain: String) async throws -> URL?
 }
 
@@ -180,14 +180,22 @@ public final class DomainIcons {
         do {
             guard try store.claimInboxLookup(company.mainDomain, forInboxMessage: company.messageID, at: date)
             else { return false }
+            var noRecordAt: Date?
             switch try await logo(of: company.mainDomain, for: cause, at: date, generation: generation) {
             case .found: return true
             case .kept: return false
             case .none: break
+            case .noRecord(let claimedAt): noRecordAt = claimedAt
             }
             guard cache.generation == generation, !Task.isCancelled else { return false }
             let level = try await level(at: company.mainDomain, for: cause, claimedAt: date, generation: generation)
-            if case .answered(.icon, isNew: true) = level { return true }
+            guard cache.generation == generation, !Task.isCancelled, case .answered(let result, isNew: true) = level
+            else { return false }
+            // The site answered, so the network works and the logo's name has no record.
+            if let noRecordAt {
+                try store.recordLogoAnswer(hasLogo: false, mainDomain: company.mainDomain, claimedAt: noRecordAt)
+            }
+            return result == .icon
         } catch {
             log(error)
         }
@@ -247,6 +255,8 @@ public final class DomainIcons {
         case found, kept
         /// None the app can show, or that isn't known yet.
         case none
+        /// DNS has no record, by the lookup claimed then. Like `Level.notFound`, no answer until the network is known to work.
+        case noRecord(claimedAt: Date)
     }
 
     /// Whether the walk for `domain` found a picture. Offline, nothing is asked or noted, so the next open tries.
@@ -256,11 +266,13 @@ public final class DomainIcons {
         let date = now(), hosts = fetcher.hosts(for: domain)
         do {
             guard let mainDomain = hosts.first else { return false }
+            var noRecordAt: Date?
             // First, and also where an icon has settled the domain, since the logo shows in its place.
             switch try await logo(of: mainDomain, for: .opened(domain), at: date, generation: generation) {
             case .found: return true
             case .kept: return false
             case .none: break
+            case .noRecord(let claimedAt): noRecordAt = claimedAt
             }
             guard cache.generation == generation, !Task.isCancelled,
                   try store.claimIconRequest(domain: domain, at: date) else { return false }
@@ -288,6 +300,10 @@ public final class DomainIcons {
                         try store.recordIconAnswer(.noIcon, host: missing.host, claimedAt: missing.claimedAt)
                     }
                     notFound = []
+                    if let claimedAt = noRecordAt {
+                        try store.recordLogoAnswer(hasLogo: false, mainDomain: mainDomain, claimedAt: claimedAt)
+                    }
+                    noRecordAt = nil
                 }
                 if hasIcon {
                     try store.recordIconResult(.icon, domain: domain, host: host, claimedAt: date)
@@ -370,12 +386,17 @@ public final class DomainIcons {
         }
         var logo: Data?
         do {
-            if let url = try await records.logoURL(for: mainDomain) {
+            let url: URL?
+            do {
+                url = try await records.logoURL(for: mainDomain)
+            } catch DomainIconFetcher.NoAnswer.notFound {
+                // With no connection, the system's resolver says that there is no record.
+                guard await isOnline() else { throw DomainIconFetcher.NoAnswer.offline }
+                return .noRecord(claimedAt: date)
+            }
+            if let url {
                 try Task.checkCancellation()
                 logo = try await fetcher.logo(at: url) { try checkMayGoOn(mainDomain, for: cause) }
-            } else if await !isOnline() {
-                // With no connection, the system's resolver says that there is no record.
-                throw DomainIconFetcher.NoAnswer.offline
             }
         } catch DomainIconFetcher.NoAnswer.offline {
             throw DomainIconFetcher.NoAnswer.offline
