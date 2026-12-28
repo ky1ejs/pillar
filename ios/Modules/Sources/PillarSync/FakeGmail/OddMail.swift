@@ -5,57 +5,58 @@ import Foundation
 /// `FakeGmailServer`'s `odd-mail` mode serves them as an inbox, one thread each, for the tests and the fake-data
 /// mode. Every person in them is made up, on example.com.
 ///
-/// Each is a file in `Mail/OddMail/`, copied into the Debug app only (`project.yml`), except the long mail, which
-/// is built here so no 1 MB file is in git, and mails 17 to 21, built here so their markup and text read as they
-/// are. The files' bodies are base64url, as Gmail sends them; each one's subject repeats its note.
-enum OddMail {
-    struct Fixture: Sendable, Hashable, CustomStringConvertible {
-        let number: Int
-        /// The file in `Mail/OddMail/`, without `.json`, or nil for the mail built here.
-        let file: String?
+/// Each is JSON text in a Swift file of its own in `OddMail/`, inside `#if DEBUG`, since a package can't leave a
+/// resource out of the Release app (decision 0158), except the long mail, which is built here so no 1 MB file is in
+/// git, and mails 17 to 21, built here so their markup and text read as they are. The files' bodies are base64url, as
+/// Gmail sends them; each one's subject repeats its note.
+public enum OddMail {
+    public struct Fixture: Sendable, Hashable, CustomStringConvertible {
+        public let number: Int
+        /// The text of its file in `OddMail/`, or nil for a mail built here.
+        let json: String?
         /// What is odd about it.
         let note: String
 
         var messageID: String { String(format: "m-odd-%02d", number) }
-        var threadID: String { String(format: "t-odd-%02d", number) }
-        var description: String { "\(number): \(note)" }
+        public var threadID: String { String(format: "t-odd-%02d", number) }
+        public var description: String { "\(number): \(note)" }
     }
 
-    static let fixtures: [Fixture] = [
-        Fixture(number: 1, file: "odd-mail-01-html-only", note: "one text/html part, no multipart"),
-        Fixture(number: 2, file: "odd-mail-02-plain-only", note: "one text/plain part, no multipart"),
-        Fixture(number: 3, file: "odd-mail-03-nested-multipart",
+    public static let fixtures: [Fixture] = [
+        Fixture(number: 1, json: htmlOnly, note: "one text/html part, no multipart"),
+        Fixture(number: 2, json: plainOnly, note: "one text/plain part, no multipart"),
+        Fixture(number: 3, json: nestedMultipart,
                 note: "multipart/alternative in multipart/related in multipart/mixed, with an inline image and a PDF"),
-        Fixture(number: 4, file: "odd-mail-04-latin-1",
+        Fixture(number: 4, json: latin1,
                 note: "HTML labelled ISO-8859-1, with Windows-1252 curly quotes and dash"),
-        Fixture(number: 5, file: "odd-mail-05-shift-jis", note: "HTML in Shift_JIS, labelled so"),
-        Fixture(number: 6, file: "odd-mail-06-wrong-charset", note: "HTML labelled ISO-8859-1 whose bytes are UTF-8"),
-        Fixture(number: 7, file: "odd-mail-07-missing-charset",
+        Fixture(number: 5, json: shiftJIS, note: "HTML in Shift_JIS, labelled so"),
+        Fixture(number: 6, json: wrongCharset, note: "HTML labelled ISO-8859-1 whose bytes are UTF-8"),
+        Fixture(number: 7, json: missingCharset,
                 note: "HTML in Shift_JIS with no charset in its header, only in its own meta tag"),
-        Fixture(number: 8, file: "odd-mail-08-empty-plain-part", note: "an empty text/plain part beside a full HTML part"),
-        Fixture(number: 9, file: "odd-mail-09-empty-html-part",
+        Fixture(number: 8, json: emptyPlainPart, note: "an empty text/plain part beside a full HTML part"),
+        Fixture(number: 9, json: emptyHTMLPart,
                 note: "an HTML part with no content beside a full text/plain part"),
-        Fixture(number: 10, file: "odd-mail-10-attachment-only", note: "the whole body is one PDF attachment"),
-        Fixture(number: 11, file: "odd-mail-11-calendar-invite",
+        Fixture(number: 10, json: attachmentOnly, note: "the whole body is one PDF attachment"),
+        Fixture(number: 11, json: calendarInvite,
                 note: "a calendar invite: text/calendar beside plain and HTML, and an .ics attachment"),
-        Fixture(number: 12, file: "odd-mail-12-forwarded-rfc822",
+        Fixture(number: 12, json: forwardedRFC822,
                 note: "a forwarded mail attached as message/rfc822, its parts nested under it"),
-        Fixture(number: 13, file: nil, note: "an HTML newsletter of about 1 MB"),
-        Fixture(number: 14, file: "odd-mail-14-no-html-tags", note: "HTML with no html, head or body tag"),
-        Fixture(number: 15, file: "odd-mail-15-inline-image-only", note: "the only body is an inline image"),
-        Fixture(number: 16, file: "odd-mail-16-wide-table", note: "a table 900 pixels wide, wider than the screen"),
-        Fixture(number: 17, file: nil,
+        Fixture(number: 13, json: nil, note: "an HTML newsletter of about 1 MB"),
+        Fixture(number: 14, json: noHTMLTags, note: "HTML with no html, head or body tag"),
+        Fixture(number: 15, json: inlineImageOnly, note: "the only body is an inline image"),
+        Fixture(number: 16, json: wideTable, note: "a table 900 pixels wide, wider than the screen"),
+        Fixture(number: 17, json: nil,
                 note: "a notification laid out in tables, styled from its head, with a comment before its doctype"),
-        Fixture(number: 18, file: nil, note: "plain HTML with links, and no font, colour or style of its own"),
-        Fixture(number: 19, file: nil,
+        Fixture(number: 18, json: nil, note: "plain HTML with links, and no font, colour or style of its own"),
+        Fixture(number: 19, json: nil,
                 note: "a newsletter made for the device's width, in a box 650 pixels wide, with rules for wide screens"),
-        Fixture(number: 20, file: nil, note: "one text/plain part with web addresses and an email address in it"),
-        Fixture(number: 21, file: nil, note: "a text/plain part of about 20 KB with a web address in it"),
+        Fixture(number: 20, json: nil, note: "one text/plain part with web addresses and an email address in it"),
+        Fixture(number: 21, json: nil, note: "a text/plain part of about 20 KB with a web address in it"),
     ]
 
     /// The fixture's `messages.get` JSON.
     static func message(_ fixture: Fixture) throws -> [String: Any] {
-        guard let file = fixture.file else {
+        guard let json = fixture.json else {
             switch fixture.number {
             case 17: return built(fixture, html: notification, from: "Example Builds <builds@example.com>",
                                   date: "1796148000000", image: notificationImage)
@@ -70,11 +71,9 @@ enum OddMail {
             default: return longMail(fixture)
             }
         }
-        guard let url = Bundle.main.url(forResource: file, withExtension: "json") else {
-            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: file])
+        guard let message = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
         }
-        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
-        guard let message = json as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
         return message
     }
 
@@ -88,13 +87,13 @@ enum OddMail {
 
     /// Mail 17's banner: a `cid:` image, declared 560 by 168 (the fake's logo's shape), so its box can be held at
     /// that shape, scaled to the cell, before it loads.
-    static let notificationImage = "badge.odd-17@example.com"
+    public static let notificationImage = "badge.odd-17@example.com"
 
     /// Mail 17: shaped like a typical notification mail. A centred table layout no wider than 600 pixels, styled by
     /// a `<style>` block in its head: padding on the content cell, margins on the heading and the paragraphs, a
     /// banner with a declared width and height. Its footer's paragraphs keep WebKit's own margins. A comment comes
     /// before its doctype, as a mail template leaves one, which HTML's parser allows: the mail is in standards mode.
-    static let notification = """
+    public static let notification = """
         <!-- Made-up notification template, version 3 -->
         <!DOCTYPE html>
         <html lang="en"><head><meta charset="utf-8">
@@ -127,7 +126,7 @@ enum OddMail {
 
     /// Mail 18: shaped like a code host's notification mail. Plain HTML with no doctype, no font, no colour and no
     /// style block, a few links, and one link its sender coloured.
-    static let plainNotification = """
+    public static let plainNotification = """
         <p id="first">Ada Fernsby commented on issue 7, "The map tiles load slowly".</p>
         <p id="second">I see it on the first load only. After that the tiles come from the cache.</p>
         <p style="font-size:small;color:#666666">&mdash;<br>
@@ -138,7 +137,7 @@ enum OddMail {
 
     /// Mail 19: shaped like the newsletter in PILLAR-251. Its viewport asks for the device's width, but one outer box
     /// is 650 pixels wide, and rules for screens of 525 pixels or more widen the margins.
-    static let responsiveNewsletter = """
+    public static let responsiveNewsletter = """
         <!doctype html>
         <html lang="en"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">

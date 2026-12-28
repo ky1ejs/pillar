@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let noHTMLTags = #"""
 {
   "id": "m-odd-14",
   "threadId": "t-odd-14",
@@ -52,3 +55,7 @@
     }
   }
 }
+
+"""#
+}
+#endif
