@@ -93,6 +93,14 @@ case "$*" in
       "supportedDeviceTypes": [{"productFamily": "iPhone", "identifier": "iPhone-Example"}]}]}' ;;
   "simctl create"*) echo SIM-UDID ;;
   "simctl delete"*) echo "$*" >>"$CALLS" ;;
+  "simctl terminate"*) echo "$*" >>"$CALLS" ;;
+  # A result bundle reads only once xcodebuild has finished it, with its Info.plist.
+  "xcresulttool get test-results tests --path "*)
+    [ -f "${!#}/Info.plist" ] || exit 1
+    echo '{"testNodes": [{"nodeType": "Unit test bundle", "name": "PillarTests", "children": [{"nodeType": "Test Case", "name": "sortsByDate()"}]}]}' ;;
+  "xcresulttool get test-results summary --path "*)
+    [ -f "${!#}/Info.plist" ] || exit 1
+    echo '{"totalTestCount": 1, "passedTests": 1}' ;;
   # The look for clones the UI tests left, which finds none.
   "simctl --set testing list devices -j") echo "simctl --set testing list" >>"$CALLS"; echo '{"devices": {}}' ;;
   "simctl bootstatus"*)
@@ -121,8 +129,37 @@ printf '%s\n' "$*" >>"$FAKE/xcodebuild.args"
 [[ "$*" != *COMPILATION_CACHE_ENABLE_CACHING=YES* ]] || echo "note: 48 hits / 49 cacheable tasks (98%)"
 [[ "$*" != *-skip-testing:PillarUITests* ]] || echo "xcodebuild unit tests" >>"$CALLS"
 [[ "$*" != *-only-testing:PillarUITests* ]] || echo "xcodebuild UI tests" >>"$CALLS"
+# The result bundle, whole (with its Info.plist) unless the mode hangs, as a stopped xcodebuild leaves it.
+bundle="" prev=""
+for arg in "$@"; do [ "$prev" != -resultBundlePath ] || bundle=$arg; prev=$arg; done
+if [ -n "$bundle" ]; then
+  mkdir -p "$bundle"
+  case "$(cat "$FAKE/mode")" in *hang* | unit-stubborn) ;; *) echo plist >"$bundle/Info.plist" ;; esac
+fi
 case "$(cat "$FAKE/mode")" in
   pass) exit 0 ;;
+  unit-stubborn)
+    # A unit test that never ends, in an app that the simulator runs apart from xcodebuild, and an xcodebuild that
+    # ignores SIGTERM while the app runs, as on run 1 (PILLAR-339), with a child that ignores it too.
+    [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
+    app="$FAKE/Devices/SIM-UDID/data/Containers/Bundle/Application/APP-1/Pillar.app/Pillar"
+    mkdir -p "$(dirname "$app")"
+    # Its command line holds the app's path, as the real app's does, and it waits on a FIFO with no child process,
+    # which would show the same command line while it forked.
+    mkfifo "$FAKE/app.fifo"
+    printf '#!/usr/bin/env bash\nwhile :; do read -r -t 300 _ <&3 || true; done 3<>"%s"\n' "$FAKE/app.fifo" >"$app"
+    chmod +x "$app"
+    # Started from a subshell that ends at once, so the app is no child of xcodebuild's.
+    ( "$app" </dev/null >/dev/null 2>&1 & echo "$!" >"$FAKE/app.pid" )
+    trap '' TERM
+    echo "◇ Test run started."
+    echo "◇ Test quick() started."
+    echo "✔ Test quick() passed after 0.100 seconds."
+    echo "◇ Test stuck() started."
+    sleep 300 &
+    echo "$!" >"$FAKE/child.pid"
+    echo "$$" >"$FAKE/xcodebuild.pid"
+    while :; do sleep 1; done ;;
   diag)
     # The unit tests' xcodebuild, with its raw output saying it tried to collect diagnostics, as in PILLAR-110.
     [[ "$*" == *-skip-testing:PillarUITests* ]] && echo "IDETestOperationsObserverDebug: Failure collecting diagnostics from simulator: Timed out" || true
@@ -249,6 +286,16 @@ cat >"$fake/xcbeautify" <<'EOF'
 #!/usr/bin/env bash
 echo "$$" >"$FAKE/xcbeautify.pid"
 cat >/dev/null
+EOF
+
+# macOS's sample: records the process it samples, and writes a sample's sections to the file after -file.
+cat >"$fake/sample" <<'EOF'
+#!/usr/bin/env bash
+echo "sample $1" >>"$CALLS"
+out=""
+prev=""
+for arg in "$@"; do [ "$prev" != -file ] || out=$arg; prev=$arg; done
+printf 'Call graph:\n    500 Thread_1   DispatchQueue_1: com.apple.main-thread  (serial)\n    500 Thread_2   cooperative\n      500 closure #1 in Tests.stuck()  StuckTests.swift:12\nTotal number in stack (recursive counted multiple, when >=5):\nSort by top of stack, same collapsed (when >= 5):\n        closure #1 in Tests.stuck()        500\nBinary Images:\n' >"$out"
 EOF
 
 # For the real check-ios-launch's --build: otool -L prints the stand-in binary's text, and plutil goes unused.
@@ -874,6 +921,14 @@ $want"
   grep -qE '^test-ios: phase: build for testing ended after [0-9]+ s, status 0, [0-9]+ s into the run \(memory free ' "$tmp/out" \
     || fail "a phase's end line $label lacks its time, status or the host's numbers: $(cat "$tmp/out")"
   if [ -z "$with" ]; then with=$got; else [ "$got" = "$with" ] || fail "the unit test lines differ without xcbeautify"; fi
+  # Run 1's smaller faults (PILLAR-339): no broken pipe from the busiest processes, no shell error from a read of the
+  # progress between its truncation and its write, and no "?" in the first phases' lines for a number the host has.
+  grep -qE 'Broken pipe|integer expression expected|none finished for [0-9]+ s \( finished' "$tmp/out" \
+    && fail "a --no-ui run $label printed one of run 1's faults: $(grep -E 'Broken pipe|integer expression|\( finished' "$tmp/out")"
+  if grep -qE '^test-ios: host: memory free [0-9]' "$tmp/out"; then
+    grep -qE '^test-ios: phase: generating the project ended after [0-9]+ s, [0-9]+ s into the run \(memory free [0-9.]+%, swap in use [0-9.]+ MB, load [0-9]' "$tmp/out" \
+      || fail "the first phase's line $label lacks numbers the host has: $(grep 'generating the project ended' "$tmp/out")"
+  fi
   left=$(pgrep -f "$repo/scripts/test-ios" || true)
   [ -z "$left" ] || fail "a finished unit run $label left part of test-ios running: $left"
 done
@@ -906,7 +961,49 @@ grep -qF 'test-ios: the unit tests were stopped: stuck() ran over its allowance 
 grep -qF 'test-ios: slowest unit test: unit quick() 0.100 s' "$tmp/out" || fail "the slowest tests weren't listed: $(cat "$tmp/out")"
 grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a run whose unit test went over its allowance still launched the Release build"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose unit test went over its allowance left its simulator"
-pass "a unit test past its allowance stops the unit tests and the background Release build, and fails the run naming it"
+# Its last line says why it stopped, naming the test; the bundle the stop cut short is said to be unreadable, isn't
+# said to have run no UI test bundle, and isn't given to the warnings check (run 1, PILLAR-339).
+[ "$(tail -n 1 "$tmp/out")" = "test-ios: the run was stopped: the unit test stuck() ran over its allowance of 2 s (PILLAR_UNIT_TEST_ALLOWANCE), so the unit tests were stopped" ] \
+  || fail "the last line of a run stopped at the allowance doesn't say why: $(tail -n 3 "$tmp/out")"
+grep -qF "test-ios: unit tests' result bundle couldn't be read, so it doesn't say which test bundles ran" "$tmp/out" \
+  || fail "the unreadable result bundle wasn't said to be: $(cat "$tmp/out")"
+grep -qF 'no UI test bundle ran' "$tmp/out" && fail "a run said no UI test bundle ran of a bundle it couldn't read: $(cat "$tmp/out")"
+grep -qF 'test-ios: warnings check: no whole result bundle at ios/build/TestResults.xcresult' "$tmp/out" \
+  || fail "the warnings check didn't say it skipped the cut-short bundle: $(cat "$tmp/out")"
+grep '^check-ios-warnings ' "$CALLS" | grep -qF -- '--results' && fail "the warnings check was given a cut-short result bundle: $(grep '^check-ios-warnings ' "$CALLS")"
+pass "a unit test past its allowance stops the unit tests and the background Release build, and fails the run naming it in its last line, with no check of the cut-short result bundle"
+
+# The same with an app the simulator runs apart from xcodebuild, and an xcodebuild that ignores SIGTERM while the app
+# runs, as on run 1, where the stop took 618 s: the app is sampled, then ended, and xcodebuild and its child are killed
+# PILLAR_TEST_STOP_GRACE s after SIGTERM, here 2 s.
+PILLAR_UNIT_TEST_ALLOWANCE=2 PILLAR_TEST_STOP_GRACE=2 TEST_IOS_MODE=--no-ui start unit-stubborn hang
+await_pids xcodebuild.pid child.pid app.pid release.pid release-child.pid
+procs=("$(cat "$FAKE/xcodebuild.pid")" "$(cat "$FAKE/child.pid")" "$(cat "$FAKE/app.pid")" "$(cat "$FAKE/release.pid")" "$(cat "$FAKE/release-child.pid")")
+for _ in $(seq 200); do alive "$pid" || break; sleep 0.1; done
+if alive "$pid"; then
+  kill -KILL "$pid" "${procs[@]}" 2>/dev/null || true
+  fail "a stop of an xcodebuild that ignores SIGTERM didn't end the run within 20 seconds: $(cat "$tmp/out")"
+fi
+status=0 && wait "$pid" || status=$?
+[ "$status" = 1 ] || fail "a run stopped past its allowance, with a stubborn xcodebuild, exited $status, not 1: $(cat "$tmp/out")"
+sleep 0.2
+for p in "${procs[@]}"; do
+  if alive "$p"; then
+    left=$(states "${procs[@]}")
+    kill -KILL "${procs[@]}" 2>/dev/null || true
+    fail "a stop of a stubborn xcodebuild left a process running: $left: $(cat "$tmp/out")"
+  fi
+done
+grep -qxF "sample $(cat "$FAKE/app.pid")" "$CALLS" || fail "the app wasn't sampled before the stop: $(cat "$CALLS")"
+grep -qE "^test-ios: sampling the app's process \([0-9]+\) for 5 s" "$tmp/out" || fail "the sample wasn't announced: $(cat "$tmp/out")"
+grep -qF 'test-ios: sample:       500 closure #1 in Tests.stuck()  StuckTests.swift:12' "$tmp/out" \
+  || fail "the sample's call graph wasn't printed: $(cat "$tmp/out")"
+grep -qxF 'simctl terminate SIM-UDID dev.kylejs.pillar' "$CALLS" || fail "the app wasn't ended in the simulator: $(cat "$CALLS")"
+grep -qF "test-ios: the unit tests' xcodebuild was still running 2 s after SIGTERM; sending SIGKILL" "$tmp/out" \
+  || fail "the stubborn xcodebuild wasn't killed after the grace: $(cat "$tmp/out")"
+[ "$(tail -n 1 "$tmp/out")" = "test-ios: the run was stopped: the unit test stuck() ran over its allowance of 2 s (PILLAR_UNIT_TEST_ALLOWANCE), so the unit tests were stopped" ] \
+  || fail "the last line of a stubborn stop doesn't say why: $(tail -n 3 "$tmp/out")"
+pass "a stop samples the app, ends it in the simulator, kills an xcodebuild still running PILLAR_TEST_STOP_GRACE s after SIGTERM, and says why in its last line"
 
 # A test still "running" past the allowance while others finish is one whose end line was missed: it is named, and
 # the run goes on and passes.
@@ -965,6 +1062,8 @@ grep -qE '^test-ios: unit tests: 1 finished; running: stuck\(\) for [0-9]+ s$' "
   || fail "a run past its time limit in the unit tests didn't name the test running: $(cat "$tmp/out")"
 grep -qF 'test-ios: slowest test so far: unit quick() 0.100 s' "$tmp/out" || fail "the slowest tests so far weren't listed: $(cat "$tmp/out")"
 grep -qF "test-ios: xcodebuild's last lines: ◇ Test stuck() started." "$tmp/out" || fail "xcodebuild's last lines weren't printed: $(cat "$tmp/out")"
+tail -n 1 "$tmp/out" | grep -qE '^test-ios: the run was stopped: it reached its time limit of 3 s \(PILLAR_TEST_IOS_TIME_LIMIT\) in the phase "unit tests", with the unit test stuck\(\) running for [0-9]+ s$' \
+  || fail "the last line of a run past its time limit doesn't say why, with the test: $(tail -n 3 "$tmp/out")"
 pass "a run past its time limit in the unit tests names its phase, the test running, the slowest so far and xcodebuild's last lines, stops everything and exits 124"
 PILLAR_TEST_IOS_TIME_LIMIT=3 start hang hang
 limit_run "in the builds" "build for testing" xcodebuild.pid child.pid xcbeautify.pid release.pid release-child.pid

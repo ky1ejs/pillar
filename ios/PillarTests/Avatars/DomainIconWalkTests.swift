@@ -41,7 +41,7 @@ struct DomainIconWalkTests {
             self.hosts = Mutex(hosts)
             sites = RecordingSites { [self] url in
                 while held.withLock({ $0 }) || heldHosts.withLock({ $0.contains(url.host() ?? "") }) {
-                    try? await Task.sleep(for: .milliseconds(5))
+                    await RecordingSites.hold(for: .milliseconds(5))
                 }
                 switch self.hosts.withLock({ $0[url.host() ?? ""] }) {
                 case .icon: return .image(TestIcon.png(64, 64))
