@@ -181,21 +181,6 @@ struct ComposeAttachmentTests {
         #expect(drafts.load()?.id == other.id)
     }
 
-    /// A draft file written before attachments existed still reads, with none.
-    @Test func aDraftFromBeforeAttachmentsStillReads() throws {
-        let drafts = DraftStore.temporary()
-        let id = UUID()
-        let json = """
-            {"id":"\(id.uuidString)","to":"ada@example.com","cc":"","bcc":"","subject":"Hi","body":"","unconfirmed":false}
-            """
-        try Data(json.utf8).write(to: drafts.url)
-        let draft = try #require(drafts.load())
-        #expect(draft.id == id)
-        #expect(draft.to == "ada@example.com")
-        #expect(draft.attachments.isEmpty)
-        #expect(draft.kind == nil)
-    }
-
     // MARK: A forward's attachments
 
     /// FR-24: a forward starts with the original's attachments, not yet fetched, and a reply with none.

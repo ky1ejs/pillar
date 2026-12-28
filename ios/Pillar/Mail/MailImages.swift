@@ -36,15 +36,6 @@ struct MailImages: Sendable {
         guard Self.confirmsType(of: part, mimeType: mimeType, bytes: data) else { throw Failure.invalidImage }
         return (data, mimeType)
     }
-
-    /// Declared images carry their type in the message. An inferred image type needs matching bytes.
-    static func confirmsType(of part: MessagePart, mimeType: String, bytes: Data?) -> Bool {
-        guard part.mimeType.lowercased() == "application/octet-stream" else { return true }
-        guard let bytes, let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-              let identifier = CGImageSourceGetType(source) as String?
-        else { return false }
-        return UTType(identifier)?.preferredMIMEType == mimeType
-    }
 }
 
 /// Answers a mail web view's `cid:` requests from `MailImages`, so an inline image loads with no request leaving the

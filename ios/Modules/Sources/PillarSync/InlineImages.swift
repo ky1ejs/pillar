@@ -37,6 +37,15 @@ public enum InlineImages {
         return imageType
     }
 
+    /// Declared images carry their type in the message. An inferred image type needs matching bytes.
+    static func confirmsType(of part: MessagePart, mimeType: String, bytes: Data?) -> Bool {
+        guard part.mimeType.lowercased() == "application/octet-stream" else { return true }
+        guard let bytes, let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let identifier = CGImageSourceGetType(source) as String?
+        else { return false }
+        return UTType(identifier)?.preferredMIMEType == mimeType
+    }
+
     /// The part a `cid:` URL names among `parts`, or nil when none has its Content-ID. Matches as
     /// `shownInline(in:)` does: the URL's value percent-decoded (RFC 2392), compared with the Content-ID without
     /// its angle brackets, ignoring case. A declared image takes precedence over an inferred one with the same ID.
