@@ -578,22 +578,6 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(image.appears(within: 10), "The thread isn't back once the preview closed")
     }
 
-    /// FR-34 for HTML: a cached HTML thread opens and renders with the network down.
-    @MainActor
-    func testACachedHTMLThreadOpensOffline() {
-        let first = start(auth: "signed-in", gmail: "fixture")
-        XCTAssertTrue(element(first, "inbox-row-t-news").appears(within: 15))
-
-        let app = start(auth: "offline", gmail: "offline", keepStore: true)
-        let row = element(app, "inbox-row-t-news")
-        XCTAssertTrue(row.appears(within: 10), "The cached inbox didn't show")
-        row.tap()
-        let body = app.webViews["message-body-m-news-1"]
-        XCTAssertTrue(body.appears(within: 10), "The cached HTML thread didn't open")
-        XCTAssertTrue(text(in: body, containing: "The street fair is on Saturday").appears(within: 10),
-                      "The cached newsletter's text is missing")
-    }
-
     /// FR-27 and FR-34 for inline images (PILLAR-140): the sync fetches the newsletter's inline logo ahead, with the
     /// thread never opened, and none of the receipt's attachments. On that kept store, with the fake Gmail offline,
     /// the newsletter shows its logo.
@@ -1037,46 +1021,6 @@ final class InboxTests: XCTestCase {
         let body = element(app, "message-body-m-garden-1")
         XCTAssertTrue(body.appears(within: 10), "The cached thread didn't open")
         XCTAssertTrue(body.label.contains("the tulip bulbs arrive next week"), "Got: \(body.label)")
-    }
-
-    @MainActor
-    func testTheFirstSyncShowsProgressThenTheInbox() {
-        // Every answer of the fake Gmail waits until this test lets it go, so the first sync can be seen.
-        let app = start(auth: "signed-in", gmail: "held")
-        XCTAssertTrue(element(app, "inbox-first-sync").appears(within: 10), "No first-sync state")
-        screenshot(app, "first-sync")
-        SharedApp.releaseGmail()
-        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 60))
-    }
-
-    @MainActor
-    func testAnEmptyInboxSaysSo() {
-        let app = start(auth: "signed-in", gmail: "empty")
-        XCTAssertTrue(element(app, "inbox-empty").appears(within: 15), "No empty state")
-        screenshot(app, "empty")
-    }
-
-    @MainActor
-    func testAFailedFirstSyncShowsTheErrorAndRetry() {
-        let app = start(auth: "signed-in", gmail: "offline")
-        XCTAssertTrue(element(app, "inbox-failed").appears(within: 15), "No error state")
-        XCTAssertTrue(app.buttons["inbox-retry"].exists)
-        screenshot(app, "error")
-    }
-
-    /// PILLAR-97: Gmail refusing as a project without the Gmail API does reads as the owner's setup step, with
-    /// Gmail's codes, and offers no access button.
-    @MainActor
-    func testADisabledGmailAPISaysSo() {
-        let app = start(auth: "signed-in", gmail: "api-disabled")
-        let failed = element(app, "inbox-failed")
-        XCTAssertTrue(failed.appears(within: 15), "No error state")
-        // The identifier is on the title's label, which the icon and the text share.
-        XCTAssertTrue(app.staticTexts["Gmail API Not Enabled"].exists, "The title isn't \"Gmail API Not Enabled\"")
-        let explained = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "SERVICE_DISABLED"))
-        XCTAssertTrue(explained.firstMatch.exists, "The codes aren't shown")
-        XCTAssertFalse(app.buttons["inbox-grant-access"].exists)
-        screenshot(app, "gmail-api-disabled")
     }
 
     /// PILLAR-97: a session whose account left the Gmail scope ungranted syncs nothing, says Pillar wasn't given

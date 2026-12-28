@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prints the macOS jobs a push to main need not run again, one name per line: test-ios and dead-code-ios, each when it
-# already passed on this very tree in the pull request the push merged. CI's `changes` job runs it on a push, and a job
+# Prints the macOS jobs a push to main need not run again, one name per line: test-ios, test-mac and dead-code-ios, each
+# when it already passed on this very tree in the pull request the push merged. CI's `changes` job runs it on a push, and a job
 # it names is skipped (decision 0107). On 64 merges of December 2026, 51 ran test-ios a second time on a tree the pull
 # request had passed, a sixth of the app's time on the Mac Studio's two CI slots.
 #
@@ -14,7 +14,7 @@
 # - HEAD is a merge commit with two parents, the first of them BASE: one pull request, merged with a merge commit.
 # - The change touches none of the paths in NEVER_SKIP below: the build cache's key, which only main's run saves.
 # - The change leaves the job's own definition as it was: ci.yml with every other job taken out, so its top-level
-#   settings and the job itself, and, for test-ios, the `runner` job and mac-runner.yml, which choose where it runs
+#   settings and the job itself, and, for test-ios and test-mac, the `runner` job and mac-runner.yml, which choose where it runs
 #   (job_inputs below). Then main runs the very steps the pull request ran, with the same `if`s on the event and the
 #   same cache steps, and a change to any of those runs the job on main. A change to the other jobs, the other
 #   workflows or CI's scripts doesn't hold the skip back (decision 0147). A change to a ci.yml, on either side, with a
@@ -23,8 +23,8 @@
 #   a merge of its head into its base as the base then stood, and records that commit on the run, as the commit the
 #   run read mac-runner.yml from (referenced_workflows). When the base was BASE, that merge and the real one have one
 #   tree. When main had moved on since, the trees differ and the job runs.
-# - In the newest such run, the job's last attempt succeeded, and, for test-ios, ran on the Mac Studio, where main's
-#   push runs it: a pull request a bot opened runs it on GitHub's runner (mac-runner.yml), whose steps differ.
+# - In the newest such run, the job's last attempt succeeded, and, for test-ios and test-mac, ran on the Mac Studio, where
+#   main's push runs them: a pull request a bot opened runs them on GitHub's runner (mac-runner.yml), whose steps differ.
 #
 # Anything else prints nothing, and says why on stderr: a squash or rebase merge, a push of several commits, a run or
 # commit GitHub doesn't return, a job that failed, was cancelled or never ran. So it fails open to "run the job",
@@ -36,15 +36,15 @@
 # Runs under the bash 3.2 that macOS ships. Needs git, gh and jq.
 set -euo pipefail
 
-JOBS="test-ios dead-code-ios"
+JOBS="test-ios test-mac dead-code-ios"
 WORKFLOW=ci.yml
 # How many of the head commit's runs to look at, newest first. A pull request has one run for each push, and a few
 # more if it was closed and reopened.
 MAX_RUNS=10
 
 # A push that changes any of these runs every job again, whatever the pull request tested: .xcode-version,
-# ios/Package.resolved and ios/project.yml are the key of test-ios's build cache (decisions 0048, 0051). A pull request
-# reads main's cache and never saves one main reads, so only main's run saves the new key.
+# ios/Package.resolved and ios/project.yml are the key of test-ios's and test-mac's build caches (decisions 0048, 0051). A pull
+# request reads main's cache and never saves one main reads, so only main's run saves the new key.
 NEVER_SKIP=".xcode-version ios/Package.resolved ios/project.yml"
 CI_YML=.github/workflows/ci.yml
 MAC_RUNNER=.github/workflows/mac-runner.yml
@@ -52,10 +52,10 @@ MAC_RUNNER=.github/workflows/mac-runner.yml
 # job_inputs JOB: the jobs of ci.yml that make JOB's definition, the job and those it takes its runner from, then a
 # colon, then the other workflows it uses. ci.yml's top-level settings (on, permissions, concurrency, env, defaults)
 # count for every job. The rest of ci.yml, the other workflows and the scripts are left out: a pull request's run
-# reads them from the commit it tests, and neither job runs a push-only step of them (decision 0147).
+# reads them from the commit it tests, and none of these jobs runs a push-only step of them (decision 0147).
 job_inputs() {
   case "$1" in
-    test-ios) echo "test-ios runner:$MAC_RUNNER" ;;
+    test-ios | test-mac) echo "$1 runner:$MAC_RUNNER" ;;
     dead-code-ios) echo "dead-code-ios:" ;;
   esac
 }
@@ -142,7 +142,7 @@ for job in $JOBS; do
 done
 [ -n "$candidates" ] || none "the merge changes the definition of every job it could skip"
 
-# The label of the Mac Studio's runner, from the merged mac-runner.yml: where a push to main runs test-ios.
+# The label of the Mac Studio's runner, from the merged mac-runner.yml: where a push to main runs test-ios and test-mac.
 studio_label=$({ git show "$head_commit:$MAC_RUNNER" 2>/dev/null || true; } |
   sed -n 's/^[[:space:]]*STUDIO_LABEL:[[:space:]]*\([A-Za-z0-9._-]*\)[[:space:]]*$/\1/p') || studio_label=""
 studio_label=${studio_label%%$'\n'*}
@@ -185,7 +185,7 @@ for job in $candidates; do
   labels=$(awk -v job="$job" '$1 == job { print $2; exit }' <<<"$passed")
   if ! grep -q "^$job " <<<"$passed"; then
     echo "ci-tested: $job didn't pass in run $run of the pull request, so it runs." >&2
-  elif [ "$job" = test-ios ] && ! on_studio "$labels"; then
+  elif [ "$job" != dead-code-ios ] && ! on_studio "$labels"; then
     echo "ci-tested: $job passed in run $run of the pull request on '$labels', not the Mac Studio's '${studio_label:-?}' where main runs it, so it runs." >&2
   else
     echo "ci-tested: $job passed on this tree in run $run of the pull request, so it is skipped." >&2
