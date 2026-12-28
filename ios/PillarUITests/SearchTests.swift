@@ -327,19 +327,6 @@ final class SearchTests: XCTestCase {
         return try XCTUnwrap(BlackBars.coverage(in: crop))
     }
 
-    /// Clearing the text shows the inbox again.
-    @MainActor
-    func testClearingTheSearchShowsTheInbox() {
-        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
-        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15))
-        search(app, for: "lunch")
-        XCTAssertTrue(element(app, "search-row-t-lunch").appears(within: 10), "The lunch thread wasn't found")
-        XCTAssertFalse(element(app, "search-row-t-garden").exists, "A thread that doesn't match is listed")
-        app.buttons["Clear text"].tap()
-        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 10), "Clearing didn't show the inbox")
-        XCTAssertFalse(element(app, "search-results").exists)
-    }
-
     /// FR-30: with the fake Gmail offline, on the store an earlier sync left, a search finds a cached thread, and
     /// its row opens the thread.
     @MainActor

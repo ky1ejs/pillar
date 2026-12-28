@@ -1,44 +1,13 @@
 import Foundation
 import GRDB
+import PillarAvatars
+import PillarContacts
 import PillarStore
 import SwiftUI
 import Testing
 import UIKit
 @testable import Pillar
 @testable import PillarSync
-
-/// The bundled list of domains where anyone can have an address (decision 0099).
-struct SharedMailboxDomainsTests {
-    @Test func aListedDomainMatchesInAnyCaseWithATrailingDotAndBySubdomain() {
-        let list = SharedMailboxDomains(text: """
-            # A comment
-            mailbox.example.com   # Anyone can have an address
-            """)
-        for domain in ["mailbox.example.com", "MailBox.Example.COM", "mailbox.example.com.", "ada.mailbox.example.com"] {
-            #expect(list.contains(domain), "\(domain)")
-        }
-        for domain in ["example.com", "notmailbox.example.com", "mailbox.example.com.example.net", ""] {
-            #expect(!list.contains(domain), "\(domain)")
-        }
-    }
-
-    @Test func theShippedListHoldsTheWellKnownServicesAndNoLineIsSkipped() throws {
-        let list = try #require(SharedMailboxDomains.bundled)
-        for domain in ["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
-                       "me.com", "aol.com", "proton.me", "gmx.net", "fastmail.com", "GMAIL.com.",
-                       "outlook.cz", "live.de", "hotmail.nl", "yahoo.com.mx", "myyahoo.com", "ada.outlook.com.gr"] {
-            #expect(list.contains(domain), "\(domain)")
-        }
-        #expect(!list.contains("example.com") && !list.contains("com"))
-
-        let url = try #require(Bundle.main.url(forResource: "SharedMailboxDomains", withExtension: "txt"))
-        let text = try String(contentsOf: url, encoding: .utf8)
-        let lines = text.split(whereSeparator: \.isNewline)
-            .map { $0.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        #expect(TrackerHosts(text: text).hosts == lines, "A line isn't a plain domain, or is there twice")
-        #expect(lines.allSatisfy { $0.contains(".") }, "A one-label line would cover a whole top-level domain")
-    }
-}
 
 /// Opening mail records its verified company domain, and nothing else does (decision 0099), on the fake-data mode's
 /// Gmail: the newsletter passes, the receipt fails and the garden club's mail has no result. In `MailModelTests`,
@@ -81,6 +50,14 @@ extension MailModelTests {
         host.window.rootViewController = controller
         controller.view.layoutIfNeeded()
         for _ in 0..<500 where try !condition() { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// Verified mail from an address at a domain anyone can have one at, in a thread of its own.
+    private func addSharedMailboxMail(to store: MailStore) throws {
+        try store.apply(SyncBatch(messages: [Message(
+            id: "shared", threadID: "t-shared", internalDate: .now, labelIDs: [Label.inboxID], snippet: "",
+            headers: MessageHeaders(subject: "Hello", from: EmailAddress(address: "someone@example.gmail.com")),
+            dmarcVerdict: .pass)]))
     }
 
     private func thread(_ id: String, _ mail: MailModel, shared: SharedMailboxDomains? = .bundled) -> ThreadModel {
@@ -135,13 +112,15 @@ extension MailModelTests {
             #expect(try openedDomains(store).isEmpty, "\(id)")
         }
 
-        let news = thread("t-news", mail, shared: SharedMailboxDomains(text: "gazette.example.com"))
-        #expect(news.verifiedMessageIDs == ["m-news-1"])
-        await news.recordOpenedDomains(of: news.verifiedMessageIDs)
+        try addSharedMailboxMail(to: store)
+        let shared = thread("t-shared", mail)
+        #expect(shared.verifiedMessageIDs == ["shared"])
+        await shared.recordOpenedDomains(of: shared.verifiedMessageIDs)
         #expect(try openedDomains(store).isEmpty, "A shared mailbox's domain")
 
         // With no list to tell them apart, no domain counts as a company's.
         let unlisted = thread("t-news", mail, shared: nil)
+        #expect(unlisted.verifiedMessageIDs == ["m-news-1"])
         await unlisted.recordOpenedDomains(of: unlisted.verifiedMessageIDs)
         #expect(try openedDomains(store).isEmpty, "No list")
     }
@@ -152,12 +131,15 @@ extension MailModelTests {
         defer { FakeGmailServer.serve(.offline) }
         let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
         let mail = try await syncedMail(fakeClient(), sites: sites)
-        let icons = try #require(mail.domainIcons)
+        let icons = try #require(mail.domainIcons), store = mail.store
         #expect(sites.requests.isEmpty)
 
-        try await show(mail.thread(for: ThreadRoute(threadID: "t-news"))) { icons.version > 0 }
+        try await show(mail.thread(for: ThreadRoute(threadID: "t-news"))) { try store.picturesFound() > 0 }
         #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
-        #expect(await icons.icon(for: "gazette.example.com") != nil)
+        let avatar = try await avatarOnScreen(EmailAddress(address: "news@gazette.example.com"), icons: icons) {
+            $0.count(TestIcon.color) > 500
+        }
+        #expect(avatar.count(TestIcon.color) > 500, "The icon doesn't show")
 
         let start = ContinuousClock.now
         try await show(mail.thread(for: ThreadRoute(threadID: "t-news"))) { ContinuousClock.now - start > .milliseconds(300) }
@@ -170,8 +152,8 @@ extension MailModelTests {
         defer { FakeGmailServer.serve(.offline) }
         let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
         let mail = try await syncedMail(fakeClient(), sites: sites)
-        for thread in [thread("t-receipt", mail), thread("t-garden", mail),
-                       thread("t-news", mail, shared: SharedMailboxDomains(text: "gazette.example.com"))] {
+        try addSharedMailboxMail(to: mail.store)
+        for thread in [thread("t-receipt", mail), thread("t-garden", mail), thread("t-shared", mail)] {
             let start = ContinuousClock.now
             try await show(thread) { ContinuousClock.now - start > .milliseconds(300) }
         }
@@ -277,7 +259,7 @@ extension MailModelTests {
                     thread.messages.map(\.message.headers.from), in: ThreadView(model: thread), mail, "\(mode)-\(id)")
             }
             #expect(FakeDomainIconTransport.requests.contains { $0.hasPrefix("https://example.com/") }, "No site was tried")
-            #expect(mail.domainIcons?.version == 0)
+            #expect(try mail.store.picturesFound() == 0)
         }
     }
 
@@ -301,7 +283,7 @@ extension MailModelTests {
             }
             Attachment.record(try #require(image.pngData()), named: "\(name)-\(moment).png")
             let pixels = try Pixels(image)
-            for (color, same) in Dictionary(grouping: senders, by: { InitialsAvatar(sender: $0).color }) {
+            for (color, same) in Dictionary(grouping: senders, by: { DrawnInitials(sender: $0).color }) {
                 // A 40-point circle covers 1,257 square points, and its letters and edge leave about 0.7 of it in its colour.
                 let circles = Double(pixels.count(color)) / 1_257
                 #expect(circles > Double(same.count) * 0.6 && circles <= Double(same.count),

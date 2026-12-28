@@ -1,4 +1,6 @@
 import Foundation
+import PillarAuth
+import PillarService
 import PillarStore
 import PillarSync
 import SwiftUI
@@ -43,7 +45,7 @@ struct RootViewTests {
         try render(PillarMark(height: 72, posting: true))
         for state: AuthState in [
             .starting, .signingIn, .signedIn, .signedInCantRefresh, .signedOut(nil), .signedOut(.sessionEnded),
-            .signedOut(.failed("Sign-in didn't finish.")), .notConfigured(.invalid(setting: AppConfig.Setting.urlScheme)),
+            .signedOut(.failed("Sign-in didn't finish.")), .notConfigured(.invalid(setting: AppConfig.Setting.clientID)),
         ] {
             try render(SignInView(state: state) {})
         }
@@ -53,17 +55,14 @@ struct RootViewTests {
     /// inbox shows meanwhile. Only an empty store keeps the splash up.
     @Test(.timeLimit(.minutes(1)))
     func aCachedInboxShowsWhileTheLaunchRestoreWaits() async throws {
-        let google = FakeGoogleSignInClient()
-        google.restoreResult = .success(true)
-        google.holdNextRestore()
+        let google = HeldRestoreGoogle()
         let secrets = InMemorySecretStore()
-        let record = KeptSession(account: FakeGoogleSignInClient.account, handOff: .linked)
-        try secrets.write(try JSONEncoder().encode(record), for: AuthModel.sessionKey)
+        secrets.keepSession()
         let auth = AuthModel(
             setup: .configured(google: google, service: FakeMailServiceClient()), secrets: secrets, onSignOut: {})
         let start = Task { await auth.start() }
-        while !google.isHoldingARestore { await Task.yield() }
-        defer { google.releaseRestore() }
+        while !google.isHolding { await Task.yield() }
+        defer { google.release() }
         #expect(auth.state == .starting)
 
         let empty = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
@@ -87,7 +86,7 @@ struct RootViewTests {
         #expect(refused.calls == 0)
         #expect(pulled.syncNote == nil)
 
-        google.releaseRestore()
+        google.release()
         await start.value
         #expect(auth.state == .signedIn)
         #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)

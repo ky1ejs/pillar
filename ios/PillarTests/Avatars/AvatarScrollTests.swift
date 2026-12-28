@@ -1,4 +1,6 @@
 import GRDB
+import PillarAvatars
+import PillarContacts
 import PillarStore
 import PillarSync
 import SwiftUI
@@ -12,8 +14,9 @@ import UIKit
 @Suite(.timeLimit(.minutes(2)))
 struct AvatarScrollTests {
     /// 500 threads, each from another person, at 25 companies whose icons an earlier launch left on disk. Scrolling from
-    /// the first to the last looks their photos up through `NewestFirstReads`, as `LiveContacts` does, and their icons in
-    /// the store and on disk, never on the main thread, and asks no company's site.
+    /// the first to the last looks their photos up, looks their icons up in the store and on disk, never on the main
+    /// thread, and asks no company's site. `NewestFirstReadsTests` has that `LiveContacts` reads photos on a queue of
+    /// their own.
     @Test func scrollingALongInboxLooksNothingUpOnTheMainThread() async throws {
         let store = try MailStore.inMemory()
         let folder = FileManager.default.temporaryDirectory.appending(path: "AvatarScroll-\(UUID().uuidString)")
@@ -30,21 +33,21 @@ struct AvatarScrollTests {
         }, historyID: "100"))
         let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
         func icons() -> DomainIcons {
-            DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+            DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites),
                         folder: folder, isOnline: { true })
         }
         let earlier = icons()
         earlier.opened(try store.recordOpenedDomains(messageIDs: (0..<25).map { "m\($0)" }, at: .now) { _ in false })
         let start = ContinuousClock.now
         // Ends before the suite's time limit, since an attachment made after that is lost.
-        while earlier.version < 25, ContinuousClock.now - start < .seconds(90) {
+        while try store.picturesFound() < 25, ContinuousClock.now - start < .seconds(90) {
             try await Task.sleep(for: .milliseconds(10))
         }
         // scripts/test-ios prints this, but not a failed check's message, so CI's log shows how many icons came and when.
         Attachment.record(
-            "\(earlier.version) of 25 icons, from \(sites.requests.count) requests, in \(ContinuousClock.now - start)",
+            "\(try store.picturesFound()) of 25 icons, from \(sites.requests.count) requests, in \(ContinuousClock.now - start)",
             named: "avatar-scroll-icons.txt")
-        try #require(earlier.version == 25)
+        try #require(try store.picturesFound() == 25)
         #expect(sites.requests.count == 25)
 
         // The store runs a synchronous read on its caller's thread, so the trace sees which one asked.
@@ -77,9 +80,9 @@ struct AvatarScrollTests {
         #expect(contacts.lookups.all.contains(Self.address(499)), "The scroll never reached the last thread")
         #expect(contacts.lookups.all.count > 250, "Only \(contacts.lookups.all.count) photos were looked up")
         #expect(storeLookups.all.count >= 25, "Only \(storeLookups.all.count) icons were looked up")
-        #expect(contacts.lookups.onMain == 0, "A photo was read on the main thread")
         #expect(storeLookups.onMain == 0, "The store was read for an icon on the main thread")
-        let files = try await #require(mail.domainIcons).cache.fileReads
+        let cache = Mirror(reflecting: try #require(mail.domainIcons)).descendant("cache") as? RemoteImageCache
+        let files = try await #require(cache).fileReads
         #expect(files.all >= 25, "Only \(files.all) icon files were read")
         #expect(files.onMain == 0, "An icon file was read on the main thread")
         #expect(sites.requests.count == 25, "The scroll asked a site")
@@ -108,21 +111,17 @@ private final class Lookups: Sendable {
     }
 }
 
-/// An allowed Contacts with no photos, which reads as `LiveContacts` does, through `NewestFirstReads`, and notes the
-/// thread each read runs on. The thread of `photo(for:)` says nothing: Swift picks it by the function's isolation.
+/// An allowed Contacts with no photos, which notes each address it is asked for.
 private final class WatchedContacts: ContactsProviding {
     let lookups = Lookups()
-    private let reads = NewestFirstReads(label: "test")
 
     var access: ContactsAccess { .allowed }
     func requestAccess() async -> ContactsAccess { access }
     func people(matching text: String) async -> [RecipientSuggestion] { [] }
     func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
 
-    @MainActor func photo(for address: String) async -> Data? {
-        await reads.read { [lookups] in
-            lookups.record(address)
-            return nil
-        }
+    func photo(for address: String) async -> Data? {
+        lookups.record(address)
+        return nil
     }
 }

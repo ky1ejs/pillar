@@ -73,11 +73,13 @@ expect() {
 pull api/go.mod api/go.sum
 expect "a Go tool bump labelled as the app too" $'dependencies\nios\nservice\ngo' "-ios"
 pull api/openapi.yaml
-expect "a contract change" "" "+service +ios"
+expect "a contract change" "" "+service +ios +mac"
 pull service/main.go
 expect "a service change that has its label" $'service\nbug' ""
 pull ios/App.swift .github/workflows/ci.yml
 expect "an app and a workflow change" "service" "-service +ios +ci"
+pull ios/PillarMac/PillarMacApp.swift
+expect "a Mac app change labelled as the iPhone app" "ios" "-ios +mac"
 pull docs/approvals.md
 expect "a docs-only change" $'ios-later\nenhancement' ""
 

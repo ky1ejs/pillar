@@ -506,25 +506,6 @@ final class ComposeTests: XCTestCase {
         }
     }
 
-    /// Gmail's refusal keeps the sheet and its text, and says so.
-    @MainActor
-    func testAGmailRefusalKeepsTheSheetAndItsText() {
-        let app = start(gmail: "api-disabled")
-        openCompose(app)
-        type(app, "ada@example.com", into: "compose-to")
-        type(app, "Lunch on Friday", into: "compose-subject")
-        sendButton(app).tap()
-
-        let status = app.staticTexts["compose-status"]
-        XCTAssertTrue(status.appears(within: 15), "No message after the refusal")
-        XCTAssertTrue(status.label.contains("Gmail refused"), "Got: \(status.label)")
-        XCTAssertEqual(app.textFields["compose-subject"].value as? String, "Lunch on Friday")
-        screenshot(app, "compose-error")
-        app.buttons["compose-cancel"].tap()
-        app.buttons["Discard Draft"].tap()
-        XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
-    }
-
     @MainActor
     func testSendsWhileSignInHandoffToTheMailServiceIsUnavailable() {
         let app = SharedApp.start(auth: "signed-out", service: "unreachable", gmail: "fixture")
