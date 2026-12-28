@@ -65,6 +65,11 @@ struct DomainIconsTests {
             (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
         }
 
+        /// Whether a walk is under way.
+        var isWalking: Bool {
+            (Mirror(reflecting: icons!).descendant("walks") as? [String: Task<Void, Never>])?.isEmpty != true
+        }
+
         func remove() { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
     }
 
@@ -148,7 +153,8 @@ struct DomainIconsTests {
         defer { fixture.remove() }
         fixture.online.withLock { $0 = false }
         try fixture.open()
-        try await settle()
+        // On a busy machine a walk can start late, and one that starts once the connection is back asks, rightly.
+        try await wait("The walk didn't end") { !fixture.isWalking }
         #expect(fixture.sites.requests.isEmpty)
 
         fixture.online.withLock { $0 = true }
