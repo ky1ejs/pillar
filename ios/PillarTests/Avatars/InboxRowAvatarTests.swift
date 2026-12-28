@@ -135,8 +135,11 @@ struct InboxRowAvatarTests {
             id: "m1", threadID: "t1", internalDate: .now, labelIDs: [PillarStore.Label.inboxID], snippet: "",
             headers: MessageHeaders(subject: "", from: Self.ada), dmarcVerdict: .pass)]))
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m1"], at: .now) { _ in false })
+        // Until a deadline rather than for a count of tries: the walk shares the main actor with the suite's other
+        // tests, which render rows in parallel, and on a loaded 3-core runner 500 tries of 10 ms ended before it did.
         var icon: UIImage?
-        for _ in 0..<500 where icon == nil {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while icon == nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
             icon = await icons.icon(for: "example.com")
         }

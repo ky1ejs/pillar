@@ -425,10 +425,20 @@ extension MailModelTests {
         let forger = InitialsAvatar(sender: EmailAddress(name: "Tidewell Prizes", address: "prizes@tidewell.example")).color
         try #require(company != forger)
         #expect(AvatarView.logoID == "sender-company-logo")
+        // A failure names the colours counted in the last drawing, and whether the logo had reached the phone, so a
+        // shot that never comes says whether the walk or the drawing was behind (run 52197472427 timed out in "thread").
         func shot(_ name: String, _ view: some View, until accept: (Pixels) -> Bool) async throws -> Pixels {
-            let screen = try Screen(view.environment(\.scenePhase, .active))
+            let screen = try Screen(view.environment(\.scenePhase, .active),
+                                    colors: ["logo": logo, "company": company, "forger": forger])
             defer { screen.close() }
-            let pixels = try await screen.shot(name, until: accept)
+            let pixels: Pixels
+            do {
+                pixels = try await screen.shot(name, until: accept)
+            } catch {
+                let kept = await mail.domainIcons?.logo(for: "tidewell.example") != nil
+                Issue.record("While waiting for \(name), the logo \(kept ? "was" : "wasn't") on the phone")
+                throw error
+            }
             Attachment.record(try #require(pixels.image.pngData()), named: "company-logo-\(name).png")
             return pixels
         }

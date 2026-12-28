@@ -161,7 +161,9 @@ struct ThreadAvatarTests {
         let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
                                 folder: folder, isOnline: { true })
         icons.opened(try store.recordOpenedDomains(messageIDs: ["real"], at: .now) { _ in false })
-        for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        // Until a deadline, not for 500 tries of 10 ms, which a loaded 3-core runner can end before the walk does.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while icons.version == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(await icons.icon(for: "example.com") != nil)
 
         func row(_ id: String) throws -> UIImage {
