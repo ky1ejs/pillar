@@ -316,6 +316,31 @@ said "run 100"
 asked " page=2" || fail "it didn't read the second page: $(cat "$CALLS")"
 asked "per_page=100" || fail "it didn't read 100 runs a page: $(cat "$CALLS")"
 
+# GitHub lists at most 1,000 runs to a filtered call (decision 0150). 1,000 on another app, 10 full pages, with no end
+# in them: the hourly run can't tell, so it releases nothing and fails, naming the cap, and asks for no 11th page.
+cap=()
+for i in $(seq 3999 -1 3000); do cap+=("$i:$DOCS:none"); done
+fresh
+deployments "11:$UPLOADED:success@7200"
+runs "${cap[@]}"
+expect "the hourly run after 1,000 runs on another app" false 1 schedule "$APP" "$hourly"
+said "::error"
+said "1000 runs"
+asked " page=10" || fail "it didn't read the tenth page: $(cat "$CALLS")"
+asked " page=11" && fail "it asked for an 11th page: $(cat "$CALLS")"
+# The same 1,000 runs, with the one that ended ui-tests last on the tenth page, still answer from it.
+fresh
+deployments "11:$UPLOADED:success@7200"
+runs "${cap[@]:0:999}" "3000:$APP:failure"
+expect "the hourly run whose 1,000th run ended ui-tests" false 0 schedule "$APP" "$hourly"
+said "run 3000"
+# An empty page before the cap ends the loop and releases, as before: here 200 runs, and a third page with none.
+fresh
+deployments "11:$UPLOADED:success@7200"
+runs "${cap[@]:0:200}"
+expect "the hourly run after 200 runs on another app" true 0 schedule "$APP" "$hourly"
+asked " page=3" || fail "it didn't read the empty third page: $(cat "$CALLS")"
+
 # A run that queued in the group while the upload's release ran, and ran after it, counts.
 fresh
 deployments "11:$UPLOADED:success@7200:9000"
