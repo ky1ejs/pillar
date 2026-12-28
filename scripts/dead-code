@@ -4,17 +4,18 @@
 #
 #   scripts/dead-code            checks every platform below
 #   scripts/dead-code service    checks the Go service
-#   scripts/dead-code ios        checks the iOS app
+#   scripts/dead-code ios        checks everything in ios/ in one scan: the iPhone app, the Mac app and their modules
 #
 # Exits 1 when it finds dead code, listing each finding, and 2 when a checker can't run or the usage is wrong.
 # Delete what it finds. Silence a finding only where the code is used in a way the checker can't see, with the
 # reason beside it.
 #
-# Environment, for the app's check:
+# Environment, for the check of ios/:
 #   PILLAR_FETCH_PERIPHERY  Set to 1 to use the pinned Periphery release from ios/build/tools even if the periphery
 #                           on PATH is that release.
 #
-# Each platform is a function named dead_code_<platform>, listed in `platforms`.
+# Each platform is a function named dead_code_<platform>, listed in `platforms`. "ios" is the folder, not the system:
+# the Mac app has no argument of its own, since a module both apps share can only be judged with both in view.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,7 +44,7 @@ dead_code_service() {
   echo "service: no dead code."
 }
 
-# Periphery, for the app. The release and the SHA-256 of its macos-arm64 zip move together, from the fork's release
+# Periphery, for the apps. The release and the SHA-256 of its macos-arm64 zip move together, from the fork's release
 # page. agoodkind/periphery is the maintained fork of peripheryapp/periphery, which is archived (decision 0046).
 PERIPHERY_VERSION=3.9.12-agoodkind.1
 PERIPHERY_SHA256=5ac86b08e6535ab8b6ef7f48b161949f9ce6cd3b3101f71fa233ec0d234e5445
@@ -76,8 +77,10 @@ fetch_periphery() {
   echo "$bin"
 }
 
-# Periphery over the app and its modules in ios/Modules (ios/.periphery.yml), the way Cut runs it: on the index store of a
-# clean Release build, never Periphery's own build. Periphery builds Debug, which compiles the #if DEBUG code (the
+# Periphery over both apps and their modules in ios/Modules (ios/.periphery.yml), the way Cut runs it: on the index store
+# of clean Release builds, never Periphery's own build. The two apps' builds share one DerivedData folder, and so one
+# index store, which holds a unit for each file and system it was compiled for. Periphery reads them all, so code in a
+# module counts as used when either app uses it, and code only `#if os(macOS)` compiles is seen too. Periphery builds Debug, which compiles the #if DEBUG code (the
 # fakes, the test hooks and the #Preview helpers) whose users it can't all see, and reports it as unused. In Release
 # that code isn't compiled, so what is left unused is dead. The test targets aren't built or scanned, so code only
 # tests use counts as dead too: delete it, move it into the tests, or wrap a test hook in #if DEBUG.
@@ -86,15 +89,16 @@ fetch_periphery() {
 # Otherwise the periphery on PATH when it is that release, and the fetched one when it is another or there is
 # none, since other releases report different code.
 #
-# The build is for any simulator (no simulator is created or booted), unsigned, with the Swift packages pinned by
-# ios/Package.resolved as scripts/test-ios builds them. Its output goes in ios/build/DeadCode, which git ignores.
-# The Build and Index folders are removed first, so the index store holds this Release build only: units left by
+# The builds are for any simulator (none is created or booted) and for the Mac, unsigned, with the Swift packages pinned
+# by ios/Package.resolved as scripts/test-ios builds them. Their output goes in ios/build/DeadCode, which git ignores.
+# The Mac app gets a bundle ID of its own, so macOS never takes this unsandboxed build for the installed Pillar.
+# The Build and Index folders are removed first, so the index store holds these Release builds only: units left by
 # an earlier build, or of deleted files, would be scanned too. The package checkouts are kept.
 #
 # Each step checks its own failure, as dead_code_service does. Called through "dead_code_$p" below.
 # shellcheck disable=SC2329
 dead_code_ios() {
-  local ios="$root/ios" work="$root/ios/build/DeadCode" periphery tool version found status
+  local ios="$root/ios" work="$root/ios/build/DeadCode" periphery tool version found status scheme destination log
   [ -f "$ios/project.yml" ] || { echo "ios: there is no ios/project.yml." >&2; return 2; }
   for tool in xcodebuild curl shasum unzip; do
     command -v "$tool" >/dev/null || { echo "ios: $tool isn't on PATH." >&2; return 2; }
@@ -124,17 +128,23 @@ dead_code_ios() {
     return 2
   rm -rf "$work/DerivedData/Build" "$work/DerivedData/Index.noindex" || return 2
 
-  echo "ios: building the Release configuration for the index store" >&2
-  if ! xcodebuild build -project "$ios/Pillar.xcodeproj" -scheme Pillar -configuration Release \
-      -destination 'generic/platform=iOS Simulator' -derivedDataPath "$work/DerivedData" \
-      -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
-      CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=YES >"$work/build.log" 2>&1; then
-    grep -E 'error:' "$work/build.log" | head -20 >&2 || true
-    echo "ios: the Release build failed; its log is ios/build/DeadCode/build.log." >&2
-    return 2
-  fi
+  while IFS='|' read -r scheme destination; do
+    log="$work/build-$scheme.log"
+    echo "ios: building $scheme's Release configuration for the index store" >&2
+    if ! xcodebuild build -project "$ios/Pillar.xcodeproj" -scheme "$scheme" -configuration Release \
+        -destination "$destination" -derivedDataPath "$work/DerivedData" \
+        -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+        PILLAR_MAC_BUNDLE_ID=dev.kylejs.pillar.dead-code CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=YES </dev/null >"$log" 2>&1; then
+      grep -E 'error:' "$log" | head -20 >&2 || true
+      echo "ios: $scheme's Release build failed; its log is ios/build/DeadCode/build-$scheme.log." >&2
+      return 2
+    fi
+  done <<'EOF_SCHEMES'
+Pillar|generic/platform=iOS Simulator
+PillarMac|generic/platform=macOS
+EOF_SCHEMES
   [ -d "$work/DerivedData/Index.noindex/DataStore" ] ||
-    { echo "ios: the build wrote no index store." >&2; return 2; }
+    { echo "ios: the builds wrote no index store." >&2; return 2; }
 
   # --strict makes a finding exit non-zero. Periphery exits 1 for a finding and for its own errors alike, so a run
   # counts as findings only when it reports some ("warning:" lines, in the xcode format the config sets); any
@@ -148,7 +158,7 @@ dead_code_ios() {
     return 0
   fi
   if grep -q ': warning: ' <<<"$found"; then
-    echo "Dead code in ios/: nothing the app ships uses these. Delete them, or see ios/.periphery.yml." >&2
+    echo "Dead code in ios/: nothing either app ships uses these. Delete them, or see ios/.periphery.yml." >&2
     grep ': warning: ' <<<"$found" | sed 's|^|ios/|' >&2
     return 1
   fi
