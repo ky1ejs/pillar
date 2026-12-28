@@ -78,6 +78,8 @@ signal_tree() {
 
 # Stops the child, by force if it is still there after 5 s, and waits for its end.
 stop_child() {
+  # A signal can come after a child starts and before CHILD is set; the shell's list has it by then.
+  [ -n "$CHILD" ] || CHILD=$(jobs -pr | head -1)
   [ -n "$CHILD" ] || return 0
   if running "$CHILD"; then
     signal_tree TERM "$CHILD"
