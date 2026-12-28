@@ -12,6 +12,7 @@
 #   ios/project.yml and ios/Modules/Package.swift, and that scripts/test-ios rejects an unknown argument (--bogus). Where
 #   jq is missing, the script prints one "skipped:" line naming all seven and still exits 0. With CI set (GitHub Actions
 #   sets CI=true), a missing jq fails the run at the start instead, since no other CI job runs these seven.
+#   scripts/test-testflight's checks of the Mac app need jq too, and print a "skipped:" line of their own.
 # The LFS check also runs as its own git-lfs job (decision 0037). It still runs here too, until the main ruleset
 # requires git-lfs, so an LFS failure keeps blocking merges meanwhile. CI's test-scripts job runs this script; run it
 # locally the same way.
