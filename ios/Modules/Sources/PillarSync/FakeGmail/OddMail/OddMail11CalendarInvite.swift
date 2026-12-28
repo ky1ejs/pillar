@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let calendarInvite = #"""
 {
   "id": "m-odd-11",
   "threadId": "t-odd-11",
@@ -145,3 +148,7 @@
     ]
   }
 }
+
+"""#
+}
+#endif

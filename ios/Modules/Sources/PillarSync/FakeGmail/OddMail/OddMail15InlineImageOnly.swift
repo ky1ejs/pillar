@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let inlineImageOnly = #"""
 {
   "id": "m-odd-15",
   "threadId": "t-odd-15",
@@ -95,3 +98,7 @@
     ]
   }
 }
+
+"""#
+}
+#endif

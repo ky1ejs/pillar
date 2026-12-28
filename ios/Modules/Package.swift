@@ -47,8 +47,8 @@ let package = Package(
         // They open in-memory and temporary databases.
         .testTarget(name: "PillarStoreTests", dependencies: ["PillarStore", grdb]),
 
-        // The Gmail API client and the sync engine that writes the store. No UI. It links GRDB because PillarStore's
-        // public API names GRDB types.
+        // The Gmail API client and the sync engine that writes the store and, in Debug builds, the fake Gmail. No UI. It
+        // links GRDB because PillarStore's public API names GRDB types.
         .target(
             name: "PillarSync", dependencies: ["PillarStore", grdb], resources: [.copy("TrackerHosts.txt")],
             swiftSettings: extensionSafe),

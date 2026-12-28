@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let latin1 = #"""
 {
   "id": "m-odd-04",
   "threadId": "t-odd-04",
@@ -52,3 +55,7 @@
     }
   }
 }
+
+"""#
+}
+#endif

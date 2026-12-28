@@ -1,6 +1,9 @@
 import Bugger
 import PillarAuth
 import PillarAuthLive
+#if DEBUG
+import PillarSync
+#endif
 import SwiftUI
 
 @main

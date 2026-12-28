@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let missingCharset = #"""
 {
   "id": "m-odd-07",
   "threadId": "t-odd-07",
@@ -52,3 +55,7 @@
     }
   }
 }
+
+"""#
+}
+#endif

@@ -136,12 +136,6 @@ targets:
         # iOS shows this when a tap on compose's "Suggest from Contacts" row (decision 0105) or on Settings' "Show
         # contact photos" row (decision 0108) first asks for Contacts; nothing else asks. Contacts needs no entitlement.
         INFOPLIST_KEY_NSContactsUsageDescription: Pillar suggests people from your contacts when you address a mail, and shows their photos beside their mail. Contacts stay on this iPhone.
-      configs:
-        Release:
-          # The odd-mail fixtures (Pillar/Mail/OddMail/) are for the Debug build's fake Gmail only, as is the
-          # code that reads them (#if DEBUG), so the Release app doesn't carry them. This setting doesn't reach into
-          # Modules, whose fake pictures are in #if DEBUG code instead (decision 0150).
-          EXCLUDED_SOURCE_FILE_NAMES: ["odd-mail-*.json"]
 
   PillarTests:
     type: bundle.unit-test

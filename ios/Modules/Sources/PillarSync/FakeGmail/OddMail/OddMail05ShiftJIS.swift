@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let shiftJIS = #"""
 {
   "id": "m-odd-05",
   "threadId": "t-odd-05",
@@ -52,3 +55,7 @@
     }
   }
 }
+
+"""#
+}
+#endif

@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let wrongCharset = #"""
 {
   "id": "m-odd-06",
   "threadId": "t-odd-06",
@@ -52,3 +55,7 @@
     }
   }
 }
+
+"""#
+}
+#endif
