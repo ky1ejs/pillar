@@ -100,6 +100,19 @@ struct DomainIconTransportTests {
         }
     }
 
+    /// Decision 0159: on the app's own transport, a page far longer than either limit is read up to the icon it names, which
+    /// is then asked for, and its connection is ended.
+    @Test func theStartOfALongPageIsRead() async throws {
+        let start = Data(repeating: 0x20, count: 25_000) + Data("<link rel=icon href=/named.png>".utf8)
+        let listener = try await BodyListener(
+            headers: "Content-Type: text/html\r\n", body: start + Data(repeating: 0x20, count: 8 << 20))
+        defer { listener.stop() }
+        let fetcher = DomainIconFetcher(
+            transport: LoopbackSite(base: "http://127.0.0.1:\(listener.port)"), trackers: trackers)
+        #expect(try await fetcher.iconNamedByHomePage(of: "example.com", hasAnswered: true) == nil)
+        #expect(listener.asked.hasPrefix("GET /named.png "), "\(listener.asked)")
+    }
+
     /// Decision 0106: a server that breaks off the TLS handshake, here with a plain answer as a sign-in page may, hasn't
     /// answered for the domain.
     @Test func aBrokenTLSHandshakeIsNoAnswer() async throws {

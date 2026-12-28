@@ -23,6 +23,7 @@ enum Schema {
         static let iconHost = "iconHost"
         static let companyLogo = "companyLogo"
         static let inboxLookup = "inboxLookup"
+        static let homePage = "homePage"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -53,6 +54,7 @@ enum Schema {
     static let recipientRankingBatches = "recipient ranking: rebuilt in batches"
     static let inboxLookups = "company pictures: the lookups of each main domain made for mail in the inbox"
     static let logoRecordsMissing = "company logos: on how many days each main domain had no record"
+    static let homePages = "company pictures: what each main domain's home page gave"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -474,6 +476,22 @@ enum Schema {
             try db.alter(table: Table.companyLogo) { t in
                 t.add(column: "daysWithoutRecord", .integer).notNull().defaults(to: 0)
             }
+        }
+
+        migrator.registerMigration(homePages) { db in
+            // Each main domain whose home page was asked for the icon it names (decision 0159): when it last was, in
+            // milliseconds since 1970, and what came of it, a `DomainIconResult`, as in `iconHost`.
+            try db.create(table: Table.homePage, options: .withoutRowID) { t in
+                t.primaryKey("domain", .text).check { length($0) > 0 }
+                t.column("askedAt", .integer).notNull()
+                t.column("result", .text)
+            }
+            // A company kept as having no icon is asked once more. One that has had all three of its lookups for the inbox
+            // gets one back for that.
+            try db.execute(sql: """
+                UPDATE inboxLookup SET tries = 2
+                WHERE tries > 2 AND domain IN (SELECT host FROM iconHost WHERE result = 'noIcon')
+                """)
         }
 
         return migrator

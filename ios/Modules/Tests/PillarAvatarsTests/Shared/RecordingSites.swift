@@ -18,6 +18,9 @@ final class RecordingSites: RemoteImageTransport {
         var chunks: [Data] = []
 
         static func image(_ data: Data) -> Reply { Reply(chunks: [data]) }
+        static func page(_ html: String) -> Reply {
+            Reply(headers: ["Content-Type": "text/html; charset=utf-8"], chunks: [Data(html.utf8)])
+        }
         static func redirect(_ location: String, status: Int = 301) -> Reply {
             Reply(status: status, headers: ["Location": location])
         }

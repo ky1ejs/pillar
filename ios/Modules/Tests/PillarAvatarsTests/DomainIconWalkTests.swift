@@ -292,7 +292,7 @@ struct DomainIconWalkTests {
         try fixture.open("a.b.c.shop.example")
         try await wait("No icon") { try fixture.found("a.b.c.shop.example") == "icon b.c.shop.example" }
         #expect(fixture.sites.urls == [
-            "https://shop.example/apple-touch-icon.png", "https://shop.example/favicon.ico",
+            "https://shop.example/apple-touch-icon.png", "https://shop.example/favicon.ico", "https://shop.example/",
             "https://a.b.c.shop.example/apple-touch-icon.png", "https://a.b.c.shop.example/favicon.ico",
             "https://b.c.shop.example/apple-touch-icon.png",
         ])
@@ -311,15 +311,17 @@ struct DomainIconWalkTests {
         try fixture.open("news.shop.example.co.uk")
         try await wait("Not settled") { try fixture.found("news.shop.example.co.uk") == "noIcon" }
         #expect(fixture.asked == ["example.co.uk", "news.shop.example.co.uk", "shop.example.co.uk"])
-        #expect(fixture.sites.requests.count == 6)
+        #expect(fixture.sites.requests.count == 7)
         try fixture.open("news.shop.example.co.uk", hoursLater: 24 * 365)
         try await settle()
-        #expect(fixture.sites.requests.count == 6, "Asked again once settled")
+        #expect(fixture.sites.requests.count == 7, "Asked again once settled")
     }
 
-    /// The most one walk can ask: five hosts, two paths each, and three redirects for each path.
-    @Test func aWalkMakesAtMostFortyRequests() async throws {
-        let sites = RecordingSites { .redirect($0.path() + "x") }
+    /// The most one walk can ask: five hosts, two paths each, the main domain's page and the two icons it names, and three
+    /// redirects for each.
+    @Test func aWalkMakesAtMost52Requests() async throws {
+        let html = "<link rel=icon href=/one><link rel=icon href=/two>"
+        let sites = RecordingSites { $0.path() == "/xxx" ? .page(html) : .redirect($0.path() + "x") }
         let store = try MailStore.inMemory()
         let folder = FileManager.default.temporaryDirectory.appending(path: "DomainIconWalkTests-\(UUID().uuidString)")
         let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
@@ -329,9 +331,9 @@ struct DomainIconWalkTests {
             headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@f.e.d.c.b.a.shop.example")),
             dmarcVerdict: .pass)]))
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
-        try await wait("The walk didn't end") { sites.requests.count >= 40 }
+        try await wait("The walk didn't end") { sites.requests.count >= 52 }
         try await settle()
-        #expect(sites.requests.count == 40)
+        #expect(sites.requests.count == 52)
     }
 
     // MARK: A level that fails
@@ -414,7 +416,7 @@ struct DomainIconWalkTests {
         defer { fixture.remove() }
         try fixture.open("mail.shop.example")
         try await wait("Not settled") { try fixture.found("mail.shop.example") == "noIcon" }
-        #expect(fixture.sites.requests.count == 3)
+        #expect(fixture.sites.requests.count == 4)
     }
 
     /// A level below the main domain that fails doesn't end the walk, and once one above it gives an icon it isn't asked
@@ -444,20 +446,20 @@ struct DomainIconWalkTests {
         try await wait("The walk didn't go on") { try fixture.results["b.shop.example"] == "-" }
         try await settle()
         #expect(try fixture.found("a.b.shop.example") == nil)
-        #expect(fixture.sites.requests.count == 5)
+        #expect(fixture.sites.requests.count == 6)
 
         try fixture.open("a.b.shop.example", hoursLater: 23.9)
         try await settle()
-        #expect(fixture.sites.requests.count == 5, "Asked again within a day")
+        #expect(fixture.sites.requests.count == 6, "Asked again within a day")
         try fixture.open("a.b.shop.example", hoursLater: 0.1)
-        try await wait("Not asked again after a day") { fixture.sites.requests.count >= 6 }
+        try await wait("Not asked again after a day") { fixture.sites.requests.count >= 7 }
         try await settle()
-        #expect(fixture.sites.requests.count == 6 && fixture.asked.last == "b.shop.example")
+        #expect(fixture.sites.requests.count == 7 && fixture.asked.last == "b.shop.example")
 
         fixture.hosts.withLock { $0["b.shop.example"] = .icon }
         try fixture.open("a.b.shop.example", hoursLater: 24)
         try await wait("No icon") { try fixture.found("a.b.shop.example") == "icon b.shop.example" }
-        #expect(fixture.sites.requests.count == 7)
+        #expect(fixture.sites.requests.count == 8)
     }
 
     /// The connection goes part way up. Nothing more is asked, and what has answered isn't taken for the whole.
@@ -527,7 +529,7 @@ struct DomainIconWalkTests {
         #expect(sites.urls == [
             "https://shop.example/apple-touch-icon.png", "https://assets.shop.example/a.png",
             "https://shop.example/favicon.ico",
-        ])
+        ] + (expected == "icon" ? [] : ["https://shop.example/"]))
     }
 
     /// DNS fails for a host that has already answered, before or after a redirect, so the network failed.
@@ -668,11 +670,14 @@ struct DomainIconWalkTests {
         #expect(await shown.icon(for: "new.shop.example")?.width == 42, "Not the main domain's")
         #expect(sites.requests.isEmpty)
 
-        // Opening mail from every one of them asks only the host that never answered.
+        // Opening mail from every one of them asks only the host that never answered, and the home pages of the two main domains
+        // that have no icon (decision 0159), which name none here.
         shown.opened(Set(settled.keys).union(["news.none.example", "b.open.example"]))
         for _ in 0..<2_000 where shown.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
         try await Task.sleep(for: .milliseconds(300))
-        #expect(sites.urls == ["https://b.open.example/apple-touch-icon.png"])
+        #expect(sites.urls.sorted() == [
+            "https://b.open.example/apple-touch-icon.png", "https://none.example/", "https://open.example/",
+        ])
         #expect(await shown.icon(for: "b.open.example")?.width == 64)
     }
 
@@ -725,7 +730,7 @@ struct DomainIconWalkTests {
         fixture.heldHosts.withLock { $0 = ["mail.shop.example"] }
         try fixture.open("a.mail.shop.example", "b.mail.shop.example")
         try await wait("Not both at the parent") {
-            try fixture.sites.requests.count == 7
+            try fixture.sites.requests.count == 8
                 && fixture.results == ["shop.example": "noIcon", "a.mail.shop.example": "noIcon",
                                         "b.mail.shop.example": "noIcon", "mail.shop.example": "-"]
         }
@@ -734,7 +739,7 @@ struct DomainIconWalkTests {
             "https://a.mail.shop.example/apple-touch-icon.png", "https://a.mail.shop.example/favicon.ico",
             "https://b.mail.shop.example/apple-touch-icon.png", "https://b.mail.shop.example/favicon.ico",
             "https://mail.shop.example/apple-touch-icon.png",
-            "https://shop.example/apple-touch-icon.png", "https://shop.example/favicon.ico",
+            "https://shop.example/", "https://shop.example/apple-touch-icon.png", "https://shop.example/favicon.ico",
         ]
         #expect(fixture.sites.urls.sorted() == asked)
         #expect(try fixture.found("a.mail.shop.example") == nil && fixture.found("b.mail.shop.example") == nil)

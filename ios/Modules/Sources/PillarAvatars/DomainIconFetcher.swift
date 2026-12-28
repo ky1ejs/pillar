@@ -3,7 +3,8 @@ import ImageIO
 import PillarSync
 import UniformTypeIdentifiers
 
-/// Asks a company's own site for its icon (decision 0106): two well-known paths at one host, never a page.
+/// Asks a company's own site for its icon (decision 0106): two well-known paths at one host, and where a main domain has none
+/// there, the icon that its home page names (decision 0159).
 /// `hosts(for:)` says which hosts stand for a sender's domain, and in what order (decisions 0109 and 0131). The requests are those of a mail's images (`RemoteImageFetcher`, decision 0069), with no cookie, credential or
 /// `Referer` and a `User-Agent` that doesn't name the app, under tighter limits. The transport is `URLSession` in the
 /// app, and a fake in tests and the fake-data mode.
@@ -95,14 +96,14 @@ public struct DomainIconFetcher: Sendable {
         return labels.count > 1 && labels.last?.first?.isLetter == true
     }
 
-    /// The icon `host` gives, as `DomainIconImage` keeps it, or nil when it has none. Throws when that isn't known:
-    /// `NoAnswer`, or an error of the system's own, such as a proxy's refusal; and `CancellationError` when cancelled.
+    /// The icon `host` gives at the two paths, as `DomainIconImage` keeps it, or nil when it has none. Throws when that isn't
+    /// known: `NoAnswer`, or an error of the system's own, such as a proxy's refusal; and `CancellationError` when cancelled.
     /// Any of them ends it with no further request, and so does an error `beforeRequest` throws. That is called right before
     /// each request, redirects included.
     func icon(for host: String, beforeRequest: () throws -> Void = {}) async throws -> Data? {
         guard mayAsk(host), let trackers, let mainDomain = suffixes()?.mainDomain(of: host) else { return nil }
         for path in Self.paths {
-            guard let url = URL(string: "https://\(host)\(path)") else { continue }
+            guard let url = Self.url(path, at: host) else { continue }
             // At the second path, the host has answered.
             if let body = try await body(at: url, over: transport, limit: Self.byteLimit, mainDomain: mainDomain,
                                          answered: path == Self.paths[0] ? [] : [host], trackers: trackers,
@@ -112,6 +113,69 @@ public struct DomainIconFetcher: Sendable {
             }
         }
         return nil
+    }
+
+    private static func url(_ path: String, at host: String) -> URL? { URL(string: "https://\(host)\(path)") }
+
+    /// The most icons named by one page that are asked for.
+    private static let namedIconLimit = 2
+
+    /// The icon that the home page of `mainDomain` names, as `icon(for:)` gives one and throwing as it does. The page is
+    /// untrusted: `HomePageReader` reads its start, and an icon is asked for only at the company's own hosts. The one with
+    /// the most pixels an avatar can use comes first. `hasAnswered` says that the site has just answered, so exists.
+    func iconNamedByHomePage(
+        of mainDomain: String, hasAnswered: Bool, beforeRequest: () throws -> Void = {}
+    ) async throws -> Data? {
+        guard mayAsk(mainDomain), let trackers, suffixes()?.mainDomain(of: mainDomain) == mainDomain,
+              let home = Self.url("/", at: mainDomain) else { return nil }
+        let page = try await answer(
+            at: home, accept: "text/html", over: transport, mainDomain: mainDomain,
+            answered: hasAnswered ? [mainDomain] : [], trackers: trackers, beforeRequest: beforeRequest
+        ) { response, url, body in
+            Self.isHTML(response) ? (url: url, icons: try await icons(in: body)) : nil
+        }
+        guard let page else { return nil }
+        // Neither path is asked for again.
+        let known = Self.paths.compactMap { Self.url($0, at: mainDomain) }
+        var named: [URL] = []
+        for icon in page.icons where named.count < Self.namedIconLimit {
+            guard let url = companyURL(icon.address, from: page.url, mainDomain: mainDomain),
+                  RemoteImages.allows(url, trackers: trackers), url.pathExtension.lowercased() != "svg",
+                  !known.contains(url), !named.contains(url) else { continue }
+            named.append(url)
+        }
+        for url in named {
+            if let body = try await body(at: url, over: transport, limit: Self.byteLimit, mainDomain: mainDomain,
+                                         answered: [mainDomain, Self.host(page.url)], isNamedBySite: true,
+                                         trackers: trackers, beforeRequest: beforeRequest),
+               let icon = await DomainIconImage.decoded(from: body) {
+                return icon
+            }
+        }
+        return nil
+    }
+
+    private static func isHTML(_ response: HTTPURLResponse) -> Bool {
+        let type = (response.value(forHTTPHeaderField: "Content-Type") ?? "").prefix { $0 != ";" }
+        return type.trimmingCharacters(in: .whitespaces).lowercased() == "text/html"
+    }
+
+    /// The icons the page in `body` names, the most useful first. It stops reading once the reader is done, which ends the
+    /// request.
+    private func icons(in body: AsyncThrowingStream<Data, any Error>) async throws -> [HomePageReader.Icon] {
+        var reader = HomePageReader()
+        do {
+            for try await chunk in body {
+                reader.read(chunk)
+                if reader.isDone { break }
+            }
+        } catch RemoteImageFetcher.Failure.tooLarge {
+            // The bytes within the transport's own limit, which is above the reader's, have come.
+        }
+        try Task.checkCancellation()
+        // By place too, since the sort needn't keep the page's order.
+        return reader.icons.enumerated()
+            .sorted { ($1.element.useful, $0.offset) < ($0.element.useful, $1.offset) }.map(\.element)
     }
 
     /// The logo at `url`, which a company's record names, as `CompanyLogoFile` draws it. Nil when it is no logo the app
@@ -133,28 +197,47 @@ public struct DomainIconFetcher: Sendable {
         return await DomainIconImage.decoded(from: body) { CompanyLogoFile($0)?.image().flatMap(DomainIconImage.png(of:)) }
     }
 
+    private static func host(_ url: URL) -> String { url.host()?.lowercased() ?? "" }
+
     /// The body of a 200 answer from `url`, or from where it redirects to; nil for any other answer, and for one of more
-    /// than `limit` bytes. `answered` are the hosts that have answered already, so exist.
+    /// than `limit` bytes. The rest is as `answer(at:)` has it.
     private func body(
         at url: URL, over transport: any RemoteImageTransport, limit: Int, mainDomain: String,
-        answered: Set<String>, trackers: TrackerHosts, beforeRequest: () throws -> Void
+        answered: Set<String>, isNamedBySite: Bool = false, trackers: TrackerHosts, beforeRequest: () throws -> Void
     ) async throws -> Data? {
-        func host(_ url: URL) -> String { url.host()?.lowercased() ?? "" }
+        try await answer(
+            at: url, over: transport, mainDomain: mainDomain, answered: answered, isNamedBySite: isNamedBySite,
+            trackers: trackers, beforeRequest: beforeRequest
+        ) { response, _, body in
+            try await read(body, declared: response.expectedContentLength, limit: limit)
+        }
+    }
+
+    /// What `read` makes of a 200 answer from `url`, or from where it redirects to, which `read` is told; nil for any other
+    /// answer. `answered` are the hosts that have answered already, so exist. `isNamedBySite` says that one of them named
+    /// `url`, as a redirect does. `accept` replaces the type asked for, which is an image.
+    private func answer<Answer>(
+        at url: URL, accept: String? = nil, over transport: any RemoteImageTransport, mainDomain: String,
+        answered: Set<String>, isNamedBySite: Bool = false, trackers: TrackerHosts, beforeRequest: () throws -> Void,
+        read: (HTTPURLResponse, URL, AsyncThrowingStream<Data, any Error>) async throws -> Answer?
+    ) async throws -> Answer? {
         var url = url, answered = answered
         for redirects in 0...Self.redirectLimit {
             try Task.checkCancellation()
             try beforeRequest()
             do {
-                let (response, body) = try await transport.open(
-                    RemoteImageFetcher.request(for: url, timeLimit: Self.timeLimit), trackers: trackers)
+                var request = RemoteImageFetcher.request(for: url, timeLimit: Self.timeLimit)
+                if let accept { request.setValue(accept, forHTTPHeaderField: "Accept") }
+                let (response, body) = try await transport.open(request, trackers: trackers)
                 guard let http = response as? HTTPURLResponse else { return nil }
                 switch http.statusCode {
                 case 200:
-                    return try await read(body, declared: http.expectedContentLength, limit: limit)
+                    return try await read(http, url, body)
                 case 301, 302, 303, 307, 308:
-                    guard let next = redirect(http, from: url, mainDomain: mainDomain),
+                    guard let location = http.value(forHTTPHeaderField: "Location"),
+                          let next = companyURL(location, from: url, mainDomain: mainDomain),
                           RemoteImages.allows(next, trackers: trackers) else { return nil }
-                    answered.insert(host(url))
+                    answered.insert(Self.host(url))
                     url = next
                 case 500...599:
                     throw NoAnswer.failed
@@ -170,8 +253,8 @@ public struct DomainIconFetcher: Sendable {
                     throw NoAnswer.offline
                 case .cannotFindHost:
                     // Only the first request to a host can tell: after an answer from it, the network failed.
-                    if answered.contains(host(url)) { throw NoAnswer.failed }
-                    guard redirects > 0 else { throw NoAnswer.notFound }
+                    if answered.contains(Self.host(url)) { throw NoAnswer.failed }
+                    guard redirects > 0 || isNamedBySite else { throw NoAnswer.notFound }
                     // The host that led here has just answered, so the network works and this one doesn't exist
                     // (decision 0124).
                     return nil
@@ -204,10 +287,10 @@ public struct DomainIconFetcher: Sendable {
         return data
     }
 
-    /// Where a redirect leads: only to https, at a host with the same main domain. Nil for anywhere else.
-    private func redirect(_ response: HTTPURLResponse, from url: URL, mainDomain: String) -> URL? {
-        guard let location = response.value(forHTTPHeaderField: "Location"),
-              let next = URL(string: location, relativeTo: url)?.absoluteURL,
+    /// Where `address` leads, from a redirect or a page at `url`: only to https, at a host with the same main domain. Nil for
+    /// anywhere else.
+    private func companyURL(_ address: String, from url: URL, mainDomain: String) -> URL? {
+        guard let next = URL(string: address, relativeTo: url)?.absoluteURL,
               next.scheme?.lowercased() == "https", next.user == nil, next.password == nil,
               next.port == nil || next.port == 443,
               let host = next.host(percentEncoded: false), suffixes()?.mainDomain(of: host) == mainDomain
@@ -227,7 +310,8 @@ public struct DomainIconFetcher: Sendable {
 /// Turns what a site sent into the icon the app keeps. A small file can cost far more to read than its size, so only the
 /// parts `DomainIconFile` rebuilt are decoded, and only one file is at a time (decision 0106).
 enum DomainIconImage {
-    private static let keptSide = 120
+    /// The longest side of what is kept.
+    static let keptSide = 120
 
     /// A thread of its own, one decode at a time: a slow one holds up other icons only, and none of Swift's own threads.
     private static let queue = DispatchQueue(label: "dev.kylejs.pillar.domain-icons", qos: .utility)
