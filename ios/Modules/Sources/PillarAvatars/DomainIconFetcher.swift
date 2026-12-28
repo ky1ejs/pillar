@@ -114,10 +114,6 @@ public struct DomainIconFetcher: Sendable {
         return nil
     }
 
-    /// Names on the Public Suffix List that no public website is under: `home.arpa` is for home networks, and `onion` for
-    /// Tor.
-    private static let notWebsites: Set = ["arpa", "onion"]
-
     /// The logo at `url`, which a company's record names, as `CompanyLogoFile` draws it. Nil when it is no logo the app
     /// can show, and with no request when `url` isn't https at a public host name on the usual port, or its host is a
     /// tracker's. Throws as `icon(for:)` does.
@@ -127,8 +123,7 @@ public struct DomainIconFetcher: Sendable {
     func logo(at url: URL, beforeRequest: () throws -> Void = {}) async throws -> Data? {
         guard url.scheme?.lowercased() == "https", url.port == nil, url.user == nil, url.password == nil,
               let host = url.host()?.lowercased(), mayAsk(host), let trackers, let suffixes = suffixes(),
-              suffixes.hasListedTopLevel(host), !Self.notWebsites.contains(where: { host.hasSuffix("." + $0) })
-        else { return nil }
+              suffixes.isInPublicDNS(host) else { return nil }
         // A storage service's host can be a public suffix itself, with no main domain. It may not redirect.
         let body = try await body(
             at: url, over: logoTransport, limit: CompanyLogoFile.byteLimit,

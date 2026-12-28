@@ -475,6 +475,54 @@ struct SenderDomainTests {
         #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM companyLogo") } == 0)
     }
 
+    /// The third "no such record" is no logo. An answer to an earlier claim is late and doesn't count, and sign-out forgets
+    /// the count.
+    @Test func theThirdMissingLogoRecordIsNoLogo() throws {
+        let store = try MailStore.inMemory(), start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
+        let main = "example.com"
+        func claim(_ date: Date) throws -> LogoClaim {
+            try store.claimLogo(mainDomain: main, forMailFrom: "gazette.example.com", at: date)
+        }
+        for isFirstAccount in [true, false] {
+            try store.apply(SyncBatch(messages: [message("m1")]))
+            try store.recordOpenedDomains(messageIDs: ["m1"], at: start) { _ in false }
+            #expect(try claim(start) == .claimed)
+            try store.recordNoLogoRecord(mainDomain: main, claimedAt: start)
+            #expect(try claim(start + day - 1) == .refused)
+            #expect(try claim(start + day) == .claimed)
+            try store.recordNoLogoRecord(mainDomain: main, claimedAt: start)
+            try store.recordNoLogoRecord(mainDomain: main, claimedAt: start + day)
+            #expect(try claim(start + 2 * day) == .claimed, "Two were enough")
+            if isFirstAccount { try store.eraseAll() }
+        }
+        try store.recordNoLogoRecord(mainDomain: main, claimedAt: start + 2 * day)
+        #expect(try claim(start + 3 * day) == .answered(hasLogo: false))
+    }
+
+    /// A store from the version before that count: what it holds of logos stays, and the count starts at none.
+    @Test func aStoreFromBeforeMissingRecordsWereCountedKeepsItsLogos() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Before.sqlite")
+        do {
+            let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+            try Schema.migrator.migrate(queue, upTo: Schema.inboxLookups)
+            try queue.write { db in
+                try db.execute(sql: """
+                    INSERT INTO companyLogo (domain, askedAt, hasLogo)
+                      VALUES ('plain.example', 5, 0), ('shop.example', 5, 1), ('silent.example', 5, NULL);
+                    """)
+            }
+            try queue.close()
+        }
+        let rows = try MailStore(url: url).reader.read { db in
+            try Row.fetchAll(db, sql: "SELECT domain, askedAt, hasLogo, daysWithoutRecord FROM companyLogo ORDER BY domain")
+                .map { "\($0["domain"] as String) \($0["askedAt"] as Int) \($0["hasLogo"] as Int? ?? -1) \($0["daysWithoutRecord"] as Int)" }
+        }
+        #expect(rows == ["plain.example 5 0 0", "shop.example 5 1 0", "silent.example 5 -1 0"])
+    }
+
     /// A store from the version before logos: its icons stay, and its domains can be asked for a logo.
     @Test func aStoreFromBeforeLogosKeepsItsIcons() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
