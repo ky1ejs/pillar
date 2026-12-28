@@ -184,7 +184,7 @@ struct DomainIconsTests {
                 $0.now += 1
                 $0.most = max($0.most, $0.now)
             }
-            while held.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+            while held.withLock({ $0 }) { await RecordingSites.hold(for: .milliseconds(5)) }
             running.withLock { $0.now -= 1 }
             return .image(TestIcon.png(64, 64))
         }

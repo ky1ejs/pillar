@@ -30,6 +30,15 @@ final class RecordingSites: RemoteImageTransport {
 
     init(_ answer: @escaping @Sendable (URL) async throws -> Reply) { self.answer = answer }
 
+    /// Waits about `duration` for an answer that is held, even in a cancelled task, which ignores its cancellation as
+    /// an answer already on its way would. A cancelled task's `Task.sleep` returns at once, so a hold that loops on
+    /// `try? await Task.sleep` spins on its thread. Three such holds, after a sign-out cancelled them, took every
+    /// thread of the cooperative pool on GitHub's 3-core runner, and the test that waited for the sign-out hung for good
+    /// (PILLAR-339). The sleep in a task of its own, never cancelled, gives the thread back.
+    static func hold(for duration: Duration) async {
+        await Task.detached { try? await Task.sleep(for: duration) }.value
+    }
+
     var requests: [URLRequest] { recorded.withLock { $0 } }
     var urls: [String] { requests.compactMap { $0.url?.absoluteString } }
     /// How many chunks of bodies were read.
