@@ -4,9 +4,9 @@
 # fails naming an unreachable function and passes once that function is deleted, that functions only tests reach
 # and generated files aren't reported, and that a module deadcode can't load fails rather than passes.
 #
-# The app's check is tested on stand-ins for xcodebuild, Periphery and curl, so it runs anywhere and in seconds: how
+# The check of ios/, both apps in one scan, is tested on stand-ins for xcodebuild, Periphery and curl, so it runs anywhere and in seconds: how
 # the script picks its Periphery, what it passes to the build and the scan, and how it reads their results. That
-# Periphery itself finds an unused declaration in the app takes a real run, `scripts/dead-code ios`, which CI's
+# Periphery itself finds an unused declaration in an app takes a real run, `scripts/dead-code ios`, which CI's
 # dead-code-ios job makes on a macOS runner.
 #
 # Needs bash and Go (the release api/go.mod names, which Go fetches by itself), and the network the first time, to
@@ -73,8 +73,9 @@ func unreachable() {}
 EOF
 
 # The app: just enough of ios/ for the script to start, and stand-ins on PATH for the tools it runs. Each stand-in
-# appends its arguments to a file. xcodebuild writes the index store folder, or fails when $tmp/xcodebuild.status
-# isn't 0; periphery prints $tmp/periphery.out and exits with $tmp/periphery.status; curl writes a file that isn't
+# appends its arguments to a file. xcodebuild writes the index store folder and a unit named after the scheme, or fails
+# when $tmp/xcodebuild.status isn't 0 or $tmp/xcodebuild.fails names its scheme; periphery lists the units it was given
+# in $tmp/periphery.units, prints $tmp/periphery.out and exits with $tmp/periphery.status; curl writes a file that isn't
 # the pinned release.
 PINNED=$(sed -n 's/^PERIPHERY_VERSION=//p' "$ROOT/scripts/dead-code")
 [ -n "$PINNED" ] || fail "scripts/dead-code has no PERIPHERY_VERSION line"
@@ -87,15 +88,24 @@ cat >"$tmp/bin/xcodebuild" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$tmp/xcodebuild.args"
 [ "\$(cat "$tmp/xcodebuild.status")" = 0 ] || { echo "Fixture.swift:1:1: error: it doesn't build"; exit 65; }
+scheme="" data=""
 while [ "\$#" -gt 0 ]; do
-  if [ "\$1" = -derivedDataPath ]; then mkdir -p "\$2/Index.noindex/DataStore" "\$2/Build"; fi
+  if [ "\$1" = -derivedDataPath ]; then data=\$2; fi
+  if [ "\$1" = -scheme ]; then scheme=\$2; fi
   shift
 done
+[ "\$(cat "$tmp/xcodebuild.fails")" != "\$scheme" ] || { echo "\$scheme.swift:1:1: error: it doesn't build"; exit 65; }
+mkdir -p "\$data/Index.noindex/DataStore" "\$data/Build"
+touch "\$data/Index.noindex/DataStore/\$scheme"
 EOF
 cat >"$tmp/bin/periphery" <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = version ]; then cat "$tmp/periphery.version"; exit 0; fi
 echo "\$*" >>"$tmp/periphery.args"
+while [ "\$#" -gt 0 ]; do
+  if [ "\$1" = --index-store-path ]; then ls "\$2" >"$tmp/periphery.units"; fi
+  shift
+done
 cat "$tmp/periphery.out"
 exit "\$(cat "$tmp/periphery.status")"
 EOF
@@ -110,6 +120,7 @@ EOF
 chmod +x "$repo/scripts/generate-ios-project" "$tmp/bin/xcodebuild" "$tmp/bin/periphery" "$tmp/bin/curl"
 echo "$PINNED" >"$tmp/periphery.version"
 echo 0 >"$tmp/xcodebuild.status"
+: >"$tmp/xcodebuild.fails"
 : >"$tmp/periphery.out"
 echo 0 >"$tmp/periphery.status"
 # Empties the records of what the stand-ins were given.
@@ -160,11 +171,25 @@ forget_calls
 run ios || fail "the app, with nothing unused: exited non-zero: $(cat "$tmp/err")"
 grep -q 'ios: no dead code' "$tmp/out" || fail "the app, with nothing unused: no pass message"
 pass "the app with nothing unused passes"
-for want in ' -configuration Release ' "generic/platform=iOS Simulator" ' COMPILER_INDEX_STORE_ENABLE=YES' \
-  ' CODE_SIGNING_ALLOWED=NO ' ' -onlyUsePackageVersionsFromResolvedFile '; do
-  grep -q -e "$want" "$tmp/xcodebuild.args" || fail "the build wasn't given '$want': $(cat "$tmp/xcodebuild.args")"
+[ "$(wc -l <"$tmp/xcodebuild.args" | tr -d ' ')" = 2 ] || fail "it didn't build twice: $(cat "$tmp/xcodebuild.args")"
+grep -q -e ' -scheme Pillar .*generic/platform=iOS Simulator ' "$tmp/xcodebuild.args" ||
+  fail "it didn't build the iPhone app for any simulator: $(cat "$tmp/xcodebuild.args")"
+grep -q -e ' -scheme PillarMac .*generic/platform=macOS ' "$tmp/xcodebuild.args" ||
+  fail "it didn't build the Mac app for any Mac: $(cat "$tmp/xcodebuild.args")"
+for want in ' -configuration Release ' ' COMPILER_INDEX_STORE_ENABLE=YES' ' CODE_SIGNING_ALLOWED=NO ' \
+  ' PILLAR_MAC_BUNDLE_ID=dev.kylejs.pillar.dead-code ' \
+  ' -onlyUsePackageVersionsFromResolvedFile '; do
+  [ "$(grep -c -e "$want" "$tmp/xcodebuild.args")" = 2 ] ||
+    fail "a build wasn't given '$want': $(cat "$tmp/xcodebuild.args")"
 done
-pass "it builds Release for any simulator, unsigned, with the index store on and the pinned packages"
+pass "it builds both apps in Release, for any simulator and any Mac, unsigned, with the index store on and the pinned packages"
+[ "$(wc -l <"$tmp/periphery.args" | tr -d ' ')" = 1 ] || fail "it didn't scan once: $(cat "$tmp/periphery.args")"
+[ "$(tr '\n' ' ' <"$tmp/periphery.units")" = "Pillar PillarMac " ] ||
+  fail "the scan's index store held '$(cat "$tmp/periphery.units")', not both apps' units"
+for scheme in Pillar PillarMac; do
+  grep -qx "  - $scheme" "$ROOT/ios/.periphery.yml" || fail "ios/.periphery.yml doesn't name the scheme $scheme"
+done
+pass "one scan reads both apps' index units, and the config names both schemes"
 # A result Xcode takes from its compilation cache writes no index, so a scan after such a build would pass unseen code
 # (decision 0141).
 forget_calls
@@ -213,7 +238,16 @@ status=0; run ios || status=$?
 [ "$status" = 2 ] || fail "a build that fails: exited $status, want 2"
 grep -q "it doesn't build" "$tmp/err" || fail "a build that fails: its error isn't shown: $(cat "$tmp/err")"
 echo 0 >"$tmp/xcodebuild.status"
-pass "a build that fails exits 2 and shows its errors"
+for scheme in Pillar PillarMac; do
+  forget_calls
+  echo "$scheme" >"$tmp/xcodebuild.fails"
+  status=0; run ios || status=$?
+  [ "$status" = 2 ] || fail "$scheme failing to build: exited $status, want 2"
+  grep -q "$scheme.swift:1:1: error" "$tmp/err" || fail "$scheme failing to build: its error isn't shown: $(cat "$tmp/err")"
+  [ ! -s "$tmp/periphery.args" ] || fail "$scheme failing to build: it scanned the other app alone"
+done
+: >"$tmp/xcodebuild.fails"
+pass "a build that fails, of either app, exits 2, shows its errors and scans nothing"
 
 # Another release on PATH isn't used: the pinned one is fetched, and a download that isn't it is refused. The same
 # on CI and with PILLAR_FETCH_PERIPHERY=1, whatever is on PATH.

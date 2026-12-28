@@ -149,9 +149,6 @@ struct SyncFailureTests {
         #expect(MailModel.diagnostic(for: URLError(.notConnectedToInternet)) == "URLError code=-1009")
         #expect(MailModel.diagnostic(for: GmailError.notFound) == "GmailError.notFound")
     }
-    // The whole chain, on the app's fake Gmail refusing as a project without the Gmail API does, is the UI test
-    // `InboxTests.testADisabledGmailAPISaysSo`: the fake Gmail server is one per process, so a unit test here
-    // would race the others that use it.
 }
 
 /// A syncer that fails with `error` while it is set, and succeeds once it is nil.

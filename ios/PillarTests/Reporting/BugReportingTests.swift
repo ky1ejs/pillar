@@ -52,17 +52,11 @@ struct BugReportingTests {
     }
 
     @Test func aConfiguredBuildReportsToItsServiceURL() throws {
-        let info: [String: Any] = [
-            AppConfig.Key.clientID: "1234-abcd.apps.googleusercontent.com",
-            AppConfig.Key.urlScheme: "com.googleusercontent.apps.1234-abcd",
-            AppConfig.Key.serverClientID: "5678-efgh.apps.googleusercontent.com",
-            AppConfig.Key.serviceBaseURL: "https://pillar.example.com",
-        ]
-        let destination = BugReporting.destination(arguments: [], info: info, environment: [:])
+        let destination = BugReporting.destination(arguments: [], info: configuredInfo, environment: [:])
         #expect(destination == .service(base: URL(string: "https://pillar.example.com")!))
         guard case .service(let base) = try #require(destination) else { return }
         #expect(BugReporting.reportsURL(base: base).absoluteString == "https://pillar.example.com/v1/reports")
-        #expect(BugReporting.make(arguments: [], info: info, environment: [:]) != nil)
+        #expect(BugReporting.make(arguments: [], info: configuredInfo, environment: [:]) != nil)
     }
 
     @Test func aLaunchOnFakesSendsNowhereReal() {

@@ -54,10 +54,10 @@ expect "a service/ change" "service" "$BASE" "$(change service/main.go)"
 expect "a new file in service/" "service" "$BASE" "$(change service/internal/new.go)"
 expect "a change to scripts/test-service" "service" "$BASE" "$(change scripts/test-service)"
 expect "an ios/ change" "ios" "$BASE" "$(change ios/App.swift)"
-expect "a change to .xcode-version" "ios" "$BASE" "$(change .xcode-version)"
-expect "an api/openapi.yaml change" "service ios" "$BASE" "$(change api/openapi.yaml)"
-expect "a change to .github/workflows/ci.yml" "service ios" "$BASE" "$(change .github/workflows/ci.yml)"
-expect "a change to scripts/ci-changed" "service ios" "$BASE" "$(change scripts/ci-changed)"
+expect "a change to .xcode-version" "ios mac" "$BASE" "$(change .xcode-version)"
+expect "an api/openapi.yaml change" "service ios mac" "$BASE" "$(change api/openapi.yaml)"
+expect "a change to .github/workflows/ci.yml" "service ios mac" "$BASE" "$(change .github/workflows/ci.yml)"
+expect "a change to scripts/ci-changed" "service ios mac" "$BASE" "$(change scripts/ci-changed)"
 expect "a change to a gate workflow" "" "$BASE" "$(change .github/workflows/review-gate.yml)"
 # Every entry of the mapping in scripts/ci-changed, one path each (a file inside it for a folder pattern), so a
 # dropped or mistyped pattern fails here. Add a line here when you add a pattern there. The last lines are paths
@@ -65,19 +65,19 @@ expect "a change to a gate workflow" "" "$BASE" "$(change .github/workflows/revi
 while IFS='|' read -r path want; do
   expect "a change to $path" "$want" "$BASE" "$(change "$path")"
 done <<'EOF'
-api/openapi.yaml|service ios
-api/a-new-file.yaml|service ios
+api/openapi.yaml|service ios mac
+api/a-new-file.yaml|service ios mac
 api/go.mod|service
 api/go.sum|service
 api/go/server.yaml|service
 api/openapi_test.go|service
-api/swift/openapi-generator-config.yaml|ios
-scripts/generate-api|service ios
-scripts/ci-changed|service ios
-scripts/ci-targets|service ios
-.github/workflows/ci.yml|service ios
-.tool-versions|service ios
-.gitattributes|service ios
+api/swift/openapi-generator-config.yaml|ios mac
+scripts/generate-api|service ios mac
+scripts/ci-changed|service ios mac
+scripts/ci-targets|service ios mac
+.github/workflows/ci.yml|service ios mac
+.tool-versions|service ios mac
+.gitattributes|service ios mac
 service/main.go|service
 docs/service.md|service
 scripts/test-service|service
@@ -86,15 +86,27 @@ scripts/dead-code|service ios
 scripts/test-dead-code|service
 ios/.periphery.yml|ios
 ios/App.swift|ios
-ios/Modules/Package.swift|ios
-ios/Modules/Sources/PillarStore/MailStore.swift|ios
+ios/Modules/Package.swift|ios mac
+ios/Modules/Sources/PillarStore/MailStore.swift|ios mac
+ios/Modules/Tests/PillarStoreTests/MailStoreTests.swift|ios mac
+ios/project.yml|ios mac
+ios/Package.resolved|ios mac
+ios/Pillar/PillarApp.swift|ios
+ios/PillarTests/RootViewTests.swift|ios
+ios/PillarUITests/InboxUITests.swift|ios
+ios/PillarMac/PillarMacApp.swift|mac
+ios/PillarMac/Assets.xcassets/Contents.json|mac
+ios/PillarMacTests/MainWindowTests.swift|mac
+ios/PillarMacNot/File.swift|ios
+ios/fastlane/Fastfile|ios
+scripts/test-mac|mac
 scripts/test-ios|ios
-scripts/test-modules|ios
-scripts/generate-ios-project|ios
+scripts/test-modules|ios mac
+scripts/generate-ios-project|ios mac
 scripts/check-ios-launch|ios
-scripts/check-ios-warnings|ios
-.xcode-version|ios
-.github/workflows/mac-runner.yml|ios
+scripts/check-ios-warnings|ios mac
+.xcode-version|ios mac
+.github/workflows/mac-runner.yml|ios mac
 scripts/test-scripts|
 scripts/ci-tested|
 scripts/test-ci-tested|
@@ -107,6 +119,7 @@ scripts/test-ci-changed|
 scripts/test-label-pr|
 scripts/test-testflight|
 scripts/test-test-ios|
+scripts/test-test-mac|
 scripts/test-test-modules|
 scripts/test-check-ios-launch|
 scripts/test-check-ios-warnings|
@@ -118,11 +131,11 @@ scripts/readme-screenshots|
 scripts/testflight|
 scripts/engineering/check-lfs.sh|
 scripts/engineering/check-actions-pinned.sh|
-scripts/engineering/a-new-check.sh|service ios
+scripts/engineering/a-new-check.sh|service ios mac
 Gemfile|
 Gemfile.lock|
-scripts/a-new-script|service ios
-scripts/new-dir/helper.sh|service ios
+scripts/a-new-script|service ios mac
+scripts/new-dir/helper.sh|service ios mac
 .github/workflows/engineering-checks.yml|
 scripts/engineering/check-apple-project.sh|
 .github/workflows/testflight.yml|
@@ -133,7 +146,7 @@ scripts/engineering/check-apple-project.sh|
 EOF
 
 # A script no pattern names selects every target, until someone maps it; a docs-only change still selects none.
-expect "a new, unmapped script" "service ios" "$BASE" "$(change scripts/unmapped-example)"
+expect "a new, unmapped script" "service ios mac" "$BASE" "$(change scripts/unmapped-example)"
 expect "scripts/check-ios-launch alone" "ios" "$BASE" "$(change scripts/check-ios-launch)"
 expect "a docs-only change under docs/" "" "$BASE" "$(change docs/decisions/0099-x.md)"
 expect "a change to the loop's settings only" "" "$BASE" "$(change .loop/settings.md)"
@@ -148,7 +161,7 @@ labels() {
   local name=$1 want=$2 got
   shift 2
   got=$("$CI_CHANGED" --labels "$BASE" "$(change "$@")" 2>"$tmp/err") || fail "$name: --labels exited non-zero: $(cat "$tmp/err")"
-  [ "$(cut -d= -f1 <<<"$got" | tr '\n' ' ')" = "service ios ci " ] || fail "$name: --labels printed '$got', want a line each for service, ios and ci"
+  [ "$(cut -d= -f1 <<<"$got" | tr '\n' ' ')" = "service ios mac ci " ] || fail "$name: --labels printed '$got', want a line each for service, ios, mac and ci"
   got=$(sed -n 's/=true$//p' <<<"$got" | tr '\n' ' ' | sed 's/ $//')
   [ "$got" = "$want" ] || fail "$name: labelled '$got', want '$want'"
   pass "$name is labelled ${want:-nothing}"
@@ -161,18 +174,22 @@ expect_both() {
   labels "$name" "$want" "$@"
 }
 expect_both "a Go tool bump in api/ (pull request 94)" "service" "service" api/go.mod api/go.sum
-expect_both "a contract change" "service ios" "service ios" api/openapi.yaml
-expect_both "a contract change with its generated code" "service ios" "service ios" api/openapi.yaml service/internal/server/models.gen.go ios/Pillar/Service/Generated/Types.swift
-expect_both "a change to the app's generator settings" "ios" "ios" api/swift/openapi-generator-config.yaml
+expect_both "a contract change" "service ios mac" "service ios mac" api/openapi.yaml
+expect_both "a contract change with its generated code" "service ios mac" "service ios mac" api/openapi.yaml service/internal/server/models.gen.go ios/Modules/Sources/PillarService/Generated/Types.swift
+expect_both "a change to the apps' generator settings" "ios mac" "ios mac" api/swift/openapi-generator-config.yaml
 expect_both "a service-only change" "service" "service" service/main.go
-expect_both "an app-only change" "ios" "ios" ios/App.swift
+expect_both "an iPhone app change" "ios" "ios" ios/Pillar/PillarApp.swift ios/PillarTests/RootViewTests.swift
+expect_both "a Mac app change" "mac" "mac" ios/PillarMac/PillarMacApp.swift ios/PillarMacTests/MainWindowTests.swift
+expect_both "a module change" "ios mac" "ios mac" ios/Modules/Sources/PillarStore/MailStore.swift
+expect_both "a change to the project's spec" "ios mac" "ios mac" ios/project.yml
 expect_both "a docs-only change" "" "" docs/approvals.md README.md
 expect_both "a change to the service's doc, which its tests read" "service" "" docs/service.md
-expect_both "a change to CI's workflow" "service ios" "ci" .github/workflows/ci.yml
+expect_both "a change to CI's workflow" "service ios mac" "ci" .github/workflows/ci.yml
 expect_both "a change to another workflow" "" "ci" .github/workflows/testflight.yml
-expect_both "a change to a script both targets use" "service ios" "" scripts/generate-api
-expect_both "a change to the app's test script" "ios" "" scripts/test-ios
-expect_both "a service, app and workflow change" "service ios" "service ios ci" service/main.go ios/App.swift .github/workflows/ci.yml
+expect_both "a change to a script every target uses" "service ios mac" "" scripts/generate-api
+expect_both "a change to the iPhone app's test script" "ios" "" scripts/test-ios
+expect_both "a change to the Mac app's test script" "mac" "" scripts/test-mac
+expect_both "a service, app and workflow change" "service ios mac" "service ios ci" service/main.go ios/App.swift .github/workflows/ci.yml
 
 # A file moved out of service/ selects the service by its old path.
 git checkout -q -B change "$BASE"
@@ -211,20 +228,20 @@ expect "no change" "" "$BASE" "$BASE"
 
 # Changes it can't work out select every target.
 head=$(change README.md)
-expect "an empty base" "service ios" "" "$head"
-expect "a base of all zeros (a new branch)" "service ios" "0000000000000000000000000000000000000000" "$head"
-expect "a base this clone doesn't have" "service ios" "1234567890abcdef1234567890abcdef12345678" "$head"
+expect "an empty base" "service ios mac" "" "$head"
+expect "a base of all zeros (a new branch)" "service ios mac" "0000000000000000000000000000000000000000" "$head"
+expect "a base this clone doesn't have" "service ios mac" "1234567890abcdef1234567890abcdef12345678" "$head"
 grep -q "not in this clone" "$tmp/err" || fail "an unknown base: no reason on stderr"
 
 # A force-push: the base is a commit the new head doesn't descend from.
 dropped=$(change service/main.go)
-expect "a force-push (base not an ancestor of head)" "service ios" "$dropped" "$head"
+expect "a force-push (base not an ancestor of head)" "service ios mac" "$dropped" "$head"
 
 # A shallow clone that lacks the base.
 git checkout -q main
 docs_head=$(change README.md)
 git clone -q --depth 1 --branch change "file://$repo" "$tmp/shallow"
-(cd "$tmp/shallow" && expect "a shallow clone without the base" "service ios" "$BASE" "$docs_head")
+(cd "$tmp/shallow" && expect "a shallow clone without the base" "service ios mac" "$BASE" "$docs_head")
 
 # A list of changed files it can't read: git diff fails partway, or the list ends without a NUL after the last name.
 real_git=$(command -v git)
@@ -243,9 +260,9 @@ exec "$real_git" "\$@"
 EOF
 chmod +x "$tmp/bin/git"
 head=$(change README.md)
-PATH="$tmp/bin:$PATH" expect "a git diff that fails" "service ios" "$BASE" "$head"
+PATH="$tmp/bin:$PATH" expect "a git diff that fails" "service ios mac" "$BASE" "$head"
 grep -q "couldn't be read" "$tmp/err" || fail "a git diff that fails: no reason on stderr"
-FAKE_GIT_DIFF=truncated PATH="$tmp/bin:$PATH" expect "a list that ends mid-name" "service ios" "$BASE" "$head"
+FAKE_GIT_DIFF=truncated PATH="$tmp/bin:$PATH" expect "a list that ends mid-name" "service ios mac" "$BASE" "$head"
 
 # --labels fails, and prints no label, where the targets would all be selected.
 for base in "" 0000000000000000000000000000000000000000 1234567890abcdef1234567890abcdef12345678 "$dropped"; do

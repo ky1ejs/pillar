@@ -1,4 +1,6 @@
 import Foundation
+import PillarAuth
+import PillarAuthLive
 import PillarStore
 import PillarSync
 import SwiftUI
@@ -339,10 +341,10 @@ struct MailModelTests {
     }
 
     @Test func networkReturnReplaysAnOfflineArchiveWhileServiceHandOffWaits() async throws {
-        let service = FakeMailServiceClient(answers: [.unreachable])
+        let service = TestMailService()
         let auth = AuthModel(
             setup: .configured(google: FakeGoogleSignInClient(), service: service),
-            secrets: InMemorySecretStore(), clock: TestScheduler().clock, onSignOut: {})
+            secrets: InMemorySecretStore(), onSignOut: {})
         await auth.start()
         await auth.signIn()
         #expect(auth.handOff == .owed)
@@ -385,11 +387,11 @@ struct MailModelTests {
         clock.withLock { $0 = retryAt }
 
         FakeGmailServer.serve(.fixture)
-        await service.holdNextPost()
         emit(true)
 
         // The assertions require completed replay and history while the hand-off remains suspended.
         // A deadline lets a regression fail and release the held service call.
+        // `auth`'s own retry could make this post too: `SignInWiringTests` shows that the network's return makes one.
         let reconnectDeadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < reconnectDeadline {
             if FakeGmailServer.archivesBeforeHistory != nil, !mail.isSyncing, await service.isHoldingAPost { break }
@@ -400,7 +402,7 @@ struct MailModelTests {
         #expect(FakeGmailServer.archiveAttemptCount == 1)
         #expect(FakeGmailServer.archivesBeforeHistory == Set(messageIDs))
         let pending = Result { try store.pendingArchives(accountID: accountID) }
-        await service.release(answering: nil)
+        await service.releasePost()
         #expect(try pending.get().isEmpty)
     }
 

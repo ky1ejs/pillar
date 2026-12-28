@@ -44,8 +44,9 @@
 #                          Leave it at 1 on CI's VM and on the mac studio's host: neither has the memory and cores
 #                          for more, and on the host the clones slow every other session and CI (decision 0101).
 #   PILLAR_TEST_IOS_TIME_LIMIT
-#                          Seconds after the script starts at which it stops itself (default: 3000, 50 minutes; 0
-#                          for none), as below, so that CI's job limit of 60 minutes never cuts it off.
+#                          Seconds after the script starts at which it stops itself (default: 3000, 50 minutes, and
+#                          2400, 40 minutes, with --ui-only; 0 for none), as below, so that CI's job limits of 60
+#                          minutes, and 45 for the UI jobs, never cut it off.
 #   PILLAR_UNIT_TEST_ALLOWANCE
 #                          Seconds one unit test may run (default: 300; 0 for none), as below.
 #   PILLAR_TEST_STOP_GRACE Seconds a process the run stops may take to end after SIGTERM before it gets SIGKILL
@@ -69,7 +70,7 @@
 # that it exceeded its allowance, and the run goes on to the next test, about two minutes later. xcodebuild doesn't
 # give such a test its retry, so it fails the run. Each unit test has an allowance of PILLAR_UNIT_TEST_ALLOWANCE
 # seconds, kept by the script, since XCTest's limit doesn't reach Swift Testing: a test that runs longer while no other
-# test finishes stops the unit tests, and the run fails, naming it. The launch check's
+# test finishes stops the unit tests, and the run fails, naming it and every test still open. The launch check's
 # Release build (scripts/check-ios-launch --build) runs in the background from the start of the tests' build until it
 # is done, through the boot if need be. With CI's build cache it ends before the tests' build; with no cache it can run
 # on past the boot, untimed on CI.
@@ -163,14 +164,12 @@ esac
 
 # The run's own limits and how often it reports (see the header). 3000 s leaves the job's setup and clean-up 10 of
 # its 60 minutes: a job cut off at its limit kept no log on GitHub's runner (job 161288462678, PILLAR-339). 300 s is
-# about 17 times the slowest unit test's 17.7 s on the Studio (docs/ci-speed.md, section 1.2).
-TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-3000}
-# Draft pull request #235 only, never merged: its ui-tests job runs --ui-only on GitHub's runner with a limit of 150
-# minutes (PILLAR-D141 A), so a UI-only run stops itself at 8400 s, 140 minutes, and not at 3000 s, which would cut it
-# short. The job's 150 minutes leave 10 for its setup and clean-up.
-if [ "$MODE" = ui-only ] && [ -z "${PILLAR_TEST_IOS_TIME_LIMIT:-}" ]; then
-  TIME_LIMIT=8400
-fi
+# about 17 times the slowest unit test's 17.7 s on the Studio (docs/ci-speed.md, section 1.2). --ui-only gets 2400 s,
+# since the three jobs that run it (ci.yml's and ui-tests.yml's ui-tests, testflight.yml's) have 45 minutes, and the
+# UI suite took 4,051 s on GitHub's runner (run 3).
+DEFAULT_TIME_LIMIT=3000
+[ "$MODE" != ui-only ] || DEFAULT_TIME_LIMIT=2400
+TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-$DEFAULT_TIME_LIMIT}
 UNIT_ALLOWANCE=${PILLAR_UNIT_TEST_ALLOWANCE:-300}
 TEST_QUIET=${PILLAR_TEST_QUIET_SECONDS:-60}
 HOST_EVERY=${PILLAR_HOST_LOG_SECONDS:-60}
@@ -289,8 +288,9 @@ fi
 
 # --- Generated API code ---------------------------------------------------------------------------------------
 
-# The mail service's client in Pillar/Service/Generated/ must match api/openapi.yaml and the pinned generator. This
-# compares the hashes scripts/generate-api committed beside it, so it builds no generator (decision 0040).
+# The mail service's client in ios/Modules/Sources/PillarService/Generated/ must match api/openapi.yaml and the pinned
+# generator. This compares the hashes scripts/generate-api committed beside it, so it builds no generator (decision
+# 0040).
 phase "checking the generated API code"
 phase_start=$SECONDS
 "$ROOT/scripts/generate-api" --check-hashes >&2 || die "the app's generated API code is stale (see above)."
@@ -523,6 +523,7 @@ report_where() {
     read -r count last oldest_start nrunning oldest <"$state" 2>/dev/null || true
     if [ -n "$oldest" ]; then
       log "$kind tests: $count finished; running: $oldest for $((SECONDS - oldest_start)) s$([ "${nrunning:-0}" -le 1 ] || echo " and $((nrunning - 1)) others")"
+      [ "${nrunning:-0}" -le 1 ] || log "$kind tests open: $(open_tests "$state")"
     else
       log "$kind tests: $count finished; none running"
     fi
@@ -553,7 +554,21 @@ time_limit_reached() {
   exit 124
 }
 
-# ", with <test> running for <n> s", for the test running longest, if a test run has one running.
+# "<test> for <n> s, <test> for <n> s": every test a progress file holds as open, oldest start line first. Swift Testing
+# runs a bundle's tests side by side, and its start lines can reach the reader minutes before a test runs (run 4,
+# PILLAR-339), so the oldest open start line need not be the test that holds the run: a stop names them all.
+# open_tests <progress file>.
+open_tests() {
+  local start name text="" first=1
+  { read -r _ || true; while read -r start name; do
+    case "$start" in "" | *[!0-9]*) continue ;; esac
+    [ "$first" = 1 ] || text+=", "
+    text+="$name for $((SECONDS - start)) s" first=0
+  done; } <"$1" 2>/dev/null || true
+  echo "$text"
+}
+
+# ", with <test> running for <n> s", for the test running longest, if a test run has one running, and the others open.
 running_test_text() {
   local kind state count last oldest_start nrunning oldest
   for kind in unit UI; do
@@ -562,7 +577,14 @@ running_test_text() {
     oldest=""
     read -r count last oldest_start nrunning oldest <"$state" 2>/dev/null || true
     case "$oldest_start" in "" | *[!0-9]*) continue ;; esac
-    [ -z "$oldest" ] || { echo ", with the $kind test $oldest running for $((SECONDS - oldest_start)) s"; return 0; }
+    if [ -n "$oldest" ]; then
+      if [ "${nrunning:-0}" -le 1 ]; then
+        echo ", with the $kind test $oldest running for $((SECONDS - oldest_start)) s"
+      else
+        echo ", with $nrunning $kind tests open: $(open_tests "$state")"
+      fi
+      return 0
+    fi
   done
 }
 
@@ -799,16 +821,18 @@ test_progress() {
   local xctest_bundle="^Test Suite '([^']+)\.xctest' started"
   local cases="^(.+) with ([0-9]+) test cases?$"
 
-  # Records the progress for test_heartbeat: the oldest test still running is the first in names.
+  # Records the progress for test_heartbeat: the oldest test still running is the first in names. A line follows for
+  # each test still open, "<SECONDS it started> <name>", oldest first, for open_tests.
   save_state() {
-    local i oldest="" oldest_start=- n=0
+    local i oldest="" oldest_start=- n=0 open=""
     for i in "${!names[@]}"; do
       n=$((n + 1))
       [ -n "$oldest" ] || { oldest=${names[$i]} oldest_start=${starts[$i]}; }
+      open+="${starts[$i]} ${names[$i]}"$'\n'
     done
     # One short write, which a reader sees whole or, between the truncation and the write, empty, and so as no test
     # running: no rename, since an mv for each of 2,000 or more events cost a busy runner a process each.
-    printf '%s %s %s %s %s\n' "$count" "${last:-$since}" "$oldest_start" "$n" "$oldest" >"$state"
+    printf '%s %s %s %s %s\n%s' "$count" "${last:-$since}" "$oldest_start" "$n" "$oldest" "$open" >"$state"
   }
   # The host's numbers for a test's line, read at most once a second, for the same reason.
   local host_text="" host_at=-1
@@ -952,9 +976,10 @@ test_heartbeat() {
       log "$kind tests: none finished for $((SECONDS - last)) s$running ($count finished, $((SECONDS - since)) s into the $kind tests; $(host_now))"
       said=$SECONDS
     fi
-    # Only while no other test finishes either: the unit tests run one at a time (the scheme's test targets aren't
-    # parallel), so a test still "running" while others end is one whose end line the reader missed, not a hung one.
-    # It is named once, and the run's time limit still holds.
+    # Only while no other test finishes either. The reader's start time isn't the test's: Swift Testing runs a bundle's
+    # tests side by side, and on run 4 a 1 ms test's start line came about 9 minutes before its end line, while others
+    # finished (PILLAR-339). So a test still "running" while others end is named once and doesn't stop the run; a hung
+    # one stops them finishing too, and the run's time limit still holds. A stop names every test still open.
     if [ "$kind" = unit ] && [ -z "$over" ] && [ "$UNIT_ALLOWANCE" -gt 0 ] && [ -n "$oldest" ] \
         && [ $((SECONDS - oldest_start)) -ge "$UNIT_ALLOWANCE" ] && [ $((SECONDS - last)) -lt "$UNIT_ALLOWANCE" ]; then
       [ "$missed" = "$oldest_start $oldest" ] || log "unit tests: $oldest has run $((SECONDS - oldest_start)) s, past the allowance, while others finished: its end line may have been missed"
@@ -963,8 +988,11 @@ test_heartbeat() {
         && [ $((SECONDS - oldest_start)) -ge "$UNIT_ALLOWANCE" ]; then
       over=1
       echo "$oldest" >"$OVER_ALLOWANCE"
-      echo "the unit test $oldest ran over its allowance of $UNIT_ALLOWANCE s (PILLAR_UNIT_TEST_ALLOWANCE), so the unit tests were stopped" >"$STOP_REASON"
+      local open_text=""
+      [ "$nrunning" -le 1 ] || open_text=", with $nrunning open: $(open_tests "$state")"
+      echo "the unit test $oldest ran over its allowance of $UNIT_ALLOWANCE s (PILLAR_UNIT_TEST_ALLOWANCE)$open_text, so the unit tests were stopped" >"$STOP_REASON"
       log "unit test over its allowance: $oldest has run $((SECONDS - oldest_start)) s, over the $UNIT_ALLOWANCE s of PILLAR_UNIT_TEST_ALLOWANCE; stopping the unit tests ($count finished; $(host_now); busiest: $(busiest 5))"
+      [ -z "$open_text" ] || log "unit tests open at the stop, oldest start line first: $(open_tests "$state")"
       # The sample first, while the app still does what held the test; then the app, which xcodebuild waits on, and
       # xcodebuild's pipeline, killed if it hasn't ended PILLAR_TEST_STOP_GRACE s after SIGTERM.
       sample_app

@@ -1,4 +1,7 @@
 import Bugger
+import PillarAuth
+import PillarAvatars
+import PillarContacts
 import SwiftUI
 
 /// A minimal settings screen: whether Google and the mail service have the sign-in, the offer to show contacts' photos,

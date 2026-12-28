@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Fails when the app's build or its tests gave a warning (decision 0065). scripts/test-ios runs it after the tests,
-# so a run with warnings tests everything first and then fails with one list of what to fix.
+# Fails when the app's build or its tests gave a warning (decision 0065). scripts/test-ios and scripts/test-mac run it
+# after the tests, so a run with warnings tests everything first and then fails with one list of what to fix.
 #
-# Usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--tests-log FILE]... [--touched FILE]
+# Usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--tests-log FILE]... [--app-tests-log FILE]... [--touched FILE]
 #
 #   --log FILE        xcodebuild's own output (not xcbeautify's), or swift build's without colours, as
 #                     scripts/test-modules makes it. Every warning in it at a file in this repo counts,
@@ -18,6 +18,8 @@
 #   --tests-log FILE  The output of tests that scripts/test-modules ran with Xcode's runtime checkers. Every runtime
 #                     warning in it counts, as in a bundle, but for the one report decision 0140 allows, which is
 #                     counted in a line of its own. One that doesn't exist is skipped too.
+#   --app-tests-log FILE  The same for the Mac app's own tests, which scripts/test-mac runs that way. Decision 0140's
+#                     report is allowed in the modules' tests only, so here it counts like any other.
 #   --touched FILE    Where to write the repo's files and folders (an asset catalog) that had a compiler warning,
 #                     one path per line. An incremental build compiles only what changed and doesn't repeat the
 #                     warnings of what it doesn't, so scripts/test-ios touches what is listed here, and each file
@@ -32,14 +34,16 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 LOGS=()
 RESULTS=()
 TESTS_LOGS=()
+APP_TESTS_LOGS=()
 TOUCHED=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --log) [ $# -ge 2 ] || { echo "check-ios-warnings: --log needs a file" >&2; exit 2; }; LOGS+=("$2"); shift 2 ;;
     --results) [ $# -ge 2 ] || { echo "check-ios-warnings: --results needs a bundle" >&2; exit 2; }; RESULTS+=("$2"); shift 2 ;;
     --tests-log) [ $# -ge 2 ] || { echo "check-ios-warnings: --tests-log needs a file" >&2; exit 2; }; TESTS_LOGS+=("$2"); shift 2 ;;
+    --app-tests-log) [ $# -ge 2 ] || { echo "check-ios-warnings: --app-tests-log needs a file" >&2; exit 2; }; APP_TESTS_LOGS+=("$2"); shift 2 ;;
     --touched) [ $# -ge 2 ] || { echo "check-ios-warnings: --touched needs a file" >&2; exit 2; }; TOUCHED=$2; shift 2 ;;
-    *) echo "usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--tests-log FILE]... [--touched FILE]" >&2; exit 2 ;;
+    *) echo "usage: scripts/check-ios-warnings [--log FILE]... [--results BUNDLE]... [--tests-log FILE]... [--app-tests-log FILE]... [--touched FILE]" >&2; exit 2 ;;
   esac
 done
 
@@ -97,14 +101,22 @@ done
 ALLOWED="Thread Performance Checker: Thread running at User-initiated quality-of-service class waiting on a thread"
 ALLOWED+=" without a QoS class specified (base priority 0). Investigate ways to avoid priority inversions"
 allowed=0
-for file in ${TESTS_LOGS[@]+"${TESTS_LOGS[@]}"}; do
-  [ -f "$file" ] || { log "no tests' output at $file, so it is skipped"; continue; }
-  allowed=$((allowed + $(grep -acxF "$ALLOWED" "$file" || true)))
-  runtime+=$({ LC_ALL=C grep -avxF "$ALLOWED" "$file" || true; } | LC_ALL=C sed -nE \
+# The runtime warnings in a tests' output, on stdin.
+runtime_warnings() {
+  LC_ALL=C sed -nE \
     -e 's/^.*((Thread Performance|Main Thread) Checker: .*)$/\1/p' \
     -e 's/^.*subsystem:"com\.apple\.runtime-issues"(,category:"([^"]*)")?[^}]*\}[[:space:]]*/\2: /p' \
     -e '/OSLOG [^{]* L [^{]*\{[^}]*,subsystem:/!s/^.*OSLOG [^{]* L [^{]*\{[^}]*\}?[[:space:]]*/a log line with no subsystem: /p' \
-    -e 's/^[^ ]* (.* recorded a warning.*)$/\1/p')$'\n'
+    -e 's/^[^ ]* (.* recorded a warning.*)$/\1/p'
+}
+for file in ${TESTS_LOGS[@]+"${TESTS_LOGS[@]}"}; do
+  [ -f "$file" ] || { log "no tests' output at $file, so it is skipped"; continue; }
+  allowed=$((allowed + $(grep -acxF "$ALLOWED" "$file" || true)))
+  runtime+=$({ LC_ALL=C grep -avxF "$ALLOWED" "$file" || true; } | runtime_warnings)$'\n'
+done
+for file in ${APP_TESTS_LOGS[@]+"${APP_TESTS_LOGS[@]}"}; do
+  [ -f "$file" ] || { log "no tests' output at $file, so it is skipped"; continue; }
+  runtime+=$(runtime_warnings <"$file")$'\n'
 done
 runtime=$(printf '%s' "$runtime" | sed '/^$/d' | sort -u)
 

@@ -1,12 +1,13 @@
 name: CI
 
-# Builds, tests and checks the service and the iOS app on every pull request into main and every push to main.
+# Builds, tests and checks the service, the iPhone app and the Mac app on every pull request into main and every push
+# to main.
 # Each job calls a script in scripts/, the same one agents run locally, so a job and a local run do the same thing.
 # AGENTS.md says when this file may be edited.
 #
 # One job, `changes`, works out what the change touches, on Linux, and every other job here runs only when it selects
 # the job's target (decision 0092). scripts/ci-changed maps the changed paths to targets (decision 0038); the API
-# contract, api/openapi.yaml, selects both. On a pull request the change is the PR's whole diff (the merge commit CI
+# contract, api/openapi.yaml, selects them all. On a pull request the change is the PR's whole diff (the merge commit CI
 # tests against its first parent, main as it was merged into, decision 0144); on a push to main it is the pushed range.
 #
 # A job whose target isn't selected is skipped as a whole. GitHub shows it as a skipped check, which passes a required
@@ -14,8 +15,8 @@ name: CI
 # scripts/ci-changed selects every target when it can't work the change out.
 #
 # On a push to main, `changes` also finds the macOS jobs that the merged pull request's own run already passed on a
-# commit with this very tree (scripts/ci-tested, decision 0107). test-ios and dead-code-ios are each skipped then:
-# the merge repeats what the pull request tested, unless main moved on in between. A failed or empty answer runs them.
+# commit with this very tree (scripts/ci-tested, decision 0107). test-ios, test-mac and dead-code-ios are each skipped
+# then: the merge repeats what the pull request tested, unless main moved on in between. A failed or empty answer runs them.
 # The repository variable CI_ALWAYS_TEST_MAIN, set to true, makes every push run them again.
 #
 # The checks that read the whole repo (scripts.yml, engineering-checks.yml) run on every change, in their own
@@ -37,8 +38,8 @@ concurrency:
 
 jobs:
   # Its outputs are 'true' or 'false' for each target, written only after scripts/ci-targets has run to the end.
-  # test-ios-tested and dead-code-ios-tested are 'true' on a push whose merged pull request already passed that job on
-  # this tree, and empty otherwise (decision 0107). ui-tests is 'false' on a push whose UI suite the TestFlight workflow
+  # test-ios-tested, test-mac-tested and dead-code-ios-tested are 'true' on a push whose merged pull request already
+  # passed that job on this tree, and empty otherwise (decision 0107). ui-tests is 'false' on a push whose UI suite the TestFlight workflow
   # runs, or that doesn't select the app, and empty otherwise (decision 0144).
   changes:
     runs-on: ubuntu-24.04
@@ -50,7 +51,9 @@ jobs:
     outputs:
       service: ${{ steps.targets.outputs.service }}
       ios: ${{ steps.targets.outputs.ios }}
+      mac: ${{ steps.targets.outputs.mac }}
       test-ios-tested: ${{ steps.tested.outputs.test-ios }}
+      test-mac-tested: ${{ steps.tested.outputs.test-mac }}
       dead-code-ios-tested: ${{ steps.tested.outputs.dead-code-ios }}
       ui-tests: ${{ steps.ui.outputs.ui-tests }}
     steps:
@@ -84,7 +87,7 @@ jobs:
           # scripts/ci-tested names a job only when it is sure, and nothing when it can't tell. If it fails, no
           # output is written either, so the jobs run.
           tested=$(scripts/ci-tested "$BASE" "$GITHUB_SHA") || tested=""
-          for job in test-ios dead-code-ios; do
+          for job in test-ios test-mac dead-code-ios; do
             if grep -qx "$job" <<<"$tested"; then echo "$job=true" | tee -a "$GITHUB_OUTPUT"; fi
           done
       # Pushes only, with main's copy: whether the TestFlight workflow runs the UI suite for this push, so ui-tests
@@ -161,7 +164,7 @@ jobs:
           push: false
           build-args: VERSION=sha-${{ github.sha }}
 
-  # Where test-ios and ui-tests run: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
+  # Where test-ios, test-mac and ui-tests run: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
   runner:
     uses: ./.github/workflows/mac-runner.yml
     permissions:
@@ -239,12 +242,62 @@ jobs:
             !ios/build/LaunchCheck/DerivedData/Logs
             !ios/build/LaunchCheck/DerivedData/Index.noindex
 
-  # Fails on dead code in the app (decision 0046), with the command agents run locally. It runs for the changes
-  # test-ios runs for, and always on GitHub's xcode-27 runner, never the Mac Studio (decision 0107): it needs no
-  # simulator, and on the Studio it waited for one of the two CI slots behind test-ios jobs, and took one from them.
+  # The Mac app (decision 0128): the modules' tests, the Mac app's own and a launch of its Release build, all on the Mac
+  # itself, with no simulator. It needs what test-ios needs, runs where it runs, and skips as it does, for its own target.
+  test-mac:
+    needs: [ changes, runner ]
+    if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && (needs.changes.outputs.mac == 'false' || needs.changes.outputs.test-mac-tested == 'true')) }}
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    # scripts/test-mac took 3 minutes on the Mac Studio's own desktop with nothing built; the slot has fewer cores.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
+      - name: Select Xcode
+        if: needs.runner.outputs.studio != 'true'
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
+          xcodebuild -version
+      # As in test-ios: with the Studio's own caches the job uses nothing of GitHub's (decision 0141).
+      - name: Look for the Studio's caches
+        id: studio-caches
+        run: echo "found=$([ -n "${CI_COMPILATION_CACHE:-}" ] && echo true || echo false)" >>"$GITHUB_OUTPUT"
+      # Otherwise GitHub's, as test-ios uses it but with a key and a folder of its own: the DerivedData folder
+      # scripts/test-mac builds Debug and Release into, with the Swift packages' clones and checkouts.
+      - name: Restore the build cache
+        id: build-cache
+        if: steps.studio-caches.outputs.found != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: test-mac-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
+          restore-keys: |
+            test-mac-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-
+          path: |
+            ios/build/Mac/DerivedData
+            !ios/build/Mac/DerivedData/Logs
+            !ios/build/Mac/DerivedData/Index.noindex
+      - name: Build and test
+        run: scripts/test-mac
+      - name: Save the build cache
+        if: steps.studio-caches.outputs.found != 'true' && steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
+          path: |
+            ios/build/Mac/DerivedData
+            !ios/build/Mac/DerivedData/Logs
+            !ios/build/Mac/DerivedData/Index.noindex
+
+  # Fails on dead code in either app or their modules (decision 0046), with the command agents run locally. It scans both
+  # apps in one pass, since a module both use can only be judged with both in view (decision 0128), so it runs for the
+  # changes test-ios or test-mac runs for, and always on GitHub's xcode-27 runner, never the Mac Studio (decision 0107):
+  # it needs no simulator, and on the Studio it waited for one of the two CI slots behind test-ios jobs, and took one
+  # from them.
   dead-code-ios:
     needs: changes
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.ios == 'false' || needs.changes.outputs.dead-code-ios-tested == 'true')) }}
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && ((needs.changes.outputs.ios == 'false' && needs.changes.outputs.mac == 'false') || needs.changes.outputs.dead-code-ios-tested == 'true')) }}
     runs-on: xcode-27
     # It took 5 to 7 minutes on this runner in mid-December 2026 (decision 0107).
     timeout-minutes: 30
@@ -258,7 +311,7 @@ jobs:
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
       # On CI the script fetches its pinned Periphery and XcodeGen into ios/build/ and checks each SHA-256; nothing
-      # is installed on the runner. It builds Release for the index store and scans that.
+      # is installed on the runner. It builds both apps' Release for the index store and scans that.
       - name: Check for dead code
         run: scripts/dead-code ios
 
