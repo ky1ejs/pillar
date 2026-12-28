@@ -134,6 +134,7 @@ scripts/test-check-lfs|
 scripts/check-readme-screenshots|
 scripts/test-check-readme-screenshots|
 scripts/readme-screenshots|
+scripts/make-mac-icon|
 scripts/testflight|
 scripts/engineering/check-lfs.sh|
 scripts/engineering/check-actions-pinned.sh|

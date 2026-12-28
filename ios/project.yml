@@ -201,6 +201,48 @@ targets:
       - package: GRDB
         product: GRDB-dynamic
         embed: true
+    # actool puts only sizes up to 256 px @2x in AppIcon.icns when the deployment target is macOS 27, and the larger ones
+    # in Assets.car alone. App Store Connect is reported to want the 512 pt @2x image in the ICNS (ITMS-90236), so this
+    # makes the ICNS again from the catalogue's PNGs, with all of them, over actool's. It runs after the resources are
+    # copied and before the app is signed (decision 0160).
+    postBuildScripts:
+      - name: Make AppIcon.icns with the 1024 px image
+        inputFiles:
+          - $(SRCROOT)/PillarMac/Assets.xcassets/AppIcon.appiconset/icon_16.png
+          - $(SRCROOT)/PillarMac/Assets.xcassets/AppIcon.appiconset/icon_32.png
+          - $(SRCROOT)/PillarMac/Assets.xcassets/AppIcon.appiconset/icon_64.png
+          - $(SRCROOT)/PillarMac/Assets.xcassets/AppIcon.appiconset/icon_128.png
+          - $(SRCROOT)/PillarMac/Assets.xcassets/AppIcon.appiconset/icon_256.png
+          - $(SRCROOT)/PillarMac/Assets.xcassets/AppIcon.appiconset/icon_512.png
+          - $(SRCROOT)/PillarMac/Assets.xcassets/AppIcon.appiconset/icon_1024.png
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AppIcon.icns
+          # The sandbox lets a script write only what it declares, so each file of the .iconset is declared.
+          - $(DERIVED_FILE_DIR)/AppIcon.iconset/icon_16x16.png
+          - $(DERIVED_FILE_DIR)/AppIcon.iconset/icon_16x16@2x.png
+          - $(DERIVED_FILE_DIR)/AppIcon.iconset/icon_32x32.png
+          - $(DERIVED_FILE_DIR)/AppIcon.iconset/icon_32x32@2x.png
+          - $(DERIVED_FILE_DIR)/AppIcon.iconset/icon_128x128.png
+          - $(DERIVED_FILE_DIR)/AppIcon.iconset/icon_128x128@2x.png
+          - $(DERIVED_FILE_DIR)/AppIcon.iconset/icon_256x256.png
+          - $(DERIVED_FILE_DIR)/AppIcon.iconset/icon_256x256@2x.png
+          - $(DERIVED_FILE_DIR)/AppIcon.iconset/icon_512x512.png
+          - $(DERIVED_FILE_DIR)/AppIcon.iconset/icon_512x512@2x.png
+        script: |
+          set -euo pipefail
+          from="$SRCROOT/PillarMac/Assets.xcassets/AppIcon.appiconset"
+          iconset="$DERIVED_FILE_DIR/AppIcon.iconset"
+          cp "$from/icon_16.png" "$iconset/icon_16x16.png"
+          cp "$from/icon_32.png" "$iconset/icon_16x16@2x.png"
+          cp "$from/icon_32.png" "$iconset/icon_32x32.png"
+          cp "$from/icon_64.png" "$iconset/icon_32x32@2x.png"
+          cp "$from/icon_128.png" "$iconset/icon_128x128.png"
+          cp "$from/icon_256.png" "$iconset/icon_128x128@2x.png"
+          cp "$from/icon_256.png" "$iconset/icon_256x256.png"
+          cp "$from/icon_512.png" "$iconset/icon_256x256@2x.png"
+          cp "$from/icon_512.png" "$iconset/icon_512x512.png"
+          cp "$from/icon_1024.png" "$iconset/icon_512x512@2x.png"
+          iconutil -c icns -o "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/AppIcon.icns" "$iconset"
     # The same four settings as the iPhone app, from the same Config/Pillar.local.xcconfig.
     configFiles:
       Debug: Config/PillarMac.xcconfig
@@ -219,6 +261,9 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_PREVIEWS: YES
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        # The icon: AppIcon.appiconset, made by scripts/make-mac-icon (decision 0160). The build puts AppIcon.icns in the app and
+        # names it in Info.plist; App Store Connect refuses a Mac package without one (ITMS-90236).
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # App Sandbox and outgoing network, nothing else (decision 0125). TestFlight requires the sandbox.
         CODE_SIGN_ENTITLEMENTS: PillarMac/PillarMac.entitlements
         # Ad hoc, so a build needs no identity. The hardened runtime loads only libraries signed by the app's own team, and
