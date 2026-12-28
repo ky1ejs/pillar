@@ -1,20 +1,20 @@
 import Foundation
 import Synchronization
 
-enum RemoteImagePart: Sendable {
+public enum RemoteImagePart: Sendable {
     case response(mimeType: String, expectedLength: Int)
     case data(Data)
 }
 
 /// Fetches one remote image the mail's check approved (FR-25, decision 0069). Tests serve bytes through it.
-protocol RemoteImageFetching: Sendable {
+public protocol RemoteImageFetching: Sendable {
     /// Delivers accepted headers and chunks while fetching. Returns the whole image only on completion.
     func image(at url: URL, trackers: TrackerHosts,
                receive: @MainActor @Sendable (RemoteImagePart) throws -> Void) async throws -> (data: Data, mimeType: String)
 }
 
 /// Where `RemoteImageFetcher` gets its answers: `URLSession` in the app, served bytes in tests.
-protocol RemoteImageTransport: Sendable {
+public protocol RemoteImageTransport: Sendable {
     /// The answer to `request`, and its body. A redirect is followed only to a URL `RemoteImages.allows`, or handed
     /// back as the answer by a transport that follows none. An answer with a `Content-Encoding` is refused before any
     /// of its body is unpacked, and the body ends with `RemoteImageFetcher.Failure.tooLarge` once it passes the
@@ -28,16 +28,16 @@ protocol RemoteImageTransport: Sendable {
 /// URL at an unlisted host, so a tracker host is refused here as well as by the check. Only an image type is
 /// taken, sent as it is with no `Content-Encoding`, and no more than `byteLimit` bytes of it, within
 /// `timeLimit` seconds, so no mail can fill the app's memory or hold a fetch open.
-struct RemoteImageFetcher: RemoteImageFetching {
-    static let shared = RemoteImageFetcher(transport: SessionTransport())
+public struct RemoteImageFetcher: RemoteImageFetching {
+    public static let shared = RemoteImageFetcher(transport: SessionTransport())
 
     /// The most bytes one image may have: 10 MB, far above any real mail image (decision 0069).
-    static let byteLimit = 10 * 1024 * 1024
+    package static let byteLimit = 10 * 1024 * 1024
 
     /// The longest one fetch may take, start to end, however steadily its host sends (decision 0069).
-    static let timeLimit: TimeInterval = 30
+    package static let timeLimit: TimeInterval = 30
 
-    enum Failure: Error, Equatable {
+    package enum Failure: Error, Equatable {
         /// Not https, or at a tracker host.
         case refused
         /// The server did not answer with a complete representation.
@@ -63,7 +63,7 @@ struct RemoteImageFetcher: RemoteImageFetching {
     static let userAgent = "Mozilla/5.0"
 
     /// The session's settings: nothing stored or sent from a store, and no cache.
-    static func configuration(timeLimit: TimeInterval = timeLimit) -> URLSessionConfiguration {
+    package static func configuration(timeLimit: TimeInterval = timeLimit) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
@@ -78,8 +78,15 @@ struct RemoteImageFetcher: RemoteImageFetching {
 
     let transport: any RemoteImageTransport
 
+    init(transport: SessionTransport) { self.transport = transport }
+
+    #if DEBUG
+    /// Tests, the app's of its mail web view among them.
+    public init(transport: any RemoteImageTransport) { self.transport = transport }
+    #endif
+
     /// The request for `url`: no cookies, the generic agent, images only, sent as they are.
-    static func request(for url: URL, timeLimit: TimeInterval = timeLimit) -> URLRequest {
+    package static func request(for url: URL, timeLimit: TimeInterval = timeLimit) -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
                                  timeoutInterval: timeLimit)
         request.httpShouldHandleCookies = false
@@ -89,7 +96,7 @@ struct RemoteImageFetcher: RemoteImageFetching {
         return request
     }
 
-    func image(at url: URL, trackers: TrackerHosts,
+    public func image(at url: URL, trackers: TrackerHosts,
                receive: @MainActor @Sendable (RemoteImagePart) throws -> Void = { _ in }) async throws
         -> (data: Data, mimeType: String) {
         guard RemoteImages.allows(url, trackers: trackers) else { throw Failure.refused }
@@ -125,19 +132,19 @@ struct RemoteImageFetcher: RemoteImageFetching {
     /// is unpacked, and refuses one with a `Content-Encoding`; it counts the body as it arrives and cancels the task
     /// once it passes `byteLimit`, so no more than that is ever held. The domain icons' requests use it with limits of
     /// their own, and follow redirects themselves (decision 0106).
-    struct SessionTransport: RemoteImageTransport {
+    package struct SessionTransport: RemoteImageTransport {
         private let session: URLSession
         private let byteLimit: Int
         private let followsRedirects: Bool
 
-        init(configuration: URLSessionConfiguration = RemoteImageFetcher.configuration(),
-             byteLimit: Int = RemoteImageFetcher.byteLimit, followsRedirects: Bool = true) {
+        package init(configuration: URLSessionConfiguration = RemoteImageFetcher.configuration(),
+                     byteLimit: Int = RemoteImageFetcher.byteLimit, followsRedirects: Bool = true) {
             session = URLSession(configuration: configuration)
             self.byteLimit = byteLimit
             self.followsRedirects = followsRedirects
         }
 
-        func open(_ request: URLRequest, trackers: TrackerHosts) async throws
+        package func open(_ request: URLRequest, trackers: TrackerHosts) async throws
             -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
             let (body, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
             let task = session.dataTask(with: request)

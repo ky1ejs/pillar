@@ -7,7 +7,7 @@ import Synchronization
 
 /// Where Contacts access stands, for compose's suggestions (PILLAR-207, decision 0105) and contact photos (decision
 /// 0108). Restricted access, which a device policy sets, counts as denied: neither can be asked again from the app.
-enum ContactsAccess: Sendable, Equatable {
+public enum ContactsAccess: Sendable, Equatable {
     /// Never asked: compose offers a "Suggest from Contacts" row and Settings a "Show contact photos" row, and only a
     /// tap on one of them asks.
     case notAsked
@@ -17,7 +17,7 @@ enum ContactsAccess: Sendable, Equatable {
     case denied
 
     /// Whether contacts can be read: fully or for a limited set.
-    var canRead: Bool { self == .allowed || self == .limited }
+    public var canRead: Bool { self == .allowed || self == .limited }
 }
 
 /// The phone's Contacts, as compose's suggestions and the avatars use them: the access state, a request for access, the
@@ -25,7 +25,7 @@ enum ContactsAccess: Sendable, Equatable {
 /// phone only, at lookup time. Nothing read here is written anywhere until Kyle picks an address, and only photos are
 /// kept, in memory (`ContactPhotos`). The app's launch picks the live type or, in Debug builds' fake-data mode and in
 /// every test, `FakeContacts` (`AppEnvironment.makeMail`).
-protocol ContactsProviding: Sendable {
+public protocol ContactsProviding: Sendable {
     var access: ContactsAccess { get }
     /// Shows the system prompt when access was never asked, and answers the access that follows.
     func requestAccess() async -> ContactsAccess
@@ -44,8 +44,8 @@ protocol ContactsProviding: Sendable {
 /// the name; text of several words matches a name with a word starting with each; text with an `@` matches the
 /// address only. Words split on anything but letters and digits, and match ignoring diacritics, as the name index's
 /// tokenizer does.
-enum ContactMatch {
-    static func matches(_ text: String, name: String, address: String) -> Bool {
+public enum ContactMatch {
+    public static func matches(_ text: String, name: String, address: String) -> Bool {
         let typed = fold(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !typed.isEmpty else { return false }
         let address = address.lowercased()
@@ -65,6 +65,9 @@ enum ContactMatch {
         text.unicodeScalars.split { !CharacterSet.alphanumerics.contains($0) }.map(String.init)
     }
 }
+
+/// The phone's own Contacts, for the app to use outside its fake-data mode.
+public func liveContacts() -> any ContactsProviding { LiveContacts() }
 
 /// The phone's own Contacts, through the system's contact store. Fetches only the name and email keys, and for a photo
 /// only the thumbnail's.
@@ -152,19 +155,23 @@ struct LiveContacts: ContactsProviding {
 /// simulator's real Contacts. `--pillar-fake-contacts=<mode>` picks the fake-data mode's: `not-asked` (the default;
 /// the prompt allows), `not-asked-denies` (the prompt denies), `not-asked-company` (the prompt
 /// allows, and the fake newsletter's sender is a contact with a photo), `allowed`, `limited` or `denied`.
-final class FakeContacts: ContactsProviding {
+public final class FakeContacts: ContactsProviding {
     static let argument = "--pillar-fake-contacts="
 
-    struct Person: Sendable {
+    public struct Person: Sendable {
         var name: String
         var addresses: [String]
-        /// The name of a drawn picture in `Avatars/FakePhotos/`; nil for a contact with no photo.
+        /// The name of a drawn picture in `FakeContactPhotos`; nil for a contact with no photo.
         var photo: String?
+
+        public init(name: String, addresses: [String], photo: String? = nil) {
+            (self.name, self.addresses, self.photo) = (name, addresses, photo)
+        }
     }
 
     /// Maya Chen is also in the fake Gmail's `recipients` mail, so an address in both shows once. Bruno Quill and Ada
     /// Fernsby write its lunch thread, he with a photo and she with none.
-    static let people = [
+    public static let people = [
         Person(name: "Maya Chen", addresses: ["maya@example.com"], photo: "contact-photo-maya"),
         Person(name: "Maya Okafor", addresses: ["maya.okafor@example.com"]),
         Person(name: "Mayra Lindqvist", addresses: ["mayra@example.com", "mayra.lindqvist@work.example.com"]),
@@ -190,16 +197,19 @@ final class FakeContacts: ContactsProviding {
     ///   - access: where access stands to begin with.
     ///   - answer: what the prompt answers when access was never asked.
     ///   - delay: how long each read takes, for a slow Contacts.
-    init(access: ContactsAccess = .notAsked, answer: ContactsAccess = .allowed, people: [Person] = FakeContacts.people,
-         delay: Duration? = nil) {
+    public init(
+        access: ContactsAccess = .notAsked, answer: ContactsAccess = .allowed, people: [Person] = FakeContacts.people,
+        delay: Duration? = nil
+    ) {
         state = Mutex(State(access: access, people: people))
         self.answer = answer
         self.delay = delay
     }
 
     /// The fake-data mode's Contacts, from the launch arguments.
-    @MainActor convenience init(arguments: [String]) {
-        switch AppEnvironment.value(of: Self.argument, in: arguments) {
+    public convenience init(arguments: [String]) {
+        let mode = arguments.last { $0.hasPrefix(Self.argument) }?.dropFirst(Self.argument.count)
+        switch mode {
         case "not-asked-denies": self.init(answer: .denied)
         case "not-asked-company":
             self.init(people: Self.people + [
@@ -212,22 +222,22 @@ final class FakeContacts: ContactsProviding {
         }
     }
 
-    var access: ContactsAccess { state.withLock { $0.access } }
+    public var access: ContactsAccess { state.withLock { $0.access } }
     /// How many times the prompt was shown.
-    var requests: Int { state.withLock { $0.requests } }
+    public var requests: Int { state.withLock { $0.requests } }
     /// How many reads found access to read with.
-    var reads: Int { state.withLock { $0.reads } }
+    public var reads: Int { state.withLock { $0.reads } }
     /// The addresses whose photo was read with access, in order.
-    var photoReads: [String] { state.withLock { $0.photoReads } }
+    public var photoReads: [String] { state.withLock { $0.photoReads } }
 
     /// Changes access as iOS Settings does, which tells the app nothing.
-    func setAccess(_ access: ContactsAccess) {
+    public func setAccess(_ access: ContactsAccess) {
         state.withLock { $0.access = access }
     }
 
     /// Changes the contacts and says so, as iOS does; or doesn't say so, as when Kyle changes which contacts Pillar may
     /// see in iOS Settings.
-    func change(to people: [Person], notifying: Bool = true) {
+    public func change(to people: [Person], notifying: Bool = true) {
         let watchers = state.withLock { state in
             state.people = people
             return notifying ? state.watchers : []
@@ -235,7 +245,7 @@ final class FakeContacts: ContactsProviding {
         for watcher in watchers { watcher.yield() }
     }
 
-    func requestAccess() async -> ContactsAccess {
+    public func requestAccess() async -> ContactsAccess {
         state.withLock { state in
             if state.access == .notAsked {
                 state.requests += 1
@@ -245,7 +255,7 @@ final class FakeContacts: ContactsProviding {
         }
     }
 
-    func people(matching text: String) async -> [RecipientSuggestion] {
+    public func people(matching text: String) async -> [RecipientSuggestion] {
         guard state.withLock({ state in
             guard state.access.canRead else { return false }
             state.reads += 1
@@ -258,7 +268,7 @@ final class FakeContacts: ContactsProviding {
         }
     }
 
-    func photo(for address: String) async -> Data? {
+    public func photo(for address: String) async -> Data? {
         let name: String? = state.withLock { state in
             guard state.access.canRead else { return nil }
             state.photoReads.append(address)
@@ -267,10 +277,10 @@ final class FakeContacts: ContactsProviding {
                 .compactMap(\.photo).first
         }
         if let delay { try? await Task.sleep(for: delay) }
-        return name.flatMap { Bundle.main.url(forResource: $0, withExtension: "png") }.flatMap { try? Data(contentsOf: $0) }
+        return name.flatMap { FakeContactPhotos.files[$0] }
     }
 
-    func changes() -> AsyncStream<Void> {
+    public func changes() -> AsyncStream<Void> {
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         state.withLock { $0.watchers.append(continuation) }
         return stream

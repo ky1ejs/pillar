@@ -1,4 +1,6 @@
 import Foundation
+import PillarAvatars
+import PillarContacts
 import PillarStore
 import PillarSync
 import UIKit
@@ -120,7 +122,7 @@ enum AppEnvironment {
             storeURL: try? MailStore.defaultURL(), client: GmailClient(tokens: session), accountID: accountID,
             draftURL: try? DraftStore.defaultURL(),
             snoozeService: snoozeService.map { HTTPMailServiceClient(baseURL: $0.serviceBaseURL) },
-            contacts: LiveContacts(), iconFetcher: .live)
+            contacts: liveContacts(), iconFetcher: .live)
     }
 
     /// The mail service the app registers its push token with: the real one for a configured build, a fake on fakes,

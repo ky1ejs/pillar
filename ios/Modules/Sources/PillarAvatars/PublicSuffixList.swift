@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PillarSync
 
 /// Tells a company's main domain from a suffix that unrelated owners share, such as `co.uk` or `github.io` (decision
 /// 0109). The app's rules are `PublicSuffixList.dat` beside this file: the Public Suffix List as publicsuffix.org serves
@@ -10,9 +11,11 @@ struct PublicSuffixList: Sendable {
     /// app reads no other copy than this one.
     private static let digest = "1e517643606d13f3eff2f0b10e76e2617a257784f0737cd1e75e11134b6b52c7"
 
+    static var file: URL? { Bundle.module.url(forResource: "PublicSuffixList", withExtension: "dat") }
+
     /// The list the app ships, read the first time it is used, which takes a moment: use it off the main thread. Nil if
     /// the file is missing or damaged. No domain then has a main domain, so none is asked for an icon.
-    static let bundled = Bundle.main.url(forResource: "PublicSuffixList", withExtension: "dat")
+    static let bundled = file
         .flatMap { try? Data(contentsOf: $0) }.flatMap(PublicSuffixList.init(file:))
 
     /// The rules, in ASCII form: whole suffixes; the parents of `*.` rules, whose every child is a suffix; and the names

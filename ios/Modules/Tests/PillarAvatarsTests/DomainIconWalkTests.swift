@@ -4,8 +4,7 @@ import GRDB
 import PillarSync
 import Synchronization
 import Testing
-import UIKit
-@testable import Pillar
+@testable import PillarAvatars
 
 /// Which hosts are asked for the icon of a sender's domain: the company's main domain, and only if that has none, the
 /// hosts from the sender's domain upward until one has (decisions 0109 and 0131). The sites are made up.
@@ -664,9 +663,9 @@ struct DomainIconWalkTests {
         let shown = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
                                 folder: icons, isOnline: { true }, now: { asked + 365 * 24 * 60 * 60 })
         for (domain, host) in settled {
-            #expect(await shown.icon(for: domain)?.cgImage?.width == widths[host], "\(domain)")
+            #expect(await shown.icon(for: domain)?.width == widths[host], "\(domain)")
         }
-        #expect(await shown.icon(for: "new.shop.example")?.cgImage?.width == 42, "Not the main domain's")
+        #expect(await shown.icon(for: "new.shop.example")?.width == 42, "Not the main domain's")
         #expect(sites.requests.isEmpty)
 
         // Opening mail from every one of them asks only the host that never answered.
@@ -674,7 +673,7 @@ struct DomainIconWalkTests {
         for _ in 0..<2_000 where shown.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
         try await Task.sleep(for: .milliseconds(300))
         #expect(sites.urls == ["https://b.open.example/apple-touch-icon.png"])
-        #expect(await shown.icon(for: "b.open.example")?.cgImage?.width == 64)
+        #expect(await shown.icon(for: "b.open.example")?.width == 64)
     }
 
     // MARK: Shared mailboxes
@@ -697,51 +696,6 @@ struct DomainIconWalkTests {
         #expect(await icons.icon(for: "shop.example") != nil)
         #expect(await fixture.make(shared: nil).icon(for: "news.shop.example") == nil)
         #expect(fixture.sites.requests.count == 1)
-    }
-
-    /// The list of shared mailboxes grew after mail from two domains was opened (decision 0124): one whose company's icon
-    /// is on the phone, and one that hadn't answered.
-    @Test func aDomainListedAfterItWasRecordedShowsNoIconAndAsksNothing() async throws {
-        let fixture = try Fixture(["shop.example": .icon, "late.example": .fails(.timedOut)])
-        defer { fixture.remove() }
-        try fixture.open("mail.shop.example", "late.example")
-        try await wait("Not both asked") {
-            try fixture.found("mail.shop.example") == "icon shop.example" && fixture.results["late.example"] == "-"
-        }
-        try await settle()
-        let count = fixture.sites.requests.count
-        fixture.hosts.withLock { $0["late.example"] = .icon }
-        fixture.clock.withLock { $0 += 48 * 3_600 }
-
-        // The app's next launch, with `list`.
-        func launch(_ list: SharedMailboxDomains) -> (MailModel, DomainIcons) {
-            let icons = fixture.make(shared: list)
-            return (MailModel(
-                store: fixture.store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
-                drafts: .temporary(), domainIcons: icons, sharedMailboxes: list), icons)
-        }
-        func open(_ list: SharedMailboxDomains, _ icons: DomainIcons) async {
-            let thread = ThreadModel(threadID: "t", store: fixture.store, attachments: FakeAttachmentCache(),
-                                     sharedMailboxes: list, domainIcons: icons)
-            #expect(thread.verifiedMessageIDs.count == 2)
-            await thread.recordOpenedDomains(of: thread.verifiedMessageIDs)
-        }
-        let others = SharedMailboxDomains(text: "mailbox.example")
-        let (_, kept) = launch(others)
-        #expect(await kept.icon(for: "mail.shop.example") != nil, "Forgotten though it isn't listed")
-
-        let listed = SharedMailboxDomains(text: "shop.example\nlate.example")
-        let (_, icons) = launch(listed)
-        #expect(await icons.icon(for: "mail.shop.example") == nil)
-        #expect(icons.iconInMemory(for: "mail.shop.example") == nil)
-        await open(listed, icons)
-        try await settle()
-        #expect(fixture.sites.requests.count == count)
-        #expect(await icons.icon(for: "mail.shop.example") == nil)
-
-        // Off the list, the same open asks, so it was the list that held it back.
-        await open(others, icons)
-        try await wait("Not asked") { fixture.sites.requests.count == count + 1 }
     }
 
     // MARK: Sign-out

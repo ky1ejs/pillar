@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Pillar
+@testable import PillarAvatars
 
 /// Which part of a domain its owner registered, by the Public Suffix List the app ships (decision 0109). The rules are
 /// the real list's; the names under them are made up.
@@ -80,8 +80,7 @@ struct PublicSuffixListTests {
     /// hidden addresses, is below a main domain that isn't shared.
     @Test func aSenderWhoseMainDomainIsASharedMailboxIsNoCompany() throws {
         let list = try #require(PublicSuffixList.bundled), shared = try #require(SharedMailboxDomains.bundled)
-        let url = try #require(Bundle.main.url(forResource: "SharedMailboxDomains", withExtension: "txt"))
-        let domains = TrackerHosts(text: try String(contentsOf: url, encoding: .utf8)).hosts
+        let domains = try SharedMailboxDomainsTests.lines
         #expect(!domains.isEmpty)
         for domain in domains {
             let main = domain == "privaterelay.appleid.com" ? "appleid.com" : domain
@@ -93,7 +92,7 @@ struct PublicSuffixListTests {
 
     private static var file: Data {
         get throws {
-            try Data(contentsOf: #require(Bundle.main.url(forResource: "PublicSuffixList", withExtension: "dat")))
+            try Data(contentsOf: #require(PublicSuffixList.file))
         }
     }
 }

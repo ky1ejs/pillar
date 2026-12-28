@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Observation
 import PillarStore
 import PillarSync
@@ -6,7 +8,7 @@ import SwiftUI
 import os
 
 /// Where a company's record of its published logo comes from (decision 0135).
-protocol CompanyLogoRecords: Sendable {
+public protocol CompanyLogoRecords: Sendable {
     /// The URL of the logo that the record of `mainDomain` names, or nil if it has no record or its record names none.
     /// Throws when that can't be told now.
     func logoURL(for mainDomain: String) async throws -> URL?
@@ -18,7 +20,7 @@ protocol CompanyLogoRecords: Sendable {
 /// domain, until a host has one (decisions 0109 and 0131). Each host is asked once, for every domain at or below it, and
 /// what it answered is kept until sign-out: the result in the store, the icon in a folder of its own.
 @Observable @MainActor
-final class DomainIcons {
+public final class DomainIcons {
     /// Changes when an icon lands on disk or all are removed, so avatars on screen look again.
     private(set) var version = 0
 
@@ -43,7 +45,15 @@ final class DomainIcons {
     /// The same for the main domains whose logo is being looked up.
     @ObservationIgnored private var logoRequests: [String: Task<Logo, any Error>] = [:]
     /// Icons read from disk already, by the sender's domain and by the host that gave them, and logos likewise.
-    @ObservationIgnored private let inMemory = NSCache<NSString, UIImage>()
+    @ObservationIgnored private let inMemory = NSCache<NSString, CGImage>()
+
+    public convenience init(
+        store: MailStore, fetcher: DomainIconFetcher, logoRecords: (any CompanyLogoRecords)? = nil, folder: URL,
+        isOnline: @escaping @Sendable () async -> Bool
+    ) {
+        self.init(store: store, fetcher: fetcher, logoRecords: logoRecords, folder: folder, sharedMailboxes: .bundled,
+                  isOnline: isOnline)
+    }
 
     init(store: MailStore, fetcher: DomainIconFetcher, logoRecords: (any CompanyLogoRecords)? = nil, folder: URL,
          sharedMailboxes: SharedMailboxDomains? = .bundled,
@@ -61,7 +71,7 @@ final class DomainIcons {
 
     /// The user has opened verified mail from `domains`, which the store has recorded: looks for the icon of each that
     /// isn't settled yet. The one thing that starts a request.
-    func opened(_ domains: Set<String>) {
+    public func opened(_ domains: Set<String>) {
         for domain in domains where walks[domain] == nil && !waiting.contains(domain) { waiting.append(domain) }
         startWaiting()
     }
@@ -244,11 +254,11 @@ final class DomainIcons {
     // MARK: Showing
 
     /// The logo if it has been read from disk already, for a view's first frame.
-    func logoInMemory(for domain: String) -> UIImage? { inMemory.object(forKey: "logo \(domain)" as NSString) }
+    func logoInMemory(for domain: String) -> CGImage? { inMemory.object(forKey: "logo \(domain)" as NSString) }
 
     /// The logo that the main domain of `domain` publishes, if the phone holds it, whether or not mail from `domain` was
     /// opened (decision 0135). Read from disk off the main thread. Nil for a shared mailbox's domain, as in `icon(for:)`.
-    func logo(for domain: String) async -> UIImage? {
+    func logo(for domain: String) async -> CGImage? {
         if let image = logoInMemory(for: domain) { return image }
         guard sharedMailboxes?.contains(domain) == false else { return nil }
         let generation = cache.generation
@@ -268,16 +278,16 @@ final class DomainIcons {
     }
 
     /// The icon if it has been read from disk already, for a view's first frame.
-    func iconInMemory(for domain: String) -> UIImage? { inMemory.object(forKey: domain as NSString) }
+    func iconInMemory(for domain: String) -> CGImage? { inMemory.object(forKey: domain as NSString) }
 
     /// The icon the walk for `domain` ended at, or else its main domain's, whether or not its own mail was opened
     /// (decision 0131). Read from disk off the main thread. Nil when the phone holds neither, and for a shared mailbox's
     /// domain, whatever the company above it has.
-    func icon(for domain: String) async -> UIImage? {
+    func icon(for domain: String) async -> CGImage? {
         if let image = iconInMemory(for: domain) { return image }
         guard sharedMailboxes?.contains(domain) == false else { return nil }
         let generation = cache.generation
-        var image: UIImage?
+        var image: CGImage?
         if let host = await iconHost(for: domain) { image = await icon(at: host, generation: generation) }
         if image == nil, let host = await mainDomainWithIcon(for: domain) {
             image = await icon(at: host, generation: generation)
@@ -296,7 +306,7 @@ final class DomainIcons {
     }
 
     /// The icon `host` gave: one image, whichever domains show it.
-    private func icon(at host: String, generation: Int) async -> UIImage? {
+    private func icon(at host: String, generation: Int) async -> CGImage? {
         let key = "host \(host)" as NSString
         if let image = inMemory.object(forKey: key) { return image }
         guard let image = await picture(in: Self.fileURL(host), generation: generation),
@@ -305,9 +315,16 @@ final class DomainIcons {
         return image
     }
 
-    private func picture(in file: URL, generation: Int) async -> UIImage? {
+    private func picture(in file: URL, generation: Int) async -> CGImage? {
         guard let file = await cache.image(at: file, generation: generation) else { return nil }
-        return await UIImage(data: file.data)?.byPreparingForDisplay()
+        return await Self.decode(file.data)
+    }
+
+    /// Off the main thread, and whole, so that drawing it decodes nothing.
+    nonisolated private static func decode(_ data: Data) async -> CGImage? {
+        CGImageSourceCreateWithData(data as CFData, nil).flatMap {
+            CGImageSourceCreateImageAtIndex($0, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        }
     }
 
     /// The URL that names a host's file in the cache. It is never requested.
@@ -326,7 +343,7 @@ final class DomainIcons {
     // MARK: Sign-out
 
     /// Stops every walk under way or waiting, and their requests.
-    func cancelRequests() {
+    public func cancelRequests() {
         waiting = []
         for walk in walks.values { walk.cancel() }
         for request in requests.values { request.cancel() }
@@ -337,7 +354,7 @@ final class DomainIcons {
     }
 
     /// With the store erased: removes every icon. A request that ends later keeps nothing.
-    func removeAll() async throws {
+    public func removeAll() async throws {
         cancelRequests()
         defer {
             // Any begun while the files went has the old generation, so it would never give its place back.
@@ -351,5 +368,5 @@ final class DomainIcons {
 
 extension EnvironmentValues {
     /// Where avatars get companies' icons. Nil shows initials for everyone.
-    @Entry var domainIcons: DomainIcons?
+    @Entry public var domainIcons: DomainIcons?
 }

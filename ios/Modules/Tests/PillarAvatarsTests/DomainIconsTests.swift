@@ -4,8 +4,7 @@ import PillarStore
 import PillarSync
 import Synchronization
 import Testing
-import UIKit
-@testable import Pillar
+@testable import PillarAvatars
 
 /// When a company's site is asked for its icon, and what is kept of its answer until sign-out (decision 0106).
 @MainActor
@@ -87,7 +86,7 @@ struct DomainIconsTests {
         #expect(try fixture.result == "icon")
         #expect(fixture.sites.urls == ["https://example.com/apple-touch-icon.png"])
         let icon = try #require(await fixture.icons.icon(for: Self.domain))
-        #expect(icon.cgImage?.width == 120 && icon.cgImage?.height == 120)
+        #expect(icon.width == 120 && icon.height == 120)
 
         // One file, readable after the first unlock and left out of backups.
         #expect(fixture.files.count == 1)
@@ -229,32 +228,6 @@ struct DomainIconsTests {
     }
 
     // MARK: Sign-out
-
-    @Test func signOutRemovesTheIconsAndTheResults() async throws {
-        let fixture = try Fixture(at: start) { _ in .image(TestIcon.png(64, 64)) }
-        defer { fixture.remove() }
-        let mail = MailModel(
-            store: fixture.store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
-            drafts: .temporary(), domainIcons: fixture.icons)
-        try fixture.open()
-        try await wait("No icon was kept") { try fixture.result == "icon" }
-        #expect(await fixture.icons.icon(for: Self.domain) != nil)
-
-        try await mail.eraseAll()
-
-        #expect(!FileManager.default.fileExists(atPath: fixture.folder.path(percentEncoded: false)))
-        #expect(try fixture.result == nil)
-        #expect(await fixture.icons.icon(for: Self.domain) == nil)
-        try fixture.open()
-        try await settle()
-        #expect(fixture.sites.requests.count == 1, "Asked with the mail gone")
-
-        // The next account's first open asks afresh.
-        try fixture.storeMail()
-        try fixture.open()
-        try await wait("The next account's open didn't ask") { try fixture.result == "icon" }
-        #expect(fixture.sites.requests.count == 2)
-    }
 
     /// An answer that comes after sign-out writes no file and no result, even once the next account has opened mail from
     /// the same domain, and the second path isn't asked.

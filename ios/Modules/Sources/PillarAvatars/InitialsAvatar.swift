@@ -47,8 +47,8 @@ struct InitialsAvatar: Equatable {
 
     // MARK: Colour
 
-    /// The initials' colour, in both appearances.
-    static let foreground = Brand.letter
+    /// The initials' colour, in both appearances: the brand's letter colour (`Brand.letter` in the app).
+    static let foreground = Color(hex: 0xF6F1E7)
 
     /// The circles' colours, the same in both appearances. `foreground` has a contrast of at least 4.5 to 1 on each,
     /// which a test checks. None is a red: in the interface, red means an error (`Theme.error`). Changing the order
@@ -74,5 +74,13 @@ struct InitialsAvatar: Equatable {
             hash = (hash ^ UInt64(byte)) &* 0x100_0000_01B3
         }
         return Int(hash % UInt64(palette.count))
+    }
+}
+
+extension Color {
+    /// An sRGB colour from a 0xRRGGBB literal.
+    init(hex: UInt32) {
+        self.init(
+            .sRGB, red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
     }
 }

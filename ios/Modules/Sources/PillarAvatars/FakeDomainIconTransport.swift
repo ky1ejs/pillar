@@ -1,33 +1,32 @@
 #if DEBUG
 import Foundation
+import PillarSync
 import Synchronization
 
-/// The fake-data mode's sites: serves the icon bundled for a made-up domain, `FakeIcons/domain-icon-<domain>.png`, and
-/// the logo of `FakeCompanyLogos`, and answers 404 to everything else. With `--pillar-fake-icons=unreachable`, every
+/// The fake-data mode's sites: serves the icon `FakeDomainIcons` has for a made-up domain, and the logo of
+/// `FakeCompanyLogos`, and answers 404 to everything else. With `--pillar-fake-icons=unreachable`, every
 /// request fails as with no network. Nothing leaves the process.
-struct FakeDomainIconTransport: RemoteImageTransport {
+public struct FakeDomainIconTransport: RemoteImageTransport {
     static let argument = "--pillar-fake-icons="
     private static let recorded = Mutex<[String]>([])
 
     /// Every URL asked for since launch, in order, answered or not.
-    static var requests: [String] { recorded.withLock { $0 } }
+    public static var requests: [String] { recorded.withLock { $0 } }
 
     private let isReachable: Bool
 
-    @MainActor init(arguments: [String]) {
-        isReachable = AppEnvironment.value(of: Self.argument, in: arguments) != "unreachable"
+    public init(arguments: [String]) {
+        isReachable = arguments.last { $0.hasPrefix(Self.argument) } != Self.argument + "unreachable"
     }
 
-    func open(_ request: URLRequest, trackers: TrackerHosts) async throws
+    public func open(_ request: URLRequest, trackers: TrackerHosts) async throws
         -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
         guard let url = request.url, let host = url.host() else { throw URLError(.badURL) }
         Self.recorded.withLock { $0.append(url.absoluteString) }
         guard isReachable else { throw URLError(.notConnectedToInternet) }
         let picture = url == FakeCompanyLogos.url ? Data(FakeCompanyLogos.file.utf8)
             : url.path() == "/apple-touch-icon.png"
-            ? Bundle.main.url(forResource: "domain-icon-\(host)", withExtension: "png")
-                .flatMap { try? Data(contentsOf: $0) }
-            : nil
+            ? FakeDomainIcons.files[host] : nil
         guard let response = HTTPURLResponse(
             url: url, statusCode: picture == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: nil)
         else { throw URLError(.badServerResponse) }
@@ -39,10 +38,12 @@ struct FakeDomainIconTransport: RemoteImageTransport {
 }
 
 /// The fake-data mode's logo records: one made-up company, `tidewell.example`, publishes a logo, on a host of its own.
-struct FakeCompanyLogos: CompanyLogoRecords {
+public struct FakeCompanyLogos: CompanyLogoRecords {
+    public init() {}
+
     static let url = URL(string: "https://files.example.com/tidewell/logo.svg")
 
-    func logoURL(for mainDomain: String) async throws -> URL? { mainDomain == "tidewell.example" ? Self.url : nil }
+    public func logoURL(for mainDomain: String) async throws -> URL? { mainDomain == "tidewell.example" ? Self.url : nil }
 
     /// Two waves under a sun, on a square of its own colour.
     static let file = """

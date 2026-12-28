@@ -1,6 +1,8 @@
 import Bugger
 import Foundation
 import Observation
+import PillarAvatars
+import PillarContacts
 import PillarStore
 import PillarSync
 import SwiftUI
@@ -472,7 +474,7 @@ private struct Capture {
 
         var rowWidths: [Double] = []
         let avatars = [Fixture.ada, Fixture.bruno].map { sender in
-            let color = InitialsAvatar(sender: sender).color.resolve(in: EnvironmentValues())
+            let color = DrawnInitials(sender: sender).color.resolve(in: EnvironmentValues())
             return [color.red, color.green, color.blue].map { Int(($0 * 255).rounded()) }
         }
         var longest = 0, halfBlackRows = 0, avatarPixels = 0, photoPixels = 0, iconPixels = 0

@@ -682,7 +682,7 @@ struct MailWebPageTests {
                 if status == 200 {
                     #expect(task.error as? URLError == URLError(.networkConnectionLost))
                 } else {
-                    #expect(task.error as? RemoteImageFetcher.Failure == .status(status))
+                    #expect(task.error.map { "\($0)" } == "status(\(status))")
                     #expect(task.response == nil)
                     #expect(task.data.isEmpty)
                 }

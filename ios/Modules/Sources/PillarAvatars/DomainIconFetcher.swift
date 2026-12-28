@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import PillarSync
 import UniformTypeIdentifiers
 
 /// Asks a company's own site for its icon (decision 0106): two well-known paths at one host, never a page.
@@ -8,7 +9,7 @@ import UniformTypeIdentifiers
 /// app, and a fake in tests and the fake-data mode.
 ///
 /// It also fetches the logo file a company's record names (decision 0135), with the same requests and redirect rule.
-struct DomainIconFetcher: Sendable {
+public struct DomainIconFetcher: Sendable {
     /// The longest one request may take, start to end.
     static let timeLimit: TimeInterval = 10
     /// The most bytes read of one answer.
@@ -20,7 +21,7 @@ struct DomainIconFetcher: Sendable {
     private static let paths = ["/apple-touch-icon.png", "/favicon.ico"]
 
     /// The app's own, which hands redirects back for `redirect(_:from:mainDomain:)` to judge.
-    static let live = DomainIconFetcher(
+    public static let live = DomainIconFetcher(
         transport: sessionTransport(byteLimit: byteLimit),
         logoTransport: sessionTransport(byteLimit: CompanyLogoFile.byteLimit))
 
@@ -48,6 +49,13 @@ struct DomainIconFetcher: Sendable {
         self.trackers = trackers
         self.suffixes = suffixes
     }
+
+    #if DEBUG
+    /// For the fake-data mode and the app's tests: asks over `transport`, with the lists the app ships.
+    public init(transport: any RemoteImageTransport) {
+        self.init(transport: transport, logoTransport: nil)
+    }
+    #endif
 
     /// The network or the site failed, so the host hasn't answered yet.
     enum NoAnswer: Error {

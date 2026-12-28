@@ -10,7 +10,7 @@
 #   alive): put `// periphery:ignore - <the reason>` on the line above it. Nothing else is silenced.
 
 project: Pillar.xcodeproj
-# The scheme whose targets ship: the app, and the modules it links, PillarStore and PillarSync.
+# The scheme whose targets ship: the app, and the modules it links.
 schemes:
   - Pillar
 # scripts/dead-code builds Release first and passes the index store.
@@ -19,7 +19,7 @@ skip_build: true
 exclude_tests: true
 # One finding a line, as file:line:column: warning: text. scripts/dead-code reads that shape.
 format: xcode
-# Not set: retain_public. PillarStore and PillarSync are imported only by the app and each other, all in this
+# Not set: retain_public. The modules are imported only by the app and each other, all in this
 # scan, so a public declaration nothing here uses is dead like any other.
 
 # Code nobody deletes from by hand: the mail service's client, which scripts/generate-api writes (decision 0040).

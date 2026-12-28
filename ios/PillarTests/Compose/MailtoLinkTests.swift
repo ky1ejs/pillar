@@ -1,4 +1,5 @@
 import Foundation
+import PillarContacts
 import PillarStore
 import PillarSync
 import Testing

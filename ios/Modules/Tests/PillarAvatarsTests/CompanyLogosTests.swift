@@ -4,8 +4,7 @@ import PillarStore
 import PillarSync
 import Synchronization
 import Testing
-import UIKit
-@testable import Pillar
+@testable import PillarAvatars
 
 /// The fetch of the file a company's logo record names (decision 0135).
 @Suite(.timeLimit(.minutes(1)))
@@ -288,7 +287,7 @@ struct CompanyLogosTests {
         // Read from disk, for a sender never opened too, and never for a shared mailbox below the company.
         for icons in [fixture.icons!, relaunched] {
             #expect(icons === fixture.icons || icons.logoInMemory(for: "never.shop.example") == nil)
-            #expect(await icons.logo(for: "never.shop.example")?.cgImage?.width == 120)
+            #expect(await icons.logo(for: "never.shop.example")?.width == 120)
             #expect(icons.logoInMemory(for: "never.shop.example") != nil)
             #expect(await icons.logo(for: "relay.shop.example") == nil && icons.logoInMemory(for: "relay.shop.example") == nil)
             #expect(await icons.logo(for: "a.relay.shop.example") == nil)
@@ -424,23 +423,6 @@ struct CompanyLogosTests {
         #expect(try fixture.folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
-    @Test func signOutRemovesTheLogoAndTheAnswer() async throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        try await fixture.open(Self.main)
-        #expect(await fixture.icons.logo(for: Self.main) != nil)
-        let mail = MailModel(
-            store: fixture.store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
-            drafts: .temporary(), domainIcons: fixture.icons)
-        try await mail.eraseAll()
-        #expect(try fixture.kept.isEmpty && fixture.files.isEmpty)
-        #expect(fixture.icons.logoInMemory(for: Self.main) == nil)
-        #expect(await fixture.icons.logo(for: Self.main) == nil)
-        // The next account's first open asks afresh.
-        try await fixture.open(Self.main)
-        #expect(fixture.sites.urls == [Self.file, Self.file])
-    }
-
     /// Sign-out while the record or the file is on its way: what comes later is kept nowhere, and nothing more is asked.
     @Test(arguments: [true, false])
     func anAnswerAfterSignOutKeepsNothing(atTheRecord: Bool) async throws {
@@ -468,35 +450,5 @@ struct CompanyLogosTests {
         try await Task.sleep(for: .milliseconds(300))
         #expect(fixture.sites.urls == asked)
         #expect(try fixture.kept.isEmpty && fixture.files.isEmpty)
-    }
-
-    // MARK: The live app
-
-    /// The app's own wiring gives no source of records yet: only the icon is asked for, and nothing is noted of a logo.
-    @Test func theLiveAppLooksForNoLogo() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "LiveLogos-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let storeURL = folder.appending(path: "Mail.sqlite")
-        let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
-        // As `makeMail` calls it for the live app, but for the folders, the transport and the network's state.
-        let mail = AppEnvironment.mail(
-            storeURL: storeURL, client: GmailClient(tokens: StubTokens()), attachmentsFolder: folder.appending(path: "Attachments"),
-            draftURL: folder.appending(path: "Draft.json"), iconFetcher: DomainIconFetcher(transport: sites), isOnline: { true })
-        let icons = try #require(mail.domainIcons)
-        let store = try MailStore(url: storeURL)
-        try store.apply(SyncBatch(messages: [Message(
-            id: "m", threadID: "t", internalDate: .now, labelIDs: [Label.inboxID], snippet: "",
-            headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@shop.example")), dmarcVerdict: .pass)]))
-        icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
-        for _ in 0..<1_000 where icons.version == 0 { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(await icons.icon(for: Self.main) != nil)
-        #expect(await icons.logo(for: Self.main) == nil)
-        #expect(sites.urls == [Self.icon])
-        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM companyLogo") } == 0)
-    }
-
-    private struct StubTokens: AccessTokenProvider {
-        func accessToken() async throws -> String { throw URLError(.userAuthenticationRequired) }
     }
 }

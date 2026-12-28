@@ -1,8 +1,7 @@
 import PillarStore
 import SwiftUI
 import Testing
-import UIKit
-@testable import Pillar
+@testable import PillarAvatars
 
 @MainActor
 struct InitialsAvatarTests {
@@ -44,27 +43,24 @@ struct InitialsAvatarTests {
         #expect(InitialsAvatar(sender: EmailAddress(address: address.uppercased())).colorIndex == index)
     }
 
-    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
-    func theInitialsAreReadableOnEveryColour(style: UIUserInterfaceStyle) throws {
+    @Test(arguments: [ColorScheme.light, .dark])
+    func theInitialsAreReadableOnEveryColour(scheme: ColorScheme) {
         #expect(InitialsAvatar.palette.count >= 8)
         #expect(Set(InitialsAvatar.palette).count == InitialsAvatar.palette.count)
-        let text = try luminance(InitialsAvatar.foreground, style)
+        let text = luminance(InitialsAvatar.foreground, scheme)
         for (index, color) in InitialsAvatar.palette.enumerated() {
-            let circle = try luminance(color, style)
+            let circle = luminance(color, scheme)
             let contrast = (max(text, circle) + 0.05) / (min(text, circle) + 0.05)
             #expect(contrast >= 4.5, "Colour \(index) has a contrast of \(contrast)")
         }
     }
 
     /// WCAG's relative luminance.
-    private func luminance(_ color: Color, _ style: UIUserInterfaceStyle) throws -> Double {
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        let resolved = UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
-        try #require(resolved.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
-        #expect(alpha == 1)
-        func linear(_ value: CGFloat) -> Double {
-            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    private func luminance(_ color: Color, _ scheme: ColorScheme) -> Double {
+        var environment = EnvironmentValues()
+        environment.colorScheme = scheme
+        let resolved = color.resolve(in: environment)
+        #expect(resolved.opacity == 1)
+        return 0.2126 * Double(resolved.linearRed) + 0.7152 * Double(resolved.linearGreen) + 0.0722 * Double(resolved.linearBlue)
     }
 }

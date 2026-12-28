@@ -1,8 +1,8 @@
+import CoreGraphics
 import Foundation
 import Testing
-import UIKit
 import zlib
-@testable import Pillar
+@testable import PillarAvatars
 
 /// What of a site's icon file reaches the system's image reader (decision 0106). The files are written here byte by
 /// byte, since no encoder writes most of them.
@@ -73,7 +73,7 @@ struct DomainIconFileTests {
 
     /// The colour of the middle of `icon`, as red, green, blue and alpha.
     private static func colour(_ icon: Data?) throws -> [UInt8] {
-        let image = try #require(icon.flatMap(UIImage.init(data:))?.cgImage)
+        let image = try #require(icon.flatMap(TestImage.read))
         var pixel = [UInt8](repeating: 0, count: 4)
         let context = try #require(CGContext(
             data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,

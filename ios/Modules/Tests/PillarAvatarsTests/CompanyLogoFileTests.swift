@@ -2,22 +2,7 @@ import CoreGraphics
 import Foundation
 import Synchronization
 import Testing
-import UIKit
-@testable import Pillar
-
-/// Made-up logo files.
-enum TestLogo {
-    static let color = UIColor(red: 0, green: 0.8, blue: 0.2, alpha: 1)
-
-    /// A file with `body` in a drawing of 100 by 100 units, `root` among the root's attributes.
-    static func file(_ body: String, viewBox: String? = "0 0 100 100", root: String = "") -> Data {
-        let box = viewBox.map { " viewBox=\"\($0)\"" } ?? ""
-        return Data("<svg xmlns=\"http://www.w3.org/2000/svg\"\(box) \(root)>\(body)</svg>".utf8)
-    }
-
-    /// One colour all over.
-    static let square = file("<rect width=\"100\" height=\"100\" fill=\"#00cc33\"/>")
-}
+@testable import PillarAvatars
 
 /// What the logo reader takes, what it refuses, and what a hostile file can cost (decision 0135).
 @Suite(.timeLimit(.minutes(1)))

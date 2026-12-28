@@ -1,4 +1,5 @@
 import GRDB
+import PillarAvatars
 import PillarStore
 import SwiftUI
 import UIKit
