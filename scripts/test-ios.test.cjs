@@ -1,5 +1,5 @@
 // Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the simulator boots after the
-// build, beside the modules' tests on 6 cores or more and after them on fewer, the boot is awaited before any test,
+// builds, beside the modules' tests once their build has ended on 6 cores or more and after them on fewer, the boot is awaited before any test,
 // each mode builds from its own scheme, unit tests run once, only the UI test target is retried,
 // neither test run collects diagnostics, the UI tests run on clones of the simulator only when asked,
 // the launch check's Release build starts in the background before the Debug build, what --no-ui and --ui-only
@@ -78,6 +78,15 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}
     fs.mkdirSync(path.dirname(standIn), { recursive: true });
     fs.writeFileSync(standIn, `#!/bin/bash\necho "${name} $*" >> "${calls}"\n`, { mode: 0o755 });
   }
+  // The modules' tests: as the real script does, they create their tests' log once their build has passed, which is
+  // where a boot beside them starts (decision 0153). They then wait up to 3 s for that boot, so a boot that starts
+  // only after them is recorded after them.
+  fs.writeFileSync(path.join(dir, 'root', 'scripts', 'test-modules'), `#!/bin/bash
+echo "modules built" >> "${calls}"
+mkdir -p "${path.join(dir, 'root', 'ios', 'build')}" && : > "${path.join(dir, 'root', 'ios', 'build', 'modules-tests.log')}"
+for _ in $(seq 30); do grep -q '^xcrun simctl bootstatus' "${calls}" && break; sleep 0.1; done
+echo "test-modules $*" >> "${calls}"
+`, { mode: 0o755 });
   const write = (name, body) => fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   write('xcodegen', 'echo 2.44.1');
   // The machine's cores, as macOS's sysctl gives them: 8 unless the test says otherwise. The host sampler's other
@@ -138,7 +147,7 @@ test('on fewer than 6 cores, builds and runs the modules\' tests before booting 
   }
 });
 
-test('on 6 cores or more, boots the simulator in the background once the build has ended, before the modules\' tests, and waits for it before any test', () => {
+test('on 6 cores or more, boots the simulator in the background once the modules\' build has ended, beside their tests, and waits for it before any test', () => {
   for (const options of [{ cores: 6 }, { cores: 3, env: { PILLAR_BOOT_BESIDE_MODULES: '1' } }]) {
     const { result, log } = run(0, false, false, options);
     assert.strictEqual(result.status, 0, result.stderr);
@@ -148,12 +157,15 @@ test('on 6 cores or more, boots the simulator in the background once the build h
     assert.strictEqual(log.filter((l) => l.startsWith('xcrun simctl bootstatus')).length, 1, log.join('\n'));
     // Never beside the tests' build: on the Mac Studio that slowed it from 61 s to 163 s (job 161444265555).
     assert.ok(build >= 0 && build < boot && log.indexOf('booted') < firstTest, log.join('\n'));
-    // Started after the build ended and before the modules' tests: the script says so in that order.
+    // Nor beside the modules' build: on the Mac Studio that slowed it from about 36 s to 163 s (job 161500459593).
+    // Started once it has ended, and before their tests.
+    const modulesBuilt = log.indexOf('modules built');
+    const modules = log.findIndex((l) => l.startsWith('test-modules'));
+    assert.ok(modulesBuilt >= 0 && modulesBuilt < boot && boot < modules, log.join('\n'));
     const built = result.stderr.indexOf('test-ios: built for testing in');
     const booting = result.stderr.indexOf('test-ios: booting "');
-    const modules = result.stderr.indexOf('test-ios: the modules\' tests, on this Mac');
-    assert.ok(built >= 0 && built < booting && booting < modules, result.stderr);
-    assert.ok(result.stderr.includes('in the background, beside the modules\' tests'), result.stderr);
+    assert.ok(built >= 0 && built < booting, result.stderr);
+    assert.ok(result.stderr.includes('in the background, beside the modules\' tests, once their build has ended'), result.stderr);
     assert.ok(/test-ios: waited \d+ s for the boot/.test(result.stderr), result.stderr);
   }
 });

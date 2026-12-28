@@ -43,7 +43,7 @@
 #                          simulator itself is shut down while they run and booted again for the launch check.
 #                          Leave it at 1 on CI's VM and on the mac studio's host: neither has the memory and cores
 #                          for more, and on the host the clones slow every other session and CI (decision 0101).
-#   PILLAR_BOOT_BESIDE_MODULES  1 boots the simulator once the tests' build has ended, beside the modules' tests, 0
+#   PILLAR_BOOT_BESIDE_MODULES  1 boots the simulator once the modules' build has ended, beside their tests, 0
 #                          after the modules' tests, alone. Unset, it is 1 on a machine of 6 cores or more and 0 on
 #                          fewer (decision 0153).
 #   PILLAR_UI_QUIET_SECONDS
@@ -58,8 +58,8 @@
 # Tests: the tests are built first, from the mode's scheme (Pillar, Pillar-NoUI or Pillar-UIOnly, so a mode builds no
 # test bundle it doesn't run), then the modules' tests are built and run on the Mac, then the app's tests run once the
 # simulator has finished booting (simctl bootstatus). On a machine of 6 cores or more the simulator boots in the
-# background once the tests' build has ended, beside the modules' tests; on fewer it boots after the modules' tests,
-# alone. It never boots beside the tests' build, which a booted simulator slows (decision 0153).
+# background once the modules' build has ended, beside their tests; on fewer it boots after the modules' tests, alone.
+# It never boots beside the tests' build or the modules' build, which a booting simulator slows (decision 0153).
 # Unit tests run once; UI tests (PillarUITests) get one retry, and run on clones of the simulator if
 # PILLAR_UI_TEST_WORKERS is above 1. Neither waits to collect diagnostics after a failed test. Each UI test has a time
 # limit of 600 s (XCTest's -test-timeouts-enabled, decision 0143): a test that goes over fails with XCTest's message
@@ -139,9 +139,10 @@ case "$UI_WORKERS" in
 esac
 
 # Where the simulator boots (decision 0153). Never beside the tests' build: on the Mac Studio's VM, job 161444265555
-# booted it there, and the build for testing took 163 s with every cacheable task a cache hit, against 61 s alone. On
-# 6 cores or more, as that VM has, it boots in the background once the build has ended, beside the modules' tests,
-# and the hosted tests wait for it only if it hasn't finished. On fewer, as on GitHub's 3-core runner, it boots alone
+# booted it there, and the build for testing took 163 s with every cacheable task a cache hit, against 61 s alone; nor
+# beside the modules' build, which job 161500459593 slowed from about 36 s to 163 s. On 6 cores or more, as that VM
+# has, it boots in the background once the modules' build has ended, beside their tests, which build nothing, and
+# the hosted tests wait for it only if it hasn't finished. On fewer, as on GitHub's 3-core runner, it boots alone
 # after the modules' tests, as before: there a booted simulator kept the cores busy for minutes, and the same build
 # took 213 s before the boot and 733 s after it (PILLAR-111), so the modules' build beside it would slow as much.
 CORES=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)
@@ -546,12 +547,18 @@ run_tests() {
   # this subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it too; failed modules' tests stop it below.
   # Stopping simctl may leave the boot going in CoreSimulator: the EXIT trap shuts down and deletes a
   # simulator this run made, and one it didn't make is left as a finished run leaves it, booted.
-  local boot_pid="" boot_start=$SECONDS
+  # With a second argument, a file, the boot waits in the background until that file exists, then starts.
+  local boot_pid=""
   start_boot() {
-    log "booting \"$SIM_NAME\" ($SIM_UDID) in the background${1:+, $1}"
-    boot_start=$SECONDS
+    local when=$1 after=${2:-}
+    [ -n "$after" ] || log "booting \"$SIM_NAME\" ($SIM_UDID) in the background${when:+, $when}"
     (
-      boot_status=0
+      if [ -n "$after" ]; then
+        until [ -e "$after" ]; do sleep 0.5; done
+        echo >&2
+        log "booting \"$SIM_NAME\" ($SIM_UDID) in the background, $when"
+      fi
+      boot_start=$SECONDS boot_status=0
       xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null || boot_status=$?
       # On a line of its own: the modules' tests' output, beside it, may be part way through one.
       echo >&2
@@ -593,11 +600,14 @@ run_tests() {
     return "$build_status"
   fi
   log "built for testing in $((SECONDS - start)) s"
-  # On 6 cores or more the boot starts now, beside the modules' tests and what is left of the Release build, and has
-  # the modules' tests' time to finish and settle before the hosted tests (decision 0153). In --ui-only no modules'
-  # tests run, so the UI tests wait for all of it.
+  # On 6 cores or more the boot waits now, in the background, for the modules' build to end, and then runs beside
+  # their tests, which build nothing (decision 0153). Started with their build, on job 161500459593, it slowed that
+  # build from about 36 s to 163 s. scripts/test-modules creates its tests' log, MODULES_TESTS_LOG (removed above),
+  # once its build has passed and before its first test, so the file's appearing is the signal, and neither that
+  # script nor its call changes. A failed build creates none, and the run stops the waiting boot below. In --ui-only
+  # no modules' tests run, so the UI tests wait for all of the boot.
   if [ "$BOOT_BESIDE_MODULES" = 1 ] && [ "$MODE" != ui-only ]; then
-    start_boot "beside the modules' tests"
+    start_boot "beside the modules' tests, once their build has ended" "$MODULES_TESTS_LOG"
   fi
   cp "$BUILD/xcodebuild.log" "$BUILD_LOG"
   if [ -n "${CI_COMPILATION_CACHE:-}" ]; then
@@ -618,7 +628,7 @@ run_tests() {
 
   # The modules' tests, on this Mac with no simulator (decision 0126). They are unit tests, so they run once and a
   # failure stops the run. On fewer than 6 cores they run before the boot, which would slow their build as it does the
-  # one above; on more, beside the boot (decision 0153). Exit 3 means they passed but the build or a test gave
+  # one above; on more, their tests run beside the boot, which starts once their build has ended (decision 0153). Exit 3 means they passed but the build or a test gave
   # warnings: the check at the end of the run reads both logs and fails on them.
   if [ "$MODE" != ui-only ]; then
     log "the modules' tests, on this Mac (scripts/test-modules)"
@@ -630,6 +640,9 @@ run_tests() {
       stop_release
       return "$modules_status"
     fi
+    # They passed, so their tests' log exists; should a later scripts/test-modules stop writing it, a boot waiting
+    # for it starts now rather than never.
+    [ -e "$MODULES_TESTS_LOG" ] || : >"$MODULES_TESTS_LOG"
   fi
 
   await_boot
