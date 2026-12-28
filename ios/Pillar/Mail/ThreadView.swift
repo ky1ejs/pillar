@@ -30,6 +30,12 @@ struct ThreadTriageActions: Equatable, Sendable {
         try await mail.syncer.trash(threadID: threadID, accountID: accountID, visibleMessageIDs: visibleMessageIDs)
         await mail.search.refreshAfterTrash(threadID: threadID)
     }
+
+    @MainActor func markRead(_ threadID: String, messageIDs: Set<String>) async throws {
+        guard auth.mailAccountID == accountID else { throw CancellationError() }
+        try await mail.syncer.markRead(threadID: threadID, accountID: accountID, messageIDs: messageIDs)
+        mail.search.markRead(threadID: threadID)
+    }
 }
 
 extension EnvironmentValues {
@@ -64,6 +70,12 @@ struct ThreadView: View {
     /// The messages open in front of the user that Gmail verified: none while the app isn't in use, when a push can
     /// sync mail nobody has seen into the thread left on screen.
     private var openedMessageIDs: [String] { scenePhase == .active ? model.verifiedMessageIDs : [] }
+
+    /// The unread messages open in front of the user: none while the app isn't in use, as above, or while the account
+    /// that would mark them read is still being restored.
+    private var unreadOnScreen: Set<String> {
+        scenePhase == .active && triage != nil ? model.unreadMessageIDs : []
+    }
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -158,6 +170,12 @@ struct ThreadView: View {
         // An open is what puts a company's domain on the list of opened ones (decision 0099), and nothing else is. It
         // runs again when a message or its verdict arrives while the thread is up.
         .task(id: openedMessageIDs) { await model.recordOpenedDomains(of: openedMessageIDs) }
+        // Opening a thread marks it read, and so does each message that arrives while it is up (decision 0163). In a
+        // task of its own, so leaving the thread at once doesn't cancel it.
+        .onChange(of: unreadOnScreen, initial: true) { _, unread in
+            guard let triage, !unread.isEmpty else { return }
+            Task { await model.markRead(unread) { try await triage.markRead(model.threadID, messageIDs: $0) } }
+        }
         .sheet(item: $snoozePicker, onDismiss: { snoozePickerCoversMail = false }) { request in
             SnoozeTimePicker(returnAt: request.returnAt) { returnAt in
                 guard let triage else { throw CancellationError() }

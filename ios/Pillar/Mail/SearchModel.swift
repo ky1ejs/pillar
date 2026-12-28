@@ -208,6 +208,17 @@ final class SearchModel {
         await running?.value
     }
 
+    /// Shows the thread's row as read once an open has marked it. The search isn't run again: with All Mail on that
+    /// would ask Gmail again and drop the pages loaded so far.
+    func markRead(threadID: String) {
+        for index in storedResults.indices where storedResults[index].id == threadID {
+            storedResults[index].isUnread = false
+        }
+        for index in gmailResults.threads.indices where gmailResults.threads[index].id == threadID {
+            gmailResults.threads[index].isUnread = false
+        }
+    }
+
     /// The field gained or lost focus. Losing it with nothing typed ends the session.
     func setEditing(_ editing: Bool) {
         isEditing = editing

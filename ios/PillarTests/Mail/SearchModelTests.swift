@@ -370,6 +370,30 @@ struct SearchModelTests {
             isUnread: false)
     }
 
+    /// Decision 0163: opening a result shows its row as read, in the stored rows and in Gmail's, with no new search.
+    @Test func anOpenedResultShowsAsReadWithoutSearchingAgain() async throws {
+        let gmail = HeldGmail()
+        var stored = Self.gmailRow("t-stored", minutes: 50)
+        var found = Self.gmailRow("t-found", minutes: 40)
+        var other = Self.gmailRow("t-other", minutes: 30)
+        stored.isUnread = true
+        found.isUnread = true
+        other.isUnread = true
+        let rows = [stored]
+        let search = SearchModel(searcher: StoredMailSearch(read: { _, _ in rows }), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "tulip"
+        await waitUntil { gmail.count == 1 }
+        gmail.answer(0, [found, other])
+        await waitUntil { search.gmailState == .answered && search.results.count == 3 }
+
+        search.markRead(threadID: "t-stored")
+        search.markRead(threadID: "t-found")
+        #expect(search.results.filter(\.isUnread).map(\.id) == ["t-other"])
+        #expect(search.gmailState == .answered)
+        #expect(gmail.count == 1)
+    }
+
     /// FR-29: with All Mail on, the stored results show at once, with the quiet mark while Gmail is asked; Gmail's
     /// threads are merged in when they come, each thread once (the stored row wins), newest first.
     @Test func allMailShowsStoredResultsFirstAndMergesGmailsIn() async throws {

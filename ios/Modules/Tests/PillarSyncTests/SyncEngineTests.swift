@@ -528,6 +528,52 @@ struct SyncEngineTests {
         #expect(try store.archivesAwaitingReconciliation().isEmpty)
     }
 
+    /// Decision 0163: a thread read offline is read on the phone at once and in Gmail after the next replay, and a
+    /// reply that came meanwhile stays unread.
+    @Test func aThreadReadOfflineIsMarkedReadInGmailOnceBackOnline() async throws {
+        let (gmail, store, _) = setUp()
+        let clock = Mutex(Date(timeIntervalSince1970: 100))
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                archiveNow: { clock.withLock { $0 } })
+        try await engine.sync()
+        gmail.clearCalls()
+        gmail.goOffline()
+        try await engine.markRead(threadID: "t1", accountID: "fixture", messageIDs: ["m1", "m1b"])
+        await engine.waitForArchiveDelivery()
+        #expect(try store.threadRows(ids: ["t1"]).first?.isUnread == false)
+        #expect(try store.pendingArchives(accountID: "fixture").map(\.messageIDs) == [["m1"]])
+
+        gmail.add("m-new", thread: "t1", minutes: 30)
+        gmail.goOnline()
+        gmail.clearCalls()
+        clock.withLock { $0.addTimeInterval(5) }
+        try await engine.sync()
+        await engine.waitForArchiveDelivery()
+
+        try expectBatch(gmail, ids: ["m1"], adding: [], removing: [Label.unreadID])
+        #expect(gmail.labels(inThread: "t1")["m1"] == [Label.inboxID])
+        #expect(gmail.labels(inThread: "t1")["m-new"]?.contains(Label.unreadID) == true)
+        #expect(try store.threadRows(ids: ["t1"]).first?.isUnread == true)
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
+    /// A message deleted before the mark reaches Gmail (404) doesn't stop the others in its thread from being marked,
+    /// and nothing stays queued to hold up the thread's next edit.
+    @Test func aDeletedMessageDoesNotStopTheReadMark() async throws {
+        let (gmail, store, _) = setUp()
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })
+        gmail.add("m1c", thread: "t1", minutes: 3, labels: [Label.inboxID, Label.unreadID])
+        try await engine.sync()
+        gmail.fail("messages/batchModify", with: [404])
+        gmail.onCall("messages/batchModify") { gmail.delete("m1") }
+
+        try await engine.markRead(threadID: "t1", accountID: "fixture", messageIDs: ["m1", "m1c"])
+        await engine.waitForArchiveDelivery()
+
+        #expect(gmail.labels(inThread: "t1")["m1c"] == [Label.inboxID])
+        #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+    }
+
     @Test func unclaimedInverseLabelEditsCancelBeforeSync() async throws {
         let (gmail, store, _) = setUp()
         let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" })

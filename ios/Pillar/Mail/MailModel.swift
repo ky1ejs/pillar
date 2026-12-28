@@ -19,6 +19,7 @@ protocol MailSyncing: Sendable {
     func trash(threadID: String, accountID: String, visibleMessageIDs: Set<String>?) async throws
     func setSnooze(threadID: String, accountID: String, returnAt: Date?) async throws
     func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) async throws
+    func markRead(threadID: String, accountID: String, messageIDs: Set<String>) async throws
 }
 
 #if DEBUG
@@ -40,6 +41,10 @@ extension MailSyncing {
     }
 
     func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) async throws {
+        throw CancellationError()
+    }
+
+    func markRead(threadID: String, accountID: String, messageIDs: Set<String>) async throws {
         throw CancellationError()
     }
 }
@@ -462,6 +467,8 @@ final class ThreadModel {
     @ObservationIgnored private let sharedMailboxes: SharedMailboxDomains?
     @ObservationIgnored private let domainIcons: DomainIcons?
     @ObservationIgnored private var fetched = false
+    /// The messages marked read since the thread opened.
+    @ObservationIgnored private var markedRead: Set<String> = []
 
     /// - Parameters:
     ///   - fetcher: given for a thread opened from search results, which `fetchIfOutOfInbox()` fetches.
@@ -538,6 +545,26 @@ final class ThreadModel {
         } catch {
             Logger(subsystem: "dev.kylejs.pillar", category: "mail")
                 .notice("verdict fetch failed: \(MailModel.diagnostic(for: error), privacy: .public)")
+        }
+    }
+
+    /// The shown messages to mark read: those unread, but for any marked since the thread opened. One of those that is
+    /// unread again was made so in another client, which this open must not undo.
+    var unreadMessageIDs: Set<String> {
+        Set(messages.filter { $0.message.labelIDs.contains(Label.unreadID) }.map(\.id)).subtracting(markedRead)
+    }
+
+    /// Marks `messageIDs`, which the thread view has on screen, as read with `mark` (decision 0163). A failure shows
+    /// nothing: they stay unread, and are tried again when the app is next in use on this thread or it is next opened.
+    func markRead(_ messageIDs: Set<String>, using mark: (Set<String>) async throws -> Void) async {
+        guard !messageIDs.isEmpty else { return }
+        markedRead.formUnion(messageIDs)
+        do {
+            try await mark(messageIDs)
+        } catch {
+            markedRead.subtract(messageIDs)
+            Logger(subsystem: "dev.kylejs.pillar", category: "mail")
+                .error("couldn't mark a thread read: \(MailModel.diagnostic(for: error), privacy: .public)")
         }
     }
 
