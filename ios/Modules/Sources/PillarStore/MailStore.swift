@@ -234,8 +234,10 @@ public final class MailStore: Sendable {
     /// gives.
     public func fillRecipientIndex() async throws {
         try await Task.detached(priority: .userInitiated) { [self] in
-            // The ranking of the rows stored before it (decision 0103) first, in one transaction.
-            try await writer.write { db in try RecipientIndex.rebuildRankingIfOwed(db) }
+            // The ranking of the rows stored before it (decision 0103) first, a batch per transaction (decision 0148).
+            while try await !writer.write({ db in
+                try RecipientIndex.rebuildNextRankingBatch(limit: Self.recipientRankingBatchSize, db)
+            }) {}
             while try await !writer.write({ db in
                 try RecipientIndex.fillNextBatch(limit: Self.recipientFillBatchSize, db)
             }) {}
@@ -245,6 +247,9 @@ public final class MailStore: Sendable {
     /// Messages per batch of `fillRecipientIndex`. At about 5 µs an address row on the mac studio's simulator and six
     /// addresses a message, a batch holds the writer for about 15 ms there.
     static let recipientFillBatchSize = 500
+
+    /// Rows per batch of the ranking's rebuild in `fillRecipientIndex` (`RecipientIndex.rebuildNextRankingBatch`).
+    static let recipientRankingBatchSize = 5_000
 
     /// The next batch of stored messages that `SyncEngine.redecodeStoredText` owes a fetch (decision 0064): up to
     /// `limit` ids of messages migration v8 listed whose parts no sync has stored since, whatever their labels.

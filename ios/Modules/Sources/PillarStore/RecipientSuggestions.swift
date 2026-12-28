@@ -23,8 +23,9 @@ public struct RecipientSuggestion: Sendable, Hashable {
 /// people with one name and two addresses are two results.
 ///
 /// Results are ranked by who was emailed (PILLAR-206, decision 0103). An address the account emailed, in the To or
-/// Cc of a message with Gmail's `SENT` label or from a sendable address (the primary address or an accepted alias,
-/// `MailStore.fetchSendableAddresses`'s rule, compared without case), comes before every address it never emailed.
+/// Cc of a message without Gmail's `DRAFT` label that has the `SENT` label or is from a sendable address (the primary
+/// address or an accepted alias, `MailStore.fetchSendableAddresses`'s rule, compared without case), comes before
+/// every address it never emailed (`RecipientIndex.sendSQL` is the rule).
 /// Among emailed addresses, more sent messages rank higher, and for equal counts the newer send. Among the rest, the
 /// newer stored mail naming the address in any role ranks higher. Ties left after that go by address, so the order is
 /// the same on every call for the same store. The counts come from the ranking's one row per address, which
