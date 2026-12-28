@@ -255,6 +255,69 @@ struct SenderDomainTests {
         #expect(!plan.contains { $0.contains("SCAN") && $0 != "SCAN sendAs" && $0 != "SCAN avatar" }, "plan: \(plan)")
     }
 
+    /// The check of one message runs before each request: it reads that message's thread only.
+    @Test func theCheckOfOneSenderScansNeitherThreadsNorMessages() throws {
+        let store = try MailStore.inMemory()
+        let plan = try store.reader.read { db in
+            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + InboxThread.inboxSenderSQL, arguments: ["m1", "pass"])
+                .map { $0["detail"] as String }
+        }
+        #expect(plan.contains { $0.contains("SEARCH shown USING INDEX") && $0.hasSuffix("(threadId=?)") }, "plan: \(plan)")
+        #expect(!plan.contains { $0.contains("SCAN") && !$0.hasPrefix("SCAN sendAs") }, "plan: \(plan)")
+    }
+
+    /// A main domain is looked up for inbox mail once a day and three times in all. Sign-out forgets the count.
+    @Test func aMainDomainIsLookedUpThreeTimesForTheInbox() async throws {
+        try await atStorePriority { [self] in
+            let store = try MailStore.inMemory(), host = "example.com"
+            let start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
+            func claim(_ date: Date, _ id: String = "m1") throws -> Bool {
+                try store.claimInboxLookup(host, forInboxMessage: id, at: date)
+            }
+            func waits(_ date: Date) async throws -> Bool {
+                try await store.unsettledMainDomains([host], forLogos: true, at: date).isEmpty
+            }
+            try store.apply(SyncBatch(messages: [message("m1")]))
+            #expect(try !claim(start), "The account's own addresses aren't known yet")
+            try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
+            #expect(try !claim(start, "other"), "No such mail")
+            #expect(try await !waits(start))
+            #expect(try claim(start))
+            #expect(try !claim(start + day - 1))
+            #expect(try await waits(start + day - 1))
+            #expect(try await !waits(start + day))
+            #expect(try claim(start + day))
+            #expect(try claim(start + 2 * day))
+            #expect(try !claim(start + 3 * day))
+            #expect(try !claim(start + 365 * day))
+            #expect(try await waits(start + 365 * day))
+
+            try store.eraseAll()
+            try store.apply(SyncBatch(messages: [message("m1")]))
+            try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
+            #expect(try claim(start))
+        }
+    }
+
+    /// Mail opened from the company, at its main domain or below it, lets a lookup go on once the message that led to it is
+    /// archived. Mail from a domain whose name only ends the same doesn't.
+    @Test(arguments: [
+        ("news@example.com", true), ("news@a.mail.example.com", true), ("news@notexample.com", false),
+    ])
+    func anOpenLetsALookupGoOn(sender: String, goesOn: Bool) throws {
+        let store = try MailStore.inMemory()
+        try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
+        try store.apply(SyncBatch(messages: [message("m1")]))
+        #expect(try store.mayGoOnAsking("example.com", forInboxMessage: "m1"))
+        try store.apply(SyncBatch(messages: [message("m1", labels: [])]))
+        #expect(try !store.mayGoOnAsking("example.com", forInboxMessage: "m1"))
+        var other = Fixtures.message("m2", thread: "t2", minutes: 1, from: EmailAddress(address: sender))
+        other.dmarcVerdict = .pass
+        try store.apply(SyncBatch(messages: [other]))
+        try store.recordOpenedDomains(messageIDs: ["m2"], at: Fixtures.start) { _ in false }
+        #expect(try store.mayGoOnAsking("example.com", forInboxMessage: "m1") == goesOn)
+    }
+
     /// Inbox mail claims its main domain with nothing opened, once a day until it answers. Mail that didn't pass, was
     /// archived or went with a sign-out claims nothing.
     @Test func onlyVerifiedInboxMailClaimsItsMainDomain() throws {
@@ -264,6 +327,7 @@ struct SenderDomainTests {
             ["\(try store.claimIconHost(host, forInboxMessage: id, at: date))",
              "\(try store.claimLogo(mainDomain: host, forInboxMessage: id, at: date))"]
         }
+        try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
         let refused = ["refused", "refused"], claimed = ["claimed", "claimed"]
         #expect(try claims("m1", start) == refused, "No such mail")
         try store.apply(SyncBatch(messages: [message("m1", verdict: .notPass)]))
@@ -288,6 +352,8 @@ struct SenderDomainTests {
         try await atStorePriority { [self] in
             let store = try MailStore.inMemory(isUnavailableFallback: true)
             try store.apply(SyncBatch(messages: [message("m1")]))
+            try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
+            #expect(try !store.claimInboxLookup("example.com", forInboxMessage: "m1", at: Fixtures.start))
             #expect(try store.claimIconHost("example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
             #expect(try store.claimLogo(mainDomain: "example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
             #expect(try await store.unsettledMainDomains(["example.com"], forLogos: true, at: Fixtures.start).isEmpty)
@@ -298,6 +364,7 @@ struct SenderDomainTests {
     @Test func aMainDomainIsSettledByALogoOrBothAnswers() async throws {
         try await atStorePriority { [self] in
             let store = try MailStore.inMemory(), start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
+            try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
             try store.apply(SyncBatch(messages: [message("m1")]))
             func ask(_ host: String, icon: DomainIconResult?) throws {
                 #expect(try store.claimIconHost(host, forInboxMessage: "m1", at: start) == .claimed)

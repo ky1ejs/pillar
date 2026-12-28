@@ -199,6 +199,17 @@ extension InboxThread: FetchableRecord {
         ORDER BY avatar.lastMessageDate DESC, avatar.threadId DESC
         """
 
+    /// Finds a message by its id if `inboxSendersSQL` would give it now, with the verdict bound second, and the account's own
+    /// addresses are stored.
+    static let inboxSenderSQL = """
+        SELECT 1 FROM \(Schema.Table.message) m JOIN thread ON thread.id = m.threadId
+        WHERE m.id = ? AND m.dmarcVerdict = ? AND thread.isInInbox = 1
+          AND EXISTS (SELECT 1 FROM \(Schema.Table.sendAs)
+                      WHERE isPrimary = 1 OR verificationStatus = '\(SendAsAddress.acceptedStatus)')
+          AND (SELECT \(avatarKeySQL) \(avatarMessagesSQL(thread: "thread")))
+            = printf('1%020d%s', m.internalDate, m.id)
+        """
+
     /// What `avatarSenderSQL` joined: an empty sender and no verdict for a thread that shows no message.
     private static func avatarSender(column: String) -> (sender: EmailAddress, verdict: DMARCVerdict) {
         let parts = column.split(separator: ThreadSummary.separator, maxSplits: 2, omittingEmptySubsequences: false)

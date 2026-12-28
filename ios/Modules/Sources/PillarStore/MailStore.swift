@@ -1076,8 +1076,8 @@ public final class MailStore: Sendable {
 
     /// Those of `mainDomains` that may be asked at `date` for their icon or, with `forLogos`, their logo, in the order
     /// given. A domain with a logo is settled, and so is one that has answered both questions. One that was asked within
-    /// a day and gave no answer waits. This claims nothing: `claimLogo` and `claimIconHost` decide as each is asked. Call
-    /// it as `verifiedInboxSenders` is.
+    /// a day and gave no answer waits, and so does one that `claimInboxLookup` would refuse for its earlier lookups. This claims
+    /// nothing: the claims decide as each is asked. Call it as `verifiedInboxSenders` is.
     public func unsettledMainDomains(_ mainDomains: [String], forLogos: Bool, at date: Date) async throws -> [String] {
         guard !isUnavailableFallback else { return [] }
         let dayBefore = date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970
@@ -1090,11 +1090,58 @@ public final class MailStore: Sendable {
             let iconNotAsked = Set(try String.fetchAll(db, sql: """
                 SELECT host FROM \(Schema.Table.iconHost) WHERE result IN (?, ?) OR askedAt > ?
                 """, arguments: [DomainIconResult.icon.rawValue, DomainIconResult.noIcon.rawValue, dayBefore]))
+            let lookedUp = Set(try String.fetchAll(
+                db, sql: "SELECT domain FROM \(Schema.Table.inboxLookup) WHERE tries >= ? OR askedAt > ?",
+                arguments: [Self.inboxLookupLimit, dayBefore]))
             return mainDomains.filter { domain in
-                !withLogo.contains(domain)
+                !withLogo.contains(domain) && !lookedUp.contains(domain)
                     && (forLogos && !logoNotAsked.contains(domain) || !iconNotAsked.contains(domain))
             }
         }
+    }
+
+    /// How many times a main domain is looked up for mail in the inbox. Only one that gives no answer gets that far. After
+    /// that it waits for an open.
+    private static let inboxLookupLimit = 3
+
+    /// Whether `mainDomain` may be looked up at `date` for `messageID`, mail from it in the inbox, with nothing opened
+    /// (decision 0157). If so, notes it: a domain is looked up at most once a day, and at most `inboxLookupLimit` times in
+    /// all. Refused unless `verifiedInboxSenders` would give that message now, so after sign-out, an archive or a newer
+    /// message in its thread, and in the memory store that stands in for one that couldn't be opened.
+    public func claimInboxLookup(_ mainDomain: String, forInboxMessage messageID: String, at date: Date) throws -> Bool {
+        guard !isUnavailableFallback else { return false }
+        return try writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO \(Schema.Table.inboxLookup) (domain, askedAt, tries)
+                SELECT ?, ?, 1 WHERE EXISTS (\(InboxThread.inboxSenderSQL))
+                ON CONFLICT (domain) DO UPDATE SET askedAt = excluded.askedAt, tries = tries + 1
+                WHERE tries < ? AND askedAt <= ?
+                """, arguments: [
+                    mainDomain, date.millisecondsSince1970, messageID, DMARCVerdict.pass.rawValue, Self.inboxLookupLimit,
+                    date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970,
+                ])
+            return db.changesCount == 1
+        }
+    }
+
+    /// Whether a lookup of `mainDomain` claimed for `messageID` may still make a request: the message still counts as it did
+    /// for the claim, or mail from the company has been opened, which allows more.
+    public func mayGoOnAsking(_ mainDomain: String, forInboxMessage messageID: String) throws -> Bool {
+        try reader.read { db in
+            try Bool.fetchOne(
+                db, sql: "SELECT EXISTS (\(Self.inboxLookupReasonSQL))",
+                arguments: Self.inboxLookupReason(mainDomain, messageID))
+        } == true
+    }
+
+    private static let inboxLookupReasonSQL = """
+        \(InboxThread.inboxSenderSQL)
+        UNION ALL
+        SELECT 1 FROM \(Schema.Table.openedDomain) WHERE domain = ? OR substr(domain, -length(?) - 1) = '.' || ?
+        """
+
+    private static func inboxLookupReason(_ mainDomain: String, _ messageID: String) -> StatementArguments {
+        [messageID, DMARCVerdict.pass.rawValue, mainDomain, mainDomain, mainDomain]
     }
 
     /// Records, as opened on `date`, the From domain of each of `messageIDs` that its thread shows, that Gmail found
@@ -1178,20 +1225,13 @@ public final class MailStore: Sendable {
             [domain, date.millisecondsSince1970])
     }
 
-    /// The same for the main domain of the sender of `messageID`, with nothing opened (decision 0157). Refused once that is
-    /// no longer verified mail in the inbox, as after sign-out or an archive, and in the memory store that stands in for
-    /// one that couldn't be opened.
+    /// The same for the main domain of the sender of `messageID`, in a lookup that `claimInboxLookup` allowed (decision
+    /// 0157). Refused unless `mayGoOnAsking`, and in the memory store that stands in for one that couldn't be opened.
     public func claimIconHost(_ host: String, forInboxMessage messageID: String, at date: Date) throws -> IconHostClaim {
         guard !isUnavailableFallback else { return .refused }
         return try claimIconHost(
-            host, at: date, whereExists: Self.verifiedInboxMessageSQL, [messageID, DMARCVerdict.pass.rawValue])
+            host, at: date, whereExists: Self.inboxLookupReasonSQL, Self.inboxLookupReason(host, messageID))
     }
-
-    /// Finds a message in an inbox thread by its id, if it has the verdict bound second.
-    private static let verifiedInboxMessageSQL = """
-        SELECT 1 FROM \(Schema.Table.message) m JOIN \(Schema.Table.thread) t ON t.id = m.threadId
-        WHERE m.id = ? AND m.dmarcVerdict = ? AND t.isInInbox = 1
-        """
 
     /// Claims `host` if it may be asked and the query `reason`, which stands for what led to it, finds a row.
     private func claimIconHost(
@@ -1267,7 +1307,7 @@ public final class MailStore: Sendable {
     /// `claimIconHost(_:forInboxMessage:at:)`.
     public func claimLogo(mainDomain: String, forInboxMessage messageID: String, at date: Date) throws -> LogoClaim {
         try claimLogo(
-            mainDomain, at: date, whereExists: Self.verifiedInboxMessageSQL, [messageID, DMARCVerdict.pass.rawValue])
+            mainDomain, at: date, whereExists: Self.inboxLookupReasonSQL, Self.inboxLookupReason(mainDomain, messageID))
     }
 
     private func claimLogo(
@@ -1322,7 +1362,7 @@ public final class MailStore: Sendable {
                 Schema.Table.sendAs,
                 Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox, Schema.Table.outgoingSend,
                 Schema.Table.snooze, Schema.Table.openedDomain, Schema.Table.iconHost,
-                Schema.Table.companyLogo,
+                Schema.Table.companyLogo, Schema.Table.inboxLookup,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }

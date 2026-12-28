@@ -29,6 +29,8 @@ struct InboxLookupTests {
         let hosts: Mutex<[String: Site]>
         let clock = Mutex(Fixture.start)
         let online = Mutex(true)
+        /// How often the network's state has been asked for, and how many of those get an answer. The rest wait.
+        let onlineChecks = Mutex((made: 0, answered: Int.max))
         /// Requests to these hosts wait. Nil holds every host.
         let held = Mutex<Set<String>?>([])
         let running = Mutex((now: 0, most: 0))
@@ -68,7 +70,16 @@ struct InboxLookupTests {
                 store: store,
                 fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([]), suffixes: suffixes),
                 logoRecords: records, folder: folder, sharedMailboxes: shared,
-                isOnline: { [self] in online.withLock { $0 } }, now: { [self] in clock.withLock { $0 } })
+                isOnline: { [self] in
+                    let number = onlineChecks.withLock { checks in
+                        checks.made += 1
+                        return checks.made
+                    }
+                    while onlineChecks.withLock({ $0.answered < number }) {
+                        await RecordingSites.hold(for: .milliseconds(5))
+                    }
+                    return online.withLock { $0 }
+                }, now: { [self] in clock.withLock { $0 } })
         }
 
         /// Stores a message `minutes` after the start, in a thread of its own unless `thread` names one.
@@ -107,12 +118,19 @@ struct InboxLookupTests {
 
     private final class Records: CompanyLogoRecords {
         let asked = Mutex<[String]>([])
+        let isHeld = Mutex(false)
         let logos: Set<String>
+        let fails: Bool
 
-        init(logos: Set<String>) { self.logos = logos }
+        init(logos: Set<String> = [], fails: Bool = false) {
+            self.logos = logos
+            self.fails = fails
+        }
 
         func logoURL(for mainDomain: String) async throws -> URL? {
             asked.withLock { $0.append(mainDomain) }
+            while isHeld.withLock({ $0 }) { await RecordingSites.hold(for: .milliseconds(5)) }
+            if fails { throw URLError(.timedOut) }
             return logos.contains(mainDomain) ? URL(string: "https://files.example.com/logo.svg") : nil
         }
     }
@@ -250,6 +268,191 @@ struct InboxLookupTests {
         #expect(try fixture.count("iconHost") == 0)
     }
 
+    /// A service hands out names under a suffix in the Public Suffix List's private section, so a sender can have one for each
+    /// recipient for nothing. None is asked before an open, and each is after it. A two-part suffix of a country is no such
+    /// suffix: a company's domain under it is asked at once.
+    @Test func aNameUnderAPrivateSuffixIsAskedOnlyAfterAnOpen() async throws {
+        let fixture = try Fixture(["shop.co.uk": .noIcon])
+        defer { fixture.remove() }
+        let records = Records(), icons = fixture.make(records: records)
+        icons.isActive = true
+        let free = ["k7f3.github.io", "k7f3.dedyn.io", "k7f3.eu.org", "k7f3.duckdns.org"]
+        for (number, name) in free.enumerated() { try fixture.add("free\(number)", from: "news@mail.\(name)") }
+        try fixture.add("company", from: "news@mail.shop.co.uk")
+        try await lookUp(fixture, with: icons)
+        let before = [Self.icon("shop.co.uk"), Self.favicon("shop.co.uk")]
+        #expect(fixture.asked == before)
+        #expect(records.asked.withLock { $0 } == ["shop.co.uk"])
+
+        let ids = free.indices.map { "free\($0)" } + ["company"]
+        icons.opened(try fixture.store.recordOpenedDomains(messageIDs: ids, at: Fixture.start) { _ in false })
+        try await wait("the walks to end", seen: { "Asked \(fixture.asked)" }) { Fixture.isIdle(icons) }
+        #expect(Set(fixture.asked.dropFirst(2)) == Set(free.map(Self.icon) + [Self.icon("mail.shop.co.uk")]))
+        #expect(records.asked.withLock { $0.sorted() } == (free + ["shop.co.uk"]).sorted())
+    }
+
+    // MARK: A list that is out of date
+
+    /// What can happen to mail between the reading of the inbox and its company's turn.
+    enum Change: CaseIterable, Sendable { case newerFailed, spam, trashed, archived, failed, own, noOwnAddresses }
+
+    private func make(_ change: Change, to id: String, from address: String, in fixture: Fixture) throws {
+        switch change {
+        case .newerFailed: try fixture.add("newer", thread: id, from: address, minutes: 1, verdict: .notPass)
+        case .spam: try fixture.add(id, from: address, labels: [Label.inboxID, Label.spamID])
+        case .trashed: try fixture.add(id, from: address, labels: [Label.inboxID, Label.trashID])
+        case .archived: try fixture.add(id, from: address, labels: [])
+        case .failed: try fixture.add(id, from: address, verdict: .notPass)
+        case .own:
+            try fixture.store.replaceSendAs([
+                Fixture.own, SendAsAddress(address: address, verificationStatus: SendAsAddress.acceptedStatus),
+            ])
+        case .noOwnAddresses: try fixture.store.replaceSendAs([])
+        }
+        if change == .spam || change == .trashed {
+            // The thread stays in the inbox for its other message.
+            try fixture.add("other", thread: id, from: "ada@example.com", minutes: -1, verdict: .unknown)
+        }
+    }
+
+    /// Three companies are held and a fourth waits, whose mail stops counting. It isn't asked, whether the app stays in use
+    /// and nothing says the inbox changed, or leaves use, syncs and comes back.
+    @Test(arguments: Change.allCases, [false, true])
+    func aCompanyWhoseMailNoLongerCountsAtItsTurnIsNotAsked(change: Change, leavesUse: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        for number in 0..<3 { try fixture.add("m\(number)", from: "news@company\(number).example", minutes: 10) }
+        try fixture.add("m3", from: "news@waiting.example")
+        fixture.held.withLock { $0 = nil }
+        fixture.icons.inboxChanged()
+        try await wait("three requests") { fixture.asked.count == 3 }
+
+        if leavesUse { fixture.icons.isActive = false }
+        try make(change, to: "m3", from: "news@waiting.example", in: fixture)
+        if leavesUse {
+            fixture.icons.inboxChanged()
+            fixture.icons.isActive = true
+        }
+        fixture.held.withLock { $0 = [] }
+        try await wait("the lookups to end") { fixture.isIdle }
+        #expect(!fixture.asked.contains(Self.icon("waiting.example")))
+        #expect(try fixture.count("inboxLookup") == 3, "It was noted as asked")
+    }
+
+    /// Its turn has come and it waits to hear whether the phone is online.
+    @Test(arguments: Change.allCases)
+    func aCompanyWhoseMailStopsCountingAsItsLookupStartsIsNotAsked(change: Change) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.add("m", from: "news@shop.example")
+        try await startLookup(fixture)
+        try make(change, to: "m", from: "news@shop.example", in: fixture)
+        fixture.onlineChecks.withLock { $0.answered = .max }
+        try await wait("the lookup to end") { fixture.isIdle }
+        #expect(fixture.asked.isEmpty)
+    }
+
+    /// Starts the lookup of the one company in the inbox and leaves it waiting to hear whether the phone is online.
+    private func startLookup(_ fixture: Fixture) async throws {
+        // One check for the reading of the inbox, one for the lookup.
+        fixture.onlineChecks.withLock { $0.answered = 1 }
+        fixture.icons.inboxChanged()
+        try await wait("the lookup to start") { fixture.onlineChecks.withLock { $0.made } == 2 }
+    }
+
+    /// Where a lookup makes a request some time after its first question.
+    enum Step: CaseIterable, Sendable { case logoFile, icon, secondPath, redirect }
+
+    /// The mail is archived while a lookup waits for an answer: no further request is made. If it was opened first, the
+    /// lookup goes on, since the open allows more than that.
+    @Test(arguments: Step.allCases, [false, true])
+    func mailArchivedDuringALookupEndsItUnlessItWasOpened(step: Step, isOpened: Bool) async throws {
+        let first = Self.icon("shop.example"), logo = "https://files.example.com/logo.svg"
+        let site: Site = switch step {
+        case .secondPath: .noIcon
+        case .redirect: .redirects("https://www.shop.example/icon.png")
+        case .logoFile, .icon: .icon
+        }
+        let fixture = try Fixture(["shop.example": site, "files.example.com": step == .icon ? .noIcon : .logo])
+        defer { fixture.remove() }
+        let hasLogo = step == .logoFile || step == .icon
+        let records = Records(logos: hasLogo ? ["shop.example"] : []), icons = fixture.make(records: records)
+        icons.isActive = true
+        try fixture.add("m", from: "news@mail.shop.example")
+        records.isHeld.withLock { $0 = step == .logoFile }
+        fixture.held.withLock { $0 = nil }
+        icons.inboxChanged()
+        let (before, after): ([String], [String]) = switch step {
+        case .logoFile: ([], [logo])
+        case .icon: ([logo], [first])
+        case .secondPath: ([first], [Self.favicon("shop.example")])
+        case .redirect: ([first], ["https://www.shop.example/icon.png"])
+        }
+        try await wait("the lookup's first question") {
+            records.asked.withLock { $0.count } == 1 && fixture.asked == before
+        }
+
+        if isOpened { try fixture.store.recordOpenedDomains(messageIDs: ["m"], at: Fixture.start) { _ in false } }
+        try fixture.add("m", from: "news@mail.shop.example", labels: [])
+        records.isHeld.withLock { $0 = false }
+        fixture.held.withLock { $0 = [] }
+        try await wait("the lookup to end") { Fixture.isIdle(icons) }
+        #expect(fixture.asked == before + (isOpened ? after : []))
+    }
+
+    /// A newer message of the same company takes the place of the one that led to a lookup, before that lookup's first
+    /// request. The next reading names the newer one, and the company is asked.
+    @Test func aNewerMessageOfTheCompanyTakesTheLookupOver() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.add("m1", thread: "t", from: "news@shop.example")
+        try await startLookup(fixture)
+        try fixture.add("m2", thread: "t", from: "news@shop.example", minutes: 1)
+        fixture.icons.inboxChanged()
+        fixture.onlineChecks.withLock { $0.answered = .max }
+        try await wait("the lookups to end") { fixture.isIdle }
+        #expect(fixture.asked == [Self.icon("shop.example")])
+    }
+
+    /// Mail that came while the app was away goes before the companies that were waiting.
+    @Test func backInUseTheNewestMailGoesFirst() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        for number in 0..<6 { try fixture.add("m\(number)", from: "news@company\(number).example", minutes: -Double(number)) }
+        fixture.held.withLock { $0 = nil }
+        fixture.icons.inboxChanged()
+        try await wait("three requests") { fixture.asked.count == 3 }
+        fixture.icons.isActive = false
+        fixture.held.withLock { $0 = [] }
+        try await wait("the lookups to end") { fixture.isIdle }
+
+        try fixture.add("new", from: "news@newest.example", minutes: 5)
+        fixture.held.withLock { $0 = nil }
+        fixture.icons.inboxChanged()
+        fixture.icons.isActive = true
+        try await wait("three more requests") { fixture.asked.count == 6 }
+        #expect(Set(fixture.asked.suffix(3)) == Set(["newest.example", "company3.example", "company4.example"].map(Self.icon)))
+        fixture.held.withLock { $0 = [] }
+        try await wait("the lookups to end") { fixture.isIdle }
+    }
+
+    /// The app leaves use after a lookup's turn came and before its first request. The company is asked once the app is back,
+    /// with no sync between.
+    @Test func leavingTheAppBeforeTheFirstRequestPutsItOff() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.add("m", from: "news@shop.example")
+        try await startLookup(fixture)
+        fixture.icons.isActive = false
+        fixture.onlineChecks.withLock { $0.answered = .max }
+        try await wait("the lookup to end") { fixture.isIdle }
+        #expect(fixture.asked.isEmpty)
+        #expect(try fixture.count("inboxLookup") == 0)
+
+        fixture.icons.isActive = true
+        try await wait("the request") { fixture.asked == [Self.icon("shop.example")] && fixture.isIdle }
+    }
+
     // MARK: Once
 
     /// An answer holds across a relaunch and a year.
@@ -296,6 +499,55 @@ struct InboxLookupTests {
         #expect(await relaunched.icon(for: "mail.shop.example") != nil)
     }
 
+    /// A host that never answers is asked on three days, whatever is relaunched or synced after that. Each open then asks as
+    /// it always has, once a day, and gives the inbox no more tries.
+    @Test(arguments: [URLError.Code.timedOut, .secureConnectionFailed, .cannotFindHost])
+    func aMainDomainThatNeverAnswersIsAskedThreeTimesThenWaitsForAnOpen(code: URLError.Code) async throws {
+        let fixture = try Fixture(["shop.example": .fails(code)])
+        defer { fixture.remove() }
+        try fixture.add("m1", from: "news@shop.example")
+        for day in 1...6 {
+            let launch = fixture.make()
+            launch.isActive = true
+            try await lookUp(fixture, with: launch)
+            try await lookUp(fixture, with: launch)
+            #expect(fixture.asked.count == min(day, 3), "Day \(day)")
+            fixture.pass(hours: 24)
+        }
+        try fixture.add("m2", from: "news@other.shop.example", minutes: 5)
+        try await lookUp(fixture)
+        #expect(fixture.asked.count == 3, "Newer mail asked again")
+
+        for opens in 1...4 {
+            fixture.icons.opened(
+                try fixture.store.recordOpenedDomains(messageIDs: ["m1"], at: Fixture.start) { _ in false })
+            try await wait("the walk to end") { fixture.isIdle }
+            #expect(fixture.asked.count == 3 + opens)
+            try await lookUp(fixture)
+            fixture.pass(hours: 24)
+        }
+        try await lookUp(fixture)
+        #expect(fixture.asked == Array(repeating: Self.icon("shop.example"), count: 7))
+    }
+
+    /// The same for a logo that can't be reached, beside an icon that settled on the first day.
+    @Test func aLogoThatNeverAnswersIsLookedUpThreeTimes() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.add("m1", from: "news@shop.example")
+        let records = Records(fails: true), icons = fixture.make(records: records)
+        icons.isActive = true
+        for _ in 1...6 {
+            try await lookUp(fixture, with: icons)
+            fixture.pass(hours: 24)
+        }
+        #expect(records.asked.withLock { $0.count } == 3)
+        #expect(fixture.asked == [Self.icon("shop.example")])
+        icons.opened(try fixture.store.recordOpenedDomains(messageIDs: ["m1"], at: Fixture.start) { _ in false })
+        try await wait("the walk to end") { Fixture.isIdle(icons) }
+        #expect(records.asked.withLock { $0.count } == 4)
+    }
+
     @Test func offlineNothingIsAskedOrNoted() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -303,7 +555,7 @@ struct InboxLookupTests {
         fixture.online.withLock { $0 = false }
         try await lookUp(fixture)
         #expect(fixture.asked.isEmpty)
-        #expect(try fixture.count("iconHost") == 0)
+        #expect(try fixture.count("iconHost") == 0 && fixture.count("inboxLookup") == 0)
 
         fixture.online.withLock { $0 = true }
         try await lookUp(fixture)
@@ -431,6 +683,7 @@ struct InboxLookupTests {
         #expect(fixture.asked.count == 3)
         #expect(fixture.files.isEmpty)
         #expect(try fixture.count("iconHost") == 0 && fixture.count("companyLogo") == 0)
+        #expect(try fixture.count("inboxLookup") == 0)
         #expect(await fixture.icons.icon(for: "company0.example") == nil)
     }
 
@@ -446,6 +699,47 @@ struct InboxLookupTests {
         fixture.held.withLock { $0 = [] }
         try await settle()
         #expect(fixture.asked.count == 3)
+    }
+
+    /// Sign-out has cancelled the lookups and waits, with the mail still stored. Whatever says the inbox changed, comes back
+    /// into use or is opened in that time asks nobody, however long it takes. The next account's mail is looked up.
+    @Test func nothingStartsUntilTheSignOutEnds() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        for number in 0..<5 { try fixture.add("m\(number)", from: "news@company\(number).example") }
+        fixture.icons.cancelRequests()
+        for _ in 0..<3 {
+            fixture.icons.inboxChanged()
+            fixture.icons.isActive = false
+            fixture.icons.isActive = true
+            fixture.icons.opened(
+                try fixture.store.recordOpenedDomains(messageIDs: ["m0"], at: Fixture.start) { _ in false })
+            try await settle()
+        }
+        #expect(fixture.asked.isEmpty)
+
+        try fixture.store.eraseAll()
+        try await fixture.icons.removeAll()
+        try await wait("what was owed to end") { fixture.isIdle }
+        #expect(fixture.asked.isEmpty)
+        #expect(try fixture.count("inboxLookup") == 0)
+        try fixture.store.replaceSendAs([Fixture.own])
+        try fixture.add("next", from: "news@shop.example")
+        try await lookUp(fixture)
+        #expect(fixture.asked == [Self.icon("shop.example")])
+    }
+
+    /// A lookup had started and made no request yet. Sign-out ends it too.
+    @Test func signOutEndsALookupThatHasAskedNothingYet() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.add("m", from: "news@shop.example")
+        try await startLookup(fixture)
+        fixture.icons.cancelRequests()
+        fixture.onlineChecks.withLock { $0.answered = .max }
+        try await settle()
+        #expect(fixture.asked.isEmpty)
+        #expect(try fixture.count("inboxLookup") == 0)
     }
 
     // MARK: After an open

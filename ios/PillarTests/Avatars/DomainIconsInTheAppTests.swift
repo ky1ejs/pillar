@@ -83,6 +83,57 @@ final class DomainIconsInTheAppTests {
         #expect(sites.urls == [url, url])
     }
 
+    /// A syncer that takes until `release()` to stop, as one busy with a store write does.
+    private final class SlowToStop: MailSyncing {
+        private let state = Mutex((isStopping: false, isReleased: false))
+        var isStopping: Bool { state.withLock { $0.isStopping } }
+
+        func release() { state.withLock { $0.isReleased = true } }
+        func sync() async throws -> SyncEngine.Outcome { .full }
+        func cancelSync() async {}
+        func cancel() async {
+            state.withLock { $0.isStopping = true }
+            while !state.withLock({ $0.isReleased }) { await RecordingSites.hold(for: .milliseconds(5)) }
+        }
+    }
+
+    /// The inbox changes while a sign-out waits for the sync to stop, with the mail still stored (decision 0157). Nobody is
+    /// asked. If the erase then fails, the account is still signed in, and its companies are looked up.
+    @Test(arguments: [false, true])
+    func theInboxChangingDuringASignOutAsksNobody(eraseFails: Bool) async throws {
+        let store = try MailStore.inMemory(), syncer = SlowToStop()
+        let icons = DomainIcons(
+            store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true })
+        let mail = MailModel(
+            store: store, syncer: syncer, attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary(), domainIcons: icons)
+        try store.replaceSendAs([SendAsAddress(address: "sam@own.example", isPrimary: true, isDefault: true)])
+        try add("m", to: store)
+        if eraseFails {
+            let writer = try #require(store.reader as? any DatabaseWriter)
+            try await writer.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER keepMail BEFORE DELETE ON message BEGIN SELECT RAISE(ABORT, 'kept'); END
+                    """)
+            }
+        }
+        icons.isActive = true
+        let signOut = Task { try await mail.eraseAll() }
+        try await wait("the sign-out to wait for the sync") { syncer.isStopping }
+        icons.inboxChanged()
+        try await settle()
+        #expect(sites.urls.isEmpty)
+        syncer.release()
+        if eraseFails {
+            await #expect(throws: DatabaseError.self) { try await signOut.value }
+            try await wait("the lookup") { sites.urls == ["https://example.com/apple-touch-icon.png"] }
+        } else {
+            try await signOut.value
+            try await settle()
+            #expect(sites.urls.isEmpty)
+        }
+    }
+
     // MARK: A longer list
 
     /// The list of shared mailboxes grew after mail from two domains was opened (decision 0124): one whose company's icon
