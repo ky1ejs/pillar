@@ -340,6 +340,8 @@ expect_mac "a merge that changes a step of test-ios, with test-mac passed" "test
   "$(edit_on "$APP" .github/workflows/ci.yml 'run: scripts/test-ios --no-ui' 'run: scripts/test-ios --no-ui --verbose')"
 expect_mac "a merge that changes mac-runner.yml, with test-mac passed" "dead-code-ios" \
   "$(commit_on "$B0" .github/workflows/mac-runner.yml)"
+expect_mac "a merge that changes ci.yml's runner job, with test-mac passed" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'uses: ./.github/workflows/mac-runner.yml' 'uses: ./.github/workflows/mac-runner-2.yml')"
 # Layouts job_lines can't split by job: an anchor, which another job's alias would read, and a quoted job key.
 expect_merge "a merge that adds an anchor to ci.yml's changes job" "" \
   "$(edit_on "$APP" .github/workflows/ci.yml '      - name: Work out the targets' '      - &targets\n        name: Work out the targets')"
