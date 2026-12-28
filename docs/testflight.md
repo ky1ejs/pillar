@@ -39,8 +39,8 @@ Swift packages resolve from `ios/project.yml`'s exact pins, but their own depend
 
 `scripts/testflight` does each step, and `scripts/test-testflight` tests them against stand-ins for match, Xcode and the keychain.
 
-1. `config` writes `ios/Config/Pillar.local.xcconfig` from four secrets. The file is git-ignored and exists only on the runner. It checks the values the way the app does at launch, so a wrong secret fails here.
-2. `upload`:
+1. `config` writes `ios/Config/Pillar.local.xcconfig`, which both apps read, from four secrets. The file is git-ignored and exists only on the runner. It checks the values the way the app does at launch, so a wrong secret fails here.
+2. `upload`, or `upload ios`, for the iPhone app:
    - stops, naming the setting, if any secret below is missing, before it makes or fetches anything;
    - makes a temporary keychain with a random password and puts it first in the search list;
    - runs `fastlane match appstore --readonly true` (also `MATCH_READONLY=true`), which clones the match repo with the read token, decrypts it with `MATCH_PASSWORD`, and puts the Apple Distribution certificate and the `match AppStore dev.kylejs.pillar` profile into that keychain. Read-only, match never signs in to Apple and makes nothing; it stops if the repo lacks either one;
@@ -48,9 +48,26 @@ Swift packages resolve from `ios/project.yml`'s exact pins, but their own depend
    - checks that the archived app carries the four settings from `config`;
    - exports with manual signing and uploads with the API key. Xcode picks the next free build number, so nothing in the repo is bumped;
    - when it exits, passed or failed, deletes the keychain, puts the search list back, and deletes the key file and the signing xcconfig. A keychain it can't delete fails the run.
-3. `cleanup` deletes what an upload that was killed left behind. The workflow doesn't need it, as the runner is thrown away after each job.
+3. `upload mac`, for the Mac app ([0159](decisions/0159-the-mac-upload-sends-the-package-it-checked-with-a-build-number-from-the-clock.md)). No workflow runs it yet ([the Mac section](#the-mac-app)):
+   - needs the same settings, and stops, naming the setting, if one is missing;
+   - stops if another Mac upload runs as the same user, on any checkout;
+   - makes a temporary keychain of its own, as above;
+   - runs the same read-only match with `--platform macos --additional_cert_types mac_installer_distribution`, for the Apple Distribution certificate, the Mac installer certificate and the `match AppStore dev.kylejs.pillar macos` profile. It stops, naming the one that is missing, before anything is built. match's output holds the certificates' owner, so the log gets only its errors;
+   - archives `PillarMac` in Release with manual signing: the distribution identity for every target, and the profile for the app target only, through a git-ignored `ios/Config/PillarMacSigning.local.xcconfig`. The build number is the UTC date and time ([below](#build-numbers));
+   - checks the archived app: it carries the four settings from `config`; `codesign --verify --deep --strict` passes; the Apple Distribution certificate signed it; it has the App Sandbox; and its entitlements are the ones in `ios/PillarMac/PillarMac.entitlements` plus the application and team identifiers the profile adds. An entitlement that differs is named, without its value, which holds the team;
+   - exports the installer package to a file, with no key, and checks it: `pkgutil --check-signature` passes, the Mac installer certificate signed it, and the app in it passes the same signature and entitlement checks as the archived one;
+   - uploads that file with `xcrun altool --upload-package` and the API key;
+   - when it exits, passed, failed or stopped by a signal, does the same cleanup, and also deletes the archive, the package and the profile match installed. A profile that was there before the run stays, and so does another session's keychain in the search list.
+4. `cleanup`, or `cleanup mac`, deletes what an upload that was killed left behind. The workflow doesn't need it, as the runner is thrown away after each job. `cleanup mac` refuses to run during a Mac upload, and `upload mac` does the same cleanup before it starts.
 
 Nothing the workflow runs creates, renews or revokes a certificate or profile. Only the owner's lanes below do, on his Mac.
+
+### Build numbers
+
+- **iPhone:** Xcode asks App Store Connect for the next free number as it uploads (`manageAppVersionAndBuildNumber`).
+- **Mac:** the script sets the UTC date and time, such as `20261228.1910` for 19:10 and `20261228.7` for 00:07. Xcode picks a number only when it uploads by itself, and Apple asks that a Mac app's build numbers go up across every version, which these do.
+
+App Store Connect keeps each platform's builds apart, so the two never meet: both apps can have the same version, and the Mac's numbers don't move the iPhone's.
 
 ## The API key's role
 
@@ -209,12 +226,9 @@ The app's App Store Connect record and its internal TestFlight group, which gets
 
 ## The Mac app
 
-Decision [0127](decisions/0127-mac-builds-reach-kyle-through-testflight-with-the-iphone-apps-bundle-id.md) sends Mac builds through TestFlight with the iPhone app's bundle ID, `dev.kylejs.pillar`, and the same App Store Connect record. Two tasks that come after the signing lanes are not merged when this is written, so nothing Mac uploads yet:
+Decision [0127](decisions/0127-mac-builds-reach-kyle-through-testflight-with-the-iphone-apps-bundle-id.md) sends Mac builds through TestFlight with the iPhone app's bundle ID, `dev.kylejs.pillar`, and the same App Store Connect record. `scripts/testflight upload mac` is in place ([What it does](#what-it-does)), and nothing runs it yet: PILLAR-284 adds the workflow's `upload-mac` job, which runs only while the repository variable `TESTFLIGHT_MAC_READY` is `true` ([0128](decisions/0128-three-workflows-change-for-the-mac-app.md)).
 
-- PILLAR-283 adds the Mac upload to `scripts/testflight`.
-- PILLAR-284 adds the workflow's `upload-mac` job, which runs only while the repository variable `TESTFLIGHT_MAC_READY` is `true` ([0128](decisions/0128-three-workflows-change-for-the-mac-app.md)).
-
-This section covers what is in place now: the owner's lanes and the expiry check.
+This section covers the owner's lanes, the expiry check and the setup.
 
 ### What the Mac app signs with
 
@@ -311,6 +325,15 @@ The tests stand in for match, Xcode and the keychain, so these are unchecked unt
 - that codesign finds the identity there, and that the frameworks and Swift packages sign with the distribution identity while only the app target takes the profile;
 - that the export signs manually and uploads with a Developer key. `-allowProvisioningUpdates` is on the export so xcodebuild uses the key for the upload; with manual signing it can at most download a profile. If the export is refused because the key can't download profiles, try it without that flag before raising the key's role.
 
+For the Mac app, the first run of the workflow's `upload-mac` job is the first with real certificates, a real profile and a real upload, so these are unchecked until then:
+
+- that match brings both certificates and the profile into the temporary keychain and Xcode's folder, and that the certificates' names start as the script expects: `Apple Distribution: ` and `3rd Party Mac Developer Installer: `;
+- that Xcode signs the archive and the package with them without a prompt, and picks the installer certificate from `Mac Installer Distribution`;
+- which entitlements Xcode adds from a real profile. If it adds one the script doesn't expect, the run stops before the upload and names it;
+- that `pkgutil --check-signature` trusts the signed package;
+- that `altool` uploads with the environment's key, and App Store Connect takes the package and its build number;
+- that the app starts with the hardened runtime on ([0151](decisions/0151-the-mac-apps-tests-run-in-an-app-the-script-launches.md)).
+
 ## Running it locally
 
-On a Mac with the pinned Ruby and gems installed and the same variables set: `scripts/testflight config`, then `upload`. Its files go in `ios/build/testflight`. `config` won't replace an existing `Pillar.local.xcconfig` outside CI. `upload` puts its keychain first in your search list while it runs and puts the list back when it exits; match also installs the profile for Xcode, where it stays.
+On a Mac with the pinned Ruby and gems installed and the same variables set: `scripts/testflight config`, then `upload` or `upload mac`. Their files go in `ios/build/pillar-testflight` and `ios/build/pillar-testflight-mac`. `config` won't replace an existing `Pillar.local.xcconfig` outside CI. `upload` puts its keychain first in your search list while it runs and puts the list back when it exits; match also installs the profile for Xcode, where the iPhone's stays and the Mac's is deleted unless it was there before. Run one at a time in a checkout, since each generates the Xcode project.
