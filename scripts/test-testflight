@@ -544,6 +544,8 @@ echo "codesign $*" >>"$CALLS"
 app="${!#}"
 if [ "$1" = --verify ]; then
   [ ! -f "$app/Contents/broken" ] || { echo "Pillar.app: a sealed resource is missing or invalid" >&2; exit 1; }
+elif [ "$1" = -dvv ]; then
+  { cat "$FAKE/no-distribution-signer" 2>/dev/null || echo "Authority=Apple Distribution: Example Person (TEAM123456)"; } >&2
 else
   cat "$app/Contents/entitlements"
 fi
@@ -589,7 +591,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -f "$FAKE/altool-fails" ] && { echo "ERROR: the package was refused"; exit 1; }
-[ -f "$FAKE/altool-errors-with-0" ] && { echo "*** Error: the package was refused"; exit 0; }
+[ -f "$FAKE/altool-says" ] && { cat "$FAKE/altool-says"; exit 0; }
 echo "UPLOAD SUCCEEDED with no errors"
 EOF
 
@@ -707,11 +709,13 @@ bundle exec
 xcodegen generate
 xcodebuild archive
 codesign --verify
+codesign -dvv
 codesign -d
 xcodebuild -exportArchive
 pkgutil --check-signature
 pkgutil --expand-full
 codesign --verify
+codesign -dvv
 codesign -d
 xcrun altool
 security delete-keychain'
@@ -758,6 +762,11 @@ rm -f "$FAKE/empty-PillarServiceBaseURL"
 mac_reset; touch "$FAKE/broken-signature"
 mac_fails "a broken signature" "the archived app fails codesign --verify --deep --strict"
 nothing_exported "a broken signature"
+for signer in "Signature=adhoc" $'Authority=Apple Development: Example Person\nAuthority=Apple Distribution: Example Person'; do
+  mac_reset; echo "$signer" >"$FAKE/no-distribution-signer"
+  mac_fails "the signer ${signer%%:*}" "the archived app isn't signed with the Apple Distribution certificate"
+  nothing_exported "the signer ${signer%%:*}"
+done
 mac_reset; : >"$FAKE/signed"
 mac_fails "no entitlements" "the archived app is signed with no entitlements"
 mac_reset; touch "$FAKE/no-embedded-profile"
@@ -821,8 +830,11 @@ mac_reset; touch "$FAKE/archive-fails"; mac_fails "a failed archive" ""
 nothing_exported "a failed archive"
 mac_reset; touch "$FAKE/export-fails"; mac_fails "a failed export" ""
 mac_reset; touch "$FAKE/altool-fails"; mac_fails "a refused upload" "App Store Connect didn't take the package" uploads
-mac_reset; touch "$FAKE/altool-errors-with-0"
-mac_fails "a refused upload that exits 0" "App Store Connect didn't take the package" uploads
+mac_reset; echo "UPLOAD 'Pillar.pkg' SUCCEEDED with no errors" >"$FAKE/altool-says"; "$script" upload mac 2>/dev/null >&2 || fail "the Mac upload missed altool's other success line"
+for said in "*** Error: the package was refused" "UPLOAD FAILED with 1 error" ""; do
+  mac_reset; echo "$said" >"$FAKE/altool-says"
+  mac_fails "an upload that exits 0 and says '$said'" "App Store Connect didn't take the package" uploads
+done
 pass "a Mac upload that fails at the archive, the export or the upload cleans up"
 
 # A profile the owner's Xcode has already stays, and so does a keychain another session adds during the run.

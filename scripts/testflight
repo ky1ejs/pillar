@@ -393,9 +393,12 @@ fetch_signing() {
 # committed entitlements and what the profile adds: the application and team identifiers, and beta-reports-active where
 # the profile has it. Names each entitlement that differs, and no value, since the values hold the team.
 verify_app() {
-  local app="$1" what="$2" signed profile committed differences
+  local app="$1" what="$2" signer signed profile committed differences
   codesign --verify --deep --strict "$app" >&2 ||
     die "$what fails codesign --verify --deep --strict (above), so nothing was uploaded."
+  # The first Authority line is the certificate that signed it. It isn't printed: it holds the owner's name.
+  signer="$(codesign -dvv "$app" 2>&1 | awk '/^Authority=/ && !n++')" || signer=""
+  [[ "$signer" = "Authority=$IDENTITY: "* ]] || die "$what isn't signed with the $IDENTITY certificate, so nothing was uploaded."
   signed="$(codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -convert json -o - - 2>/dev/null)" ||
     die "$what is signed with no entitlements, so nothing was uploaded."
   jq -e '."com.apple.security.app-sandbox" == true' <<<"$signed" >/dev/null ||
@@ -439,12 +442,12 @@ verify_package() {
   verify_app "$app" "the app in the package"
 }
 
-# upload_package <package>: altool reads the key from the file. It can print an error and still exit 0, so its output
-# counts too.
+# upload_package <package>: altool reads the key from the file. It can fail and still exit 0, so its success line has to
+# be there too, in either form: UPLOAD SUCCEEDED or UPLOAD '<name>' SUCCEEDED.
 upload_package() {
   xcrun altool --upload-package "$1" --api-key "$APP_STORE_CONNECT_KEY_ID" --api-issuer "$APP_STORE_CONNECT_ISSUER_ID" \
     --p8-file-path "$KEY_FILE" 2>&1 | tee "$WORK/upload.log" || return 1
-  ! grep -qiE '(^|[^a-z])error:' "$WORK/upload.log" || grep -qF 'UPLOAD SUCCEEDED' "$WORK/upload.log"
+  grep -qE "UPLOAD ('.*' )?SUCCEEDED" "$WORK/upload.log"
 }
 
 # --- upload ---------------------------------------------------------------------------------------------------

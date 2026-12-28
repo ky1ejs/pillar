@@ -91,7 +91,7 @@ ios/Modules/Sources/PillarStore/MailStore.swift|ios mac
 ios/Modules/Tests/PillarStoreTests/MailStoreTests.swift|ios mac
 ios/project.yml|ios mac
 ios/Config/Pillar.xcconfig|ios mac
-ios/Config/PillarMac.xcconfig|ios mac
+ios/Config/PillarMac.xcconfig|mac
 ios/Package.resolved|ios mac
 ios/Pillar/PillarApp.swift|ios
 ios/PillarTests/RootViewTests.swift|ios

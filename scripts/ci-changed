@@ -54,7 +54,7 @@ targets_for() {
     service/* | docs/service.md | scripts/test-service | scripts/build | scripts/test-dead-code)
       echo "service" ;;
     # The Mac app's own files (decision 0128).
-    ios/PillarMac/* | ios/PillarMacTests/* | scripts/test-mac)
+    ios/PillarMac/* | ios/PillarMacTests/* | ios/Config/PillarMac.xcconfig | scripts/test-mac)
       echo "mac" ;;
     # What both apps are built from and tested with: the modules, the project's spec, the build settings in ios/Config
     # (PillarMac.xcconfig includes Pillar.xcconfig), the packages' pins, the Xcode release, the scripts both test scripts
