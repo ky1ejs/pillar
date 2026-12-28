@@ -246,7 +246,9 @@ jobs:
   # itself, with no simulator. It needs what test-ios needs, runs where it runs, and skips as it does, for its own target.
   test-mac:
     needs: [ changes, runner ]
-    if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && (needs.changes.outputs.mac == 'false' || needs.changes.outputs.test-mac-tested == 'true')) }}
+    # Measuring draft only (PILLAR-D157): test-mac is skipped, so no job of the draft runs on the Mac Studio.
+    # The condition it replaces: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && (needs.changes.outputs.mac == 'false' || needs.changes.outputs.test-mac-tested == 'true')) }}
+    if: false
     runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
     # scripts/test-mac took 3 minutes on the Mac Studio's own desktop with nothing built; the slot has fewer cores.
     timeout-minutes: 45
