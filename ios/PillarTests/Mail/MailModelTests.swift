@@ -148,7 +148,7 @@ struct MailModelTests {
         let cache = try AttachmentCaches.live(store: store, client: client, folder: folder)
         let thread = ThreadModel(threadID: "t-news", store: store, attachments: cache)
         let item = try #require(thread.messages.first)
-        guard case .html(let html) = MessageText.body(item.bodyParts) else {
+        guard case .html(let html) = MessageContent(item).body else {
             Issue.record("The newsletter has no HTML body")
             return
         }
@@ -335,7 +335,7 @@ struct MailModelTests {
         let thread = ThreadModel(threadID: "t-lunch", store: store, attachments: FakeAttachmentCache())
         #expect(thread.subject == "Lunch on Friday")
         #expect(thread.messages.map(\.id) == ["m1", "m2"])
-        #expect(thread.messages.map { MessageText.body($0.bodyParts) } == [.plain("Are we still on for Friday?"), .html("<p>Count me <b>in</b>.</p>")])
+        #expect(thread.messages.map { MessageContent($0).body } == [.plain("Are we still on for Friday?"), .html("<p>Count me <b>in</b>.</p>")])
         try render(ThreadView(model: thread))
         try render(MessageView(item: thread.messages[1], attachments: thread.attachments, opener: thread.opener))
     }

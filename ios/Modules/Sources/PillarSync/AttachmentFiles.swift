@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 ///
 /// The mail's sender picks the filename, so it is made safe before it names a file: it can't reach outside its
 /// folder, hide itself, or show one type while being another.
-public enum AttachmentFileName {
+enum AttachmentFileName {
     /// The name of an attachment whose filename is empty, or nothing but characters that are stripped.
     static let fallback = "Attachment"
 
@@ -23,7 +23,7 @@ public enum AttachmentFileName {
     ///   `application/pdf` becomes `x.html.pdf`. A generic type such as `application/octet-stream` keeps the name's
     ///   own extension;
     /// - a name longer than `maxBytes` is cut short before its extension.
-    public static func safe(_ filename: String?, mimeType: String) -> String {
+    static func safe(_ filename: String?, mimeType: String) -> String {
         let visible = (filename ?? "").unicodeScalars.filter { scalar in
             joiners.contains(scalar) || !separators.contains(scalar)
                 && ![.control, .format, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)

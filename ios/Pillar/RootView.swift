@@ -1,6 +1,7 @@
 import PillarAuth
 import PillarAvatars
 import PillarStore
+import PillarSync
 import SwiftUI
 
 /// The app's root: the sign-in screen when signed out, the main view when signed in, under the splash while the

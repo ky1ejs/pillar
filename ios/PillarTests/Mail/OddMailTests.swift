@@ -37,10 +37,14 @@ extension MailModelTests {
         #expect(try store.inboxThreadIDs() == Set(OddMail.fixtures.map(\.threadID)))
         var shown: [Int: MessageContent] = [:]
         for fixture in OddMail.fixtures {
-            let content = MessageContent(try item(fixture, in: store))
+            let item = try item(fixture, in: store)
+            let content = MessageContent(item)
             #expect(content.body != nil || !content.attachments.isEmpty, "\(fixture) has nothing to show")
             if case .html(let html) = content.body {
-                #expect(MessageText.htmlShowsSomething(html), "\(fixture)'s HTML is blank")
+                // HTML with nothing to show gives way to a plain part that has words.
+                let words = MessagePart(partID: "words", mimeType: "text/plain", text: "Words.", size: 6)
+                let besideWords = ThreadMessage(message: item.message, bodyParts: item.bodyParts + [words])
+                #expect(MessageContent(besideWords).body == .html(html), "\(fixture)'s HTML is blank")
             }
             shown[fixture.number] = content
         }
