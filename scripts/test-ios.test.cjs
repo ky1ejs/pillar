@@ -1,5 +1,5 @@
 // Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the tests are built before the
-// simulator boots, the boot is awaited before any test, unit tests run once, only the UI test target is retried,
+// simulator boots, the boot is awaited before any test, each mode builds from its own scheme, unit tests run once, only the UI test target is retried,
 // neither test run collects diagnostics, the UI tests run on clones of the simulator only when asked,
 // the launch check's Release build starts in the background before the Debug build, what --no-ui and --ui-only
 // each run, that only the UI tests have a time limit per test, and that a UI run logs each test as it finishes, in
@@ -135,6 +135,9 @@ test('builds before booting the simulator, and waits for the boot before any tes
   assert.ok(boot < firstTest, 'bootstatus must come before the first test');
 });
 
+// Whether every xcodebuild action of a run is from the scheme named.
+const allFromScheme = (log, scheme) => log.filter((l) => l.startsWith('xcodebuild ')).every((l) => l.includes(` -scheme ${scheme} `));
+
 const unitRuns = (log) => log.filter((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-skip-testing:PillarUITests'));
 const uiRuns = (log) => log.filter((l) => l.startsWith('xcodebuild test-without-building') && l.includes('-only-testing:PillarUITests'));
 // Whether the simulator was shut down before the launch check, which needs it booted. The script also shuts down the
@@ -245,6 +248,8 @@ test('builds the Release launch check in the background from before the Debug bu
   assert.ok(ui < launch && build < launch, 'the launch must come after the UI tests and the background build');
   assert.strictEqual(log.filter((l) => l.startsWith('check-ios-launch')).length, 3, 'one hash, one background build and one launch');
   assert.strictEqual(log.filter((l) => l.startsWith('generate-ios-project')).length, 1, 'the project is generated once');
+  // With no mode, the Pillar scheme, which has both test targets.
+  assert.ok(allFromScheme(log, 'Pillar'), log.join('\n'));
 });
 
 // The warning check's call: the last one, which names the test result bundles.
@@ -265,6 +270,8 @@ test('--no-ui builds with the Release build beside it, runs the unit tests and t
   assert.strictEqual(unit.length, 1, log.join('\n'));
   assert.ok(unit[0].includes('-collect-test-diagnostics never') && !unit[0].includes('-retry-tests-on-failure'), unit[0]);
   assert.ok(boot < log.indexOf(unit[0]) && log.indexOf(unit[0]) < launch, log.join('\n'));
+  // The scheme with only the unit tests, so the build makes no UI test bundle (decision 0153).
+  assert.ok(allFromScheme(log, 'Pillar-NoUI'), log.join('\n'));
   assert.strictEqual(uiRuns(log).length, 0, 'a UI test run started');
   assert.ok(!log.some((l) => l.includes('-parallel-testing')), 'xcodebuild was asked for clones');
   assert.ok(!log.some((l) => l.startsWith('xcrun simctl --set testing')), 'it looked for clones');
@@ -289,6 +296,8 @@ test('--ui-only builds and runs the UI tests as today, with no unit tests, Relea
   assert.ok(debug >= 0 && debug < boot, log.join('\n'));
   assert.strictEqual(ui.length, 1, log.join('\n'));
   assert.ok(boot < log.indexOf(ui[0]), 'the UI tests started before the boot');
+  // The scheme with only the UI tests, so the build makes no unit test bundle (decision 0153).
+  assert.ok(allFromScheme(log, 'Pillar-UIOnly'), log.join('\n'));
   for (const arg of ['-retry-tests-on-failure', '-test-iterations 2', '-collect-test-diagnostics never', '-parallel-testing-enabled NO']) {
     assert.ok(ui[0].includes(arg), `${arg} missing: ${ui[0]}`);
   }

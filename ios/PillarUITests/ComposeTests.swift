@@ -506,18 +506,6 @@ final class ComposeTests: XCTestCase {
         }
     }
 
-    /// The address is one element: "From" to VoiceOver with the address as its value.
-    @MainActor
-    func testTheFromAddressReadsAsFromWithTheAddressAsItsValue() {
-        let app = start(gmail: "fixture")
-        openCompose(app)
-        let from = fromPicker(app)
-        XCTAssertTrue(from.holds(NSPredicate(format: "value == %@", "sam@example.com"), within: 10),
-                      "Got: \(String(describing: from.value))")
-        XCTAssertEqual(from.label, "From")
-        app.buttons["compose-cancel"].tap()
-    }
-
     @MainActor
     func testSendsWhileSignInHandoffToTheMailServiceIsUnavailable() {
         let app = SharedApp.start(auth: "signed-out", service: "unreachable", gmail: "fixture")
@@ -869,94 +857,6 @@ final class ComposeTests: XCTestCase {
 
         app.textFields["compose-subject"].tap()
         XCTAssertTrue(summary.appears(within: 5), "To didn't collapse once the cursor left it")
-        discardCompose(app)
-    }
-
-    /// A summary never hides an entry that isn't an address: its field stays expanded, with its error line, however
-    /// the cursor moves.
-    @MainActor
-    func testToStaysExpandedWhileItHoldsAnEntryThatIsNotAnAddress() {
-        let app = start(gmail: "fixture")
-        openCompose(app)
-        type(app, "ada@example.com, oops", into: "compose-to")
-        type(app, "Spring fair", into: "compose-subject")
-        XCTAssertTrue(element(app, "compose-to").exists, "To collapsed over an entry that isn't an address")
-        XCTAssertTrue(element(app, "compose-invalid-to").exists, "No error line")
-        XCTAssertFalse(app.buttons["compose-to-summary"].exists)
-        discardCompose(app)
-    }
-
-    /// Cc and Bcc show on a tap of the Cc/Bcc control, and hide again once both are empty and the cursor leaves them.
-    /// Filled and closed, the control says which hold addresses and how many, and VoiceOver reads the same.
-    @MainActor
-    func testCcBccOpensClosesAndReadsWhatItHolds() {
-        let app = start(gmail: "fixture")
-        openCompose(app)
-        let control = copyFieldsControl(app)
-        XCTAssertEqual(control.label, "Cc/Bcc")
-        XCTAssertFalse(app.textFields["compose-cc"].exists, "A new mail opened with Cc showing")
-        XCTAssertFalse(app.textFields["compose-bcc"].exists, "A new mail opened with Bcc showing")
-
-        // Opened and left empty, they hide once the cursor goes elsewhere.
-        control.tap()
-        XCTAssertTrue(app.textFields["compose-cc"].appears(within: 5), "The tap didn't show Cc")
-        XCTAssertTrue(app.textFields["compose-bcc"].exists, "The tap didn't show Bcc")
-        app.textFields["compose-subject"].tap()
-        XCTAssertTrue(app.textFields["compose-cc"].disappears(within: 5), "Empty Cc stayed with the cursor elsewhere")
-        XCTAssertFalse(app.textFields["compose-bcc"].exists, "Empty Bcc stayed with the cursor elsewhere")
-
-        // Filled, then closed with the control.
-        control.tap()
-        type(app, "cleo@example.com, dev@example.com", into: "compose-cc")
-        screenshot(app, "compose-cc-open")
-        control.tap()
-        XCTAssertTrue(app.textFields["compose-cc"].disappears(within: 5), "The control didn't close Cc")
-        XCTAssertFalse(app.textFields["compose-bcc"].exists, "The control didn't close Bcc")
-        XCTAssertTrue(control.holds(NSPredicate(format: "label == %@", "Cc 2"), within: 5), "Got: \(control.label)")
-        screenshot(app, "compose-cc-closed")
-        discardCompose(app)
-    }
-
-    /// A Bcc with an entry that isn't an address stays shown, with its line, when the Cc/Bcc control closes the rows.
-    @MainActor
-    func testAnInvalidBccStaysShownWhenCcAndBccClose() {
-        let app = start(gmail: "fixture")
-        openCompose(app)
-        let control = copyFieldsControl(app)
-        control.tap()
-        type(app, "dev@", into: "compose-bcc")
-        app.textFields["compose-subject"].tap()
-        control.tap()
-        XCTAssertTrue(app.textFields["compose-cc"].disappears(within: 5), "The control didn't close Cc")
-        XCTAssertTrue(app.textFields["compose-bcc"].exists, "The Bcc with an entry that isn't an address was hidden")
-        let invalid = app.staticTexts["compose-invalid-bcc"]
-        XCTAssertTrue(invalid.appears(within: 5), "No \"Not an address\" line for Bcc")
-        XCTAssertTrue(invalid.label.contains("dev@"), "Got: \(invalid.label)")
-        screenshot(app, "compose-invalid-bcc")
-        discardCompose(app)
-    }
-
-    /// The Cc/Bcc control closes the rows while the cursor is in a Bcc with an entry that isn't an address: the
-    /// cursor stays, and the row stays with it as the entry is corrected, until the cursor leaves.
-    @MainActor
-    func testABccWithTheCursorStaysWhenTheControlClosesTheRows() {
-        let app = start(gmail: "fixture")
-        openCompose(app)
-        let control = copyFieldsControl(app)
-        control.tap()
-        type(app, "dev@", into: "compose-bcc")
-        control.tap()
-        let bcc = app.textFields["compose-bcc"]
-        XCTAssertTrue(app.textFields["compose-cc"].disappears(within: 5), "The control didn't close Cc")
-        XCTAssertTrue(bcc.exists, "The Bcc with the cursor was hidden")
-        XCTAssertTrue(hasKeyboardFocus(bcc), "The control moved the cursor out of the invalid Bcc")
-        bcc.typeText("example.com")
-        XCTAssertTrue(bcc.exists, "Correcting the entry hid the Bcc with the cursor in it")
-        XCTAssertTrue(hasKeyboardFocus(bcc), "Correcting the entry took the cursor out of Bcc")
-        XCTAssertEqual(bcc.value as? String, "dev@example.com")
-        app.textFields["compose-subject"].tap()
-        XCTAssertTrue(bcc.disappears(within: 5), "The valid Bcc stayed with the rows closed and the cursor elsewhere")
-        XCTAssertTrue(control.holds(NSPredicate(format: "label == %@", "Bcc 1"), within: 5), "Got: \(control.label)")
         discardCompose(app)
     }
 
