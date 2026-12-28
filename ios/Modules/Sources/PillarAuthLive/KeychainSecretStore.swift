@@ -1,27 +1,20 @@
 import Foundation
+import PillarAuth
 import Security
-import Synchronization
 
-/// Small secrets the app keeps between launches. The app's own is the iOS Keychain (NFR-10); nothing secret goes
-/// in UserDefaults or the local store.
-protocol SecretStore: Sendable {
-    func read(_ key: String) throws -> Data?
-    func write(_ data: Data, for key: String) throws
-    func delete(_ key: String) throws
-}
-
-struct KeychainError: Error, Equatable {
-    // periphery:ignore - read only where Periphery can't see: by the synthesised `==`, and when the error is
-    // logged or shown in a debugger, where the OSStatus says what the Keychain refused.
-    var status: OSStatus
+/// Secrets in the Keychain, as `KeychainSecretStore` keeps them. The caller names where, since what a target may
+/// open is its own entitlements' to say.
+/// - Parameters:
+///   - service: the Keychain service the items live under. Changing it loses what an installed build kept.
+///   - accessGroup: the Keychain access group, or nil for the target's own default group.
+public func keychainSecretStore(service: String, accessGroup: String?) -> any SecretStore {
+    KeychainSecretStore(service: service, accessGroup: accessGroup)
 }
 
 /// Generic-password items under one Keychain service, readable after the first unlock, on this device only.
 struct KeychainSecretStore: SecretStore {
-    /// The service the app's own items live under.
-    static let appService = "dev.kylejs.pillar.auth"
-
     var service: String
+    var accessGroup: String?
 
     func read(_ key: String) throws -> Data? {
         var query = baseQuery(key)
@@ -43,10 +36,7 @@ struct KeychainSecretStore: SecretStore {
         case errSecSuccess:
             return
         case errSecItemNotFound:
-            var add = baseQuery(key)
-            add[kSecValueData as String] = data
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            let added = SecItemAdd(add as CFDictionary, nil)
+            let added = SecItemAdd(newItem(data, for: key) as CFDictionary, nil)
             guard added == errSecSuccess else { throw KeychainError(status: added) }
         default:
             throw KeychainError(status: status)
@@ -58,28 +48,23 @@ struct KeychainSecretStore: SecretStore {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
     }
 
-    private func baseQuery(_ key: String) -> [String: Any] {
-        [
+    /// What `SecItemAdd` gets for a key with no item yet.
+    func newItem(_ data: Data, for key: String) -> [String: Any] {
+        var item = baseQuery(key)
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return item
+    }
+
+    /// What finds a key's item. With no access group it names none, so the Keychain looks in every group the target
+    /// may open and adds to its default one.
+    func baseQuery(_ key: String) -> [String: Any] {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
-    }
-}
-
-/// Secrets in memory only, for UI tests and previews.
-final class InMemorySecretStore: SecretStore {
-    private let items = Mutex<[String: Data]>([:])
-
-    func read(_ key: String) throws -> Data? {
-        items.withLock { $0[key] }
-    }
-
-    func write(_ data: Data, for key: String) throws {
-        items.withLock { $0[key] = data }
-    }
-
-    func delete(_ key: String) throws {
-        _ = items.withLock { $0.removeValue(forKey: key) }
+        if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        return query
     }
 }

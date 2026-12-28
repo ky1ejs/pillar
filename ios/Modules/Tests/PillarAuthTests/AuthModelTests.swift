@@ -1,10 +1,9 @@
 import Foundation
-import GRDB
-import PillarStore
+import PillarService
 import PillarSync
 import Synchronization
 import Testing
-@testable import Pillar
+@testable import PillarAuth
 
 /// A hand-moved clock. Scheduled work runs only when a test moves the time past it, in time order.
 @MainActor
@@ -398,7 +397,7 @@ struct AuthModelTests {
         // The first post timed out after the service had started the exchange; the retry gets 409.
         let service = FakeMailServiceClient(
             answers: [.unreachable, .refused(status: 409, reason: "code_already_used")],
-            status: .success(ServiceAuthStatus(configured: true, signedIn: true))
+            status: .success(ServiceAuthStatus(signedIn: true))
         )
         let model = makeModel(service: service)
         await model.start()
@@ -415,7 +414,7 @@ struct AuthModelTests {
     @Test func replayWhenTheServiceIsSignedOutIsNotLinked() async throws {
         let service = FakeMailServiceClient(
             answers: [.refused(status: 409, reason: "code_already_used")],
-            status: .success(ServiceAuthStatus(configured: true, signedIn: false))
+            status: .success(ServiceAuthStatus(signedIn: false))
         )
         let model = makeModel(service: service)
         await model.start()
@@ -572,7 +571,7 @@ struct AuthModelTests {
     @Test func relaunchAfterAReplayTheServiceDeniedIsNotLinked() async throws {
         let first = makeModel(service: FakeMailServiceClient(
             answers: [.refused(status: 409, reason: "code_already_used")],
-            status: .success(ServiceAuthStatus(configured: true, signedIn: false))
+            status: .success(ServiceAuthStatus(signedIn: false))
         ))
         await first.start()
         await first.signIn()
@@ -1025,7 +1024,7 @@ struct AuthModelTests {
     @Test func statusCheckThatSaysSignedInAfterLinkPickedAnotherAccountIsIgnored() async throws {
         let service = FakeMailServiceClient(
             answers: [.refused(status: 409, reason: "code_already_used")],
-            status: .success(ServiceAuthStatus(configured: true, signedIn: true))
+            status: .success(ServiceAuthStatus(signedIn: true))
         )
         let (model, signIn) = await expiredWithHeldStatusCheck(service)
         pickOtherAccountAtLink()
@@ -1043,7 +1042,7 @@ struct AuthModelTests {
     @Test func statusCheckAnswerAfterLinkWithTheSameAccountIsIgnored() async throws {
         let service = FakeMailServiceClient(
             answers: [.refused(status: 409, reason: "code_already_used"), nil],
-            status: .success(ServiceAuthStatus(configured: true, signedIn: false))
+            status: .success(ServiceAuthStatus(signedIn: false))
         )
         let (model, signIn) = await expiredWithHeldStatusCheck(service)
         google.signInResult = .success(GoogleSignInResult(serverAuthCode: "fresh-code", account: FakeGoogleSignInClient.account))
@@ -1088,7 +1087,7 @@ struct AuthModelTests {
     @Test func statusCheckAnswerAfterTheDeadlineIsDropped() async throws {
         let service = FakeMailServiceClient(
             answers: [.refused(status: 409, reason: "code_already_used")],
-            status: .success(ServiceAuthStatus(configured: true, signedIn: true))
+            status: .success(ServiceAuthStatus(signedIn: true))
         )
         let (model, signIn) = await expiredWithHeldStatusCheck(service)
         await service.releaseStatus()
@@ -1118,7 +1117,7 @@ struct AuthModelTests {
         // Had the service answered the fresh code 409, its status (signed in) decides, before the new deadline.
         let service = FakeMailServiceClient(
             answers: [.refused(status: 409, reason: "code_already_used")],
-            status: .success(ServiceAuthStatus(configured: true, signedIn: true))
+            status: .success(ServiceAuthStatus(signedIn: true))
         )
         let (model, signIn) = await expiredWithHeldStatusCheck(service)
         await service.releaseStatus()
@@ -1136,7 +1135,7 @@ struct AuthModelTests {
     @Test func statusCheckAnswerAfterSignOutIsIgnored() async throws {
         let service = FakeMailServiceClient(
             answers: [.refused(status: 409, reason: "code_already_used")],
-            status: .success(ServiceAuthStatus(configured: true, signedIn: true))
+            status: .success(ServiceAuthStatus(signedIn: true))
         )
         let (model, signIn) = await expiredWithHeldStatusCheck(service)
         await model.signOut()
@@ -1653,6 +1652,23 @@ struct AuthModelTests {
         #expect(try kept() == nil)
     }
 
+    /// What an installed build kept in the Keychain, as its bytes were, still reads after an update.
+    @Test func entriesAnInstalledBuildKeptStillRead() throws {
+        func session(_ json: String) throws -> KeptSession {
+            try JSONDecoder().decode(KeptSession.self, from: Data(json.utf8))
+        }
+        let account = FakeGoogleSignInClient.account
+        let kept = #""account":{"userID":"fake-user-pat","email":"pat@example.com"}"#
+        #expect(try session("{\(kept),\"handOff\":{\"linked\":{}}}") == KeptSession(account: account, handOff: .linked))
+        #expect(try session("{\(kept),\"handOff\":{\"pending\":{}}}") == KeptSession(account: account, handOff: .pending))
+        #expect(try session("{\(kept),\"handOff\":{\"notLinked\":{\"_0\":\"why\"}}}")
+            == KeptSession(account: account, handOff: .notLinked("why")))
+        let owed = try JSONDecoder().decode(OwedCode.self, from: Data(#"{"code":"c","issuedAt":800000000}"#.utf8))
+        #expect(owed == OwedCode(code: "c", issuedAt: Date(timeIntervalSinceReferenceDate: 800_000_000)))
+        #expect(AuthModel.sessionKey == "session-record")
+        #expect(AuthModel.owedCodeKey == "owed-server-auth-code")
+    }
+
     // MARK: - A Keychain that can't be read yet
 
     /// A kept session, linked, whose restore succeeds, on a store whose reads of `failing` keys throw.
@@ -1694,38 +1710,6 @@ struct AuthModelTests {
         #expect(model.handOff == .delivered)
         #expect(try await model.accessToken() == FakeGoogleSignInClient.accessToken)
         #expect(hookCalls == 0)
-    }
-
-    @Test func networkReturnRetriesDeviceRegistrationWhileKeychainIsUnreadable() async throws {
-        let secrets = try keptSessionOnAFlakyStore(failing: [AuthModel.sessionKey])
-        let service = FakeMailServiceClient()
-        let auth = makeModel(service: service, secrets: secrets)
-        await auth.start()
-        try #require(auth.isSignedIn && auth.isWaitingForKeychain)
-        let suite = "NetworkReturnPush-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let push = PushRegistration(service: service, defaults: defaults, environment: .sandbox,
-                                    startRegistering: {}, stopRegistering: {})
-        await push.signedIn().value
-        await service.failNextDeviceCalls([.unreachable])
-        await push.didReceive(token: Data([0xab])).value
-        let syncer = ScriptedSyncer()
-        let mail = MailModel(store: try MailStore.inMemory(), syncer: syncer)
-        var update: NetworkMonitor.PathUpdate?
-        let monitor = PillarApp.makeNetworkMonitor(session: AppSession(auth: auth), mail: mail, push: push,
-                                                   watchPaths: { update = $0; return {} })
-        defer { withExtendedLifetime(monitor) {} }
-        let emit = try #require(update)
-        emit(false)
-        emit(true)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while await service.registered.count < 2, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(await service.registered.map(\.token) == ["ab", "ab"])
-        #expect(auth.isWaitingForKeychain)
-        #expect(syncer.calls == 0)
     }
 
     @Test func owedCodeReadErrorAtLaunchKeepsTheHandOff() async throws {
@@ -1828,66 +1812,6 @@ struct AuthModelTests {
         gate.open()
         await signOut.value
         #expect(try kept() == nil)
-    }
-
-    @Test(arguments: [false, true])
-    func failedSignOutWipeIsRetriedBeforeTheStoreCanBeReused(launchFallsBackToMemory: Bool) async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appending(path: "Mail.sqlite")
-        let store = try MailStore(url: url)
-        let mail = MailModel(store: store, syncer: ScriptedSyncer())
-        let first = makeModel(onSignOut: { try await mail.eraseAll() })
-        await first.start()
-        await first.signIn()
-        let mime = Data("Fixture message".utf8)
-        #expect(try store.insertOutgoingSend(
-            draftID: UUID(), messageID: "<fixture@example.com>", threadID: nil,
-            mime: mime, session: store.outgoingSessionMark()))
-        let injector = try DatabaseQueue(path: url.path(percentEncoded: false))
-        try await injector.write { db in
-            try db.execute(sql: """
-                CREATE TRIGGER rejectWipe BEFORE DELETE ON outgoingSend
-                BEGIN SELECT RAISE(ABORT, 'injected sign-out failure'); END
-                """)
-        }
-
-        await first.signOut()
-
-        #expect(!first.isSignedIn)
-        #expect(try kept()?.cleanupPending == true)
-        #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == mime)
-
-        google.simulateRelaunch()
-        google.restoreResult = .success(false)
-        if launchFallsBackToMemory {
-            let fallback = AppEnvironment.mail(
-                storeURL: folder, client: GmailClient(tokens: first),
-                attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"))
-            #expect(fallback.store.isUnavailableFallback)
-            let failedLaunch = makeModel(onSignOut: { try await fallback.eraseAll() })
-            #expect(!failedLaunch.canShowCachedMailAtLaunch)
-            await failedLaunch.start()
-            await failedLaunch.signIn()
-            #expect(!failedLaunch.isSignedIn)
-            #expect(try kept()?.cleanupPending == true)
-            #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == mime)
-        }
-        let reopened = try MailStore(url: url)
-        let reopenedMail = MailModel(store: reopened, syncer: ScriptedSyncer())
-        let second = makeModel(onSignOut: { try await reopenedMail.eraseAll() })
-        #expect(!second.canShowCachedMailAtLaunch)
-        await second.start()
-        await second.signIn()
-        #expect(!second.isSignedIn)
-        #expect(try kept()?.cleanupPending == true)
-
-        try await injector.write { try $0.execute(sql: "DROP TRIGGER rejectWipe") }
-        await second.signIn()
-
-        #expect(second.isSignedIn)
-        #expect(try await reopened.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outgoingSend") } == 0)
     }
 
     @Test func appStoppedDuringTheSignOutHookRunsItAgainAtLaunch() async throws {

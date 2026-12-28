@@ -1,4 +1,5 @@
 import Observation
+import PillarAuth
 import PillarSync
 
 /// The app's sign-in. In Debug builds UI tests can swap it for a fresh one on other fakes (`UITestScenarios`),

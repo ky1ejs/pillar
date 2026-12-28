@@ -1,12 +1,19 @@
 import Foundation
+import PillarAuth
 import Testing
-@testable import Pillar
+@testable import PillarAuthLive
 
 struct GoogleErrorClassifierTests {
     @Test func sdkConstantsAreTheOnesTheClassifierAssumes() {
         #expect(GoogleErrorClassifier.signInDomain == "com.google.GIDSignIn")
         #expect(GoogleErrorClassifier.cancelledCode == -5)
         #expect(GoogleErrorClassifier.noAuthInKeychainCode == -4)
+    }
+
+    /// GoogleSignIn answers an add-scopes call for scopes already granted with this error, which the SDK client
+    /// reads as the session standing as it is (`GoogleSDKClient.addScopes`).
+    @Test func theSDKsAlreadyGrantedCodeIsTheOneTheClientReads() {
+        #expect(GoogleErrorClassifier.scopesAlreadyGrantedCode == -8)
     }
 
     @Test func cancelIsCancelled() {

@@ -17,29 +17,29 @@ import Foundation
 /// Like the SDK, a restore (or a refresh that restores) reads the kept session when it starts and saves it back
 /// when it answers, so a `signOut()` while one is held doesn't stop it putting the session back.
 @MainActor
-final class FakeGoogleSignInClient: GoogleSignInClient {
+public final class FakeGoogleSignInClient: GoogleSignInClient {
     static let serverAuthCode = "fake-server-auth-code"
     static let accessToken = "fake-access-token"
     static let account = GoogleAccount(userID: "fake-user-pat", email: "pat@example.com")
-    static let otherAccount = GoogleAccount(userID: "fake-user-sam", email: "sam@example.com")
+    public static let otherAccount = GoogleAccount(userID: "fake-user-sam", email: "sam@example.com")
     /// What Google grants when every box on the consent page is ticked: sign-in's own scopes and the app's.
-    static let identityScopes = [
+    public static let identityScopes = [
         "openid", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/userinfo.profile",
     ]
     static let grantedScopes = identityScopes + AuthScopes.requested
 
-    var restoreResult: Result<Bool, GoogleSignInClientError> = .success(false)
-    var signInResult: Result<GoogleSignInResult, GoogleSignInClientError> =
+    public var restoreResult: Result<Bool, GoogleSignInClientError> = .success(false)
+    public var signInResult: Result<GoogleSignInResult, GoogleSignInClientError> =
         .success(GoogleSignInResult(serverAuthCode: serverAuthCode, account: account, grantedScopes: grantedScopes))
     /// The add-scopes sheet's answer. Nil: the user ticks every box, so the kept session gains the scopes asked for.
     var addScopesResult: Result<GoogleSignInResult, GoogleSignInClientError>?
-    var accessTokenResult: Result<String, GoogleSignInClientError> = .success(accessToken)
+    public var accessTokenResult: Result<String, GoogleSignInClientError> = .success(accessToken)
     /// The account of the session the SDK keeps in its own Keychain entry.
     var keptAccount: GoogleAccount? = account
     /// The scopes the kept session's account granted, as Google reports them.
-    var keptGrantedScopes: [String]? = grantedScopes
-    private(set) var currentAccount: GoogleAccount?
-    var grantedScopes: [String]? { currentAccount == nil ? nil : keptGrantedScopes }
+    public var keptGrantedScopes: [String]? = grantedScopes
+    public private(set) var currentAccount: GoogleAccount?
+    public var grantedScopes: [String]? { currentAccount == nil ? nil : keptGrantedScopes }
     /// The scopes each add-scopes call asked for.
     private(set) var addedScopeRequests: [[String]] = []
 
@@ -67,7 +67,7 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
     private var heldAddScopes: CheckedContinuation<Void, Never>?
 
     /// Makes the next restore wait until `releaseRestore()`. It answers with `restoreResult` as it is then.
-    func holdNextRestore() { holdsNextRestore = true }
+    public func holdNextRestore() { holdsNextRestore = true }
     var isHoldingARestore: Bool { heldRestore != nil }
     func releaseRestore() {
         heldRestore?.resume()
@@ -104,7 +104,7 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
     private(set) var signOutCount = 0
     private(set) var handledURLs: [URL] = []
 
-    init() {}
+    public init() {}
 
     /// Notes a call starting. `takesTheSlot`: it sets the SDK's pending answer (a sign-in or a restore), so a
     /// held call holding it is dropped.
@@ -136,7 +136,7 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
         if slotHolder == kind { slotHolder = nil }
     }
 
-    func restorePreviousSignIn() async throws(GoogleSignInClientError) -> Bool {
+    public func restorePreviousSignIn() async throws(GoogleSignInClientError) -> Bool {
         begin(takesTheSlot: true)
         defer { callsOut -= 1 }
         let read = keptAccount
@@ -152,7 +152,7 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
         return restored
     }
 
-    func signIn(scopes: [String], hint: String?) async throws(GoogleSignInClientError) -> GoogleSignInResult {
+    public func signIn(scopes: [String], hint: String?) async throws(GoogleSignInClientError) -> GoogleSignInResult {
         begin(takesTheSlot: true)
         defer { callsOut -= 1 }
         requestedScopes.append(scopes)
@@ -169,7 +169,7 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
     }
 
     /// Like the SDK's add-scopes flow, it needs a current user, and it shares the SDK's one pending answer.
-    func addScopes(_ scopes: [String]) async throws(GoogleSignInClientError) -> GoogleSignInResult {
+    public func addScopes(_ scopes: [String]) async throws(GoogleSignInClientError) -> GoogleSignInResult {
         begin(takesTheSlot: true)
         defer { callsOut -= 1 }
         addedScopeRequests.append(scopes)
@@ -187,7 +187,7 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
         return result
     }
 
-    func freshAccessToken() async throws(GoogleSignInClientError) -> String {
+    public func freshAccessToken() async throws(GoogleSignInClientError) -> String {
         accessTokenRequests += 1
         // With no current user the SDK client restores the session first (`GoogleSDKClient.freshAccessToken`).
         let restores = currentAccount == nil
@@ -206,7 +206,7 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
         return token
     }
 
-    func signOut() {
+    public func signOut() {
         signOutCount += 1
         keptAccount = nil
         currentAccount = nil
@@ -217,9 +217,19 @@ final class FakeGoogleSignInClient: GoogleSignInClient {
         currentAccount = nil
     }
 
-    func handle(_ url: URL) -> Bool {
+    public func handle(_ url: URL) -> Bool {
         handledURLs.append(url)
         return false
+    }
+}
+
+extension InMemorySecretStore {
+    /// Keeps the record an earlier sign-in with `FakeGoogleSignInClient.account` would have left: the service holds
+    /// it, or doesn't, for `reason`.
+    @MainActor public func keepSession(notLinked reason: String? = nil) {
+        let record = KeptSession(
+            account: FakeGoogleSignInClient.account, handOff: reason.map { .notLinked($0) } ?? .linked)
+        try? write(try JSONEncoder().encode(record), for: AuthModel.sessionKey)
     }
 }
 #endif

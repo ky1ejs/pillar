@@ -1,7 +1,8 @@
 import Foundation
+import PillarService
 import PillarSync
 import Testing
-@testable import Pillar
+@testable import PillarAuth
 
 /// PILLAR-97 criterion 3: the app reads the scopes Google reports granted, gives no token without the Gmail scope
 /// (so no sync calls Gmail only to be refused), and asks Google for it again through GoogleSignIn's add-scopes flow.
@@ -42,12 +43,6 @@ struct GmailAccessTests {
         try secrets.write(try JSONEncoder().encode(record), for: AuthModel.sessionKey)
         google.restoreResult = .success(true)
         google.keptGrantedScopes = grantedScopes
-    }
-
-    /// GoogleSignIn answers an add-scopes call for scopes already granted with this error, which the SDK client
-    /// reads as the session standing as it is (`GoogleSDKClient.addScopes`).
-    @Test func theSDKsAlreadyGrantedCodeIsTheOneTheClientReads() {
-        #expect(GoogleErrorClassifier.scopesAlreadyGrantedCode == -8)
     }
 
     @Test func theAppAsksForGmailModifyAndNothingWider() async {

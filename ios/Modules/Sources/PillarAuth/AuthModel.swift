@@ -1,10 +1,11 @@
 import Foundation
 import Observation
+import PillarService
 import PillarSync
 import os
 
 /// Where sign-in stands.
-enum AuthState: Equatable, Sendable {
+public enum AuthState: Equatable, Sendable {
     /// Restoring the last session at launch, or waiting to: a launch before the first unlock, when neither the SDK
     /// nor the app can read what it kept, waits here for `resume()`.
     case starting
@@ -22,7 +23,7 @@ enum AuthState: Equatable, Sendable {
 }
 
 /// What the sign-in screen says above its button.
-enum SignInNotice: Equatable, Sendable {
+public enum SignInNotice: Equatable, Sendable {
     /// The last sign-in failed; the message says why.
     case failed(String)
     /// Google refused the kept session: revoked or expired.
@@ -30,7 +31,7 @@ enum SignInNotice: Equatable, Sendable {
 }
 
 /// Where handing the server auth code to the mail service stands, as Settings shows it.
-enum HandOffState: Equatable, Sendable {
+public enum HandOffState: Equatable, Sendable {
     /// Signed out: nothing to hand off. Also a session whose record couldn't be read yet
     /// (`AuthModel.isWaitingForKeychain`); a session otherwise has one of the other states.
     case idle
@@ -51,10 +52,10 @@ enum HandOffState: Equatable, Sendable {
 /// local store wires its clear here. The session record is deleted only after it succeeds. If it fails or
 /// the app stops during it, the next launch or sign-in finds the record and runs it again: it must be safe to run
 /// more than once. Two runs never overlap.
-typealias SignOutHook = @MainActor () async throws -> Void
+public typealias SignOutHook = @MainActor () async throws -> Void
 
 /// What sign-in runs on: the clients when the build is configured, or why it isn't.
-enum AuthSetup {
+public enum AuthSetup {
     case configured(google: any GoogleSignInClient, service: any MailServiceClient)
     case notConfigured(ConfigProblem)
 }
@@ -210,11 +211,11 @@ struct KeptSession: Codable, Equatable, Sendable {
 /// sign-out drops every call still queued, so none reaches Google for a session that has ended.
 @MainActor
 @Observable
-final class AuthModel {
-    private(set) var state: AuthState = .starting
+public final class AuthModel {
+    public private(set) var state: AuthState = .starting
 
     /// What the hand-off record means at the current time.
-    var handOff: HandOffState {
+    public var handOff: HandOffState {
         switch record {
         case .none: .idle
         case .linked: .delivered
@@ -235,7 +236,7 @@ final class AuthModel {
     /// Waits before each retry of an owed code, counted from the failure before. A retry that would land at or
     /// after the deadline isn't scheduled; the deadline timer ends the hand-off instead.
     static let retryDelays: [TimeInterval] = [5, 15, 30, 60, 120, 240]
-    static let expiredReason = "The mail service couldn't be reached before the sign-in code expired."
+    public static let expiredReason = "The mail service couldn't be reached before the sign-in code expired."
     /// At launch: the record says a code was owed, but the code itself is gone (it couldn't be kept, or the app
     /// was stopped while the service was asked about a replayed code).
     static let lostReason = "The sign-in code was lost before the mail service took it."
@@ -272,20 +273,20 @@ final class AuthModel {
     /// until Google answers, before the new code's post. Meanwhile a second Link and a sign-in do nothing,
     /// Settings disables Link's button, and `accessToken()` answers `refreshUnavailable` at once rather than
     /// wait behind the sheet.
-    private(set) var isLinking = false
+    public private(set) var isLinking = false
     /// Whether the add-scopes call (`requestGmailAccess()`) is out: queued, or Google's sheet up. Meanwhile, as
     /// for Link, a sign-in, Link and a second request do nothing, and `accessToken()` answers `refreshUnavailable`.
     private(set) var isRequestingAccess = false
     /// The scopes Google says this session's account granted, from the sign-in, the launch restore or the last
     /// token refresh. Nil until Google has said, and after sign-out.
-    private(set) var grantedScopes: [String]?
+    public private(set) var grantedScopes: [String]?
     /// Whether this session's Keychain entries (its record, its owed code) couldn't be read. Nothing is loaded
     /// and the session stays, in `signedInCantRefresh`; `resume()` reads again.
-    private(set) var isWaitingForKeychain = false
+    public private(set) var isWaitingForKeychain = false
     /// The account this session is for. From the kept record, or the first account seen.
     private var account: GoogleAccount?
 
-    var mailAccountID: String? { isSignedIn ? account?.userID : nil }
+    public var mailAccountID: String? { isSignedIn ? account?.userID : nil }
 
     @ObservationIgnored private let setup: AuthSetup
     @ObservationIgnored private let secrets: any SecretStore
@@ -319,10 +320,22 @@ final class AuthModel {
     ///   - setup: the Google client in it is wrapped in a `SerialGoogleClient`, so calls into it never overlap.
     ///   - isProtectedDataAvailable: whether the Keychain's after-first-unlock items can be read now; the app
     ///     passes `UIApplication.isProtectedDataAvailable`.
+    public convenience init(
+        setup: AuthSetup,
+        secrets: any SecretStore,
+        isProtectedDataAvailable: @escaping @MainActor () -> Bool = { true },
+        onSignOut: @escaping SignOutHook
+    ) {
+        self.init(
+            setup: setup, secrets: secrets, clock: .system, isProtectedDataAvailable: isProtectedDataAvailable,
+            onSignOut: onSignOut)
+    }
+
+    /// As above, on a clock tests move by hand.
     init(
         setup: AuthSetup,
         secrets: any SecretStore,
-        clock: AuthClock = .system,
+        clock: AuthClock,
         isProtectedDataAvailable: @escaping @MainActor () -> Bool = { true },
         onSignOut: @escaping SignOutHook
     ) {
@@ -338,12 +351,12 @@ final class AuthModel {
     }
 
     /// Whether there is a session, refreshable right now or not. The main view shows while this holds.
-    var isSignedIn: Bool {
+    public var isSignedIn: Bool {
         state == .signedIn || state == .signedInCantRefresh
     }
 
     /// A cached inbox can appear during a routine restore. A pending wipe keeps it behind the splash.
-    var canShowCachedMailAtLaunch: Bool {
+    public var canShowCachedMailAtLaunch: Bool {
         guard !cleanupPending else { return false }
         if case .value(let kept) = read(KeptSession.self, at: Self.sessionKey) {
             return kept.cleanupPending != true
@@ -361,7 +374,7 @@ final class AuthModel {
 
     /// Whether Google says the account granted every scope the app asks for. Then the add-scopes flow shows no
     /// sheet (GoogleSignIn answers "already granted"), so it can't help when Gmail still refuses for a missing scope.
-    var googleListsGmailAccess: Bool {
+    public var googleListsGmailAccess: Bool {
         grantedScopes.map(AuthScopes.coversRequested) ?? false
     }
 
@@ -370,26 +383,13 @@ final class AuthModel {
     private var googleSheetIsOut: Bool { isLinking || isRequestingAccess }
 
     #if DEBUG
-    /// Whether sign-in runs on the fake Google client. For tests.
-    var usesFakeGoogle: Bool {
-        if case .configured(let google, _) = setup {
-            return (google as? SerialGoogleClient)?.client is FakeGoogleSignInClient
-        }
-        return false
-    }
-
-    /// Whether secrets go to the app's own Keychain service. For tests, which never write there.
-    var keepsSecretsInTheAppKeychain: Bool {
-        (secrets as? KeychainSecretStore)?.service == KeychainSecretStore.appService
-    }
-
     /// Whether a retry of the owed code is scheduled. For tests.
     var hasScheduledRetry: Bool { retryWork != nil }
     #endif
 
     /// Restores the last session, then deals with a code still owed to the service. Runs once per launch; a
     /// later caller (a silent push that launched the app) waits for that run to end rather than reading `.starting`.
-    func start() async {
+    public func start() async {
         guard !started else {
             if !startEnded { await withCheckedContinuation { startWaiters.append($0) } }
             return
@@ -449,7 +449,7 @@ final class AuthModel {
 
     /// Recovers the Google session and retries an owed service code. Once the session is recovered,
     /// `onSessionReady` can use Gmail while the separate service hand-off runs.
-    func resume(onSessionReady: (@MainActor () async -> Void)? = nil) async {
+    public func resume(onSessionReady: (@MainActor () async -> Void)? = nil) async {
         guard started else { return }
         if launchUndecided, state == .starting {
             launchUndecided = false
@@ -472,7 +472,7 @@ final class AuthModel {
 
     /// Runs Google's sign-in, then hands the server auth code to the service. Sign-in completes even when the
     /// service can't be reached (FR-38): the code is kept in the Keychain and posted again until its deadline.
-    func signIn() async {
+    public func signIn() async {
         // While Link's call is out (its sheet up, then a sign-out), this sheet would only queue behind it.
         guard case .configured(let google, _) = setup, !googleSheetIsOut else { return }
         switch state {
@@ -532,7 +532,7 @@ final class AuthModel {
     /// interactive sign-in, so this shows Google's sheet again, with the session's account as the hint. A
     /// different account is refused: its code isn't posted, and the session and the app's data stay as they are.
     /// Does nothing while a Link is out.
-    func linkService() async {
+    public func linkService() async {
         guard case .configured(let google, _) = setup, isSignedIn, !googleSheetIsOut else { return }
         guard case .notLinked = handOff, let expected = account else { return }
         isLinking = true
@@ -591,7 +591,7 @@ final class AuthModel {
     /// lacks the scope too, so the new one replaces it. A service that holds the sign-in already keeps it, and a code
     /// without the scope isn't posted, since the service would only refuse it again.
     @discardableResult
-    func requestGmailAccess() async -> Bool {
+    public func requestGmailAccess() async -> Bool {
         guard case .configured(let google, _) = setup, isSignedIn, !googleSheetIsOut, let expected = account else {
             return false
         }
@@ -630,13 +630,13 @@ final class AuthModel {
     }
 
     /// The user's sign-out.
-    func signOut() async {
+    public func signOut() async {
         await endSession(nil)
     }
 
     /// Passes on Google's redirect back into the app.
     @discardableResult
-    func handle(_ url: URL) -> Bool {
+    public func handle(_ url: URL) -> Bool {
         guard case .configured(let google, _) = setup else { return false }
         return google.handle(url)
     }
@@ -803,7 +803,7 @@ final class AuthModel {
 
     /// Returns once the sign-out hook's run that is going now, if any, has finished. For a caller that must not
     /// go on while the app's data is still being cleared, such as a Debug scenario switch replacing this model.
-    func waitForSignOutHook() async {
+    public func waitForSignOutHook() async {
         if let run = hookRun { _ = await run.value }
     }
 
@@ -1067,7 +1067,7 @@ final class AuthModel {
 
     // MARK: - Messages
 
-    static func notice(for error: GoogleSignInClientError) -> SignInNotice? {
+    public static func notice(for error: GoogleSignInClientError) -> SignInNotice? {
         switch error {
         case .cancelled: nil
         case .needsSignIn: .sessionEnded
@@ -1099,7 +1099,7 @@ final class AuthModel {
 ///   Link or the add-scopes sheet is out; when Google can't be reached; and while the SDK holds another account than this session's
 ///   (after Link picked another; Link with the right one ends that).
 extension AuthModel: AccessTokenProvider {
-    func accessToken() async throws -> String {
+    public func accessToken() async throws -> String {
         guard case .configured(let google, _) = setup else { throw AccessTokenError.needsSignIn }
         switch state {
         case .notConfigured, .signedOut, .signingIn:

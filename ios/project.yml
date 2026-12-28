@@ -24,20 +24,6 @@ packages:
   GRDB:
     url: https://github.com/groue/GRDB.swift
     exactVersion: 7.12.1
-  # Google Sign-In, pinned to an exact release. Its own dependencies (AppAuth, GTMAppAuth, GTMSessionFetcher,
-  # AppCheck, GoogleUtilities) are pinned by ios/Package.resolved; scripts/test-ios --update-packages rewrites it.
-  GoogleSignIn:
-    url: https://github.com/google/GoogleSignIn-iOS
-    exactVersion: 10.1.0
-  # The runtime and the URLSession transport of the mail service's client, which scripts/generate-api generates
-  # from api/openapi.yaml into Pillar/Service/Generated/ (decision 0040). Their own dependency, swift-http-types,
-  # is pinned by ios/Package.resolved.
-  OpenAPIRuntime:
-    url: https://github.com/apple/swift-openapi-runtime
-    exactVersion: 1.13.4
-  OpenAPIURLSession:
-    url: https://github.com/apple/swift-openapi-urlsession
-    exactVersion: 1.4.0
   # Bug reports from the app (decision 0091). A static library, so nothing to embed. Pinned to an exact release.
   Bugger:
     url: https://github.com/ky1ejs/Bugger
@@ -86,9 +72,6 @@ targets:
     platform: iOS
     sources:
       - path: Pillar
-        # The hashes scripts/generate-api's stale check reads, beside the generated code; not a resource.
-        excludes:
-          - Service/Generated/*.sha256
     dependencies:
       - package: Modules
         product: PillarStore
@@ -98,6 +81,13 @@ targets:
         product: PillarContacts
       - package: Modules
         product: PillarAvatars
+      - package: Modules
+        product: PillarService
+      - package: Modules
+        product: PillarAuth
+      # Google's SDK and the Keychain. Only app targets link it (decision 0126).
+      - package: Modules
+        product: PillarAuthLive
       # Embedded here, once, for the app and the modules in it. XcodeGen links a package product without embedding it
       # unless told to, and the app then crashes at launch with "Library not loaded: @rpath/GRDB-dynamic.framework"
       # (PILLAR-81). Tests run from Xcode found it in the build folder, so only an installed build showed it;
@@ -105,12 +95,6 @@ targets:
       - package: GRDB
         product: GRDB-dynamic
         embed: true
-      - package: GoogleSignIn
-        product: GoogleSignIn
-      - package: OpenAPIRuntime
-        product: OpenAPIRuntime
-      - package: OpenAPIURLSession
-        product: OpenAPIURLSession
       - package: Bugger
         product: Bugger
     # The Google client IDs, the URL scheme and the service's base URL. Placeholders are committed; a git-ignored

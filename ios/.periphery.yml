@@ -24,4 +24,4 @@ format: xcode
 
 # Code nobody deletes from by hand: the mail service's client, which scripts/generate-api writes (decision 0040).
 report_exclude:
-  - 'Pillar/Service/Generated/**'
+  - 'Modules/Sources/PillarService/Generated/**'

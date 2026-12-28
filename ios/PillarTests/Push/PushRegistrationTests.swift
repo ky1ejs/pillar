@@ -5,7 +5,7 @@ import Testing
 @MainActor
 struct PushRegistrationTests {
     let defaults: UserDefaults
-    let service = FakeMailServiceClient()
+    let service = TestMailService()
     let asks = Counter()
 
     @MainActor final class Counter {
@@ -56,7 +56,7 @@ struct PushRegistrationTests {
         let push = await makeSignedIn(environment: .production)
         await push.didReceive(token: token).value
         let sent = await service.registered
-        #expect(sent == [RegisteredDevice(id: push.installID, token: "ab01ff", environment: "production")])
+        #expect(sent == [TestMailService.Device(id: push.installID, token: "ab01ff", environment: "production")])
     }
 
     @Test func theInstallIDIsStableAcrossLaunches() {

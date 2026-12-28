@@ -4,7 +4,7 @@ import OpenAPIRuntime
 import OpenAPIURLSession
 import Synchronization
 import Testing
-@testable import Pillar
+@testable import PillarService
 
 /// Answers every request with one canned response, and keeps the requests, in place of the generated client's
 /// URLSession transport.
@@ -168,7 +168,7 @@ struct MailServiceClientTests {
         let transport = StubTransport(status: 200, body: #"{"configured": true, "signed_in": false, "extra": {"a": [1]}}"#)
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)
         let status = try await client.authStatus()
-        #expect(status == ServiceAuthStatus(configured: true, signedIn: false))
+        #expect(status == ServiceAuthStatus(signedIn: false))
     }
 
     @Test(arguments: [
@@ -208,7 +208,7 @@ struct MailServiceClientTests {
         let client = HTTPMailServiceClient(baseURL: base, transport: transport)
         let status = try await client.authStatus()
 
-        #expect(status == ServiceAuthStatus(configured: true, signedIn: false))
+        #expect(status == ServiceAuthStatus(signedIn: false))
         let sent = try #require(transport.requests.first)
         #expect(sent.request.method == .get)
         #expect(sent.baseURL == base)

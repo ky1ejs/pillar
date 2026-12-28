@@ -47,11 +47,11 @@ updates:
     cooldown:
       default-days: 7
   # No `swift` entry for the app's own packages (decisions 0026, 0140). ios/Modules/Package.swift is a manifest Dependabot
-  # can read, but a bump there alone disagrees with ios/project.yml and ios/Package.resolved, and fails. For those two, Dependabot's swift fetcher needs a Package.swift in the directory, or an .xcodeproj or
+  # can read, but a bump there alone disagrees with ios/Package.resolved, and for GRDB with ios/project.yml, and fails. For those two, Dependabot's swift fetcher needs a Package.swift in the directory, or an .xcodeproj or
   # .xcworkspace directory holding a Package.resolved (dependabot-core, swift/lib/dependabot/swift/file_fetcher.rb
   # and xcode_file_helpers.rb: a Package.resolved counts only if its path contains ".xcodeproj/" or
   # ".xcworkspace/"). ios/ has neither: the project is generated from ios/project.yml and never committed,
   # and the pins live in ios/Package.resolved, which the fetcher doesn't look at. An entry would fail every week.
-  # Bump a Swift package by hand: change ios/project.yml, and ios/Modules/Package.swift if it names the package, then
+  # Bump a Swift package by hand: change it in ios/project.yml or ios/Modules/Package.swift, in both for GRDB, then
   # run `scripts/test-ios --update-packages` and commit them and ios/Package.resolved together. To get Dependabot
   # updates, one Package.swift would have to declare every package, which is a decision for Kyle.

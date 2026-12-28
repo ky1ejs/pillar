@@ -1,6 +1,29 @@
 import Foundation
-import GoogleSignIn
+internal import GoogleSignIn
+import PillarAuth
+
+#if canImport(UIKit)
 import UIKit
+
+/// What Google's sheet is presented from.
+public typealias SignInPresenter = UIViewController
+#else
+import AppKit
+
+/// What Google's sheet is presented from.
+public typealias SignInPresenter = NSWindow
+#endif
+
+/// Google Sign-In through Google's SDK. Building it sets up the SDK's shared instance, which reads and writes the
+/// Keychain and UserDefaults, so no test does.
+/// - Parameter presenter: what to present Google's sheet from, asked each time one is about to show. Nil when there is
+///   nothing to present from: the call then fails.
+@MainActor
+public func googleSignInClient(
+    config: GoogleConfig, presenter: @escaping @MainActor () -> SignInPresenter?
+) -> any GoogleSignInClient {
+    GoogleSDKClient(config: config, presenter: presenter)
+}
 
 /// Google Sign-In through Google's SDK. Kept as thin as it can be: each method calls the SDK once and turns the
 /// answer into the app's types, so `AuthModel` holds every decision and the fake exercises it. No test signs in
@@ -10,8 +33,10 @@ import UIKit
 @MainActor
 final class GoogleSDKClient: GoogleSignInClient {
     private let signIn = GIDSignIn.sharedInstance
+    private let presenter: @MainActor () -> SignInPresenter?
 
-    init(config: GoogleConfig) {
+    init(config: GoogleConfig, presenter: @escaping @MainActor () -> SignInPresenter?) {
+        self.presenter = presenter
         // With a server client ID, every interactive sign-in returns a server auth code for that client.
         signIn.configuration = GIDConfiguration(clientID: config.clientID, serverClientID: config.serverClientID)
     }
@@ -32,7 +57,7 @@ final class GoogleSDKClient: GoogleSignInClient {
     }
 
     func signIn(scopes: [String], hint: String?) async throws(GoogleSignInClientError) -> GoogleSignInResult {
-        guard let presenter = Self.topViewController() else { throw .failed(domain: "Pillar", code: 1) }
+        guard let presenter = presenter() else { throw .failed(domain: "Pillar", code: 1) }
         let result: Result<GoogleSignInResult, GoogleSignInClientError> = await withCheckedContinuation {
             continuation in
             signIn.signIn(withPresenting: presenter, hint: hint, additionalScopes: scopes) { result, error in
@@ -56,7 +81,7 @@ final class GoogleSDKClient: GoogleSignInClient {
 
     func addScopes(_ scopes: [String]) async throws(GoogleSignInClientError) -> GoogleSignInResult {
         guard let user = signIn.currentUser else { throw .needsSignIn }
-        guard let presenter = Self.topViewController() else { throw .failed(domain: "Pillar", code: 1) }
+        guard let presenter = presenter() else { throw .failed(domain: "Pillar", code: 1) }
         let answer: Result<GoogleSignInResult?, GoogleSignInClientError> = await withCheckedContinuation {
             continuation in
             user.addScopes(scopes, presenting: presenter) { result, error in
@@ -110,17 +135,6 @@ final class GoogleSDKClient: GoogleSignInClient {
 
     private nonisolated static func account(of user: GIDGoogleUser) -> GoogleAccount? {
         user.userID.map { GoogleAccount(userID: $0, email: user.profile?.email) }
-    }
-
-    /// The view controller Google's sheet is presented from: the key window's topmost one.
-    private static func topViewController() -> UIViewController? {
-        let window = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-        var top = window?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
-        return top
     }
 }
 

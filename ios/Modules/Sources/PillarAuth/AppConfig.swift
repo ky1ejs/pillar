@@ -1,18 +1,18 @@
 import Foundation
 
 /// The Google OAuth clients sign-in uses.
-struct GoogleConfig: Equatable, Sendable {
+public struct GoogleConfig: Equatable, Sendable {
     /// The iOS client's ID.
-    var clientID: String
+    package var clientID: String
     /// The web client's ID. Google issues the server auth code to it, for the mail service to exchange.
-    var serverClientID: String
+    package var serverClientID: String
 }
 
 /// The settings the app reads from its Info.plist, which `ios/Config/Pillar.xcconfig` fills in.
-struct AppConfig: Equatable, Sendable {
-    var google: GoogleConfig
+public struct AppConfig: Equatable, Sendable {
+    public var google: GoogleConfig
     /// The mail service's base URL, such as `https://pillar.example.ts.net`.
-    var serviceBaseURL: URL
+    public var serviceBaseURL: URL
 
     /// Info.plist keys, each filled from the build setting of the same meaning.
     enum Key {
@@ -24,7 +24,7 @@ struct AppConfig: Equatable, Sendable {
 
     /// Reads and checks the settings. Fails on an empty or placeholder value, a client ID that isn't Google's
     /// form, a URL scheme that isn't the iOS client ID reversed, or a service URL that isn't https.
-    static func load(from info: [String: Any]) -> Result<AppConfig, ConfigProblem> {
+    public static func load(from info: [String: Any]) -> Result<AppConfig, ConfigProblem> {
         func value(_ key: String, _ setting: String) -> Result<String, ConfigProblem> {
             let raw = (info[key] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
             // An unexpanded $(...) means the build setting doesn't exist at all.
@@ -61,8 +61,8 @@ struct AppConfig: Equatable, Sendable {
     }
 
     /// Build setting names, as `Pillar.xcconfig` spells them.
-    enum Setting {
-        static let clientID = "PILLAR_GOOGLE_IOS_CLIENT_ID"
+    public enum Setting {
+        public static let clientID = "PILLAR_GOOGLE_IOS_CLIENT_ID"
         static let urlScheme = "PILLAR_GOOGLE_URL_SCHEME"
         static let serverClientID = "PILLAR_GOOGLE_SERVER_CLIENT_ID"
         static let serviceBaseURL = "PILLAR_SERVICE_BASE_URL"
@@ -81,12 +81,12 @@ struct AppConfig: Equatable, Sendable {
 }
 
 /// Why sign-in isn't configured.
-enum ConfigProblem: Error, Equatable, Sendable {
+public enum ConfigProblem: Error, Equatable, Sendable {
     case missing(setting: String)
     case invalid(setting: String)
 
     /// One line for the sign-in screen, naming the build setting to fix.
-    var detail: String {
+    public var detail: String {
         switch self {
         case .missing(let setting): "\(setting) isn't set."
         case .invalid(let setting): "\(setting) isn't valid."
