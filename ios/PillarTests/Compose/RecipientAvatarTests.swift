@@ -102,29 +102,31 @@ final class RecipientAvatarTests {
     /// too, and after a contact's photo (decision 0135). Neither row asks a site or for a record.
     @Test func aHeldLogoComesBeforeTheIconAndAfterThePhoto() async throws {
         let store = try MailStore.inMemory(), records = Records()
+        // The shipped list of top-level domains lacks `example`, so no logo is fetched from a host under it.
+        let person = RecipientSuggestion(name: "Bea Thornton", address: "Bea@Example.com")
         // The icon was found before the app looked for logos.
-        try await open(["news@fernway.example"], in: store, icons(store))
+        try await open(["news@example.com"], in: store, icons(store))
         let icons = icons(store, records: records)
-        try store.apply(SyncBatch(messages: [message("later", from: "news@fernway.example")]))
+        try store.apply(SyncBatch(messages: [message("later", from: "news@example.com")]))
         icons.opened(try store.recordOpenedDomains(messageIDs: ["later"], at: .now) { _ in false })
         try await wait("the logo, beside the icon") { (try? store.picturesFound()) == 2 }
         let asked = sites.urls
-        #expect(records.asked == ["fernway.example"] && asked.last == "https://fernway.example/logo.svg")
+        #expect(records.asked == ["example.com"] && asked.last == "https://example.com/logo.svg")
 
-        let row = try await shown(Self.bea, photos: nil, icons: icons) { $0.count(TestLogo.color) > 500 }
+        let row = try await shown(person, photos: nil, icons: icons) { $0.count(TestLogo.color) > 500 }
         Attachment.record(try #require(row.image.pngData()), named: "suggestion-company-logo.png")
         #expect(row.count(TestLogo.color) > 500 && row.count(Self.icon) == 0)
 
-        let people = [FakeContacts.Person(name: "Bea Thornton", addresses: ["bea@fernway.example"], photo: "contact-photo-bruno")]
+        let people = [FakeContacts.Person(name: "Bea Thornton", addresses: ["bea@example.com"], photo: "contact-photo-bruno")]
         let photos = ContactPhotos(contacts: FakeContacts(access: .allowed, people: people))
-        let photo = try await shown(Self.bea, photos: photos, icons: icons) { $0.count(Self.sky) > 500 }
+        let photo = try await shown(person, photos: photos, icons: icons) { $0.count(Self.sky) > 500 }
         #expect(photo.count(Self.sky) > 500 && photo.count(TestLogo.color) == 0 && photo.count(Self.icon) == 0)
 
         // At a company whose mail was never opened, there is no logo, and none is looked for.
         let never = RecipientSuggestion(name: "Cleo Marsh", address: "cleo@orchard.example")
         let initials = try await shown(never, photos: nil, icons: icons, settling: .milliseconds(300)) { _ in true }
         #expect(initials.count(Self.initials(never)) > 500)
-        #expect(records.asked == ["fernway.example"] && sites.urls == asked, "A row asked for a logo")
+        #expect(records.asked == ["example.com"] && sites.urls == asked, "A row asked for a logo")
     }
 
     /// Names a logo on each company's own site, and records the domains asked for.
