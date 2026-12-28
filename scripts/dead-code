@@ -76,7 +76,7 @@ fetch_periphery() {
   echo "$bin"
 }
 
-# Periphery over the app and its two frameworks (ios/.periphery.yml), the way Cut runs it: on the index store of a
+# Periphery over the app and its modules in ios/Modules (ios/.periphery.yml), the way Cut runs it: on the index store of a
 # clean Release build, never Periphery's own build. Periphery builds Debug, which compiles the #if DEBUG code (the
 # fakes, the test hooks and the #Preview helpers) whose users it can't all see, and reports it as unused. In Release
 # that code isn't compiled, so what is left unused is dead. The test targets aren't built or scanned, so code only
