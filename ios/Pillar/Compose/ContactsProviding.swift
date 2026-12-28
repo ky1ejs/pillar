@@ -91,13 +91,26 @@ struct LiveContacts: ContactsProviding {
 
     func people(matching text: String) async -> [RecipientSuggestion] {
         guard access.canRead else { return [] }
-        return await Task.detached(priority: .userInitiated) { Self.read(matching: text) }.value
+        return await Self.offMainCancellably { Self.read(matching: text) }
     }
 
+    /// Runs `work` off the caller's thread, in a task that is cancelled with the caller's: a newer keystroke cancels
+    /// the lookup that asked, and the read it started stops then rather than running on (`read(matching:)` checks).
+    static func offMainCancellably<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        let task = Task.detached(priority: .userInitiated, operation: work)
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    /// Every contact whose name or address matches `text`, read through the whole of Contacts; it stops with what it
+    /// found once its task is cancelled.
     private static func read(matching text: String) -> [RecipientSuggestion] {
         let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactEmailAddressesKey] as [CNKeyDescriptor]
         var found: [RecipientSuggestion] = []
-        try? CNContactStore().enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
+        try? CNContactStore().enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, stop in
+            if Task.isCancelled {
+                stop.pointee = true
+                return
+            }
             let name = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
             for email in contact.emailAddresses {
                 let address = (email.value as String).trimmingCharacters(in: .whitespacesAndNewlines)
