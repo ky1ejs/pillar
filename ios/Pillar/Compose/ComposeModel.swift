@@ -242,13 +242,19 @@ final class ComposeModel: Identifiable {
     }
 
     /// A change of the subject from `old` to `new` that put a line break in, which a subject never has, though it
-    /// wraps: the subject to keep, and whether the change was the Return key, which the sheet takes as Next. A
-    /// single line break typed is Return and puts nothing in; a paste's line breaks become single spaces. Nil when
-    /// `new` has no line break.
+    /// wraps: the subject to keep, and whether the change was the Return key, which the sheet takes as Next. What
+    /// the change put in is `new` less the start and end it shares with `old`. Only a line break is Return over any
+    /// selection, which it keeps; text then one line break, which SwiftUI can send as one change, keeps the text and
+    /// is Return; a paste's line breaks become single spaces. Nil when `new` has no line break.
     nonisolated static func subjectInput(old: String, new: String) -> (subject: String, isReturn: Bool)? {
         guard new.contains(where: \.isNewline) else { return nil }
-        let withoutBreaks = new.filter { !$0.isNewline }
-        if new.count == old.count + 1, withoutBreaks == old { return (old, true) }
+        let start = zip(old, new).prefix { $0 == $1 }.count
+        let end = zip(old.dropFirst(start).reversed(), new.dropFirst(start).reversed()).prefix { $0 == $1 }.count
+        let inserted = new.dropFirst(start).dropLast(end)
+        if let last = inserted.last, last.isNewline, !inserted.dropLast().contains(where: \.isNewline) {
+            if inserted.count == 1 { return (old, true) }
+            return (new.filter { !$0.isNewline }, true)
+        }
         let lines = new.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
         return (lines.filter { !$0.isEmpty }.joined(separator: " "), false)
     }

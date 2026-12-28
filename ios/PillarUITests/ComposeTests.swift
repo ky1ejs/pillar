@@ -1209,11 +1209,15 @@ final class ComposeTests: XCTestCase {
         (.elementDetection, "Potentially inaccessible text",
          "Intermittent, in about half the runs, light and dark together. Not caused by the To summary's chevron: it "
              + "came alike in 7 runs on three layouts of it. PILLAR-301 will find the text and fix it"),
-        (.textClipped, "Text clipped",
-         "Only on the iPhone Duo, and only with the keyboard up: since the subject wraps (PILLAR-333) the "
-             + "keyboard-down audit, which names what it finds clipped, no longer names it; what is clipped here is "
-             + "unknown. PILLAR-342 finds the text"),
     ]
+
+    /// One "Text clipped" with no element, excepted once per audit, only in these states and only on the iPhone Duo
+    /// (its simulator's model identifier), where it comes once in each.
+    private static let duoClipWithNoElement = (
+        type: XCUIAccessibilityAuditType.textClipped, description: "Text clipped", states: ["write-light", "write-dark"],
+        onDevice: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4",
+        reason: "Only with the keyboard up: the subject wraps since PILLAR-333, and the keyboard-down audit, which "
+            + "names what it finds clipped, finds nothing; what is clipped here is unknown. PILLAR-342 finds the text")
 
     /// Runs the accessibility audit on the app as it is, in `state`, attaches what it found, and returns each issue
     /// `auditExceptions` doesn't list.
@@ -1221,10 +1225,11 @@ final class ComposeTests: XCTestCase {
     private func audit(_ app: XCUIApplication, _ state: String) throws -> [String] {
         var found: [String] = []
         var failed: [String] = []
+        var duoClips = 0
         // Every issue is taken here and judged below, so the test lists all of them, not only the first.
         try app.performAccessibilityAudit { issue in
             let name = issue.element.map { $0.identifier.isEmpty ? $0.label : $0.identifier } ?? ""
-            let excepted = Self.auditExceptions.contains { $0.type == issue.auditType && $0.element == name }
+            let listed = Self.auditExceptions.contains { $0.type == issue.auditType && $0.element == name }
                 || Self.stateAuditExceptions.contains {
                     $0.type == issue.auditType && $0.element == name && $0.description == issue.compactDescription
                         && $0.states.contains(state)
@@ -1232,6 +1237,11 @@ final class ComposeTests: XCTestCase {
                 || (issue.element == nil && state.hasPrefix("write-") && Self.writeIssuesWithNoElement.contains {
                     $0.type == issue.auditType && $0.description == issue.compactDescription
                 })
+            let duoClip = !listed && issue.element == nil && Self.duoClipWithNoElement.onDevice
+                && Self.duoClipWithNoElement.states.contains(state) && issue.auditType == Self.duoClipWithNoElement.type
+                && issue.compactDescription == Self.duoClipWithNoElement.description
+            if duoClip { duoClips += 1 }
+            let excepted = listed || (duoClip && duoClips == 1)
             let line = "\(issue.auditType.rawValue) '\(name)': \(issue.compactDescription)"
             found.append((excepted ? "excepted " : "FAILED ") + line)
             if !excepted { failed.append(line) }

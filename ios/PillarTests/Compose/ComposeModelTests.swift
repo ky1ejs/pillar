@@ -432,13 +432,17 @@ struct ComposeModelTests {
     }
 
     /// PILLAR-333: the subject wraps, so Return would type a line break: a single one typed is the Next key and
-    /// puts nothing in, wherever the cursor is; a paste's line breaks become spaces.
+    /// puts nothing in, wherever the cursor is and whatever it selects; a paste's line breaks become spaces.
     @Test func aLineBreakTypedInTheSubjectIsTheNextKey() {
         #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch") == nil)
         #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch!") == nil)
         #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch\n")! == ("Lunch", true))
         #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lun\nch")! == ("Lunch", true))
         #expect(ComposeModel.subjectInput(old: "", new: "\n")! == ("", true))
+        // PILLAR-333 review: Return over a selection keeps it, and text sent with the line break is kept.
+        #expect(ComposeModel.subjectInput(old: "Lunch Friday", new: "Lunch \n")! == ("Lunch Friday", true))
+        #expect(ComposeModel.subjectInput(old: "", new: "Lunch\n")! == ("Lunch", true))
+        #expect(ComposeModel.subjectInput(old: "Lunch Friday", new: "Lunch Sat\n")! == ("Lunch Sat", true))
         #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch on\nFriday\r\n")! == ("Lunch on Friday", false))
         #expect(ComposeModel.subjectInput(old: "", new: "Spring\n\nfair")! == ("Spring fair", false))
     }
