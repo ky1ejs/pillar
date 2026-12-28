@@ -1,10 +1,11 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Synchronization
 import Testing
 @testable import PillarAvatars
 
-/// What the logo reader takes, what it refuses, and what a hostile file can cost (decision 0135).
+/// What the logo reader takes, what it refuses, and what a hostile file can cost (decisions 0135 and 0156).
 @Suite(.timeLimit(.minutes(1)))
 struct CompanyLogoFileTests {
     private static let shape = "<rect width=\"100\" height=\"100\"/>"
@@ -47,6 +48,57 @@ struct CompanyLogoFileTests {
         ("nonzero", "<path fill-rule='nonzero' d='M0 0h100v100h-100zM25 25h50v50h-50z'/>", [(5, 5), (60, 60)], [], "000000"),
         ("evenodd", "<path fill-rule='evenodd' d='M0 0h100v100h-100zM25 25h50v50h-50z'/>", [(5, 5)], [(60, 60)], "000000"),
         ("defs draw nothing", "<defs><rect width='100' height='100'/></defs><rect width='50' height='50'/>", [(20, 20)], [(90, 90)], "000000"),
+        ("S", "<path d='M0 50C0 0 50 0 50 50S100 100 100 50'/>", [(30, 36), (90, 80)], [(90, 45), (30, 80)], "000000"),
+        ("s", "<path d='m0 50c0-50 50-50 50 0s50 50 50 0'/>", [(30, 36), (90, 80)], [(90, 45), (30, 80)], "000000"),
+        ("S after no curve", "<path d='M0 50L50 50S50 0 100 50'/>", [(70, 54)], [(30, 40), (70, 66)], "000000"),
+        ("S after Q", "<path d='M0 50Q25 0 50 50S50 0 100 50'/>", [(30, 45), (70, 54)], [(30, 75), (70, 66)], "000000"),
+        ("T", "<path d='M0 50Q25 0 50 50T100 50'/>", [(30, 45), (90, 75)], [(90, 45), (30, 75)], "000000"),
+        ("t", "<path d='m0 50q25-50 50 0t50 0'/>", [(30, 45), (90, 75)], [(90, 45), (30, 75)], "000000"),
+        ("T again", "<path d='M0 50Q12.5 0 25 50T50 50 75 50 100 50'/>", [(15, 45), (45, 75), (75, 45), (105, 75)],
+         [(15, 75), (45, 45), (75, 75), (105, 45)], "000000"),
+        ("T after no curve", "<path d='M0 0L50 0T100 100L0 100z'/>", [(60, 60)], [(110, 10)], "000000"),
+        ("A", "<path d='M10 50A40 40 0 0 1 90 50'/>", [(60, 30)], [(60, 80), (20, 20)], "000000"),
+        ("a, its flags run together", "<path d='M10 50a40 40 0 0080 0'/>", [(60, 80)], [(60, 30), (20, 100)], "000000"),
+        ("A, the long way", "<path d='M50 30A20 20 0 1 1 30 50'/>", [(70, 70), (80, 60)], [(36, 36)], "000000"),
+        ("A, turned", "<path d='M20 20A42.43 10 45 0 1 80 80'/>", [(64, 56)], [(56, 64), (72, 48)], "000000"),
+        ("circle", "<circle cx='50' cy='50px' r='30' fill='#c00'/>", [(60, 60), (60, 30), (90, 60)], [(30, 30), (60, 100)], "cc0000"),
+        ("circle at the corner", "<circle r='50'/>", [(20, 20)], [(60, 60)], "000000"),
+        ("ellipse", "<ellipse cx='50' cy='50' rx='40' ry='10'/>", [(20, 60), (60, 60)], [(60, 40), (5, 60)], "000000"),
+        ("circle and ellipse of nothing", "<circle/><circle cx='50' cy='50' r='0'/><ellipse/><ellipse rx='50' ry='0'/><rect width='9' height='9'/>",
+         [(5, 5)], [(60, 60), (30, 0)], "000000"),
+        ("translate by x", "<rect transform='translate(50)' width='50' height='50'/>", [(90, 20)], [(20, 20), (90, 90)], "000000"),
+        ("translate", "<g transform='translate(50,50)'><rect width='50' height='50'/></g>", [(90, 90)], [(20, 20), (90, 20)], "000000"),
+        ("scale", "<polygon transform='scale(2)' points='0,0 25,0 25,25 0,25'/>", [(50, 50)], [(70, 70)], "000000"),
+        ("scale by two", "<rect transform='scale(2 .5)' width='50' height='50'/>", [(110, 20)], [(20, 40)], "000000"),
+        ("scale mirrored", "<path transform='scale(-1 1)translate(-100)' d='M0 0h30v100h-30z'/>", [(110, 60)], [(10, 60)], "000000"),
+        ("rotate", "<rect transform='rotate(90)' y='-50' width='50' height='50'/>", [(20, 20)], [(90, 20), (20, 90)], "000000"),
+        ("rotate by more than a turn", "<rect transform='rotate(-990)' y='-50' width='50' height='50'/>", [(20, 20)], [(90, 20)], "000000"),
+        ("rotate around a point", "<rect transform='rotate(90 50 50)' width='100' height='20'/>", [(110, 60)], [(60, 10), (60, 110)], "000000"),
+        ("matrix", "<rect transform='matrix(0 1 -1 0 100 0)' width='100' height='20'/>", [(110, 60)], [(60, 10), (60, 110)], "000000"),
+        ("the last transform first", "<rect transform=' translate( 50 , 0 ) , scale(.5) ' width='100' height='100'/>",
+         [(90, 30)], [(20, 30), (110, 80)], "000000"),
+        ("a transform in a transform", "<g transform='translate(50)'><circle transform='scale(.5)' cx='50' cy='50' r='50'/></g>",
+         [(90, 30)], [(20, 30), (90, 80)], "000000"),
+        ("a group's transform ends with it", "<g transform='translate(50)'/><rect transform='' width='50' height='50'/>",
+         [(20, 20)], [(90, 20)], "000000"),
+        ("opacity", "<rect width='50' height='50' fill='#f00' opacity='.5'/>", [(20, 20)], [(90, 90)], "ff8080"),
+        ("fill-opacity", "<rect width='50' height='50' fill='#f00' fill-opacity=' 0.5 '/>", [(20, 20)], [(90, 90)], "ff8080"),
+        ("both", "<rect width='50' height='50' fill='#f00' opacity='.5' fill-opacity='.4'/>", [(20, 20)], [(90, 90)], "ffcccc"),
+        ("fill-opacity from the group", "<g fill-opacity='.5'><rect width='50' height='50' fill='#f00'/></g>", [(20, 20)], [(90, 90)], "ff8080"),
+        ("fill-opacity in place of the group's", "<g fill-opacity='.1'><rect width='50' height='50' fill='#f00' fill-opacity='.5'/></g>",
+         [(20, 20)], [(90, 90)], "ff8080"),
+        ("opacity past 1", "<rect width='50' height='50' fill='#f00' opacity='7'/>", [(20, 20)], [(90, 90)], "ff0000"),
+        ("opacity below 0", "<rect width='50' height='50' fill='#f00'/><g opacity='-1'><rect width='100' height='100'/></g>",
+         [(20, 20)], [(90, 90)], "ff0000"),
+        ("opacity too small to hold", "<rect width='50' height='50' fill='#f00'/><g opacity='1e-30'><rect width='100' height='100' opacity='1e-30'/></g>",
+         [(20, 20)], [(90, 90)], "ff0000"),
+        ("a group's opacity, on its overlapping shapes as one",
+         "<g opacity='.5'><rect width='100' height='50'/><rect width='50' height='50' fill='#f00'/><rect x='50' width='50' height='50' fill='#f00'/></g>",
+         [(20, 20), (90, 20)], [(90, 90)], "ff8080"),
+        ("a group's opacity in another's", "<g opacity='.5'><g opacity='.4'><rect width='50' height='50'/><rect width='50' height='50' fill='#f00'/></g></g>",
+         [(20, 20)], [(90, 90)], "ffcccc"),
+        ("opacity ends with its group", "<g opacity='.5'><g/><defs><g opacity='.5'><rect/></g></defs></g><rect width='50' height='50' fill='#f00'/>",
+         [(20, 20)], [(90, 90)], "ff0000"),
         ("text beside shapes", "<title>A &amp; B</title><desc>&#x41;</desc><!-- c --><rect id='caf\u{E9}' class='b' xml:space='preserve' width='50' height='50'><title>D</title></rect>",
          [(20, 20)], [(90, 90)], "000000"),
     ]
@@ -58,6 +110,47 @@ struct CompanyLogoFileTests {
         #expect(image.width == 120 && image.height == 120)
         for (x, y) in painted { #expect(try Self.color(image, x, y) == color, "\(name) at \(x), \(y)") }
         for (x, y) in white { #expect(try Self.color(image, x, y) == "ffffff", "\(name) at \(x), \(y)") }
+    }
+
+    @Test(arguments: [
+        ("aqua", "00ffff"), ("black", "000000"), ("blue", "0000ff"), ("fuchsia", "ff00ff"), ("gray", "808080"), ("green", "008000"),
+        ("lime", "00ff00"), ("maroon", "800000"), ("navy", "000080"), ("olive", "808000"), ("purple", "800080"), ("red", "ff0000"),
+        ("silver", "c0c0c0"), ("teal", "008080"), ("yellow", "ffff00"),
+    ])
+    func aBasicColourIsKnownByName(name: String, color: String) throws {
+        let image = try #require(Self.image(TestLogo.file("<rect width='100' height='100' fill='\(name)'/>")))
+        #expect(try Self.color(image, 60, 60) == color)
+    }
+
+    /// `opacity` on the root fades the whole drawing.
+    @Test func theRootsOpacityIsAGroups() throws {
+        let body = "<rect width='100' height='100'/><rect width='100' height='100' fill='red'/>"
+        let image = try #require(Self.image(TestLogo.file(body, root: "opacity='.5'")))
+        #expect(try Self.color(image, 60, 60) == "ff8080")
+    }
+
+    /// What SVG says of an arc that can't be drawn as written: a radius of 0 makes it a line, radii too small for its
+    /// ends grow until they reach, and one that ends where it began is nothing. A radius below 0 counts as above it.
+    @Test func anArcOutOfRangeIsDrawnAsSVGSays() throws {
+        func drawing(_ d: String) throws -> [UInt8] {
+            let image = try #require(Self.image(TestLogo.file("<path d='\(d)'/>")), "\(d)")
+            return try Self.pixels { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+        }
+        let line = try drawing("M0 0L100 100L0 100z")
+        for radii in ["0 9", "9 0", "0 0"] { #expect(try drawing("M0 0A\(radii) 30 1 1 100 100L0 100z") == line, "\(radii)") }
+        // So flat that it is a line too. Its centre is too far off to find it from there.
+        for radius in ["1e12", "1e20", "1e300"] {
+            #expect(try drawing("M0 0A\(radius) \(radius) 0 0 1 100 100L0 100z") == line, "\(radius)")
+        }
+        let half = try drawing("M10 50A40 40 0 0 1 90 50")
+        for radii in ["1 1", "39.9 39.9", "1e-300 1e-300", "-40 -40", "-1 1"] {
+            #expect(try drawing("M10 50A\(radii) 0 0 1 90 50") == half, "\(radii)")
+        }
+        // Grown in proportion, to 40 by 20.
+        #expect(try drawing("M10 50A2 1 0 0 1 90 50") == drawing("M10 50A40 20 0 0 1 90 50"))
+        #expect(Self.image(TestLogo.file("<path d='M50 50A30 30 0 1 1 50 50'/>")) == nil)
+        #expect(Self.image(TestLogo.file("<path d='M50 50a30 30 0 1 1 0 0'/>")) == nil)
+        #expect(try drawing("M0 0A30 30 0 1 1 0 0L100 100L0 100z") == line)
     }
 
     /// The attributes real files have on their root, a byte order mark, and an XML declaration.
@@ -146,6 +239,80 @@ struct CompanyLogoFileTests {
         }
     }
 
+    /// The same files drawn by the system's own SVG renderer, with each construct in both fill rules. No part of a
+    /// pixel's colour may be off by more than 64 of 255.
+    @Test(arguments: ["evenodd", "nonzero"], [
+        "<path d='M10 60C10 10 40 10 40 60S70 110 70 60 95 20 95 60L95 95H10z'/>",
+        "<path d='M10 60c0-50 30-50 30 0s30 50 30 0l-60-30s40-40 80 60z'/>",
+        "<path d='M5 50Q20 0 35 50T65 50 95 50L60 95t-40 0zM20 30q30 60 60 0t10 40z'/>",
+        "<path d='M10 50A40 25 30 1 1 60 80A30 10 -70 0 0 90 20a9 40 15 01-60 10z'/>",
+        "<path d='M20 20a30 30 0 1 0 40 0a5 5 0 1 0-40 0zM50 50A300 300 0 0 1 95 95A5 20 45 0 0 50 50'/>",
+        "<circle cx='40' cy='55' r='33.3'/><circle cx='-400' cy='50' r='470'/>",
+        "<ellipse cx='50' cy='50' rx='45' ry='12.5'/><ellipse cx='50' cy='300' rx='90' ry='230' fill='teal'/>",
+        "<g transform='translate(10 -5) rotate(30 50 50)'><rect x='20' y='20' width='50' height='30'/>"
+            + "<path transform='matrix(.8 .3 -.4 .9 20 5) scale(-1 1) translate(-90)' d='M20 20A30 20 0 1 1 60 60T80 10z' fill='olive'/></g>",
+        "<g transform='scale(.3 1.2)'><circle cx='150' cy='40' r='38'/><polygon transform='rotate(-20)' points='100,60 200,90 120,130' fill='red'/></g>",
+        "<g opacity='.6'><rect x='10' y='10' width='60' height='60' fill='red'/><circle cx='60' cy='60' r='30' fill='blue'/></g>"
+            + "<ellipse cx='30' cy='70' rx='25' ry='15' fill='lime' fill-opacity='.3'/>",
+    ])
+    func aDrawingIsTheSystemsOwn(rule: String, body: String) throws {
+        let file = TestLogo.file(body, root: "fill-rule='\(rule)'")
+        let image = try #require(Self.image(file)), system = try #require(NSImage(data: file))
+        let box = CGRect(x: 0, y: 0, width: 120, height: 120)
+        let drawn = try Self.pixels(allColors: true) { $0.draw(image, in: box) }
+        let expected = try Self.pixels(allColors: true) { context in
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            system.draw(in: box)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        let largest = zip(drawn, expected).map { abs(Int($0) - Int($1)) }.max() ?? 255
+        #expect(largest <= 64, "\(largest)")
+        #expect(expected.contains { $0 < 0x80 }, "The system drew nothing")
+    }
+
+    /// Faded shapes in faded groups, against the system's transparency layers. Its SVG renderer fades such a shape twice,
+    /// so it can't be the measure here.
+    @Test func fadedGroupsAreTheSystemsLayers() throws {
+        let body = "<g opacity='.7'><rect x='10' y='10' width='60' height='60' fill='red'/>"
+            + "<circle cx='60' cy='60' r='30' fill='blue' opacity='.5'/>"
+            + "<g opacity='.6'><ellipse cx='40' cy='70' rx='35' ry='15' fill='lime' fill-opacity='.8'/>"
+            + "<rect x='30' y='30' width='30' height='60'/></g></g>"
+        let image = try #require(Self.image(TestLogo.file(body)))
+        let drawn = try Self.pixels(allColors: true) { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+        let expected = try Self.pixels(allColors: true) { context in
+            func layer(_ opacity: CGFloat, _ draw: () -> Void) {
+                context.saveGState()
+                context.setAlpha(opacity)
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+                draw()
+                context.endTransparencyLayer()
+                context.restoreGState()
+            }
+            func fill(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ opacity: CGFloat) {
+                context.setFillColor(CGColor(srgbRed: red, green: green, blue: blue, alpha: opacity))
+            }
+            context.translateBy(x: 0, y: 120)
+            context.scaleBy(x: 1.2, y: -1.2)
+            layer(0.7) {
+                fill(1, 0, 0, 1)
+                context.fill(CGRect(x: 10, y: 10, width: 60, height: 60))
+                fill(0, 0, 1, 0.5)
+                context.fillEllipse(in: CGRect(x: 30, y: 30, width: 60, height: 60))
+                layer(0.6) {
+                    fill(0, 1, 0, 0.8)
+                    context.fillEllipse(in: CGRect(x: 5, y: 55, width: 70, height: 30))
+                    fill(0, 0, 0, 1)
+                    context.fill(CGRect(x: 30, y: 30, width: 30, height: 60))
+                }
+            }
+        }
+        let differences = zip(drawn, expected).map { abs(Int($0) - Int($1)) }
+        #expect(differences.max() ?? 255 <= 64)
+        // Only at the edges. Elsewhere the two round differently at most.
+        #expect(differences.filter { $0 > 2 }.count < 120 * 120 * 3 / 20)
+    }
+
     /// How far each pixel of the reader's drawing of `d` is from the system's own smoothed fill of `path`, the same
     /// shape in a drawing of 100 by 100 units.
     private static func differences(_ d: String, _ path: CGPath, rule: String) throws -> [Int] {
@@ -160,8 +327,8 @@ struct CompanyLogoFileTests {
         return zip(drawn, system).map { abs(Int($0) - Int($1)) }
     }
 
-    /// What `draw` draws in black on white, 120 pixels a side, as one shade of grey for each.
-    private static func pixels(_ draw: (CGContext) -> Void) throws -> [UInt8] {
+    /// What `draw` draws on white, 120 pixels a side: each pixel's red, or its red, green and blue if `allColors`.
+    private static func pixels(allColors: Bool = false, _ draw: (CGContext) -> Void) throws -> [UInt8] {
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let context = try #require(CGContext(
             data: nil, width: 120, height: 120, bitsPerComponent: 8, bytesPerRow: 120 * 4,
@@ -171,7 +338,7 @@ struct CompanyLogoFileTests {
         context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
         draw(context)
         let bytes = UnsafeRawBufferPointer(start: try #require(context.data), count: 120 * 120 * 4)
-        return stride(from: 0, to: bytes.count, by: 4).map { bytes[$0] }
+        return bytes.indices.filter { allColors ? $0 % 4 != 3 : $0 % 4 == 0 }.map { bytes[$0] }
     }
 
     // MARK: Refused
@@ -193,15 +360,37 @@ struct CompanyLogoFileTests {
         "<g clip-path='a'/>", "<g mask='a'/>", "<g xml:base='https://logo.example/'/>", "<g xmlns='http://www.w3.org/1999/xhtml'/>",
         "<g xmlns:a='http://www.w3.org/1999/xhtml'/>", "<g data-a='a'/>", "<rect rx='9'/>", "<path points='0,0'/>",
         "<title fill='#fff'>a</title>", "<defs fill='#fff'/>", "<g ID='a'/>",
+        "<circle rx='9'/>", "<circle r='-1'/>", "<circle r='50%'/>", "<circle r='1e999'/>", "<circle r='1e5'/>", "<ellipse r='9'/>",
+        "<ellipse rx='9'/>", "<ellipse ry='9'/>", "<ellipse rx='9' ry='-1'/>", "<ellipse rx='9' ry='auto'/>", "<circle><g/></circle>",
+        "<g opacity=''/>", "<g opacity='50%'/>", "<g opacity='a'/>", "<g opacity='.5 .5'/>", "<g opacity='1e999'/>",
+        "<g fill-opacity='inherit'/>", "<rect fill-opacity='.5a'/>", "<defs opacity='.5'/>", "<title opacity='.5'/>",
+        "<g stroke-width='0'/>", "<g stroke-opacity='0'/>",
+        // Transforms, among them some that can't be undone or that lose the numbers they are added to
+        "<title transform='scale(2)'>a</title>", "<defs transform='scale(2)'/>", "<g transform='skewX(9)'/>", "<g transform='skewY(9)'/>",
+        "<g transform='none'/>", "<g transform='Scale(2)'/>", "<g transform='scale'/>", "<g transform='scale()'/>", "<g transform='scale(2'/>",
+        "<g transform='scale(2)a'/>", "<g transform='scale(2),'/>", "<g transform=',scale(2)'/>", "<g transform='scale(2),,scale(2)'/>",
+        "<g transform='scale(2,)'/>", "<g transform='scale(,2)'/>", "<g transform='scale(1 2 3)'/>", "<g transform='translate(1px)'/>",
+        "<g transform='translate(1 2 3)'/>", "<g transform='rotate(9 9)'/>", "<g transform='rotate(9deg)'/>", "<g transform='(2)'/>",
+        "<g transform='matrix(1 0 0 1 0)'/>", "<g transform='matrix(1 0 0 1 0 0 0)'/>", "<g transform='url(#a)'/>",
+        "<g transform='scale(0)'/>", "<g transform='scale(1 0)'/>", "<g transform='matrix(1 2 2 4 0 0)'/>",
+        "<g transform='matrix(.1 .2 .3 .6 0 0)'/>", "<g transform='scale(1e999)'/>", "<g transform='scale(1e200)scale(1e200)'/>",
+        "<g transform='scale(1e-200)scale(1e-200)'/>", "<g transform='scale(1e200)'><g transform='scale(1e200)'/></g>",
+        "<g transform='translate(1e300)'/>", "<g transform='translate(1e20)translate(-1e20)'/>", "<g transform='rotate(9 1e20 0)'/>",
+        "<g transform='matrix(1e200 0 0 1e200 1e200 0)'/>", "<g transform='scale(1e9)'><rect width='1' height='1'/></g>",
+        String(repeating: "<g transform='scale(1e-20)'>", count: 29) + String(repeating: "</g>", count: 29),
+        String(repeating: "<g transform='scale(1e20)'>", count: 29) + String(repeating: "</g>", count: 29),
         // References to paint, plain and escaped, in any attribute
         "<g fill='url(#a)'/>", "<g fill='url(https://logo.example/a.svg#a)'/>", "<g id='url(#a)'/>", "<g class='URL(#a)'/>",
         "<g id='&#x75;rl(#a)'/>", "<g id='url(\u{301}'/>", "<g caf\u{E9}='a'/>", "<caf\u{E9}/>",
         // Colours and rules
-        "<g fill='BLACK'/>", "<g fill='#ff'/>", "<g fill='#ffff'/>", "<g fill='#ffffffff'/>",
+        "<g fill='Red'/>", "<g fill='grey'/>", "<g fill='orange'/>", "<g fill='transparent'/>", "<g fill='BLACK'/>", "<g fill='#ff'/>", "<g fill='#ffff'/>", "<g fill='#ffffffff'/>",
         "<g fill='#ggg'/>", "<g fill='#+12'/>", "<g fill='rgb(0,0,0)'/>", "<g fill='currentColor'/>", "<g fill='inherit'/>",
         "<g fill=''/>", "<g fill='#fff '/>", "<g fill='#\u{FF11}\u{FF11}\u{FF11}'/>", "<g fill-rule='inherit'/>",
         // Path commands and numbers
-        "<path d='M0 0B9'/>", "<path d='L9 9'/>",
+        "<path d='S9 9 9 0'/>", "<path d='T9 9'/>", "<path d='A9 9 0 0 1 9 9'/>", "<path d='M0 0S9 9 9'/>", "<path d='M0 0T9'/>",
+        "<path d='M0 0A9 9 0 0 1 9'/>", "<path d='M0 0A9 9 0 2 1 9 9'/>", "<path d='M0 0A9 9 0 0 .5 9 9'/>",
+        "<path d='M0 0A9 9 0 -1 1 9 9'/>", "<path d='M0 0A9 9 0 0 1'/>", "<path d='M0 0A1e999 9 0 0 1 9 9'/>",
+        "<path d='M0 0A1e9 1e9 0 1 1 9 9'/>", "<path d='M0 0Q-9000 0 2000 0T0 0'/>", "<path d='M0 0R9 9'/>", "<path d='M0 0B9'/>", "<path d='L9 9'/>",
         "<path d='z'/>", "<path d='9 9'/>", "<path d='M0'/>", "<path d='M0 0L9'/>", "<path d='M0 0C1 2 3 4 5'/>",
         "<path d='M0 0L'/>", "<path d='M0 0L,9 9'/>", "<path d='M0 0L9,,9'/>", "<path d='M0 0L9 9,'/>", "<path d='M0 0z9'/>",
         "<path d='M0 0L9 9 url(#a)'/>", "<path d='none'/>", "<path d='M0 0Lnan 9'/>", "<path d='M0 0Linf 9'/>",
@@ -229,7 +418,8 @@ struct CompanyLogoFileTests {
         }
         for root in ["width='1e999'", "height='nan'", "width='auto'", "x='url(#a)'", "onload='a()'", "style='a'", "version='\u{E9}'",
                      "preserveAspectRatio='none'", "viewBox='0 0 9 9'", "xmlns:xlink='https://logo.example/'",
-                     "xmlns:a='https://logo.example/'", "href='https://logo.example/'"] {
+                     "xmlns:a='https://logo.example/'", "href='https://logo.example/'",
+                     "transform='scale(2)'", "opacity='a'", "stroke-linejoin='round'"] {
             #expect(CompanyLogoFile(TestLogo.file(Self.shape, root: root)) == nil, "\(root)")
         }
         let namespace = "xmlns='http://www.w3.org/2000/svg'"
@@ -253,7 +443,8 @@ struct CompanyLogoFileTests {
         "<!DOCTYPE svg [<!ENTITY % a SYSTEM 'https://logo.example/a.dtd'> %a;]>", "<!doctype svg>", "<!ENTITY a 'b'>",
         "<?xml-stylesheet href='https://logo.example/a.css'?>", "<?xml version='1.0'?><?a?>", " <?xml version='1.0'?>",
         "<?xml version='1.0'?><?xml version='1.0'?>", "<?xml version='1.1'?>", "<?xml encoding='UTF-8'?>", "<?xml",
-        "<?xml version='1.0' encoding='ISO-8859-1'?>", "<?xml version='1.0' encoding='UTF-16'?>",
+        "<?xml version='1.0' encoding='UTF-16'?>", "<?xml version='1.0' encoding='x-made-up'?>", "<?xml version='1.0' encoding=''?>",
+        "<?xml version='1.0' encoding='ISO-8859-15'?>", "<?xml version='1.0' encoding='ISO-8859-1 '?>", "<?xml version='1.0' encoding='latin1'?>",
         "<?xml version='1.0' encoding='UTF-7'?>", "<?xml version='1.0' a='b'?>",
     ])
     func aPrologThatIsNotPlainRefusesTheFile(prolog: String) {
@@ -268,6 +459,21 @@ struct CompanyLogoFileTests {
         let latin = TestLogo.file(Self.shape + "<title>caf\u{E9}</title>")
         #expect(CompanyLogoFile(latin) != nil)
         #expect(CompanyLogoFile(try #require(String(decoding: latin, as: UTF8.self).data(using: .isoLatin1))) == nil)
+    }
+
+    /// Those two name the same characters as UTF-8 for bytes below 0x80, so such a file can only mean one thing. With any
+    /// other byte in it, it can't be told what it means.
+    @Test(arguments: ["iso-8859-1", "ISO-8859-1", "us-ascii", "US-ASCII"])
+    func anotherEncodingIsTakenOnlyForAFileInASCII(encoding: String) throws {
+        let start = "<?xml version=\"1.0\" encoding=\"\(encoding)\"?>\n"
+        let image = try #require(Self.image(Data(start.utf8) + TestLogo.file("<title>cafe</title>" + Self.shape)))
+        #expect(try Self.color(image, 60, 60) == "000000")
+        #expect(CompanyLogoFile(Data(start.utf8) + TestLogo.file("<title>caf\u{E9}</title>" + Self.shape)) == nil, "In UTF-8")
+        #expect(CompanyLogoFile(Data((start + "<!--\u{E9}-->").utf8) + TestLogo.square) == nil, "In a comment")
+        #expect(CompanyLogoFile(Data(("\u{FEFF}" + start).utf8) + TestLogo.square) == nil, "A byte order mark")
+        var latin = Data(start.utf8) + TestLogo.file("<title>cafe</title>" + Self.shape)
+        latin[try #require(latin.range(of: Data("cafe".utf8))).upperBound - 1] = 0xE9
+        #expect(CompanyLogoFile(latin) == nil, "In ISO-8859-1")
     }
 
     /// A file of entities within entities, which would unpack to gigabytes, is refused before any is.
@@ -324,6 +530,21 @@ struct CompanyLogoFileTests {
         #expect(CompanyLogoFile(TestLogo.file(polygon + polygon + "<path d='M9 9'/>")) == nil)
     }
 
+    /// Counted over the whole file, whatever is drawn with them: a curve that needs one number pair, or a circle.
+    @Test func theLinesAreBounded() {
+        let curves = CompanyLogoFile.lineLimit / 128
+        let circle = "<circle cx='50' cy='-2350' r='2400'/>"
+        #expect(CompanyLogoFile(TestLogo.file(Self.farCurves(curves - 2))) != nil)
+        #expect(CompanyLogoFile(TestLogo.file(Self.farCurves(curves + 1))) == nil)
+        #expect(CompanyLogoFile(TestLogo.file(Self.farCurves(curves - 2) + circle)) == nil)
+        #expect(CompanyLogoFile(TestLogo.file(String(repeating: circle, count: CompanyLogoFile.elementLimit - 1))) == nil)
+    }
+
+    /// A path of `count` curves, each two numbers and drawn as the most lines one may be.
+    private static func farCurves(_ count: Int) -> String {
+        "<path fill-rule='evenodd' d='M0 0Q9900 50 0 100T" + (0..<count - 1).map { "0 \([0, 100, 100, 0][$0 % 4])" }.joined(separator: " ") + "'/>"
+    }
+
     @Test func theDeadlineStopsTheReadAndTheDrawing() async throws {
         #expect(CompanyLogoFile(TestLogo.square, timeLimit: .zero) == nil)
         let file = try #require(CompanyLogoFile(TestLogo.square, timeLimit: .seconds(1)))
@@ -364,6 +585,29 @@ struct CompanyLogoFileTests {
             ("quads with a far control point", far),
             ("the same under rects", far + String(repeating: rect, count: CompanyLogoFile.elementLimit - 2)),
         ]
+        try Self.expectAnEndInTime(files, named: "company-logo-costs.txt")
+    }
+
+    /// The same for arcs, circles, transforms and opacity.
+    @Test func theCostliestFadedAndTurnedFilesEndInTime() throws {
+        func times(_ count: Int, _ text: String) -> String { String(repeating: text, count: count) }
+        let faint = "<rect width='100' height='100' opacity='.01'/>", marks = times(16_000, "\u{345}\u{35D}\u{35C}\u{315}")
+        // As many groups open at once as there may be, each with a shape beside the next so that it needs its own layer.
+        let layers = times(33, times(29, "<g opacity='.9'>" + faint) + faint + times(29, "</g>"))
+        let curves = Self.farCurves(CompanyLogoFile.lineLimit / 128 - 2)
+        let files = [
+            ("layers", layers), ("the most lines under layers", curves + layers), ("the most lines under faint shapes", curves + times(1_990, faint)),
+            ("faint circles", times(1_999, "<circle cx='50' cy='50' r='70' opacity='.01'/>")),
+            ("arcs", "<path d='M50 0a" + times(CompanyLogoFile.lineLimit / 512 - 1, "2400 2400 0 1 1 .1 0 ") + "'/>" + layers),
+            ("transforms", "<g transform='" + times(14_000, "rotate(1)") + "'/>" + faint),
+            ("marks in a transform", "<g transform='\(marks)'/>"), ("marks in an opacity", "<g opacity='\(marks)'/>"),
+        ]
+        try Self.expectAnEndInTime(files, named: "company-logo-costs-faded.txt")
+    }
+
+    /// Each file is drawn, or refused at the deadline: the reader's own, and one that ends inside a fill in this
+    /// unoptimised build.
+    private static func expectAnEndInTime(_ files: [(String, String)], named attachment: String) throws {
         var times: [String] = []
         for (name, body) in files {
             let file = TestLogo.file(body)
@@ -377,6 +621,6 @@ struct CompanyLogoFileTests {
                 #expect(time < limit + .milliseconds(250), "\(name)")
             }
         }
-        Attachment.record(Data(times.joined(separator: "\n").utf8), named: "company-logo-costs.txt")
+        Attachment.record(Data(times.joined(separator: "\n").utf8), named: attachment)
     }
 }

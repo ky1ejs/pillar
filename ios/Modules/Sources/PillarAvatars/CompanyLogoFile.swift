@@ -87,14 +87,20 @@ struct CompanyLogoFile {
 
     /// The file without its byte order mark and XML declaration, so that the system's parser sees only elements, text
     /// and comments in UTF-8. Nil for a DOCTYPE, which is where entities are declared, a processing instruction, a
-    /// CDATA section, a name that isn't ASCII or any encoding other than UTF-8. Text is compared as bytes or once it is
-    /// known to be ASCII: to compare or hash one long run of combining marks as a `String` takes seconds.
+    /// CDATA section, a name that isn't ASCII or any encoding other than UTF-8. A file may call itself ISO-8859-1 or
+    /// US-ASCII if all of it is ASCII, which is the same bytes in UTF-8. The parser never sees what it calls itself. Text
+    /// is compared as bytes or once it is known to be ASCII: to compare or hash one long run of combining marks as a
+    /// `String` takes seconds.
     private static func markup(_ data: Data) -> Data? {
         guard data.count <= byteLimit, var text = String(validating: data, as: UTF8.self) else { return nil }
         if text.unicodeScalars.first == "\u{FEFF}" { text.unicodeScalars.removeFirst() }
         if text.utf8.starts(with: "<?xml".utf8) {
-            let declaration = /<\?xml\s+version\s*=\s*["']1\.0["'](\s+encoding\s*=\s*["'][Uu][Tt][Ff]-8["'])?(\s+standalone\s*=\s*["'](yes|no)["'])?\s*\?>/
+            let declaration = /<\?xml\s+version\s*=\s*["']1\.0["'](\s+encoding\s*=\s*["'](?<encoding>[A-Za-z0-9._-]+)["'])?(\s+standalone\s*=\s*["'](yes|no)["'])?\s*\?>/
             guard let match = text.prefixMatch(of: declaration.matchingSemantics(.unicodeScalar)) else { return nil }
+            // The pattern takes only ASCII here, so this is each letter in lower case.
+            let encoding = match.output.encoding.map { $0.utf8.map { $0 | 0x20 } } ?? Array("utf-8".utf8)
+            let isASCII = ["iso-8859-1", "us-ascii"].contains { encoding.elementsEqual($0.utf8) }
+            guard encoding.elementsEqual("utf-8".utf8) || (isASCII && data.allSatisfy { $0 < 0x80 }) else { return nil }
             text.removeSubrange(match.range)
         }
         let bytes = Array(text.utf8)
