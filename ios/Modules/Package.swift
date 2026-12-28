@@ -27,6 +27,7 @@ let package = Package(
         .library(name: "PillarContacts", targets: ["PillarContacts"]),
         .library(name: "PillarAvatars", targets: ["PillarAvatars"]),
         .library(name: "PillarService", targets: ["PillarService"]),
+        .library(name: "PillarAuth", targets: ["PillarAuth"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
@@ -76,6 +77,11 @@ let package = Package(
             swiftSettings: extensionSafe),
         // Against a stub transport and a URLProtocol stub.
         .testTarget(name: "PillarServiceTests", dependencies: ["PillarService", openAPIRuntime, openAPIURLSession]),
+
+        // Sign-in: its model, its config, and the protocols of what it runs on. No UI, no Google SDK and no Keychain.
+        .target(name: "PillarAuth", dependencies: ["PillarService", "PillarSync"], swiftSettings: extensionSafe),
+        // On the fakes, with secrets in memory.
+        .testTarget(name: "PillarAuthTests", dependencies: ["PillarAuth", "PillarService", "PillarSync"]),
     ],
     // Swift 6 brings complete strict concurrency checking, which ios/project.yml sets for the app's own targets.
     swiftLanguageModes: [.v6]

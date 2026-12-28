@@ -2,40 +2,51 @@ import Foundation
 
 /// The OAuth scopes the app asks for beyond what sign-in itself asks for (`openid`, `email`, `profile`).
 /// Exactly `gmail.modify` and nothing wider (NFR-11); the service refuses a grant with any other.
-enum AuthScopes {
+public enum AuthScopes {
     static let gmailModify = "https://www.googleapis.com/auth/gmail.modify"
     static let requested = [gmailModify]
 
     /// Whether `granted`, as Google reports it, holds every scope the app asks for. Gmail's calls the sync makes
     /// (`users.getProfile`, `users.labels.list`, `users.threads.list`, `users.threads.get`, `users.messages.get`,
     /// `users.history.list`) each accept `gmail.modify`, so without it every one is refused with a 403.
-    static func coversRequested(_ granted: [String]) -> Bool {
+    public static func coversRequested(_ granted: [String]) -> Bool {
         requested.allSatisfy(granted.contains)
     }
 }
 
 /// A Google account, as the SDK names it. Kept in the Keychain with the session record, so the app can tell
 /// whether the account the SDK holds is the one it signed in with.
-struct GoogleAccount: Codable, Equatable, Sendable {
+public struct GoogleAccount: Codable, Equatable, Sendable {
     /// Google's stable ID for the account.
-    var userID: String
+    package var userID: String
     /// The account's address, used as the hint on Google's account picker. Nil if the SDK gave none.
-    var email: String?
+    package var email: String?
+
+    package init(userID: String, email: String?) {
+        self.userID = userID
+        self.email = email
+    }
 }
 
 /// What a finished interactive sign-in hands back.
-struct GoogleSignInResult: Equatable, Sendable {
+public struct GoogleSignInResult: Equatable, Sendable {
     /// The one-time code for the web client, which the mail service exchanges. Nil if Google gave none.
-    var serverAuthCode: String?
+    package var serverAuthCode: String?
     /// The account the user picked. Nil if the SDK gave no user ID.
-    var account: GoogleAccount?
+    package var account: GoogleAccount?
     /// The scopes Google says the account granted (`GIDGoogleUser.grantedScopes`). Google's consent page can leave a
     /// requested scope unticked, and sign-in still succeeds without it. Nil if Google didn't say.
-    var grantedScopes: [String]? = nil
+    package var grantedScopes: [String]?
+
+    public init(serverAuthCode: String? = nil, account: GoogleAccount? = nil, grantedScopes: [String]? = nil) {
+        self.serverAuthCode = serverAuthCode
+        self.account = account
+        self.grantedScopes = grantedScopes
+    }
 }
 
 /// How a call into Google Sign-In failed, sorted by what the app does about it (`GoogleErrorClassifier`).
-enum GoogleSignInClientError: Error, Equatable, Sendable {
+public enum GoogleSignInClientError: Error, Equatable, Sendable {
     /// The user closed the sign-in sheet.
     case cancelled
     /// No session is kept, or Google says the grant is gone (revoked or expired): sign in again.
@@ -47,10 +58,10 @@ enum GoogleSignInClientError: Error, Equatable, Sendable {
     case failed(domain: String, code: Int)
 }
 
-/// The app's view of Google Sign-In. `GoogleSDKClient` wraps the SDK and holds no logic of its own;
+/// The app's view of Google Sign-In. `GoogleSDKClient`, in PillarAuthLive, wraps the SDK and holds no logic of its own;
 /// `FakeGoogleSignInClient` stands in for it in tests. Everything the app decides lives in `AuthModel`.
 @MainActor
-protocol GoogleSignInClient: AnyObject {
+public protocol GoogleSignInClient: AnyObject {
     /// Restores the session the SDK kept in the Keychain. False if none is kept. Throws only when one is kept
     /// but couldn't be restored: `needsSignIn` if Google refused it, otherwise it may work later.
     func restorePreviousSignIn() async throws(GoogleSignInClientError) -> Bool
