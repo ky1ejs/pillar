@@ -22,6 +22,8 @@ let package = Package(
     products: [
         .library(name: "PillarStore", targets: ["PillarStore"]),
         .library(name: "PillarSync", targets: ["PillarSync"]),
+        .library(name: "PillarContacts", targets: ["PillarContacts"]),
+        .library(name: "PillarAvatars", targets: ["PillarAvatars"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
@@ -35,9 +37,27 @@ let package = Package(
 
         // The Gmail API client and the sync engine that writes the store. No UI. It links GRDB because PillarStore's
         // public API names GRDB types.
-        .target(name: "PillarSync", dependencies: ["PillarStore", grdb], swiftSettings: extensionSafe),
+        .target(
+            name: "PillarSync", dependencies: ["PillarStore", grdb], resources: [.copy("TrackerHosts.txt")],
+            swiftSettings: extensionSafe),
         // Against a fake Gmail (a URLProtocol stub) and in-memory stores.
-        .testTarget(name: "PillarSyncTests", dependencies: ["PillarSync", "PillarStore", grdb]),
+        .testTarget(name: "PillarSyncTests", dependencies: ["PillarSync", "PillarStore", "PillarSyncTesting", grdb]),
+        // A server on the loopback, for the tests of this module and of PillarAvatars. Nothing that ships links it.
+        .target(name: "PillarSyncTesting", dependencies: ["PillarSync"]),
+
+        // Access to the system's Contacts: the protocol, the live reader and, in Debug builds, a fake. No UI.
+        .target(name: "PillarContacts", dependencies: ["PillarStore"], swiftSettings: extensionSafe),
+        .testTarget(name: "PillarContactsTests", dependencies: ["PillarContacts"]),
+
+        // The avatars: contacts' photos, companies' logos and icons, and initials. The fake pictures of Debug builds are
+        // in its code and PillarContacts', since a resource can't be left out of the Release app (decision 0150).
+        .target(
+            name: "PillarAvatars", dependencies: ["PillarStore", "PillarSync", "PillarContacts"],
+            resources: [.copy("PublicSuffixList.dat"), .copy("SharedMailboxDomains.txt")], swiftSettings: extensionSafe),
+        // Tests/PillarAvatarsTests/Shared is also compiled into the app's own tests (ios/project.yml).
+        .testTarget(
+            name: "PillarAvatarsTests",
+            dependencies: ["PillarAvatars", "PillarContacts", "PillarStore", "PillarSync", "PillarSyncTesting", grdb]),
     ],
     // Swift 6 brings complete strict concurrency checking, which ios/project.yml sets for the app's own targets.
     swiftLanguageModes: [.v6]
