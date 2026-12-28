@@ -1,4 +1,5 @@
 import GRDB
+import MailFeature
 import PillarAvatars
 import PillarContacts
 import PillarStore

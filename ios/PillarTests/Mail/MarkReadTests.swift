@@ -1,4 +1,5 @@
 import Foundation
+import MailFeature
 import PillarAuth
 import PillarStore
 import PillarSync
@@ -34,7 +35,7 @@ private final class MarkingSyncer: MailSyncing {
     }
 }
 
-/// Opening a thread marks it read (decision 0163), through the thread view as the inbox shows it.
+/// Opening a thread marks it read (decision 0164), through the thread view as the inbox shows it.
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct MarkReadTests {

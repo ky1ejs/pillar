@@ -825,7 +825,7 @@ struct ArchiveOutboxTests {
         #expect(!retried.isParked && retried.attempts == 0 && retried.retryAt == nil)
     }
 
-    /// Decision 0163: only the messages the user saw are marked read, once, and a sync that still carries `UNREAD`
+    /// Decision 0164: only the messages the user saw are marked read, once, and a sync that still carries `UNREAD`
     /// doesn't bring it back while the edit is queued.
     @Test func markingReadTargetsOnlyTheSeenUnreadMessages() throws {
         let store = try MailStore.inMemory()

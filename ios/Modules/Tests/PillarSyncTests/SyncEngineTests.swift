@@ -528,7 +528,7 @@ struct SyncEngineTests {
         #expect(try store.archivesAwaitingReconciliation().isEmpty)
     }
 
-    /// Decision 0163: a thread read offline is read on the phone at once and in Gmail after the next replay, and a
+    /// Decision 0164: a thread read offline is read on the phone at once and in Gmail after the next replay, and a
     /// reply that came meanwhile stays unread.
     @Test func aThreadReadOfflineIsMarkedReadInGmailOnceBackOnline() async throws {
         let (gmail, store, _) = setUp()

@@ -3,7 +3,7 @@ import PillarStore
 import PillarSync
 import Synchronization
 import Testing
-@testable import Pillar
+@testable import MailFeature
 
 /// A searcher that holds every search until the test releases it, in any order, and then answers it from a real
 /// store, as the app's would.
@@ -370,7 +370,7 @@ struct SearchModelTests {
             isUnread: false)
     }
 
-    /// Decision 0163: opening a result shows its row as read, in the stored rows and in Gmail's, with no new search.
+    /// Decision 0164: opening a result shows its row as read, in the stored rows and in Gmail's, with no new search.
     @Test func anOpenedResultShowsAsReadWithoutSearchingAgain() async throws {
         let gmail = HeldGmail()
         var stored = Self.gmailRow("t-stored", minutes: 50)

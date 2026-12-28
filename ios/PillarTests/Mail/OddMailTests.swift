@@ -1,4 +1,5 @@
 import Foundation
+import MailFeature
 import PillarStore
 import PillarSync
 import Testing
@@ -24,7 +25,7 @@ extension MailModelTests {
 
     /// The fixture's one message, as the thread's model has it.
     private func item(_ fixture: OddMail.Fixture, in store: MailStore) throws -> ThreadMessage {
-        let thread = ThreadModel(threadID: fixture.threadID, store: store, attachments: FakeAttachmentCache())
+        let thread = openThread(fixture.threadID, in: store)
         try #require(thread.messages.count == 1, "\(fixture): \(thread.messages.count) messages")
         return thread.messages[0]
     }

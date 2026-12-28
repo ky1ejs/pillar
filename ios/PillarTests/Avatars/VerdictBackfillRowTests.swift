@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import MailFeature
 import PillarAvatars
 import PillarStore
 import SwiftUI
@@ -171,7 +172,7 @@ extension MailModelTests {
             try await wait("the company to be asked") { !app.sites.urls.isEmpty }
             try await wait("the verdicts") { (try? owed(app.mail.store)) == 0 }
             await app.mail.refresh()
-            #expect(app.mail.syncError == nil)
+            #expect(app.mail.lastFailureDiagnostic == nil)
             #expect(app.sites.urls == Self.mainDomain)
         }
     }

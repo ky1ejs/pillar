@@ -1,4 +1,4 @@
-# 0163. Opening a thread marks it read
+# 0164. Opening a thread marks it read
 
 - **Date:** 2026-12-28
 - **Source:** Kyle, 28 December 2026: "Emails are not marked as read" in Pillar. Extends 0083 to the read state.

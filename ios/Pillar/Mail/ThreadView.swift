@@ -1,3 +1,4 @@
+import MailFeature
 import PillarAuth
 import PillarAvatars
 import PillarStore
@@ -170,7 +171,7 @@ struct ThreadView: View {
         // An open is what puts a company's domain on the list of opened ones (decision 0099), and nothing else is. It
         // runs again when a message or its verdict arrives while the thread is up.
         .task(id: openedMessageIDs) { await model.recordOpenedDomains(of: openedMessageIDs) }
-        // Opening a thread marks it read, and so does each message that arrives while it is up (decision 0163). In a
+        // Opening a thread marks it read, and so does each message that arrives while it is up (decision 0164). In a
         // task of its own, so leaving the thread at once doesn't cancel it.
         .onChange(of: unreadOnScreen, initial: true) { _, unread in
             guard let triage, !unread.isEmpty else { return }
