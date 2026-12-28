@@ -6,8 +6,8 @@ name: CI
 #
 # One job, `changes`, works out what the change touches, on Linux, and every other job here runs only when it selects
 # the job's target (decision 0092). scripts/ci-changed maps the changed paths to targets (decision 0038); the API
-# contract, api/openapi.yaml, selects both. On a pull request the change is the PR's whole diff (its base against the
-# merge commit CI tests); on a push to main it is the pushed range.
+# contract, api/openapi.yaml, selects both. On a pull request the change is the PR's whole diff (the merge commit CI
+# tests against its first parent, main as it was merged into, decision 0144); on a push to main it is the pushed range.
 #
 # A job whose target isn't selected is skipped as a whole. GitHub shows it as a skipped check, which passes a required
 # one. It is skipped only when `changes` succeeded and said 'false'; a failed or empty answer runs it, as
@@ -36,9 +36,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Its outputs are 'true' or 'false' for each target, written only after scripts/ci-changed has run to the end.
+  # Its outputs are 'true' or 'false' for each target, written only after scripts/ci-targets has run to the end.
   # test-ios-tested and dead-code-ios-tested are 'true' on a push whose merged pull request already passed that job on
-  # this tree, and empty otherwise (decision 0107).
+  # this tree, and empty otherwise (decision 0107). ui-tests is 'false' on a push whose UI suite the TestFlight workflow
+  # runs, or that doesn't select the app, and empty otherwise (decision 0144).
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -51,6 +52,7 @@ jobs:
       ios: ${{ steps.targets.outputs.ios }}
       test-ios-tested: ${{ steps.tested.outputs.test-ios }}
       dead-code-ios-tested: ${{ steps.tested.outputs.dead-code-ios }}
+      ui-tests: ${{ steps.ui.outputs.ui-tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,22 +62,16 @@ jobs:
       - name: Work out the targets the change touches
         id: targets
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # Ignored on a pull request, where scripts/ci-targets compares the merge commit with its first parent. It is
+          # empty there except on `synchronize`, which carries the branch's earlier head.
+          BEFORE: ${{ github.event.before }}
         run: |
-          # This runs the PR's own copy of scripts/ci-changed, so a change to that script selects every target here,
-          # whatever the new copy says: a PR can't narrow its own run by editing the mapping. A git error selects
-          # every target too. If scripts/ci-changed fails, the shell's -e ends the step before any output is
-          # written, so this job fails and every other job runs.
-          if git diff --quiet "$BASE" "$GITHUB_SHA" -- scripts/ci-changed; then
-            targets=$(scripts/ci-changed "$BASE" "$GITHUB_SHA")
-          else
-            echo "scripts/ci-changed differs from the base's copy, or the change can't be worked out, so every target is selected."
-            targets=$(printf '%s\n' service ios)
-          fi
-          for target in service ios; do
-            if grep -qx "$target" <<<"$targets"; then selected=true; else selected=false; fi
-            echo "$target=$selected" | tee -a "$GITHUB_OUTPUT"
-          done
+          # This runs the PR's own copy of scripts/ci-targets and scripts/ci-changed, so a change to either selects
+          # every target, whatever the new copy says: a PR can't narrow its own run by editing the mapping. A base it
+          # can't read selects every target too (decision 0144). If the script fails, the shell's -e ends the step
+          # before any output is written, so this job fails and every other job runs.
+          targets=$(scripts/ci-targets "$GITHUB_EVENT_NAME" "$GITHUB_SHA" "$BEFORE")
+          tee -a "$GITHUB_OUTPUT" <<<"$targets"
       # Pushes only: a pull request's own run is the one that tests it. This runs main's copy of the script.
       - name: Find the macOS jobs the merged pull request already passed on this tree
         id: tested
@@ -91,6 +87,19 @@ jobs:
           for job in test-ios dead-code-ios; do
             if grep -qx "$job" <<<"$tested"; then echo "$job=true" | tee -a "$GITHUB_OUTPUT"; fi
           done
+      # Pushes only, with main's copy: whether the TestFlight workflow runs the UI suite for this push, so ui-tests
+      # needn't (decision 0144).
+      - name: Find whether the TestFlight workflow runs the UI suite for this push
+        id: ui
+        if: github.event_name == 'push'
+        env:
+          BASE: ${{ github.event.before }}
+        run: |
+          # scripts/ci-ui-tests prints false only when it is sure: the push doesn't select the app, or it changes a
+          # path testflight.yml's push trigger names. If it fails or prints anything else, no output is written, so
+          # ui-tests runs.
+          ui=$(scripts/ci-ui-tests "$BASE" "$GITHUB_SHA") || ui=""
+          if [ "$ui" = false ]; then echo "ui-tests=false" | tee -a "$GITHUB_OUTPUT"; fi
 
   test-service:
     needs: changes
@@ -179,6 +188,12 @@ jobs:
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
+      # On the Mac Studio the job starts with Pillar's Swift packages and compiled code from the Studio's own disk, once a
+      # push to main has filled them (decision 0141). The Studio's CI names the compiled code's folder in the variable, and
+      # the job then uses nothing of GitHub's cache. Where the variable is unset it uses GitHub's, as on GitHub's runner.
+      - name: Look for the Studio's caches
+        id: studio-caches
+        run: echo "found=$([ -n "${CI_COMPILATION_CACHE:-}" ] && echo true || echo false)" >>"$GITHUB_OUTPUT"
       # The build cache (decision 0048, with 0049 replacing it on what is cached): the DerivedData folder
       # scripts/test-ios builds and tests into, with the Swift packages' clones and checkouts, and the whole
       # DerivedData folder scripts/check-ios-launch builds Release into.
@@ -194,6 +209,7 @@ jobs:
       # restored on the other runner makes Xcode log a "Stale file" warning for each of them.
       - name: Restore the build cache
         id: build-cache
+        if: steps.studio-caches.outputs.found != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
@@ -209,9 +225,10 @@ jobs:
       # Everything but the UI tests, on a pull request and on main; the ui-tests job below runs them on main (decision 0137).
       - name: Build and test
         run: scripts/test-ios --no-ui
-      # Saved only when no cache had this exact key, so a run whose key is unchanged skips the upload.
+      # Saved only by a job that uses it, and only when no cache had this exact key, so a run whose key is unchanged
+      # skips the upload.
       - name: Save the build cache
-        if: steps.build-cache.outputs.cache-hit != 'true'
+        if: steps.studio-caches.outputs.found != 'true' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
@@ -246,13 +263,15 @@ jobs:
       - name: Check for dead code
         run: scripts/dead-code ios
 
-  # The whole UI suite, on each push to main only: no pull request runs the UI tests (decision 0137). It runs where
-  # test-ios does, for the changes test-ios runs for, and only on a push to main. It is never skipped as a job the merged
-  # pull request already passed (decision 0107): no pull request runs it, so nothing could stand in for it.
-  # It is here until the TestFlight workflow runs it before the upload.
+  # The whole UI suite, on a push to main only: no pull request runs the UI tests (decision 0137). It runs where
+  # test-ios does, for the changes test-ios runs for, and only on a push to main, except a push that starts the
+  # TestFlight workflow, whose own ui-tests job runs the suite then (decisions 0139, 0144): so the suite runs once a
+  # push, here for a change to the app that testflight.yml's paths don't name, such as scripts/test-ios alone.
+  # It is never skipped as a job the merged pull request already passed (decision 0107): no pull request runs it, so
+  # nothing could stand in for it.
   ui-tests:
     needs: [ changes, runner ]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.runner.result == 'success' && !(needs.changes.result == 'success' && needs.changes.outputs.ios == 'false') }}
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.runner.result == 'success' && !(needs.changes.result == 'success' && (needs.changes.outputs.ios == 'false' || needs.changes.outputs.ui-tests == 'false')) }}
     runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
     # One run at a time, never cancelled: a newer push to main waits, and the newest waiting run replaces an older
     # waiting one, so the suite always runs on the newest commit. Any other run, which never gets past the `if`, gets a
@@ -273,9 +292,16 @@ jobs:
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
+      # On the Mac Studio the job starts with Pillar's Swift packages and compiled code from the Studio's own disk, once a
+      # push to main has filled them (decision 0141). The Studio's CI names the compiled code's folder in the variable, and
+      # the job then uses nothing of GitHub's cache. Where the variable is unset it uses GitHub's, as on GitHub's runner.
+      - name: Look for the Studio's caches
+        id: studio-caches
+        run: echo "found=$([ -n "${CI_COMPILATION_CACHE:-}" ] && echo true || echo false)" >>"$GITHUB_OUTPUT"
       # test-ios's build cache, with its key, restore keys and paths (a different path list is a different cache).
       # Only restored: test-ios saves it.
       - name: Restore the build cache
+        if: steps.studio-caches.outputs.found != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}

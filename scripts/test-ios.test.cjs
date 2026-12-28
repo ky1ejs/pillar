@@ -321,6 +321,23 @@ test('an unknown argument, or the two modes together, exits 2 with the usage lin
   }
 });
 
+test('the modules\' tests run once, on the Mac, after the build and before the simulator boots, and not with --ui-only', () => {
+  for (const args of [[], ['--no-ui']]) {
+    const { result, log } = run(0, false, false, { args });
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.strictEqual(log.filter((l) => l.startsWith('test-modules')).length, 1, log.join('\n'));
+    const modules = log.findIndex((l) => l.startsWith('test-modules'));
+    const build = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
+    const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
+    assert.ok(build < modules && modules < boot, log.join('\n'));
+    assert.ok(warningCheck(log).includes('modules-build.log'), warningCheck(log));
+  }
+  const { result, log } = run(0, false, false, { args: ['--ui-only'] });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(!log.some((l) => l.startsWith('test-modules')), log.join('\n'));
+  assert.ok(!warningCheck(log).includes('modules-build.log'), warningCheck(log));
+});
+
 test('a UI test that fails after its retry fails the run', () => {
   const { result } = run(1);
   assert.notStrictEqual(result.status, 0);
