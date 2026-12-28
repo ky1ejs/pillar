@@ -81,6 +81,8 @@ final class MailModel {
     /// The bytes of stored messages' parts, such as inline images (decision 0053). Emptied with the store.
     let attachments: any AttachmentCaching
     let remoteImageCache: RemoteImageCache?
+    /// The pages of the mails read last, dropped with the store's mail (decision 0159).
+    let keptPages = KeptMailPages()
     /// The icons of the companies whose verified mail was opened; nil where none are fetched (decision 0106).
     let domainIcons: DomainIcons?
     /// Sends what compose writes.
@@ -326,6 +328,7 @@ final class MailModel {
     /// With the store erased: stops every fetch of part bytes and removes every file, so none of the account's
     /// bytes outlive it (decision 0053).
     private func removeAllFiles() async {
+        keptPages.removeAll()
         do {
             try await remoteImageCache?.removeAllFiles()
         } catch {

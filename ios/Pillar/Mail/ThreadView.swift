@@ -45,8 +45,10 @@ extension EnvironmentValues {
 /// be (`ThreadModel.fetchIfOutOfInbox()`, decision 0070).
 struct ThreadView: View {
     @State var model: ThreadModel
-    /// Opens the compose sheet on a Reply, Reply All or Forward of a message (`MainView`). Nil hides the actions.
     var remoteImageCache: RemoteImageCache?
+    /// The pages of the mails read last (decision 0159).
+    var keptPages: KeptMailPages?
+    /// Opens the compose sheet on a Reply, Reply All or Forward of a message (`MainView`). Nil hides the actions.
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
     /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
     /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
@@ -110,7 +112,8 @@ struct ThreadView: View {
                     ForEach(model.messages) { item in
                         Divider()
                         // Black in a bug report's screenshot: sender, recipients and body are mail.
-                        MessageView(item: item, attachments: model.attachments, opener: model.opener, remoteImageCache: remoteImageCache, onReply: onReply)
+                        MessageView(item: item, attachments: model.attachments, opener: model.opener, remoteImageCache: remoteImageCache,
+                                    keptPages: keptPages, onReply: onReply)
                             .padding()
                             .redactedMail()
                     }
@@ -257,8 +260,9 @@ struct MessageView: View {
     let attachments: any AttachmentCaching
     /// Opens the message's attachments.
     let opener: AttachmentOpener
-    /// Opens a Reply, Reply All or Forward of the message; nil shows no actions.
     var remoteImageCache: RemoteImageCache?
+    var keptPages: KeptMailPages?
+    /// Opens a Reply, Reply All or Forward of the message; nil shows no actions.
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
 
     var body: some View {
@@ -273,7 +277,7 @@ struct MessageView: View {
                 MailWebView(
                     html: html, accessibilityID: ThreadView.ID.body(message.id),
                     images: MailImages(messageID: message.id, parts: item.bodyParts, cache: attachments),
-                    remoteImageCache: remoteImageCache
+                    remoteImageCache: remoteImageCache, keptPages: keptPages
                 ) {
                     footer(content)
                 }
