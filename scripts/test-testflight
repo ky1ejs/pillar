@@ -6,6 +6,9 @@
 # profile. It can't check that Xcode, match or Apple still answer as the stand-ins do; docs/testflight.md says what
 # only a real run shows.
 #
+# The Mac app's checks come last, with stand-ins of their own for match, Xcode, codesign, pkgutil and altool. They need
+# jq and perl, and are skipped where jq is missing.
+#
 # Needs bash and openssl. scripts/test-scripts runs it. Exits 1 on the first failed check.
 #
 # The stand-ins are written in single quotes, to expand when they run.
@@ -426,5 +429,474 @@ grep -qF 'if ENV["CI"] || ENV["GITHUB_ACTIONS"]' "$ROOT/ios/fastlane/Fastfile" |
 grep -qF 'if ENV["FASTLANE_TEAM_ID"].to_s.strip.empty?' "$ROOT/ios/fastlane/Fastfile" ||
   fail "owner_only! no longer requires FASTLANE_TEAM_ID"
 pass "CI's path runs match read-only only, and the lanes that write refuse to run on CI"
+
+# --- the Mac app ----------------------------------------------------------------------------------------------
+
+# scripts/testflight compares the entitlements with jq. CI's runner has it (scripts/test-scripts stops there without).
+if ! command -v jq >/dev/null; then
+  echo "skipped: the Mac app's checks (no jq on PATH)"
+  echo "test-testflight: passed"
+  exit 0
+fi
+
+# HOME, so the profile match installs and the lock go in the test's folder.
+export HOME="$tmp/home"
+mac_profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+mac_work="$RUNNER_TEMP/pillar-testflight-mac"
+mac_keychain="$mac_work/pillar-mac-signing.keychain-db"
+mac_signing_config="$repo/ios/Config/PillarMacSigning.local.xcconfig"
+committed="$repo/ios/PillarMac/PillarMac.entitlements"
+mkdir -p "$mac_profiles" "$repo/ios/PillarMac"
+
+# plist KEYS: a plist whose top level is KEYS.
+plist() {
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n%s\n</dict>\n</plist>\n' "$1"
+}
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/profile.key" -out "$tmp/profile.crt" -subj /CN=Example -days 2 2>/dev/null
+# make_profile FILE NAME ENTITLEMENTS: a profile as Apple sends it, a plist in a CMS signature.
+make_profile() {
+  plist "<key>Name</key><string>$2</string>
+<key>ExpirationDate</key><date>2030-01-01T00:00:00Z</date>
+<key>Entitlements</key><dict>$3</dict>" >"$tmp/profile.plist"
+  openssl smime -sign -binary -nodetach -outform DER -signer "$tmp/profile.crt" -inkey "$tmp/profile.key" \
+    -in "$tmp/profile.plist" -out "$1" 2>/dev/null
+}
+mac_name="match AppStore dev.kylejs.pillar macos"
+ids='<key>com.apple.application-identifier</key><string>TEAM123456.dev.kylejs.pillar</string><key>com.apple.developer.team-identifier</key><string>TEAM123456</string>'
+sandbox='<key>com.apple.security.app-sandbox</key><true/>'
+network='<key>com.apple.security.network.client</key><true/>'
+beta='<key>beta-reports-active</key><true/>'
+groups() { echo "<key>keychain-access-groups</key><array><string>$1</string></array>"; }
+
+macfake="$tmp/mac-bin"
+mkdir -p "$macfake"
+export PATH="$macfake:$PATH" PHONE_FAKES="$fake" MAC_REPO="$repo"
+
+cat >"$macfake/security" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = find-identity ] || exec "$PHONE_FAKES/security" "$@"
+echo "security $*" >>"$CALLS"
+[ -e "${!#}" ] && cat "$FAKE/identities" 2>/dev/null
+exit 0
+EOF
+
+# match, which fetches the distribution certificate, the installer certificate and the profile in that order, prints
+# the certificates' owner, and stops at the first thing the repo lacks.
+cat >"$macfake/bundle" <<'EOF'
+#!/usr/bin/env bash
+echo "bundle $*" >>"$CALLS"
+echo "| Common Name | Apple Distribution: Example Person (TEAM123456) |"
+lacks() { echo "[!] No code signing identity found and cannot create a new one because you enabled readonly"; exit 1; }
+if [ -f "$FAKE/clone-fails" ]; then
+  echo "[!] Error cloning $MATCH_GIT_URL with $MATCH_GIT_BASIC_AUTHORIZATION"
+  exit 1
+fi
+[ -f "$FAKE/hang-in-match" ] && { echo $$ >"$FAKE/hanging"; exec sleep 300; }
+[ -f "$FAKE/no-distribution" ] && lacks
+echo '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Apple Distribution: Example Person (TEAM123456)"' >"$FAKE/identities"
+[ -f "$FAKE/no-installer" ] && lacks
+echo '  2) 89ABCDEF0123456789ABCDEF0123456789ABCDEF "3rd Party Mac Developer Installer: Example Person (TEAM123456)"' >>"$FAKE/identities"
+[ -f "$FAKE/no-profile" ] && { echo "[!] No matching provisioning profiles found"; exit 1; }
+cp "$FAKE/profile" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/11111111-aaaa.provisionprofile"
+[ -f "$FAKE/match-fails-last" ] && exit 1
+exit 0
+EOF
+
+# The app is a folder with the entitlements it is signed with in a file, and a package is a tar of it.
+cat >"$macfake/xcodebuild" <<'EOF'
+#!/usr/bin/env bash
+echo "xcodebuild $*" >>"$CALLS"
+for secret in APP_STORE_CONNECT_KEY MATCH_GIT_URL MATCH_GIT_TOKEN MATCH_PASSWORD; do
+  [ -n "${!secret:-}" ] && echo "  xcodebuild saw $secret" >>"$CALLS"
+done
+action="$1"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -archivePath) archive="$2" ;;
+    -exportPath) export="$2" ;;
+    -exportOptionsPlist) cp "$2" "$FAKE/export-options.plist" ;;
+  esac
+  shift
+done
+app="$archive/Products/Applications/Pillar.app"
+if [ "$action" = archive ]; then
+  cp "$MAC_REPO/ios/Config/PillarMacSigning.local.xcconfig" "$FAKE/signing-at-archive"
+  mkdir -p "$app/Contents"
+  touch "$app/Contents/Info.plist"
+  [ -f "$FAKE/no-embedded-profile" ] || cp "$FAKE/profile" "$app/Contents/embedded.provisionprofile"
+  cp "$FAKE/signed" "$app/Contents/entitlements"
+  [ -f "$FAKE/broken-signature" ] && touch "$app/Contents/broken"
+  [ -f "$FAKE/another-session" ] && echo "$FAKE/another.keychain-db" >>"$FAKE/search-list"
+  [ -f "$FAKE/hang-in-archive" ] && { echo $$ >"$FAKE/hanging"; exec sleep 300; }
+  [ -f "$FAKE/archive-fails" ] && exit 65
+else
+  [ -f "$FAKE/export-fails" ] && exit 70
+  [ -f "$FAKE/signed-in-package" ] && cp "$FAKE/signed-in-package" "$app/Contents/entitlements"
+  mkdir -p "$export"
+  [ -f "$FAKE/export-makes-nothing" ] || tar -cf "$export/Pillar.pkg" -C "$archive/Products/Applications" Pillar.app
+fi
+exit 0
+EOF
+
+cat >"$macfake/codesign" <<'EOF'
+#!/usr/bin/env bash
+echo "codesign $*" >>"$CALLS"
+app="${!#}"
+if [ "$1" = --verify ]; then
+  [ ! -f "$app/Contents/broken" ] || { echo "Pillar.app: a sealed resource is missing or invalid" >&2; exit 1; }
+else
+  cat "$app/Contents/entitlements"
+fi
+EOF
+
+cat >"$macfake/pkgutil" <<'EOF'
+#!/usr/bin/env bash
+echo "pkgutil $*" >>"$CALLS"
+if [ "$1" = --check-signature ]; then
+  [ -f "$FAKE/package-unsigned" ] && { echo "   Status: no signature"; exit 1; }
+  signer="3rd Party Mac Developer Installer"
+  [ -f "$FAKE/package-other-certificate" ] && signer="Apple Distribution"
+  printf '   Status: signed by a certificate trusted by macOS\n   Certificate Chain:\n    1. %s: Example Person (TEAM123456)\n' "$signer"
+else
+  mkdir -p "$3/dev.kylejs.pillar.pkg/Payload" && tar -xf "$2" -C "$3/dev.kylejs.pillar.pkg/Payload"
+fi
+EOF
+
+# plutil for what the Mac path asks of it: an app's setting, a profile's Name and Entitlements, and a plist as JSON.
+cat >"$macfake/plutil" <<'EOF'
+#!/usr/bin/env bash
+json() {
+  tr -d '\n\t' | sed -E -e 's/.*<plist[^>]*>//' -e 's/<\/plist>.*//' -e 's/<key>([^<]*)<\/key>/"\1":/g' \
+    -e 's/<(string|date)>([^<]*)<\/(string|date)>/"\2",/g' -e 's/<(true|false)\/>/\1,/g' -e 's/<dict>/{/g' \
+    -e 's/<\/dict>/},/g' -e 's/<array>/[/g' -e 's/<\/array>/],/g' -e 's/,([]}])/\1/g' -e 's/,$//' | jq -es '.[0]'
+}
+case "$*" in
+  "-extract Name raw -o - -") json | jq -er .Name ;;
+  "-extract Entitlements json -o - -") json | jq -e .Entitlements ;;
+  "-convert json -o - -") json ;;
+  "-convert json -o - "*) json <"$5" ;;
+  *) exec "$PHONE_FAKES/plutil" "$@" ;;
+esac
+EOF
+
+cat >"$macfake/xcrun" <<'EOF'
+#!/usr/bin/env bash
+echo "xcrun $*" >>"$CALLS"
+[ -f "$FAKE/hang-in-upload" ] && { echo $$ >"$FAKE/hanging"; exec sleep 300; }
+while [ $# -gt 0 ]; do
+  [ "$1" = --p8-file-path ] && { stat -c %a "$2" 2>/dev/null || stat -f %Lp "$2"; } >"$FAKE/key-mode"
+  [ "$1" = --upload-package ] && cksum <"$2" >"$FAKE/uploaded"
+  shift
+done
+[ -f "$FAKE/altool-fails" ] && { echo "ERROR: the package was refused"; exit 1; }
+[ -f "$FAKE/altool-errors-with-0" ] && { echo "*** Error: the package was refused"; exit 0; }
+echo "UPLOAD SUCCEEDED with no errors"
+EOF
+
+# Seven minutes past midnight, whose leading zeros a build number can't have.
+cat >"$macfake/date" <<'EOF'
+#!/usr/bin/env bash
+if [ "$*" = "-u +%Y%m%d%H%M" ]; then echo 202612280007; else exec /bin/date "$@"; fi
+EOF
+chmod +x "$macfake"/*
+
+mac_reset() {
+  reset_run
+  rm -rf "$mac_work" "$mac_profiles"
+  mkdir -p "$mac_profiles"
+  rm -f "$FAKE"/{identities,uploaded,hanging,hang-in-*,no-*,package-*,altool-*,signed-in-package,broken-signature,another-session,match-fails-last,export-makes-nothing}
+  cp "$ROOT/ios/PillarMac/PillarMac.entitlements" "$committed"
+  make_profile "$FAKE/profile" "$mac_name" "$ids$(groups 'TEAM123456.*')"
+  plist "$ids$sandbox$network" >"$FAKE/signed"
+}
+
+# After every Mac run, passed, failed or stopped.
+mac_cleaned() {
+  local left
+  [ ! -e "$mac_keychain" ] || fail "$1: the Mac keychain is still there"
+  cmp -s "$FAKE/search-list" "$FAKE/search-list-original" ||
+    fail "$1: the keychain search list wasn't put back: $(tr '\n' ' ' <"$FAKE/search-list")"
+  [ ! -e "$mac_signing_config" ] || fail "$1: the Mac signing xcconfig is still there"
+  left="$(ls "$mac_profiles")"
+  [ -z "$left" ] || fail "$1: a profile is still there: $left"
+  if [ -d "$mac_work" ]; then
+    left="$(find "$mac_work" -mindepth 1 ! -name archive.log ! -name export.log ! -name upload.log)"
+    [ -z "$left" ] || fail "$1: the run left $left"
+  fi
+}
+
+# mac_fails WHAT MESSAGE: an upload that fails with the message, uploads nothing, cleans up, and names no account.
+mac_fails() {
+  if "$script" upload mac >"$tmp/mac.out" 2>&1; then fail "the Mac upload passed with $1"; fi
+  grep -qF -- "$2" "$tmp/mac.out" || fail "the Mac upload with $1 said: $(cat "$tmp/mac.out")"
+  if [ "${3:-}" != uploads ] && grep -q '^xcrun' "$log"; then fail "the Mac upload with $1 still uploaded"; fi
+  if grep -qE 'Example Person|TEAM123456|example-read-token|example-passphrase' "$tmp/mac.out"; then
+    fail "the Mac upload with $1 printed an account detail: $(cat "$tmp/mac.out")"
+  fi
+  mac_cleaned "$1"
+}
+built_nothing() { if grep -q '^xcodebuild\|^xcodegen' "$log"; then fail "the Mac upload built with $1"; fi; }
+
+# --- what the Mac app is built with
+
+for line in '#include "Pillar.xcconfig"' '#include? "PillarMacSigning.local.xcconfig"'; do
+  grep -qxF "$line" "$ROOT/ios/Config/PillarMac.xcconfig" || fail "ios/Config/PillarMac.xcconfig lacks $line"
+done
+[ "$(grep -c 'Config/PillarMac.xcconfig$' "$ROOT/ios/project.yml")" = 2 ] || fail "PillarMac doesn't read ios/Config/PillarMac.xcconfig in both configurations"
+for name in PILLAR_GOOGLE_IOS_CLIENT_ID PILLAR_GOOGLE_URL_SCHEME PILLAR_GOOGLE_SERVER_CLIENT_ID PILLAR_SERVICE_BASE_URL; do
+  grep -qF "<string>\$($name)</string>" "$ROOT/ios/PillarMac/Info.plist" || fail "the Mac app's Info.plist doesn't carry $name"
+done
+for file in PillarSigning PillarMacSigning; do
+  grep -qxF "/ios/Config/$file.local.xcconfig" "$ROOT/.gitignore" || fail "git doesn't ignore $file.local.xcconfig"
+done
+pass "the Mac app reads the settings config writes, and its own signing xcconfig, which git ignores"
+
+# --- a missing input
+
+mac_reset
+if "$script" upload tv 2>"$tmp/usage.err"; then fail "upload took the platform tv"; fi
+grep -qF 'usage: scripts/testflight' "$tmp/usage.err" || fail "upload tv said: $(cat "$tmp/usage.err")"
+[ ! -s "$log" ] || fail "upload tv still ran: $(cat "$log")"
+
+mv "$local_config" "$tmp/kept.xcconfig"
+mac_fails "no local xcconfig" "ios/Config/Pillar.local.xcconfig doesn't exist"
+[ ! -s "$log" ] || fail "the Mac upload without the local xcconfig ran: $(cat "$log")"
+mv "$tmp/kept.xcconfig" "$local_config"
+for name in APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APP_STORE_CONNECT_KEY APPLE_TEAM_ID \
+  MATCH_GIT_URL MATCH_GIT_TOKEN MATCH_PASSWORD; do
+  mac_reset
+  unset "$name"
+  mac_fails "no $name" "$name isn't set"
+  [ ! -s "$log" ] || fail "the Mac upload without $name ran: $(cat "$log")"
+done
+pass "the Mac upload names each missing setting and starts nothing without it"
+
+mac_reset; touch "$FAKE/no-distribution"
+mac_fails "no distribution certificate" "match brought no Apple Distribution certificate, so nothing was built"
+built_nothing "no distribution certificate"
+mac_reset; touch "$FAKE/no-installer"
+mac_fails "no installer certificate" "match brought no Mac installer certificate (3rd Party Mac Developer Installer), so nothing was built"
+built_nothing "no installer certificate"
+mac_reset; touch "$FAKE/no-profile"
+mac_fails "no profile" "match brought no profile named $mac_name, so nothing was built"
+built_nothing "no profile"
+# The name Apple's side gives a second profile, which nothing selects.
+mac_reset; make_profile "$FAKE/profile" "$mac_name 1700000000" "$ids"
+if "$script" upload mac >"$tmp/mac.out" 2>&1; then fail "the Mac upload passed with another profile"; fi
+grep -qF "match brought no profile named $mac_name" "$tmp/mac.out" || fail "another profile said: $(cat "$tmp/mac.out")"
+built_nothing "another profile"
+mac_reset; touch "$FAKE/match-fails-last"
+mac_fails "a match that fails at the end" "match failed (above), so nothing was built"
+built_nothing "a match that fails at the end"
+mac_reset; touch "$FAKE/clone-fails"
+auth="$(printf 'x-access-token:example-read-token' | openssl base64 -A)"
+mac_fails "a match repo that can't be cloned" "match: [!] Error cloning the match repo with the token"
+if grep -qF "$auth" "$tmp/mac.out"; then fail "a failed clone printed the token's header"; fi
+built_nothing "a match repo that can't be cloned"
+pass "the Mac upload names the certificate or the profile match didn't bring, and builds nothing without it"
+
+# --- a passing upload
+
+mac_reset
+"$script" upload mac >"$tmp/mac.out" 2>&1 || fail "the Mac upload failed: $(cat "$tmp/mac.out")"
+grep -qxF "bundle exec fastlane match appstore --readonly true --app_identifier dev.kylejs.pillar --keychain_name $mac_keychain --skip_docs true --platform macos --additional_cert_types mac_installer_distribution" "$log" ||
+  fail "match was called for the Mac app as: $(grep '^bundle' "$log")"
+order="$(grep -E '^(security create-keychain|bundle|xcodegen|xcodebuild|codesign|pkgutil|xcrun|security delete-keychain)' "$log" | awk '{ print $1, $2 }')"
+want_order='security create-keychain
+bundle exec
+xcodegen generate
+xcodebuild archive
+codesign --verify
+codesign -d
+xcodebuild -exportArchive
+pkgutil --check-signature
+pkgutil --expand-full
+codesign --verify
+codesign -d
+xcrun altool
+security delete-keychain'
+[ "$order" = "$want_order" ] || fail "the Mac upload's steps ran in this order: $order"
+archive_call="$(grep '^xcodebuild archive' "$log")"
+for want in "-scheme PillarMac " "-configuration Release" "-destination generic/platform=macOS" "CODE_SIGN_STYLE=Manual" \
+  "CODE_SIGN_IDENTITY=Apple Distribution" "DEVELOPMENT_TEAM=TEAM123456" "OTHER_CODE_SIGN_FLAGS=--keychain $mac_keychain" \
+  "-derivedDataPath $repo/ios/build/ArchiveDerivedData-mac" "-onlyUsePackageVersionsFromResolvedFile"; do
+  grep -qF -- "$want" <<<"$archive_call" || fail "the Mac archive call lacks $want: $archive_call"
+done
+grep -qE ' CURRENT_PROJECT_VERSION=20261228\.7$' <<<"$archive_call" || fail "the Mac build number is wrong: $archive_call"
+grep -qxF "PROVISIONING_PROFILE_SPECIFIER = $mac_name" "$FAKE/signing-at-archive" ||
+  fail "the Mac signing xcconfig at archive time was: $(cat "$FAKE/signing-at-archive")"
+for want in '<key>destination</key><string>export</string>' '<key>signingCertificate</key><string>Apple Distribution</string>' \
+  '<key>installerSigningCertificate</key><string>Mac Installer Distribution</string>' '<key>signingStyle</key><string>manual</string>' \
+  "<key>dev.kylejs.pillar</key><string>$mac_name</string>" '<key>manageAppVersionAndBuildNumber</key><false/>'; do
+  grep -qF "$want" "$FAKE/export-options.plist" || fail "the Mac export options lack $want"
+done
+if grep -qE '^xcodebuild.*(-authenticationKey|-allowProvisioningUpdates)' "$log"; then fail "the Mac build or export talks to Apple"; fi
+grep -qxF "codesign --verify --deep --strict $mac_work/Pillar.xcarchive/Products/Applications/Pillar.app" "$log" || fail "the archived Mac app wasn't verified"
+grep -qxF "xcrun altool --upload-package $mac_work/export/Pillar.pkg --api-key ABCDE12345 --api-issuer 57246542-96fe-1a63-e053-0824d011072a --p8-file-path $mac_work/AuthKey.p8" "$log" ||
+  fail "altool was called as: $(grep '^xcrun' "$log")"
+[ "$(cat "$FAKE/key-mode")" = 600 ] || fail "the key file was $(cat "$FAKE/key-mode") at the Mac upload, not 600"
+if grep -qF '  xcodebuild saw' "$log"; then fail "the Mac build inherited a secret: $(grep -F '  xcodebuild saw' "$log")"; fi
+if grep -qE 'Example Person|TEAM123456' "$tmp/mac.out"; then fail "the Mac upload printed an account detail: $(cat "$tmp/mac.out")"; fi
+mac_cleaned "a passing Mac upload"
+pass "the Mac upload archives, checks the app, exports the package, checks it and uploads that file"
+
+mac_reset
+out="$(GITHUB_ACTIONS=true "$script" upload mac 2>/dev/null)" || fail "the Mac upload failed on GitHub Actions"
+for name in "Apple Distribution" "3rd Party Mac Developer Installer"; do
+  grep -qxF "::add-mask::$name: Example Person (TEAM123456)" <<<"$out" || fail "the Mac upload didn't mask the $name certificate's name"
+done
+pass "the Mac upload masks the certificates' names on GitHub Actions"
+
+# --- a failed check
+
+nothing_exported() { if grep -q '^xcodebuild -exportArchive' "$log"; then fail "the Mac upload exported with $1"; fi; }
+
+mac_reset; touch "$FAKE/empty-PillarServiceBaseURL"
+mac_fails "an empty setting" "the archived app's PillarServiceBaseURL is empty, so nothing was uploaded"
+nothing_exported "an empty setting"
+rm -f "$FAKE/empty-PillarServiceBaseURL"
+mac_reset; touch "$FAKE/broken-signature"
+mac_fails "a broken signature" "the archived app fails codesign --verify --deep --strict"
+nothing_exported "a broken signature"
+mac_reset; : >"$FAKE/signed"
+mac_fails "no entitlements" "the archived app is signed with no entitlements"
+mac_reset; touch "$FAKE/no-embedded-profile"
+mac_fails "no profile in the app" "the archived app holds no provisioning profile that can be read"
+# The sandbox is checked for itself, so a committed file that loses it doesn't pass by being equal.
+mac_reset; plist "$ids$network" >"$FAKE/signed"; plist "$network" >"$committed"
+mac_fails "no sandbox" "the archived app isn't in the App Sandbox (com.apple.security.app-sandbox)"
+mac_reset; plist "$ids${sandbox/true/false}$network" >"$FAKE/signed"
+mac_fails "the sandbox off" "the archived app isn't in the App Sandbox (com.apple.security.app-sandbox)"
+
+# expect_entitlement WHAT KEYS LINE: an app signed with KEYS stops the run, which names the one that differs.
+expect_entitlement() {
+  plist "$2" >"$FAKE/signed"
+  mac_fails "$1" "$3"
+  grep -qF "isn't signed with ios/PillarMac/PillarMac.entitlements and what the profile adds" "$tmp/mac.out" || fail "$1 gave no reason"
+  nothing_exported "$1"
+}
+mac_reset
+expect_entitlement "an entitlement missing" "$ids$sandbox" "com.apple.security.network.client: missing from the signature"
+mac_reset
+expect_entitlement "an entitlement nobody committed" "$ids$sandbox$network<key>com.apple.security.get-task-allow</key><true/>" \
+  "com.apple.security.get-task-allow: signed, but not in the committed file or what the profile adds"
+mac_reset
+expect_entitlement "a capability only the profile allows" "$ids$sandbox$network$(groups 'TEAM123456.*')" \
+  "keychain-access-groups: signed, but not in the committed file or what the profile adds"
+mac_reset
+expect_entitlement "no application identifier" "${ids#*</string>}$sandbox$network" \
+  "com.apple.application-identifier: missing from the signature"
+mac_reset
+expect_entitlement "another application identifier" "${ids/dev.kylejs.pillar/dev.kylejs.other}$sandbox$network" \
+  "com.apple.application-identifier: signed with another value"
+mac_reset
+expect_entitlement "beta-reports-active without the profile's" "$ids$sandbox$network$beta" \
+  "beta-reports-active: signed, but not in the committed file or what the profile adds"
+
+# What sign-in will commit: a Keychain access group, which Xcode fills the team into.
+mac_reset
+plist "$sandbox$network$(groups '$(AppIdentifierPrefix)dev.kylejs.pillar')" >"$committed"
+expect_entitlement "another Keychain group" "$ids$sandbox$network$(groups 'TEAM123456.dev.kylejs.other')" \
+  "keychain-access-groups: signed with another value"
+mac_reset
+plist "$sandbox$network$(groups '$(AppIdentifierPrefix)dev.kylejs.pillar')" >"$committed"
+make_profile "$FAKE/profile" "$mac_name" "$ids$beta$(groups 'TEAM123456.*')"
+plist "$ids$sandbox$network$beta$(groups 'TEAM123456.dev.kylejs.pillar')" >"$FAKE/signed"
+"$script" upload mac >"$tmp/mac.out" 2>&1 || fail "the Mac upload refused a committed Keychain group: $(cat "$tmp/mac.out")"
+pass "an app that isn't signed whole, sandboxed and with the committed entitlements stops the run, naming what differs"
+
+mac_reset; touch "$FAKE/package-unsigned"
+mac_fails "an unsigned package" "the package fails pkgutil --check-signature"
+mac_reset; touch "$FAKE/package-other-certificate"
+mac_fails "a package signed with another certificate" "the package isn't signed with the Mac installer certificate"
+mac_reset; plist "$ids$sandbox" >"$FAKE/signed-in-package"
+mac_fails "a package whose app lost an entitlement" "the app in the package isn't signed with"
+mac_reset; touch "$FAKE/export-makes-nothing"
+mac_fails "no package" "the export made no single package"
+pass "a package that isn't signed with the installer certificate, or whose app fails a check, isn't uploaded"
+
+# --- cleanup
+
+mac_reset; touch "$FAKE/archive-fails"; mac_fails "a failed archive" ""
+nothing_exported "a failed archive"
+mac_reset; touch "$FAKE/export-fails"; mac_fails "a failed export" ""
+mac_reset; touch "$FAKE/altool-fails"; mac_fails "a refused upload" "App Store Connect didn't take the package" uploads
+mac_reset; touch "$FAKE/altool-errors-with-0"
+mac_fails "a refused upload that exits 0" "App Store Connect didn't take the package" uploads
+pass "a Mac upload that fails at the archive, the export or the upload cleans up"
+
+# A profile the owner's Xcode has already stays, and so does a keychain another session adds during the run.
+mac_reset
+cp "$FAKE/profile" "$mac_profiles/11111111-aaaa.provisionprofile"
+touch "$FAKE/another-session"
+"$script" upload mac 2>/dev/null >&2 || fail "the Mac upload failed with the profile already there"
+[ -f "$mac_profiles/11111111-aaaa.provisionprofile" ] || fail "the Mac upload deleted a profile it didn't install"
+[ "$(cat "$FAKE/search-list")" = "$(cat "$FAKE/search-list-original"; echo "$FAKE/another.keychain-db")" ] ||
+  fail "the Mac upload changed another session's search list: $(tr '\n' ' ' <"$FAKE/search-list")"
+pass "the Mac upload leaves a profile and a keychain that aren't its own"
+
+# start_mac STEP: a Mac upload that waits in STEP, as the process $running. Perl gives it back SIGINT, which a shell's
+# background process ignores.
+start_mac() {
+  mac_reset
+  touch "$FAKE/hang-in-$1"
+  perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$script" upload mac >"$tmp/mac.out" 2>&1 &
+  running=$!
+  local _
+  for _ in $(seq 200); do [ ! -s "$FAKE/hanging" ] || return 0; sleep 0.1; done
+  fail "the Mac upload never reached $1: $(cat "$tmp/mac.out")"
+}
+stop_mac() {
+  local status=0
+  kill "-$1" "$running"
+  wait "$running" || status=$?
+  [ "$status" = "$2" ] || fail "a Mac upload stopped by $1 exited $status, not $2"
+  if kill -0 "$(cat "$FAKE/hanging")" 2>/dev/null; then fail "a Mac upload stopped by $1 left its command running"; fi
+}
+for step in match archive upload; do
+  start_mac "$step"
+  [ -e "$mac_keychain" ] || fail "no keychain while the Mac upload is in $step"
+  stop_mac TERM 143
+  mac_cleaned "a Mac upload terminated in $step"
+done
+start_mac archive; stop_mac INT 130; mac_cleaned "an interrupted Mac upload"
+start_mac archive; stop_mac HUP 129; mac_cleaned "a Mac upload that lost its terminal"
+pass "a Mac upload stopped by a signal in match, the archive or the upload cleans up"
+
+start_mac archive
+if "$script" upload mac 2>"$tmp/second.err"; then fail "a second Mac upload ran beside the first"; fi
+grep -qF "another Mac upload is running" "$tmp/second.err" || fail "a second Mac upload said: $(cat "$tmp/second.err")"
+if "$script" cleanup mac 2>/dev/null; then fail "cleanup mac ran during a Mac upload"; fi
+[ -e "$mac_keychain" ] && [ -f "$mac_profiles/11111111-aaaa.provisionprofile" ] && [ -f "$mac_signing_config" ] ||
+  fail "a second Mac run took away the first one's files"
+# Killed outright, so nothing cleans up; its stand-in for xcodebuild ends with it.
+kill -KILL "$running"
+wait "$running" 2>/dev/null || true
+kill -KILL "$(cat "$FAKE/hanging")"
+[ -e "$mac_keychain" ] || fail "the killed Mac upload cleaned up, so the next check shows nothing"
+"$script" cleanup mac 2>/dev/null || fail "cleanup mac failed"
+mac_cleaned "cleanup mac after a killed upload"
+pass "one Mac upload runs at a time, and cleanup mac removes what a killed one left"
+
+# A killed upload whose folder is gone: the search list still names its keychain, and another session's stays.
+mac_reset
+printf '%s\n' "$mac_keychain" "$FAKE/another.keychain-db" >"$FAKE/search-list"
+"$script" cleanup mac 2>/dev/null || fail "cleanup mac failed with only the search list to clean"
+[ "$(cat "$FAKE/search-list")" = "$FAKE/another.keychain-db" ] ||
+  fail "cleanup mac left the search list as: $(tr '\n' ' ' <"$FAKE/search-list")"
+
+# The next upload does the same first, so it doesn't take the killed one's profile for the owner's.
+mac_reset
+mkdir -p "$mac_work"
+: >"$mac_work/profiles-before"
+cp "$FAKE/profile" "$mac_profiles/11111111-aaaa.provisionprofile"
+"$script" upload mac 2>/dev/null >&2 || fail "the Mac upload failed after a killed one"
+mac_cleaned "a Mac upload after a killed one"
+
+mac_reset
+touch "$FAKE/delete-fails"
+if "$script" upload mac 2>"$tmp/delete.err" >&2; then fail "the Mac upload passed with a keychain it couldn't delete"; fi
+grep -qF "couldn't delete the temporary keychain" "$tmp/delete.err" || fail "undeletable Mac keychain said: $(cat "$tmp/delete.err")"
+pass "a Mac upload clears what a killed one left, and fails when its keychain can't be deleted"
 
 echo "test-testflight: passed"

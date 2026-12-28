@@ -28,5 +28,6 @@ DerivedData/
 /ios/fastlane/Preview.html
 /ios/fastlane/test_output/
 
-# The app target's signing settings, written by scripts/testflight upload for one archive and deleted after it.
+# Each app target's signing settings, written by scripts/testflight upload for one archive and deleted after it.
 /ios/Config/PillarSigning.local.xcconfig
+/ios/Config/PillarMacSigning.local.xcconfig

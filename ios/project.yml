@@ -194,6 +194,10 @@ targets:
       - package: GRDB
         product: GRDB-dynamic
         embed: true
+    # The same four settings as the iPhone app, from the same Config/Pillar.local.xcconfig.
+    configFiles:
+      Debug: Config/PillarMac.xcconfig
+      Release: Config/PillarMac.xcconfig
     settings:
       base:
         SDKROOT: macosx
@@ -214,6 +218,8 @@ targets:
         # an ad hoc signature has none, so an ad hoc build that keeps it can't load GRDB: scripts/test-mac turns it off.
         CODE_SIGN_IDENTITY: "-"
         ENABLE_HARDENED_RUNTIME: YES
+        # Holds only the keys the generated Info.plist can't: the values from Pillar.xcconfig.
+        INFOPLIST_FILE: PillarMac/Info.plist
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
         INFOPLIST_KEY_CFBundleDisplayName: Pillar
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
