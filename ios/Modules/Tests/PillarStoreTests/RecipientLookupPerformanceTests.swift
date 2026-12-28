@@ -102,9 +102,18 @@ extension InboxPerformanceTests {
             }
             // How long ranking a store's rows from scratch takes, as the fill after launch does once for a store
             // indexed before the ranking (`RecipientIndex.rebuildNextRankingBatch`), in all and in its longest
-            // batch, which is how long it holds the writer at once; the answers stay the same.
+            // batch, which is how long it holds the writer at once; the answers stay the same. The store is left
+            // as one indexed before the ranking has it, every row's `isSend` 0 and no person or name, so each
+            // batch does its full work; rows already ranked would understate it.
             let pool = try DatabasePool(path: url.path(percentEncoded: false))
-            try pool.write { db in try db.execute(sql: "INSERT INTO \(RecipientIndex.rankingFillTable) (id) VALUES (1)") }
+            try pool.write { db in
+                try db.execute(sql: """
+                    UPDATE recipientAddress SET isSend = 0;
+                    DELETE FROM recipientPersonName;
+                    DELETE FROM recipientPerson;
+                    INSERT INTO \(RecipientIndex.rankingFillTable) (id) VALUES (1);
+                    """)
+            }
             var batches: [Duration] = []
             while true {
                 let started = clock.now

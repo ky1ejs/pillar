@@ -34,8 +34,7 @@ import Synchronization
 ///   account wrote in last.
 /// - `company-logo`: as `fixture`, plus verified mail from `news.tidewell.example`, whose main domain publishes a logo in
 ///   the fake-data mode (decision 0135), and mail that says it is from there and failed Gmail's check.
-/// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so the first sync can be seen.
-/// - `empty`: a mailbox with nothing in the inbox.
+/// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so a test can act before Gmail answers (the swipe tests keep the store and never release it).
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
 /// - `odd-mail`: the odd mails of `OddMail`, one inbox thread each, with their attachments' made-up bytes.
 /// - `offline`: every call fails as with no network.
@@ -56,7 +55,7 @@ import Synchronization
 /// for. `UITestScenarios` passes the release on, so they are for launches with `--pillar-ui-tests`.
 final class FakeGmailServer: Sendable {
     enum Mode: String, Sendable, CaseIterable {
-        case fixture, arriving, archived, held, empty, offline
+        case fixture, arriving, archived, held, offline
         case snoozeMutationHeld = "snooze-mutation-held"
         case archiveRefusedOnce = "archive-refused-once"
         /// A verified custom address whose empty name inherits the primary send-as name.
@@ -429,7 +428,7 @@ final class FakeGmailServer: Sendable {
     private var fixtureMail: [Mail] {
         let sentMail = sent.withLock { $0.map(\.mail) }
         switch mode {
-        case .empty, .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
+        case .offline, .apiDisabled, .scopeInsufficient, .oddMail: return sentMail
         case .fixture, .inheritedSenderName, .longAddress, .held, .historyFailureHeld, .snoozeMutationHeld: return Self.mailbox + sentMail
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .recipients: return Self.mailbox + Self.recipientMail + sentMail

@@ -1,5 +1,5 @@
-# XcodeGen spec for the Pillar app. The .xcodeproj is generated from this file and never committed:
-# scripts/test-ios generates it, or run `xcodegen generate` in this folder.
+# XcodeGen spec for the Pillar apps, iPhone and Mac. The .xcodeproj is generated from this file and never committed:
+# scripts/test-ios and scripts/test-mac generate it, or run `xcodegen generate` in this folder.
 #
 # XcodeGen's setting presets are off (settingPresets: none) and every build setting the project needs is set
 # below, so the generated project doesn't depend on which XcodeGen build makes it. Some packagings of XcodeGen
@@ -24,20 +24,6 @@ packages:
   GRDB:
     url: https://github.com/groue/GRDB.swift
     exactVersion: 7.12.1
-  # Google Sign-In, pinned to an exact release. Its own dependencies (AppAuth, GTMAppAuth, GTMSessionFetcher,
-  # AppCheck, GoogleUtilities) are pinned by ios/Package.resolved; scripts/test-ios --update-packages rewrites it.
-  GoogleSignIn:
-    url: https://github.com/google/GoogleSignIn-iOS
-    exactVersion: 10.1.0
-  # The runtime and the URLSession transport of the mail service's client, which scripts/generate-api generates
-  # from api/openapi.yaml into Pillar/Service/Generated/ (decision 0040). Their own dependency, swift-http-types,
-  # is pinned by ios/Package.resolved.
-  OpenAPIRuntime:
-    url: https://github.com/apple/swift-openapi-runtime
-    exactVersion: 1.13.4
-  OpenAPIURLSession:
-    url: https://github.com/apple/swift-openapi-urlsession
-    exactVersion: 1.4.0
   # Bug reports from the app (decision 0091). A static library, so nothing to embed. Pinned to an exact release.
   Bugger:
     url: https://github.com/ky1ejs/Bugger
@@ -48,6 +34,7 @@ settings:
     SDKROOT: iphoneos
     # The deployment target. options.deploymentTarget would have no effect with presets off.
     IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+    MACOSX_DEPLOYMENT_TARGET: "27.0"
     TARGETED_DEVICE_FAMILY: "1"
     PRODUCT_NAME: $(TARGET_NAME)
     SWIFT_VERSION: "6.0"
@@ -86,14 +73,22 @@ targets:
     platform: iOS
     sources:
       - path: Pillar
-        # The hashes scripts/generate-api's stale check reads, beside the generated code; not a resource.
-        excludes:
-          - Service/Generated/*.sha256
     dependencies:
       - package: Modules
         product: PillarStore
       - package: Modules
         product: PillarSync
+      - package: Modules
+        product: PillarContacts
+      - package: Modules
+        product: PillarAvatars
+      - package: Modules
+        product: PillarService
+      - package: Modules
+        product: PillarAuth
+      # Google's SDK and the Keychain. Only app targets link it (decision 0126).
+      - package: Modules
+        product: PillarAuthLive
       # Embedded here, once, for the app and the modules in it. XcodeGen links a package product without embedding it
       # unless told to, and the app then crashes at launch with "Library not loaded: @rpath/GRDB-dynamic.framework"
       # (PILLAR-81). Tests run from Xcode found it in the build folder, so only an installed build showed it;
@@ -101,12 +96,6 @@ targets:
       - package: GRDB
         product: GRDB-dynamic
         embed: true
-      - package: GoogleSignIn
-        product: GoogleSignIn
-      - package: OpenAPIRuntime
-        product: OpenAPIRuntime
-      - package: OpenAPIURLSession
-        product: OpenAPIURLSession
       - package: Bugger
         product: Bugger
     # The Google client IDs, the URL scheme and the service's base URL. Placeholders are committed; a git-ignored
@@ -148,26 +137,22 @@ targets:
         # contact photos" row (decision 0108) first asks for Contacts; nothing else asks. Contacts needs no entitlement.
         INFOPLIST_KEY_NSContactsUsageDescription: Pillar suggests people from your contacts when you address a mail, and shows their photos beside their mail. Contacts stay on this iPhone.
       configs:
-        Debug:
-          # Xcode would rewrite the fake-data mode's domain icons in a form of PNG no site serves, which the app
-          # refuses from one (decision 0106). The fake Contacts' photos are read in either form.
-          COMPRESS_PNG_FILES: "NO"
-          STRIP_PNG_TEXT: "NO"
         Release:
           # The odd-mail fixtures (Pillar/Mail/OddMail/) are for the Debug build's fake Gmail only, as is the
-          # code that reads them (#if DEBUG), so the Release app doesn't carry them. Likewise the fake
-          # Contacts' photos (Pillar/Avatars/FakePhotos/) and the fake-data mode's domain icons
-          # (Pillar/Avatars/FakeIcons/).
-          EXCLUDED_SOURCE_FILE_NAMES: ["odd-mail-*.json", "contact-photo-*.png", "domain-icon-*.png"]
+          # code that reads them (#if DEBUG), so the Release app doesn't carry them. This setting doesn't reach into
+          # Modules, whose fake pictures are in #if DEBUG code instead (decision 0150).
+          EXCLUDED_SOURCE_FILE_NAMES: ["odd-mail-*.json"]
 
   PillarTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: PillarTests
+      # The made-up sites, pictures and Contacts that these tests share with the module's own.
+      - path: Modules/Tests/PillarAvatarsTests/Shared
     dependencies:
       - target: Pillar
-      # The tests import PillarStore and PillarSync too, but don't link them: they use the app's copy, through
+      # The tests import the modules too, but don't link them: they use the app's copy, through
       # BUNDLE_LOADER below. If both linked them, Xcode would build each as a framework in the tests' app, which the
       # shipped app doesn't have (decision 0140).
       # Storage failure tests inject SQLite errors. Link the GRDB product the host app already embeds.
@@ -194,6 +179,63 @@ targets:
         TEST_TARGET_NAME: Pillar
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"]
 
+  # The Mac app (decision 0125). It shares the iPhone app's bundle ID, App Store Connect record and OAuth client (decision
+  # 0127), and shares code only through ios/Modules: nothing here reads ios/Pillar, so a change there doesn't select it
+  # in CI (scripts/ci-changed).
+  PillarMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: PillarMac
+    dependencies:
+      - package: Modules
+        product: PillarStore
+      # For PillarStore. Embedded here, as in the iPhone app and for the same reason (decision 0140).
+      - package: GRDB
+        product: GRDB-dynamic
+        embed: true
+    settings:
+      base:
+        SDKROOT: macosx
+        # The bundle ID, in a setting of its own so that scripts/test-mac can build the app under another one: a sandboxed
+        # app's container, with its defaults, goes by the bundle ID, and the installed Pillar owns this one's.
+        PILLAR_MAC_BUNDLE_ID: dev.kylejs.pillar
+        PRODUCT_BUNDLE_IDENTIFIER: $(PILLAR_MAC_BUNDLE_ID)
+        PRODUCT_NAME: Pillar
+        # Not Pillar, the iPhone app's module: scripts/dead-code reads both apps in one scan, and tells their
+        # declarations apart by the module's name.
+        PRODUCT_MODULE_NAME: PillarMac
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_PREVIEWS: YES
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        # App Sandbox and outgoing network, nothing else (decision 0125). TestFlight requires the sandbox.
+        CODE_SIGN_ENTITLEMENTS: PillarMac/PillarMac.entitlements
+        # Ad hoc, so a build needs no identity. The hardened runtime loads only libraries signed by the app's own team, and
+        # an ad hoc signature has none, so an ad hoc build that keeps it can't load GRDB: scripts/test-mac turns it off.
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: YES
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
+        INFOPLIST_KEY_CFBundleDisplayName: Pillar
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+
+  # Hosted in the Mac app, as PillarTests is in the iPhone's. The Mac app has no UI test target (decision 0125).
+  PillarMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: PillarMacTests
+    dependencies:
+      - target: PillarMac
+    settings:
+      base:
+        SDKROOT: macosx
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.mac-tests
+        CODE_SIGN_IDENTITY: "-"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pillar.app/Contents/MacOS/Pillar"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks", "@loader_path/../Frameworks"]
+
 schemes:
   Pillar:
     build:
@@ -209,6 +251,20 @@ schemes:
       targets:
         - name: PillarTests
         - name: PillarUITests
+    archive:
+      config: Release
+  PillarMac:
+    build:
+      targets:
+        PillarMac: all
+        PillarMacTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets:
+        - name: PillarMacTests
     archive:
       config: Release
   # One test target each, for scripts/test-ios --no-ui and --ui-only (decision 0153): build-for-testing builds every

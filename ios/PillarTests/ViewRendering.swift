@@ -2,6 +2,22 @@ import SwiftUI
 import Testing
 import UIKit
 
+/// The host's one key window and first responder, which `ComposeViewTests` and `RecipientAvatarTests`' sheet test hold
+/// across `await`s. `.serialized` orders only a suite's own tests, so with parallel testing on they could take the
+/// cursor from each other: each takes its turn here first, and gives it back once its window is down.
+@MainActor
+enum KeyWindowTurn {
+    private static var taken = false
+    private static var waiting: [CheckedContinuation<Void, Never>] = []
+    static func take() async {
+        guard taken else { taken = true; return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+    static func give() {
+        if waiting.isEmpty { taken = false } else { waiting.removeFirst().resume() }
+    }
+}
+
 /// Renders `view` once, in a window of its own in the test host's scene, and takes the window down again: each
 /// view's body runs, and so does every body under it, with its state and environment installed. A test that reads
 /// `.body` itself runs that one body only, outside any view, and SwiftUI then records a runtime warning for each

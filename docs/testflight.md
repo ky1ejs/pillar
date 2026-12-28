@@ -258,8 +258,6 @@ In this order, as decision PILLAR-D114 asks of Kyle:
    gh variable set TESTFLIGHT_MAC_READY --body true --repo ky1ejs/pillar
    ```
 
-4. Add `test-mac` to main's required checks in the ruleset, once the job has run green on a pull request.
-
 No new secret is needed. The Mac upload reads the ones the iPhone upload reads, from the `testflight` environment: `MATCH_GIT_URL`, `MATCH_GIT_TOKEN`, `MATCH_PASSWORD`, `APP_STORE_CONNECT_KEY`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APPLE_TEAM_ID` and the four `PILLAR_*` ones. The read token already reads the whole match repo, and the Mac files are encrypted with the same `MATCH_PASSWORD`.
 
 ### What renews when

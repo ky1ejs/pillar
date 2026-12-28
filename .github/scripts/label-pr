@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sets a pull request's area labels (service, ios, ci) from the files it changes, with the mapping CI selects its
+# Sets a pull request's area labels (service, ios, mac, ci) from the files it changes, with the mapping CI selects its
 # jobs by (scripts/ci-changed --labels, decision 0092). pr-labels.yml runs it.
 #
 #   .github/scripts/label-pr NUMBER

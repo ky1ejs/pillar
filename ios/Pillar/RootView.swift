@@ -1,3 +1,5 @@
+import PillarAuth
+import PillarAvatars
 import PillarStore
 import SwiftUI
 

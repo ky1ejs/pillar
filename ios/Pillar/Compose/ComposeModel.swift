@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import Observation
+import PillarContacts
 import PillarStore
 import PillarSync
 import os
