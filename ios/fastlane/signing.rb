@@ -11,6 +11,8 @@ require "time"
 
 module PillarSigning
   DAY = 24 * 60 * 60
+  # The window the lanes use when no days: is given.
+  DEFAULT_DAYS = 30
   DISTRIBUTION_DIR = "distribution".freeze
   INSTALLER_DIR = "mac_installer_distribution".freeze
 
@@ -62,11 +64,24 @@ module PillarSigning
 
   # The lanes that renew the expiring items, in order: renew_signing for the Apple Distribution certificate and the
   # iPhone app's items, then renew_mac_signing for the Mac app's, which exist only once create_mac_signing has run.
-  def renew_lanes(expiring)
+  # days is the window the check ran with.
+  def renew_lanes(expiring, days = DEFAULT_DAYS)
     lanes = []
     lanes << "renew_signing" if expiring.any? { |item| !item.mac }
     lanes << "renew_mac_signing" if expiring.any?(&:mac)
-    lanes.map { |lane| "`bundle exec fastlane #{lane}`" }.join(", then ")
+    lanes.map { |lane| lane_command(lane, days) }.join(", then ")
+  end
+
+  # One lane as the owner types it. The renewal lanes take their window from days:, so one that isn't the default
+  # is passed on, or the lane would judge the certificate by 30 days and leave what the check found.
+  def lane_command(lane, days)
+    days == DEFAULT_DAYS ? "`bundle exec fastlane #{lane}`" : "`bundle exec fastlane #{lane} days:#{days}`"
+  end
+
+  # True for the error sigh raises, with fail_on_name_taken, when Apple already holds a profile of the name it was
+  # about to make (sigh/runner.rb create_profile!, fastlane 2.243.0).
+  def name_taken?(message)
+    message.include?("is already taken")
   end
 
   # One line per item: its name, its date and the whole days left (negative once expired).
@@ -104,6 +119,6 @@ module PillarSigning
     return nil if paths.none? { |path| cert_expires_within?(path, days, now: now) }
 
     "The Apple Distribution certificate expires within #{days} days or has expired. Run " \
-      "`bundle exec fastlane renew_signing` first, which replaces it for both apps, then run this lane again."
+      "#{lane_command('renew_signing', days)} first, which replaces it for both apps, then run this lane again."
   end
 end

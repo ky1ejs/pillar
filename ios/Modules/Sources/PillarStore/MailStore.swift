@@ -234,8 +234,10 @@ public final class MailStore: Sendable {
     /// gives.
     public func fillRecipientIndex() async throws {
         try await Task.detached(priority: .userInitiated) { [self] in
-            // The ranking of the rows stored before it (decision 0103) first, in one transaction.
-            try await writer.write { db in try RecipientIndex.rebuildRankingIfOwed(db) }
+            // The ranking of the rows stored before it (decision 0103) first, a batch per transaction (decision 0148).
+            while try await !writer.write({ db in
+                try RecipientIndex.rebuildNextRankingBatch(limit: Self.recipientRankingBatchSize, db)
+            }) {}
             while try await !writer.write({ db in
                 try RecipientIndex.fillNextBatch(limit: Self.recipientFillBatchSize, db)
             }) {}
@@ -245,6 +247,9 @@ public final class MailStore: Sendable {
     /// Messages per batch of `fillRecipientIndex`. At about 5 µs an address row on the mac studio's simulator and six
     /// addresses a message, a batch holds the writer for about 15 ms there.
     static let recipientFillBatchSize = 500
+
+    /// Rows per batch of the ranking's rebuild in `fillRecipientIndex` (`RecipientIndex.rebuildNextRankingBatch`).
+    static let recipientRankingBatchSize = 5_000
 
     /// The next batch of stored messages that `SyncEngine.redecodeStoredText` owes a fetch (decision 0064): up to
     /// `limit` ids of messages migration v8 listed whose parts no sync has stored since, whatever their labels.
@@ -1184,6 +1189,47 @@ public final class MailStore: Sendable {
         } == DomainIconResult.icon.rawValue
     }
 
+    /// Whether `mainDomain` may be asked at `date` for the logo it publishes, for mail from the opened `domain` at or
+    /// below it (decision 0135). If so, notes it, so nothing else asks too, and nothing does within a day of a request
+    /// that got no answer. Refused in the memory store that stands in for one that couldn't be opened, as in
+    /// `claimIconRequest`.
+    public func claimLogo(mainDomain: String, forMailFrom domain: String, at date: Date) throws -> LogoClaim {
+        guard !isUnavailableFallback else { return .refused }
+        return try writer.write { db in
+            let asked = try Row.fetchOne(
+                db, sql: "SELECT askedAt, hasLogo FROM \(Schema.Table.companyLogo) WHERE domain = ?",
+                arguments: [mainDomain])
+            if let asked {
+                if let hasLogo = asked["hasLogo"] as Bool? { return .answered(hasLogo: hasLogo) }
+                let dayBefore = date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970
+                if asked["askedAt"] as Int64 > dayBefore { return .refused }
+            }
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO \(Schema.Table.companyLogo) (domain, askedAt)
+                SELECT ?, ? FROM \(Schema.Table.openedDomain) WHERE domain = ?
+                """, arguments: [mainDomain, date.millisecondsSince1970, domain])
+            return db.changesCount == 1 ? .claimed : .refused
+        }
+    }
+
+    /// Keeps whether `mainDomain` has a logo the app can show, from the request claimed at `claimedAt`. Does nothing when
+    /// that claim is gone, as it is after sign-out.
+    public func recordLogoAnswer(hasLogo: Bool, mainDomain: String, claimedAt: Date) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.companyLogo) SET hasLogo = ? WHERE domain = ? AND askedAt = ?
+                """, arguments: [hasLogo, mainDomain, claimedAt.millisecondsSince1970])
+        }
+    }
+
+    /// Whether `mainDomain` has a logo the app can show, as far as is known.
+    public func hasLogo(mainDomain: String) throws -> Bool {
+        try reader.read { db in
+            try Bool.fetchOne(
+                db, sql: "SELECT hasLogo FROM \(Schema.Table.companyLogo) WHERE domain = ?", arguments: [mainDomain])
+        } == true
+    }
+
     /// Deletes the account's mail, opened domains, outbox, history id and unfinished full sync progress, as on sign-out.
     /// The next sync is a full one from the start. Safe to run more than once.
     public func eraseAll() throws {
@@ -1198,6 +1244,7 @@ public final class MailStore: Sendable {
                 Schema.Table.sendAs,
                 Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox, Schema.Table.outgoingSend,
                 Schema.Table.snooze, Schema.Table.openedDomain, Schema.Table.iconHost,
+                Schema.Table.companyLogo,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }

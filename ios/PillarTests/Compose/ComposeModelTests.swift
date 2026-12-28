@@ -121,6 +121,24 @@ struct ComposeModelTests {
         #expect(model.canSend, "A Bcc alone is a recipient")
     }
 
+    /// An address typed as Cc's entry and never committed is checked for duplicates when Send is tapped: the mail
+    /// goes without it, and the message says where it is. The kept draft is not covered here.
+    @Test func sendCommitsAnUncommittedEntryBeforeTheDuplicateCheck() async throws {
+        let sender = FakeMailSender()
+        let model = try model(sender: sender)
+        model.subject = "Hi"
+        model.setEntry(.to, "maya@example.com,")
+        model.setEntry(.cc, "MAYA@example.com")
+        #expect(model.canSend)
+
+        await model.send()
+
+        let sent = try #require(sender.sent.first)
+        #expect(sent.mail.to.map(\.address) == ["maya@example.com"])
+        #expect(sent.mail.cc.isEmpty)
+        #expect(model.notice == .init(field: .cc, text: "MAYA@example.com is already in To"))
+    }
+
     // MARK: Send (FR-24)
 
     /// FR-24: Send hands the send service one mail from the picked address, with each field as typed, and closes
@@ -429,6 +447,22 @@ struct ComposeModelTests {
             if subject { #expect(ComposeModel.nextField(after: .subject, showing: showing) == fromSubject) }
             #expect(ComposeModel.nextField(after: .body, showing: showing) == .body)
         }
+    }
+
+    /// PILLAR-333: the subject wraps, so Return would type a line break: a single one typed is the Next key and
+    /// puts nothing in, wherever the cursor is and whatever it selects; a paste's line breaks become spaces.
+    @Test func aLineBreakTypedInTheSubjectIsTheNextKey() {
+        #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch") == nil)
+        #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch!") == nil)
+        #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch\n")! == ("Lunch", true))
+        #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lun\nch")! == ("Lunch", true))
+        #expect(ComposeModel.subjectInput(old: "", new: "\n")! == ("", true))
+        // PILLAR-333 review: Return over a selection keeps it, and text sent with the line break is kept.
+        #expect(ComposeModel.subjectInput(old: "Lunch Friday", new: "Lunch \n")! == ("Lunch Friday", true))
+        #expect(ComposeModel.subjectInput(old: "", new: "Lunch\n")! == ("Lunch", true))
+        #expect(ComposeModel.subjectInput(old: "Lunch Friday", new: "Lunch Sat\n")! == ("Lunch Sat", true))
+        #expect(ComposeModel.subjectInput(old: "Lunch", new: "Lunch on\nFriday\r\n")! == ("Lunch on Friday", false))
+        #expect(ComposeModel.subjectInput(old: "", new: "Spring\n\nfair")! == ("Spring fair", false))
     }
 
     /// PILLAR-204: Return in To is the Next key and puts nothing in; a paste keeps its addresses apart.
@@ -787,6 +821,60 @@ struct ComposeModelTests {
         #expect(!model.isEditable && !model.toIsCollapsed)
     }
 
+    /// PILLAR-211: a draft of each kind, kept and read back from the draft file, reopens in the Focus layout with the
+    /// cursor where its kind puts it: a reply in its message, at the start above the quote, with To as its summary and
+    /// the subject collapsed; a forward in To, with its subject row and the original's attachment; a new mail with no
+    /// field chosen (`openingField`), To as its summary and the subject row showing.
+    @Test func aKeptDraftOfEachKindReopensWhereItsKindPutsTheCursor() throws {
+        let original = Message(
+            id: "m1", threadID: "t1", internalDate: .now, labelIDs: ["INBOX"], snippet: "",
+            headers: MessageHeaders(
+                subject: "Spring fair", from: EmailAddress(name: "Ada Fernsby", address: "ada@example.com"),
+                to: [EmailAddress(address: "sam.alias@example.com")], rfc822MessageID: "<m1@mail.example.com>"))
+        let parts = [
+            MessagePart(partID: "0", mimeType: "text/plain", text: "Are we on?", size: 10),
+            MessagePart(partID: "1", mimeType: "application/pdf", filename: "plan.pdf", attachmentID: "att-1", size: 9),
+        ]
+        let addresses = [ComposeFixture.primary, ComposeFixture.alias]
+        var reply = ReplyRules.draft(.reply, to: original, parts: parts, addresses: addresses)
+        reply.body = "See you there." + reply.body
+        var forward = ReplyRules.draft(.forward, to: original, parts: parts, addresses: addresses)
+        forward.to = "dev@example.com"
+        let new = Draft(id: UUID(), to: "dev@example.com", subject: "Lunch", body: "Friday?")
+
+        for (draft, field) in [(reply, ComposeModel.Field.body), (forward, .to), (new, nil)] {
+            let drafts = DraftStore.temporary()
+            drafts.save(draft)
+            let kept = try #require(drafts.load(), "The \(String(describing: draft.kind)) wasn't kept")
+            let model = try model(drafts: drafts, draft: kept)
+            #expect(model.isKeptDraft)
+            #expect(model.kind == draft.kind)
+            #expect(model.openingField == field, "A kept \(String(describing: draft.kind)) opens in \(String(describing: model.openingField))")
+            #expect(model.body == draft.body)
+            #expect(model.to == draft.to)
+            #expect(model.attachments == draft.attachments)
+            // A kept forward with recipients is collapsed until the cursor goes to To, which the view does first.
+            if draft.kind == .forward {
+                #expect(model.toIsCollapsed, "A kept forward's To wasn't its summary before the cursor went to it")
+            }
+            model.focusMoved(to: field)
+            switch draft.kind {
+            case .reply, .replyAll:
+                #expect(model.from == "sam.alias@example.com")
+                #expect(model.toIsCollapsed && model.toSummary == "ada@example.com")
+                #expect(!model.isShown(.subject), "A kept reply reopened with its subject row")
+                #expect(model.body.hasPrefix("See you there.\n\nOn "))
+            case .forward:
+                #expect(!model.toIsCollapsed, "A kept forward reopened with To collapsed under the cursor")
+                #expect(model.isShown(.subject))
+                #expect(model.attachments.map(\.filename) == ["plan.pdf"])
+            case nil:
+                #expect(model.toIsCollapsed && model.toSummary == "dev@example.com")
+                #expect(model.isShown(.subject))
+            }
+        }
+    }
+
     /// A new mail and a forward always show the subject. A reply and a reply all show it only with To expanded, and
     /// a subject with the cursor never hides.
     @Test func theSubjectRowShowsPerKind() throws {
@@ -973,6 +1061,15 @@ struct ComposeModelTests {
         #expect(parse("maya@example.com \"Bruno\" <bruno@example.com>") == ["maya@example.com", "bruno@example.com (Bruno)"])
         #expect(parse("") == [])
         #expect(parse(" ,; \n") == [])
+    }
+
+    /// PILLAR-333: a quoted name may hold `<` and `>` when its address follows in angle brackets. An unclosed quote
+    /// still doesn't take in the next entry's address (`aPastedEntryThatIsNoAddressIsKeptAsPasted`).
+    @Test func aQuotedNameWithAngleBracketsIsOneNamedEntry() {
+        #expect(ComposeModel.pastedRecipients("\"Chen <work>\" <maya@example.com>")
+                == [.init(text: "maya@example.com", name: "Chen <work>")])
+        #expect(ComposeModel.pastedRecipients("\"Chen > Maya\" <maya@example.com>, b@example.com")
+                == [.init(text: "maya@example.com", name: "Chen > Maya"), .init(text: "b@example.com", name: nil)])
     }
 
     /// Criterion 2: text that isn't an address is kept as pasted, and the entries around it are unharmed.

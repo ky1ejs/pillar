@@ -5,8 +5,16 @@ import PillarSync
 import SwiftUI
 import os
 
-/// The icons of the companies whose verified mail the user has opened (decision 0106). After an open, a walk asks the
-/// company's main domain. Only if that has no icon does it ask the sender's domain, then each parent below the main
+/// Where a company's record of its published logo comes from (decision 0135).
+protocol CompanyLogoRecords: Sendable {
+    /// The URL of the logo that the record of `mainDomain` names, or nil if it has no record or its record names none.
+    /// Throws when that can't be told now.
+    func logoURL(for mainDomain: String) async throws -> URL?
+}
+
+/// The pictures of the companies whose verified mail the user has opened (decision 0106). After an open, a walk looks
+/// for the logo the company's main domain publishes (decision 0135), and if there is none asks that domain for its
+/// website's icon. Only if that has no icon does it ask the sender's domain, then each parent below the main
 /// domain, until a host has one (decisions 0109 and 0131). Each host is asked once, for every domain at or below it, and
 /// what it answered is kept until sign-out: the result in the store, the icon in a folder of its own.
 @Observable @MainActor
@@ -16,6 +24,8 @@ final class DomainIcons {
 
     @ObservationIgnored private let store: MailStore
     @ObservationIgnored private let fetcher: DomainIconFetcher
+    /// With none, no logo is looked up and nothing is kept of one.
+    @ObservationIgnored private let logoRecords: (any CompanyLogoRecords)?
     /// The remote images' cache type on another folder, with a file per host and no limit: an evicted icon would
     /// never be asked for again.
     @ObservationIgnored let cache: RemoteImageCache
@@ -30,13 +40,17 @@ final class DomainIcons {
     private static let limit = 3
     /// The hosts being asked, each for every walk that comes to it meanwhile.
     @ObservationIgnored private var requests: [String: Task<Level, any Error>] = [:]
-    /// Icons read from disk already, by the sender's domain and by the host that gave them.
+    /// The same for the main domains whose logo is being looked up.
+    @ObservationIgnored private var logoRequests: [String: Task<Logo, any Error>] = [:]
+    /// Icons read from disk already, by the sender's domain and by the host that gave them, and logos likewise.
     @ObservationIgnored private let inMemory = NSCache<NSString, UIImage>()
 
-    init(store: MailStore, fetcher: DomainIconFetcher, folder: URL, sharedMailboxes: SharedMailboxDomains? = .bundled,
+    init(store: MailStore, fetcher: DomainIconFetcher, logoRecords: (any CompanyLogoRecords)? = nil, folder: URL,
+         sharedMailboxes: SharedMailboxDomains? = .bundled,
          isOnline: @escaping @Sendable () async -> Bool, now: @escaping @Sendable () -> Date = { .now }) {
         self.store = store
         self.fetcher = fetcher
+        self.logoRecords = logoRecords
         cache = RemoteImageCache(folder: folder, limit: .max)
         self.sharedMailboxes = sharedMailboxes
         self.isOnline = isOnline
@@ -76,13 +90,29 @@ final class DomainIcons {
         case unreached
     }
 
-    /// Whether the walk for `domain` found an icon. Offline, nothing is asked or noted, so the next open tries.
+    /// What the lookup of a main domain's logo got.
+    private enum Logo {
+        /// A logo, now or from the store.
+        case found, kept
+        /// None the app can show, or that isn't known yet.
+        case none
+    }
+
+    /// Whether the walk for `domain` found a picture. Offline, nothing is asked or noted, so the next open tries.
     /// `generation` is the cache's as the mail was opened, which sign-out moves on.
     nonisolated private func walk(from domain: String, generation: Int) async -> Bool {
         guard await isOnline(), !Task.isCancelled else { return false }
         let date = now(), hosts = fetcher.hosts(for: domain)
         do {
-            guard !hosts.isEmpty, try store.claimIconRequest(domain: domain, at: date) else { return false }
+            guard let mainDomain = hosts.first else { return false }
+            // First, and also where an icon has settled the domain, since the logo shows in its place.
+            switch try await logo(of: mainDomain, from: domain, at: date, generation: generation) {
+            case .found: return true
+            case .kept: return false
+            case .none: break
+            }
+            guard cache.generation == generation, !Task.isCancelled,
+                  try store.claimIconRequest(domain: domain, at: date) else { return false }
             // The hosts DNS didn't find, until an answer in this walk shows that the network works, so they don't exist.
             var notFound: [(host: String, claimedAt: Date)] = []
             var networkWorks = false, allReached = true
@@ -99,7 +129,7 @@ final class DomainIcons {
                 case .notFound(nil): allReached = false
                 case .unreached:
                     // The main domain comes first. It may have an icon, so no host below it is asked meanwhile.
-                    if host == hosts.first { return false }
+                    if host == mainDomain { return false }
                     allReached = false
                 }
                 if networkWorks {
@@ -162,6 +192,49 @@ final class DomainIcons {
         return .answered(result, isNew: true)
     }
 
+    /// The logo of `mainDomain`: looks it up, unless that is settled or another walk is at it now.
+    private func logo(of mainDomain: String, from domain: String, at date: Date, generation: Int) async throws -> Logo {
+        guard let logoRecords else { return .none }
+        if let request = logoRequests[mainDomain] { return try await request.value }
+        let request = Task {
+            try await lookUpLogo(of: mainDomain, in: logoRecords, from: domain, at: date, generation: generation)
+        }
+        logoRequests[mainDomain] = request
+        defer { if logoRequests[mainDomain] == request { logoRequests[mainDomain] = nil } }
+        return try await request.value
+    }
+
+    /// Looks the logo up if the store allows it, and keeps it and the answer. A record that can't be read or a file that
+    /// can't be reached keeps nothing, and doesn't hold up the icon. Throws when the walk should end.
+    nonisolated private func lookUpLogo(
+        of mainDomain: String, in records: any CompanyLogoRecords, from domain: String, at date: Date, generation: Int
+    ) async throws -> Logo {
+        switch try store.claimLogo(mainDomain: mainDomain, forMailFrom: domain, at: date) {
+        case .answered(let hasLogo): return hasLogo ? .kept : .none
+        case .refused: return .none
+        case .claimed: break
+        }
+        var logo: Data?
+        do {
+            if let url = try await records.logoURL(for: mainDomain) {
+                try Task.checkCancellation()
+                logo = try await fetcher.logo(at: url)
+            }
+        } catch DomainIconFetcher.NoAnswer.offline {
+            throw DomainIconFetcher.NoAnswer.offline
+        } catch {
+            try Task.checkCancellation()
+            log(error)
+            return .none
+        }
+        if let logo {
+            try await cache.store(logo, mimeType: "image/png", at: Self.logoFileURL(mainDomain), generation: generation)
+        }
+        guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
+        try store.recordLogoAnswer(hasLogo: logo != nil, mainDomain: mainDomain, claimedAt: date)
+        return logo == nil ? .none : .found
+    }
+
     /// Leaves the domain out of the log: it says whose mail was opened.
     nonisolated private func log(_ error: any Error) {
         Logger(subsystem: "dev.kylejs.pillar", category: "mail")
@@ -169,6 +242,30 @@ final class DomainIcons {
     }
 
     // MARK: Showing
+
+    /// The logo if it has been read from disk already, for a view's first frame.
+    func logoInMemory(for domain: String) -> UIImage? { inMemory.object(forKey: "logo \(domain)" as NSString) }
+
+    /// The logo that the main domain of `domain` publishes, if the phone holds it, whether or not mail from `domain` was
+    /// opened (decision 0135). Read from disk off the main thread. Nil for a shared mailbox's domain, as in `icon(for:)`.
+    func logo(for domain: String) async -> UIImage? {
+        if let image = logoInMemory(for: domain) { return image }
+        guard sharedMailboxes?.contains(domain) == false else { return nil }
+        let generation = cache.generation
+        guard let main = await mainDomainWithLogo(for: domain) else { return nil }
+        var image = logoInMemory(for: main)
+        if image == nil { image = await picture(in: Self.logoFileURL(main), generation: generation) }
+        guard let image, cache.generation == generation else { return nil }
+        for name in [main, domain] { inMemory.setObject(image, forKey: "logo \(name)" as NSString) }
+        return image
+    }
+
+    /// The main domain of `domain`, if it has a logo.
+    nonisolated private func mainDomainWithLogo(for domain: String) async -> String? {
+        guard let main = fetcher.hosts(for: domain).first, (try? store.hasLogo(mainDomain: main)) == true
+        else { return nil }
+        return main
+    }
 
     /// The icon if it has been read from disk already, for a view's first frame.
     func iconInMemory(for domain: String) -> UIImage? { inMemory.object(forKey: domain as NSString) }
@@ -202,11 +299,15 @@ final class DomainIcons {
     private func icon(at host: String, generation: Int) async -> UIImage? {
         let key = "host \(host)" as NSString
         if let image = inMemory.object(forKey: key) { return image }
-        guard let file = await cache.image(at: Self.fileURL(host), generation: generation),
-              let image = await UIImage(data: file.data)?.byPreparingForDisplay(),
+        guard let image = await picture(in: Self.fileURL(host), generation: generation),
               cache.generation == generation else { return nil }
         inMemory.setObject(image, forKey: key)
         return image
+    }
+
+    private func picture(in file: URL, generation: Int) async -> UIImage? {
+        guard let file = await cache.image(at: file, generation: generation) else { return nil }
+        return await UIImage(data: file.data)?.byPreparingForDisplay()
     }
 
     /// The URL that names a host's file in the cache. It is never requested.
@@ -217,6 +318,11 @@ final class DomainIcons {
         return url.url ?? URL(filePath: "/")
     }
 
+    /// The same for a main domain's logo, beside the icon of the host with its name.
+    nonisolated private static func logoFileURL(_ mainDomain: String) -> URL {
+        fileURL(mainDomain).appending(path: "logo")
+    }
+
     // MARK: Sign-out
 
     /// Stops every walk under way or waiting, and their requests.
@@ -224,8 +330,10 @@ final class DomainIcons {
         waiting = []
         for walk in walks.values { walk.cancel() }
         for request in requests.values { request.cancel() }
+        for request in logoRequests.values { request.cancel() }
         walks = [:]
         requests = [:]
+        logoRequests = [:]
     }
 
     /// With the store erased: removes every icon. A request that ends later keeps nothing.

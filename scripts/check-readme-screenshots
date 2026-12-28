@@ -14,7 +14,8 @@
 # compares no pixels: it can't tell whether a new screenshot is right, so look at them.
 #
 # On a pull request CI checks out only the merge commit, so this fetches the history first, without file contents.
-# On any other CI event it checks nothing. Exits 0 when covered, 1 when not, 2 when it can't run.
+# There the rule also reads a listed view at the path it had when the branch was cut, where main has moved it since,
+# and fails a merge that changes a view under a path it can't trace to the branch's commits. On any other CI event it checks nothing. Exits 0 when covered, 1 when not, 2 when it can't run.
 #
 # Runs under the bash 3.2 that macOS ships.
 set -euo pipefail
@@ -41,7 +42,7 @@ say() { echo "check-readme-screenshots: $*"; }
 stop() { say "$*" >&2; exit 2; }
 
 if [ $# -eq 2 ]; then
-  base=$1 head=$2
+  base=$1 head=$2 tree=$2
 elif [ $# -ne 0 ]; then
   echo "usage: scripts/check-readme-screenshots [BASE HEAD]" >&2
   exit 2
@@ -50,13 +51,14 @@ elif [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
     git fetch --quiet --no-tags --unshallow --filter=blob:none origin "$(git rev-parse HEAD)" ||
       stop "couldn't fetch the pull request's history"
   fi
-  # HEAD is the pull request's merge commit: the base's tip, then the pull request's.
-  base='HEAD^1' head='HEAD^2'
+  # HEAD is the pull request's merge commit: the base's tip, then the pull request's. The listed files are looked
+  # for in the merge commit, since a branch cut before one existed doesn't have it.
+  base='HEAD^1' head='HEAD^2' tree=HEAD
 elif [ -n "${CI:-}" ]; then
   say "not a pull request; nothing to check."
   exit 0
 else
-  base=origin/main head=HEAD
+  base=origin/main head=HEAD tree=HEAD
   if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
     say "skipped: no origin/main in this clone."
     exit 0
@@ -72,14 +74,61 @@ range="$merge_base..$head"
 # A path that no longer exists would never match again, and the check would pass everything.
 missing=0
 for view in "${VIEWS[@]}"; do
-  if ! git cat-file -e "$head:$view" 2>/dev/null; then
+  if ! git cat-file -e "$tree:$view" 2>/dev/null; then
     say "FAIL: $view is in VIEWS in scripts/check-readme-screenshots but not in the repo. Point it at the view's new path." >&2
     missing=1
   fi
 done
 [ "$missing" = 0 ] || exit 1
 
-if git diff --quiet --no-renames "$merge_base" "$head" -- "${VIEWS[@]}"; then
+# The paths the rule reads. A pull request's commits name a view by the path it had when the branch was cut, so where
+# main has moved a listed view since then, the path it moved from is read too, under the same rule.
+names=("${VIEWS[@]}")
+if [ "$tree" != "$head" ]; then
+  moved_from=() moved_to=()
+  absent=0
+  for view in "${VIEWS[@]}"; do
+    git cat-file -e "$merge_base:$view" 2>/dev/null || absent=1
+  done
+  # Only a view the merge base doesn't have can have moved; asking git for main's renames reads file contents.
+  if [ "$absent" = 1 ]; then
+    while IFS=$'\t' read -r _ from to; do
+      for view in "${VIEWS[@]}"; do
+        if [ "$to" = "$view" ]; then
+          moved_from+=("$from") moved_to+=("$to") names+=("$from")
+          say "reading $from too: main moved it to $view after the branch was cut."
+        fi
+      done
+    done < <(git diff --find-renames --name-status --diff-filter=R "$merge_base" "$base")
+  fi
+
+  # Git's rename detection can miss a move that changed most of the file, or one a merge found by other means, such
+  # as a moved folder. Then the merge can change a view though no commit of the pull request touches it under any
+  # path read here, and the rule would never see that change, so it fails.
+  unseen=""
+  for view in "${VIEWS[@]}"; do
+    git diff --quiet "$base" "$tree" -- "$view" && continue
+    paths=("$view")
+    i=0
+    while [ "$i" -lt "${#moved_to[@]}" ]; do
+      [ "${moved_to[$i]}" = "$view" ] && paths+=("${moved_from[$i]}")
+      i=$((i + 1))
+    done
+    [ -n "$(git rev-list -n 1 --full-history "$range" -- "${paths[@]}")" ] || unseen="$unseen  $view"$'\n'
+  done
+  if [ -n "$unseen" ]; then
+    {
+      say "FAIL: merging this pull request changes these views the README shows, but no commit of it touches them at"
+      say "a path this check can find, so it can't tell which commits changed them:"
+      printf '%s' "$unseen"
+      echo "Main has probably moved them since the branch was cut. Merge main into the branch or rebase it on main,"
+      echo "so its commits name these views by their listed paths, and push again."
+    } >&2
+    exit 1
+  fi
+fi
+
+if git diff --quiet --no-renames "$merge_base" "$head" -- "${names[@]}"; then
   say "ok: no view the README shows changed."
   exit 0
 fi
@@ -102,7 +151,7 @@ while IFS= read -r commit; do
   else
     uncovered="$uncovered  $(git log -1 --format='%h (%s)' "$commit")"$'\n'
   fi
-done < <(git rev-list --no-merges --full-history "$range" -- "${VIEWS[@]}")
+done < <(git rev-list --no-merges --full-history "$range" -- "${names[@]}")
 
 [ -n "$uncovered" ] || exit 0
 {

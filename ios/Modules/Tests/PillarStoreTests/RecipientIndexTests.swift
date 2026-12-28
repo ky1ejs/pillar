@@ -58,12 +58,21 @@ extension MailStore {
         }
     }
 
+    /// The index's rows, and the names the name match reads: each name an address was given, once
+    /// (`recipientPersonNameIndex`).
     func recipientRowCounts() throws -> (rows: Int, names: Int) {
         try reader.read { db in
             (try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientAddress") ?? -1,
-             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientName") ?? -1)
+             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientPersonNameIndex") ?? -1)
         }
     }
+
+    /// A condition for `recipientAddresses(where:)`: the row's address was given a name matching the FTS5 query
+    /// bound to it, by the name match the lookup reads.
+    static let nameMatches = """
+        r.address IN (SELECT n.address FROM recipientPersonNameIndex f JOIN recipientPersonName n ON n.id = f.rowid
+                      WHERE recipientPersonNameIndex MATCH ?)
+        """
 }
 
 /// The index of every address in stored mail (`RecipientIndex`, decision 0093). Every address is on example.com.
@@ -191,7 +200,7 @@ struct RecipientIndexTests {
         // A word of the name, by its start, ignoring case and accents.
         func byName(_ prefix: String) throws -> [String] {
             try store.recipientAddresses(
-                where: "r.rowid IN (SELECT rowid FROM recipientName WHERE recipientName MATCH ?)", [prefix])
+                where: MailStore.nameMatches, [prefix])
         }
         #expect(try byName("\"dun\"*") == ["orla.f@garden.example.com"])
         #expect(try byName("\"ela\"*") == ["pip@sheds.example.com"])
@@ -203,6 +212,47 @@ struct RecipientIndexTests {
         #expect(try store.recipientAddresses(where: "r.domain >= ? AND r.domain < ?", ["sheds", "sheet"])
             == ["pip@sheds.example.com"])
         #expect(try store.recipientAddresses(where: "r.domain = ?", ["studio.example.com"]) == ["weird\"@name@studio.example.com"])
+    }
+
+    /// A store written while 0093's own name index was kept loses it and its two triggers when it opens, keeps every
+    /// row, and still matches names, the ones stored before and after, through the ranking's name index.
+    @Test func theMigrationDropsTheUnusedNameTable() throws {
+        let queue = try DatabaseQueue()
+        let migrations = Schema.migrator.migrations
+        let index = try #require(migrations.firstIndex(of: Schema.recipientNameTableDropped))
+        try Schema.migrator.migrate(queue, upTo: migrations[index - 1])
+        func insertMessage(_ id: String, _ rowID: Int64, from name: String, _ address: String) throws {
+            try queue.write { db in
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO thread (id, subject, isInInbox, messageCount, lastMessageDate)
+                      VALUES ('t1', 'Rota', 1, 1, 1);
+                    INSERT INTO message (rowid, id, threadId, internalDate, snippet, subject, fromName, fromAddress,
+                      toAddresses, ccAddresses, replyToAddresses)
+                    VALUES (?, ?, 't1', ?, '', 'Rota', ?, ?, '[]', '[]', '[]');
+                    """, arguments: [rowID, id, rowID, name, address])
+                try RecipientIndex.index(rowIDsAfter: rowID - 1, through: rowID, db)
+            }
+        }
+        try insertMessage("m1", 1, from: "Orla Fenwick", "orla@example.com")
+        #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM recipientName") } == 1)
+
+        try Schema.migrator.migrate(queue)
+        let (tableKept, triggers, rows) = try queue.read { db in
+            (try db.tableExists(RecipientIndex.nameTable),
+             try String.fetchAll(db, sql: """
+                SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'recipientAddress_name_%'
+                """),
+             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recipientAddress"))
+        }
+        #expect(!tableKept)
+        #expect(triggers == [])
+        #expect(rows == 1)
+        // A row written after it has nothing to write to the dropped table, and both names match.
+        try insertMessage("m2", 2, from: "Orla Pike", "orla.pike@example.com")
+        let found = try queue.read { db in
+            try RecipientLookup.suggestions(matching: "orla", limit: 8, db).map(\.address).sorted()
+        }
+        #expect(found == ["orla.pike@example.com", "orla@example.com"])
     }
 
     @Test func applyWritesTheRowsTheFillWrites() throws {
@@ -254,7 +304,7 @@ struct RecipientIndexTests {
         #expect(try summary(store, "quentin@example.com") == nil)
         #expect(try store.recipientSummaries().map(\.address) == ["ada@example.com", "sam@example.com"])
         #expect(try store.recipientAddresses(
-            where: "r.rowid IN (SELECT rowid FROM recipientName WHERE recipientName MATCH ?)", ["quentin"]) == [])
+            where: MailStore.nameMatches, ["quentin"]) == [])
     }
 
     @Test func replacingAMessageReplacesItsAddresses() throws {
@@ -269,7 +319,7 @@ struct RecipientIndexTests {
         #expect(counts.rows == 2)
         #expect(counts.names == 2)
         #expect(try store.recipientAddresses(
-            where: "r.rowid IN (SELECT rowid FROM recipientName WHERE recipientName MATCH ?)", ["rhea"]) == [])
+            where: MailStore.nameMatches, ["rhea"]) == [])
     }
 
     @Test func eraseAllLeavesTheIndexEmpty() throws {

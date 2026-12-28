@@ -135,6 +135,19 @@ PATH="$fake:$PATH" run --results "$tmp/Clean.xcresult" --log "$clean"
 [ "$status" = 0 ] || fail "a bundle with no runtime warnings exited $status: $(cat "$tmp/out")"
 pass "a bundle with no runtime warnings passes"
 
+# The log of tests run outside Xcode, as scripts/test-modules asks for it, and one with the repeated fields left out.
+cat >"$tmp/tests.log" <<'EOF'
+OSLOG 101 80 I 0 {version:2}	Initialization successful
+OSLOG 101 80 L 0 {t:1.2,type:"Error",subsystem:"com.example.app",category:"SwiftUI"}	an ordinary error
+OSLOG 101 80 L 1 {t:1.2,type:"Fault",subsystem:null,category:null}	no runtime issue {a=b}
+EOF
+run --tests-log "$tmp/tests.log"
+[ "$status" = 0 ] || fail "a log with no runtime issue exited $status: $(cat "$tmp/out")"
+printf 'OSLOG 1 80 L %s}\tAccessing State\n' '2 {t:1.2,subsystem:"com.apple.runtime-issues"' '3 {t:1.2' >>"$tmp/tests.log"
+run --tests-log "$tmp/tests.log"
+grep -qF '2 runtime warnings' "$tmp/out" || fail "a line without a category and one without a subsystem didn't count: $(cat "$tmp/out")"
+pass "other subsystems' log lines aren't runtime issues, and a line that leaves out its category or its subsystem counts"
+
 run --bogus
 [ "$status" = 2 ] || fail "an unknown argument exited $status, not 2"
 run --log
