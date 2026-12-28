@@ -56,6 +56,28 @@ struct PublicSuffixListTests {
         }
     }
 
+    /// Each rule is told by its section: a name under a private one was handed out by a service, and a name under any other is
+    /// a registered domain.
+    @Test func aRulesSectionTellsWhetherAServiceHandsOutNamesUnderIt() throws {
+        let text = String(decoding: try Self.file, as: UTF8.self)
+        let list = try #require(PublicSuffixList.bundled)
+        var isPrivate = false, privateRules = 0, otherRules = 0
+        for line in text.split(whereSeparator: \.isNewline) {
+            if line == "// ===BEGIN PRIVATE DOMAINS===" { isPrivate = true }
+            if line == "// ===END PRIVATE DOMAINS===" { isPrivate = false }
+            guard !line.hasPrefix("//") else { continue }
+            let name = line.hasPrefix("!")
+                ? String(line.dropFirst()) : "k7f3." + line.replacingOccurrences(of: "*", with: "any")
+            #expect(list.isUnderPrivateSuffix(name) == isPrivate, "\(line)")
+            if isPrivate { privateRules += 1 } else { otherRules += 1 }
+        }
+        #expect(privateRules > 2_000 && otherRules > 5_000)
+        #expect(list.isUnderPrivateSuffix("a.mail.k7f3.github.io"))
+        for domain in ["shop.example", "mail.shop.co.uk", "com", "github.io", "not a host"] {
+            #expect(!list.isUnderPrivateSuffix(domain), "\(domain)")
+        }
+    }
+
     /// Without the end of the file, or with one rule gone, a shared suffix would look like a company's domain.
     @Test func aDamagedFileIsNoList() throws {
         let file = try Self.file

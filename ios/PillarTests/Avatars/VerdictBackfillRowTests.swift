@@ -3,6 +3,7 @@ import GRDB
 import PillarAvatars
 import PillarStore
 import SwiftUI
+import Synchronization
 import Testing
 import UIKit
 @testable import Pillar
@@ -18,28 +19,42 @@ extension MailModelTests {
         let sites: RecordingSites
     }
 
-    private func withOlderApp(_ body: (OlderApp) async throws -> Void) async throws {
+    private func withOlderApp(
+        answer: @escaping @Sendable (URL) async throws -> RecordingSites.Reply = { _ in .image(TestIcon.png(180, 180)) },
+        _ body: (OlderApp) async throws -> Void
+    ) async throws {
         defer { FakeGmailServer.serve(.offline) }
         let folder = FileManager.default.temporaryDirectory.appending(path: "VerdictBackfill-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let client = GmailClient(
             tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
-        let store = try MailStore.inMemory()
-        let engine = SyncEngine(client: client, store: store)
+        let sites = RecordingSites(answer)
+        // As `makeMail` calls it for the live app, but for the folders, the transport and the network's state.
+        let mail = AppEnvironment.mail(
+            storeURL: folder.appending(path: "Mail.sqlite"), client: client, accountID: { "sam" },
+            attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
+            iconFetcher: DomainIconFetcher(transport: sites), isOnline: { true })
+        // By an engine that tells the app nothing.
+        let engine = SyncEngine(client: client, store: mail.store)
         try await engine.sync()
+        await engine.sendAsRefreshEnded()
         // As the "sender domains" migration left mail stored before it. The store reads through its own writer.
-        let writer = try #require(store.reader as? any DatabaseWriter)
+        let writer = try #require(mail.store.reader as? any DatabaseWriter)
         try await writer.write { try $0.execute(sql: "UPDATE message SET dmarcVerdict = NULL") }
 
-        let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
-        let icons = DomainIcons(
-            store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true })
-        let mail = MailModel(
-            store: store, syncer: engine, attachments: FakeAttachmentCache(), sender: FakeMailSender(),
-            drafts: .temporary(), threadFetcher: ThreadFetcher(client: client, store: store), domainIcons: icons)
-        try await body(OlderApp(mail: mail, icons: icons, sites: sites))
+        try await body(OlderApp(mail: mail, icons: try #require(mail.domainIcons), sites: sites))
         try await mail.eraseAll()
     }
+
+    private static let mainDomain = ["https://example.com/apple-touch-icon.png"]
+
+    private func opens(_ store: MailStore) throws -> Int {
+        try store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM openedDomain") ?? 0 }
+    }
+
+    /// Long enough for a request that shouldn't happen to have happened.
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(300)) }
 
     private func owed(_ store: MailStore) throws -> Int {
         try store.reader.read { db in
@@ -68,49 +83,96 @@ extension MailModelTests {
         return magenta > 500
     }
 
-    /// The company's icon is on the phone from another of its mails, opened before. The newsletter was stored before
-    /// verdicts were read: its row shows initials until a sync, and then the icon, with its thread never opened.
-    @Test func anOlderMailsRowShowsTheIconAfterASyncWithItsThreadNeverOpened() async throws {
+    /// The newsletter was stored before verdicts were read: its row shows initials until a sync, and then its company's
+    /// icon, with nothing ever opened (decision 0157).
+    @Test func anOlderMailsRowShowsTheIconAfterASyncWithNothingOpened() async throws {
         try await withOlderApp { app in
-            let store = app.mail.store
-            try store.apply(SyncBatch(messages: [Message(
-                id: "opened", threadID: "t-opened", internalDate: .now, labelIDs: [], snippet: "",
-                headers: MessageHeaders(subject: "", from: EmailAddress(address: "news@gazette.example.com")),
-                dmarcVerdict: .pass)]))
-            app.icons.opened(try store.recordOpenedDomains(messageIDs: ["opened"], at: .now) { _ in false })
+            app.icons.isActive = true
+            try await settle()
+            #expect(app.sites.urls.isEmpty, "Asked before a sync")
+            #expect(try !rowShowsTheIcon("t-news", app, named: "older-mail-before.png"))
+
+            await app.mail.refresh()
             let avatar = try await avatarOnScreen(EmailAddress(address: "news@gazette.example.com"), icons: app.icons) {
                 $0.count(TestIcon.color) > 500
             }
             #expect(avatar.count(TestIcon.color) > 500, "The icon never came")
-            let asked = app.sites.requests.count
-            #expect(try !rowShowsTheIcon("t-news", app, named: "older-mail-before.png"))
-
-            await app.mail.refresh()
-            for _ in 0..<500 where app.mail.threads.first(where: { $0.id == "t-news" })?.avatarVerdict != .pass {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-
             #expect(try rowShowsTheIcon("t-news", app, named: "older-mail-after.png"))
-            #expect(app.sites.requests.count == asked, "A verdict read in the background asked a site for something")
+            #expect(app.sites.urls == Self.mainDomain)
+            #expect(try opens(app.mail.store) == 0)
         }
     }
 
-    /// Goal check 4: reading the verdicts of the whole inbox, a pass among them, asks no sender's domain, records none
-    /// as opened and starts no icon walk.
-    @Test func readingOlderMailsVerdictsAsksNoSenderAndRecordsNoOpen() async throws {
+    /// Reading the verdicts of the whole inbox, a pass, a failure and a mail with no result among them, asks Gmail alone.
+    /// The pass it stored then has its company's main domain asked, once, and nothing is recorded as opened. While the app
+    /// isn't in use, the verdicts are read and no company is asked.
+    @Test(arguments: [true, false])
+    func readingOlderMailsVerdictsAsksOnlyTheVerifiedCompanysMainDomain(inUse: Bool) async throws {
         try await withOlderApp { app in
             let store = app.mail.store
+            app.icons.isActive = inUse
             #expect(try owed(store) > 0)
 
-            await app.mail.refresh()
-            for _ in 0..<500 where try owed(store) > 0 { try await Task.sleep(for: .milliseconds(10)) }
-
-            #expect(try owed(store) == 0)
-            // Long enough for a walk that a stored pass had started to have asked.
-            try await Task.sleep(for: .milliseconds(300))
+            for _ in 0..<2 {
+                await app.mail.refresh()
+                for _ in 0..<500 where try owed(store) > 0 { try await Task.sleep(for: .milliseconds(10)) }
+                #expect(try owed(store) == 0)
+                if inUse { try await wait("the company to be asked") { !app.sites.urls.isEmpty } }
+                try await settle()
+                #expect(app.sites.urls == (inUse ? Self.mainDomain : []))
+            }
             #expect(app.mail.threads.contains { $0.avatarVerdict == .pass })
-            #expect(app.sites.requests.isEmpty)
-            #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM openedDomain") } == 0)
+            #expect(try opens(store) == 0)
+        }
+    }
+
+    /// A sync that brings mail with its verdict, and no older mail to read.
+    @Test func aSyncAsksTheMainDomainOfTheVerifiedCompanyItBrought() async throws {
+        try await withOlderApp { app in
+            try await app.mail.eraseAll()
+            app.icons.isActive = true
+            await app.mail.refresh()
+            try await wait("the company to be asked") { !app.sites.urls.isEmpty }
+            try await settle()
+            #expect(app.sites.urls == Self.mainDomain)
+            #expect(try opens(app.mail.store) == 0)
+        }
+    }
+
+    /// Opening a thread reads the verdict its mail lacks. That verdict starts the lookup, with no sync and before the open
+    /// is recorded. Reading one that isn't a pass starts none.
+    @Test func theVerdictAnOpenReadsStartsItsCompanysLookup() async throws {
+        try await withOlderApp { app in
+            app.icons.isActive = true
+            for id in ["t-receipt", "t-garden"] {
+                await app.mail.thread(for: ThreadRoute(threadID: id)).fetchMissingVerdicts()
+            }
+            try await settle()
+            #expect(app.sites.urls.isEmpty)
+
+            await app.mail.thread(for: ThreadRoute(threadID: "t-news")).fetchMissingVerdicts()
+            try await wait("the company to be asked") { !app.sites.urls.isEmpty }
+            try await settle()
+            #expect(app.sites.urls == Self.mainDomain)
+            #expect(try opens(app.mail.store) == 0)
+        }
+    }
+
+    /// The company's site never answers. The sync ends, and the backfill reads every verdict.
+    @Test func aSiteThatNeverAnswersHoldsUpNeitherASyncNorTheBackfill() async throws {
+        let held = Mutex(true)
+        defer { held.withLock { $0 = false } }
+        try await withOlderApp(answer: { _ in
+            while held.withLock({ $0 }) { await RecordingSites.hold(for: .milliseconds(5)) }
+            return .missing
+        }) { app in
+            app.icons.isActive = true
+            await app.mail.refresh()
+            try await wait("the company to be asked") { !app.sites.urls.isEmpty }
+            try await wait("the verdicts") { (try? owed(app.mail.store)) == 0 }
+            await app.mail.refresh()
+            #expect(app.mail.syncError == nil)
+            #expect(app.sites.urls == Self.mainDomain)
         }
     }
 }

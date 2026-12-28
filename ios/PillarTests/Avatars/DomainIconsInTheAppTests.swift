@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import PillarAuth
 import PillarAvatars
 import PillarStore
 import PillarSync
@@ -81,6 +82,63 @@ final class DomainIconsInTheAppTests {
         try open("m", in: store, icons)
         try await waitForPicture(in: store)
         #expect(sites.urls == [url, url])
+    }
+
+    /// A syncer that takes until `release()` to stop, as one busy with a store write does.
+    private final class SlowToStop: MailSyncing {
+        private let state = Mutex((isStopping: false, isReleased: false))
+        var isStopping: Bool { state.withLock { $0.isStopping } }
+
+        func release() { state.withLock { $0.isReleased = true } }
+        func sync() async throws -> SyncEngine.Outcome { .full }
+        func cancelSync() async {}
+        func cancel() async {
+            state.withLock { $0.isStopping = true }
+            while !state.withLock({ $0.isReleased }) { await RecordingSites.hold(for: .milliseconds(5)) }
+        }
+    }
+
+    /// The inbox changes while a sign-out waits for the sync to stop, with the mail still stored (decision 0157). Nobody is
+    /// asked, even if the erase then fails and leaves the mail. The next sign-in erases it, and lookups work again.
+    @Test(arguments: [false, true])
+    func theInboxChangingDuringASignOutAsksNobody(eraseFails: Bool) async throws {
+        let store = try MailStore.inMemory(), syncer = SlowToStop()
+        let icons = DomainIcons(
+            store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true })
+        let mail = MailModel(
+            store: store, syncer: syncer, attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary(), domainIcons: icons)
+        try store.replaceSendAs([SendAsAddress(address: "sam@own.example", isPrimary: true, isDefault: true)])
+        try add("m", to: store)
+        if eraseFails {
+            let writer = try #require(store.reader as? any DatabaseWriter)
+            try await writer.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER keepMail BEFORE DELETE ON message BEGIN SELECT RAISE(ABORT, 'kept'); END
+                    """)
+            }
+        }
+        icons.isActive = true
+        let auth = AppEnvironment.makeAuth(arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
+                                           onSignOut: { try await mail.eraseAll() })
+        await auth.start()
+        let signOut = Task { await auth.signOut() }
+        try await wait("the sign-out to wait for the sync") { syncer.isStopping }
+        icons.inboxChanged()
+        try await settle()
+        #expect(sites.urls.isEmpty)
+        syncer.release()
+        await signOut.value
+        icons.inboxChanged()
+        try await settle()
+        #expect(sites.urls.isEmpty && !auth.isSignedIn && (auth.state != .signedOut(nil)) == eraseFails)
+
+        try await (store.reader as? any DatabaseWriter)?.write { try $0.execute(sql: "DROP TRIGGER IF EXISTS keepMail") }
+        await auth.signIn()
+        try store.replaceSendAs([SendAsAddress(address: "sam@own.example", isPrimary: true, isDefault: true)])
+        try add("next", from: EmailAddress(address: "news@next.example"), to: store)
+        icons.inboxChanged()
+        try await wait("the lookup") { sites.urls == ["https://next.example/apple-touch-icon.png"] }
     }
 
     // MARK: A longer list

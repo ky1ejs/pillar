@@ -22,7 +22,10 @@ extension MailModelTests {
         GmailClient(tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(mode))
     }
 
-    private func syncedMail(_ client: GmailClient, sites: RecordingSites? = nil) async throws -> MailModel {
+    /// `isInUse`: whether the app is, so that the sync has the companies in the inbox looked up (decision 0157).
+    private func syncedMail(
+        _ client: GmailClient, sites: RecordingSites? = nil, isInUse: Bool = false
+    ) async throws -> MailModel {
         let store = try MailStore.inMemory()
         let icons = sites.map { sites in
             DomainIcons(
@@ -30,8 +33,11 @@ extension MailModelTests {
                 folder: FileManager.default.temporaryDirectory.appending(path: "OpenedDomainIcons-\(UUID().uuidString)"),
                 isOnline: { true })
         }
+        icons?.isActive = isInUse
+        let syncer = SyncEngine(
+            client: client, store: store, onVerifiedMail: { Task { @MainActor in icons?.inboxChanged() } })
         let mail = MailModel(
-            store: store, syncer: SyncEngine(client: client, store: store), attachments: FakeAttachmentCache(),
+            store: store, syncer: syncer, attachments: FakeAttachmentCache(),
             sender: FakeMailSender(), drafts: .temporary(), gmailSearch: GmailThreadSearch(client: client, store: store),
             threadFetcher: ThreadFetcher(client: client, store: store), domainIcons: icons)
         await mail.refresh()
@@ -160,11 +166,12 @@ extension MailModelTests {
         #expect(sites.urls.isEmpty)
     }
 
-    /// Neither do they ask anyone for an icon (decision 0106), though the rows show avatars.
+    /// The first sync has the one verified company's main domain asked (decision 0157). Showing its row, another sync and a
+    /// search ask nobody more.
     @Test func theInboxASyncAndASearchRecordNothing() async throws {
         defer { FakeGmailServer.serve(.offline) }
         let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
-        let mail = try await syncedMail(fakeClient(), sites: sites)
+        let mail = try await syncedMail(fakeClient(), sites: sites, isInUse: true)
         let host = try ImageHost()
         defer { host.close() }
         let controller = UIHostingController(rootView: NavigationStack { InboxView(mail: mail) }
@@ -182,9 +189,10 @@ extension MailModelTests {
         }
         #expect(mail.search.results.map(\.id) == ["t-news"])
         #expect(mail.search.results.map(\.avatarVerdict) == [.pass])
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(300))
         #expect(try openedDomains(mail.store).isEmpty)
-        #expect(sites.requests.isEmpty)
+        #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
+        try await mail.eraseAll()
     }
 
     /// A push can sync mail into a thread left on screen while the app isn't in use. It counts once the app is.
@@ -248,6 +256,8 @@ extension MailModelTests {
                 attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
                 contacts: FakeContacts(arguments: arguments),
                 iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)), isOnline: { true })
+            // So that the inbox's own lookups fail too.
+            mail.domainIcons?.isActive = true
             await mail.refresh()
             #expect((mail.syncNote == nil) == (mode == .avatars), "\(mode): \(mail.syncNote ?? "no note")")
             #expect(mail.threads.count == 9)

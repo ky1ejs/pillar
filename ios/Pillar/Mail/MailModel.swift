@@ -83,7 +83,8 @@ final class MailModel {
     let remoteImageCache: RemoteImageCache?
     /// The pages of the mails read last, dropped with the store's mail (decision 0159).
     let keptPages = KeptMailPages()
-    /// The icons of the companies whose verified mail was opened; nil where none are fetched (decision 0106).
+    /// The pictures of the companies whose verified mail is in the inbox or was opened; nil where none are fetched
+    /// (decisions 0106 and 0157).
     let domainIcons: DomainIcons?
     /// Sends what compose writes.
     let sender: any MailSender
@@ -549,7 +550,8 @@ final class ThreadModel {
     }
 
     /// Records the company domains of `messageIDs`, which the thread view has on screen, as opened (decision 0099), and
-    /// has each asked for its icon if it still has to be. Nothing else in the app starts such a request (decision 0106).
+    /// has each asked for its icon if it still has to be. Only this asks a host below a company's main domain (decision
+    /// 0157).
     func recordOpenedDomains(of messageIDs: [String]) async {
         guard !messageIDs.isEmpty, let sharedMailboxes else { return }
         let store = store
