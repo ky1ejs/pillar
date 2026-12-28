@@ -56,6 +56,14 @@ CI runs a target's jobs only when the change touches it (decisions 0038, 0092). 
 - Labels: pull requests are labelled by area (`ios`, `service`, `ci`) from the paths they change, by the mapping CI picks its jobs by: `scripts/ci-changed --labels` (decision 0092). `pr-labels.yml` runs main's copy, so a change to the mapping relabels pull requests only once it is merged. A new top-level platform or service needs its label created in the repo first, then an entry in `scripts/ci-changed` (`targets_for`, `labels_for`, `TARGETS` and `LABELS`), in `scripts/ci-targets` (`TARGETS`) and in `ci.yml`'s `changes` job (its outputs).
 - Engineering rules: before any engineering work in this repo, or a pull request review, read the `engineering` skill's index and the areas your task touches; the index says when each area applies. If that skill isn't installed, read https://raw.githubusercontent.com/ky1ejs/kstack/main/plugins/engineering/skills/engineering/SKILL.md and the area files beside it.
 
+## Before opening a pull request
+
+These cases caused many of the blocking review findings here. For each line your change touches, name the test that covers it in the pull request, or list it under what you didn't verify.
+
+- **Mail markup:** don't predict in Swift what WebKit will do with a mail's HTML or CSS. Read WebKit's own DOM, as the image check does (decision 0069). Where code has to read markup without a web view, as `InlineImages` does for sync, a wrong guess must not hide anything from the reader: an attachment keeps its row.
+- **Gmail's errors:** say what each one does to queued or owed work: a 401, a 403 by its reason (`GmailErrorReason`: missing scope, rate limit, API disabled, or anything else, a daily quota included), a 404, a 429, a 5xx, a dropped connection, and the app's own cancellation. A refusal that can clear later must not drop or park the work for good.
+- **Text size and keyboard:** try a changed screen at Accessibility Large and at the largest size (`UICTContentSizeCategoryAccessibilityL` and `UICTContentSizeCategoryAccessibilityXXXL`, as `ComposeTests` launches it), with the keyboard up. In a text field, also try the cursor mid-text, a selection and a paste.
+
 ## Pull requests
 
 - Merge with merge commits.
