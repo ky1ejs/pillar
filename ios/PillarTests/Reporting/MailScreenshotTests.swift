@@ -92,6 +92,44 @@ struct MailScreenshotTests {
             "In the shot: initials \(shown.avatarPixels), photo \(shown.photoPixels), icon \(shown.iconPixels) px")
     }
 
+    /// So is the logo a company publishes (decision 0135), here in the color of `TestIcon`.
+    @Test func aCompanysLogoIsBlack() async throws {
+        let logo = TestLogo.file("<rect width='100' height='100' fill='#ff00ff'/>")
+        let sites = RecordingSites { url in url.path() == "/logo.svg" ? .image(logo) : .missing }
+        let store = try Fixture.store()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotLogo-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try store.apply(SyncBatch(messages: [Message(
+            id: "m5", threadID: "t-shop", internalDate: Date(timeIntervalSince1970: 1_797_009_000),
+            labelIDs: [Label.inboxID], snippet: "Sale",
+            headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@shop.example.com")),
+            dmarcVerdict: .pass)]))
+        let mail = MailModel(
+            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary(), domainIcons: DomainIcons(
+                store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: LogoRecords(), folder: folder,
+                isOnline: { true }))
+        mail.domainIcons?.opened(try store.recordOpenedDomains(messageIDs: ["m5"], at: .now) { _ in false })
+        let cover = Cover()
+        let screen = try Screen(InboxHost(mail: mail, cover: cover))
+        defer { screen.close() }
+        cover.isCovered = true
+        // At least half of a 40-point circle, at one pixel a point.
+        let covered = try await screen.capture(until: { $0.iconPixels > 600 })
+        #expect(covered.iconPixels > 600, "The logo doesn't show without the marks, so this can't tell it black")
+
+        cover.isCovered = false
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        Attachment.record(shown.data, named: "inbox-company-logo-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
+        #expect(shown.iconPixels == 0, "The logo shows in the shot")
+        #expect(sites.urls == ["https://example.com/logo.svg"])
+    }
+
+    private struct LogoRecords: CompanyLogoRecords {
+        func logoURL(for mainDomain: String) async throws -> URL? { URL(string: "https://\(mainDomain)/logo.svg") }
+    }
+
     /// A real sheet with `onSheetCovering` alone: the marks come off once it is up, and are back as it starts to go.
     @Test func theInboxRowsAreBlackAgainAsARealSheetStartsToGo() async throws {
         let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer()), cover = Cover()
@@ -149,6 +187,44 @@ struct MailScreenshotTests {
         Attachment.record(shown.data, named: "suggestions-capture.png")
         #expect(shown.longestBlackRun > 0.5, "The suggestion rows aren't black")
         #expect(shown.blackRows > 0.1, "Too little of the list is black")
+    }
+
+    /// So are their avatars (decision 0136): a photo, a held icon and initials show only with the marks off.
+    @Test func theRecipientSuggestionsAvatarsAreBlack() async throws {
+        let store = try Fixture.store()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotRecipient-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var sale = Fixture.message(
+            "m-sale", thread: "t-sale", minutes: 60, from: EmailAddress(address: "news@fernway.example"), subject: "Sale")
+        sale.dmarcVerdict = .pass
+        try store.apply(SyncBatch(messages: [sale]))
+        let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
+        let icons = DomainIcons(
+            store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true })
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["m-sale"], at: .now) { _ in false })
+        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed))
+        let people = [Fixture.ada, Fixture.bruno, EmailAddress(name: "Bea Thornton", address: "bea@fernway.example")]
+            .map { RecipientSuggestion(name: $0.name, address: $0.address) }
+        let cover = Cover()
+        cover.isCovered = true
+        let screen = try Screen(SuggestionsHost(people: people, cover: cover)
+            .environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+        defer { screen.close() }
+        // Each at least half of one 40-point circle, at one pixel a point.
+        let covered = try await screen.capture(until: {
+            $0.avatarPixels > 600 && $0.photoPixels > 600 && $0.iconPixels > 600
+        })
+        #expect(
+            covered.avatarPixels > 600 && covered.photoPixels > 600 && covered.iconPixels > 600,
+            "Not all three show without the marks, so this can't tell them black")
+
+        cover.isCovered = false
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
+        Attachment.record(shown.data, named: "suggestions-avatars-capture.png")
+        #expect(shown.longestBlackRun > 0.5, "The suggestion rows aren't black")
+        #expect(
+            shown.avatarPixels == 0 && shown.photoPixels == 0 && shown.iconPixels == 0,
+            "In the shot: initials \(shown.avatarPixels), photo \(shown.photoPixels), icon \(shown.iconPixels) px")
     }
 
     @Test func theThreadIsBlack() async throws {
@@ -246,6 +322,19 @@ struct MailScreenshotTests {
         thread.opener.preview = nil
         let uncovered = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
         #expect(uncovered.longestBlackRun > 0.5, "The thread isn't black again once the preview goes")
+    }
+}
+
+private struct SuggestionsHost: View {
+    let people: [RecipientSuggestion]
+    let cover: Cover
+
+    var body: some View {
+        VStack {
+            RecipientSuggestionList(suggestions: people) { _ in }
+            Spacer()
+        }
+        .environment(\.mailIsCovered, cover.isCovered)
     }
 }
 

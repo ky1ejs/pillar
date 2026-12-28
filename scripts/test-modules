@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Builds the app's modules, the Swift package in ios/Modules (decision 0126), and runs their tests on this Mac, with no
+# simulator. scripts/test-ios runs it, so CI's test-ios job does; run it alone after a change to a module.
+#
+# Usage: scripts/test-modules
+#
+# Exit status: 0 when the build and the tests pass with no compiler warning in the repo's code and no runtime warning
+# but the one decision 0140 allows, 1 when the build or a test fails, 2 on a usage error, 3 when the tests passed but the
+# build or a test gave a warning.
+#
+# Pins: ios/Package.resolved is the one set (decision 0140). The script copies it into the package for the run, builds
+# only from it (--only-use-versions-from-resolved-file), and deletes the copy: while a Package.resolved is there,
+# `scripts/test-ios --update-packages` gets no pins from Xcode. SwiftPM ignores the pins the package doesn't use.
+#
+# Warnings: scripts/check-ios-warnings reads the build's output, as it does the app's, and doesn't count the packages'
+# (decision 0065). A build doesn't repeat the warnings of a file it doesn't compile again, so the files that had one
+# are touched before the next build. It reads the runtime warnings from the tests' output. `swift test` can't load all
+# of Xcode's runtime checkers into the tests, so the script runs each test bundle itself, with the helper `swift test`
+# uses for Swift Testing (decision 0140). That helper skips XCTest's tests, so a module's test can't use XCTest.
+# One report is printed and doesn't fail the run: a priority inversion where the checker finds no QoS class for the
+# thread waited on (decision 0140). On GitHub it also shows as a warning on the run's summary page.
+#
+# Output: the build's goes to ios/build/modules-build.log, and is shown only if the build fails. The tests' goes to
+# ios/build/modules-tests.log, and is shown but for the line each test prints as it starts and the system's log. The
+# build itself is in ios/build/Modules, which git ignores.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+IOS="$ROOT/ios"
+PACKAGE="$IOS/Modules"
+SCRATCH="$IOS/build/Modules"
+BUILD_LOG="$IOS/build/modules-build.log"
+TESTS_LOG="$IOS/build/modules-tests.log"
+WARNED_FILES="$IOS/build/modules-warned-files.txt"
+
+log() { echo "test-modules: $*" >&2; }
+die() { echo "test-modules: error: $*" >&2; exit 1; }
+
+[ $# = 0 ] || { echo "usage: scripts/test-modules" >&2; exit 2; }
+command -v swift >/dev/null || die "swift isn't on PATH."
+XCODE=$(xcode-select -p) || die "no Xcode is selected."
+[ -f "$IOS/Package.resolved" ] || die "ios/Package.resolved is missing. Run scripts/test-ios --update-packages and commit the file."
+if grep -rnE '^[^/]*import XCTest' "$PACKAGE/Tests" >&2; then
+  die "a module's test uses XCTest (see above), which this script doesn't run. Use Swift Testing."
+fi
+
+mkdir -p "$SCRATCH"
+trap 'rm -f "$PACKAGE/Package.resolved"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+cp "$IOS/Package.resolved" "$PACKAGE/Package.resolved"
+# The scratch folder remembers the packages it resolved, and SwiftPM then accepts a file that lacks one of them. So
+# forget that whenever the pins changed, and it checks the file itself, as scripts/test-ios does for Xcode.
+if ! cmp -s "$IOS/Package.resolved" "$SCRATCH/pins"; then
+  rm -f "$SCRATCH/workspace-state.json"
+  cp "$IOS/Package.resolved" "$SCRATCH/pins"
+fi
+
+if [ -f "$WARNED_FILES" ]; then
+  while IFS= read -r file; do
+    [ ! -f "$ROOT/$file" ] || touch "$ROOT/$file"
+  done <"$WARNED_FILES"
+fi
+
+# Runs swift build on the package. NO_COLOR, since SwiftPM colours a warning even in a file, and the check wouldn't
+# see it.
+swift_build() {
+  NO_COLOR=1 swift build --package-path "$PACKAGE" --scratch-path "$SCRATCH" \
+    --only-use-versions-from-resolved-file "$@" </dev/null 2>&1
+}
+
+# Runs one built test bundle with the checkers Xcode loads into the tests it runs, and the variables it sets for them:
+# - libRPAC, the Thread Performance Checker.
+# - libMainThreadChecker, which checks only a framework loaded before it, so AppKit comes first.
+# - libLogRedirect, which prints the system's log with each line's subsystem. A warning such as SwiftUI's has
+#   com.apple.runtime-issues. The 0x100 in its hook mode makes it write every field on every line: without that it
+#   leaves out each one that is the same as on the line before, and scripts/check-ios-warnings can miss a warning.
+# The helper doesn't start if one of them is missing, so the run fails rather than go unchecked.
+CHECKERS="/System/Library/Frameworks/AppKit.framework/AppKit:/usr/lib/libRPAC.dylib"
+CHECKERS+=":$XCODE/usr/lib/libMainThreadChecker.dylib:$XCODE/usr/lib/libLogRedirect.dylib"
+run_bundle() {
+  local platform="$XCODE/Platforms/MacOSX.platform/Developer"
+  env NO_COLOR=1 DYLD_INSERT_LIBRARIES="$CHECKERS" \
+    DYLD_FRAMEWORK_PATH="$platform/Library/Frameworks" DYLD_LIBRARY_PATH="$platform/usr/lib" \
+    PERFC_ENABLE_EXTENDED_DIAGNOSTIC_FORMAT=1 PERFC_ENABLE_PROFILE_MODE=1 PERFC_SUPPRESS_SYSTEM_REPORTS=1 \
+    SQLITE_ENABLE_THREAD_ASSERTIONS=1 \
+    OS_LOG_DT_HOOK_MODE=0x101 OS_LOG_DT_HOOK_PREFIX=OSLOG OS_LOG_TRANSLATE_PRINT_MODE=0x80 \
+    "$XCODE/Toolchains/XcodeDefault.xctoolchain/usr/libexec/swift/pm/swiftpm-testing-helper" \
+    --test-bundle-path "$1" "$1" --testing-library swift-testing </dev/null 2>&1
+}
+
+start=$SECONDS
+build_status=0
+log "building the modules and their tests for this Mac"
+swift_build --build-tests >"$BUILD_LOG" || build_status=$?
+warnings=0
+found=$("$ROOT/scripts/check-ios-warnings" --log "$BUILD_LOG" --touched "$WARNED_FILES" 2>&1) || warnings=1
+if [ "$build_status" -ne 0 ]; then
+  cat "$BUILD_LOG" >&2
+  die "the modules don't build (see above)."
+fi
+log "built in $((SECONDS - start)) s"
+
+start=$SECONDS
+test_status=0
+products=$(swift_build --show-bin-path) || die "swift build didn't say where the tests are: $products"
+: >"$TESTS_LOG"
+for tests in "$PACKAGE"/Tests/*/; do
+  name=$(basename "$tests")
+  # grep fails when it prints nothing, which is no failure of the tests.
+  run_bundle "$products/$name.xctest/Contents/MacOS/$name" | tee -a "$TESTS_LOG" \
+    | { grep --line-buffered -vE '◇ |^OSLOG ' || true; } || test_status=$?
+done
+log "tests took $((SECONDS - start)) s"
+runtime=$("$ROOT/scripts/check-ios-warnings" --tests-log "$TESTS_LOG" 2>&1) || { [ "$warnings" = 1 ] || found=""; warnings=1; found+=$'\n'$runtime; }
+# The reports themselves, with their backtraces, are in the tests' output above.
+allowed=$(sed -n 's/^check-ios-warnings: allowed: //p' <<<"$runtime")
+if [ -n "$allowed" ]; then
+  log "$allowed"
+  [ "${GITHUB_ACTIONS:-}" != true ] || echo "::warning title=Allowed priority inversion reports::$allowed"
+fi
+
+# After the tests, so one run shows both.
+[ "$warnings" = 0 ] || echo "$found" >&2
+[ "$test_status" -eq 0 ] || die "the modules' tests failed (see above)."
+if [ "$warnings" != 0 ]; then
+  log "the tests passed, but the build or a test gave warnings (listed above); fix them (decision 0065)."
+  exit 3
+fi
+log "passed"

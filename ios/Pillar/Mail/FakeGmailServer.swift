@@ -27,10 +27,13 @@ import Synchronization
 ///   compose bar's truncation.
 /// - `recipients`: as `fixture`, plus three inbox threads from people compose's recipient suggestions find by "may":
 ///   two named Maya Chen, at `maya@example.com` and `mchen@studio.example.com`, and May Patel at `may@example.com`.
+///   One of them copies in Bea Thornton, at the newsletter's domain, whose icon her avatar shows once that is opened.
 /// - `avatars`: as `fixture`, plus the senders it lacks for the avatars: verified mail from two of a company's subdomains,
 ///   `news.fernway.example` and `orders.fernway.example`, of which only the main domain has an icon in the fake-data mode
 ///   (decision 0131); verified mail from a shared mailbox; and a thread with Maya, a contact with a photo, that the
 ///   account wrote in last.
+/// - `company-logo`: as `fixture`, plus verified mail from `news.tidewell.example`, whose main domain publishes a logo in
+///   the fake-data mode (decision 0135), and mail that says it is from there and failed Gmail's check.
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so a test can act before Gmail answers (the swipe tests keep the store and never release it).
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
 /// - `odd-mail`: the odd mails of `OddMail`, one inbox thread each, with their attachments' made-up bytes.
@@ -62,6 +65,7 @@ final class FakeGmailServer: Sendable {
         case scrolling
         case recipients
         case avatars
+        case companyLogo = "company-logo"
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
         case arrivingOnResumeHeld = "arriving-on-resume-held"
@@ -344,7 +348,7 @@ final class FakeGmailServer: Sendable {
     /// `recipients` mode's mail from two people with one name and a third whose name starts the same.
     private static let recipientMail: [Mail] = [
         Mail(id: "m-maya-1", thread: "t-maya", minutesAgo: 60 * 30, from: "Maya Chen <maya@example.com>",
-             to: "Sam Tester <sam@example.com>", subject: "Saturday morning", labels: ["INBOX"],
+             to: "Sam Tester <sam@example.com>", cc: "Bea Thornton <bea@gazette.example.com>", subject: "Saturday morning", labels: ["INBOX"],
              plain: "Does Saturday morning still work?"),
         Mail(id: "m-studio-1", thread: "t-studio", minutesAgo: 60 * 31, from: "Maya Chen <mchen@studio.example.com>",
              to: "Sam Tester <sam@example.com>", subject: "Studio proofs", labels: ["INBOX"],
@@ -381,6 +385,20 @@ final class FakeGmailServer: Sendable {
              plain: "Yes, and I will bring sandwiches."),
     ]
 
+    /// `company-logo` mode's mail: one that Gmail verified, and one that it didn't.
+    private static let logoMail = [
+        Mail(
+            id: "m-tidewell-1", thread: "t-tidewell", minutesAgo: 60, from: "Tidewell Kettles <hello@news.tidewell.example>",
+            to: "Sam Tester <sam@example.com>", subject: "The copper kettle is back", labels: ["INBOX"],
+            plain: "The copper kettle you asked about is in the shop again, in two sizes.",
+            authenticationResults: "mx.google.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=news.tidewell.example"),
+        Mail(
+            id: "m-tidewell-2", thread: "t-tidewell-forged", minutesAgo: 70, from: "Tidewell Prizes <prizes@tidewell.example>",
+            to: "Sam Tester <sam@example.com>", subject: "You have won a kettle", labels: ["INBOX"],
+            plain: "Answer today to claim your prize.",
+            authenticationResults: "mx.google.com; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=tidewell.example"),
+    ]
+
     /// Enough plain-text mail to flick the inbox without hitting either end.
     private static let scrollingMailbox: [Mail] = (1...60).map { number in
         Mail(id: "m-scroll-\(number)", thread: "t-scroll-\(number)", minutesAgo: Double(number),
@@ -415,6 +433,7 @@ final class FakeGmailServer: Sendable {
         case .scrolling: return Self.scrollingMailbox + sentMail
         case .recipients: return Self.mailbox + Self.recipientMail + sentMail
         case .avatars: return Self.mailbox + Self.avatarMail + sentMail
+        case .companyLogo: return Self.mailbox + Self.logoMail + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }

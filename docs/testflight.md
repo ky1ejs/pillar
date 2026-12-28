@@ -13,14 +13,25 @@ gh variable set TESTFLIGHT_READY --body false --repo ky1ejs/pillar
 ## When it runs
 
 - On a push to main that changes `ios/` or `.xcode-version`. A change to the scripts or the workflow alone waits for the next app change, the monthly run or a run by hand.
-- At 09:23 UTC on the 1st of each month, so TestFlight always holds a build younger than its 90-day limit. GitHub turns this off after 60 days with no activity in the repo.
+- Every 15 minutes, at 7, 22, 37 and 52 past (the "hourly run"), to ship what a push held (below).
+- At 09:23 UTC on the 1st of each month, so TestFlight always holds a build younger than its 90-day limit. GitHub turns both schedules off after 60 days with no activity in the repo.
 - By hand: Actions, TestFlight, Run workflow, on main.
 
-It never runs on a pull request. One run goes at a time, and is never cancelled halfway: a push that lands during a run waits for it, and when a newer push lands too, GitHub cancels the older waiting run, whose commit then shows a cancelled TestFlight run; the newest commit's run covers it.
+### At most one release an hour
+
+A release is the UI suite and then the upload ([0146](decisions/0146-testflight-releases-at-most-once-an-hour.md)). The `decide` job runs `scripts/testflight-decide` first, on Linux, and `runner`, `ui-tests` and `upload` run only when it answers `release=true`. It reads the last successful upload from the deployments GitHub records for the `testflight` environment: a failed upload, or a red UI run, doesn't count, so the push that fixes one releases at once.
+
+- **A push** releases when the last successful upload finished more than an hour ago. Otherwise it is held, in seconds, and a notice on the run names the upload that holds it and the time from which a release may run again. If GitHub's deployments can't be read, the push releases, with a warning.
+- **The hourly run** releases when main's app differs from the last upload's, that upload finished more than an hour ago, by the same clock as a push, and no run since has run the UI suite to an end on main's app. No release starts within an hour of the last upload, so under steady merging releases come about every R + 60 to R + 75 minutes, where R is a release's own time: 95 to 110 for a 35-minute release, 160 to 175 for a 100-minute one (0146, "How often"). A held change ships within 15 minutes of the hour being up, an unchanged main is never shipped again, and a red main waits for the next push or a run by hand: each hourly run that holds for that reason runs the `decide` job's mark step, and the next one reads the newest run on main's app, so it knows however long main has been red. If it can't read what it needs, it releases nothing and fails, so the run shows red.
+- **The monthly run and a run by hand on main** release at once, once they have the group. A run by hand on another branch releases nothing. A run by hand that waits behind a release is replaced by the next hourly run if that queues first, and the hourly run holds, so start one when no TestFlight run is in progress, or again once it ends.
+
+A held push gets no UI run of its own: the next release runs the suite on the newest commit, covering every merge since the last one that passed.
+
+It never runs on a pull request. One run goes at a time, and is never cancelled halfway: a push that lands during a run waits for it, and when a newer push lands too, GitHub cancels the older waiting run, whose commit then shows a cancelled TestFlight run; the newest commit's run covers it. Any run that queues replaces a waiting one, the hourly run and a run by hand included: the replaced push's change is in main's newest commit, so the run that replaced it ships it, or, if that run doesn't release (an hourly run inside the hour, or a run by hand on another branch), a later hourly run does ([0146](decisions/0146-testflight-releases-at-most-once-an-hour.md)).
 
 ## The UI tests run first
 
-Each run starts with the `ui-tests` job, which runs the whole UI suite (`scripts/test-ios --ui-only`) on the Mac Studio or GitHub's runner, as the `runner` job chooses ([0050](decisions/0050-macos-jobs-choose-the-mac-studio-or-github.md)). The `upload` job needs it, so it runs only after `ui-tests` passed for the same commit; a failed, cancelled or skipped `ui-tests` skips the upload ([0139](decisions/0139-testflight-runs-the-ui-suite-before-the-upload.md)). This is where main's UI run lives, since no pull request runs the UI tests ([0137](decisions/0137-pull-requests-run-no-ui-tests-and-main-runs-them-in-ui-tests.md)): on a push to main, only when `ios/**` or `.xcode-version` changed. A run by hand on another branch skips `ui-tests` and `upload`, so run it on main. While the Mac Studio is down, `ui-tests` waits queued for it and no upload happens; setting `MAC_CI_RUNNER` to `github` moves it to GitHub's runner. `ui-tests` runs even while `TESTFLIGHT_READY` is off, and reads no secret; only `upload` uses the `testflight` environment, on GitHub's runner. Uploads come about 23 to 46 minutes after the merge, and none comes while main's UI run is red.
+Each run that releases starts with the `ui-tests` job, which runs the whole UI suite (`scripts/test-ios --ui-only`) on the Mac Studio or GitHub's runner, as the `runner` job chooses ([0050](decisions/0050-macos-jobs-choose-the-mac-studio-or-github.md)). The `upload` job needs it, so it runs only after `ui-tests` passed for the same commit; a failed, cancelled or skipped `ui-tests` skips the upload ([0139](decisions/0139-testflight-runs-the-ui-suite-before-the-upload.md)). This is where main's UI run lives, since no pull request runs the UI tests ([0137](decisions/0137-pull-requests-run-no-ui-tests-and-main-runs-them-in-ui-tests.md)): on a push to main, only when `ios/**` or `.xcode-version` changed and the push isn't held, and on the hourly run that ships a held one. A run by hand on another branch skips `ui-tests` and `upload`, so run it on main. While the Mac Studio is down, `ui-tests` waits queued for it and no upload happens; setting `MAC_CI_RUNNER` to `github` moves it to GitHub's runner. `ui-tests` runs even while `TESTFLIGHT_READY` is off, and reads no secret; only `upload` uses the `testflight` environment, on GitHub's runner. Uploads come about 23 to 46 minutes after a merge that releases, up to about two hours after one that is held, and none comes while main's UI run is red.
 
 Swift packages resolve from `ios/project.yml`'s exact pins, but their own dependencies float within their manifests' ranges until a `Package.resolved` is committed (PILLAR-31), so two uploads of the same commit can differ there.
 
@@ -106,6 +117,16 @@ Add `days:60` to renew a certificate that expires within 60 days instead of the 
 
 - **Asks for:** the same as `create_signing`. The passphrase is the one the repo already uses.
 - **Writes:** if the certificate expires within the window, a new Apple Distribution certificate in the Apple account, and the old one removed from the match repo. The old one isn't revoked: it stops working on its own date, and can be revoked in Certificates, Identifiers & Profiles if the account runs out of distribution certificates. On every run, a new App Store profile in the Apple account that names the current certificate, replacing the old profile. Both are pushed to the match repo as a commit and installed on the Mac.
+
+**When the certificate is being replaced, delete the old profile first.** In Certificates, Identifiers & Profiles, delete `match AppStore dev.kylejs.pillar` (the iPhone's, not the Mac's `... macos`). The old profile names the old certificate, so the lane can't find it to replace it, and Apple takes no second profile with the same name. The lane replaces a profile that names the current certificate and never deletes one that names another, and it won't make one under another name: `scripts/testflight` selects only `match AppStore dev.kylejs.pillar`, so a name with a timestamp after it would stop uploads at the archive. When the profile is still there, the lane stops with an error that begins "Apple already holds a profile named" and names what to delete. Where things stand then:
+
+- The new certificate is already in the Apple account and pushed to the match repo, with the old one removed: match pushes it before it makes the profile.
+- The match repo still holds the old profile, which names the old certificate, so iPhone uploads from CI fail at the archive until the lane has run again.
+- The old profile is still in the Apple account. The old certificate is too, as it isn't revoked.
+
+Delete the profile and run `renew_signing` again, with the same `days:` if you passed one. It keeps the new certificate, makes the profile and pushes it, and uploads work again. The Apple account loses nothing in a stop.
+
+When the certificate isn't being replaced (a profile that expires first, or a capability added to the app ID, as in [Push Notifications](#push-notifications-on-the-app-id)), there is nothing to delete first: the lane finds the profile, deletes it and makes it again in the same run.
 
 ### `check_signing_expiry`: whenever you like, or monthly
 
@@ -221,7 +242,7 @@ bundle exec fastlane renew_mac_signing
 
 When `check_signing_expiry` fails on a Mac item. Add `days:60` for a wider window. It stops, pushing nothing, if the Apple Distribution certificate expires within the window: run `renew_signing` first, which replaces it for both apps, then this lane. Otherwise it replaces the Mac installer certificate if that expires within the window (the old one is removed from the match repo, not revoked), and always makes a new Mac App Store profile that names the current Apple Distribution certificate.
 
-After `renew_signing` has made a new Apple Distribution certificate, first delete the old Mac profile, `match AppStore dev.kylejs.pillar macos`, in Certificates, Identifiers & Profiles (never the iPhone's, which has no `macos`). Apple takes no second profile with that name and the lane never deletes one, so while the old profile is there the lane stops with a message that says so, having pushed at most a new installer certificate. Delete the profile and run the lane again.
+After `renew_signing` has made a new Apple Distribution certificate, first delete the old Mac profile, `match AppStore dev.kylejs.pillar macos`, in Certificates, Identifiers & Profiles (never the iPhone's, which has no `macos`). Apple takes no second profile with that name and the lane never deletes one, so while the old profile is there the lane stops with a message that says so, having pushed at most a new installer certificate. Delete the profile and run the lane again. [What renews when](#what-renews-when) has the whole yearly order for both apps.
 
 `check_signing_expiry` also lists the Mac installer certificate and the Mac profile.
 
@@ -243,11 +264,18 @@ No new secret is needed. The Mac upload reads the ones the iPhone upload reads, 
 
 ### What renews when
 
-- **Apple Distribution certificate:** once a year, with `renew_signing`, for both apps. Then delete the old Mac profile in the portal and run `renew_mac_signing`, as its section says, so the Mac profile names the new certificate.
+- **Apple Distribution certificate:** once a year, with `renew_signing`, for both apps.
+- **iPhone App Store profile:** with every `renew_signing`. It can't outlast the Apple Distribution certificate it names.
 - **Mac installer certificate:** once a year, with `renew_mac_signing`, which replaces it only inside the window.
 - **Mac App Store profile:** with every `renew_mac_signing`. It can't outlast the Apple Distribution certificate it names.
 
-When `check_signing_expiry` fails, run `renew_signing` if the Apple Distribution certificate or an iPhone item is listed, then `renew_mac_signing` for the rest.
+When `check_signing_expiry` fails, it names the lanes to run, with the same `days:` it ran with. Run them in this order. Step 1 applies only while a profile still names a replaced Apple Distribution certificate: this run is replacing it, or an earlier one did and stopped at a profile. Otherwise run only the lanes.
+
+1. Only then: in Certificates, Identifiers & Profiles, delete the iPhone profile `match AppStore dev.kylejs.pillar`, and, if the Mac app is set up, the Mac profile `match AppStore dev.kylejs.pillar macos`. Both name the old certificate, and the lanes delete no profile that does. After a stop the check may not list the certificate, since the match repo already holds the new one, so go by the profiles it or the lane's message names.
+2. `bundle exec fastlane renew_signing`, when the certificate or an iPhone item is listed. It stops, with a message that names the profile, if you skipped step 1. It has then already pushed the new certificate, so delete the profile and run it again with the same `days:`. Until it has finished, iPhone uploads fail at the archive: the match repo holds the new certificate and still the old iPhone profile.
+3. `bundle exec fastlane renew_mac_signing`, when the certificate or a Mac item is listed, once `renew_signing` has finished. It stops at once, pushing nothing, while the Apple Distribution certificate still needs replacing. Until it has finished, Mac uploads fail at the archive, as the repo still holds the old Mac profile; if it stops at that profile, iPhone uploads already work, so delete the Mac profile and run it again.
+
+Run `check_signing_expiry` again, with the same `days:`, to see it pass. It reads dates, not which certificate a profile names, so after a stop it can pass while uploads still fail: the renewal is done when each lane you needed has run to the end.
 
 ## Push Notifications on the app ID
 

@@ -2,9 +2,9 @@ import PillarStore
 import SwiftUI
 
 /// The people matching a recipient field's current entry, under that field's row in the compose sheet, as the
-/// mockup's "Find a recipient" draws them: a circle with the person's initials, the name, and the full address under
-/// it, so two people with one name can be told apart. A person with no name shows the address first, with an initial
-/// from it. Each row is one button, and mail in a bug report's screenshot (`redactedMail()`). While Contacts access
+/// mockup's "Find a recipient" draws them: the person's avatar, the name, and the full address under it, so two people
+/// with one name can be told apart. A person with no name shows the address first. The avatar only reads what the phone
+/// holds, and starts no request (decision 0136). Each row is one button, and mail in a bug report's screenshot (`redactedMail()`). While Contacts access
 /// was never asked, the list ends with a "Suggest from Contacts" row, whose tap asks (decision 0105).
 struct RecipientSuggestionList: View {
     let suggestions: [RecipientSuggestion]
@@ -30,7 +30,6 @@ struct RecipientSuggestionList: View {
             ForEach(Array(suggestions.enumerated()), id: \.element.address) { index, suggestion in
                 Button { pick(suggestion) } label: { row(suggestion) }
                     .buttonStyle(.plain)
-                    .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Self.accessibilityLabel(suggestion))
                     .accessibilityAddTraits(.isButton)
                     .accessibilityIdentifier(ID.row(index))
@@ -72,11 +71,10 @@ struct RecipientSuggestionList: View {
     private func row(_ suggestion: RecipientSuggestion) -> some View {
         let lines = Self.lines(suggestion)
         return HStack(spacing: 12) {
-            Text(Self.initials(suggestion))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Theme.textPrimary)
+            AvatarView(
+                sender: EmailAddress(name: suggestion.name, address: suggestion.address), isRecipient: true,
+                diameter: circle)
                 .frame(width: circle, height: circle)
-                .background(Circle().fill(Color.accentColor.opacity(0.2)))
             VStack(alignment: .leading, spacing: 2) {
                 Text(lines.first)
                     .font(.body.weight(.semibold))
@@ -106,17 +104,5 @@ struct RecipientSuggestionList: View {
     static func accessibilityLabel(_ suggestion: RecipientSuggestion) -> String {
         let lines = lines(suggestion)
         return [lines.first, lines.second].compactMap(\.self).joined(separator: ", ")
-    }
-
-    /// The circle's letters: the first letters of the name's first and last words, or of a one-word name its first,
-    /// or with no name the address's first letter, upper case.
-    static func initials(_ suggestion: RecipientSuggestion) -> String {
-        let words = suggestion.name.split(whereSeparator: { $0.isWhitespace })
-        let letters = switch words.count {
-        case 0: suggestion.address.first.map { [$0] } ?? []
-        case 1: [words[0].first!]
-        default: [words[0].first!, words[words.count - 1].first!]
-        }
-        return String(letters).uppercased()
     }
 }

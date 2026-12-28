@@ -117,6 +117,20 @@ struct RecipientSuggestionModelTests {
         #expect(!model.isUnderSuggestions(.body))
     }
 
+    /// PILLAR-333: while the list shows, the "Not an address" line leaves out only the entry being typed; an earlier
+    /// chip that isn't an address keeps its warning. Once the cursor leaves, the line names both.
+    @Test func whileTheListShowsOnlyTheEntryBeingTypedLosesItsWarning() async throws {
+        let model = try model(ScriptedLookup(["may": Self.mays]))
+        model.focusMoved(to: .to)
+        model.to = "cleo, may"
+        #expect(try await settle { model.suggestionsField == .to })
+        #expect(model.invalidRecipients(.to) == ["cleo", "may"])
+        #expect(model.invalidRecipientsShown(.to) == ["cleo"])
+        #expect(model.invalidRecipientsShown(.cc).isEmpty)
+        model.focusMoved(to: .subject)
+        #expect(model.invalidRecipientsShown(.to) == ["cleo", "may"])
+    }
+
     /// A field without the cursor looks nothing up, and the subject and message never do.
     @Test func onlyTheRecipientFieldWithTheCursorLooksUp() async throws {
         let lookup = ScriptedLookup(["may": Self.mays])
@@ -232,14 +246,11 @@ struct RecipientSuggestionModelTests {
     @Test func aRowShowsTheNameOverTheAddressAndReadsThemInThatOrder() {
         #expect(RecipientSuggestionList.lines(Self.studioMaya) == ("Maya Chen", "mchen@studio.example.com"))
         #expect(RecipientSuggestionList.accessibilityLabel(Self.studioMaya) == "Maya Chen, mchen@studio.example.com")
-        #expect(RecipientSuggestionList.initials(Self.studioMaya) == "MC")
-        #expect(RecipientSuggestionList.initials(RecipientSuggestion(name: "Bruno", address: "bruno@example.com")) == "B")
     }
 
     @Test func aPersonWithNoNameShowsTheAddressFirst() {
         let cleo = RecipientSuggestion(name: " ", address: "cleo@example.com")
         #expect(RecipientSuggestionList.lines(cleo) == ("cleo@example.com", nil))
         #expect(RecipientSuggestionList.accessibilityLabel(cleo) == "cleo@example.com")
-        #expect(RecipientSuggestionList.initials(cleo) == "C")
     }
 }

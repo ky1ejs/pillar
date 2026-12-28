@@ -71,7 +71,7 @@ By seconds saved: `ComposeTests` first, then the other tests of 20 s or more, th
 | 15 | RecipientSuggestionTests | `testTwoMayaChensShowOfflineAndTheFirstCanBeEditedWithoutLosingTheBody` | 19.9 | `ios/PillarTests/Compose/ComposeViewTests.swift` (new, renders `ComposeView` with `render(_:)`) |
 | 16 | InboxTests | `testBulkLabelAppliesToBothConversationsAndSingleRemovalStaysLocal` | 13.4 | `ios/PillarTests/Mail/MailModelTests.swift` |
 | 17 | AvatarTests | `testSettingsAsksForContactsAndTheirPhotosShow` | 13.3 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
-| 18 | SnoozedTests | `testOfflineSchedulesAreSortedRescheduledAndRestored` | 13.1 | `ios/PillarSyncTests/SnoozeTests.swift` |
+| 18 | SnoozedTests | `testOfflineSchedulesAreSortedRescheduledAndRestored` | 13.1 | `ios/Modules/Tests/PillarSyncTests/SnoozeTests.swift` |
 | 19 | SnoozedTests | `testSnoozedReportRedactsRows` | 11.5 | `ios/PillarTests/Reporting/MailScreenshotTests.swift` |
 | 20 | ReportTests | `testAReportFromSettingsReachesTheService` | 11.2 | `ios/PillarTests/Reporting/BugReportingTests.swift` |
 | 21 | SearchTests | `testRightSwipeArchivesAndLeftSwipeMovesToTrash` | 10.8 | `ios/PillarTests/Mail/SearchResultsViewTests.swift` (new) |
@@ -79,7 +79,7 @@ By seconds saved: `ComposeTests` first, then the other tests of 20 s or more, th
 | 23 | SearchTests | `testSearchFindsInboxMailAndAllMailAddsArchivedMail` | 10.1 | `ios/PillarTests/Mail/SearchResultsViewTests.swift` (new) |
 | 24 | RecipientSuggestionTests | `testSuggestFromContactsAsksAndAddsContacts` | 10.1 | `ios/PillarTests/Compose/ComposeViewTests.swift` (new, renders `ComposeView` with `render(_:)`) |
 | 25 | AvatarTests | `testAllowingContactsInComposeShowsPhotosToo` | 9.4 | `ios/PillarTests/Avatars/ContactPhotosTests.swift` |
-| 26 | SnoozedTests | `testDelayedGmailReplyKeepsLatestLocalScheduleThenCancellation` | 9.4 | `ios/PillarSyncTests/SnoozeTests.swift` |
+| 26 | SnoozedTests | `testDelayedGmailReplyKeepsLatestLocalScheduleThenCancellation` | 9.4 | `ios/Modules/Tests/PillarSyncTests/SnoozeTests.swift` |
 | 27 | ReplyTests | `testFR24AForwardGoesToANewAddressAsANewThread` | 9.4 | `ios/PillarTests/RootViewTests.swift` |
 | 28 | InboxTests | `testASyncedInlineImageShowsOffline` | 9.2 | `ios/PillarTests/Mail/MailWebViewTests.swift` |
 | 29 | SearchTests | `testSnoozeLeavesInboxSearchAndCanBeCancelledFromAllMail` | 9.0 | `ios/PillarTests/Mail/SearchModelTests.swift` |
@@ -256,8 +256,8 @@ Seconds is the median; *n = 3* marks a test with three samples. Needs lists whic
 | SignInTests | `testSignInReachesTheSignedInRootView` | 1.7 | sign-in reaches the inbox, Settings reads linked, and sign-out shows sign-in | none | **convert** | In `ios/PillarTests/Settings/SettingsViewTests.swift` (new). Sign-in and sign-out are `AuthModelTests` signInPostsTheServerCodeAndForgetsIt and signOutForgetsEverythingAndCallsTheHook; Settings' Sign out button, which signs out and closes Settings, has no hosted test |
 | SignInTests | `testUnreachableServiceStillSignsIn` | 1.1 | with the service unreachable, sign-in still reaches the inbox and Settings says it keeps trying | none | **convert** | In `ios/PillarTests/Settings/SettingsViewTests.swift` (new). The sign-in is `AuthModelTests` unreachableServiceStillSignsInAndOwesTheCodeUntilItsDeadline; `RootViewTests` settingsDescribesEveryHandOffState doesn't assert the "keeps trying" wording |
 | SnoozedTests | `testCustomReturnDateRetainsTheSelectedMinuteWhenReopened` | 6.9 | a day picked in the date picker's calendar is saved, and reopening shows the same minute | sheet | **keep** | Close: the compact date picker's calendar is a popover the system presents |
-| SnoozedTests | `testDelayedGmailReplyKeepsLatestLocalScheduleThenCancellation` | 9.4 | with Gmail's answers held, a snooze, reschedule and cancel end with the last local intent once Gmail answers | none | **convert** | In `ios/PillarSyncTests/SnoozeTests.swift` |
-| SnoozedTests | `testOfflineSchedulesAreSortedRescheduledAndRestored` | 13.1 | offline, snoozed threads sort by return time then ID, reschedule and cancel back to the inbox | none | **convert** | In `ios/PillarSyncTests/SnoozeTests.swift`. Offline intent is offlineIntentSurvivesReopeningTheStoreAndIgnoresStaleGmailData; the list's order isn't |
+| SnoozedTests | `testDelayedGmailReplyKeepsLatestLocalScheduleThenCancellation` | 9.4 | with Gmail's answers held, a snooze, reschedule and cancel end with the last local intent once Gmail answers | none | **convert** | In `ios/Modules/Tests/PillarSyncTests/SnoozeTests.swift` |
+| SnoozedTests | `testOfflineSchedulesAreSortedRescheduledAndRestored` | 13.1 | offline, snoozed threads sort by return time then ID, reschedule and cancel back to the inbox | none | **convert** | In `ios/Modules/Tests/PillarSyncTests/SnoozeTests.swift`. Offline intent is offlineIntentSurvivesReopeningTheStoreAndIgnoresStaleGmailData; the list's order isn't |
 | SnoozedTests | `testSnoozePickerReportShowsPickerWhileThreadIsCovered` | 8.4 | a report taken with the snooze picker up isn't blacked out | none | **convert** | In `ios/PillarTests/Reporting/MailScreenshotTests.swift` |
 | SnoozedTests | `testSnoozedReportRedactsRows` | 11.5 | a report of the Snoozed list blacks out its rows | none | **convert** | In `ios/PillarTests/Reporting/MailScreenshotTests.swift` |
 

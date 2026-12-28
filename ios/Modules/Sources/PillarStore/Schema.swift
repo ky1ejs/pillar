@@ -21,6 +21,7 @@ enum Schema {
         static let snooze = "snooze"
         static let openedDomain = "openedDomain"
         static let iconHost = "iconHost"
+        static let companyLogo = "companyLogo"
     }
 
     /// The name of the first migration, for tests that build a database as it was before later ones.
@@ -46,6 +47,9 @@ enum Schema {
     static let recipientRanking = "recipient ranking: one row per address, with its sends"
     static let domainIcons = "domain icons: what each opened domain answered"
     static let iconHosts = "domain icons: what each host answered, for the domains below it"
+    static let companyLogos = "company logos: whether each main domain has published one"
+    static let recipientNameTableDropped = "recipient index: drop the name table the lookup no longer reads"
+    static let recipientRankingBatches = "recipient ranking: rebuilt in batches"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -428,6 +432,27 @@ enum Schema {
                 UPDATE openedDomain SET iconHost = domain WHERE iconResult = 'icon';
                 UPDATE openedDomain SET iconAskedAt = NULL, iconResult = NULL WHERE iconResult = 'noIcon';
                 """)
+        }
+
+        migrator.registerMigration(companyLogos) { db in
+            // Each main domain asked for the logo it publishes (decision 0135): when it was last asked, in milliseconds
+            // since 1970, and whether it has one the app can show. Null until that is known.
+            try db.create(table: Table.companyLogo, options: .withoutRowID) { t in
+                t.primaryKey("domain", .text).check { length($0) > 0 }
+                t.column("askedAt", .integer).notNull()
+                t.column("hasLogo", .boolean)
+            }
+        }
+
+        migrator.registerMigration(recipientNameTableDropped) { db in
+            // 0093's FTS5 index of every recipient index row's name, which nothing reads since the lookup matches
+            // names through the ranking's `recipientPersonNameIndex` (decision 0148).
+            try RecipientIndex.dropNameTable(db)
+        }
+
+        migrator.registerMigration(recipientRankingBatches) { db in
+            // How far the ranking's rebuild after launch got, so it runs in batches (decision 0148).
+            try RecipientIndex.recordRankingProgress(db)
         }
 
         return migrator

@@ -149,11 +149,14 @@ struct MissingVerdictTests {
         let store = try MailStore(url: url)
         let engine = SyncEngine(client: gmail.client(), store: store)
         try await engine.sync()
-        // The sync leaves the send-as refresh running, and it writes the store. Wait for it to end: the queue below
-        // sets no busy timeout, so it would fail with "database is locked" if the refresh were writing.
+        // The sync leaves the send-as refresh running, and it writes the store. Wait for it to end, and give the queue
+        // below a busy timeout besides: a write of the store's that is still ending would otherwise fail it with
+        // "database is locked" (PILLAR-208).
         await engine.sendAsRefreshEnded()
         #expect(try verdicts(store) == ["m1": "pass", "m2": "notPass", "m3": "unknown", "m4": "unknown", "other": "unknown"])
-        let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+        var configuration = Configuration()
+        configuration.busyMode = .timeout(30)
+        let queue = try DatabaseQueue(path: url.path(percentEncoded: false), configuration: configuration)
         try await queue.write { try $0.execute(sql: "UPDATE message SET dmarcVerdict = NULL") }
         try queue.close()
         gmail.clearCalls()

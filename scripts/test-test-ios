@@ -65,6 +65,14 @@ echo "check-ios-warnings: 1 compiler warnings in the app's code:" >&2
 exit 1
 EOF
 chmod +x "$repo/scripts/check-ios-warnings"
+# The modules' tests, which exit as $FAKE/modules says: 0 when the file is missing. scripts/test-test-modules tests the
+# real script.
+cat >"$repo/scripts/test-modules" <<'EOF'
+#!/usr/bin/env bash
+echo test-modules >>"$CALLS"
+exit "$(cat "$FAKE/modules" 2>/dev/null || echo 0)"
+EOF
+chmod +x "$repo/scripts/test-modules"
 # A stand-in for the generated API code's check; scripts/test-generate-api tests the real one.
 printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/generate-api"
 printf 'settings:\n  base:\n    IPHONEOS_DEPLOYMENT_TARGET: "18.0"\n' >"$repo/ios/project.yml"
@@ -73,7 +81,7 @@ chmod +x "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api"
 
 fake="$tmp/bin"
 mkdir -p "$fake"
-export PATH="$fake:$PATH" FAKE="$tmp/fake" CALLS="$tmp/calls"
+export PATH="$fake:$PATH" FAKE="$tmp/fake" CALLS="$tmp/calls" OUT="$tmp/out"
 unset GITHUB_ACTIONS
 # The UI tests on two clones, which is not the script's default: the script then also shuts the simulator down for
 # them and looks for clones to delete as it ends, beside sampling the host while they run, as every run does.
@@ -93,6 +101,8 @@ case "$*" in
   "simctl delete"*) echo "$*" >>"$CALLS" ;;
   # The look for clones the UI tests left, which finds none.
   "simctl --set testing list devices -j") echo "simctl --set testing list" >>"$CALLS"; echo '{"devices": {}}' ;;
+  # The app's paste grant (PILLAR-209), recorded whole so a test can pin its simulator, service and app.
+  "simctl privacy"*) echo "$*" >>"$CALLS" ;;
   "simctl bootstatus"*)
     echo "simctl bootstatus" >>"$CALLS"
     # With $FAKE/boot saying fail, the boot fails once the background Release build is under way.
@@ -114,6 +124,9 @@ EOF
 cat >"$fake/xcodebuild" <<'EOF'
 #!/usr/bin/env bash
 echo "xcodebuild $1" >>"$CALLS"
+printf '%s\n' "$*" >>"$FAKE/xcodebuild.args"
+# What Xcode writes at the end of a build that used its compilation cache.
+[[ "$*" != *COMPILATION_CACHE_ENABLE_CACHING=YES* ]] || echo "note: 48 hits / 49 cacheable tasks (98%)"
 [[ "$*" != *-skip-testing:PillarUITests* ]] || echo "xcodebuild unit tests" >>"$CALLS"
 [[ "$*" != *-only-testing:PillarUITests* ]] || echo "xcodebuild UI tests" >>"$CALLS"
 case "$(cat "$FAKE/mode")" in
@@ -136,6 +149,36 @@ case "$(cat "$FAKE/mode")" in
     echo "xcodebuild end $1" >>"$CALLS"
     exit 0 ;;
   fail) exit 65 ;;
+  progress | progress-hang)
+    # The UI tests write xcodebuild's own lines for each test, as on one simulator or, with workers, on clones: one
+    # test passes, one fails and passes its retry, and one runs longer than the quiet wait before it passes. Once the
+    # first test's line is written, the stand-in waits for test-ios to log it and records that it did, so the check
+    # knows the line came while xcodebuild still ran. progress-hang runs until stopped after that first line.
+    [[ "$*" == *-only-testing:PillarUITests* ]] || exit 0
+    started() { [ "${PILLAR_UI_TEST_WORKERS:-1}" -gt 1 ] || echo "Test Case '-[PillarUITests.$1 $2]' started (Iteration $3 of 2)."; }
+    ended() {
+      if [ "${PILLAR_UI_TEST_WORKERS:-1}" -gt 1 ]; then
+        echo "Test case '$1.$2()' $3 on 'Clone 1 of Pillar Tests - Pillar (4321)' ($4 seconds)"
+      else
+        echo "Test Case '-[PillarUITests.$1 $2]' $3 ($4 seconds)."
+      fi
+    }
+    echo "    t =     0.00s Start Test at 2026-12-27 12:00:00.000"
+    started InboxTests testArchive 1
+    ended InboxTests testArchive passed 1.250
+    for _ in $(seq 100); do grep -qF 'UI test passed: InboxTests/testArchive' "$OUT" && break; sleep 0.1; done
+    ! grep -qF 'UI test passed: InboxTests/testArchive' "$OUT" || echo "xcodebuild saw the first test logged" >>"$CALLS"
+    if [ "$(cat "$FAKE/mode")" = progress ]; then
+      started ComposeTests testFlaky 1
+      ended ComposeTests testFlaky failed 2.500
+      started ComposeTests testFlaky 2
+      ended ComposeTests testFlaky passed 2.000
+      started ComposeTests testSlow 1
+      sleep 4
+      ended ComposeTests testSlow passed 4.000
+      echo "** TEST EXECUTE SUCCEEDED **"
+      exit 0
+    fi ;;
   hang-ui) [[ "$*" == *-only-testing:PillarUITests* ]] || exit 0 ;;
   hang-unit) [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0 ;;
   fail-build|fail-unit|fail-ui)
@@ -147,6 +190,16 @@ case "$(cat "$FAKE/mode")" in
     [[ "$*" == *"$want"* ]] || exit 0
     # Fail only once the background Release build is under way, so the check sees it stopped, not unstarted.
     for _ in $(seq 100); do [ -s "$FAKE/release-child.pid" ] && break; sleep 0.1; done
+    exit 65 ;;
+  issue)
+    # The unit tests' xcodebuild, with a failed case of a test with arguments as Swift Testing prints it (PILLAR-324).
+    [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
+    echo '✔ Test aPassingOne() passed after 0.001 seconds.'
+    echo '✘ Test anExample(verdict:) recorded an issue with 1 argument verdict → .pass at ExampleTests.swift:5:9: Expectation failed: seen == 1'
+    echo '↳ Once it is found'
+    echo '↳   seen → 0'
+    echo '✘ Test anExample(verdict:) with 3 test cases failed after 1.000 seconds with 1 issue.'
+    echo '↳ /// The doc comment.'
     exit 65 ;;
 esac
 sleep 300 &
@@ -194,6 +247,9 @@ alive() {
 # The named processes' state, for a failure message.
 states() { ps -o pid=,ppid=,stat=,comm= -p "$(IFS=,; echo "$*")" 2>/dev/null | tr '\n' ';' || true; }
 
+# This run's own, if CI sets one.
+unset CI_COMPILATION_CACHE
+
 # --- a run's status -------------------------------------------------------------------------------------------
 
 start pass
@@ -209,18 +265,42 @@ grep -qxF 'check-ios-launch --build --generated FAKE-HASH' "$CALLS" \
   || fail "the launch came before the background Release build: $(cat "$CALLS")"
 [ "$(line_of 'check-ios-launch --inputs')" -lt "$(line_of generate-ios-project)" ] \
   || fail "the launch check's inputs weren't hashed before the project was generated: $(cat "$CALLS")"
+[ "$(grep -c '^simctl privacy' "$CALLS")" = 1 ] \
+  || fail "a passing run didn't grant exactly one privacy permission: $(cat "$CALLS")"
+grep -qxF 'simctl privacy SIM-UDID grant pasteboard dev.kylejs.pillar' "$CALLS" \
+  || fail "the paste grant wasn't for the run's simulator and the app alone: $(cat "$CALLS")"
+[ "$(line_of 'simctl bootstatus')" -lt "$(line_of 'simctl privacy SIM-UDID grant pasteboard dev.kylejs.pillar')" ] \
+  || fail "the paste grant came before the simulator booted: $(cat "$CALLS")"
 pass "a passing run hashes the inputs, generates, builds the Release build in the background, then launches it, exits 0 and deletes the simulator"
+
+# Xcode's compilation cache, only where CI names a folder for it, on every action alike (decision 0141).
+grep -q COMPILATION_CACHE "$FAKE/xcodebuild.args" && fail "a run with no CI_COMPILATION_CACHE used one: $(cat "$FAKE/xcodebuild.args")"
+grep -qF 'compilation cache' "$tmp/out" && fail "a run with no CI_COMPILATION_CACHE spoke of one: $(cat "$tmp/out")"
+CI_COMPILATION_CACHE="$tmp/a store" start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with a compilation cache exited $status: $(cat "$tmp/out")"
+grep -vF "COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH=$tmp/a store COMPILATION_CACHE_LIMIT_SIZE=3G" "$FAKE/xcodebuild.args" \
+  && fail "an xcodebuild action went without the compilation cache's settings (above)"
+[ "$(wc -l <"$FAKE/xcodebuild.args")" -ge 3 ] || fail "too few xcodebuild actions: $(cat "$FAKE/xcodebuild.args")"
+grep -qF 'compilation cache, build for testing: 48 hits / 49 cacheable tasks' "$tmp/out" \
+  || fail "the run didn't log how much the cache answered: $(cat "$tmp/out")"
+pass "every xcodebuild action uses the compilation cache CI names, and none does without one"
+start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a passing run exited $status: $(cat "$tmp/out")"
 
 check_call=$(grep -n '^check-ios-warnings ' "$CALLS" | tail -1)
 [ -n "$check_call" ] || fail "a passing run didn't check for warnings: $(cat "$CALLS")"
 [ "${check_call%%:*}" -gt "$(line_of 'check-ios-launch SIM-UDID')" ] \
   || fail "the warning check came before the launch: $(cat "$CALLS")"
-for arg in "--log $repo/ios/build/build-for-testing.log" "--log $repo/ios/build/LaunchCheck/build.log" \
+for arg in "--log $repo/ios/build/build-for-testing.log" "--log $repo/ios/build/modules-build.log" \
+    "--tests-log $repo/ios/build/modules-tests.log" \
+    "--log $repo/ios/build/LaunchCheck/build.log" \
     "--results $repo/ios/build/TestResults.xcresult" "--results $repo/ios/build/UITestResults.xcresult" \
     "--touched $repo/ios/build/warned-files.txt"; do
   [[ "$check_call" == *"$arg"* ]] || fail "the warning check wasn't given $arg: $check_call"
 done
-pass "a passing run checks the tests' build, the Release build and both result bundles for warnings, after the launch"
+pass "a passing run checks the tests' build, the modules', the Release build and both result bundles for warnings, after the launch"
 
 # Warnings fail a run whose tests passed, once every test and the launch have run (decision 0065).
 WARNINGS=warn start pass
@@ -304,6 +384,15 @@ grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a failing run left its simu
 grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a failing run still launched the Release build"
 pass "a failing run exits with xcodebuild's status and deletes its simulator"
 
+# xcbeautify doesn't name the test or the case of a failed test with arguments, so test-ios prints the issue itself.
+start issue
+status=0 && wait "$pid" || status=$?
+[ "$status" = 65 ] || fail "a run with a failed case exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
+[ "$(grep -E '✔|✘|↳' "$tmp/out")" = "✘ Test anExample(verdict:) recorded an issue with 1 argument verdict → .pass at ExampleTests.swift:5:9: Expectation failed: seen == 1
+↳ Once it is found
+↳   seen → 0" ] || fail "a failed case's issue wasn't printed, or more than it was: $(cat "$tmp/out")"
+pass "a failed case of a test with arguments is named, with its values, from xcodebuild's raw log"
+
 # xcbeautify holds lines back, so test-ios says itself, from xcodebuild's raw log, when the unit tests tried to collect
 # diagnostics, and how long they took.
 start diag
@@ -360,6 +449,28 @@ grep -qxF 'simctl bootstatus' "$CALLS" && fail "a run whose tests' build failed 
 grep -qxF 'xcodebuild test-without-building' "$CALLS" && fail "a run whose tests' build failed still ran tests"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose tests' build failed left its simulator"
 pass "a failed tests' build stops the background Release build, boots nothing and fails the run with its status"
+
+# The modules' tests failing while the Release build is still going: the run fails, boots nothing and stops the build.
+start pass hang
+echo 1 >"$FAKE/modules"
+status=0 && wait "$pid" || status=$?
+[ "$status" = 1 ] || fail "a run whose modules' tests failed exited $status, not 1: $(cat "$tmp/out")"
+grep -qxF 'simctl bootstatus' "$CALLS" && fail "a run whose modules' tests failed still booted the simulator"
+grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose modules' tests failed left its simulator"
+if [ -s "$FAKE/release.pid" ] && alive "$(cat "$FAKE/release.pid")"; then
+  kill -KILL "$(cat "$FAKE/release.pid")" "$(cat "$FAKE/release-child.pid")" 2>/dev/null || true
+  fail "a run whose modules' tests failed left the background Release build running"
+fi
+pass "failed tests of the modules stop the background Release build, boot nothing and fail the run"
+
+# Exit 3 is a warning in the modules' build, which the check at the end lists: every other test still runs first.
+WARNINGS=warn start pass
+echo 3 >"$FAKE/modules"
+status=0 && wait "$pid" || status=$?
+[ "$status" = 1 ] || fail "a run whose modules' build gave a warning exited $status, not 1: $(cat "$tmp/out")"
+grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" || fail "a warning in the modules' build stopped the run before the launch"
+grep -qF 'gave warnings' "$tmp/out" || fail "a warning in the modules' build wasn't named: $(cat "$tmp/out")"
+pass "a warning in the modules' build fails the run only after every test and the launch"
 
 # Unit or UI tests that fail while the Release build is still going: the run fails with their status at once, and
 # stops the build rather than wait for it.
@@ -614,6 +725,96 @@ for signal in TERM INT; do
   pass "SIG$signal during --ui-only's UI tests stops them and the host sampler, launches nothing and deletes the simulator"
 done
 
+# --- what a UI run logs while it runs -----------------------------------------------------------------------------
+
+# PATH with xcbeautify taken out: each folder on it that holds one, the stand-in's or a real one, is replaced by a
+# folder of links to everything else in it.
+path_without_xcbeautify() {
+  local dir dirs out="" n=0 entry
+  IFS=: read -r -a dirs <<<"$PATH"
+  for dir in "${dirs[@]}"; do
+    if [ -e "$dir/xcbeautify" ]; then
+      n=$((n + 1))
+      mkdir -p "$tmp/no-xcbeautify-$n"
+      for entry in "$dir"/*; do
+        [ "${entry##*/}" = xcbeautify ] || ln -sf "$entry" "$tmp/no-xcbeautify-$n/"
+      done
+      dir="$tmp/no-xcbeautify-$n"
+    fi
+    out="$out${out:+:}$dir"
+  done
+  echo "$out"
+}
+no_xcbeautify_path=$(path_without_xcbeautify)
+PATH="$no_xcbeautify_path" command -v xcbeautify >/dev/null && fail "the PATH without xcbeautify still finds one"
+
+# Each UI test that finishes is logged as it finishes, before xcodebuild ends, and a retried test twice; a test that
+# runs past the quiet wait (2 s here, 60 s in a real run) gives the still-running line, naming the test where
+# xcodebuild has said which. The lines are the same with xcbeautify and without, on one simulator and on clones.
+# progress_lines: the run's UI test lines, without the times, which differ from run to run.
+progress_lines() {
+  grep -E '^test-ios: UI test (passed|failed|skipped):' "$tmp/out" | sed -E 's/ in [0-9.]+ s \(([0-9]+) finished.*/ (\1 finished)/'
+}
+for workers in 1 2; do
+  with=""
+  for beautify in with without; do
+    if [ "$beautify" = with ]; then run_path=$PATH; else run_path=$no_xcbeautify_path; fi
+    PATH="$run_path" PILLAR_UI_TEST_WORKERS=$workers PILLAR_UI_QUIET_SECONDS=2 TEST_IOS_MODE=--ui-only start progress
+    status=0 && wait "$pid" || status=$?
+    label="on $workers simulator(s) $beautify xcbeautify"
+    [ "$status" = 0 ] || fail "a --ui-only run $label exited $status: $(cat "$tmp/out")"
+    grep -qxF 'xcodebuild saw the first test logged' "$CALLS" \
+      || fail "a UI test's line wasn't logged while xcodebuild ran, $label: $(cat "$tmp/out")"
+    got=$(progress_lines || true)
+    want="test-ios: UI test passed: InboxTests/testArchive (1 finished)
+test-ios: UI test failed: ComposeTests/testFlaky (2 finished)
+test-ios: UI test passed: ComposeTests/testFlaky (3 finished)
+test-ios: UI test passed: ComposeTests/testSlow (4 finished)"
+    [ "$got" = "$want" ] || fail "the UI test lines $label were:
+$got
+not:
+$want"
+    grep -qE '^test-ios: UI test passed: InboxTests/testArchive in 1\.250 s \(1 finished, [0-9]+ s into the UI tests; memory free [^,]+%, swap in use [^,]+ MB, load [^)]+\)$' "$tmp/out" \
+      || fail "a UI test's line $label lacks its time, the count, the time into the UI tests or the host's numbers: $(cat "$tmp/out")"
+    quiet=$(grep -E '^test-ios: UI tests: none finished for [0-9]+ s' "$tmp/out" | head -1 || true)
+    [ -n "$quiet" ] || fail "a test past the quiet wait gave no still-running line, $label: $(cat "$tmp/out")"
+    [[ "$quiet" =~ \(3\ finished,\ [0-9]+\ s\ into\ the\ UI\ tests\;\ memory\ free\ .*%,\ swap\ in\ use\ .*\ MB,\ load\ .*\)$ ]] \
+      || fail "the still-running line $label lacks the count, the time or the host's numbers: $quiet"
+    if [ "$workers" = 1 ]; then
+      [[ "$quiet" == *"; running: ComposeTests/testSlow ("* ]] || fail "the still-running line on one simulator doesn't name the test: $quiet"
+    else
+      [[ "$quiet" != *running:* ]] || fail "the still-running line on clones names a test xcodebuild didn't: $quiet"
+    fi
+    grep -qE '^test-ios: UI tests took [0-9]+ s.* \(lowest memory free ' "$tmp/out" || fail "the UI tests' summary line changed, $label: $(cat "$tmp/out")"
+    # The same lines with xcbeautify and without.
+    if [ -z "$with" ]; then with=$got; else [ "$got" = "$with" ] || fail "the UI test lines differ without xcbeautify on $workers simulator(s)"; fi
+    left=$(pgrep -f "$repo/scripts/test-ios" || true)
+    [ -z "$left" ] || fail "a finished UI run $label left part of test-ios running: $left"
+  done
+  pass "on $workers simulator(s), with xcbeautify and without, each UI test is logged as it finishes, a retried test twice, and a quiet wait gives the still-running line"
+done
+
+# Only the UI tests are logged this way: the unit tests' run and the builds keep their pipeline, and no quiet line
+# comes while they run.
+PILLAR_UI_QUIET_SECONDS=1 TEST_IOS_MODE=--no-ui start progress
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a --no-ui run in progress mode exited $status: $(cat "$tmp/out")"
+grep -qE '^test-ios: UI test' "$tmp/out" && fail "a --no-ui run logged UI test lines: $(cat "$tmp/out")"
+pass "a --no-ui run logs no UI test lines"
+
+# Cancelled during the UI tests, after a test's line was logged: the reader and the still-running ticker stop with
+# the run, as the host sampler does.
+for signal in TERM INT; do
+  PILLAR_UI_TEST_WORKERS=1 PILLAR_UI_QUIET_SECONDS=1 TEST_IOS_MODE=--ui-only start progress-hang
+  cancel_during "the UI tests, once a test was logged," "$signal" xcodebuild.pid child.pid
+  grep -qxF 'xcodebuild saw the first test logged' "$CALLS" || fail "the first test wasn't logged before SIG$signal: $(cat "$tmp/out")"
+  sleep 1.5
+  grep -qF 'stopping the test run' "$tmp/out" || fail "SIG$signal didn't stop the test run: $(cat "$tmp/out")"
+  after=$(sed -n '/stopping the test run/,$p' "$tmp/out" | grep -c 'UI tests: none finished' || true)
+  [ "$after" = 0 ] || fail "the still-running line went on after SIG$signal: $(cat "$tmp/out")"
+  pass "SIG$signal during the UI tests stops the reader of their lines and the still-running ticker with the run"
+done
+
 # --- no regeneration during the tests -----------------------------------------------------------------------------
 
 # With the real check-ios-launch for --inputs and --build. XcodeGen deletes and rewrites the project, and a test
@@ -622,7 +823,7 @@ done
 race="$tmp/race"
 mkdir -p "$race/scripts" "$race/ios"
 cp "$repo/scripts/test-ios" "$repo/scripts/generate-ios-project" "$repo/scripts/generate-api" \
-  "$repo/scripts/check-ios-warnings" "$race/scripts/"
+  "$repo/scripts/check-ios-warnings" "$repo/scripts/test-modules" "$race/scripts/"
 cp "$ROOT/scripts/check-ios-launch" "$race/scripts/check-ios-launch.real"
 cat >"$race/scripts/check-ios-launch" <<'EOF'
 #!/usr/bin/env bash
