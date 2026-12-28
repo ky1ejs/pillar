@@ -21,8 +21,15 @@ public struct ThreadFetcher: Sendable {
     private let store: MailStore
     private let attempts: Int
 
-    /// - Parameter attempts: how many times a fetch asks Gmail while the store keeps changing under it.
-    public init(client: GmailClient, store: MailStore, attempts: Int = 3) {
+    private let onVerifiedMail: (@Sendable () -> Void)?
+
+    /// - Parameters:
+    ///   - attempts: how many times a fetch asks Gmail while the store keeps changing under it.
+    ///   - onVerifiedMail: told when `fetchMissingVerdicts` has stored a verdict, as `SyncEngine`'s is.
+    public init(
+        client: GmailClient, store: MailStore, attempts: Int = 3, onVerifiedMail: (@Sendable () -> Void)? = nil
+    ) {
+        self.onVerifiedMail = onVerifiedMail
         self.client = client
         self.store = store
         self.attempts = max(1, attempts)
@@ -63,11 +70,14 @@ public struct ThreadFetcher: Sendable {
     /// unknown, so each is asked for once. A message Gmail no longer has is passed over; any other failure throws,
     /// leaving that message and those after it to the next open.
     public func fetchMissingVerdicts(threadID: String) async throws {
+        var hasStored = false
+        defer { if hasStored { onVerifiedMail?() } }
         for message in try store.messagesWithoutVerdict(inThread: threadID) {
             do {
                 let headers = try await client.authenticationResults(messageID: message.id)
                 try store.storeVerdict(
                     AuthenticationResults.dmarcVerdict(headers: headers, from: message.from), messageID: message.id)
+                hasStored = true
             } catch GmailError.notFound {
                 continue
             }

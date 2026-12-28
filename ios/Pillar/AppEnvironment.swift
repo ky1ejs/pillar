@@ -204,10 +204,6 @@ enum AppEnvironment {
         // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system
         // empties the temporary one.
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
-        // The sync fetches inbox mail's inline images ahead into the same cache the thread view reads, so a message
-        // opened while its image is on the way joins that fetch (decision 0071).
-        let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID,
-                                snoozeService: snoozeService)
         let imagesFolder = attachmentsFolder?.deletingLastPathComponent().appending(path: "RemoteImages")
             ?? (try? RemoteImageCache.defaultFolder())
         let iconsFolder = imagesFolder?.deletingLastPathComponent()
@@ -217,12 +213,19 @@ enum AppEnvironment {
                 DomainIcons(store: store, fetcher: fetcher, logoRecords: logoRecords, folder: $0, isOnline: isOnline)
             }
         }
+        // Verified mail in the inbox has its company looked up, whichever of the two learns that it is verified
+        // (decision 0157). Neither waits for that.
+        let onVerifiedMail: @Sendable () -> Void = { Task { @MainActor in icons?.inboxChanged() } }
+        // The sync fetches inbox mail's inline images ahead into the same cache the thread view reads, so a message
+        // opened while its image is on the way joins that fetch (decision 0071).
+        let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID,
+                                snoozeService: snoozeService, onVerifiedMail: onVerifiedMail)
         return MailModel(
             store: store, syncer: syncer,
             attachments: attachments,
             sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draftURL),
             gmailSearch: GmailThreadSearch(client: client, store: store),
-            threadFetcher: ThreadFetcher(client: client, store: store),
+            threadFetcher: ThreadFetcher(client: client, store: store, onVerifiedMail: onVerifiedMail),
             remoteImageCache: imagesFolder.map { RemoteImageCache(folder: $0) }, contacts: contacts,
             domainIcons: icons)
     }
