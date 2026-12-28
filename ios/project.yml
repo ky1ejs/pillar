@@ -34,6 +34,7 @@ settings:
     SDKROOT: iphoneos
     # The deployment target. options.deploymentTarget would have no effect with presets off.
     IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+    MACOSX_DEPLOYMENT_TARGET: "27.0"
     TARGETED_DEVICE_FAMILY: "1"
     PRODUCT_NAME: $(TARGET_NAME)
     SWIFT_VERSION: "6.0"
@@ -178,6 +179,63 @@ targets:
         TEST_TARGET_NAME: Pillar
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"]
 
+  # The Mac app (decision 0125). It shares the iPhone app's bundle ID, App Store Connect record and OAuth client (decision
+  # 0127), and shares code only through ios/Modules: nothing here reads ios/Pillar, so a change there doesn't select it
+  # in CI (scripts/ci-changed).
+  PillarMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: PillarMac
+    dependencies:
+      - package: Modules
+        product: PillarStore
+      # For PillarStore. Embedded here, as in the iPhone app and for the same reason (decision 0140).
+      - package: GRDB
+        product: GRDB-dynamic
+        embed: true
+    settings:
+      base:
+        SDKROOT: macosx
+        # The bundle ID, in a setting of its own so that scripts/test-mac can build the app under another one: a sandboxed
+        # app's container, with its defaults, goes by the bundle ID, and the installed Pillar owns this one's.
+        PILLAR_MAC_BUNDLE_ID: dev.kylejs.pillar
+        PRODUCT_BUNDLE_IDENTIFIER: $(PILLAR_MAC_BUNDLE_ID)
+        PRODUCT_NAME: Pillar
+        # Not Pillar, the iPhone app's module: scripts/dead-code reads both apps in one scan, and tells their
+        # declarations apart by the module's name.
+        PRODUCT_MODULE_NAME: PillarMac
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_PREVIEWS: YES
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        # App Sandbox and outgoing network, nothing else (decision 0125). TestFlight requires the sandbox.
+        CODE_SIGN_ENTITLEMENTS: PillarMac/PillarMac.entitlements
+        # Ad hoc, so a build needs no identity. The hardened runtime loads only libraries signed by the app's own team, and
+        # an ad hoc signature has none, so an ad hoc build that keeps it can't load GRDB: scripts/test-mac turns it off.
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: YES
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
+        INFOPLIST_KEY_CFBundleDisplayName: Pillar
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+
+  # Hosted in the Mac app, as PillarTests is in the iPhone's. The Mac app has no UI test target (decision 0125).
+  PillarMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: PillarMacTests
+    dependencies:
+      - target: PillarMac
+    settings:
+      base:
+        SDKROOT: macosx
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.mac-tests
+        CODE_SIGN_IDENTITY: "-"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pillar.app/Contents/MacOS/Pillar"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks", "@loader_path/../Frameworks"]
+
 schemes:
   Pillar:
     build:
@@ -193,5 +251,19 @@ schemes:
       targets:
         - name: PillarTests
         - name: PillarUITests
+    archive:
+      config: Release
+  PillarMac:
+    build:
+      targets:
+        PillarMac: all
+        PillarMacTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets:
+        - name: PillarMacTests
     archive:
       config: Release
