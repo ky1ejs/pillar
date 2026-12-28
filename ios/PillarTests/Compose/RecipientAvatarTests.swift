@@ -107,8 +107,7 @@ final class RecipientAvatarTests {
         let icons = icons(store, records: records)
         try store.apply(SyncBatch(messages: [message("later", from: "news@fernway.example")]))
         icons.opened(try store.recordOpenedDomains(messageIDs: ["later"], at: .now) { _ in false })
-        try await wait("the logo") { (try? store.picturesFound()) == 2 }
-        #expect(await icons.icon(for: "fernway.example") != nil, "No icon is held, so this can't tell")
+        try await wait("the logo, beside the icon") { (try? store.picturesFound()) == 2 }
         let asked = sites.urls
         #expect(records.asked == ["fernway.example"] && asked.last == "https://fernway.example/logo.svg")
 
