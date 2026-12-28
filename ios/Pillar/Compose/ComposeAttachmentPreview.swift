@@ -99,9 +99,10 @@ struct ComposeAttachmentThumbnail: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(Theme.surface)
             if let thumbnail {
+                // Square already (`thumbnail(of:side:)`), so it fills the square without spilling past it: a filled
+                // wide image was wider than the square, and so was the preview's frame for VoiceOver (PILLAR-211).
                 Image(decorative: thumbnail, scale: displayScale)
                     .resizable()
-                    .scaledToFill()
             } else {
                 Image(systemName: systemImage)
                     .font(.title3)
@@ -116,23 +117,37 @@ struct ComposeAttachmentThumbnail: View {
                 thumbnail = nil
                 return
             }
-            thumbnail = await Self.thumbnail(of: file, maxPixelSize: Int((side * displayScale).rounded(.up)))
+            thumbnail = await Self.thumbnail(of: file, side: Int((side * displayScale).rounded(.up)))
         }
     }
 
-    /// A thumbnail of the image in `file`, no larger than `maxPixelSize` on its longer side, made off the main thread
-    /// by ImageIO straight from the file, so the full image is never decoded. Nil when the file can't be read as one.
-    nonisolated static func thumbnail(of file: URL, maxPixelSize: Int) async -> CGImage? {
+    /// A square thumbnail of the image in `file`, `side` pixels a side or the image's shorter side if that is less:
+    /// the middle of the image, as a filled square shows it. Made off the main thread by ImageIO straight from the
+    /// file, so the full image is never decoded, at a size whose shorter side is `side`. Nil when the file can't be
+    /// read as an image.
+    nonisolated static func thumbnail(of file: URL, side: Int) async -> CGImage? {
         await Task.detached(priority: .userInitiated) {
             dispatchPrecondition(condition: .notOnQueue(.main))
             guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+            let side = max(side, 1)
+            // The longer side that makes the shorter one `side`, at most 16 times it, for a very long image.
+            var longer = side
+            if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+               let width = properties[kCGImagePropertyPixelWidth] as? Int,
+               let height = properties[kCGImagePropertyPixelHeight] as? Int, min(width, height) > 0 {
+                let ratio = Double(max(width, height)) / Double(min(width, height))
+                longer = min(Int((Double(side) * ratio).rounded(.up)), side * 16)
+            }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: max(maxPixelSize, 1),
+                kCGImageSourceThumbnailMaxPixelSize: longer,
             ]
-            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            let square = min(image.width, image.height, side)
+            return image.cropping(to: CGRect(
+                x: (image.width - square) / 2, y: (image.height - square) / 2, width: square, height: square))
         }.value
     }
 }
