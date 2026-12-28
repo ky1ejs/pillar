@@ -3,7 +3,7 @@ import PillarStore
 import PillarSync
 import Synchronization
 import Testing
-@testable import Pillar
+@testable import MailFeature
 
 /// A thread fetch a test scripts: each call is counted, then fails with the next queued error or, with none queued,
 /// stores Gmail's copy of the thread (`copy`) in one `MailStore.apply`, as `ThreadFetcher` does. A queued

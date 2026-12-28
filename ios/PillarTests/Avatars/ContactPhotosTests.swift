@@ -1,3 +1,4 @@
+import MailFeature
 import PillarAuth
 import PillarAvatars
 import PillarContacts
@@ -88,7 +89,7 @@ struct ContactPhotosTests {
     /// A thread's messages from the three of them: one photo, two initials.
     @Test func aThreadShowsThePhotoOnlyOfAContactWithOne() async throws {
         let photos = try await lookedUp(FakeContacts(access: .allowed))
-        let model = ThreadModel(threadID: "t", store: try MailStore.inMemory(), attachments: FakeAttachmentCache())
+        let model = openThread("t", in: try MailStore.inMemory())
         let thread = try pixels(of: VStack(alignment: .leading) {
             ForEach([Self.ada, Self.bruno, Self.sam], id: \.address) { sender in
                 MessageView(
