@@ -109,6 +109,7 @@ In `PillarTests` the suites' own times add up to the bundle's wall time (307.6 s
 | `test-ios --no-ui`, cold cache | GitHub | 2280 s (38 min), ran to the end, two tests failed on a wait too short for 3 cores (since fixed) | seconds | run 52197472427, job 161411284204 (#235) |
 | `test-ios --no-ui`, cold cache | GitHub | **1973 s (32.9 min), passed** | seconds | run 52227555862, job 161507666852 (#235) |
 | `test-ios --no-ui`, warm cache | GitHub | 1481 s (24.7 min), **failed**: one unit test went over its suite's 60 s limit while the runner swapped (`theFirstUsableImageEndsTheAsking()`, its decode held in the app's code); a pass would have taken about 1570 s (26 min) | seconds | run 52258392693, job 161606071367 (#235), restoring run 4's cache |
+| `test-ios --no-ui`, warm cache, second try | GitHub | <!-- run 6 --> run 6, the last of the six on #235: its time and how it ended go here once it has run | | (#235) |
 | `dead-code-ios`, today | GitHub | median 386 s (6.4 min), 339 to 497 s, 16 jobs | median 3 s, at most 13 s | jobs created 2026-12-27 15:48 to 20:31 |
 | `dead-code-ios`, until #188 | Studio | median 136 s, 109 to 173 s, 12 jobs | median 4108 s | jobs created 2026-12-27 15:48 to 20:31 from runs whose `ci.yml` was from before #188 merged (18:46:31) |
 | `test-ios` with the UI tests, 2026-12-26 | Studio | median 1674 s (27.9 min), 69 jobs | median 766 s | jobs created on 2026-12-26 |
