@@ -26,14 +26,15 @@ func capture(
 }
 
 /// `capture`'s image of `view`, without attaching or saving it. `windowSpace` stands in for the colour space of another
-/// display.
+/// display. `scale` is how many pixels the image and the window have to a point.
 @MainActor
 func draw(
-    _ view: some View, size: CGSize, appearance: NSAppearance.Name, windowSpace: NSColorSpace? = nil
+    _ view: some View, size: CGSize, appearance: NSAppearance.Name, windowSpace: NSColorSpace? = nil, scale: CGFloat = 2
 ) throws -> NSBitmapImageRep {
     let host = NSHostingView(rootView: view)
     host.frame = CGRect(origin: .zero, size: size)
     let window = CaptureWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.scale = scale
     window.isReleasedWhenClosed = false
     window.appearance = NSAppearance(named: appearance)
     if let windowSpace { window.colorSpace = windowSpace }
@@ -44,7 +45,7 @@ func draw(
     // Not bitmapImageRepForCachingDisplay: its bitmap has the window's colour space and scale, which are the display's.
     let bitmap = try #require(NSBitmapImageRep(
         bitmapDataPlanes: nil,
-        pixelsWide: Int(size.width * CaptureWindow.scale), pixelsHigh: Int(size.height * CaptureWindow.scale),
+        pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
         colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0
     ))
@@ -54,10 +55,10 @@ func draw(
     return image
 }
 
-/// A window at a fixed scale. SwiftUI lays out and draws text and images at its window's scale, which is otherwise that
+/// A window at the scale it is given. SwiftUI lays out and draws text and images at its window's scale, which is otherwise that
 /// of the display.
 private final class CaptureWindow: NSWindow {
-    static let scale: CGFloat = 2
+    var scale: CGFloat = 2
 
-    override var backingScaleFactor: CGFloat { Self.scale }
+    override var backingScaleFactor: CGFloat { scale }
 }
