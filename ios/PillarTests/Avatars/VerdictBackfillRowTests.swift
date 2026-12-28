@@ -77,8 +77,10 @@ extension MailModelTests {
                 headers: MessageHeaders(subject: "", from: EmailAddress(address: "news@gazette.example.com")),
                 dmarcVerdict: .pass)]))
             app.icons.opened(try store.recordOpenedDomains(messageIDs: ["opened"], at: .now) { _ in false })
+            // Until a deadline, not for 500 tries of 10 ms, which a loaded 3-core runner can end before the walk does.
             var icon: UIImage?
-            for _ in 0..<500 where icon == nil {
+            let deadline = ContinuousClock.now + .seconds(30)
+            while icon == nil, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
                 icon = await app.icons.icon(for: "gazette.example.com")
             }
