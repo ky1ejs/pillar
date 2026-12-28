@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios, scripts/test-modules,
 # scripts/check-ios-launch, scripts/check-ios-warnings, scripts/ci-changed, scripts/ci-targets, scripts/ci-ui-tests,
-# scripts/ci-tested,
+# scripts/ci-tested, scripts/testflight-decide,
 # .github/scripts/label-pr, scripts/dead-code,
 # the stale check of the app's generated API code in scripts/generate-api, the expiry logic of the signing lanes in
 # ios/fastlane, the Git LFS check and the README screenshots check. It also checks the order of two fixes in scripts/test-ios. Four parts run only where a tool is installed:
 # - scripts/test-dead-code needs Go, and prints "skipped" where Go is not on PATH. CI's dead-code-service job also
 #   runs it, with Go set up, whenever a change touches it.
-# - Five checks need jq: scripts/test-test-ios, scripts/test-check-ios-warnings, scripts/test-ci-tested, that
-#   ios/Package.resolved pins each exact package version in ios/project.yml and ios/Modules/Package.swift, and that scripts/test-ios rejects an
-#   unknown argument (--bogus). Where jq is missing, the script prints one "skipped:" line naming all five and still
-#   exits 0. With CI set (GitHub Actions sets CI=true), a missing jq fails the run at the start instead, since no
-#   other CI job runs these five.
+# - Six checks need jq: scripts/test-test-ios, scripts/test-check-ios-warnings, scripts/test-ci-tested,
+#   scripts/test-testflight-decide, that ios/Package.resolved pins each exact package version in ios/project.yml and
+#   ios/Modules/Package.swift, and that scripts/test-ios rejects an unknown argument (--bogus). Where jq is missing, the
+#   script prints one "skipped:" line naming all six and still exits 0. With CI set (GitHub Actions sets CI=true), a
+#   missing jq fails the run at the start instead, since no other CI job runs these six.
 # The LFS check also runs as its own git-lfs job (decision 0037). It still runs here too, until the main ruleset
 # requires git-lfs, so an LFS failure keeps blocking merges meanwhile. CI's test-scripts job runs this script; run it
 # locally the same way.
@@ -29,6 +29,7 @@ if command -v jq >/dev/null; then
   scripts/test-test-ios
   scripts/test-check-ios-warnings
   scripts/test-ci-tested
+  scripts/test-testflight-decide
 fi
 scripts/test-test-modules
 scripts/test-check-ios-launch
@@ -78,7 +79,7 @@ if command -v jq >/dev/null; then
   if scripts/test-ios --no-ui --ui-only 2>/dev/null; then echo "test-ios accepted --no-ui and --ui-only together" >&2; exit 1; fi
   echo "ok: test-ios rejects --no-ui and --ui-only together"
 else
-  echo "skipped: scripts/test-test-ios, scripts/test-check-ios-warnings, scripts/test-ci-tested, the ios/Package.resolved pin check and the scripts/test-ios argument check (no jq on PATH)"
+  echo "skipped: scripts/test-test-ios, scripts/test-check-ios-warnings, scripts/test-ci-tested, scripts/test-testflight-decide, the ios/Package.resolved pin check and the scripts/test-ios argument check (no jq on PATH)"
 fi
 
 # Two things in scripts/test-ios that only show on a machine where it hasn't run before, or has. Both were bugs the

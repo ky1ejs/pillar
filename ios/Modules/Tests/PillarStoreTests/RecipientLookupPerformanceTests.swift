@@ -101,19 +101,27 @@ extension InboxPerformanceTests {
                 #expect(found.count == Self.rows)
             }
             // How long ranking a store's rows from scratch takes, as the fill after launch does once for a store
-            // indexed before the ranking (`RecipientIndex.rebuildRankingIfOwed`); the answers stay the same.
+            // indexed before the ranking (`RecipientIndex.rebuildNextRankingBatch`), in all and in its longest
+            // batch, which is how long it holds the writer at once; the answers stay the same.
             let pool = try DatabasePool(path: url.path(percentEncoded: false))
-            let rebuild = try pool.write { db in
-                try db.execute(sql: "INSERT INTO \(RecipientIndex.rankingFillTable) (id) VALUES (1)")
+            try pool.write { db in try db.execute(sql: "INSERT INTO \(RecipientIndex.rankingFillTable) (id) VALUES (1)") }
+            var batches: [Duration] = []
+            while true {
                 let started = clock.now
-                try RecipientIndex.rebuildRankingIfOwed(db)
-                return clock.now - started
+                let done = try pool.write { db in
+                    try RecipientIndex.rebuildNextRankingBatch(limit: MailStore.recipientRankingBatchSize, db)
+                }
+                batches.append(clock.now - started)
+                if done { break }
             }
             try pool.close()
+            let rebuild = batches.reduce(.zero, +)
+            let longest = try #require(batches.max())
             #expect(try store.reader.read { try RecipientLookup.suggestions(matching: "m", limit: Self.rows, $0) }
                 .map(\.address)
                 == Array(expected.matching("m").prefix(Self.rows)))
-            lines.append("ranking every row afresh \(ms(rebuild))")
+            lines.append("ranking every row afresh \(ms(rebuild)) in \(batches.count) batches of "
+                + "\(MailStore.recipientRankingBatchSize) rows, the longest \(ms(longest))")
             let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? "not a simulator"
             let timing = "PillarStore recipient lookup on \(device), \(messages.count) messages, "
                 + "\(expected.addressCount) distinct addresses, first \(Self.rows) rows: "

@@ -7,8 +7,10 @@
 #
 # BASE and HEAD are the commit before the push and the pushed commit, in the git repository of the current directory.
 #
-# The TestFlight workflow runs the whole UI suite on each push to main that its push trigger's `paths` start it for
-# (decision 0139), so ci.yml need not run it a second time. It prints false when either holds:
+# The TestFlight workflow runs the whole UI suite on a push to main that its push trigger's `paths` start it for
+# (decision 0139) only when its `decide` job releases that push; a held push gets its UI run with the next release, and
+# no workflow runs the suite for it at once (decision 0146). So ci.yml doesn't run it for such a push either. It prints
+# false when either holds:
 # - scripts/ci-changed doesn't select the ios target: ui-tests has nothing to test, as for test-ios;
 # - the push adds or changes a file that matches one of the push trigger's paths in HEAD's
 #   .github/workflows/testflight.yml, the copy GitHub reads for this push. The paths are read from that file each time,
