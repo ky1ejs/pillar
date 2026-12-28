@@ -63,8 +63,8 @@ expect() {
   pass "$name prints $want"
 }
 
-NONE="service=false ios=false"
-ALL="service=true ios=true"
+NONE="service=false ios=false mac=false"
+ALL="service=true ios=true mac=true"
 
 # Pull request #220's case: a docs-only branch, cut before main gained an app change. GitHub's merge commit has main's
 # new head as its first parent, and the pull request's base SHA in the event can still be the old one.
@@ -80,8 +80,10 @@ expect "a docs-only pull request behind main, with an empty BEFORE" "$NONE" pull
 expect "a docs-only pull request behind main, with the earlier head as BEFORE" "$NONE" pull_request "$merge" "$BASE"
 
 # The pull request's own changes still count.
-expect "a service pull request behind main" "service=true ios=false" pull_request "$(pr_merge "$main" "$(branch service/main.go)")"
-expect "an app pull request behind main" "service=false ios=true" pull_request "$(pr_merge "$main" "$(branch ios/New.swift)")"
+expect "a service pull request behind main" "service=true ios=false mac=false" pull_request "$(pr_merge "$main" "$(branch service/main.go)")"
+expect "an app pull request behind main" "service=false ios=true mac=false" pull_request "$(pr_merge "$main" "$(branch ios/New.swift)")"
+mkdir -p ios/PillarMac
+expect "a Mac app pull request behind main" "service=false ios=false mac=true" pull_request "$(pr_merge "$main" "$(branch ios/PillarMac/New.swift)")"
 expect "a docs-only pull request level with main" "$NONE" pull_request "$(pr_merge "$BASE" "$(branch README.md)")"
 
 # A pull request that changes the scripts that decide selects every target, whatever its copies say.
@@ -105,7 +107,7 @@ git -C "$tmp/shallow" fetch -q --depth 1 origin refs/pull/1/merge
 # A push is compared with the commit before it, as before.
 pushed=$(pr_merge "$main" "$docs")
 expect "a push of a docs-only merge" "$NONE" push "$pushed" "$main"
-expect "a push of an app change" "service=false ios=true" push "$main" "$BASE"
+expect "a push of an app change" "service=false ios=true mac=false" push "$main" "$BASE"
 expect "a push that changes scripts/ci-changed" "$ALL" push "$main_ci" "$BASE"
 expect "a push from a base of all zeros" "$ALL" push "$pushed" 0000000000000000000000000000000000000000
 expect "a push with no base" "$ALL" push "$pushed" ""

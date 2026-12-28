@@ -1,5 +1,5 @@
-# XcodeGen spec for the Pillar app. The .xcodeproj is generated from this file and never committed:
-# scripts/test-ios generates it, or run `xcodegen generate` in this folder.
+# XcodeGen spec for the Pillar apps, iPhone and Mac. The .xcodeproj is generated from this file and never committed:
+# scripts/test-ios and scripts/test-mac generate it, or run `xcodegen generate` in this folder.
 #
 # XcodeGen's setting presets are off (settingPresets: none) and every build setting the project needs is set
 # below, so the generated project doesn't depend on which XcodeGen build makes it. Some packagings of XcodeGen

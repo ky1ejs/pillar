@@ -148,6 +148,19 @@ run --tests-log "$tmp/tests.log"
 grep -qF '2 runtime warnings' "$tmp/out" || fail "a line without a category and one without a subsystem didn't count: $(cat "$tmp/out")"
 pass "other subsystems' log lines aren't runtime issues, and a line that leaves out its category or its subsystem counts"
 
+# Decision 0140 allows one report in the modules' tests only: in the Mac app's own tests it counts.
+echo "Thread Performance Checker: Thread running at User-initiated quality-of-service class waiting on a thread without a QoS class specified (base priority 0). Investigate ways to avoid priority inversions" >"$tmp/allowed.log"
+run --tests-log "$tmp/allowed.log"
+[ "$status" = 0 ] || fail "the report decision 0140 allows in the modules' tests exited $status: $(cat "$tmp/out")"
+run --tests-log "$tmp/allowed.log" --app-tests-log "$tmp/allowed.log"
+[ "$status" = 1 ] || fail "that report in the Mac app's tests exited $status, not 1: $(cat "$tmp/out")"
+grep -qF '1 runtime warnings' "$tmp/out" || fail "that report in the Mac app's tests wasn't counted once: $(cat "$tmp/out")"
+run --app-tests-log "$tmp/tests.log"
+grep -qF '2 runtime warnings' "$tmp/out" || fail "the Mac app's tests' log wasn't read as the modules' is: $(cat "$tmp/out")"
+run --app-tests-log "$tmp/missing.log"
+grep -qF "no tests' output at" "$tmp/out" || fail "a missing log of the Mac app's tests wasn't named: $(cat "$tmp/out")"
+pass "the Mac app's tests' log is read the same way, without decision 0140's exception"
+
 run --bogus
 [ "$status" = 2 ] || fail "an unknown argument exited $status, not 2"
 run --log

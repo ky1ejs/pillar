@@ -3,8 +3,8 @@
 # run of the merged pull request passed it on the very tree the push has, and names none in every other case (main had
 # moved on, the job didn't pass, a squash merge, a merge that changes the build cache's key, GitHub not answering), so
 # that a job is never skipped on a tree it didn't pass on. A merge that changes a job's own definition in ci.yml (its
-# steps, its cache, its runner, ci.yml's top-level settings, and for test-ios mac-runner.yml), or test-ios passed off
-# the Studio, runs that job. A merge that changes only CI's other files, its other jobs, workflows and scripts, is
+# steps, its cache, its runner, ci.yml's top-level settings, and for test-ios and test-mac mac-runner.yml), or either of
+# those two passed off the Studio, runs that job. A merge that changes only CI's other files, its other jobs, workflows and scripts, is
 # skipped like any other (decision 0147).
 #
 # Needs bash, git and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
@@ -81,6 +81,12 @@ jobs:
             !ios/build/DerivedData/Logs
       - name: Build and test
         run: scripts/test-ios --no-ui
+  test-mac:
+    needs: [ changes, runner ]
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    steps:
+      - name: Build and test the Mac app
+        run: scripts/test-mac
   # The dead code check.
   dead-code-ios:
     runs-on: xcode-27
@@ -156,7 +162,7 @@ runs() {
   echo "{\"workflow_runs\": [$list]}" >"$FAKE/runs.json"
 }
 # jobs RUN NAME=CONCLUSION[@LABEL]...: a run's jobs, as their last attempt ended, and the runner label each ran on:
-# by default pillar-mac, the Studio's, for test-ios and xcode-27 for the rest. LABEL "none" gives no labels.
+# by default pillar-mac, the Studio's, for test-ios and test-mac, and xcode-27 for the rest. LABEL "none" gives no labels.
 jobs() {
   local run=$1 list="" pair name rest conclusion label labels
   shift
@@ -165,7 +171,7 @@ jobs() {
     rest=${pair#*=}
     conclusion=${rest%%@*}
     label=xcode-27
-    [ "$name" != test-ios ] || label=pillar-mac
+    case "$name" in test-ios | test-mac) label=pillar-mac ;; esac
     case "$rest" in *@*) label=${rest#*@} ;; esac
     labels="[\"$label\"]"
     [ "$label" != none ] || labels="[]"
@@ -199,6 +205,16 @@ expect "both jobs passed on this tree" "test-ios dead-code-ios" "$B0" "$MERGED1"
 asked "head_sha=$HEAD1" || fail "it didn't ask for the runs of the pull request's head: $(cat "$CALLS")"
 asked "event=pull_request" || fail "it didn't ask for pull request runs only: $(cat "$CALLS")"
 pass "it asks GitHub for the pull request runs of the merged head commit"
+
+# test-mac is judged on its own, as the other two are (decision 0151).
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=skipped test-mac=success dead-code-ios=success
+expect "test-mac passed, and test-ios wasn't selected" "test-mac dead-code-ios" "$B0" "$MERGED1"
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success test-mac=failure dead-code-ios=success
+expect "test-mac failed in the pull request's run" "test-ios dead-code-ios" "$B0" "$MERGED1"
 
 for state in failure cancelled skipped timed_out null; do
   fresh
@@ -308,6 +324,22 @@ expect_merge "a merge that adds a step to dead-code-ios with an if on the ref" "
     "      - name: Main only\n        if: github.ref == 'refs/heads/main'\n        run: scripts/dead-code ios --strict\n      - name: Check for dead code")"
 expect_merge "a merge that changes dead-code-ios's runner" "test-ios" \
   "$(edit_on "$APP" .github/workflows/ci.yml 'runs-on: xcode-27' 'runs-on: macos-latest')"
+# test-mac's own lines, and where it runs, which is where test-ios does.
+expect_mac() {
+  local name=$1 want=$2 tested merged
+  tested=$(merge_into "$B0" "$3")
+  merged=$(merge_into "$B0" "$3")
+  fresh
+  runs "106:$tested"
+  jobs 106 test-ios=success test-mac=success dead-code-ios=success
+  expect "$name" "$want" "$B0" "$merged"
+}
+expect_mac "a merge that changes a step of test-mac" "test-ios dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'run: scripts/test-mac' 'run: scripts/test-mac --verbose')"
+expect_mac "a merge that changes a step of test-ios, with test-mac passed" "test-mac dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'run: scripts/test-ios --no-ui' 'run: scripts/test-ios --no-ui --verbose')"
+expect_mac "a merge that changes mac-runner.yml, with test-mac passed" "dead-code-ios" \
+  "$(commit_on "$B0" .github/workflows/mac-runner.yml)"
 # Layouts job_lines can't split by job: an anchor, which another job's alias would read, and a quoted job key.
 expect_merge "a merge that adds an anchor to ci.yml's changes job" "" \
   "$(edit_on "$APP" .github/workflows/ci.yml '      - name: Work out the targets' '      - &targets\n        name: Work out the targets')"
@@ -358,6 +390,10 @@ fresh
 runs "101:$TESTED1"
 jobs 101 test-ios=success@none dead-code-ios=success
 expect "test-ios passed on no runner GitHub names" "dead-code-ios" "$B0" "$MERGED1"
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success test-mac=success@xcode-27 dead-code-ios=success
+expect "test-mac passed on GitHub's runner, not the Studio" "test-ios dead-code-ios" "$B0" "$MERGED1"
 
 # A squash merge is one commit with one parent: nothing says which pull request it was.
 SQUASHED=$(commit_on "$B0" ios/App.swift)
