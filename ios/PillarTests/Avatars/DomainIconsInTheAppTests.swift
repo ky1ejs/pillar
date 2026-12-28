@@ -67,11 +67,12 @@ final class DomainIconsInTheAppTests {
     @Test(arguments: Source.allCases)
     func signOutRemovesThePictureAndTheAnswer(source: Source) async throws {
         let store = try MailStore.inMemory()
-        let urls = switch source {
+        let paths = switch source {
         case .icon: ["/apple-touch-icon.png"]
         case .logo: ["/logo.svg"]
         case .homePage: ["/apple-touch-icon.png", "/favicon.ico", "/", "/named.png"]
-        }.map { "https://example.com" + $0 }
+        }
+        let urls = paths.map { "https://example.com" + $0 }
         let color = source == .logo ? TestLogo.color : TestIcon.color
         let sites = source != .homePage ? sites : RecordingSites { url in
             switch url.path() {
