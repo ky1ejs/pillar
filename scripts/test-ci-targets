@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Tests scripts/ci-targets on throwaway git repositories: that a pull request's merge commit is compared with its first
+# parent, so a commit main gained after the branch was cut selects no target for it (decision 0144); that a push is
+# compared with the commit before it; and that a base it can't read, or a change to the scripts that decide, selects
+# every target.
+#
+# Needs bash and git. scripts/test-scripts runs it. Exits 1 on the first failed check.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+CI_TARGETS="$ROOT/scripts/ci-targets"
+CI_CHANGED="$ROOT/scripts/ci-changed"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# Ignore the machine's git config (signing, hooks, default branch), and commit as a made-up person.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+
+repo="$tmp/repo"
+git init -q -b main "$repo"
+cd "$repo"
+mkdir -p docs service ios scripts
+for f in README.md docs/approvals.md service/main.go ios/App.swift scripts/ci-changed scripts/ci-targets; do
+  echo one >"$f"
+done
+git add -A && git commit -q -m base
+BASE=$(git rev-parse HEAD)
+
+# branch FILE...: a branch cut from BASE that changes these files; prints its head.
+branch() {
+  git checkout -q -B branch "$BASE"
+  for f in "$@"; do echo two >>"$f"; done
+  git add -A && git commit -q -m branch
+  git rev-parse HEAD
+}
+
+# main_moves FILE...: main gains a commit that changes these files after BASE; prints main's new head.
+main_moves() {
+  git checkout -q -B main "$BASE"
+  for f in "$@"; do echo main >>"$f"; done
+  git add -A && git commit -q -m "main moves on"
+  git rev-parse HEAD
+}
+
+# pr_merge MAIN HEAD: the commit GitHub tests for a pull request, HEAD merged into MAIN as it stands; prints it.
+pr_merge() {
+  git checkout -q --detach "$1"
+  git merge -q --no-ff -m "Merge $2 into $1" "$2"
+  git rev-parse HEAD
+}
+
+# expect NAME WANT ARGS...: ci-targets ARGS prints exactly WANT (its lines joined by spaces).
+expect() {
+  local name=$1 want=$2 got
+  shift 2
+  got=$("$CI_TARGETS" "$@" 2>"$tmp/err" | tr '\n' ' ' | sed 's/ $//') ||
+    fail "$name: ci-targets exited non-zero: $(cat "$tmp/err")"
+  [ "$got" = "$want" ] || fail "$name: printed '$got', want '$want'"
+  pass "$name prints $want"
+}
+
+NONE="service=false ios=false"
+ALL="service=true ios=true"
+
+# Pull request #220's case: a docs-only branch, cut before main gained an app change. GitHub's merge commit has main's
+# new head as its first parent, and the pull request's base SHA in the event can still be the old one.
+docs=$(branch docs/approvals.md)
+main=$(main_moves ios/App.swift)
+merge=$(pr_merge "$main" "$docs")
+got=$("$CI_CHANGED" "$BASE" "$merge" 2>/dev/null | tr '\n' ' ')
+[ "$got" = "ios " ] || fail "the old base should select ios for this history, got '$got'"
+pass "the event's old base would select ios for a docs-only pull request behind main"
+expect "a docs-only pull request behind main" "$NONE" pull_request "$merge"
+expect "a docs-only pull request behind main, with an empty BEFORE" "$NONE" pull_request "$merge" ""
+# A synchronize event (a push to the pull request) carries the branch's earlier head as BEFORE. It is not the base.
+expect "a docs-only pull request behind main, with the earlier head as BEFORE" "$NONE" pull_request "$merge" "$BASE"
+
+# The pull request's own changes still count.
+expect "a service pull request behind main" "service=true ios=false" pull_request "$(pr_merge "$main" "$(branch service/main.go)")"
+expect "an app pull request behind main" "service=false ios=true" pull_request "$(pr_merge "$main" "$(branch ios/New.swift)")"
+expect "a docs-only pull request level with main" "$NONE" pull_request "$(pr_merge "$BASE" "$(branch README.md)")"
+
+# A pull request that changes the scripts that decide selects every target, whatever its copies say.
+expect "a pull request that changes scripts/ci-changed" "$ALL" pull_request "$(pr_merge "$main" "$(branch scripts/ci-changed)")"
+grep -q "differs from the base's copy" "$tmp/err" || fail "a changed scripts/ci-changed: no reason on stderr"
+expect "a pull request that changes scripts/ci-targets" "$ALL" pull_request "$(pr_merge "$main" "$(branch scripts/ci-targets)")"
+# main's own newer change to the mapping is not the pull request's.
+main_ci=$(main_moves scripts/ci-changed)
+expect "a docs-only pull request behind a main that changed scripts/ci-changed" "$NONE" pull_request "$(pr_merge "$main_ci" "$docs")"
+
+# The first parent can't be read: every target, as for any change it can't work out.
+expect "a pull request head that is not a merge" "$ALL" pull_request "$docs"
+grep -q "not a merge of two commits" "$tmp/err" || fail "a head that is not a merge: no reason on stderr"
+git checkout -q main
+git update-ref refs/pull/1/merge "$merge"
+git clone -q --depth 1 "file://$repo" "$tmp/shallow"
+git -C "$tmp/shallow" fetch -q --depth 1 origin refs/pull/1/merge
+[ "$(git -C "$tmp/shallow" rev-parse FETCH_HEAD)" = "$merge" ] || fail "the shallow clone didn't fetch the merge commit"
+(cd "$tmp/shallow" && expect "a shallow clone without the first parent" "$ALL" pull_request "$merge")
+
+# A push is compared with the commit before it, as before.
+pushed=$(pr_merge "$main" "$docs")
+expect "a push of a docs-only merge" "$NONE" push "$pushed" "$main"
+expect "a push of an app change" "service=false ios=true" push "$main" "$BASE"
+expect "a push that changes scripts/ci-changed" "$ALL" push "$main_ci" "$BASE"
+expect "a push from a base of all zeros" "$ALL" push "$pushed" 0000000000000000000000000000000000000000
+expect "a push with no base" "$ALL" push "$pushed" ""
+expect "a push from a base this clone doesn't have" "$ALL" push "$pushed" 1234567890abcdef1234567890abcdef12345678
+
+# Errors fail rather than skip: a head that isn't a commit, an unknown event, the wrong arguments.
+for args in "pull_request no-such-revision" "push no-such-revision $BASE" "workflow_dispatch $pushed" "pull_request" \
+  "pull_request $merge $BASE extra" "push $pushed" "push $pushed $BASE extra"; do
+  # shellcheck disable=SC2086 # one argument a word
+  if "$CI_TARGETS" $args >/dev/null 2>&1; then fail "ci-targets $args: exited 0"; fi
+done
+pass "a bad head, an unknown event and the wrong arguments exit non-zero"

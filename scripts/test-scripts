@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios,
-# scripts/check-ios-launch, scripts/check-ios-warnings, scripts/ci-changed, scripts/ci-tested,
-# scripts/testflight-decide, .github/scripts/label-pr, scripts/dead-code,
+# Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios, scripts/test-modules,
+# scripts/check-ios-launch, scripts/check-ios-warnings, scripts/ci-changed, scripts/ci-targets, scripts/ci-ui-tests,
+# scripts/ci-tested, scripts/testflight-decide,
+# .github/scripts/label-pr, scripts/dead-code,
 # the stale check of the app's generated API code in scripts/generate-api, the expiry logic of the signing lanes in
 # ios/fastlane, the Git LFS check and the README screenshots check. It also checks the order of two fixes in scripts/test-ios. Four parts run only where a tool is installed:
 # - scripts/test-dead-code needs Go, and prints "skipped" where Go is not on PATH. CI's dead-code-service job also
 #   runs it, with Go set up, whenever a change touches it.
 # - Six checks need jq: scripts/test-test-ios, scripts/test-check-ios-warnings, scripts/test-ci-tested,
-#   scripts/test-testflight-decide, that ios/Package.resolved pins each exact package version in ios/project.yml, and
-#   that scripts/test-ios rejects an unknown argument (--bogus). Where jq is missing, the script prints one "skipped:"
-#   line naming all six and still exits 0. With CI set (GitHub Actions sets CI=true), a missing jq fails the run at
-#   the start instead, since no other CI job runs these six.
+#   scripts/test-testflight-decide, that ios/Package.resolved pins each exact package version in ios/project.yml and
+#   ios/Modules/Package.swift, and that scripts/test-ios rejects an unknown argument (--bogus). Where jq is missing, the
+#   script prints one "skipped:" line naming all six and still exits 0. With CI set (GitHub Actions sets CI=true), a
+#   missing jq fails the run at the start instead, since no other CI job runs these six.
 # The LFS check also runs as its own git-lfs job (decision 0037). It still runs here too, until the main ruleset
 # requires git-lfs, so an LFS failure keeps blocking merges meanwhile. CI's test-scripts job runs this script; run it
 # locally the same way.
@@ -30,8 +31,11 @@ if command -v jq >/dev/null; then
   scripts/test-ci-tested
   scripts/test-testflight-decide
 fi
+scripts/test-test-modules
 scripts/test-check-ios-launch
 scripts/test-ci-changed
+scripts/test-ci-targets
+scripts/test-ci-ui-tests
 scripts/test-label-pr
 scripts/test-generate-api
 # Builds deadcode and runs scripts/dead-code on a fixture module, so it needs Go, and runs the app's check on
@@ -51,15 +55,24 @@ scripts/engineering/check-lfs.sh
 scripts/test-check-readme-screenshots
 scripts/check-readme-screenshots
 
-# ios/Package.resolved pins what ios/project.yml names: each package there with an exactVersion has a pin at that
-# version. This part runs only where jq is installed, and says so where it isn't.
+# The modules' package names an exact version of each package it uses, as ios/project.yml does.
+if grep -F '.package(' ios/Modules/Package.swift | grep -vE '\.package\(url: "[^"]+", exact: "[^"]+"\)' >&2; then
+  echo "ios/Modules/Package.swift must name an exact version of each package, on one line (see above)" >&2; exit 1
+fi
+echo "ok: ios/Modules/Package.swift names an exact version of each package"
+
+# ios/Package.resolved pins what ios/project.yml and ios/Modules/Package.swift name: each package there with an exact
+# version has a pin at that version, so the two agree. This part runs only where jq is installed, and says so where it
+# isn't.
 if command -v jq >/dev/null; then
-  awk '/^packages:/ {p=1; next} /^[^ #]/ {p=0} p && /^  [A-Za-z]/ {gsub(/[: ]/, ""); name=$0} p && /url:/ {url=$2} p && /exactVersion:/ {print url, $2}' ios/project.yml \
-    | while read -r url version; do
+  {
+    awk '/^packages:/ {p=1; next} /^[^ #]/ {p=0} p && /^  [A-Za-z]/ {gsub(/[: ]/, ""); name=$0} p && /url:/ {url=$2} p && /exactVersion:/ {print url, $2, "ios/project.yml"}' ios/project.yml
+    sed -nE 's|^ *\.package\(url: "([^"]+)", exact: "([^"]+)"\).*|\1 \2 ios/Modules/Package.swift|p' ios/Modules/Package.swift
+  } | while read -r url version from; do
         repo=$(basename "$url" .git | tr 'A-Z' 'a-z')
         got=$(jq -r --arg repo "$repo" '.pins[] | select(.identity == $repo or .identity == ($repo | sub("-ios$"; ""))) | .state.version' ios/Package.resolved)
-        [ "$got" = "$version" ] || { echo "ios/Package.resolved pins $repo at '${got:-nothing}', ios/project.yml says $version" >&2; exit 1; }
-        echo "ok: ios/Package.resolved pins $repo at $version"
+        [ "$got" = "$version" ] || { echo "ios/Package.resolved pins $repo at '${got:-nothing}', $from says $version" >&2; exit 1; }
+        echo "ok: ios/Package.resolved pins $repo at $version, as $from says"
       done
   if scripts/test-ios --bogus 2>/dev/null; then echo "test-ios accepted an unknown argument" >&2; exit 1; fi
   echo "ok: test-ios rejects an unknown argument"

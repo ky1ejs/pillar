@@ -8,9 +8,9 @@
 #                                           label it decides; pr-labels.yml applies them (decisions 0027, 0092)
 #
 # BASE and HEAD are commits (any revision git can resolve) in the git repository of the current directory. The
-# change is every file whose content differs between BASE and HEAD. On a pull request CI passes the PR's base and
-# the merge commit it tests, so the change is the PR's whole diff; on a push to main it passes the commit before
-# the push and the pushed commit.
+# change is every file whose content differs between BASE and HEAD. On a pull request CI passes the merge commit it
+# tests and that commit's first parent, so the change is the PR's whole diff; on a push to main it passes the commit
+# before the push and the pushed commit. scripts/ci-targets picks the base and runs this (decision 0144).
 #
 # When the change can't be worked out, it selects every target and says why on stderr: no BASE, a BASE of all
 # zeros (a new branch), a BASE this clone doesn't have (a shallow clone, or a commit a force-push dropped), or a
@@ -41,7 +41,7 @@ targets_for() {
     # The API contract, api/openapi.yaml, and any file in api/ not named above. What generates from the contract,
     # this script, the workflow that runs the targets' jobs, the toolchain. .gitattributes, since it can change how
     # files in either target are checked out. The dead code check, which checks both targets.
-    api/* | scripts/generate-api | scripts/ci-changed | .github/workflows/ci.yml | .tool-versions | .gitattributes | scripts/dead-code)
+    api/* | scripts/generate-api | scripts/ci-changed | scripts/ci-targets | .github/workflows/ci.yml | .tool-versions | .gitattributes | scripts/dead-code)
       echo "service ios" ;;
     # The service and its scripts, and docs/service.md, whose rule examples the service's TestDocsExamples reads.
     # scripts/test-dead-code needs Go, so the dead-code-service job is the one that runs it, for the app's half of the
@@ -51,16 +51,18 @@ targets_for() {
     # The app, its scripts, its Xcode release, and the workflow that chooses where its macOS jobs run (decision 0050).
     # apple-project doesn't use this mapping: it reads every workflow and files anywhere in the repo, so it runs on
     # every change.
-    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/check-ios-warnings | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml)
+    ios/* | scripts/test-ios | scripts/test-modules | scripts/check-ios-launch | scripts/check-ios-warnings | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml)
       echo "ios" ;;
     # Scripts that neither target's tests run: scripts/test-scripts runs these (CI's test-scripts job, which
     # starts on every change), the TestFlight upload is its own workflow, and the repo checks are their own jobs.
     # scripts/readme-screenshots runs only by hand (decision 0130).
     # Gemfile and Gemfile.lock pin fastlane's gems, which only the signing lanes and the TestFlight upload use.
     # scripts/ci-tested only decides which macOS jobs a push to main may skip (decision 0107): no pull request's
-    # run reads it, its own test checks it, and a merge that changes it skips none. scripts/testflight-decide only
-    # decides whether a run of the TestFlight workflow releases (decision 0146): no target's tests run it.
-    scripts/ci-tested | scripts/test-ci-tested | scripts/testflight-decide | scripts/test-testflight-decide | scripts/test-scripts | scripts/test-ci-changed | scripts/test-label-pr | scripts/test-testflight | scripts/test-test-ios | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/check-readme-screenshots | scripts/test-check-readme-screenshots | scripts/readme-screenshots | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
+    # run reads it, its own test checks it, and a merge that changes it skips none. scripts/ci-ui-tests only decides
+    # whether a push to main runs ci.yml's ui-tests job (decision 0144), and its own test checks it.
+    # scripts/testflight-decide only decides whether a run of the TestFlight workflow releases (decision 0146): no
+    # target's tests run it.
+    scripts/ci-tested | scripts/test-ci-tested | scripts/ci-ui-tests | scripts/test-ci-ui-tests | scripts/test-ci-targets | scripts/testflight-decide | scripts/test-testflight-decide | scripts/test-scripts | scripts/test-ci-changed | scripts/test-label-pr | scripts/test-testflight | scripts/test-test-ios | scripts/test-test-modules | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/check-readme-screenshots | scripts/test-check-readme-screenshots | scripts/readme-screenshots | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
       echo "" ;;
     # Every other script: unknown, so both targets.
     scripts/*)
