@@ -109,7 +109,7 @@ In `PillarTests` the suites' own times add up to the bundle's wall time (307.6 s
 | `test-ios --no-ui`, cold cache | GitHub | 2280 s (38 min), ran to the end, two tests failed on a wait too short for 3 cores (since fixed) | seconds | run 52197472427, job 161411284204 (#235) |
 | `test-ios --no-ui`, cold cache | GitHub | **1973 s (32.9 min), passed** | seconds | run 52227555862, job 161507666852 (#235) |
 | `test-ios --no-ui`, warm cache | GitHub | 1481 s (24.7 min), **failed**: one unit test went over its suite's 60 s limit while the runner swapped (`theFirstUsableImageEndsTheAsking()`, its decode held in the app's code); a pass would have taken about 1570 s (26 min) | seconds | run 52258392693, job 161606071367 (#235), restoring run 4's cache |
-| `test-ios --no-ui`, warm cache, second try | GitHub | <!-- run 6 --> run 6, the last of the six on #235: its time and how it ended go here once it has run | | (#235) |
+| `test-ios --no-ui`, warm cache, second try | GitHub | **2027 s (33.8 min), passed**, on a later main than run 4's: the build was quicker, and the modules' tests and the simulator's waits took longer | seconds | run 52330786130, job 161849149740 (#235), restoring run 4's cache |
 | `dead-code-ios`, today | GitHub | median 386 s (6.4 min), 339 to 497 s, 16 jobs | median 3 s, at most 13 s | jobs created 2026-12-27 15:48 to 20:31 |
 | `dead-code-ios`, until #188 | Studio | median 136 s, 109 to 173 s, 12 jobs | median 4108 s | jobs created 2026-12-27 15:48 to 20:31 from runs whose `ci.yml` was from before #188 merged (18:46:31) |
 | `test-ios` with the UI tests, 2026-12-26 | Studio | median 1674 s (27.9 min), 69 jobs | median 766 s | jobs created on 2026-12-26 |
@@ -121,9 +121,26 @@ The 2026-12-19 Studio median leaves out the jobs before PILLAR-110 (#90) removed
 
 #229's job: "Restore the build cache" took 0 s (19:25:05 to 19:25:05), so nothing was restored, and "Build and test" was still running when GitHub stopped the job at 20:30:00 ("The job has exceeded the maximum execution time of 1h0m0s", the job's annotation). GitHub kept no log: `gh api repos/ky1ejs/pillar/actions/jobs/161288462678/logs` answers 404 "The specified blob does not exist", as it did for #196's two jobs. The loop's parent read the log while it ran and noted the build's Swift compile time as 690.6 s over 56 tasks and the Release build as 797 s, against 117.5 s over 42 tasks and 165 s in #218's warm Studio run. Those two figures are that reading, not a file anyone can fetch now.
 
-The four runs on the draft #235 (task PILLAR-339, decision 0154) kept their logs, since `scripts/test-ios` now stops itself at 3000 s. Run 4's phases, cold, against the Studio's job 161403549786: the tests' build 413 s (61), the Release build beside it 459 s (77), the modules' tests 289 s (102), the boot 61 s (62), the paste grant after it 97 s, 161 s before the first test, the hosted tests 970 s (405), the launch check 50 s, and "Save the build cache" 38 s, which saved 1.2 GB. The hosted tests are half the job and don't depend on the cache; the builds, 28% of it, do.
+The six runs on the draft #235 (task PILLAR-339, decision 0154) kept their logs, since `scripts/test-ios` now stops itself at 3000 s. Run 4's phases, cold, against the Studio's job 161403549786: the tests' build 413 s (61), the Release build beside it 459 s (77), the modules' tests 289 s (102), the boot 61 s (62), the paste grant after it 97 s, 161 s before the first test, the hosted tests 970 s (405), the launch check 50 s, and "Save the build cache" 38 s, which saved 1.2 GB. The hosted tests are half the job and don't depend on the cache; the builds, 28% of it, do.
 
 Run 5, warm, restored that cache in 38 s. Its phases: the tests' build 140 s, the Release build 141 s, the modules' tests 229 s, the boot 67 s, the grant 108 s, 137 s before the first test and the hosted tests 867 s. Then it failed, so it ran no launch check and saved no cache. The cache took 547 s off the two builds and 28 s off the modules' build. The failed test, `theFirstUsableImageEndsTheAsking()`, takes 0.006 s in run 4. In run 5 it hit its 60 s limit in the minute the runner swapped 840 MB, at a load of 500. The stackshot XCTest took shows the app's decode thread (`DomainIconImage`'s `.utility` queue) held in the kernel's low-priority I/O throttle at a page-in.
+
+Run 6, warm, passed in 2,027 s, 54 s more than run 4's cold 1,973 s. It restored run 4's cache in 37 s through the Xcode-only prefix of the key, since #240 had changed `ios/project.yml`. It ran on main as of `6eaa6b8`, after the Mac app goal had moved tests from the hosted bundle into the modules: 508 hosted tests in 45 suites, against run 4's 839 in 57, and 783 module tests in 7 bundles, against 440 in 2. Here are its phases, with run 4's in brackets:
+
+- the tests' build, 177 s (413);
+- the Release build beside it, 204 s (459);
+- the modules' tests, 436 s (289): 212 s to build them and 224 s to run them;
+- the boot, 90 s (61), and the paste grant after it, 153 s (98);
+- the wait before the first test, 379 s (161), and the hosted tests, 639 s (804);
+- the launch check, 37 s (50).
+
+So against run 4:
+
+- **The cache:** the tests' build took 236 s less, and its restore cost 36 s.
+- **Moving tests into the modules:** the modules' tests took 146 s more. Their build is in `ios/build/Modules`, which isn't in the cache's paths, and it grew by 77 s. The hosted tests took 165 s less.
+- **The simulator's three waits:** they took 302 s more, at a load up to 732 and with up to 1,020 MB of swap (run 4: 504 and 371 MB). The busiest processes were the simulator's own services.
+
+The logs don't say why the simulator's waits grew. They grew in a stretch where neither the cache nor main's changes act, so they read as the runner's variance.
 
 ### 2.2 What GitHub allows, and what it costs
 
@@ -156,7 +173,7 @@ The Studio's own diagnostics agree on the size of the wait. `get_ci`, read at 20
 So, with today's numbers:
 
 - **Cold, the Studio is quicker up to 2 jobs ahead.** At 2 ahead a median 17.9 minutes of wait plus 11.7 of run is 29.6 minutes, under the cold 32.9; at 3 ahead it is 50.6 minutes, and the cold GitHub job wins from there.
-- **Warm: no run has passed yet.** Before any run, the page estimated about 33 minutes warm (2.8 times the Studio's 702 s, from `dead-code-ios`'s ratio), and the cold run already came in at that. Run 5, warm, failed on one test after 1,481 s (2.1). By its phases a warm pass takes about 26 minutes. At that time GitHub's runner would win from 2 jobs ahead (29.6 minutes on the Studio), but that rests on a run that didn't pass. The hosted tests, 867 to 970 s, don't depend on the cache.
+- **Warm, it is the same: 33.8 minutes** (run 6, 2.1). Before any run, the page estimated about 33 minutes warm (2.8 times the Studio's 702 s, from `dead-code-ios`'s ratio). Run 5, warm, failed on one test after 1,481 s. Run 6 passed in 2,027 s on a later main, so the Studio is quicker up to 2 jobs ahead and GitHub's runner from 3, as for cold. The cache saves about 200 s net on the build. The hosted tests, the modules' tests and the simulator's waits are most of the job, and the cache doesn't touch them.
 
 ### 2.4 The overflow as #229 builds it
 
@@ -171,7 +188,7 @@ So, with today's numbers:
 
 ### 2.5 Recommendation
 
-**Updated 2026-12-28, after the draft #235's runs:** a cold `test-ios --no-ui` now passes on GitHub's runner in 32.9 minutes (run 4). The warm run (run 5) failed after 24.7 minutes on one test, held up in the app's own code while the runner swapped, so a warm pass, about 26 minutes by its phases, is not yet shown. The cold time is over the 30 minutes Kyle has since called the most CI may take, so whether the overflow is built, at what threshold, or dropped is his call, open in PILLAR-D154; this page gives the measurement and recommends neither way. The rest of this section is the recommendation as first written, before those runs.
+**Updated 2026-12-28, after the draft #235's six runs:** `test-ios --no-ui` now passes on GitHub's runner in 32.9 minutes cold (run 4) and 33.8 minutes warm (run 6). Both are inside the job's 60 minutes, and both are over the 30 minutes Kyle has since called the most CI may take. Kyle chose to keep the overflow, with its threshold set from these times (PILLAR-D154 A). By 2.3's table that is from 3 jobs ahead, one below #229's 4; PILLAR-332 sets it. What would bring the job under 30 minutes there is in the job, not the cache: booting the simulator beside the modules' tests (PILLAR-345), shorter hosted tests (PILLAR-346), and the Release build and launch check out of a pull request's job (PILLAR-352). PILLAR-367 measures again once those are on main. The rest of this section is the recommendation as first written, before those runs.
 
 **Measure more first, and don't merge #229 until a warm run on GitHub's runner exists.** The measurement PILLAR-D134 approved, a draft pull request whose own `ci.yml` sends `test-ios` to `xcode-27` twice, can't give a warm number under its own rules: going by #229's run, its first run would be cold and stop at 60 minutes before the "Save the build cache" step, so its second would be cold too. It was not opened for that reason; this page has no warm number. A warm number needs one of these, each Kyle's call:
 
