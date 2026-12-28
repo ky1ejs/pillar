@@ -211,7 +211,7 @@ schemes:
         - name: PillarUITests
     archive:
       config: Release
-  # One test target each, for scripts/test-ios --no-ui and --ui-only (decision 0149): build-for-testing builds every
+  # One test target each, for scripts/test-ios --no-ui and --ui-only (decision 0153): build-for-testing builds every
   # test target in its scheme, -skip-testing and -only-testing included, so the Pillar scheme above would build the
   # bundle such a run never runs. Nothing else uses them; the app is built, run and archived from Pillar.
   Pillar-NoUI:

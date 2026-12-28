@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests scripts/test-ios on Linux or macOS, against stand-ins for xcrun, xcodebuild and xcbeautify: that a run's
-# status comes back, it boots the simulator beside the builds (or, as on fewer than 6 cores, after the modules' tests)
-# from the mode's scheme and waits for the boot before any test, a failed
+# status comes back, it builds from the mode's scheme before it boots the simulator, boots it beside the modules' tests
+# (or, as on fewer than 6 cores, after them) and waits for the boot before any test, a failed
 # background Release build (scripts/check-ios-launch --build) fails it, a cancelled run stops the whole test run, the
 # background build too, at once and deletes the simulator it made, and, with the real
 # scripts/check-ios-launch, that nothing regenerates the project while the tests' xcodebuild runs. It also runs
@@ -66,12 +66,13 @@ echo "check-ios-warnings: 1 compiler warnings in the app's code:" >&2
 exit 1
 EOF
 chmod +x "$repo/scripts/check-ios-warnings"
-# The modules' tests, which exit as $FAKE/modules says: 0 when the file is missing. scripts/test-test-modules tests the
-# real script. Where the simulator boots beside the builds, they start only once its boot has, for up to 10 s, so a
-# run that boots it later records the boot after them, and the order check below fails.
+# The modules' tests, which exit as $FAKE/modules says: 0 when the file is missing, and "hang" runs them until stopped,
+# with a child of their own as the real script's swift has. scripts/test-test-modules tests the real script. Where the
+# simulator boots beside them, they start only once its boot has, for up to 10 s, so a run that boots it later records
+# the boot after them, and the order check below fails.
 cat >"$repo/scripts/test-modules" <<'EOF'
 #!/usr/bin/env bash
-if [ "${PILLAR_BOOT_BESIDE_BUILDS:-}" = 1 ]; then
+if [ "${PILLAR_BOOT_BESIDE_MODULES:-}" = 1 ]; then
   for _ in $(seq 100); do grep -qxF 'simctl bootstatus' "$CALLS" && break; sleep 0.1; done
   # A boot that runs until stopped is under way once it has written its process ID.
   if [ "$(cat "$FAKE/boot" 2>/dev/null)" = hang ]; then
@@ -79,6 +80,12 @@ if [ "${PILLAR_BOOT_BESIDE_BUILDS:-}" = 1 ]; then
   fi
 fi
 echo test-modules >>"$CALLS"
+if [ "$(cat "$FAKE/modules" 2>/dev/null)" = hang ]; then
+  sleep 300 &
+  echo "$!" >"$FAKE/modules-child.pid"
+  echo "$$" >"$FAKE/modules.pid"
+  wait
+fi
 exit "$(cat "$FAKE/modules" 2>/dev/null || echo 0)"
 EOF
 chmod +x "$repo/scripts/test-modules"
@@ -95,9 +102,9 @@ unset GITHUB_ACTIONS
 # The UI tests on two clones, which is not the script's default: the script then also shuts the simulator down for
 # them and looks for clones to delete as it ends, beside sampling the host while they run, as every run does.
 export PILLAR_UI_TEST_WORKERS=2
-# The simulator boots beside the builds, as on a machine of 6 cores or more, whatever this one has; the runs that
-# check the boot after the modules' tests set 0 (decision 0149).
-export PILLAR_BOOT_BESIDE_BUILDS=1
+# The simulator boots beside the modules' tests, as on a machine of 6 cores or more, whatever this one has; the runs
+# that check the boot after them set 0 (decision 0153).
+export PILLAR_BOOT_BESIDE_MODULES=1
 
 # No simulator named "Pillar Tests" yet, and one iOS 27.0 runtime, so test-ios makes a simulator and must delete it.
 cat >"$fake/xcrun" <<'EOF'
@@ -271,7 +278,7 @@ grep -qxF 'simctl privacy SIM-UDID grant pasteboard dev.kylejs.pillar' "$CALLS" 
   || fail "the paste grant came before the simulator booted: $(cat "$CALLS")"
 pass "a passing run hashes the inputs, generates, builds the Release build in the background, then launches it, exits 0 and deletes the simulator"
 
-# With no mode, every action is from the Pillar scheme, which has both test targets (decision 0149).
+# With no mode, every action is from the Pillar scheme, which has both test targets (decision 0153).
 [ "$(grep -c -- '-scheme Pillar ' "$FAKE/xcodebuild.args")" = "$(wc -l <"$FAKE/xcodebuild.args" | tr -d ' ')" ] \
   || fail "a run with no mode ran an xcodebuild action from another scheme than Pillar: $(cat "$FAKE/xcodebuild.args")"
 
@@ -360,28 +367,24 @@ status=0 && wait "$pid" || status=$?
 rm -rf "$repo/ios/Example" "$repo/ios/build/warned-files.txt"
 pass "the files an earlier run found warnings in, and those inside a listed folder, are touched before the build; a listed file that is gone is skipped"
 
-# Where the simulator boots (decision 0149), from the calls of the last run: "beside" the builds, started before the
-# modules' tests (whose stand-in waits for it), or "after" the modules' tests. Either way no test starts before the
-# boot has finished, and the tests' build comes before the modules' tests.
+# Where the simulator boots (decision 0153), from the calls of the last run: "beside" the modules' tests, started once
+# the tests' build has ended and before the modules' tests (whose stand-in waits for it), or "after" the modules'
+# tests. Either way the tests' build ends before the boot starts, and no test starts before the boot has finished.
 check_boot_order() {
   local order
+  order=$(grep -E '^(xcodebuild (build-for-testing|test-without-building)|test-modules|simctl bootstatus|simctl bootstatus end)$' "$CALLS" | uniq | paste -sd, -)
   if [ "$1" = beside ]; then
-    order=$(grep -E '^(xcodebuild build-for-testing|test-modules|simctl bootstatus|simctl bootstatus end|xcodebuild test-without-building)$' "$CALLS" \
-      | uniq | grep -vxF 'xcodebuild build-for-testing' | paste -sd, -)
-    [ "$order" = "simctl bootstatus,test-modules,simctl bootstatus end,xcodebuild test-without-building" ] \
-      || [ "$order" = "simctl bootstatus,simctl bootstatus end,test-modules,xcodebuild test-without-building" ] \
-      || fail "a run that boots beside the builds booted, ran the modules' tests and tested in the order $order: $(cat "$CALLS")"
-    [ "$(line_of 'xcodebuild build-for-testing')" -lt "$(line_of test-modules)" ] \
-      || fail "the modules' tests came before the tests' build: $(cat "$CALLS")"
+    [ "$order" = "xcodebuild build-for-testing,simctl bootstatus,test-modules,simctl bootstatus end,xcodebuild test-without-building" ] \
+      || [ "$order" = "xcodebuild build-for-testing,simctl bootstatus,simctl bootstatus end,test-modules,xcodebuild test-without-building" ] \
+      || fail "a run that boots beside the modules' tests built, booted, ran the modules' tests and tested in the order $order: $(cat "$CALLS")"
   else
-    order=$(grep -E '^(xcodebuild (build-for-testing|test-without-building)|test-modules|simctl bootstatus|simctl bootstatus end)$' "$CALLS" | uniq | paste -sd, -)
     [ "$order" = "xcodebuild build-for-testing,test-modules,simctl bootstatus,simctl bootstatus end,xcodebuild test-without-building" ] \
       || fail "a run that boots after the modules' tests built, booted and tested in the order $order"
   fi
 }
 check_boot_order beside
-pass "on 6 cores or more the simulator boots beside the builds, before the modules' tests, and the first test waits for it"
-PILLAR_BOOT_BESIDE_BUILDS=0 start pass
+pass "on 6 cores or more the simulator boots once the tests' build has ended, beside the modules' tests, and the first test waits for it"
+PILLAR_BOOT_BESIDE_MODULES=0 start pass
 status=0 && wait "$pid" || status=$?
 [ "$status" = 0 ] || fail "a passing run that boots after the modules' tests exited $status: $(cat "$tmp/out")"
 check_boot_order after
@@ -470,22 +473,19 @@ check_stopped() {
   done
 }
 
-# A tests' build that fails while the Release build and the boot beside it are still going: the run fails with its
-# status, runs no test, and stops the Release build and the boot rather than wait for them. Where the boot comes after
-# the modules' tests, nothing boots.
-start fail-build hang "$repo" hang
-status=0 && wait "$pid" || status=$?
-[ "$status" = 65 ] || fail "a run whose tests' build failed exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
-check_stopped "a run whose tests' build failed" release.pid release-child.pid boot.pid boot-child.pid
-grep -qxF 'xcodebuild test-without-building' "$CALLS" && fail "a run whose tests' build failed still ran tests"
-grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose tests' build failed left its simulator"
-PILLAR_BOOT_BESIDE_BUILDS=0 start fail-build hang
-status=0 && wait "$pid" || status=$?
-[ "$status" = 65 ] || fail "a run whose tests' build failed exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
-check_stopped "a run whose tests' build failed" release.pid release-child.pid
-grep -qxF 'simctl bootstatus' "$CALLS" && fail "a run whose tests' build failed, booting after the modules' tests, still booted the simulator"
-grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose tests' build failed left its simulator"
-pass "a failed tests' build stops the background Release build and the boot beside it, runs no test and fails the run with its status"
+# A tests' build that fails while the Release build beside it is still going: the run fails with its status, boots
+# nothing, runs no test, and stops the Release build rather than wait for it, wherever the boot would have come.
+for beside in 1 0; do
+  PILLAR_BOOT_BESIDE_MODULES=$beside start fail-build hang "$repo" hang
+  status=0 && wait "$pid" || status=$?
+  [ "$status" = 65 ] || fail "a run whose tests' build failed exited $status, not xcodebuild's 65: $(cat "$tmp/out")"
+  check_stopped "a run whose tests' build failed" release.pid release-child.pid
+  grep -qxF 'simctl bootstatus' "$CALLS" && fail "a run whose tests' build failed still booted the simulator (PILLAR_BOOT_BESIDE_MODULES=$beside)"
+  grep -qxF 'test-modules' "$CALLS" && fail "a run whose tests' build failed still ran the modules' tests"
+  grep -qxF 'xcodebuild test-without-building' "$CALLS" && fail "a run whose tests' build failed still ran tests"
+  grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose tests' build failed left its simulator"
+done
+pass "a failed tests' build stops the background Release build, boots nothing, runs no test and fails the run with its status"
 
 # The modules' tests failing while the Release build and the boot are still going: the run fails and stops both.
 start pass hang "$repo" hang
@@ -495,7 +495,7 @@ status=0 && wait "$pid" || status=$?
 check_stopped "a run whose modules' tests failed" release.pid release-child.pid boot.pid boot-child.pid
 grep -qxF 'xcodebuild test-without-building' "$CALLS" && fail "a run whose modules' tests failed still ran tests"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run whose modules' tests failed left its simulator"
-PILLAR_BOOT_BESIDE_BUILDS=0 start pass hang
+PILLAR_BOOT_BESIDE_MODULES=0 start pass hang
 echo 1 >"$FAKE/modules"
 status=0 && wait "$pid" || status=$?
 [ "$status" = 1 ] || fail "a run whose modules' tests failed exited $status, not 1: $(cat "$tmp/out")"
@@ -570,47 +570,52 @@ pass "a package state at another revision than ios/Package.resolved is deleted"
 
 # --- a cancelled run ------------------------------------------------------------------------------------------
 
-# Cancelled during the builds, while the tests' build, the Release build and the simulator's boot beside them all run:
-# everything stops, and the simulator the run made is shut down and deleted (decision 0149). Where the boot comes after
-# the modules' tests, as on fewer than 6 cores, nothing boots.
+# Cancelled during the builds, while the tests' build and the Release build beside it both run: everything stops, and
+# nothing boots, wherever the boot would have come (decision 0153: it never runs beside the tests' build).
 for signal in TERM INT; do
-  start hang hang "$repo" hang
-  await_pids xcodebuild.pid child.pid xcbeautify.pid release.pid release-child.pid boot.pid boot-child.pid
-  xcodebuild=$(cat "$FAKE/xcodebuild.pid") child=$(cat "$FAKE/child.pid") xcbeautify=$(cat "$FAKE/xcbeautify.pid")
-  release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
-  boot=$(cat "$FAKE/boot.pid") boot_child=$(cat "$FAKE/boot-child.pid")
-  everything=("$xcodebuild" "$child" "$xcbeautify" "$release" "$release_child" "$boot" "$boot_child")
+  for beside in 1 0; do
+    PILLAR_BOOT_BESIDE_MODULES=$beside start hang hang "$repo" hang
+    await_pids xcodebuild.pid child.pid xcbeautify.pid release.pid release-child.pid
+    xcodebuild=$(cat "$FAKE/xcodebuild.pid") child=$(cat "$FAKE/child.pid") xcbeautify=$(cat "$FAKE/xcbeautify.pid")
+    release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
+    everything=("$xcodebuild" "$child" "$xcbeautify" "$release" "$release_child")
 
-  kill -"$signal" "$pid"
-  for _ in $(seq 50); do
-    alive "$pid" || break
-    sleep 0.1
-  done
-  if alive "$pid"; then
-    kill -KILL "$pid" "${everything[@]}" 2>/dev/null || true
-    fail "test-ios was still running 5 seconds after SIG$signal during the builds"
-  fi
-  status=0 && wait "$pid" || status=$?
-  want=$([ "$signal" = TERM ] && echo 143 || echo 130)
-  [ "$status" = "$want" ] || fail "test-ios exited $status after SIG$signal during the builds, not $want"
-
-  sleep 0.2
-  for name in xcodebuild child xcbeautify release release_child boot boot_child; do
-    if alive "${!name}"; then
-      kill -KILL "${everything[@]}" 2>/dev/null || true
-      fail "SIG$signal during the builds left $name running"
+    kill -"$signal" "$pid"
+    for _ in $(seq 50); do
+      alive "$pid" || break
+      sleep 0.1
+    done
+    if alive "$pid"; then
+      kill -KILL "$pid" "${everything[@]}" 2>/dev/null || true
+      fail "test-ios was still running 5 seconds after SIG$signal during the builds"
     fi
-  done
-  grep -qxF 'test-modules' "$CALLS" && fail "SIG$signal during the builds went on to the modules' tests"
-  grep -qxF 'simctl shutdown SIM-UDID' "$CALLS" || fail "SIG$signal during the builds and the boot didn't shut the simulator down"
-  [ "$(line_of 'simctl shutdown SIM-UDID')" -lt "$(line_of 'simctl delete SIM-UDID')" ] \
-    || fail "SIG$signal during the builds didn't shut the simulator down before deleting it: $(cat "$CALLS")"
-  pass "SIG$signal during both builds and the boot stops xcodebuild, its child, xcbeautify, the background Release build and the boot, each with its child, within 5 seconds, and shuts down and deletes the simulator"
+    status=0 && wait "$pid" || status=$?
+    want=$([ "$signal" = TERM ] && echo 143 || echo 130)
+    [ "$status" = "$want" ] || fail "test-ios exited $status after SIG$signal during the builds, not $want"
 
-  # The same, booting after the modules' tests: nothing boots.
-  PILLAR_BOOT_BESIDE_BUILDS=0 start hang hang
-  await_pids xcodebuild.pid child.pid xcbeautify.pid release.pid release-child.pid
-  procs=("$(cat "$FAKE/xcodebuild.pid")" "$(cat "$FAKE/child.pid")" "$(cat "$FAKE/release.pid")" "$(cat "$FAKE/release-child.pid")")
+    sleep 0.2
+    for name in xcodebuild child xcbeautify release release_child; do
+      if alive "${!name}"; then
+        kill -KILL "${everything[@]}" 2>/dev/null || true
+        fail "SIG$signal during the builds left $name running"
+      fi
+    done
+    grep -qxF 'simctl bootstatus' "$CALLS" && fail "SIG$signal during the builds still booted the simulator (PILLAR_BOOT_BESIDE_MODULES=$beside)"
+    grep -qxF 'test-modules' "$CALLS" && fail "SIG$signal during the builds went on to the modules' tests"
+    grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "SIG$signal during the builds left the simulator"
+  done
+  pass "SIG$signal during both builds stops xcodebuild, its child, xcbeautify and the background Release build with its child within 5 seconds, boots nothing and deletes the simulator, wherever the boot comes"
+
+  # Cancelled during the modules' tests, while the boot beside them and the Release build both run: everything stops,
+  # each with its child, and the simulator the run made is shut down and then deleted, since stopping simctl can
+  # leave the boot going in CoreSimulator.
+  start pass hang "$repo" hang
+  echo hang >"$FAKE/modules"
+  await_pids release.pid release-child.pid boot.pid boot-child.pid modules.pid modules-child.pid
+  procs=()
+  for name in release.pid release-child.pid boot.pid boot-child.pid modules.pid modules-child.pid; do
+    procs+=("$(cat "$FAKE/$name")")
+  done
   kill -"$signal" "$pid"
   for _ in $(seq 50); do
     alive "$pid" || break
@@ -618,15 +623,17 @@ for signal in TERM INT; do
   done
   if alive "$pid"; then
     kill -KILL "$pid" "${procs[@]}" 2>/dev/null || true
-    fail "test-ios, booting after the modules' tests, was still running 5 seconds after SIG$signal during the builds"
+    fail "test-ios was still running 5 seconds after SIG$signal during the modules' tests and the boot"
   fi
   status=0 && wait "$pid" || status=$?
-  [ "$status" = "$want" ] || fail "test-ios, booting after the modules' tests, exited $status after SIG$signal during the builds, not $want"
+  [ "$status" = "$want" ] || fail "test-ios exited $status after SIG$signal during the modules' tests and the boot, not $want"
   sleep 0.2
-  check_stopped "SIG$signal during the builds, booting after the modules' tests," xcodebuild.pid child.pid release.pid release-child.pid
-  grep -qxF 'simctl bootstatus' "$CALLS" && fail "SIG$signal during the builds, booting after the modules' tests, still booted the simulator"
-  grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "SIG$signal during the builds left the simulator"
-  pass "SIG$signal during both builds, booting after the modules' tests, stops them, boots nothing and deletes the simulator"
+  check_stopped "SIG$signal during the modules' tests and the boot" release.pid release-child.pid boot.pid boot-child.pid modules.pid modules-child.pid
+  grep -qxF 'xcodebuild test-without-building' "$CALLS" && fail "SIG$signal during the modules' tests and the boot went on to the tests"
+  grep -qxF 'simctl shutdown SIM-UDID' "$CALLS" || fail "SIG$signal during the boot didn't shut the simulator down"
+  [ "$(line_of 'simctl shutdown SIM-UDID')" -lt "$(line_of 'simctl delete SIM-UDID')" ] \
+    || fail "SIG$signal during the boot didn't shut the simulator down before deleting it: $(cat "$CALLS")"
+  pass "SIG$signal during the modules' tests stops them, the boot beside them and the background Release build, each with its child, within 5 seconds, and shuts down and deletes the simulator"
 done
 
 # Cancelled during the UI tests, while the Release build runs in the background: both stop.
@@ -693,10 +700,10 @@ order=$(grep -E '^(xcodebuild (build-for-testing|unit tests)|check-ios-launch SI
 [ "$order" = "xcodebuild build-for-testing,xcodebuild unit tests,check-ios-launch SIM-UDID,check-ios-warnings" ] \
   || fail "--no-ui ran its stages in the order $order"
 check_boot_order beside
-# Every action from the scheme with only the unit tests, so the build makes no UI test bundle (decision 0149).
+# Every action from the scheme with only the unit tests, so the build makes no UI test bundle (decision 0153).
 [ "$(grep -c -- '-scheme Pillar-NoUI ' "$FAKE/xcodebuild.args")" = "$(wc -l <"$FAKE/xcodebuild.args" | tr -d ' ')" ] \
   || fail "--no-ui ran an xcodebuild action from another scheme than Pillar-NoUI: $(cat "$FAKE/xcodebuild.args")"
-pass "--no-ui builds from Pillar-NoUI with the boot beside it, runs the unit tests, launches the Release build and checks warnings, with no UI tests, sampler or clones"
+pass "--no-ui builds from Pillar-NoUI, boots beside the modules' tests, runs the unit tests, launches the Release build and checks warnings, with no UI tests, sampler or clones"
 
 # --ui-only builds for testing, boots and runs the UI tests, then checks for warnings in only that build and those
 # tests: no unit tests, Release build or launch check, and no log or bundle an earlier run left for them.

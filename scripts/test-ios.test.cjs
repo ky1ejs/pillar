@@ -1,6 +1,6 @@
-// Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the simulator boots beside the
-// build on 6 cores or more and after the modules' tests on fewer, the boot is awaited before any test, each mode builds
-// from its own scheme, unit tests run once, only the UI test target is retried,
+// Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the simulator boots after the
+// build, beside the modules' tests on 6 cores or more and after them on fewer, the boot is awaited before any test,
+// each mode builds from its own scheme, unit tests run once, only the UI test target is retried,
 // neither test run collects diagnostics, the UI tests run on clones of the simulator only when asked,
 // the launch check's Release build starts in the background before the Debug build, and what --no-ui and --ui-only
 // each run.
@@ -50,8 +50,8 @@ const CLONES = JSON.stringify({
 });
 
 // env: variables for the run, over the defaults below. clones: what the parallel testing device set holds. args: the
-// script's arguments. cores: how many the machine has.
-function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}', args = [], cores = 8 } = {}) {
+// script's arguments. cores: how many the machine has. failBuild: the build for testing fails.
+function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}', args = [], cores = 8, failBuild = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
   fs.mkdirSync(path.join(dir, 'root', 'scripts'), { recursive: true });
@@ -81,6 +81,7 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}
   write('sysctl', `[ "$*" = "-n hw.ncpu" ] && { echo "${cores}"; exit 0; }
 exit 1`);
   write('xcodebuild', `echo "xcodebuild $*" >> "${calls}"
+if [ "$1" = build-for-testing ] && [ "${failBuild}" = true ]; then exit 65; fi
 if [ "$1" = test-without-building ] && [[ "$*" == *-only-testing:PillarUITests* ]] && [ "${uiFailsTwice}" = 1 ]; then exit 65; fi`);
   write('xcrun', `echo "xcrun $*" >> "${calls}"
 case "$*" in
@@ -102,7 +103,7 @@ esac
 exit 0`);
   // Off CI and with no worker count unless the test gives one, whatever the machine running these tests sets.
   const result = spawnSync('bash', [script, ...args], {
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CI: '', PILLAR_FETCH_XCODEGEN: '0', PILLAR_UI_TEST_WORKERS: '', PILLAR_BOOT_BESIDE_BUILDS: '', ...env },
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CI: '', PILLAR_FETCH_XCODEGEN: '0', PILLAR_UI_TEST_WORKERS: '', PILLAR_BOOT_BESIDE_MODULES: '', ...env },
     encoding: 'utf8',
   });
   const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
@@ -116,7 +117,7 @@ exit 0`);
 }
 
 test('on fewer than 6 cores, builds and runs the modules\' tests before booting the simulator, and waits for the boot before any test', () => {
-  for (const options of [{ cores: 3 }, { cores: 16, env: { PILLAR_BOOT_BESIDE_BUILDS: '0' } }]) {
+  for (const options of [{ cores: 3 }, { cores: 16, env: { PILLAR_BOOT_BESIDE_MODULES: '0' } }]) {
     const { result, log } = run(0, false, false, options);
     assert.strictEqual(result.status, 0, result.stderr);
     const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
@@ -128,31 +129,43 @@ test('on fewer than 6 cores, builds and runs the modules\' tests before booting 
     // On GitHub's 3 cores a booted simulator slowed the build about threefold (PILLAR-111).
     assert.ok(build < modules && modules < boot, `the build and the modules' tests must come before the boot:\n${log.join('\n')}`);
     assert.ok(log.indexOf('booted') < firstTest, 'the boot must end before the first test');
-    assert.ok(result.stderr.includes('before booting it'), result.stderr);
+    assert.ok(result.stderr.includes('in the background, alone'), result.stderr);
   }
 });
 
-test('on 6 cores or more, boots the simulator in the background from before the build, and waits for it before any test', () => {
-  for (const options of [{ cores: 6 }, { cores: 3, env: { PILLAR_BOOT_BESIDE_BUILDS: '1' } }]) {
+test('on 6 cores or more, boots the simulator in the background once the build has ended, before the modules\' tests, and waits for it before any test', () => {
+  for (const options of [{ cores: 6 }, { cores: 3, env: { PILLAR_BOOT_BESIDE_MODULES: '1' } }]) {
     const { result, log } = run(0, false, false, options);
     assert.strictEqual(result.status, 0, result.stderr);
     const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
+    const build = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
     const firstTest = log.findIndex((l) => l.startsWith('xcodebuild test-without-building'));
     assert.strictEqual(log.filter((l) => l.startsWith('xcrun simctl bootstatus')).length, 1, log.join('\n'));
-    assert.ok(boot >= 0 && log.indexOf('booted') < firstTest, log.join('\n'));
-    // Started before the build: the script says so before it says the build starts.
+    // Never beside the tests' build: on the Mac Studio that slowed it from 61 s to 163 s (job 161444265555).
+    assert.ok(build >= 0 && build < boot && log.indexOf('booted') < firstTest, log.join('\n'));
+    // Started after the build ended and before the modules' tests: the script says so in that order.
+    const built = result.stderr.indexOf('test-ios: built for testing in');
     const booting = result.stderr.indexOf('test-ios: booting "');
-    assert.ok(booting >= 0 && booting < result.stderr.indexOf('test-ios: building for testing'), result.stderr);
-    assert.ok(result.stderr.includes('while it boots'), result.stderr);
+    const modules = result.stderr.indexOf('test-ios: the modules\' tests, on this Mac');
+    assert.ok(built >= 0 && built < booting && booting < modules, result.stderr);
+    assert.ok(result.stderr.includes('in the background, beside the modules\' tests'), result.stderr);
     assert.ok(/test-ios: waited \d+ s for the boot/.test(result.stderr), result.stderr);
   }
 });
 
-test('a PILLAR_BOOT_BESIDE_BUILDS other than 1 or 0 stops the run before anything is built', () => {
+test('a failed build boots nothing, on any number of cores', () => {
+  for (const cores of [3, 8]) {
+    const { result, log } = run(0, false, false, { cores, failBuild: true });
+    assert.strictEqual(result.status, 65, result.stderr);
+    assert.ok(!log.some((l) => l.startsWith('xcrun simctl bootstatus')), `${cores} cores: ${log.join('\n')}`);
+  }
+});
+
+test('a PILLAR_BOOT_BESIDE_MODULES other than 1 or 0 stops the run before anything is built', () => {
   for (const value of ['yes', '2', 'true']) {
-    const { result, log } = run(0, false, false, { env: { PILLAR_BOOT_BESIDE_BUILDS: value } });
+    const { result, log } = run(0, false, false, { env: { PILLAR_BOOT_BESIDE_MODULES: value } });
     assert.strictEqual(result.status, 1, `${value}: ${result.stderr}`);
-    assert.ok(result.stderr.includes('PILLAR_BOOT_BESIDE_BUILDS must be 1 or 0'), result.stderr);
+    assert.ok(result.stderr.includes('PILLAR_BOOT_BESIDE_MODULES must be 1 or 0'), result.stderr);
     assert.ok(!log.some((l) => l.startsWith('xcodebuild')), `${value}: xcodebuild ran`);
   }
 });
@@ -292,7 +305,7 @@ test('--no-ui builds with the Release build beside it, runs the unit tests and t
   assert.strictEqual(unit.length, 1, log.join('\n'));
   assert.ok(unit[0].includes('-collect-test-diagnostics never') && !unit[0].includes('-retry-tests-on-failure'), unit[0]);
   assert.ok(log.indexOf('booted') < log.indexOf(unit[0]) && log.indexOf(unit[0]) < launch, log.join('\n'));
-  // The scheme with only the unit tests, so the build makes no UI test bundle (decision 0149).
+  // The scheme with only the unit tests, so the build makes no UI test bundle (decision 0153).
   assert.ok(allFromScheme(log, 'Pillar-NoUI'), log.join('\n'));
   assert.strictEqual(uiRuns(log).length, 0, 'a UI test run started');
   assert.ok(!log.some((l) => l.includes('-parallel-testing')), 'xcodebuild was asked for clones');
@@ -318,7 +331,7 @@ test('--ui-only builds and runs the UI tests as today, with no unit tests, Relea
   assert.ok(debug >= 0 && boot >= 0, log.join('\n'));
   assert.strictEqual(ui.length, 1, log.join('\n'));
   assert.ok(debug < log.indexOf(ui[0]) && log.indexOf('booted') < log.indexOf(ui[0]), 'the UI tests started before the build or the boot');
-  // The scheme with only the UI tests, so the build makes no unit test bundle (decision 0149).
+  // The scheme with only the UI tests, so the build makes no unit test bundle (decision 0153).
   assert.ok(allFromScheme(log, 'Pillar-UIOnly'), log.join('\n'));
   for (const arg of ['-retry-tests-on-failure', '-test-iterations 2', '-collect-test-diagnostics never', '-parallel-testing-enabled NO']) {
     assert.ok(ui[0].includes(arg), `${arg} missing: ${ui[0]}`);

@@ -43,8 +43,9 @@
 #                          simulator itself is shut down while they run and booted again for the launch check.
 #                          Leave it at 1 on CI's VM and on the mac studio's host: neither has the memory and cores
 #                          for more, and on the host the clones slow every other session and CI (decision 0101).
-#   PILLAR_BOOT_BESIDE_BUILDS  1 boots the simulator beside the builds, 0 after the modules' tests, alone. Unset, it
-#                          is 1 on a machine of 6 cores or more and 0 on fewer (decision 0149).
+#   PILLAR_BOOT_BESIDE_MODULES  1 boots the simulator once the tests' build has ended, beside the modules' tests, 0
+#                          after the modules' tests, alone. Unset, it is 1 on a machine of 6 cores or more and 0 on
+#                          fewer (decision 0153).
 #   CI_COMPILATION_CACHE   A folder for Xcode's compilation cache, which the Mac Studio's CI sets (decision 0141):
 #                          the builds take what an earlier one compiled from it, and add to it. Unset anywhere else,
 #                          and then no build uses such a cache.
@@ -54,7 +55,8 @@
 # Tests: the tests are built first, from the mode's scheme (Pillar, Pillar-NoUI or Pillar-UIOnly, so a mode builds no
 # test bundle it doesn't run), then the modules' tests are built and run on the Mac, then the app's tests run once the
 # simulator has finished booting (simctl bootstatus). On a machine of 6 cores or more the simulator boots in the
-# background from the start of the builds; on fewer it boots after the modules' tests, alone (decision 0149).
+# background once the tests' build has ended, beside the modules' tests; on fewer it boots after the modules' tests,
+# alone. It never boots beside the tests' build, which a booted simulator slows (decision 0153).
 # Unit tests run once; UI tests (PillarUITests) get one retry, and run on clones of the simulator if
 # PILLAR_UI_TEST_WORKERS is above 1. Neither waits to collect diagnostics after a failed test. The launch check's
 # Release build (scripts/check-ios-launch --build) runs in the background from the start of the tests' build until it
@@ -96,7 +98,7 @@ case "${1:-}" in
   *) usage ;;
 esac
 # The scheme the tests build and run from. build-for-testing builds every test target in its scheme, whatever
-# -skip-testing or -only-testing says, so each mode has a scheme with only the test target it runs (decision 0149):
+# -skip-testing or -only-testing says, so each mode has a scheme with only the test target it runs (decision 0153):
 # --no-ui builds no UI test bundle, and --ui-only no unit test bundle.
 case "$MODE" in
   all) SCHEME=Pillar ;;
@@ -120,15 +122,17 @@ case "$UI_WORKERS" in
   0* | *[!0-9]*) die "PILLAR_UI_TEST_WORKERS must be a whole number from 1 up, not \"$UI_WORKERS\"." ;;
 esac
 
-# Where the simulator boots (decision 0149). On 6 cores or more, as the Mac Studio's CI VM has, it boots in the
-# background from the start of the builds, and the first test waits for it: it no longer has the job to itself. On
-# fewer, as on GitHub's 3-core runner, it boots alone after the modules' tests, as before: there a booted simulator
-# kept the cores busy for minutes, and the same build took 213 s before the boot and 733 s after it (PILLAR-111).
+# Where the simulator boots (decision 0153). Never beside the tests' build: on the Mac Studio's VM, job 161444265555
+# booted it there, and the build for testing took 163 s with every cacheable task a cache hit, against 61 s alone. On
+# 6 cores or more, as that VM has, it boots in the background once the build has ended, beside the modules' tests,
+# and the hosted tests wait for it only if it hasn't finished. On fewer, as on GitHub's 3-core runner, it boots alone
+# after the modules' tests, as before: there a booted simulator kept the cores busy for minutes, and the same build
+# took 213 s before the boot and 733 s after it (PILLAR-111), so the modules' build beside it would slow as much.
 CORES=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)
-BOOT_BESIDE_BUILDS=${PILLAR_BOOT_BESIDE_BUILDS:-$([ "${CORES:-0}" -ge 6 ] 2>/dev/null && echo 1 || echo 0)}
-case "$BOOT_BESIDE_BUILDS" in
+BOOT_BESIDE_MODULES=${PILLAR_BOOT_BESIDE_MODULES:-$([ "${CORES:-0}" -ge 6 ] 2>/dev/null && echo 1 || echo 0)}
+case "$BOOT_BESIDE_MODULES" in
   0 | 1) ;;
-  *) die "PILLAR_BOOT_BESIDE_BUILDS must be 1 or 0, not \"$BOOT_BESIDE_BUILDS\"." ;;
+  *) die "PILLAR_BOOT_BESIDE_MODULES must be 1 or 0, not \"$BOOT_BESIDE_MODULES\"." ;;
 esac
 
 # --- Project --------------------------------------------------------------------------------------------------
@@ -391,9 +395,9 @@ run_tests() {
   # runner has cores to spare: on run 49323948374 the tests' build, alone, took 183 s for about 250 s of tasks, so it
   # kept about one and a half of CI's 3 cores busy. A booted simulator slows any build beside it: started after the
   # tests' build, this one took 858 s on run 49323948374, against 231 s after main's build on run 49321034870, and
-  # slowed the tests beside it. Those were GitHub's 3 cores; on 6 or more the boot runs beside both builds (below,
-  # decision 0149). A child of this subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it
-  # too; a failed build, boot or tests stop it below. With --generated it builds the project generated above and never
+  # slowed the tests beside it. Those were GitHub's 3 cores, but the Mac Studio's 6 showed the same (decision 0153),
+  # so the boot starts only once the tests' build has ended. A child of this subshell, so the INT and TERM traps'
+  # stop_tree of TEST_PID stops it too; a failed build, boot or tests stop it below. With --generated it builds the project generated above and never
   # regenerates it, which XcodeGen does by deleting and rewriting it, under the tests' xcodebuild. A hash that
   # couldn't be taken is passed as one that matches nothing. --ui-only has no launch check, so builds none.
   local release_pid=""
@@ -409,20 +413,20 @@ run_tests() {
     wait "$release_pid" 2>/dev/null || true
   }
 
-  # The simulator's boot, in the background (BOOT_BESIDE_BUILDS above, decision 0149). A freshly created simulator is
+  # The simulator's boot, in the background (BOOT_BESIDE_MODULES above, decision 0153). A freshly created simulator is
   # booted by xcodebuild at the first test, and a slow boot on a busy runner has made the UI tests fail to launch or
   # terminate the app, so the script boots it itself and the first test waits until it has finished booting. A child of
-  # this subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it too; a failed build or modules' tests stop
-  # it below. Stopping simctl may leave the boot going in CoreSimulator: the EXIT trap shuts down and deletes a
+  # this subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it too; failed modules' tests stop it below.
+  # Stopping simctl may leave the boot going in CoreSimulator: the EXIT trap shuts down and deletes a
   # simulator this run made, and one it didn't make is left as a finished run leaves it, booted.
   local boot_pid="" boot_start=$SECONDS
   start_boot() {
-    log "booting \"$SIM_NAME\" ($SIM_UDID) in the background"
+    log "booting \"$SIM_NAME\" ($SIM_UDID) in the background${1:+, $1}"
     boot_start=$SECONDS
     (
       boot_status=0
       xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null || boot_status=$?
-      # On a line of its own: the build's output, beside it, may be part way through one.
+      # On a line of its own: the modules' tests' output, beside it, may be part way through one.
       echo >&2
       log "the simulator finished booting after $((SECONDS - boot_start)) s, status $boot_status"
       exit "$boot_status"
@@ -434,9 +438,9 @@ run_tests() {
     stop_tree "$boot_pid"
     wait "$boot_pid" 2>/dev/null || true
   }
-  # Waits for the boot, starting it first where it runs after the builds, and fails the run if it didn't finish.
+  # Waits for the boot, starting it first where it hasn't started, and fails the run if it didn't finish.
   await_boot() {
-    [ -n "$boot_pid" ] || start_boot
+    [ -n "$boot_pid" ] || start_boot "alone"
     local wait_start=$SECONDS boot_status=0
     log "waiting for \"$SIM_NAME\" to finish booting"
     wait "$boot_pid" || boot_status=$?
@@ -448,25 +452,26 @@ run_tests() {
     fi
   }
 
-  # The tests' build. build-for-testing needs no booted simulator. On fewer than 6 cores it runs before the boot
-  # (PILLAR-111): a booted simulator kept CI's 3 cores busy for many minutes after its boot (load 300 to 500, with
-  # memory to spare), and the same build took 213 s before the boot and 733 s after it on run 49307690639. On more, the
-  # boot runs beside it. The build's timing summary follows it in the log.
-  [ "$BOOT_BESIDE_BUILDS" = 0 ] || start_boot
+  # The tests' build, before the boot everywhere. build-for-testing needs no booted simulator, and a booted one slows
+  # any build beside it: on CI's 3 cores it kept them busy for many minutes after its boot (load 300 to 500, with
+  # memory to spare), and the same build took 213 s before the boot and 733 s after it on run 49307690639 (PILLAR-111);
+  # on the Mac Studio's 6, with the boot beside it, this build took 163 s against 61 s, though every cacheable task was
+  # a cache hit (job 161444265555, decision 0153). The build's timing summary follows it in the log.
   local start=$SECONDS build_status=0
-  if [ "$BOOT_BESIDE_BUILDS" = 1 ]; then
-    log "building for testing on \"$SIM_NAME\" ($SIM_UDID), scheme $SCHEME, while it boots"
-  else
-    log "building for testing on \"$SIM_NAME\" ($SIM_UDID), scheme $SCHEME, before booting it"
-  fi
+  log "building for testing on \"$SIM_NAME\" ($SIM_UDID), scheme $SCHEME, before booting it"
   run_xcodebuild build-for-testing -showBuildTimingSummary || build_status=$?
   if [ "$build_status" -ne 0 ]; then
     cp "$BUILD/xcodebuild.log" "$BUILD_LOG" 2>/dev/null || true
-    stop_boot
     stop_release
     return "$build_status"
   fi
   log "built for testing in $((SECONDS - start)) s"
+  # On 6 cores or more the boot starts now, beside the modules' tests and what is left of the Release build, and has
+  # the modules' tests' time to finish and settle before the hosted tests (decision 0153). In --ui-only no modules'
+  # tests run, so the UI tests wait for all of it.
+  if [ "$BOOT_BESIDE_MODULES" = 1 ] && [ "$MODE" != ui-only ]; then
+    start_boot "beside the modules' tests"
+  fi
   cp "$BUILD/xcodebuild.log" "$BUILD_LOG"
   if [ -n "${CI_COMPILATION_CACHE:-}" ]; then
     log "compilation cache, build for testing: $(grep -Eo '[0-9]+ hits / [0-9]+ cacheable tasks' "$BUILD_LOG" | tail -1 | grep . || echo "no count in xcodebuild's log")"
@@ -486,8 +491,8 @@ run_tests() {
 
   # The modules' tests, on this Mac with no simulator (decision 0126). They are unit tests, so they run once and a
   # failure stops the run. On fewer than 6 cores they run before the boot, which would slow their build as it does the
-  # one above; on more, beside what is left of it. Exit 3 means they passed but the build or a test gave warnings: the
-  # check at the end of the run reads both logs and fails on them.
+  # one above; on more, beside the boot (decision 0153). Exit 3 means they passed but the build or a test gave
+  # warnings: the check at the end of the run reads both logs and fails on them.
   if [ "$MODE" != ui-only ]; then
     log "the modules' tests, on this Mac (scripts/test-modules)"
     local modules_status=0 modules_start=$SECONDS
