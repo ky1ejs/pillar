@@ -1,5 +1,6 @@
 import Bugger
 import Foundation
+import MailFeature
 import Observation
 import PillarAvatars
 import PillarContacts
@@ -242,7 +243,7 @@ struct MailScreenshotTests {
                 I'll meet you outside the cafe.
                 Thanks for booking the table.
                 """)
-        let thread = ThreadModel(threadID: "t-lunch", store: store, attachments: FakeAttachmentCache())
+        let thread = openThread("t-lunch", in: store)
         #expect(thread.messages.count == 2)
         let screen = try Screen(NavigationStack { ThreadView(model: thread) }.preferredColorScheme(.light))
         defer { screen.close() }
@@ -283,7 +284,7 @@ struct MailScreenshotTests {
 
     /// An HTML mail's web view is black like any mail view, and shows once a sheet covers it.
     @Test func theHTMLMailIsBlackUntilASheetCoversIt() async throws {
-        let thread = ThreadModel(threadID: "t-news", store: try Fixture.store(), attachments: FakeAttachmentCache())
+        let thread = openThread("t-news", in: try Fixture.store())
         #expect(thread.messages.count == 1)
         let cover = Cover()
         let screen = try Screen(ThreadHost(thread: thread, cover: cover))
@@ -305,7 +306,7 @@ struct MailScreenshotTests {
     /// thread under it unmarked (`mailIsCovered`) so its marks don't stand in; once it goes, the thread is black.
     @Test func anAttachmentsPreviewIsBlackWhileItCoversTheThread() async throws {
         let cache = FakeAttachmentCache(bytes: ["m3": ["1": FakeGmailServer.logo]])
-        let thread = ThreadModel(threadID: "t-garden", store: try Fixture.store(), attachments: cache)
+        let thread = openThread("t-garden", in: try Fixture.store(), attachments: cache)
         let item = try #require(thread.messages.first)
         let row = try #require(AttachmentRow.rows(messageID: item.id, parts: item.bodyParts).first)
         let screen = try Screen(NavigationStack { ThreadView(model: thread) })

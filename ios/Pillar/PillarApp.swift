@@ -1,4 +1,5 @@
 import Bugger
+import MailFeature
 import PillarAuth
 import PillarAuthLive
 #if DEBUG

@@ -6,22 +6,22 @@ import os
 /// the kernel records it, and from the app's `init`, which leaves out loading the process and its frameworks.
 /// Logged once per launch; Debug builds also give it to UI tests.
 @MainActor
-enum LaunchClock {
-    struct Times {
-        var sinceProcessStart: Duration
-        var sinceAppInit: Duration
+public enum LaunchClock {
+    public struct Times: Sendable {
+        public var sinceProcessStart: Duration
+        public var sinceAppInit: Duration
     }
 
     private static var appInit: ContinuousClock.Instant?
     private static var measured = false
 
     /// Call from the app's `init`.
-    static func appStarted() {
+    public static func appStarted() {
         appInit = .now
     }
 
     /// Call when the inbox shows threads. Returns the times the first time only.
-    static func inboxShown() -> Times? {
+    public static func inboxShown() -> Times? {
         guard !measured, let appInit, let start = processStart() else { return nil }
         measured = true
         let times = Times(
@@ -33,7 +33,7 @@ enum LaunchClock {
         return times
     }
 
-    static func milliseconds(_ duration: Duration) -> Int {
+    public static func milliseconds(_ duration: Duration) -> Int {
         Int(duration / .milliseconds(1))
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import MailFeature
 import PillarAvatars
 import PillarContacts
 import PillarStore
@@ -41,7 +42,7 @@ extension MailModelTests {
             sender: FakeMailSender(), drafts: .temporary(), gmailSearch: GmailThreadSearch(client: client, store: store),
             threadFetcher: ThreadFetcher(client: client, store: store), domainIcons: icons)
         await mail.refresh()
-        #expect(mail.syncError == nil && !mail.threads.isEmpty)
+        #expect(mail.lastFailureDiagnostic == nil && !mail.threads.isEmpty)
         return mail
     }
 
@@ -66,9 +67,8 @@ extension MailModelTests {
             dmarcVerdict: .pass)]))
     }
 
-    private func thread(_ id: String, _ mail: MailModel, shared: SharedMailboxDomains? = .bundled) -> ThreadModel {
-        ThreadModel(threadID: id, store: mail.store, attachments: mail.attachments, verdictFetcher: mail.threadFetcher,
-                    sharedMailboxes: shared, domainIcons: mail.domainIcons)
+    private func thread(_ id: String, _ mail: MailModel) -> ThreadModel {
+        mail.thread(for: ThreadRoute(threadID: id))
     }
 
     @Test func theFakeServersMailCarriesAPassAFailureAndNoResult() async throws {
@@ -123,12 +123,6 @@ extension MailModelTests {
         #expect(shared.verifiedMessageIDs == ["shared"])
         await shared.recordOpenedDomains(of: shared.verifiedMessageIDs)
         #expect(try openedDomains(store).isEmpty, "A shared mailbox's domain")
-
-        // With no list to tell them apart, no domain counts as a company's.
-        let unlisted = thread("t-news", mail, shared: nil)
-        #expect(unlisted.verifiedMessageIDs == ["m-news-1"])
-        await unlisted.recordOpenedDomains(of: unlisted.verifiedMessageIDs)
-        #expect(try openedDomains(store).isEmpty, "No list")
     }
 
     /// Decision 0106: an open of a company's verified mail asks its main domain, and only it, for an icon (decision

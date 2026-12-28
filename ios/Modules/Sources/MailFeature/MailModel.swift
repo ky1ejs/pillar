@@ -8,7 +8,7 @@ import PillarSync
 import os
 
 /// Brings the store up to date. `SyncEngine` in the app; tests pass one that fails or waits.
-protocol MailSyncing: Sendable {
+public protocol MailSyncing: Sendable {
     @discardableResult func sync() async throws -> SyncEngine.Outcome
     /// Stops a running sync before its next store write.
     func cancelSync() async
@@ -21,34 +21,10 @@ protocol MailSyncing: Sendable {
     func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) async throws
 }
 
-#if DEBUG
-extension MailSyncing {
-    func archive(threadID: String, accountID: String) async throws {
-        throw CancellationError()
-    }
-
-    func bulkEdit(threadIDs: Set<String>, accountID: String, edit: BulkMailboxEdit) async throws {
-        throw CancellationError()
-    }
-
-    func trash(threadID: String, accountID: String, visibleMessageIDs: Set<String>?) async throws {
-        throw CancellationError()
-    }
-
-    func setSnooze(threadID: String, accountID: String, returnAt: Date?) async throws {
-        throw CancellationError()
-    }
-
-    func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) async throws {
-        throw CancellationError()
-    }
-}
-#endif
-
 extension SyncEngine: MailSyncing {}
 
 /// Fetches from Gmail what a thread lacks as it opens. `ThreadFetcher` in the app; tests pass one that fails or waits.
-protocol ThreadFetching: Sendable {
+public protocol ThreadFetching: Sendable {
     /// Fetches the thread whole and stores it: a search result out of the inbox (decision 0070). Throws
     /// `GmailError.notFound` when Gmail no longer has the thread, after deleting the stored copy.
     func fetch(threadID: String) async throws
@@ -63,9 +39,9 @@ extension ThreadFetcher: ThreadFetching {}
 /// The inbox renders from the store alone (NFR-2). A sync only writes the store, and the observation passes the
 /// change on, so no view waits on the network.
 @Observable @MainActor
-final class MailModel {
+public final class MailModel {
     /// What the inbox shows when it has no threads, or `.threads` when it has some.
-    enum Content: Equatable {
+    public enum Content: Equatable, Sendable {
         case threads
         /// No sync has finished yet, so there is nothing to show while the first one runs.
         case firstSync
@@ -75,31 +51,31 @@ final class MailModel {
         case empty
     }
 
-    let store: MailStore
+    public let store: MailStore
     /// The sync a silent push runs too (`SilentPushHandler`).
-    let syncer: any MailSyncing
+    public let syncer: any MailSyncing
     /// The bytes of stored messages' parts, such as inline images (decision 0053). Emptied with the store.
-    let attachments: any AttachmentCaching
-    let remoteImageCache: RemoteImageCache?
+    public let attachments: any AttachmentCaching
+    public let remoteImageCache: RemoteImageCache?
     /// The pictures of the companies whose verified mail is in the inbox or was opened; nil where none are fetched
     /// (decisions 0106 and 0157).
-    let domainIcons: DomainIcons?
+    public let domainIcons: DomainIcons?
     /// Sends what compose writes.
-    let sender: any MailSender
+    public let sender: any MailSender
     /// Compose's one local draft, deleted with the rest of the account's mail.
-    let drafts: DraftStore
+    public let drafts: DraftStore
     /// The inbox's search over the stored mail, and over Gmail with All Mail on.
-    let search: SearchModel
+    public let search: SearchModel
     /// Fetches a search result out of the inbox as it opens; nil where the app can't reach Gmail.
     let threadFetcher: (any ThreadFetching)?
     /// The phone's Contacts, for compose's suggestions once allowed (decision 0105); nil for none.
-    let contacts: (any ContactsProviding)?
+    public let contacts: (any ContactsProviding)?
     /// The contacts' photos for the avatars, once Contacts is allowed (decision 0108); nil for none.
-    let contactPhotos: ContactPhotos?
+    public let contactPhotos: ContactPhotos?
 
     /// The inbox, newest first, as the store last delivered it.
-    private(set) var threads: [InboxThread] = []
-    private(set) var userLabels: [Label] = []
+    public private(set) var threads: [InboxThread] = []
+    public private(set) var userLabels: [Label] = []
     /// Why the last sync failed, until one succeeds.
     private var syncFailure: (any Error)?
     /// Whether the store holds a finished sync, so an empty inbox means no mail rather than mail still to come.
@@ -118,7 +94,7 @@ final class MailModel {
     /// Drops the pages of the mails read last (`KeptMailPages`, decision 0162).
     @ObservationIgnored private var dropKeptPages: (@MainActor () -> Void)?
 
-    init(
+    public init(
         store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching, sender: any MailSender,
         drafts: DraftStore, gmailSearch: (any GmailSearching)? = nil, threadFetcher: (any ThreadFetching)? = nil,
         remoteImageCache: RemoteImageCache? = nil, contacts: (any ContactsProviding)? = nil,
@@ -160,30 +136,17 @@ final class MailModel {
     }
 
     /// The model of the thread `route` opens.
-    func thread(for route: ThreadRoute) -> ThreadModel {
+    public func thread(for route: ThreadRoute) -> ThreadModel {
         ThreadModel(threadID: route.threadID, store: store, attachments: attachments,
                     fetcher: route.fromSearch ? threadFetcher : nil, verdictFetcher: threadFetcher,
                     domainIcons: domainIcons)
     }
 
-    #if DEBUG
-    /// For tests and previews: a model whose part bytes come from an empty `FakeAttachmentCache`, sends to a
-    /// `FakeMailSender` and a draft file of its own.
-    convenience init(store: MailStore, syncer: any MailSyncing) {
-        self.init(store: store, syncer: syncer, attachments: FakeAttachmentCache())
-    }
-
-    /// For tests and previews: a model whose sends go to a `FakeMailSender`, with a draft file of its own.
-    convenience init(store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching) {
-        self.init(store: store, syncer: syncer, attachments: attachments, sender: FakeMailSender(), drafts: .temporary())
-    }
-    #endif
-
     var isSyncing: Bool { syncsRunning > 0 }
 
     /// Whether the store holds mail to show, or a finished sync of an empty inbox. The inbox shows from it at
     /// launch without waiting for sign-in's restore (NFR-2).
-    var hasCachedMail: Bool { hasSynced || !threads.isEmpty }
+    public var hasCachedMail: Bool { hasSynced || !threads.isEmpty }
 
     /// Whether Gmail refused a sync for a missing scope after Google had said the scope was granted and a retry
     /// with the token Google then gave was refused the same way. Asking Google again can't help then (it answers
@@ -207,10 +170,10 @@ final class MailModel {
     /// scope missing from the grant (`AccessTokenError.missingGmailAccess`), or Gmail refused a call for a missing
     /// scope. The inbox then offers to ask Google for it again (`AuthModel.requestGmailAccess()`), unless that
     /// has been shown not to help (`gmailRefusesDespiteGrant`).
-    var needsGmailAccess: Bool { syncFailure.map(Self.needsGmailAccess) ?? false }
+    public var needsGmailAccess: Bool { syncFailure.map(Self.needsGmailAccess) ?? false }
 
     /// Whether the inbox offers "Give Pillar Access to Gmail".
-    var offersGmailAccess: Bool { needsGmailAccess && !gmailRefusesDespiteGrant }
+    public var offersGmailAccess: Bool { needsGmailAccess && !gmailRefusesDespiteGrant }
 
     /// The inbox's "Give Pillar Access to Gmail": `request` asks Google (`AuthModel.requestGmailAccess()`), and once
     /// it says access is granted, one sync runs, asking Google for its token again (GoogleSignIn 10.1.0 has no
@@ -218,7 +181,7 @@ final class MailModel {
     /// sheet replaces the tokens). `googleListedTheScope`: whether Google
     /// said the scope was granted before asking, so the request showed no sheet. If Gmail still refuses that sync
     /// for a missing scope, the inbox says so and points at signing out and in (`gmailRefusesDespiteGrant`).
-    func grantGmailAccess(googleListedTheScope: Bool, request: () async -> Bool) async {
+    public func grantGmailAccess(googleListedTheScope: Bool, request: () async -> Bool) async {
         guard await request() else { return }
         await refresh()
         if googleListedTheScope, let failure = syncFailure, case GmailError.http(_, let reason?) = failure,
@@ -229,7 +192,7 @@ final class MailModel {
     }
 
     /// The heading of the inbox's placeholder when no sync has finished and the last one failed.
-    var failureTitle: String {
+    public var failureTitle: String {
         guard let error = syncFailure else { return "Mail Couldn't Load" }
         if Self.needsGmailAccess(error) { return "Gmail Access Needed" }
         if case GmailError.http(_, let reason?) = error, reason.kind == .apiDisabled { return "Gmail API Not Enabled" }
@@ -239,16 +202,16 @@ final class MailModel {
     /// The last sync failure, as a bug report carries it (`BugReporting`): the error's type and, for a refusal from
     /// Gmail, its status and machine reason codes. Never Gmail's message text and never mail. Nil once a sync
     /// succeeds.
-    var lastFailureDiagnostic: String? { syncFailure.map(Self.diagnostic(for:)) }
+    public var lastFailureDiagnostic: String? { syncFailure.map(Self.diagnostic(for:)) }
 
     /// The note above the list, in every state but `.failed`, whose placeholder says it instead. So a failed sync
     /// over an empty cached inbox isn't read as no mail.
-    var syncNote: String? {
+    public var syncNote: String? {
         if case .failed = content { return nil }
         return syncError
     }
 
-    var outgoingNotes: [String] {
+    public var outgoingNotes: [String] {
         var notes: [String] = []
         if outgoingActivity.contains(.queued) {
             notes.append("Mail queued until Gmail is reachable.")
@@ -265,7 +228,7 @@ final class MailModel {
         return notes
     }
 
-    var content: Content {
+    public var content: Content {
         if !threads.isEmpty { return .threads }
         if hasSynced { return .empty }
         if !isSyncing, let syncError { return .failed(syncError) }
@@ -273,7 +236,7 @@ final class MailModel {
     }
 
     /// Syncs, for pull to refresh, a foreground and the inbox's first appearance. Returns when the sync ends.
-    func refresh() async {
+    public func refresh() async {
         drafts.recoverOutgoingSends(in: store)
         syncsRunning += 1
         defer { syncsRunning -= 1 }
@@ -293,7 +256,7 @@ final class MailModel {
 
     /// Sets what `eraseAll()` and `startOver(keepingStore:)` call in compose, which this model doesn't know. Once only:
     /// a second compose on this mail would leave the first one's sheet open through a sign-out.
-    func setComposeHooks(close: @escaping @MainActor () -> Void, forgetLink: @escaping @MainActor () -> Void) {
+    public func setComposeHooks(close: @escaping @MainActor () -> Void, forgetLink: @escaping @MainActor () -> Void) {
         assert(closeCompose == nil, "This mail already has a compose")
         closeCompose = close
         forgetComposeLink = forgetLink
@@ -308,7 +271,7 @@ final class MailModel {
 
     /// The sign-out hook: closes the open compose model, stops any sync and deletes the account's mail, the draft
     /// with it. Safe to run more than once.
-    func eraseAll() async throws {
+    public func eraseAll() async throws {
         closeCompose?()
         forgetComposeLink?()
         contactPhotos?.drop()
@@ -357,7 +320,7 @@ final class MailModel {
     #if DEBUG
     /// A UI test's scenario switch (`UITestScenarios`): stops any sync and starts over as a launch would, on the
     /// store emptied or, as with `--pillar-keep-store`, as the last scenario left it.
-    func startOver(keepingStore: Bool) async {
+    public func startOver(keepingStore: Bool) async {
         forgetComposeLink?()
         search.end()
         await syncer.cancel()
@@ -448,9 +411,9 @@ final class MailModel {
 /// if any, shows meanwhile; with no connection it stays as it is. A thread the store doesn't hold at all shows a
 /// message with a retry when the fetch fails.
 @Observable @MainActor
-final class ThreadModel {
+public final class ThreadModel {
     /// Fetching the thread from Gmail as it opens.
-    enum Fetch: Equatable {
+    public enum Fetch: Equatable, Sendable {
         /// No fetch is owed or running: an inbox thread, one opened from the inbox, or one fetched already.
         case idle
         case fetching
@@ -458,13 +421,13 @@ final class ThreadModel {
         case failed(String)
     }
 
-    let threadID: String
+    public let threadID: String
     /// Where the thread's inline images and attachments come from.
-    let attachments: any AttachmentCaching
+    public let attachments: any AttachmentCaching
     /// Opens the thread's attachments, fetching each on its first tap.
-    let opener: AttachmentOpener
-    private(set) var messages: [ThreadMessage] = []
-    private(set) var fetchState = Fetch.idle
+    public let opener: AttachmentOpener
+    public private(set) var messages: [ThreadMessage] = []
+    public private(set) var fetchState = Fetch.idle
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private let store: MailStore
     @ObservationIgnored private let fetcher: (any ThreadFetching)?
@@ -501,11 +464,11 @@ final class ThreadModel {
     }
 
     /// The subject of the thread's first message.
-    var subject: String { messages.first?.message.headers.subject ?? "" }
+    public var subject: String { messages.first?.message.headers.subject ?? "" }
 
     /// As the thread view appears: with a fetcher, fetches the thread from Gmail and stores it, unless the store
     /// shows it in the inbox, which sync keeps current. Once per model; `retry()` tries again after a failure.
-    func fetchIfOutOfInbox() async {
+    public func fetchIfOutOfInbox() async {
         guard let fetcher, !fetched, fetchState == .idle else { return }
         let threadID = threadID
         if (try? store.inboxStates(threadIDs: [threadID]))?[threadID] == true { return }
@@ -529,7 +492,7 @@ final class ThreadModel {
     }
 
     /// Tries the failed fetch again.
-    func retry() async {
+    public func retry() async {
         guard case .failed = fetchState else { return }
         fetchState = .idle
         await fetchIfOutOfInbox()
@@ -537,7 +500,7 @@ final class ThreadModel {
 
     /// As the thread view appears: gets Gmail's DMARC result for the thread's messages stored before the app read it
     /// (decision 0099). A failure, such as no connection, changes nothing on screen; the next open asks again.
-    func fetchMissingVerdicts() async {
+    public func fetchMissingVerdicts() async {
         guard let verdictFetcher else { return }
         let threadID = threadID
         do {
@@ -552,14 +515,14 @@ final class ThreadModel {
     }
 
     /// The shown messages Gmail found a DMARC pass for.
-    var verifiedMessageIDs: [String] {
+    public var verifiedMessageIDs: [String] {
         messages.filter { $0.message.dmarcVerdict == .pass }.map(\.id)
     }
 
     /// Records the company domains of `messageIDs`, which the thread view has on screen, as opened (decision 0099), and
     /// has each asked for its icon if it still has to be. Only this asks a host below a company's main domain (decision
     /// 0157).
-    func recordOpenedDomains(of messageIDs: [String]) async {
+    public func recordOpenedDomains(of messageIDs: [String]) async {
         guard !messageIDs.isEmpty, let sharedMailboxes else { return }
         let store = store
         do {

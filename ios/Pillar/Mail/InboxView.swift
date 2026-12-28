@@ -1,18 +1,11 @@
 import GRDB
+import MailFeature
 import PillarAvatars
 import PillarStore
 import PillarSync
 import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
-
-/// Where a tapped inbox row leads: the thread with this id (FR-18).
-struct ThreadRoute: Hashable {
-    let threadID: String
-    /// Opened from search results: a thread out of the inbox is fetched from Gmail, or refreshed, as it opens
-    /// (decision 0070).
-    var fromSearch = false
-}
 
 /// The inbox list, under the search field. It renders from the store's observation only (`MailModel.threads`);
 /// syncs run beside it. While the search has a word to look for, its results stand in for the list

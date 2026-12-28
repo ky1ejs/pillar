@@ -29,6 +29,7 @@ let package = Package(
         .library(name: "PillarService", targets: ["PillarService"]),
         .library(name: "PillarAuth", targets: ["PillarAuth"]),
         .library(name: "PillarAuthLive", targets: ["PillarAuthLive"]),
+        .library(name: "MailFeature", targets: ["MailFeature"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
@@ -94,6 +95,16 @@ let package = Package(
             dependencies: ["PillarAuth", .product(name: "GoogleSignIn", package: "GoogleSignIn-iOS")]),
         // The SDK's constants and the Keychain queries as values: no test calls the SDK or the Keychain.
         .testTarget(name: "PillarAuthLiveTests", dependencies: ["PillarAuthLive", "PillarAuth"]),
+
+        // The models behind the inbox, a thread, search and snoozed mail. No views yet, and no other feature: compose
+        // reaches the mail through the hooks the app target sets (MailModel.setComposeHooks).
+        .target(
+            name: "MailFeature", dependencies: ["PillarStore", "PillarSync", "PillarContacts", "PillarAvatars", grdb],
+            swiftSettings: extensionSafe),
+        // Tests/MailFeatureTests/Shared is also compiled into the app's own tests (ios/project.yml).
+        .testTarget(
+            name: "MailFeatureTests",
+            dependencies: ["MailFeature", "PillarStore", "PillarSync", "PillarContacts", "PillarAvatars", grdb]),
     ],
     // Swift 6 brings complete strict concurrency checking, which ios/project.yml sets for the app's own targets.
     swiftLanguageModes: [.v6]

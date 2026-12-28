@@ -1,4 +1,5 @@
 import GRDB
+import MailFeature
 import PillarAuth
 import PillarAvatars
 import PillarContacts
@@ -90,7 +91,7 @@ final class AvatarSourcesTests {
         contacts.answer(try Self.picture)
         #expect(try await looked.value.count(Self.green) > 500)
 
-        let model = ThreadModel(threadID: "t", store: store, attachments: FakeAttachmentCache(), domainIcons: icons)
+        let model = openThread("t", in: store, domainIcons: icons)
         let initials = DrawnInitials(sender: Self.ada).color
         let screen = try Screen(
             NavigationStack { ThreadView(model: model) }.environment(\.scenePhase, .active)
@@ -422,7 +423,7 @@ extension MailModelTests {
         let screen = try Screen(PhasedRoot(phase: phase, auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail)), colors: ["icon": TestIcon.color])
         defer { screen.close() }
 
-        try await wait("the first sync") { mail.threads.count == 9 && !mail.isSyncing }
+        try await wait("the first sync") { mail.threads.count == 9 && (try? mail.store.hasSynced()) == true }
         try await Task.sleep(for: .milliseconds(500))
         #expect(sites.urls.isEmpty, "Asked with the app not in use")
         #expect(try screen.draw().count(TestIcon.color) == 0)

@@ -13,14 +13,14 @@ protocol MailSearching: Sendable {
 
 /// Gmail's own search over all of the mail, which the All Mail switch adds with a connection (FR-29, decision
 /// 0070). `GmailThreadSearch` in the app; tests pass one that counts, holds or fails.
-protocol GmailSearching: Sendable {
+public protocol GmailSearching: Sendable {
     /// One page of the threads Gmail finds for `text` as typed, as inbox rows, newest first: the first with
     /// `pageToken` nil, then the page the last answer's `nextPageToken` names. Runs off the main thread.
     func search(_ text: String, pageToken: String?) async throws -> GmailSearchPage
 }
 
 extension GmailThreadSearch: GmailSearching {
-    func search(_ text: String, pageToken: String?) async throws -> GmailSearchPage {
+    public func search(_ text: String, pageToken: String?) async throws -> GmailSearchPage {
         try await page(matching: text, pageToken: pageToken)
     }
 }
@@ -65,9 +65,9 @@ struct StoredMailSearch: MailSearching {
 ///
 /// Nothing here logs the search text: it is mail-adjacent (decision 0061). It goes to Gmail only, in the request.
 @Observable @MainActor
-final class SearchModel {
+public final class SearchModel {
     /// What the inbox shows for the search.
-    enum Phase: Equatable {
+    public enum Phase: Equatable, Sendable {
         /// The text has no word to search for: the inbox shows, as with no search.
         case inbox
         /// The first search of this text is running, or Gmail is still being asked, and nothing is shown yet.
@@ -81,7 +81,7 @@ final class SearchModel {
     }
 
     /// Gmail's part of the current search.
-    enum GmailState: Equatable {
+    public enum GmailState: Equatable, Sendable {
         /// Gmail isn't asked: All Mail is off, there is nothing to search for, or the app has no Gmail search.
         case notAsked
         /// Gmail's answer is awaited.
@@ -93,7 +93,7 @@ final class SearchModel {
     }
 
     /// The search text as typed.
-    var text = "" {
+    public var text = "" {
         didSet {
             guard text != oldValue else { return }
             // Emptied with no focus (the clear button after opening a result or scrolling): the session is over,
@@ -104,7 +104,7 @@ final class SearchModel {
 
     /// The All Mail switch: on, the search looks through every stored thread but those in Trash or Spam, and asks
     /// Gmail too (FR-29); off, through inbox threads only (FR-28).
-    var allMail = false {
+    public var allMail = false {
         didSet { if allMail != oldValue, !isEnding { run() } }
     }
 
@@ -121,11 +121,11 @@ final class SearchModel {
     /// Kept while a newer search asks Gmail, so the list doesn't blank between keystrokes; replaced by that
     /// search's answer, and emptied when Gmail fails or isn't asked.
     private var gmailResults: (search: Int, threads: [InboxThread], nextPage: String?) = (0, [], nil)
-    private(set) var gmailState = GmailState.notAsked
+    public private(set) var gmailState = GmailState.notAsked
     /// Whether Gmail's next page is being asked for.
-    private(set) var isLoadingMore = false
+    public private(set) var isLoadingMore = false
     /// Whether the last ask for Gmail's next page failed. The row stays, to try again.
-    private(set) var loadingMoreFailed = false
+    public private(set) var loadingMoreFailed = false
 
     /// Set while `end()` resets the state, so the resets start no search and don't end the session again.
     @ObservationIgnored private var isEnding = false
@@ -151,25 +151,25 @@ final class SearchModel {
     var scope: SearchScope { allMail ? .everythingStored : .inbox }
 
     /// Whether the text has a word to search for, so the results show in place of the inbox.
-    var showsResults: Bool { Self.hasWord(text) }
+    public var showsResults: Bool { Self.hasWord(text) }
 
     /// Whether a search session is open, so the field offers Cancel.
-    var isActive: Bool { isEditing || !text.isEmpty }
+    public var isActive: Bool { isEditing || !text.isEmpty }
 
     /// The threads to show: the stored search's, with Gmail's merged in, each thread once (the stored row wins),
     /// newest first. Until a newer search's answers arrive, either side's rows may be the previous search's.
-    var results: [InboxThread] {
+    public var results: [InboxThread] {
         guard !gmailResults.threads.isEmpty else { return storedResults }
         return Self.merge(storedResults, gmailResults.threads)
     }
 
     /// Whether the results end with a row that loads Gmail's next page: Gmail answered the current search and has
     /// more.
-    var offersMoreFromGmail: Bool {
+    public var offersMoreFromGmail: Bool {
         gmailState == .answered && gmailResults.search == generation && gmailResults.nextPage != nil
     }
 
-    var phase: Phase {
+    public var phase: Phase {
         switch storedPhase {
         case .inbox, .searching:
             return storedPhase
@@ -189,18 +189,18 @@ final class SearchModel {
     }
 
     /// Re-reads the current inbox search after a local archive commits.
-    func refreshInboxResults() async {
+    public func refreshInboxResults() async {
         guard showsResults, !allMail else { return }
         run()
         await running?.value
     }
 
     /// Trash can change both the inbox and All Mail results.
-    func refreshAfterTrash(threadID: String) async {
+    public func refreshAfterTrash(threadID: String) async {
         await refreshAfterTrash(threadIDs: [threadID])
     }
 
-    func refreshAfterTrash(threadIDs: Set<String>) async {
+    public func refreshAfterTrash(threadIDs: Set<String>) async {
         guard showsResults else { return }
         storedResults.removeAll { threadIDs.contains($0.id) }
         gmailResults.threads.removeAll { threadIDs.contains($0.id) }
@@ -209,14 +209,14 @@ final class SearchModel {
     }
 
     /// The field gained or lost focus. Losing it with nothing typed ends the session.
-    func setEditing(_ editing: Bool) {
+    public func setEditing(_ editing: Bool) {
         isEditing = editing
         if !editing, text.isEmpty { end() }
     }
 
     /// Ends the session: Cancel, sign-out and a UI test's scenario switch. The text empties, the switch turns
     /// off and any running search's answer is dropped.
-    func end() {
+    public func end() {
         isEnding = true
         defer { isEnding = false }
         isEditing = false
@@ -236,7 +236,7 @@ final class SearchModel {
 
     /// Asks Gmail for the next page of the current search, when `offersMoreFromGmail`. Its threads are merged in
     /// as the first page's were. A failure keeps what is shown and the row, to try again.
-    func loadMoreFromGmail() {
+    public func loadMoreFromGmail() {
         guard offersMoreFromGmail, !isLoadingMore, let gmail, let token = gmailResults.nextPage else { return }
         let current = generation, text = text
         isLoadingMore = true
