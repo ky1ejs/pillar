@@ -391,6 +391,7 @@ struct MailModelTests {
 
         // The assertions require completed replay and history while the hand-off remains suspended.
         // A deadline lets a regression fail and release the held service call.
+        // `auth`'s own retry could make this post too: `SignInWiringTests` shows that the network's return makes one.
         let reconnectDeadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < reconnectDeadline {
             if FakeGmailServer.archivesBeforeHistory != nil, !mail.isSyncing, await service.isHoldingAPost { break }

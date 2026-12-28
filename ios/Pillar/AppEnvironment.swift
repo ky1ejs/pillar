@@ -54,6 +54,7 @@ enum AppEnvironment {
 
     /// Builds the store of the app's secrets, in a Keychain service and access group.
     typealias SecretStoreFactory = @MainActor (_ service: String, _ accessGroup: String?) -> any SecretStore
+    static let keychainSecrets: SecretStoreFactory = keychainSecretStore(service:accessGroup:)
 
     /// - Parameters:
     ///   - onSignOut: clears what the app keeps for the account; the local store wires its clear here.
@@ -66,7 +67,7 @@ enum AppEnvironment {
         environment: [String: String],
         onSignOut: @escaping SignOutHook,
         makeGoogle: GoogleClientFactory = { googleSignInClient(config: $0, presenter: topViewController) },
-        makeSecrets: SecretStoreFactory = keychainSecretStore(service:accessGroup:)
+        makeSecrets: SecretStoreFactory = keychainSecrets
     ) -> AuthModel {
         #if DEBUG
         if let mode = value(of: fakeAuthArgument, in: arguments) {

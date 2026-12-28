@@ -36,5 +36,7 @@ struct AppEnvironmentTests {
         // Where every installed build keeps its session. A change here signs its user out on the update.
         #expect(stores.map(\.service) == ["dev.kylejs.pillar.auth"])
         #expect(stores.map(\.accessGroup) == [nil])
+        // The factory it passes by default. Building the store touches no Keychain.
+        #expect("\(type(of: AppEnvironment.keychainSecrets("dev.kylejs.pillar.test", nil)))" == "KeychainSecretStore")
     }
 }

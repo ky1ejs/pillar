@@ -17,7 +17,7 @@ actor TestMailService: MailServiceClient {
     private var deviceAnswers: [MailServiceError?] = []
     private var holdsNextRegistration = false
     private var heldRegistration: CheckedContinuation<Void, Never>?
-    private var posts = 0
+    private(set) var posts = 0
     private var heldPost: CheckedContinuation<Void, Never>?
 
     /// Makes the next device calls answer these, in order, before they succeed again.

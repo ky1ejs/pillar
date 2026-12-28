@@ -5,6 +5,7 @@ import PillarAuthLive
 import PillarService
 import PillarStore
 import PillarSync
+import Synchronization
 import Testing
 @testable import Pillar
 
@@ -16,8 +17,9 @@ struct SignInWiringTests {
         let service = TestMailService()
         let google = FakeGoogleSignInClient()
         google.restoreResult = .success(true)
+        let secrets = UnreadableSecretStore()
         let auth = AuthModel(
-            setup: .configured(google: google, service: service), secrets: UnreadableSecretStore(), onSignOut: {})
+            setup: .configured(google: google, service: service), secrets: secrets, onSignOut: {})
         await auth.start()
         try #require(auth.isSignedIn && auth.isWaitingForKeychain)
         let suite = "NetworkReturnPush-\(UUID().uuidString)"
@@ -44,6 +46,16 @@ struct SignInWiringTests {
         #expect(await service.registered.map(\.token) == ["ab", "ab"])
         #expect(auth.isWaitingForKeychain)
         #expect(syncer.calls == 0)
+        // This launch has loaded no owed code, so it has no retry scheduled: only the network's return can post one.
+        let kept = InMemorySecretStore()
+        kept.keepSession()
+        try kept.write(Data(#"{"code":"owed","issuedAt":\#(Date.now.timeIntervalSinceReferenceDate)}"#.utf8),
+                       for: "owed-server-auth-code")
+        secrets.kept.withLock { $0 = kept }
+        emit(false)
+        emit(true)
+        for _ in 0..<500 where await service.posts == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await service.posts > 0)
     }
 
     @Test(arguments: [false, true])
@@ -116,10 +128,12 @@ struct SignInWiringTests {
     }
 }
 
-/// A secret store that can't be read, as the Keychain before the first unlock.
-private struct UnreadableSecretStore: SecretStore {
+/// A secret store that can't be read until `kept` is set, as the Keychain before the first unlock.
+private final class UnreadableSecretStore: SecretStore {
     struct Locked: Error {}
-    func read(_ key: String) throws -> Data? { throw Locked() }
-    func write(_ data: Data, for key: String) throws { throw Locked() }
-    func delete(_ key: String) throws { throw Locked() }
+    let kept = Mutex<InMemorySecretStore?>(nil)
+    private func unlocked() throws -> InMemorySecretStore { try kept.withLock { $0 } ?? { throw Locked() }() }
+    func read(_ key: String) throws -> Data? { try unlocked().read(key) }
+    func write(_ data: Data, for key: String) throws { try unlocked().write(data, for: key) }
+    func delete(_ key: String) throws { try unlocked().delete(key) }
 }

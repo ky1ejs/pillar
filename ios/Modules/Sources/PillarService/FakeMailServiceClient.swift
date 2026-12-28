@@ -55,7 +55,7 @@ public actor FakeMailServiceClient: MailServiceClient, SnoozeService {
         heldStatus = nil
     }
 
-    /// Takes every device. The app's tests of `PushRegistration` use a service of their own (`DeviceService`).
+    /// Takes every device. The app's tests of `PushRegistration` use a service of their own (`TestMailService`).
     public func registerDevice(id: String, token: String, environment: String) async throws(MailServiceError) {}
 
     public func unregisterDevice(id: String) async throws(MailServiceError) {}
