@@ -59,8 +59,12 @@ final class KeptMailPages {
     /// The page for `key`, which the caller now owns, or nil: the one kept, or the one in a thread that is closing.
     func take(_ key: Key) -> MailWebPage? {
         guard let index = pages.firstIndex(where: { $0.key == key }) else {
-            return shown.lazy.filter { $0.key == key }.compactMap(\.page.page)
+            let closing = shown.lazy.filter { $0.key == key }.compactMap(\.page.page)
                 .first { $0.isComplete && Self.isClosing($0.webView) }
+            // At once, not when the new view calls `show`: the closing one may go before that, and must not keep it.
+            closing?.owner = nil
+            shown.removeAll { $0.page.page === closing }
+            return closing
         }
         let page = pages.remove(at: index).page
         page.endKeeping()

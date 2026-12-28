@@ -88,6 +88,48 @@ struct KeptMailPagesTests {
         #expect(kept.messageIDs == ["a"])
     }
 
+    /// The closing thread's view can go after its page is taken and before the new view shows it. The page isn't kept
+    /// then, so it still loads again if its content process ends.
+    @Test func aPageTakenFromAClosingThreadIsNotKeptWhenItsOldViewGoes() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        window.rootViewController = navigation
+        window.isHidden = false
+        let kept = KeptMailPages()
+        let page = try await loadedPage()
+        let thread = UIViewController()
+        thread.view.addSubview(page.webView)
+        navigation.pushViewController(thread, animated: false)
+        #expect(await waitUntil { page.webView.window != nil && navigation.transitionCoordinator == nil })
+        let first = NSObject(), second = NSObject()
+        kept.show(page, for: key("a"), owner: first)
+        navigation.popViewController(animated: true)
+
+        #expect(kept.take(key("a")) === page)
+        #expect(kept.take(key("a")) == nil)
+        kept.keep(page, for: key("a"), owner: first, generation: kept.generation)
+        #expect(kept.messageIDs.isEmpty)
+        kept.show(page, for: key("a"), owner: second)
+        var reloads: [Bool] = []
+        page.onContentProcessEnd = { reloads.append($0) }
+        page.webViewWebContentProcessDidTerminate(page.webView)
+        #expect(reloads == [true])
+    }
+
+    /// Sign-out as the app runs it.
+    @Test func erasingTheMailDropsThePages() async throws {
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
+        close(try await loadedPage(), key("a"), in: mail.keptPages)
+        #expect(mail.keptPages.messageIDs == ["a"])
+        try await mail.eraseAll()
+        #expect(mail.keptPages.messageIDs.isEmpty)
+    }
+
     @Test func signOutDropsThePagesAndTheOneStillShown() async throws {
         let kept = KeptMailPages()
         let shownSince = kept.generation
