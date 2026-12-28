@@ -3,7 +3,10 @@
 // neither test run collects diagnostics, the UI tests run on clones of the simulator only when asked,
 // the launch check's Release build starts in the background before the Debug build, what --no-ui and --ui-only
 // each run, that only the UI tests have a time limit per test, and that a UI run logs each test as it finishes, in
-// both forms of xcodebuild's lines. scripts/test-test-ios checks that those lines come while xcodebuild runs.
+// both forms of xcodebuild's lines; and what the run reports about itself (PILLAR-339): each unit test from Swift
+// Testing's and XCTest's lines, each test bundle, the slowest tests, the bundles a result bundle holds, the phases and
+// the settings of its own limits. scripts/test-test-ios checks that those lines come while xcodebuild runs, and the
+// unit tests' allowance and the run's time limit.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -51,7 +54,7 @@ const CLONES = JSON.stringify({
 
 // env: variables for the run, over the defaults below. clones: what the parallel testing device set holds. args: the
 // script's arguments. uiLines: what the UI tests' xcodebuild prints.
-function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}', args = [], uiLines = '' } = {}) {
+function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}', args = [], uiLines = '', tests = null, summary = '' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
   fs.mkdirSync(path.join(dir, 'root', 'scripts'), { recursive: true });
@@ -61,7 +64,9 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}
   fs.copyFileSync(realProject, path.join(dir, 'root', 'ios', 'project.yml'));
   fs.copyFileSync(realResolved, path.join(dir, 'root', 'ios', 'Package.resolved'));
   const results = path.join(dir, 'results.json');
-  fs.writeFileSync(results, withRetry ? RESULTS : '{}');
+  fs.writeFileSync(results, tests ?? (withRetry ? RESULTS : '{}'));
+  const summaryFile = path.join(dir, 'summary.json');
+  fs.writeFileSync(summaryFile, summary);
   const cloneList = path.join(dir, 'clones.json');
   fs.writeFileSync(cloneList, clones);
   const calls = path.join(dir, 'calls.log');
@@ -79,6 +84,8 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}
   const write = (name, body) => fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   write('xcodegen', 'echo 2.44.1');
   write('xcodebuild', `echo "xcodebuild $*" >> "${calls}"
+# A test run writes its result bundle, whole with its Info.plist, as the real one does when it ends.
+for ((i = 1; i < $#; i++)); do [ "\${!i}" = -resultBundlePath ] && { j=$((i + 1)); mkdir -p "\${!j}"; echo plist > "\${!j}/Info.plist"; }; done
 if [ "$1" = test-without-building ]; then cat "${uiOutput}"; fi
 if [ "$1" = test-without-building ] && [[ "$*" == *-only-testing:PillarUITests* ]] && [ "${uiFailsTwice}" = 1 ]; then exit 65; fi`);
   write('xcrun', `echo "xcrun $*" >> "${calls}"
@@ -89,6 +96,7 @@ case "$*" in
   "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone"}]}]}' ;;
   "simctl create"*) echo FAKE-UDID ;;
   "xcresulttool get test-results tests"*) cat "${results}" ;;
+  "xcresulttool get test-results summary"*) cat "${summaryFile}" ;;
   "xcresulttool export attachments"*)
     # Only the UI run's bundle has an attachment, as the cold launch time's is.
     if [ "${withAttachment}" = true ] && [[ "$*" == *UITestResults.xcresult* ]]; then
@@ -444,6 +452,125 @@ test('the unit tests\' run logs no UI test lines', () => {
   const { result } = run(0, false, false, { args: ['--no-ui'], uiLines: ONE_SIMULATOR });
   assert.strictEqual(result.status, 0, result.stderr);
   assert.ok(!result.stderr.includes('test-ios: UI test'), result.stderr);
+});
+
+// The unit tests' lines as xcodebuild prints them (PILLAR-339): Swift Testing's, in two bundles, with a test with
+// arguments, a failed and a skipped test, a case's own line, and an XCTest test's lines.
+const UNIT_LINES = [
+  "Test Suite 'All tests' started at 2026-12-27 12:00:00.000.",
+  '◇ Test run started.',
+  '↳ Testing Library Version: 2084',
+  '◇ Suite MailModelTests started.',
+  '◇ Test sortsByDate() started.',
+  '✔ Test sortsByDate() passed after 0.001 seconds.',
+  '◇ Test aMailFits(viewport:shape:) started.',
+  '◇ Test case passing 2 arguments viewport → .small, shape → .wide to aMailFits(viewport:shape:) started.',
+  '✔ Test aMailFits(viewport:shape:) with 12 test cases passed after 17.665 seconds.',
+  '◇ Test "A named test" started.',
+  '✘ Test "A named test" recorded an issue at MailModelTests.swift:5:9: Expectation failed: seen == 1',
+  '✘ Test "A named test" failed after 0.020 seconds with 1 issue.',
+  '✔ Suite MailModelTests passed after 17.700 seconds.',
+  '✘ Test run with 3 tests in 1 suite failed after 17.700 seconds with 1 issue.',
+  // An app's log line with no newline, which Swift Testing's next line is glued to, as SQLite's was in a local run.
+  '◇ Test glued() started.',
+  '2026-12-27 17:19:06.742527-0500 Pillar[30306:326762980] [logging] BUG IN CLIENT OF libsqlite3.dylib: API violation:✔ Test glued() passed after 7.693 seconds.',
+  "Test Suite 'PillarSyncTests.xctest' started at 2026-12-27 12:00:20.000.",
+  "Test Case '-[PillarSyncTests.SyncTests testDrains]' started.",
+  "Test Case '-[PillarSyncTests.SyncTests testDrains]' passed (2.500 seconds).",
+  '◇ Test run started.',
+  '➜ Test onlyOnADevice() skipped: "needs a device"',
+  '✔ Test run with 1 test in 1 suite passed after 0.001 seconds.',
+].join('\n');
+
+test('logs each unit test as it finishes, from Swift Testing\'s lines and XCTest\'s, with each test bundle and the slowest', () => {
+  const { result } = run(0, false, false, { args: ['--no-ui'], uiLines: UNIT_LINES });
+  assert.strictEqual(result.status, 0, result.stderr);
+  const lines = result.stderr.split('\n').filter((l) => l.startsWith('test-ios: unit test '))
+    .map((l) => l.replace(/ \((\d+) finished, .*/, ' ($1 finished)'));
+  assert.deepStrictEqual(lines, [
+    'test-ios: unit test passed: sortsByDate() in 0.001 s (1 finished)',
+    'test-ios: unit test passed: aMailFits(viewport:shape:) in 17.665 s, 12 cases (2 finished)',
+    'test-ios: unit test failed: "A named test" in 0.020 s (3 finished)',
+    'test-ios: unit test passed: glued() in 7.693 s (4 finished)',
+    'test-ios: unit test passed: SyncTests/testDrains in 2.500 s (5 finished)',
+    'test-ios: unit test skipped: onlyOnADevice() without running (6 finished)',
+  ], result.stderr);
+  assert.ok(/unit test passed: sortsByDate\(\) in 0\.001 s \(1 finished, \d+ s into the unit tests; memory free \S+%, swap in use \S+ MB, load \S+\)/.test(result.stderr), result.stderr);
+  for (const want of [
+    /unit tests: test bundle 1 started, \d+ s into the unit tests/,
+    /unit tests: test bundle 1 ended: 3 tests in 1 suites, failed after 17\.700 s \(/,
+    /unit tests: test bundle 2 \(PillarSyncTests\) started, /,
+    /unit tests: test bundle 2 \(PillarSyncTests\) ended: 1 tests in 1 suites, passed after 0\.001 s \(/,
+    /unit tests: xcodebuild's first line came \d+ s into the unit tests/,
+    /unit tests: the first test started \d+ s into the unit tests/,
+  ]) assert.ok(want.test(result.stderr), `${want}: ${result.stderr}`);
+  const slowest = result.stderr.split('\n').filter((l) => l.startsWith('test-ios: slowest unit test: '));
+  assert.deepStrictEqual(slowest, [
+    'test-ios: slowest unit test: unit aMailFits(viewport:shape:) 17.665 s',
+    'test-ios: slowest unit test: unit glued() 7.693 s',
+    'test-ios: slowest unit test: unit SyncTests/testDrains 2.500 s',
+    'test-ios: slowest unit test: unit "A named test" 0.020 s',
+    'test-ios: slowest unit test: unit sortsByDate() 0.001 s',
+  ], result.stderr);
+  assert.ok(!result.stderr.includes('a UI test ran in the unit tests'), result.stderr);
+});
+
+test('says so when a UI test\'s line comes in the unit tests\' run', () => {
+  const { result } = run(0, false, false, { args: ['--no-ui'], uiLines: ONE_SIMULATOR });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(result.stderr.includes("test-ios: warning: a UI test ran in the unit tests: Test Case '-[PillarUITests.InboxTests testArchive]'"), result.stderr);
+});
+
+// What `xcresulttool get test-results tests` and `summary` print for a unit run of three bundles.
+const UNIT_TESTS = JSON.stringify({
+  testNodes: [{ nodeType: 'Test Plan', name: 'Pillar', children: [
+    { nodeType: 'Unit test bundle', name: 'PillarTests', children: [{ nodeType: 'Test Suite', name: 'S', children: [
+      { nodeType: 'Test Case', name: 'a()' }, { nodeType: 'Test Case', name: 'b()' }] }] },
+    { nodeType: 'Unit test bundle', name: 'PillarStoreTests', children: [{ nodeType: 'Test Case', name: 'c()' }] },
+    { nodeType: 'Unit test bundle', name: 'PillarSyncTests', children: [{ nodeType: 'Test Case', name: 'd()' }] },
+  ] }],
+});
+const UNIT_SUMMARY = JSON.stringify({ totalTestCount: 4, passedTests: 3, failedTests: 0, skippedTests: 1 });
+
+test('logs which test bundles the unit run ran, with their counts, from its result bundle, and that no UI bundle did', () => {
+  const { result } = run(0, false, false, { args: ['--no-ui'], tests: UNIT_TESTS, summary: UNIT_SUMMARY });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.ok(result.stderr.includes("test-ios: unit tests' result bundle: Unit test bundle PillarTests: 2 tests; Unit test bundle PillarStoreTests: 1 tests; Unit test bundle PillarSyncTests: 1 tests; 4 tests: 3 passed, 0 failed, 1 skipped"), result.stderr);
+  assert.ok(result.stderr.includes('test-ios: unit tests: no UI test bundle ran'), result.stderr);
+  const withUi = JSON.parse(UNIT_TESTS);
+  withUi.testNodes[0].children.push({ nodeType: 'UI test bundle', name: 'PillarUITests', children: [{ nodeType: 'Test Case', name: 'e()' }] });
+  const ui = run(0, false, false, { args: ['--no-ui'], tests: JSON.stringify(withUi), summary: UNIT_SUMMARY });
+  assert.ok(ui.result.stderr.includes('test-ios: warning: the unit tests\' run ran a UI test bundle'), ui.result.stderr);
+});
+
+test('logs each phase\'s start and end, the background Release build\'s too, and the host as the run starts', () => {
+  const { result } = run(0, false, false, { args: ['--no-ui'] });
+  assert.strictEqual(result.status, 0, result.stderr);
+  for (const name of ['generating the project', 'checking the generated API code', 'setting up the simulator',
+    'Release build (background)', 'build for testing', 'simulator boot', 'unit tests',
+    'waiting for the background Release build', 'launch check']) {
+    const started = new RegExp(`test-ios: phase: ${name.replace(/[()]/g, '\\$&')} started at \\d\\d:\\d\\d:\\d\\d UTC, \\d+ s into the run`);
+    const ended = new RegExp(`test-ios: phase: ${name.replace(/[()]/g, '\\$&')} ended after \\d+ s(, status 0)?, \\d+ s into the run \\(memory free `);
+    assert.ok(started.test(result.stderr) && ended.test(result.stderr), `${name}: ${result.stderr}`);
+  }
+  assert.ok(/test-ios: phase: warnings check started at /.test(result.stderr), result.stderr);
+  assert.ok(/test-ios: host: \S+ cores, \S+ GB of memory, macOS [^;]+; time limit 3000 s, unit test allowance 300 s/.test(result.stderr), result.stderr);
+  assert.ok(/test-ios: passed, \d+ s after the run started/.test(result.stderr), result.stderr);
+});
+
+test('a setting of the run\'s limits or reports that is no whole number of seconds stops the run before anything is built', () => {
+  for (const [name, value] of [['PILLAR_TEST_IOS_TIME_LIMIT', 'abc'], ['PILLAR_TEST_IOS_TIME_LIMIT', '-1'],
+    ['PILLAR_TEST_IOS_TIME_LIMIT', '05'], ['PILLAR_UNIT_TEST_ALLOWANCE', '2.5'], ['PILLAR_TEST_QUIET_SECONDS', '0'],
+    ['PILLAR_HOST_LOG_SECONDS', '0']]) {
+    const { result, log } = run(0, false, false, { env: { [name]: value } });
+    assert.strictEqual(result.status, 1, `${name}=${value}: ${result.stderr}`);
+    assert.ok(result.stderr.includes(name), result.stderr);
+    assert.ok(!log.some((l) => l.startsWith('xcodebuild')), `${name}=${value}: xcodebuild ran`);
+  }
+  // 0 turns the time limit and the allowance off.
+  const off = run(0, false, false, { args: ['--no-ui'], env: { PILLAR_TEST_IOS_TIME_LIMIT: '0', PILLAR_UNIT_TEST_ALLOWANCE: '0' } });
+  assert.strictEqual(off.result.status, 0, off.result.stderr);
+  assert.ok(off.result.stderr.includes('time limit 0 s, unit test allowance 0 s'), off.result.stderr);
 });
 
 test('leaves the checkout\'s own ios/build alone', () => {
