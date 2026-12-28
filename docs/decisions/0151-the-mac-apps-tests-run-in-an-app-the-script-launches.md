@@ -27,7 +27,7 @@
 - "The same `if` as `test-ios`": that `if` now also skips a push whose pull request passed the job on the same tree (0107), so `test-mac` has it too, with its output `test-mac-tested` and its name in `scripts/ci-tested`. 0147's rules for `test-ios` hold for it: a merge that changes the job, the `runner` job or `mac-runner.yml` runs it, and only a pass on the Studio counts.
 - "The same build cache steps, with its own cache key": since 0141 a Studio job uses the Studio's own caches, and `test-mac` does as `test-ios` does. Its own key is for GitHub's cache, elsewhere.
 
-**The module tests run in both jobs for now.** 0128 has `test-ios` stop running them "once `test-mac` does". `test-ios` is a required check and `test-mac` isn't until Kyle adds it to main's rules, so moving them at once would let a failed module test merge. `scripts/test-ios` drops them once `test-mac` is required.
+**The module tests run in both jobs for now.** 0128 has `test-ios` stop running them "once `test-mac` does". `test-ios` is a required check and `test-mac` isn't, so moving them at once would let a failed module test merge. 0128 also has Kyle add `test-mac` to main's required checks. He chose otherwise on 2026-12-28: CI ends with one status that stands for every job, so main's rules don't change with each new job. That status is `ci-complete` (PILLAR-356). `scripts/test-ios` drops the module tests once `ci-complete` is required and covers `test-mac`.
 
 **Alternatives.** `swiftpm-testing-helper`, as for the modules: it has no app to host the tests. Turning on Automation Mode on the Studio: 0125 leaves it off, and it is for UI tests. A bundle ID for each checkout: each would leave a container folder that can't be deleted.
 

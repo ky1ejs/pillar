@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the app's modules, the Swift package in ios/Modules (decision 0126), and runs their tests on this Mac, with no
-# simulator. scripts/test-mac runs it, and so does scripts/test-ios until CI's test-mac job is a required check (decision
+# simulator. scripts/test-mac runs it, and so does scripts/test-ios until CI's ci-complete is a required check (decision
 # 0151); run it alone after a change to a module.
 #
 # Usage: scripts/test-modules
