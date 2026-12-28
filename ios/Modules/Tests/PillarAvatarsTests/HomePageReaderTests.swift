@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import PillarAvatars
 
-/// What is read of a company's home page (decision 0159). The pages are made up.
+/// What is read of a company's home page (decision 0161). The pages are made up.
 @Suite(.timeLimit(.minutes(1)))
 struct HomePageReaderTests {
     /// The addresses `page` names, which must not depend on how its bytes were split.

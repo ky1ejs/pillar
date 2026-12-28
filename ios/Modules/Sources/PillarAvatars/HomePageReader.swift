@@ -1,6 +1,6 @@
 import Foundation
 
-/// Reads the start of a company's home page for the icons it names (decision 0159). The page is untrusted, so this is no
+/// Reads the start of a company's home page for the icons it names (decision 0161). The page is untrusted, so this is no
 /// HTML parser: it steps over the page a byte at a time, does the same small work for each, and keeps nothing but the
 /// `link` elements that name an icon. It runs nothing and asks for nothing.
 ///

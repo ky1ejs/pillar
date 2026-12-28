@@ -401,7 +401,7 @@ extension MailModelTests {
     /// icon its main domain gave, while the inbox is on screen, with no thread opened. Only the two companies' main domains
     /// are asked. Behind another app nothing is asked, until it is in use.
     ///
-    /// The same for an icon that only the company's home page names (decision 0159).
+    /// The same for an icon that only the company's home page names (decision 0161).
     @Test(arguments: [false, true])
     func aRowShowsItsCompanysIconWithNothingOpened(isNamedByPage: Bool) async throws {
         defer { FakeGmailServer.serve(.offline) }

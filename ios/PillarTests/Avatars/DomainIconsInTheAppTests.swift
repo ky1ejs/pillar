@@ -59,7 +59,7 @@ final class DomainIconsInTheAppTests {
 
     // MARK: Sign-out
 
-    /// Where a picture comes from: the usual paths, the company's record, or its home page (decision 0159).
+    /// Where a picture comes from: the usual paths, the company's record, or its home page (decision 0161).
     enum Source: CaseIterable { case icon, logo, homePage }
 
     /// Sign-out removes the file and the answer, and what an avatar had of it in memory. The next account's first open asks

@@ -95,7 +95,7 @@ struct MailScreenshotTests {
     }
 
     /// So is the logo a company publishes (decision 0135), here in the color of `TestIcon`, and the icon its home page names
-    /// (decision 0159).
+    /// (decision 0161).
     @Test(arguments: [true, false])
     func aCompanysLogoOrTheIconItsPageNamesIsBlack(isLogo: Bool) async throws {
         let logo = TestLogo.file("<rect width='100' height='100' fill='#ff00ff'/>")

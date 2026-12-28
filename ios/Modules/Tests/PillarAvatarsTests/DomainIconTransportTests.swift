@@ -100,7 +100,7 @@ struct DomainIconTransportTests {
         }
     }
 
-    /// Decision 0159: on the app's own transport, a page far longer than either limit is read up to the icon it names, which
+    /// Decision 0161: on the app's own transport, a page far longer than either limit is read up to the icon it names, which
     /// is then asked for, and its connection is ended.
     @Test func theStartOfALongPageIsRead() async throws {
         let start = Data(repeating: 0x20, count: 25_000) + Data("<link rel=icon href=/named.png>".utf8)

@@ -1,4 +1,4 @@
-# 0159. A company's home page is read for the icon it names, as a last resort, and an icon may be a JPEG
+# 0161. A company's home page is read for the icon it names, as a last resort, and an icon may be a JPEG
 
 - **Date:** 2026-12-28
 - **Source:** PILLAR-366 (goal: sender avatars), from Kyle's answer to PILLAR-D143, option A, "Yes, as a last resort": "A new task reads the home page's icon line when nothing else is found, and accepts JPEG icons. Companies already marked as having no icon are asked once more. It starts after the avatar code has moved into its module (PILLAR-265), as PILLAR-D118 says." Where the answer leaves a detail open, this is the loop's choice.

@@ -1087,7 +1087,7 @@ public final class MailStore: Sendable {
             let logoNotAsked = Set(try String.fetchAll(
                 db, sql: "SELECT domain FROM \(Schema.Table.companyLogo) WHERE hasLogo IS NOT NULL OR askedAt > ?",
                 arguments: [dayBefore]))
-            // One with no icon at the usual paths still has its home page to ask (decision 0159).
+            // One with no icon at the usual paths still has its home page to ask (decision 0161).
             let iconNotAsked = Set(try String.fetchAll(db, sql: """
                 SELECT host FROM \(Schema.Table.iconHost) icon LEFT JOIN \(Schema.Table.homePage) page ON page.domain = icon.host
                 WHERE icon.result = ?
@@ -1293,7 +1293,7 @@ public final class MailStore: Sendable {
     }
 
     /// Whether the home page of `mainDomain` may be asked at `date` for the icon it names, for mail from the opened `domain`
-    /// at or below it (decision 0159). If so, notes it, so nothing else asks too, and nothing does within a day of a request
+    /// at or below it (decision 0161). If so, notes it, so nothing else asks too, and nothing does within a day of a request
     /// that got no answer. Nil unless the main domain is kept as having no icon at the usual paths. Refused, with nothing
     /// noted, while `logoMayExist`: the page is only for a company that publishes no logo.
     public func claimHomePage(

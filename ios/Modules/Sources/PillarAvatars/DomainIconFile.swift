@@ -4,7 +4,7 @@ import zlib
 /// A site's icon file, read by the app itself before the system's image reader sees it (decision 0106). That reader
 /// also unpacks what a file carries besides its image, such as compressed text, so 1 MiB could cost over 1 GB. Here the
 /// container is checked and one image is written out again from the parts that draw it, so nothing else reaches it.
-/// Only PNG, ICO and JPEG (decision 0159) are read, by their bytes and whatever type a site declares. The image's sides are
+/// Only PNG, ICO and JPEG (decision 0161) are read, by their bytes and whatever type a site declares. The image's sides are
 /// from 32 to 1024 pixels.
 struct DomainIconFile {
     /// The most pixels a side may have.

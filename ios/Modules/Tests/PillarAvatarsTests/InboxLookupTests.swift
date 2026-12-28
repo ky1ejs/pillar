@@ -147,7 +147,7 @@ struct InboxLookupTests {
 
     nonisolated private static func icon(_ host: String) -> String { "https://\(host)/apple-touch-icon.png" }
     nonisolated private static func favicon(_ host: String) -> String { "https://\(host)/favicon.ico" }
-    /// Asked for once neither path gave an icon (decision 0159).
+    /// Asked for once neither path gave an icon (decision 0161).
     nonisolated private static func page(_ host: String) -> String { "https://\(host)/" }
 
     // MARK: Who is asked

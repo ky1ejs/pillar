@@ -398,7 +398,7 @@ struct SenderDomainTests {
             #expect(try await unsettled(logos: true, start + day)
                 == ["new", "icon", "none", "missing", "silent", "both", "nologo", "logosilent"])
 
-            // With no icon at the paths, the home page is the last to ask (decision 0159).
+            // With no icon at the paths, the home page is the last to ask (decision 0161).
             for (host, answer) in [("none", nil), ("both", DomainIconResult.noIcon)] {
                 #expect(try store.claimHomePage(of: host, logoMayExist: false, forInboxMessage: "m1", at: start) == .claimed)
                 if let answer { try store.recordHomePageAnswer(answer, mainDomain: host, claimedAt: start) }

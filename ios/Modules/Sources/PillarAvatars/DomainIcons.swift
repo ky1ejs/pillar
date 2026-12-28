@@ -16,7 +16,7 @@ public protocol CompanyLogoRecords: Sendable {
 
 /// The pictures of the companies whose verified mail is in the inbox or was opened (decisions 0106 and 0157). For mail in
 /// the inbox, it looks for the logo the company's main domain publishes (decision 0135), and if there is none asks that
-/// domain for its website's icon: at the two usual paths, and if there is none, the one its home page names (decision 0159).
+/// domain for its website's icon: at the two usual paths, and if there is none, the one its home page names (decision 0161).
 /// It asks nothing below that domain. After an open, a walk does the same, and only if the main domain has no icon asks the
 /// sender's domain, then each parent below the main domain, until a host has one (decisions 0109 and 0131). Each host is
 /// asked once, for every domain at or below it, and what it answered is kept until sign-out: the result in the store, the
@@ -314,8 +314,6 @@ public final class DomainIcons {
                 try siteAnswered(mainDomain, settling: &logo)
                 foundNow = result == .icon
             }
-            // It may name an icon, so nothing below is asked meanwhile.
-            if case .unreached = page { return false }
             guard cache.generation == generation, !Task.isCancelled,
                   try store.claimIconRequest(domain: domain, at: date) else { return foundNow }
             // The hosts DNS didn't find, until an answer in this walk shows that the network works, so they don't exist. The
@@ -346,7 +344,8 @@ public final class DomainIcons {
                     notFound.append((host, claimedAt, isPage))
                 case .notFound(nil): allReached = false
                 case .unreached:
-                    // The main domain comes first. It may have an icon, so no host below it is asked meanwhile.
+                    // The main domain comes first. It may have an icon, or its page may name one, so no host below it is
+                    // asked meanwhile.
                     if host == mainDomain { return false }
                     allReached = false
                 }
@@ -386,7 +385,7 @@ public final class DomainIcons {
         }
     }
 
-    /// What the home page of `mainDomain` gives (decision 0159): asks for it, unless it has answered or is being asked now.
+    /// What the home page of `mainDomain` gives (decision 0161): asks for it, unless it has answered or is being asked now.
     /// Nil unless the main domain has answered that it has no icon at the usual paths; `hasAnswered` says that it did just
     /// now. While `logo` is unknown the page isn't asked for, since it is only for a company that publishes none.
     private func homePage(

@@ -6,7 +6,7 @@ import Synchronization
 import Testing
 @testable import PillarAvatars
 
-/// The fetch of a main domain's home page and of the icon it names (decision 0159).
+/// The fetch of a main domain's home page and of the icon it names (decision 0161).
 @Suite(.timeLimit(.minutes(1)))
 struct HomePageFetchTests {
     private static let page: String = "https://shop.example/", icon: String = "https://shop.example/i.png"
@@ -267,7 +267,7 @@ struct HomePageFetchTests {
     }
 }
 
-/// When a main domain's home page is asked for, and what is kept of it (decision 0159).
+/// When a main domain's home page is asked for, and what is kept of it (decision 0161).
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct HomePageIconTests {

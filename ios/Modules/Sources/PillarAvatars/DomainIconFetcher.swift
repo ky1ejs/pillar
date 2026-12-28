@@ -4,7 +4,7 @@ import PillarSync
 import UniformTypeIdentifiers
 
 /// Asks a company's own site for its icon (decision 0106): two well-known paths at one host, and where a main domain has none
-/// there, the icon that its home page names (decision 0159).
+/// there, the icon that its home page names (decision 0161).
 /// `hosts(for:)` says which hosts stand for a sender's domain, and in what order (decisions 0109 and 0131). The requests are those of a mail's images (`RemoteImageFetcher`, decision 0069), with no cookie, credential or
 /// `Referer` and a `User-Agent` that doesn't name the app, under tighter limits. The transport is `URLSession` in the
 /// app, and a fake in tests and the fake-data mode.

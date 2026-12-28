@@ -671,7 +671,7 @@ struct DomainIconWalkTests {
         #expect(sites.requests.isEmpty)
 
         // Opening mail from every one of them asks only the host that never answered, and the home pages of the two main domains
-        // that have no icon (decision 0159), which name none here.
+        // that have no icon (decision 0161), which name none here.
         shown.opened(Set(settled.keys).union(["news.none.example", "b.open.example"]))
         for _ in 0..<2_000 where shown.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
         try await Task.sleep(for: .milliseconds(300))

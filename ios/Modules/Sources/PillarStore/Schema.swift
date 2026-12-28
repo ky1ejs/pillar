@@ -479,7 +479,7 @@ enum Schema {
         }
 
         migrator.registerMigration(homePages) { db in
-            // Each main domain whose home page was asked for the icon it names (decision 0159): when it last was, in
+            // Each main domain whose home page was asked for the icon it names (decision 0161): when it last was, in
             // milliseconds since 1970, and what came of it, a `DomainIconResult`, as in `iconHost`.
             try db.create(table: Table.homePage, options: .withoutRowID) { t in
                 t.primaryKey("domain", .text).check { length($0) > 0 }
