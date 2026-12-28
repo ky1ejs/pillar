@@ -48,17 +48,16 @@ jobs:
   ui-tests:
     needs: runner
     if: ${{ needs.runner.result == 'success' }}
-    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    runs-on: xcode-27
     # ci.yml's ui-tests limit: the 107 UI tests took a median 20.7 minutes on the Mac Studio (PILLAR-D122), plus the
     # build for testing and the boot.
-    timeout-minutes: 45
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Only on GitHub's runner: the Studio's image has .xcode-version's release selected already.
       - name: Select Xcode
-        if: needs.runner.outputs.studio != 'true'
         run: |
           sudo xcode-select -s "/Applications/Xcode_$(cat .xcode-version).app"
           xcodebuild -version
@@ -74,9 +73,9 @@ jobs:
         if: steps.studio-caches.outputs.found != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
+          key: test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
           restore-keys: |
-            test-ios-${{ runner.os }}${{ needs.runner.outputs.studio == 'true' && '-studio' || '' }}-xcode-${{ hashFiles('.xcode-version') }}-
+            test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-
           path: |
             ios/build/DerivedData
             !ios/build/DerivedData/Logs
