@@ -24,7 +24,8 @@
 #   can't read or trust releases nothing and exits 1, so the run shows red and GitHub mails it: it never ships an
 #   unchanged main, and never stops shipping without saying so. It reads at most the 1,000 runs, 10 pages of 100, that
 #   GitHub lists (decision 0152): with none of them on main's app that ran `ui-tests` or carries the mark, it releases,
-#   and says so naming the cap. That costs at most one UI run, which the next hourly run finds on its first page.
+#   and says so naming the cap. Once that release's `ui-tests` ends, the next hourly run finds it on its first page and
+#   holds. While it is skipped or cancelled, each hourly run releases again, at the cap as below it: 0146's retry.
 # - An hourly run that holds because main's app already ran the UI suite also answers `ran=true`, and the workflow
 #   then runs its decide job's MARK_STEP. The next hourly run stops at the newest run on main's app that ran ui-tests
 #   or carries that mark, so it knows the app's release ended however many hourly runs held since.
