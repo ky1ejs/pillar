@@ -19,6 +19,9 @@ public struct DomainIconFetcher: Sendable {
     /// The most bytes of an address a site gives, as many web servers have it for a request's first line. A page's own
     /// address counts for each icon it names.
     private static let addressLimit = 8_192
+    /// The most bytes of the host in such an address, as written, with any name, password and port. `URL` turns a host in
+    /// another script into ASCII in time by the square of its length. DNS's 253 bytes fit, also with each escaped (`%61`).
+    private static let hostLimit = 800
     /// The most hosts asked for one domain, counted up to and including its main domain.
     private static let levelLimit = 5
     /// Asked in this order, the second only if the first gives no usable image.
@@ -303,7 +306,7 @@ public struct DomainIconFetcher: Sendable {
     /// anywhere else. Two addresses of one request give the same URL: the scheme and host in lower case, with no port,
     /// fragment, `.` or `..`.
     private func companyURL(_ address: String, from url: URL, mainDomain: String) -> URL? {
-        guard address.utf8.count <= Self.addressLimit,
+        guard address.utf8.count <= Self.addressLimit, Self.hostBytes(of: address) <= Self.hostLimit,
               let next = URL(string: address, relativeTo: url)?.absoluteURL.standardized,
               next.scheme?.lowercased() == "https", next.user == nil, next.password == nil,
               next.port == nil || next.port == 443,
@@ -313,6 +316,14 @@ public struct DomainIconFetcher: Sendable {
         (parts.scheme, parts.host, parts.port, parts.fragment) = ("https", host, nil, nil)
         if parts.percentEncodedPath.isEmpty { parts.percentEncodedPath = "/" }
         return parts.url
+    }
+
+    /// The bytes between `//` and the next `/`, `?` or `#`. None if `address` has no host, as a path that holds `//` hasn't.
+    private static func hostBytes(of address: String) -> Int {
+        let ends = "/?#".utf8, rest = address.utf8.drop { !ends.contains($0) }
+        let start = address.utf8.prefix(upTo: rest.startIndex).last ?? UInt8(ascii: ":")
+        guard start == UInt8(ascii: ":"), rest.starts(with: "//".utf8) else { return 0 }
+        return rest.dropFirst(2).prefix { !ends.contains($0) }.count
     }
 
     /// The other errors that mean the site wasn't reached or didn't finish. Any left is the site's answer: it has no

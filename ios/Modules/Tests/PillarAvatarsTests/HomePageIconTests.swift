@@ -235,11 +235,21 @@ struct HomePageFetchTests {
         #expect(sites.urls == [Self.page, found, found + "i.png"])
     }
 
+    /// What follows `//` in a path isn't a host, so it may be longer than one.
+    @Test func aLongPartOfAPathIsAskedFor() async throws {
+        let path = "/a//" + String(repeating: "b", count: 801), sites = sites(page: .page(Self.link(path)))
+        #expect(try await fetch(sites) != nil)
+        #expect(sites.urls == [Self.page, "https://shop.example" + path])
+    }
+
     /// The step from the page's bytes to the addresses to ask, on the pages that cost it the most: 64 addresses each, none of
     /// which is asked for. The time of the first went by the square of its host's labels.
     @Test func theCostliestAddressesAreJudgedInTime() async throws {
         func fill(_ part: String, _ bytes: Int) -> String { String(repeating: part, count: bytes / part.utf8.count) }
         func links(_ address: String) -> String { String(repeating: Self.link(address), count: HomePageReader.iconLimit) }
+        func letters(from first: UInt32, _ count: UInt32) -> String {
+            String(String.UnicodeScalarView((first..<first + count).compactMap(Unicode.Scalar.init)))
+        }
         let longest = "https://" + fill("a.", 240) + "shop.example/"
         let pages: [(name: String, html: String)] = [
             ("labels", links("https://" + fill("a.", 2_000) + "other.example/")),
@@ -249,6 +259,9 @@ struct HomePageFetchTests {
             ("the longest host", links(longest + "i.svg")), ("the longest host and a deep path", links(longest + fill("a/", 1_780) + "i.svg")),
             ("a path that goes up", links("/" + fill("a/", 800) + fill("../", 1_200) + "i.svg")),
             ("a path to escape", links("/" + fill("\u{516C}", 2_000) + "i.svg")),
+            // `URL` turns these hosts into ASCII, in time by the square of the label. The first is the longest it is given.
+            ("a label in another script", links("https://" + letters(from: 0x250, 392) + ".other.example/")),
+            ("a longer label in another script", links("https://" + letters(from: 0x4E00, 666) + ".other.example/")),
         ]
         var times: [(String, Duration)] = []
         for page in pages {
