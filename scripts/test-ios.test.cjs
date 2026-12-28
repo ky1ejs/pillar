@@ -53,7 +53,8 @@ const CLONES = JSON.stringify({
 });
 
 // env: variables for the run, over the defaults below. clones: what the parallel testing device set holds. args: the
-// script's arguments. uiLines: what the UI tests' xcodebuild prints.
+// script's arguments. uiLines: what the UI tests' xcodebuild prints. The unit tests run one at a time on the simulator
+// itself unless env says otherwise (PILLAR_UNIT_TEST_WIDTH=1); scripts/test-test-ios checks them two at a time.
 function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}', args = [], uiLines = '', tests = null, summary = '' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
@@ -109,7 +110,7 @@ esac
 exit 0`);
   // Off CI and with no worker count unless the test gives one, whatever the machine running these tests sets.
   const result = spawnSync('bash', [script, ...args], {
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CI: '', PILLAR_FETCH_XCODEGEN: '0', PILLAR_UI_TEST_WORKERS: '', ...env },
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CI: '', PILLAR_FETCH_XCODEGEN: '0', PILLAR_UI_TEST_WORKERS: '', PILLAR_UNIT_TEST_WIDTH: '1', ...env },
     encoding: 'utf8',
   });
   const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);

@@ -43,6 +43,11 @@
 #                          simulator itself is shut down while they run and booted again for the launch check.
 #                          Leave it at 1 on CI's VM and on the mac studio's host: neither has the memory and cores
 #                          for more, and on the host the clones slow every other session and CI (decision 0101).
+#   PILLAR_UNIT_TEST_WIDTH How many of the hosted unit tests run at once, in the one test host (default: 2; 1 for one
+#                          at a time). Above 1, xcodebuild runs them on one clone of the simulator ("Clone 1 of
+#                          <name>"), with Swift Testing's parallelization capped at that many tests, and the
+#                          simulator itself isn't booted for them: the clone is, by xcodebuild. A suite marked
+#                          .serialized still runs its own tests one at a time (decision 0162).
 #   PILLAR_TEST_IOS_TIME_LIMIT
 #                          Seconds after the script starts at which it stops itself (default: 3000, 50 minutes, and
 #                          2400, 40 minutes, with --ui-only; 0 for none), as below, so that CI's job limits of 60
@@ -64,7 +69,9 @@
 #
 # Tests: the tests are built first, from the mode's scheme (Pillar, Pillar-NoUI or Pillar-UIOnly, so a mode builds no
 # test bundle it doesn't run, decision 0153), then the modules' tests are built and run on the Mac, then the simulator
-# is booted and awaited (simctl bootstatus) before any of the app's tests runs.
+# is booted and awaited (simctl bootstatus) before any of the app's tests runs on it. With PILLAR_UNIT_TEST_WIDTH above
+# 1, the default, the unit tests run on a clone xcodebuild boots, so the simulator itself is booted only after them,
+# for the UI tests, and with --no-ui not at all: the launch check boots it (decision 0162).
 # Unit tests run once; UI tests (PillarUITests) get one retry, and run on clones of the simulator if
 # PILLAR_UI_TEST_WORKERS is above 1. Neither waits to collect diagnostics after a failed test. Each UI test has a time
 # limit of 600 s (XCTest's -test-timeouts-enabled, decision 0143): a test that goes over fails with XCTest's message
@@ -170,6 +177,19 @@ UI_WORKERS=${PILLAR_UI_TEST_WORKERS:-1}
 case "$UI_WORKERS" in
   0* | *[!0-9]*) die "PILLAR_UI_TEST_WORKERS must be a whole number from 1 up, not \"$UI_WORKERS\"." ;;
 esac
+
+# How many hosted unit tests run at once: two (decision 0162). One at a time, the bundle left all but one of CI's 6
+# cores idle for six minutes, mostly waiting on WebKit and the tests' own waits. xcodebuild turns Swift Testing's
+# parallelization on only with parallel testing, which runs the bundle on a clone of the simulator; it gives Swift
+# Testing's tests to one clone however many it makes, so the width, not the clones, sets how many run at once. With
+# no cap, about forty suites at once failed six tests on their own time limits locally and the run took longer.
+UNIT_WIDTH=${PILLAR_UNIT_TEST_WIDTH:-2}
+case "$UNIT_WIDTH" in
+  "" | 0* | *[!0-9]*) die "PILLAR_UNIT_TEST_WIDTH must be a whole number from 1 up, not \"$UNIT_WIDTH\"." ;;
+esac
+# Whether the unit tests run on a clone, so not on the simulator itself.
+UNIT_ON_CLONE=0
+[ "$UNIT_WIDTH" -le 1 ] || [ "$MODE" = ui-only ] || UNIT_ON_CLONE=1
 
 # The run's own limits and how often it reports (see the header). 3000 s leaves the job's setup and clean-up 10 of
 # its 60 minutes: a job cut off at its limit kept no log on GitHub's runner (job 161288462678, PILLAR-339). 300 s is
@@ -328,17 +348,20 @@ fi
 SIM_UDID=""
 CREATED_SIM=""
 
-# The clones xcodebuild makes of the simulator for the UI tests, in its own device set, which simctl calls "testing".
-# xcodebuild deletes them when its run ends. A run stopped part way leaves them behind, booted, so they are shut down
-# and deleted here: only clones of this run's simulator, by their name, "Clone <number> of <its name>".
+# The clones xcodebuild makes of the simulator for the unit tests or the UI tests, in its own device set, which simctl
+# calls "testing". xcodebuild deletes them when its run ends. A run stopped part way leaves them behind, booted, so they
+# are shut down and deleted here: only clones of this run's simulator, by their name, "Clone <number> of <its name>".
+clone_udids() {
+  xcrun simctl --set testing list devices -j 2>/dev/null \
+    | jq -r --arg name "$SIM_NAME" '.devices[]?[]?
+        | select(.name | startswith("Clone ") and endswith(" of " + $name))
+        | select(.name | ltrimstr("Clone ") | rtrimstr(" of " + $name) | test("^[0-9]+$")) | .udid' 2>/dev/null || true
+}
 delete_clones() {
-  [ "$UI_WORKERS" -gt 1 ] && [ "$MODE" != no-ui ] || return 0
+  { [ "$UI_WORKERS" -gt 1 ] && [ "$MODE" != no-ui ]; } || [ "$UNIT_ON_CLONE" = 1 ] || return 0
   local udid
-  for udid in $(xcrun simctl --set testing list devices -j 2>/dev/null \
-      | jq -r --arg name "$SIM_NAME" '.devices[]?[]?
-          | select(.name | startswith("Clone ") and endswith(" of " + $name))
-          | select(.name | ltrimstr("Clone ") | rtrimstr(" of " + $name) | test("^[0-9]+$")) | .udid' 2>/dev/null); do
-    log "deleting a clone the UI tests left ($udid)"
+  for udid in $(clone_udids); do
+    log "deleting a clone the tests left ($udid)"
     xcrun simctl --set testing shutdown "$udid" >/dev/null 2>&1 || true
     xcrun simctl --set testing delete "$udid" >/dev/null 2>&1 || true
   done
@@ -415,6 +438,12 @@ stop_tree_for_certain() {
 app_pids() {
   [ -n "${SIM_UDID:-}" ] || return 0
   pgrep -f "/Devices/$SIM_UDID/data/Containers/Bundle/Application/[^ ]*/Pillar\.app/Pillar" 2>/dev/null || true
+  # And in the clones of it the unit tests run on (decision 0162), which xcodebuild keeps in XCTestDevices.
+  local clone
+  [ "$UNIT_ON_CLONE" = 1 ] || return 0
+  for clone in $(clone_udids); do
+    pgrep -f "/$clone/data/Containers/Bundle/Application/[^ ]*/Pillar\.app/Pillar" 2>/dev/null || true
+  done
 }
 
 # Takes a 5 s sample of each of the app's processes with macOS's sample, before a stop, so that a hung test shows what
@@ -458,7 +487,10 @@ sample_app() {
 stop_app() {
   [ -n "${SIM_UDID:-}" ] || return 0
   xcrun simctl terminate "$SIM_UDID" "$APP_ID" >/dev/null 2>&1 || true
-  local pid
+  local pid clone
+  if [ "$UNIT_ON_CLONE" = 1 ]; then
+    for clone in $(clone_udids); do xcrun simctl --set testing terminate "$clone" "$APP_ID" >/dev/null 2>&1 || true; done
+  fi
   for pid in $(app_pids); do kill -KILL "$pid" 2>/dev/null || true; done
 }
 
@@ -818,6 +850,7 @@ test_progress() {
   # A test over its time limit gets no "failed" line, only this one, and xcodebuild then restarts the test runner.
   local over="^Test Case '-\[PillarUITests\.([^] ]+) ([^]]+)\]' exceeded execution time allowance of ([^.]+)\."
   local clone_over="^Test case '([^']+)' exceeded execution time allowance of ([^.]+)\."
+  local clone_suite_started="^Test suite '([^']+)' started on '" on_clone=""
   if [ "$kind" = unit ]; then
     started="^Test Case '-\[[A-Za-z0-9_]+\.([^] ]+) ([^]]+)\]' started\."
     ended="^Test Case '-\[[A-Za-z0-9_]+\.([^] ]+) ([^]]+)\]' (passed|failed|skipped) \(([0-9.]+) seconds\)"
@@ -901,10 +934,10 @@ test_progress() {
           name="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}" result=${BASH_REMATCH[3]}
           if [ "$kind" = UI ]; then secs=${BASH_REMATCH[5]}; else secs=${BASH_REMATCH[4]}; fi
           took="in $secs s"
-        elif [ "$kind" = UI ] && [[ $line =~ $clone_ended ]]; then
+        elif [[ $line =~ $clone_ended ]]; then
           name=${BASH_REMATCH[1]} result=${BASH_REMATCH[2]} secs=${BASH_REMATCH[4]}
-          name=${name%()} && name=${name#PillarUITests.} && name=${name/./\/}
-          took="in $secs s"
+          [ "$kind" = unit ] || { name=${name%()} && name=${name#PillarUITests.} && name=${name/./\/}; }
+          took="in $secs s" on_clone=1
         elif [ "$kind" = UI ] && [[ $line =~ $over ]]; then
           name="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}" result=failed secs="" took="over its time allowance of ${BASH_REMATCH[3]}"
         elif [ "$kind" = UI ] && [[ $line =~ $clone_over ]]; then
@@ -918,6 +951,20 @@ test_progress() {
         fi ;;
       "Test Suite '"*)
         [ "$kind" = unit ] && [[ $line =~ $xctest_bundle ]] && bundle_name=${BASH_REMATCH[1]} ;;
+      "Test suite '"*)
+        # On a clone (PILLAR_UNIT_TEST_WIDTH, decision 0162) xcodebuild writes "Test suite '<Suite>' started on
+        # '<clone>'" and then one "Test case '<Suite>/<test>' passed on '<clone>' (<n> seconds)" for each test, or each
+        # case of a test with arguments, with no line when a test starts, and in blocks a minute apart or more. So the
+        # allowance there holds between results: an entry stands for whatever runs next, from the last result on.
+        [ "$kind" = unit ] && [[ $line =~ $clone_suite_started ]] || continue
+        if [ -z "$first_test" ]; then
+          first_test=1
+          log "unit tests: the first test started $((SECONDS - since)) s into the unit tests (on a clone, by when its line came)"
+        fi
+        if [ "${#names[@]}" -eq 0 ]; then
+          names=("a unit test in ${BASH_REMATCH[1]}") starts=("$SECONDS")
+          save_state
+        fi ;;
       *" Test "*)
         [ "$kind" = unit ] || continue
         if [[ $line =~ $swt_run_started ]]; then
@@ -946,6 +993,10 @@ test_progress() {
     count=$((count + 1))
     last=$SECONDS
     test_ended "$name"
+    # On a clone, what runs next is open from this result on (above).
+    if [ "$kind" = unit ] && [ -n "$on_clone" ]; then
+      names=("a unit test after $name") starts=("$SECONDS")
+    fi
     [ -z "$secs" ] || printf '%s\t%s %s\n' "$secs" "$kind" "$name" >>"$TEST_TIMES"
     host_numbers
     log "$kind test $result: $name $took ($count finished, $((SECONDS - since)) s into the $kind tests; $host_text)"
@@ -1118,23 +1169,29 @@ run_tests() {
   fi
 
   # A freshly created simulator is booted by xcodebuild at the first test, and a slow boot on a busy runner has made
-  # the UI tests fail to launch or terminate the app. Boot it before any test and wait until it has finished booting.
-  local boot_start=$SECONDS
-  phase "simulator boot"
-  log "booting \"$SIM_NAME\" ($SIM_UDID) and waiting for it to finish"
-  if ! xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null; then
-    phase_end "simulator boot" "$boot_start" 1
-    stop_release
-    die "the simulator \"$SIM_NAME\" didn't finish booting."
-  fi
-  phase_end "simulator boot" "$boot_start" 0
+  # the UI tests fail to launch or terminate the app. Boot it before any test that runs on it and wait until it has
+  # finished booting. Unit tests on a clone don't run on it: xcodebuild boots the clone, and booting the simulator
+  # too would put a second one beside them (decision 0162). Then it boots after them, for the UI tests, and with
+  # --no-ui the launch check boots it.
+  boot_simulator() {
+    local boot_start=$SECONDS
+    phase "simulator boot"
+    log "booting \"$SIM_NAME\" ($SIM_UDID) and waiting for it to finish"
+    if ! xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null; then
+      phase_end "simulator boot" "$boot_start" 1
+      stop_release
+      die "the simulator \"$SIM_NAME\" didn't finish booting."
+    fi
+    phase_end "simulator boot" "$boot_start" 0
 
-  # Paste permission for the app (PILLAR-209): a UI test puts a list on the pasteboard from its runner, and the app's
-  # read of another app's pasteboard from code (its UI-test paste hook) needs it. Without it the system asks, a test
-  # can't answer, and the paste is denied silently. simctl's help doesn't list the service, but takes "pasteboard".
-  # The only change the script makes to a simulator it didn't create.
-  xcrun simctl privacy "$SIM_UDID" grant pasteboard dev.kylejs.pillar \
-    || log "warning: couldn't grant the app paste permission; the paste UI test will fail"
+    # Paste permission for the app (PILLAR-209): a UI test puts a list on the pasteboard from its runner, and the app's
+    # read of another app's pasteboard from code (its UI-test paste hook) needs it. Without it the system asks, a test
+    # can't answer, and the paste is denied silently. simctl's help doesn't list the service, but takes "pasteboard".
+    # The only change the script makes to a simulator it didn't create.
+    xcrun simctl privacy "$SIM_UDID" grant pasteboard dev.kylejs.pillar \
+      || log "warning: couldn't grant the app paste permission; the paste UI test will fail"
+  }
+  [ "$UNIT_ON_CLONE" = 1 ] || boot_simulator
 
   # Unit tests run once: a failure there is real. The UI tests drive the app through the runner's simulator and can
   # fail to launch or terminate it with no assertion of their own failing, so they get one retry: a test that fails
@@ -1163,8 +1220,17 @@ run_tests() {
     # subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it too.
     test_heartbeat unit "$unit_start" >/dev/null </dev/null &
     local unit_heartbeat=$!
+    # Two tests at once, on one clone (decision 0162): parallel testing is what turns Swift Testing's parallelization
+    # on, and TEST_RUNNER_ hands the cap to the test host's environment.
+    local unit_parallel=()
+    if [ "$UNIT_ON_CLONE" = 1 ]; then
+      unit_parallel=(-parallel-testing-enabled YES -parallel-testing-worker-count 1)
+      export TEST_RUNNER_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=$UNIT_WIDTH
+      log "unit tests: $UNIT_WIDTH at once, on a clone of \"$SIM_NAME\" that xcodebuild makes and boots (PILLAR_UNIT_TEST_WIDTH)"
+    fi
     run_xcodebuild --progress unit "$unit_start" test-without-building -resultBundlePath "$UNIT_RESULT" \
-      -skip-testing:PillarUITests -collect-test-diagnostics never || unit_status=$?
+      -skip-testing:PillarUITests -collect-test-diagnostics never ${unit_parallel[@]+"${unit_parallel[@]}"} || unit_status=$?
+    unset TEST_RUNNER_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH
     # A stop at the allowance ends the pipeline's own shell at once, while an xcodebuild that ignores SIGTERM goes on
     # under it: let the heartbeat finish the stop, which kills what is left, before stopping the heartbeat.
     if [ -s "$OVER_ALLOWANCE" ]; then
@@ -1190,6 +1256,9 @@ run_tests() {
       return "$unit_status"
     fi
   fi
+
+  # The UI tests run on the simulator itself, or on clones of it: boot it now if the unit tests ran on a clone.
+  [ "$UNIT_ON_CLONE" = 0 ] || [ "$MODE" = no-ui ] || boot_simulator
 
   if [ "$MODE" != no-ui ]; then
     # With more than one worker, xcodebuild clones the simulator that many times and gives each clone whole test
