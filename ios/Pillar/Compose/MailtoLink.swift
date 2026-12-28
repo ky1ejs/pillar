@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension EnvironmentValues {
-    /// Changes each time a `mailto:` link arrives (`MailModel.mailtoArrivals`): a view with a sheet of its own up
+    /// Changes each time a `mailto:` link arrives (`ComposeOpener.mailtoArrivals`): a view with a sheet of its own up
     /// closes it, as compose can't show over it.
     @Entry var mailtoArrivals = 0
 }

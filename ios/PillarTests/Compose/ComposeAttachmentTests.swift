@@ -505,7 +505,7 @@ struct ComposeAttachmentTests {
         let mail = MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
             drafts: .temporary())
-        let compose = mail.compose(nil)
+        let compose = ComposeOpener(mail: mail).compose(nil)
         compose.to = "ada@example.com"
         let photo = HeldPhoto(FakeGmailServer.logo)
         let load = try #require(compose.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)]))
