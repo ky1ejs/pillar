@@ -28,29 +28,33 @@ final class AvatarTests: XCTestCase {
         Conversation(id: "t-garden", before: initials, after: initials, messages: [initials]),
         Conversation(id: "t-receipt", before: initials, after: initials, messages: [initials]),
         Conversation(id: "t-shared", before: initials, after: initials, messages: [initials]),
-        // Verified companies. The second writes from a subdomain, and shows its main domain's icon.
+        // Verified companies, each writing from a subdomain. The first has an icon only there, which waits for an open. The
+        // second has one at its main domain, which shows with nothing opened.
         Conversation(id: "t-news", before: initials, after: icon, messages: [icon]),
-        Conversation(id: "t-fernway", before: initials, after: icon, messages: [icon]),
+        Conversation(id: "t-fernway", before: icon, after: icon, messages: [icon]),
     ]
 
-    /// Verified mail from the second company's other subdomain, which the walk never opens. It shows the company's icon
-    /// once `t-fernway` has been opened (decision 0131).
-    private static let neverOpened = Conversation(id: "t-fernway-orders", before: initials, after: icon, messages: [])
+    /// Verified mail from the second company's other subdomain, which the test never opens. It shows the company's icon too
+    /// (decision 0131).
+    private static let neverOpened = Conversation(id: "t-fernway-orders", before: icon, after: icon, messages: [])
 
     override func setUp() {
         continueAfterFailure = false
     }
 
     /// Every kind of sender, through the inbox, a search, each thread and a relaunch, with the picture each avatar shows
-    /// (decisions 0098, 0106, 0108 and 0131). The fake sites record every request: none until a company's verified mail
-    /// is opened, then its main domain's, and its own only if that has no icon. Neither is asked again, in a second open or
-    /// after a relaunch.
+    /// (decisions 0098, 0106, 0108, 0131 and 0157). The fake sites record every request: the main domain's of each verified
+    /// company in the inbox once that has synced, and a company's own only once its mail is opened and if its main domain
+    /// has no icon. Nobody else is asked, and nobody twice, in a second open or after a relaunch.
     @MainActor
-    func testEverySenderShowsTheirPictureAndOnlyAnOpenedCompanyIsAsked() {
+    func testEverySenderShowsTheirPictureAndOnlyMainDomainsAreAskedBeforeAnOpen() {
         let contacts = ["--pillar-fake-contacts=allowed"]
         var app = SharedApp.launch(auth: "signed-in", gmail: "avatars", arguments: contacts)
         defer { SharedApp.endLaunch() }
-        let none = "icons="
+        let mainDomains = [
+            "https://example.com/apple-touch-icon.png", "https://example.com/favicon.ico",
+            "https://fernway.example/apple-touch-icon.png",
+        ]
 
         XCTAssertTrue(row("t-lunch", in: app).appears(within: 15), "The avatars mailbox didn't sync")
         for conversation in Self.conversations + [Self.neverOpened] {
@@ -59,14 +63,14 @@ final class AvatarTests: XCTestCase {
         reveal("t-lunch", in: app)
         attach(app, named: "walk-inbox-before")
         search(in: app, shows: ["t-lunch": Self.photo, "t-picnic": Self.photo, "t-alias": Self.initials,
-                                "t-news": Self.initials, "t-fernway": Self.initials])
-        XCTAssertEqual(iconRequests(in: app), none, "The inbox or the search asked for an icon")
+                                "t-news": Self.initials, "t-fernway": Self.icon])
+        XCTAssertEqual(iconRequests(in: app), mainDomains, "Before an open")
 
         for conversation in Self.conversations {
             open(conversation, in: app)
             check(reveal(conversation.id, in: app), shows: [conversation.after], conversation.id)
             if conversation.after != Self.icon {
-                XCTAssertEqual(iconRequests(in: app), none, "Opening \(conversation.id) asked for an icon")
+                XCTAssertEqual(iconRequests(in: app), mainDomains, "Opening \(conversation.id) asked for an icon")
             }
         }
         check(reveal(Self.neverOpened.id, in: app), shows: [Self.neverOpened.after], Self.neverOpened.id)
@@ -75,11 +79,7 @@ final class AvatarTests: XCTestCase {
         attach(app, named: "walk-inbox")
         search(in: app, shows: ["t-lunch": Self.photo, "t-picnic": Self.photo, "t-alias": Self.initials,
                                 "t-news": Self.icon, "t-fernway": Self.icon])
-        XCTAssertEqual(iconRequests(in: app), none + [
-            "https://example.com/apple-touch-icon.png", "https://example.com/favicon.ico",
-            "https://gazette.example.com/apple-touch-icon.png",
-            "https://fernway.example/apple-touch-icon.png",
-        ].joined(separator: " "))
+        XCTAssertEqual(iconRequests(in: app), mainDomains + ["https://gazette.example.com/apple-touch-icon.png"])
 
         SharedApp.endLaunch()
         app = SharedApp.launch(auth: "signed-in", gmail: "avatars", keepStore: true, arguments: contacts)
@@ -89,7 +89,7 @@ final class AvatarTests: XCTestCase {
         }
         // Another thread last, so a request from the companies' would be on the list by then.
         for conversation in Self.conversations.reversed().prefix(3) { open(conversation, in: app) }
-        XCTAssertEqual(iconRequests(in: app), none, "The relaunched app asked again")
+        XCTAssertEqual(iconRequests(in: app), [], "The relaunched app asked again")
     }
 
     @MainActor
@@ -188,9 +188,9 @@ final class AvatarTests: XCTestCase {
     }
 
     /// The URLs the app asked for an icon since its launch, as `FakeIconRequestsLabel` lists them, once the list has
-    /// stood still for a second: it is read four times in that.
+    /// stood still for a second: it is read four times in that. Sorted, since two companies are asked at once.
     @MainActor
-    private func iconRequests(in app: XCUIApplication) -> String {
+    private func iconRequests(in app: XCUIApplication) -> [String] {
         let label = app.descendants(matching: .any)["fake-icon-requests"]
         var last = label.label, since = Date()
         _ = eventually(within: 10) {
@@ -198,7 +198,7 @@ final class AvatarTests: XCTestCase {
             if now != last { (last, since) = (now, Date()) }
             return Date().timeIntervalSince(since) >= 1
         }
-        return last
+        return last.replacingOccurrences(of: "icons=", with: "").split(separator: " ").map(String.init).sorted()
     }
 
     /// The newsletter's sender is a contact with a photo, but Contacts was never asked: its row shows the company's icon

@@ -207,6 +207,85 @@ struct VerdictBackfillTests {
         }
     }
 
+    // MARK: What the app is told (decision 0157)
+
+    /// Each time the app is told that the inbox may hold newly verified mail, with how many verdicts the store then has.
+    private final class Told: Sendable {
+        private let counts = Mutex<[Int]>([])
+        var all: [Int] { counts.withLock { $0 } }
+
+        func note(_ store: MailStore) -> @Sendable () -> Void {
+            { [self] in
+                let count = try? store.reader.read {
+                    try Int.fetchOne($0, sql: "SELECT count(*) FROM message WHERE dmarcVerdict IS NOT NULL")
+                }
+                counts.withLock { $0.append((count ?? nil) ?? -1) }
+            }
+        }
+    }
+
+    /// After the first sync's own verdicts, and again once the account's own addresses are in. A later sync tells once,
+    /// and one that fails doesn't.
+    @Test func eachSyncTellsTheAppAndSoDoTheFirstOwnAddresses() async throws {
+        try await atUserInitiatedPriority {
+            let gmail = FakeGmail(), told = Told(), store = try MailStore.inMemory()
+            addInbox(3, to: gmail)
+            let engine = SyncEngine(client: gmail.client(), store: store, onVerifiedMail: told.note(store))
+            try await engine.sync()
+            await engine.sendAsRefreshEnded()
+            await engine.waitForVerdictBackfill()
+            #expect(told.all == [3, 3])
+
+            try await engine.sync()
+            await engine.sendAsRefreshEnded()
+            await engine.waitForVerdictBackfill()
+            #expect(told.all == [3, 3, 3])
+
+            gmail.goOffline()
+            await #expect(throws: URLError.self) { try await engine.sync() }
+            #expect(told.all.count == 3)
+        }
+    }
+
+    /// After the sync, and after each page of older verdicts is stored, not at the run's end. A page that stored none
+    /// tells nothing.
+    @Test func eachPageOfOlderVerdictsTellsTheApp() async throws {
+        try await atUserInitiatedPriority {
+            let gmail = FakeGmail(), told = Told()
+            addInbox(5, to: gmail)
+            let store = try await olderStore(gmail)
+            var backfill = VerdictBackfill(client: gmail.client(), store: store, pageSize: 2)
+            backfill.sleep = { _ in }
+            backfill.onStored = told.note(store)
+            #expect(try await backfill.run().stored == 5)
+            #expect(told.all == [2, 4, 5])
+            #expect(try await backfill.run().stored == 0)
+            #expect(told.all.count == 3)
+
+            try await forgetVerdicts(store)
+            let engine = SyncEngine(client: gmail.client(), store: store, onVerifiedMail: told.note(store))
+            try await engine.sync()
+            await engine.waitForVerdictBackfill()
+            #expect(told.all == [2, 4, 5, 0, 5])
+        }
+    }
+
+    /// Opening a thread tells the app only when it stored a verdict.
+    @Test func anOpenThatStoresAVerdictTellsTheApp() async throws {
+        try await atUserInitiatedPriority {
+            let gmail = FakeGmail(), told = Told()
+            addInbox(2, to: gmail)
+            let store = try await olderStore(gmail)
+            let fetcher = ThreadFetcher(client: gmail.client(), store: store, onVerifiedMail: told.note(store))
+            try await fetcher.fetchMissingVerdicts(threadID: "t1")
+            #expect(told.all == [1])
+            try await fetcher.fetchMissingVerdicts(threadID: "t1")
+            gmail.goOffline()
+            await #expect(throws: URLError.self) { try await fetcher.fetchMissingVerdicts(threadID: "t2") }
+            #expect(told.all == [1])
+        }
+    }
+
     // MARK: Beside the app's other work
 
     @Test func atMostFourAreAskedAtOnce() async throws {

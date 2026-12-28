@@ -50,6 +50,14 @@ public struct MessageWithoutVerdict: Sendable {
     let internalDate: Int64
 }
 
+/// The domain of a sender whose verified mail is in the inbox, with that message, which lets the company's main domain be
+/// looked up before anything is opened (decision 0157). From `MailStore.verifiedInboxSenders`.
+public struct VerifiedInboxSender: Sendable, Equatable {
+    public let messageID: String
+    /// As `EmailAddress.domain` gives it.
+    public let domain: String
+}
+
 /// What a host answered when asked for its icon (decision 0106), or what the walk for a sender's domain found
 /// (decisions 0109 and 0131). Kept until sign-out, so each host is asked once.
 public enum DomainIconResult: String, Sendable {
@@ -67,7 +75,8 @@ public enum IconHostClaim: Equatable, Sendable {
     case answered(DomainIconResult)
     /// No: DNS didn't find it within the last day.
     case notFound
-    /// No: it was asked within the last day and gave no answer, or the walk's own claim is gone, as after sign-out.
+    /// No: it was asked within the last day and gave no answer, or what led to it is gone, as after sign-out: the walk's
+    /// own claim, or the verified mail in the inbox.
     case refused
 }
 
@@ -77,8 +86,8 @@ public enum LogoClaim: Equatable, Sendable {
     case claimed
     /// It has answered already.
     case answered(hasLogo: Bool)
-    /// No: it was asked within the last day and gave no answer, or the domain that led to it is no longer recorded as
-    /// opened, as after sign-out.
+    /// No: it was asked within the last day and gave no answer, or what led to it is gone, as after sign-out: the record
+    /// of the opened domain, or the verified mail in the inbox.
     case refused
 }
 

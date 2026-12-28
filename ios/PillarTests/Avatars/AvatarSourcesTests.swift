@@ -1,3 +1,4 @@
+import GRDB
 import PillarAuth
 import PillarAvatars
 import PillarContacts
@@ -396,8 +397,53 @@ final class AvatarSourcesTests {
 /// Decision 0135 on the fake-data mode's Gmail, sites and logo records. In `MailModelTests`, which runs alone, since this
 /// switches the fake's one mode for the whole process.
 extension MailModelTests {
-    /// A company that publishes a logo shows it once its verified mail is opened: in the thread, in the inbox and in a
-    /// search. Mail that says it is from there and failed the check keeps its initials, opened or not.
+    /// The app as it opens on a new inbox (decision 0157): the row of a verified company at a subdomain comes to show the
+    /// icon its main domain gave, while the inbox is on screen, with no thread opened. Only the two companies' main domains
+    /// are asked. Behind another app nothing is asked, until it is in use.
+    @Test func aRowShowsItsCompanysIconWithNothingOpened() async throws {
+        defer { FakeGmailServer.serve(.offline) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "NothingOpened-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sites = RecordingSites { url in
+            url.absoluteString == "https://fernway.example/apple-touch-icon.png" ? .image(TestIcon.png(180, 180)) : .missing
+        }
+        let mail = AppEnvironment.mail(
+            storeURL: folder.appending(path: "Mail.sqlite"),
+            client: GmailClient(
+                tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.avatars)),
+            accountID: { "sam" },
+            attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
+            iconFetcher: DomainIconFetcher(transport: sites), isOnline: { true })
+        let auth = AppEnvironment.makeAuth(
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], onSignOut: {})
+        await auth.start()
+        let phase = Phase()
+        let screen = try Screen(PhasedRoot(phase: phase, auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail)), colors: ["icon": TestIcon.color])
+        defer { screen.close() }
+
+        try await wait("the first sync") { mail.threads.count == 9 && !mail.isSyncing }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(sites.urls.isEmpty, "Asked with the app not in use")
+        #expect(try screen.draw().count(TestIcon.color) == 0)
+
+        phase.value = .active
+        // Two rows, of its two subdomains.
+        let inbox = try await screen.shot("The icon in both rows") { $0.count(TestIcon.color) > 1_500 }
+        Attachment.record(try #require(inbox.image.pngData()), named: "inbox-nothing-opened.png")
+        try await wait("the other company's answer") { sites.requests.count >= 3 }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(sites.urls.sorted() == [
+            "https://example.com/apple-touch-icon.png", "https://example.com/favicon.ico",
+            "https://fernway.example/apple-touch-icon.png",
+        ])
+        #expect(try await mail.store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM openedDomain") } == 0)
+        try await mail.eraseAll()
+    }
+
+    /// A company that publishes a logo shows it once a sync has brought its verified mail, with nothing opened: in the
+    /// inbox, in the thread and in a search. Mail that says it is from there and failed the check keeps its initials, opened
+    /// or not, and asks for nothing.
     @Test func aCompanysPublishedLogoShows() async throws {
         defer { FakeGmailServer.serve(.offline) }
         let folder = FileManager.default.temporaryDirectory.appending(path: "CompanyLogo-\(UUID().uuidString)")
@@ -458,12 +504,16 @@ extension MailModelTests {
         #expect(forged.count(logo) == 0 && forged.count(forger) > 500)
         #expect(!FakeDomainIconTransport.requests.dropFirst(asked).contains { $0.contains("tidewell") }, "The forged mail asked for the logo")
 
-        try expectOneLogo(await shot("thread", thread("t-tidewell")) { $0.count(logo) > 300 }, "The thread")
+        // As `RootView` says once the app is in use. The first sync's lookups have waited for it.
+        mail.domainIcons?.isActive = true
         let inbox = try await shot("inbox", MainView(auth: auth, mail: mail, composeOpener: opener)) { $0.count(logo) > 300 && $0.count(forger) > 500 }
         try expectOneLogo(inbox, "The inbox")
         // Other senders in the inbox can have the colour of its initials too.
         #expect(inbox.count(company) <= before.count(company) - 500, "The row still shows its initials")
         #expect(inbox.count(forger) > 500, "The forged mail's row lost its initials")
+        #expect(FakeDomainIconTransport.requests.dropFirst(asked).filter { $0.contains("tidewell") }
+            == ["https://files.example.com/tidewell/logo.svg"])
+        try expectOneLogo(await shot("thread", thread("t-tidewell")) { $0.count(logo) > 300 }, "The thread")
         let again = try await shot("forged-again", thread("t-tidewell-forged")) { $0.count(forger) > 500 }
         #expect(again.count(logo) == 0 && again.count(forger) > 500)
 
@@ -471,6 +521,23 @@ extension MailModelTests {
         let search = try await shot("search", MainView(auth: auth, mail: mail, composeOpener: opener)) { $0.count(logo) > 300 && $0.count(forger) == 0 }
         try expectOneLogo(search, "The search")
         #expect(search.count(forger) == 0, "The search shows the inbox")
+    }
+}
+
+/// Whether the app is in use, for a test to change.
+@Observable @MainActor
+private final class Phase {
+    var value = ScenePhase.background
+}
+
+private struct PhasedRoot: View {
+    let phase: Phase
+    let auth: AuthModel
+    let mail: MailModel
+    let composeOpener: ComposeOpener
+
+    var body: some View {
+        RootView(auth: auth, mail: mail, composeOpener: composeOpener).environment(\.scenePhase, phase.value)
     }
 }
 

@@ -12,6 +12,7 @@ struct RootView: View {
     let composeOpener: ComposeOpener
     @Environment(\.pillarAnimates) private var pillarAnimates
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var splashStart = Date.now
     @State private var splashDone = false
     #if DEBUG
@@ -62,6 +63,9 @@ struct RootView: View {
             if splashDone { onSplashDismissed?() }
         }
         #endif
+        // Companies in the inbox are looked up only while the app is in use (decision 0157). A push that launches the app
+        // in the background shows no view, so it starts none.
+        .onChange(of: scenePhase, initial: true) { mail.domainIcons?.isActive = scenePhase == .active }
         // Once there is a screen to show (a cached inbox needn't wait for the restore), the splash goes when no
         // letter is mid-fall (`SplashGate`).
         .task(id: screen == .starting) {
