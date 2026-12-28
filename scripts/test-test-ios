@@ -256,6 +256,15 @@ case "$(cat "$FAKE/mode")" in
     done
     echo "✔ Test run with 9 tests in 1 suite passed after 4.000 seconds."
     exit 0 ;;
+  unit-hang-two)
+    # One unit test passes, and the next two start and never end, as when Swift Testing runs tests side by side.
+    [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
+    echo "◇ Test run started."
+    echo "◇ Test quick() started."
+    echo "✔ Test quick() passed after 0.100 seconds."
+    echo "◇ Test waiting() started."
+    sleep 1
+    echo "◇ Test stuck() started." ;;
   unit-hang)
     # One unit test passes, and the next never ends.
     [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
@@ -816,6 +825,9 @@ for signal in TERM INT; do
 
   TEST_IOS_MODE=--ui-only start hang-ui
   cancel_during "--ui-only's UI tests" "$signal" xcodebuild.pid child.pid
+  # --ui-only's own time limit is 40 minutes, inside the 45 of the jobs that run it.
+  grep -qE '^test-ios: host: .*; time limit 2400 s, ' "$tmp/out" \
+    || fail "--ui-only's time limit isn't 2400 s by default: $(grep '^test-ios: host: ' "$tmp/out")"
   pass "SIG$signal during --ui-only's UI tests stops them and the host sampler, launches nothing and deletes the simulator"
 done
 
@@ -1055,6 +1067,41 @@ grep -qE '^test-ios: unit tests: ghost\(\) has run [0-9]+ s, past the allowance,
 [ "$(grep -c 'its end line may have been missed' "$tmp/out")" = 1 ] || fail "the missed end line was named more than once: $(cat "$tmp/out")"
 grep -qF 'over its allowance' "$tmp/out" && fail "a test whose end line was missed stopped the unit tests: $(cat "$tmp/out")"
 pass "a test past its allowance while others finish is named once, as a missed end line, and doesn't stop the run"
+
+# Two tests open in a quiet stretch: the oldest start line need not be the test holding the run, so the stop names
+# both, with how long each has been open (review of PR #249).
+PILLAR_UNIT_TEST_ALLOWANCE=2 TEST_IOS_MODE=--no-ui start unit-hang-two hang
+await_pids xcodebuild.pid child.pid release.pid release-child.pid
+procs=("$(cat "$FAKE/xcodebuild.pid")" "$(cat "$FAKE/child.pid")" "$(cat "$FAKE/release.pid")" "$(cat "$FAKE/release-child.pid")")
+for _ in $(seq 150); do alive "$pid" || break; sleep 0.1; done
+if alive "$pid"; then
+  kill -KILL "$pid" "${procs[@]}" 2>/dev/null || true
+  fail "two open unit tests past the allowance didn't end the run within 15 seconds: $(cat "$tmp/out")"
+fi
+status=0 && wait "$pid" || status=$?
+[ "$status" = 1 ] || fail "a run stopped with two tests open exited $status, not 1: $(cat "$tmp/out")"
+grep -qE '^test-ios: unit tests open at the stop, oldest start line first: waiting\(\) for [0-9]+ s, stuck\(\) for [0-9]+ s$' "$tmp/out" \
+  || fail "the stop didn't name both open tests: $(cat "$tmp/out")"
+tail -n 1 "$tmp/out" | grep -qE '^test-ios: the run was stopped: the unit test waiting\(\) ran over its allowance of 2 s \(PILLAR_UNIT_TEST_ALLOWANCE\), with 2 open: waiting\(\) for [0-9]+ s, stuck\(\) for [0-9]+ s, so the unit tests were stopped$' \
+  || fail "the last line of a stop with two tests open doesn't name both: $(tail -n 3 "$tmp/out")"
+pass "a stop with two unit tests open names both, with how long each has been open"
+
+# The same at the run's time limit: its report and last line name both open tests.
+PILLAR_TEST_IOS_TIME_LIMIT=4 PILLAR_UNIT_TEST_ALLOWANCE=0 TEST_IOS_MODE=--no-ui start unit-hang-two hang
+await_pids xcodebuild.pid child.pid release.pid release-child.pid
+procs=("$(cat "$FAKE/xcodebuild.pid")" "$(cat "$FAKE/child.pid")" "$(cat "$FAKE/release.pid")" "$(cat "$FAKE/release-child.pid")")
+for _ in $(seq 150); do alive "$pid" || break; sleep 0.1; done
+if alive "$pid"; then
+  kill -KILL "$pid" "${procs[@]}" 2>/dev/null || true
+  fail "a run past its time limit with two tests open didn't stop within 15 seconds: $(cat "$tmp/out")"
+fi
+status=0 && wait "$pid" || status=$?
+[ "$status" = 124 ] || fail "a run past its time limit with two tests open exited $status, not 124: $(cat "$tmp/out")"
+grep -qE '^test-ios: unit tests open: waiting\(\) for [0-9]+ s, stuck\(\) for [0-9]+ s$' "$tmp/out" \
+  || fail "the time limit's report didn't name both open tests: $(cat "$tmp/out")"
+tail -n 1 "$tmp/out" | grep -qE '^test-ios: the run was stopped: it reached its time limit of 4 s \(PILLAR_TEST_IOS_TIME_LIMIT\) in the phase "unit tests", with 2 unit tests open: waiting\(\) for [0-9]+ s, stuck\(\) for [0-9]+ s$' \
+  || fail "the last line of a run past its time limit with two tests open doesn't name both: $(tail -n 3 "$tmp/out")"
+pass "a run past its time limit with two unit tests open names both in its report and its last line"
 
 # The run's own time limit: during the unit tests, and during the builds, the run says where it was and stops
 # everything it started, with exit 124, well before CI's job limit.

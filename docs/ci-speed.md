@@ -105,7 +105,7 @@ In `PillarTests` the suites' own times add up to the bundle's wall time (307.6 s
 |---|---|---|---|---|
 | `test-ios --no-ui`, today | Studio | median 702 s (11.7 min), 634 to 768 s, 17 jobs | median 2744 s (45.7 min), p90 6337 s | jobs created 2026-12-27 15:48 to 20:31, `stats.py` |
 | `test-ios --no-ui`, today, cold cache | GitHub | **over 3901 s (65 min), still building when cancelled at its 60-minute limit** | 4 s | run 52159330700, job 161288462678 (#229) |
-| `test-ios --no-ui`, cold cache, with PILLAR-339's logging | GitHub | about 2426 s, stopped by the script: one unit test hung (`threeDomainsAreAskedAtOnce(signsOut:)`, a fault in the test, since fixed) | seconds | run 52185481006, job 161372721762 (#235, never merged) |
+| `test-ios --no-ui`, cold cache, with PILLAR-339's logging | GitHub | 2436 s, stopped by the script: one unit test hung (`threeDomainsAreAskedAtOnce(signsOut:)`, a fault in the test, since fixed) | seconds | run 52185481006, job 161372721762 (#235, never merged) |
 | `test-ios --no-ui`, cold cache | GitHub | 2280 s (38 min), ran to the end, two tests failed on a wait too short for 3 cores (since fixed) | seconds | run 52197472427, job 161411284204 (#235) |
 | `test-ios --no-ui`, cold cache | GitHub | **1973 s (32.9 min), passed** | seconds | run 52227555862, job 161507666852 (#235) |
 | `test-ios --no-ui`, warm cache | GitHub | 1481 s (24.7 min), **failed**: one unit test went over its suite's 60 s limit while the runner swapped (`theFirstUsableImageEndsTheAsking()`, its decode held in the app's code); a pass would have taken about 1570 s (26 min) | seconds | run 52258392693, job 161606071367 (#235), restoring run 4's cache |
