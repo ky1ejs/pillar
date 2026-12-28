@@ -84,8 +84,8 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}
   const write = (name, body) => fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   write('xcodegen', 'echo 2.44.1');
   write('xcodebuild', `echo "xcodebuild $*" >> "${calls}"
-# A test run writes its result bundle, as the real one does.
-for ((i = 1; i < $#; i++)); do [ "\${!i}" = -resultBundlePath ] && { j=$((i + 1)); mkdir -p "\${!j}"; }; done
+# A test run writes its result bundle, whole with its Info.plist, as the real one does when it ends.
+for ((i = 1; i < $#; i++)); do [ "\${!i}" = -resultBundlePath ] && { j=$((i + 1)); mkdir -p "\${!j}"; echo plist > "\${!j}/Info.plist"; }; done
 if [ "$1" = test-without-building ]; then cat "${uiOutput}"; fi
 if [ "$1" = test-without-building ] && [[ "$*" == *-only-testing:PillarUITests* ]] && [ "${uiFailsTwice}" = 1 ]; then exit 65; fi`);
   write('xcrun', `echo "xcrun $*" >> "${calls}"

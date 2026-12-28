@@ -45,6 +45,8 @@
 #                          for none), as below, so that CI's job limit of 60 minutes never cuts it off.
 #   PILLAR_UNIT_TEST_ALLOWANCE
 #                          Seconds one unit test may run (default: 300; 0 for none), as below.
+#   PILLAR_TEST_STOP_GRACE Seconds a process the run stops may take to end after SIGTERM before it gets SIGKILL
+#                          (default: 30), as below.
 #   PILLAR_TEST_QUIET_SECONDS
 #                          How long no test may finish before the run says so (default: 60), as below.
 #   PILLAR_HOST_LOG_SECONDS
@@ -96,6 +98,13 @@
 #   - its time limit: PILLAR_TEST_IOS_TIME_LIMIT seconds after it starts, it says which phase it was in and for how
 #     long, the tests running and the slowest so far, where the background Release build was, the busiest processes
 #     and xcodebuild's last lines, stops everything it started and exits 124.
+#   - how a stop goes, at the allowance or the time limit: a 5 s sample of the app's process (macOS's sample), printed
+#     in the log; then the app is ended in the simulator, since xcodebuild waits on it and isn't its parent; then
+#     SIGTERM to xcodebuild and everything under it, and SIGKILL PILLAR_TEST_STOP_GRACE seconds later to anything
+#     left. On run 1 xcodebuild took 618 s to end after SIGTERM while the app spun. A stopped run's last line says why:
+#       test-ios: the run was stopped: the unit test stuck() ran over its allowance of 300 s (...), so the unit tests
+#       were stopped
+#     and the warnings check skips a result bundle the stop cut short, which can't be read.
 #
 # Warnings: after the tests and the launch check, scripts/check-ios-warnings fails the run on any compiler warning in
 # the repo's own code, from the tests' build and the Release build, and on any runtime warning the tests recorded
@@ -154,8 +163,10 @@ TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-3000}
 UNIT_ALLOWANCE=${PILLAR_UNIT_TEST_ALLOWANCE:-300}
 TEST_QUIET=${PILLAR_TEST_QUIET_SECONDS:-60}
 HOST_EVERY=${PILLAR_HOST_LOG_SECONDS:-60}
+# 30 s for a stopped process to end before it is killed, so that a stop ends the run within about a minute.
+STOP_GRACE=${PILLAR_TEST_STOP_GRACE:-30}
 for setting in "PILLAR_TEST_IOS_TIME_LIMIT=$TIME_LIMIT" "PILLAR_UNIT_TEST_ALLOWANCE=$UNIT_ALLOWANCE" \
-    "PILLAR_TEST_QUIET_SECONDS=$TEST_QUIET" "PILLAR_HOST_LOG_SECONDS=$HOST_EVERY"; do
+    "PILLAR_TEST_QUIET_SECONDS=$TEST_QUIET" "PILLAR_HOST_LOG_SECONDS=$HOST_EVERY" "PILLAR_TEST_STOP_GRACE=$STOP_GRACE"; do
   case "${setting#*=}" in
     "" | *[!0-9]* | 0?*) die "${setting%%=*} must be a whole number of seconds, not \"${setting#*=}\"." ;;
   esac
@@ -167,7 +178,8 @@ done
 # Each phase's start and end, and where the run was if its time limit stops it (PILLAR-339). The files below are this
 # run's, written as it goes and deleted as it starts, so that a report never reads an earlier run's.
 PHASE_FILE="$BUILD/test-ios-phase.txt"
-# The host sampler's lines, "<memory free %> <swap in use MB> <load> <pressure>", every 10 s or less.
+# The host sampler's lines, "<memory free %> <swap in use MB> <load> <pressure> <SECONDS when taken>", every 10 s or
+# less.
 HOST_SAMPLES="$BUILD/host-samples.txt"
 # Each finished test's time, as "<seconds><TAB><kind> <name>".
 TEST_TIMES="$BUILD/test-times.txt"
@@ -177,21 +189,47 @@ RELEASE_STATE="$BUILD/release-build-state.txt"
 OVER_ALLOWANCE="$BUILD/unit-test-over-allowance.txt"
 # The process of the test run's xcodebuild pipeline, for the allowance to stop.
 TEST_PIPELINE="$BUILD/test-pipeline.pid"
+# Why the run was stopped, once it has been, for its last line.
+STOP_REASON="$BUILD/test-ios-stop-reason.txt"
+# The app's bundle ID, which the unit tests' host runs as.
+APP_ID=dev.kylejs.pillar
 mkdir -p "$BUILD"
-rm -f "$PHASE_FILE" "$HOST_SAMPLES" "$TEST_TIMES" "$RELEASE_STATE" "$OVER_ALLOWANCE" "$TEST_PIPELINE" \
-  "$BUILD/ui-tests-progress.txt" "$BUILD/unit-tests-progress.txt"
+rm -f "$PHASE_FILE" "$HOST_SAMPLES" "$TEST_TIMES" "$RELEASE_STATE" "$OVER_ALLOWANCE" "$OVER_ALLOWANCE.stopped" \
+  "$TEST_PIPELINE" "$STOP_REASON" \
+  "$BUILD/ui-tests-progress.txt" "$BUILD/unit-tests-progress.txt" "$BUILD"/app-sample-*.txt
 
-# The sampler's newest line, as "memory free 31%, swap in use 0 MB, load 9.80", with "?" before its first.
-host_now() {
-  local free="" swap="" load=""
-  read -r free swap load _ <<<"$(tail -n 1 "$HOST_SAMPLES" 2>/dev/null)" || true
-  echo "memory free ${free:-?}%, swap in use ${swap:-?} MB, load ${load:-?}"
+# One sample of the host, as "<memory free %> <swap in use MB> <load> <pressure> <SECONDS when taken>", with "?" for
+# a value whose tool is missing, as on Linux. Three processes: one sysctl reads the swap, the load and the pressure.
+host_sample() {
+  local free="" swap="" load="" level="" pressure
+  free=$(memory_pressure -Q 2>/dev/null | awk -F': ' '/free percentage/ {print $2 + 0}') || true
+  read -r swap load level <<<"$(sysctl -n vm.swapusage vm.loadavg kern.memorystatus_vm_pressure_level 2>/dev/null \
+    | awk 'NR == 1 { s = $6 + 0 } NR == 2 { l = $2 } NR == 3 { p = $1 } END { print (s == "" ? "?" : s), (l == "" ? "?" : l), (p == "" ? "?" : p) }')" || true
+  case "$level" in 1) pressure=normal ;; 2) pressure=warn ;; 4) pressure=critical ;; *) pressure=${level:-?} ;; esac
+  echo "${free:-?} ${swap:-?} ${load:-?} $pressure $SECONDS"
 }
 
-# The <count> processes using the most CPU, as "swift-frontend 98.0%, XCBBuildService 20.1%".
+# The sampler's newest numbers, as "memory free 31%, swap in use 0 MB, load 9.80", or a sample taken now before the
+# sampler's first, so no phase's line says "?" for a number the host has (run 1, PILLAR-339). Numbers 30 s old or more
+# say so, as ", sampled 75 s ago": on run 1 a starved runner's sampler wrote nothing for minutes, and the lines
+# repeated its last numbers as if they were current.
+host_now() {
+  local line free="" swap="" load="" at="" age=""
+  line=$(tail -n 1 "$HOST_SAMPLES" 2>/dev/null) || line=""
+  [ -n "$line" ] || line=$(host_sample)
+  read -r free swap load _ at <<<"$line" || true
+  case "$at" in
+    "" | *[!0-9]*) ;;
+    *) [ $((SECONDS - at)) -lt 30 ] || age=", sampled $((SECONDS - at)) s ago" ;;
+  esac
+  echo "memory free ${free:-?}%, swap in use ${swap:-?} MB, load ${load:-?}$age"
+}
+
+# The <count> processes using the most CPU, as "swift-frontend 98.0%, XCBBuildService 20.1%". awk, not head, takes
+# the first lines: it reads to the end, so sort never writes to a closed pipe ("sort: Broken pipe" on run 1, PILLAR-339).
 busiest() {
-  ps -Ao pcpu=,comm= 2>/dev/null | sort -k1,1 -rn | head -n "$1" \
-    | awk '{ pc = $1; $1 = ""; sub(/^ +/, ""); n = split($0, p, "/"); printf "%s%s %s%%", s, p[n], pc; s = ", " }' || true
+  ps -Ao pcpu=,comm= 2>/dev/null | sort -k1,1 -rn \
+    | awk -v n="$1" 'NR > n { next } { pc = $1; $1 = ""; sub(/^ +/, ""); k = split($0, p, "/"); printf "%s%s %s%%", s, p[k], pc; s = ", " }' || true
 }
 
 # phase <name>: logs that a phase starts, and records it for the time limit's report.
@@ -292,6 +330,10 @@ cleanup() {
     xcrun simctl shutdown "$CREATED_SIM" >/dev/null 2>&1 || true
     xcrun simctl delete "$CREATED_SIM" >/dev/null 2>&1 || true
   fi
+  # The run's last line says why a stopped run stopped (PILLAR-339).
+  if [ -s "$STOP_REASON" ]; then
+    log "the run was stopped: $(cat "$STOP_REASON")"
+  fi
 }
 # The test run, started in the background below so a signal reaches these traps at once: bash runs a trap only
 # after its foreground command ends, and xcodebuild never sees the signal. When CI cancels the job, the runner
@@ -308,10 +350,101 @@ stop_tree() {
   kill -TERM "$1" 2>/dev/null || true
 }
 
+# Every process under <pid>, and then <pid> itself, one a line.
+tree_pids() {
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do
+    tree_pids "$child"
+  done
+  echo "$1"
+}
+
+# Whether <pid> runs: a zombie, ended but not yet reaped by its parent, doesn't.
+running_pid() {
+  local stat
+  stat=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
+  [ -n "$stat" ] && [[ $stat != Z* ]]
+}
+
+# stop_tree_for_certain <what> <pid>: stops a process and everything under it for certain. SIGTERM goes to each, and
+# PILLAR_TEST_STOP_GRACE seconds later SIGKILL goes to any still running and to any they started meanwhile. On run 1,
+# xcodebuild took 618 s to end after SIGTERM, while the app it was testing spun (PILLAR-339).
+stop_tree_for_certain() {
+  local what=$1 pids p waited=0 left
+  pids=$(tree_pids "$2")
+  for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
+  while :; do
+    left=""
+    for p in $pids; do
+      if running_pid "$p"; then left=1 && break; fi
+    done
+    [ -n "$left" ] || return 0
+    [ "$waited" -lt "$STOP_GRACE" ] || break
+    sleep 1
+    waited=$((waited + 1))
+  done
+  log "$what was still running $STOP_GRACE s after SIGTERM; sending SIGKILL"
+  for p in $pids $(tree_pids "$2"); do kill -KILL "$p" 2>/dev/null || true; done
+}
+
+# The app's processes in this run's simulator. The simulator's launchd starts the app, the unit tests' host, on the
+# Mac as a process of its own, which is no child of xcodebuild: a stop of xcodebuild's tree never reaches it. The
+# pattern names this run's simulator, so it finds no other run's app.
+app_pids() {
+  [ -n "${SIM_UDID:-}" ] || return 0
+  pgrep -f "/Devices/$SIM_UDID/data/Containers/Bundle/Application/[^ ]*/Pillar\.app/Pillar" 2>/dev/null || true
+}
+
+# Takes a 5 s sample of each of the app's processes with macOS's sample, before a stop, so that a hung test shows what
+# it was doing (PILLAR-339): writes it to ios/build/app-sample-<pid>.txt and prints its heaviest stacks and its call
+# graph, the first 500 lines, in a group of their own on GitHub Actions.
+sample_app() {
+  local pid out sampler waited n=0
+  for pid in $(app_pids); do
+    n=$((n + 1))
+    if ! command -v sample >/dev/null; then
+      log "the app's process ($pid) wasn't sampled: no sample tool"
+      continue
+    fi
+    out="$BUILD/app-sample-$pid.txt"
+    log "sampling the app's process ($pid) for 5 s, into $out"
+    sample "$pid" 5 -mayDie -file "$out" >/dev/null 2>&1 </dev/null &
+    sampler=$! waited=0
+    while running_pid "$sampler" && [ "$waited" -lt 60 ]; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    if running_pid "$sampler"; then
+      kill -KILL "$sampler" 2>/dev/null || true
+      log "the sample of the app's process ($pid) didn't end in 60 s"
+    fi
+    wait "$sampler" 2>/dev/null || true
+    if [ ! -s "$out" ]; then
+      log "the sample of the app's process ($pid) wrote nothing"
+      continue
+    fi
+    [ "${GITHUB_ACTIONS:-}" != true ] || echo "::group::test-ios: sample of the app's process ($pid)" >&2
+    { sed -n '/^Sort by top of stack/,/^Binary Images:/p' "$out" | awk 'NR <= 40'
+      sed -n '/^Call graph:/,/^Total number in stack/p' "$out" | awk 'NR <= 500'; } \
+      | sed 's/^/test-ios: sample: /' >&2 || true
+    [ "${GITHUB_ACTIONS:-}" != true ] || echo "::endgroup::" >&2
+  done
+  [ "$n" -gt 0 ] || log "no app process was running in the simulator to sample"
+}
+
+# Ends the app in this run's simulator, and kills any of its processes left.
+stop_app() {
+  [ -n "${SIM_UDID:-}" ] || return 0
+  xcrun simctl terminate "$SIM_UDID" "$APP_ID" >/dev/null 2>&1 || true
+  local pid
+  for pid in $(app_pids); do kill -KILL "$pid" 2>/dev/null || true; done
+}
+
 stop_tests() {
   if [ -n "$TEST_PID" ]; then
     log "stopping the test run"
-    stop_tree "$TEST_PID"
+    stop_app
+    stop_tree_for_certain "the test run" "$TEST_PID"
     wait "$TEST_PID" 2>/dev/null || true
   fi
 }
@@ -322,22 +455,23 @@ stop_tests() {
 # since the line before and the busiest processes, so a run starved by a second build or out of memory shows it
 # (PILLAR-339). A value is "?" where its tool is missing, as on Linux.
 sample_host() {
-  local free swap load level pressure outs last_outs="" logged=$SECONDS every=10 swapped
+  local line free swap load pressure outs last_outs="" logged=$SECONDS every=10 swapped took started
   [ "$HOST_EVERY" -ge "$every" ] || every=$HOST_EVERY
   last_outs=$(vm_stat 2>/dev/null | awk '/^Swapouts:/ {print $2 + 0}') || true
   while :; do
-    free=$(memory_pressure -Q 2>/dev/null | awk -F': ' '/free percentage/ {print $2 + 0}') || true
-    swap=$(sysctl -n vm.swapusage 2>/dev/null | awk '{print $6 + 0}') || true
-    load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}') || true
-    level=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null) || true
-    case "$level" in 1) pressure=normal ;; 2) pressure=warn ;; 4) pressure=critical ;; *) pressure=${level:-?} ;; esac
-    echo "${free:-?} ${swap:-?} ${load:-?} $pressure"
+    started=$SECONDS
+    line=$(host_sample)
+    echo "$line"
+    read -r free swap load pressure _ <<<"$line"
     if [ $((SECONDS - logged)) -ge "$HOST_EVERY" ]; then
       outs=$(vm_stat 2>/dev/null | awk '/^Swapouts:/ {print $2 + 0}') || true
       swapped="?"
       [ -z "$outs" ] || [ -z "$last_outs" ] || swapped=$((outs - last_outs))
       last_outs=$outs
-      log "host: memory free ${free:-?}%, swap in use ${swap:-?} MB, $swapped pages swapped out in $((SECONDS - logged)) s, pressure $pressure, load ${load:-?}; busiest: $(busiest 4)"
+      # A sample that took 5 s or more says so: on run 1 these lines came minutes apart while a test spun on every core.
+      took=""
+      [ $((SECONDS - started)) -lt 5 ] || took=" (this sample took $((SECONDS - started)) s)"
+      log "host: memory free $free%, swap in use $swap MB, $swapped pages swapped out in $((SECONDS - logged)) s, pressure $pressure, load $load; busiest: $(busiest 4)$took"
       logged=$SECONDS
     fi
     sleep "$every"
@@ -347,7 +481,11 @@ sample_host() {
 # The worst of the sampler's lines from line <from> on (default 1), as "lowest memory free 31%, most swap in use 0
 # MB, highest load 9.80".
 host_summary() {
-  tail -n +"${2:-1}" "$1" 2>/dev/null | awk 'BEGIN { free = swap = load = "?" }
+  local lines
+  lines=$(tail -n +"${2:-1}" "$1" 2>/dev/null) || lines=""
+  # A phase shorter than the sampler's 10 s may have no line of its own: the newest before it stands in.
+  [ -n "$lines" ] || lines=$(tail -n 1 "$1" 2>/dev/null) || lines=""
+  printf '%s\n' "$lines" | awk 'BEGIN { free = swap = load = "?" }
     $1 != "?" && (free == "?" || $1 + 0 < free + 0) { free = $1 }
     $2 != "?" && (swap == "?" || $2 + 0 > swap + 0) { swap = $2 }
     $3 != "?" && (load == "?" || $3 + 0 > load + 0) { load = $3 }
@@ -356,7 +494,7 @@ host_summary() {
 
 # The <count> slowest tests that have finished, as "<name> <seconds> s" lines, slowest first.
 slowest_tests() {
-  sort -t "$(printf '\t')" -k1,1 -g -r "$TEST_TIMES" 2>/dev/null | head -n "$1" | awk -F '\t' '{ print $2 " " $1 " s" }' || true
+  sort -t "$(printf '\t')" -k1,1 -g -r "$TEST_TIMES" 2>/dev/null | awk -F '\t' -v n="$1" 'NR <= n { print $2 " " $1 " s" }' || true
 }
 
 # Where the run is, for the time limit's report: the phase and how long it has run, the tests running and the
@@ -392,10 +530,27 @@ report_where() {
 # which ends the wait on the test run at once, as INT and TERM do. GitHub keeps no log of a job its limit cuts off.
 time_limit_reached() {
   trap '' USR1
+  local start="" name=""
+  read -r start name <"$PHASE_FILE" 2>/dev/null || true
+  echo "it reached its time limit of $TIME_LIMIT s (PILLAR_TEST_IOS_TIME_LIMIT) in the phase \"${name:-?}\"$(running_test_text)" >"$STOP_REASON"
   log "stopping the run: $SECONDS s since it started, its time limit (PILLAR_TEST_IOS_TIME_LIMIT=$TIME_LIMIT s), so that CI's job limit doesn't cut it off with no log"
   report_where
+  sample_app
   stop_tests
   exit 124
+}
+
+# ", with <test> running for <n> s", for the test running longest, if a test run has one running.
+running_test_text() {
+  local kind state count last oldest_start nrunning oldest
+  for kind in unit UI; do
+    state=$(progress_file "$kind")
+    [ -f "$state" ] || continue
+    oldest=""
+    read -r count last oldest_start nrunning oldest <"$state" 2>/dev/null || true
+    case "$oldest_start" in "" | *[!0-9]*) continue ;; esac
+    [ -z "$oldest" ] || { echo ", with the $kind test $oldest running for $((SECONDS - oldest_start)) s"; return 0; }
+  done
 }
 
 HOST_PID=""
@@ -411,8 +566,8 @@ stop_watchers() {
 }
 
 trap cleanup EXIT
-trap 'stop_tests; exit 130' INT
-trap 'stop_tests; exit 143' TERM
+trap 'echo "it was cancelled (SIGINT)" >"$STOP_REASON"; stop_tests; exit 130' INT
+trap 'echo "it was cancelled (SIGTERM)" >"$STOP_REASON"; stop_tests; exit 143' TERM
 trap time_limit_reached USR1
 
 host_cores=$(sysctl -n hw.ncpu 2>/dev/null) || host_cores=""
@@ -764,8 +919,11 @@ test_heartbeat() {
   state=$(progress_file "$kind")
   while :; do
     sleep 1
-    count=0 last=$since oldest_start=- nrunning=0 oldest=""
+    count="" last="" oldest_start=- nrunning=0 oldest=""
     read -r count last oldest_start nrunning oldest 2>/dev/null <"$state" || true
+    # Read between test_progress's truncation and its write, the file is empty: try again a second later. Read as
+    # numbers, that gave run 1 "none finished for 1050 s ( finished" and a shell error (PILLAR-339).
+    case "$count:$last" in *[!0-9:]* | :* | *:) continue ;; esac
     running=""
     if [ -n "$oldest" ]; then
       running="; running: $oldest"
@@ -790,10 +948,17 @@ test_heartbeat() {
         && [ $((SECONDS - oldest_start)) -ge "$UNIT_ALLOWANCE" ]; then
       over=1
       echo "$oldest" >"$OVER_ALLOWANCE"
+      echo "the unit test $oldest ran over its allowance of $UNIT_ALLOWANCE s (PILLAR_UNIT_TEST_ALLOWANCE), so the unit tests were stopped" >"$STOP_REASON"
       log "unit test over its allowance: $oldest has run $((SECONDS - oldest_start)) s, over the $UNIT_ALLOWANCE s of PILLAR_UNIT_TEST_ALLOWANCE; stopping the unit tests ($count finished; $(host_now); busiest: $(busiest 5))"
+      # The sample first, while the app still does what held the test; then the app, which xcodebuild waits on, and
+      # xcodebuild's pipeline, killed if it hasn't ended PILLAR_TEST_STOP_GRACE s after SIGTERM.
+      sample_app
+      stop_app
       local pipeline=""
       read -r pipeline <"$TEST_PIPELINE" 2>/dev/null || true
-      [ -z "$pipeline" ] || stop_tree "$pipeline"
+      [ -z "$pipeline" ] || stop_tree_for_certain "the unit tests' xcodebuild" "$pipeline"
+      log "unit tests: stopped, $((SECONDS - oldest_start)) s after $oldest started"
+      echo stopped >"$OVER_ALLOWANCE.stopped"
     fi
   done
 }
@@ -810,7 +975,13 @@ report_scope() {
   summary=$(xcrun xcresulttool get test-results summary --path "$bundle" 2>/dev/null | jq -r '
       select(.totalTestCount != null)
       | "\(.totalTestCount) tests: \(.passedTests // 0) passed, \(.failedTests // 0) failed, \(.skippedTests // 0) skipped"' 2>/dev/null) || true
-  log "$label' result bundle: ${bundles:-no test bundles listed}; ${summary:-no summary}"
+  # A bundle xcodebuild didn't finish, as when a stop ended it, can't be read, and says nothing of what ran: on run 1
+  # the line below said "no UI test bundle ran" of such a bundle (PILLAR-339).
+  if [ -z "$bundles" ]; then
+    log "$label' result bundle couldn't be read${summary:+ ($summary)}, so it doesn't say which test bundles ran"
+    return 0
+  fi
+  log "$label' result bundle: $bundles; ${summary:-no summary}"
   case "$label:$bundles" in
     unit*"UI test bundle"*) log "warning: the unit tests' run ran a UI test bundle" ;;
     unit*) log "unit tests: no UI test bundle ran" ;;
@@ -877,7 +1048,7 @@ run_tests() {
   rm -f "$BUILD/warned-build.txt"
   # xcbeautify drops the summary; print its slowest lines from xcodebuild's own log, which run_xcodebuild keeps then.
   if command -v xcbeautify >/dev/null; then
-    sed -n '/Build Timing Summary/,$p' "$BUILD/xcodebuild.log" | grep -E '\| [0-9.]+ seconds' | head -6 \
+    sed -n '/Build Timing Summary/,$p' "$BUILD/xcodebuild.log" | grep -E '\| [0-9.]+ seconds' | awk 'NR <= 6' \
       | while IFS= read -r line; do log "build timing: $line"; done || true # no summary is no failure
   fi
 
@@ -929,6 +1100,15 @@ run_tests() {
     local unit_heartbeat=$!
     run_xcodebuild --progress unit "$unit_start" test-without-building -resultBundlePath "$UNIT_RESULT" \
       -skip-testing:PillarUITests -collect-test-diagnostics never || unit_status=$?
+    # A stop at the allowance ends the pipeline's own shell at once, while an xcodebuild that ignores SIGTERM goes on
+    # under it: let the heartbeat finish the stop, which kills what is left, before stopping the heartbeat.
+    if [ -s "$OVER_ALLOWANCE" ]; then
+      local stop_wait=0
+      while [ ! -f "$OVER_ALLOWANCE.stopped" ] && [ "$stop_wait" -lt $((STOP_GRACE + 120)) ]; do
+        sleep 1
+        stop_wait=$((stop_wait + 1))
+      done
+    fi
     stop_tree "$unit_heartbeat"
     wait "$unit_heartbeat" 2>/dev/null || true
     if [ -s "$OVER_ALLOWANCE" ]; then
@@ -1061,8 +1241,16 @@ check_warnings() {
   phase "warnings check"
   local args=(--log "$BUILD_LOG")
   [ "$MODE" = ui-only ] || args+=(--log "$BUILD/LaunchCheck/build.log")
+  # Only a bundle xcodebuild finished writing: one that a stop cut short has no Info.plist, and the check failed on
+  # reading it, which made its error the run's last on run 1, in place of the stop's (PILLAR-339).
   local bundle
-  for bundle in "${BUNDLES[@]}"; do args+=(--results "$bundle"); done
+  for bundle in "${BUNDLES[@]}"; do
+    if [ -f "$bundle/Info.plist" ]; then
+      args+=(--results "$bundle")
+    else
+      log "warnings check: no whole result bundle at ${bundle#"$ROOT/"}, so the tests' runtime warnings aren't checked"
+    fi
+  done
   [ "$MODE" = ui-only ] || args+=(--touched "$WARNED_FILES")
   "$ROOT/scripts/check-ios-warnings" "${args[@]}"
 }
