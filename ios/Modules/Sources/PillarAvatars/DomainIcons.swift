@@ -400,8 +400,16 @@ public final class DomainIcons {
         try await once(mainDomain, in: \.pageRequests) { [self] in
             guard let claim = try claimHomePage(of: mainDomain, for: cause, at: claimedAt) else { return nil }
             return try await answer(of: mainDomain, to: claim, claimedAt: claimedAt, generation: generation) {
-                try await fetcher.iconNamedByHomePage(of: mainDomain, hasAnswered: hasAnswered) {
-                    try checkMayGoOn(mainDomain, for: cause)
+                do {
+                    return try await fetcher.iconNamedByHomePage(of: mainDomain, hasAnswered: hasAnswered) {
+                        try checkMayGoOn(mainDomain, for: cause)
+                    }
+                } catch let error as DomainIconFetcher.NoAnswer where error == .namedIconFailed {
+                    try Task.checkCancellation()
+                    // On the third such day the page counts as naming none, so that it isn't asked for each day for good and
+                    // the hosts below have their turn.
+                    guard try store.recordNamedIconFailure(mainDomain: mainDomain, claimedAt: claimedAt) else { throw error }
+                    return nil
                 }
             } record: {
                 try store.recordHomePageAnswer($0, mainDomain: mainDomain, claimedAt: claimedAt)

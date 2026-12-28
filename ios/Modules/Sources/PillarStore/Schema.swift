@@ -480,11 +480,13 @@ enum Schema {
 
         migrator.registerMigration(homePages) { db in
             // Each main domain whose home page was asked for the icon it names (decision 0161): when it last was, in
-            // milliseconds since 1970, and what came of it, a `DomainIconResult`, as in `iconHost`.
+            // milliseconds since 1970, and what came of it, a `DomainIconResult`, as in `iconHost`. `daysWithoutIcon` has on how
+            // many days the page came but the icon it names failed.
             try db.create(table: Table.homePage, options: .withoutRowID) { t in
                 t.primaryKey("domain", .text).check { length($0) > 0 }
                 t.column("askedAt", .integer).notNull()
                 t.column("result", .text)
+                t.column("daysWithoutIcon", .integer).notNull().defaults(to: 0)
             }
             // On how many days a request for the logo got no answer, which holds the page back only so long.
             try db.alter(table: Table.companyLogo) { t in

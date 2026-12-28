@@ -12,6 +12,7 @@
 - **Only the main domain's.** If the page gives no icon, the hosts below are walked after an open as 0131 has it. Their pages are never asked for.
 - **Once.** The answer, an icon or none, is kept until sign-out in a table of its own, `homePage`. An icon is then the main domain's, as one from a path is: kept, shown, hidden in a bug report and removed in the same ways.
 - **A failure keeps nothing.** The page is asked for again a day later at the earliest, and before an open only within 0157's three lookups. Meanwhile nothing below the main domain is asked, as when the main domain itself can't be reached (0131).
+- **An icon that fails, on a page that came,** has the three days that an unknown logo has (below). An icon fails by an error of the server, or by no answer. The second icon the page names is still tried, in the same lookup. If neither gives a picture, nothing is kept and the page is asked for again a day later. On the third such day, the page is kept as naming no icon: it isn't asked for again, and after an open the hosts below are asked that same day. The days needn't follow each other, and a day the page didn't come doesn't count. A column of `homePage`, `daysWithoutIcon`, has the count. Without this end, one broken address would have the page asked for each day and hide an icon at a host below, for good.
 - **What the logo's lookup gave** decides whether the page may be asked for. Kyle was told that the page is only for a company with no published logo. The two paths don't wait for it ([0135](0135-a-companys-published-logo-comes-before-its-websites-icon.md)).
 
 | The logo | The page |
@@ -31,8 +32,9 @@
 - **The request** is 0106's, with `Accept: text/html`: https, no cookie, `Referer` or name of the app, 10 seconds, and at most three redirects within the company. Only a 200 answer of type `text/html` counts.
 - **The start of the page:** up to `</head>` or `<body`, and at most 256 KiB, ten times what the two pages need. Then the connection is ended. A little more can have arrived by then, up to the transport's 1 MiB.
 - **Only `link` elements** whose `rel` has the word `icon` or `apple-touch-icon`. Comments, and the content of scripts, styles, titles and templates, are stepped over as a browser does. The app runs nothing, and loads nothing but the icon. A `<base>` is ignored.
-- **At most two icons.** Those with the most pixels an avatar can use come first, by the page's `sizes`. Without that, an `apple-touch-icon` counts as 180 pixels a side and an `icon` as 32. An SVG is left out, since the icon check takes none, and so are the two paths already asked for.
-- **Only at the company:** https on the usual port, at a host with the same main domain that isn't a tracker's, with no name or password in the address. A `data:` address is refused.
+- **At most two icons.** Those with the most pixels an avatar can use come first, by the page's `sizes`. Without that, an `apple-touch-icon` counts as 180 pixels a side and an `icon` as 32. An SVG is left out, since the icon check takes none, and so are the two paths already asked for and the page itself.
+- **Each request once.** Addresses are compared, and sent, in one form: the scheme and host in lower case, with no port, fragment, `.` or `..`. The path and query stay as the page wrote them.
+- **Only at the company:** https on the usual port, at a host with the same main domain that isn't a tracker's, with no name or password in the address. A `data:` address is refused. So is a host of more than the 253 bytes DNS allows, before anything else is done with it: the Public Suffix List's check, which every host goes through, refuses it. A redirect's address may have 8 KiB at most.
 - **The address is used as the page gives it.** The two shops' addresses set the size, 32 pixels, in `width` and `height`. A larger one would look sharper, but a rewritten address is one the site never gave out, and may answer nothing.
 
 ## JPEG
@@ -54,7 +56,8 @@ With every redirect, a lookup before an open makes at most 20 requests to the ma
 
 An optimised build on the Mac Studio, 2026-12-28. The tests repeat the costliest files in an unoptimised build and attach their times.
 
-- **Reading a page** takes one step for each byte, and the reader compares bytes, never `String`. Of 24 kinds of hostile page at the limit, the slowest takes 0.006 seconds: links with 510 sizes each. Text takes 0.0006. At most 64 icons are kept from a page, and 2,048 bytes of a value.
+- **A page, from its bytes to the addresses to ask for,** takes at most 0.03 seconds, of 60 hostile ones. The slowest names 64 icons, the most that are kept, each at a host of 253 bytes with some 120 labels, and none that may be asked for: 0.028 seconds, nearly all of it finding each host's main domain. That takes time by the square of the labels, which is why a host's length has a limit. Without one, a page of 130 KB took 1.6 seconds, and one that a redirect had put at a host of 16,000 bytes took 105. This is for a page that comes in pieces as a network sends them. In 262,144 pieces of a byte each, any page costs 0.11 seconds, spread over as many arrivals.
+- **The reader alone** takes one step for each byte, and compares bytes, never `String`. Of 24 kinds of page at the limit, the slowest takes 0.006 seconds: links with 510 sizes each. Text takes 0.0006. It keeps 2,048 bytes of a value.
 - **Reading a JPEG** takes at most 0.008 seconds and 5.2 MB, in 18 files. The costliest are noise of the largest size, at about 1 MiB. 32 thin passes take 0.004 seconds, and 330,000 restarts 0.005. The PNGs of 0106 cost more.
 
 **Alternatives.** An HTML parser, or a web view, would read a page as a browser does, with far more code facing an untrusted page. A site's web manifest names icons too, at the cost of another request. Asking for the page first would spare many companies the two paths, and fetch a page from every one of them.
@@ -64,6 +67,7 @@ An optimised build on the Mac Studio, 2026-12-28. The tests repeat the costliest
 - An icon named after the first 256 KiB, added by a script, or at a host of another domain isn't found.
 - A site that compresses its page though asked not to gives none, since the transport refuses it (0069).
 - A company whose page never answers this app holds up the hosts below its main domain.
+- A company whose page names only icons that fail shows initials until the third such day, and an icon that works again after that isn't seen until the next sign-in. Before an open, the three days are all of 0157's lookups.
 - A company whose logo can't be looked up shows initials for two days more. After three such days its page may be asked for though it does publish a logo.
 - A page in UTF-16 names nothing the app can read.
 

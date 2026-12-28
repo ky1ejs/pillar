@@ -40,6 +40,20 @@ struct PublicSuffixListTests {
         }
     }
 
+    /// DNS allows a name 253 bytes. A longer one is no host, in its own script or in ASCII, and costs nothing to look up,
+    /// however many labels it has.
+    @Test func aNameTooLongForDNSHasNoMainDomain() throws {
+        let list = try #require(PublicSuffixList.bundled)
+        func labels(_ count: Int, _ label: String = "a") -> String { String(repeating: label + ".", count: count) }
+        let longest = labels(120) + "ashop.example"
+        #expect(longest.utf8.count == 253 && list.mainDomain(of: longest) == "ashop.example")
+        let wide = labels(60, "\u{516C}") + "shop.example"
+        #expect(wide.utf8.count == 252 && list.mainDomain(of: labels(20, "\u{516C}") + "shop.example") == "shop.example")
+        for name in [labels(121) + "shop.example", wide, labels(2_000) + "shop.example"] {
+            #expect(list.mainDomain(of: name) == nil && !list.isUnderPrivateSuffix(name), "\(name.utf8.count) bytes")
+        }
+    }
+
     /// Every rule in the file is read and never gives a suffix as a main domain.
     @Test func noSuffixInTheFileHasAMainDomain() throws {
         let text = String(decoding: try Self.file, as: UTF8.self)

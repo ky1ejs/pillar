@@ -16,6 +16,9 @@ public struct DomainIconFetcher: Sendable {
     /// The most bytes read of one answer.
     static let byteLimit = 1024 * 1024
     private static let redirectLimit = 3
+    /// The most bytes of an address a site gives, as many web servers have it for a request's first line. A page's own
+    /// address counts for each icon it names.
+    private static let addressLimit = 8_192
     /// The most hosts asked for one domain, counted up to and including its main domain.
     private static let levelLimit = 5
     /// Asked in this order, the second only if the first gives no usable image.
@@ -65,6 +68,8 @@ public struct DomainIconFetcher: Sendable {
         /// DNS gave no address for the host. A network whose DNS doesn't work gives the same error.
         case notFound
         case failed
+        /// The site gave its home page. An icon the page names failed, and none it names gave a picture.
+        case namedIconFailed
     }
 
     /// The hosts to ask for the icon of mail from `domain`, as `EmailAddress.domain` gives it, in order (decision 0131):
@@ -90,7 +95,7 @@ public struct DomainIconFetcher: Sendable {
     /// Whether `host` is a public host name that isn't a tracker's. It comes from a mail's header, so anything else in
     /// it, such as a port, a path or an IP address, means no request.
     private func mayAsk(_ host: String) -> Bool {
-        guard let trackers, TrackerHosts.isPlainHost(host), !trackers.contains(host: host) else { return false }
+        guard let trackers, PublicSuffixList.ascii(host) == host, !trackers.contains(host: host) else { return false }
         let labels = host.split(separator: ".")
         // No top-level domain starts with a digit, and the last part of an IP address always does, in hex too (`0x1`).
         return labels.count > 1 && labels.last?.first?.isLetter == true
@@ -122,7 +127,8 @@ public struct DomainIconFetcher: Sendable {
 
     /// The icon that the home page of `mainDomain` names, as `icon(for:)` gives one and throwing as it does. The page is
     /// untrusted: `HomePageReader` reads its start, and an icon is asked for only at the company's own hosts. The one with
-    /// the most pixels an avatar can use comes first. `hasAnswered` says that the site has just answered, so exists.
+    /// the most pixels an avatar can use comes first, and one that fails doesn't keep the next from being tried.
+    /// `hasAnswered` says that the site has just answered, so exists.
     func iconNamedByHomePage(
         of mainDomain: String, hasAnswered: Bool, beforeRequest: () throws -> Void = {}
     ) async throws -> Data? {
@@ -135,8 +141,8 @@ public struct DomainIconFetcher: Sendable {
             Self.isHTML(response) ? (url: url, icons: try await icons(in: body)) : nil
         }
         guard let page else { return nil }
-        // Neither path is asked for again.
-        let known = Self.paths.compactMap { Self.url($0, at: mainDomain) }
+        // Neither path is asked for again, nor the page as if it were an icon.
+        let known = Self.paths.compactMap { Self.url($0, at: mainDomain) } + [home, page.url]
         var named: [URL] = []
         for icon in page.icons where named.count < Self.namedIconLimit {
             guard let url = companyURL(icon.address, from: page.url, mainDomain: mainDomain),
@@ -144,14 +150,20 @@ public struct DomainIconFetcher: Sendable {
                   !known.contains(url), !named.contains(url) else { continue }
             named.append(url)
         }
+        var hasFailed = false
         for url in named {
-            if let body = try await body(at: url, over: transport, limit: Self.byteLimit, mainDomain: mainDomain,
-                                         answered: [mainDomain, Self.host(page.url)], isNamedBySite: true,
-                                         trackers: trackers, beforeRequest: beforeRequest),
-               let icon = await DomainIconImage.decoded(from: body) {
-                return icon
+            do {
+                if let body = try await body(at: url, over: transport, limit: Self.byteLimit, mainDomain: mainDomain,
+                                             answered: [mainDomain, Self.host(page.url)], isNamedBySite: true,
+                                             trackers: trackers, beforeRequest: beforeRequest),
+                   let icon = await DomainIconImage.decoded(from: body) {
+                    return icon
+                }
+            } catch NoAnswer.failed {
+                hasFailed = true
             }
         }
+        if hasFailed { throw NoAnswer.namedIconFailed }
         return nil
     }
 
@@ -288,14 +300,19 @@ public struct DomainIconFetcher: Sendable {
     }
 
     /// Where `address` leads, from a redirect or a page at `url`: only to https, at a host with the same main domain. Nil for
-    /// anywhere else.
+    /// anywhere else. Two addresses of one request give the same URL: the scheme and host in lower case, with no port,
+    /// fragment, `.` or `..`.
     private func companyURL(_ address: String, from url: URL, mainDomain: String) -> URL? {
-        guard let next = URL(string: address, relativeTo: url)?.absoluteURL,
+        guard address.utf8.count <= Self.addressLimit,
+              let next = URL(string: address, relativeTo: url)?.absoluteURL.standardized,
               next.scheme?.lowercased() == "https", next.user == nil, next.password == nil,
               next.port == nil || next.port == 443,
-              let host = next.host(percentEncoded: false), suffixes()?.mainDomain(of: host) == mainDomain
-        else { return nil }
-        return next
+              let host = next.host(percentEncoded: false).flatMap(PublicSuffixList.ascii),
+              suffixes()?.mainDomain(of: host) == mainDomain,
+              var parts = URLComponents(url: next, resolvingAgainstBaseURL: false) else { return nil }
+        (parts.scheme, parts.host, parts.port, parts.fragment) = ("https", host, nil, nil)
+        if parts.percentEncodedPath.isEmpty { parts.percentEncodedPath = "/" }
+        return parts.url
     }
 
     /// The other errors that mean the site wasn't reached or didn't finish. Any left is the site's answer: it has no

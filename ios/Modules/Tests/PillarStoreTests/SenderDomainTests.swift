@@ -443,6 +443,31 @@ struct SenderDomainTests {
         #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM homePage") } == 0)
     }
 
+    /// An icon that a page names has failed on three days once it has for three claims, whatever came between. A late failure
+    /// doesn't count, and sign-out forgets the days.
+    @Test func aNamedIconFailsForThreeDays() throws {
+        let store = try MailStore.inMemory()
+        let start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
+        let sender = "gazette.example.com", main = "example.com"
+        for isFirstAccount in [true, false] {
+            try store.apply(SyncBatch(messages: [message("m1")]))
+            try store.recordOpenedDomains(messageIDs: ["m1"], at: start) { _ in false }
+            #expect(try store.claimIconRequest(domain: sender, at: start))
+            #expect(try store.claimIconHost(main, forWalkFrom: sender, claimedAt: start) == .claimed)
+            try store.recordIconAnswer(.noIcon, host: main, claimedAt: start)
+            // On the second day the page wasn't found, and on the third it didn't answer.
+            for number in 0..<5 {
+                let date = start + Double(number) * day
+                #expect(try store.claimHomePage(of: main, forMailFrom: sender, at: date) == .claimed)
+                if number > 0 { #expect(try !store.recordNamedIconFailure(mainDomain: main, claimedAt: date - day)) }
+                if number == 1 { try store.recordHomePageAnswer(.notFound, mainDomain: main, claimedAt: date) }
+                if number == 1 || number == 2 || (number == 4 && isFirstAccount) { continue }
+                #expect(try store.recordNamedIconFailure(mainDomain: main, claimedAt: date) == (number == 4), "Day \(number + 1)")
+            }
+            if isFirstAccount { try store.eraseAll() }
+        }
+    }
+
     /// The page waits for a logo that isn't known, until requests for it got no answer on three days. The logo is asked for
     /// again all the same. A late answer doesn't count, and sign-out forgets the days.
     @Test func aHomePageWaitsThreeDaysForTheLogo() throws {

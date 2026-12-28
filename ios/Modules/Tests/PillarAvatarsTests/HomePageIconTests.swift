@@ -147,8 +147,8 @@ struct HomePageFetchTests {
 
     @Test(arguments: [
         ("i.png", icon), ("/i.png", icon), ("//shop.example/cdn/i.png?v=1&amp;width=32", "https://shop.example/cdn/i.png?v=1&width=32"),
-        ("https://cdn.shop.example/i.png", "https://cdn.shop.example/i.png"), ("https://SHOP.example:443/i.png", "https://SHOP.example:443/i.png"),
-        ("HTTPS://www.shop.example/i", "HTTPS://www.shop.example/i"), ("?icon", "https://shop.example/?icon"),
+        ("https://cdn.shop.example/i.png", "https://cdn.shop.example/i.png"), ("https://SHOP.example:443/i.png", icon),
+        ("HTTPS://www.shop.example/i", "https://www.shop.example/i"), ("?icon", "https://shop.example/?icon"),
         ("https://other.example/@shop.example/i.png", nil), ("//cdn.example/i.png", nil), ("https://shop.example.other.example/i.png", nil),
         ("https://myshop.example/i.png", nil), ("https://example/i.png", nil), ("http://shop.example/i.png", nil),
         ("https://shop.example:8443/i.png", nil), ("https://user:pass@shop.example/i.png", nil), ("https://user@shop.example/i.png", nil),
@@ -203,6 +203,81 @@ struct HomePageFetchTests {
         #expect(second.urls == none.urls && first.urls == Array(none.urls.prefix(2)))
     }
 
+    /// Two spellings of one request are one icon, and one of the page or of a path isn't asked for again. Neither takes the
+    /// place of an icon named later.
+    @Test(arguments: [
+        (["/i.png#a", "/i.png#b", "/b.png"], ["/i.png", "/b.png"]),
+        (["/i.png", "https://Shop.example/i.png", "https://shop.example:443/i.png", "HTTPS://shop.example/a/../i.png", "./i.png", "/b.png"],
+         ["/i.png", "/b.png"]),
+        (["/favicon.ico#x", "https://Shop.example/favicon.ico", "https://shop.example:443/apple-touch-icon.png", "/i.png"], ["/i.png"]),
+        (["/", "#", "#a", "https://shop.example", "https://SHOP.example:443/#b", "/i.png"], ["/i.png"]),
+        // These are different requests, and are sent as the page has them.
+        (["/i.png?v=1", "/i.png?v=2"], ["/i.png?v=1", "/i.png?v=2"]), (["/I.png", "/a//%69%2F.png?u=a%23b"], ["/I.png", "/a//%69%2F.png?u=a%23b"]),
+    ])
+    func eachRequestIsMadeOnce(addresses: [String], asked: [String]) async throws {
+        let html = addresses.map { Self.link($0) }.joined()
+        let sites = RecordingSites { $0.absoluteString == Self.page ? .page(html) : .missing }
+        #expect(try await fetch(sites) == nil)
+        #expect(sites.urls == [Self.page] + asked.map { "https://shop.example" + $0 })
+    }
+
+    /// The same for a page found somewhere else, which has two addresses.
+    @Test func aPageFoundElsewhereIsNotAskedForAsAnIcon() async throws {
+        let found = "https://www.shop.example/en/", html = ["#", ".", "https://shop.example", "i.png"].map { Self.link($0) }.joined()
+        let sites = RecordingSites { url in
+            switch url.absoluteString {
+            case Self.page: .redirect("https://WWW.shop.example:443/en/#top")
+            case found: .page(html)
+            default: .missing
+            }
+        }
+        #expect(try await fetch(sites) == nil)
+        #expect(sites.urls == [Self.page, found, found + "i.png"])
+    }
+
+    /// The step from the page's bytes to the addresses to ask, on the pages that cost it the most: 64 addresses each, none of
+    /// which is asked for. The time of the first went by the square of its host's labels.
+    @Test func theCostliestAddressesAreJudgedInTime() async throws {
+        func fill(_ part: String, _ bytes: Int) -> String { String(repeating: part, count: bytes / part.utf8.count) }
+        func links(_ address: String) -> String { String(repeating: Self.link(address), count: HomePageReader.iconLimit) }
+        let longest = "https://" + fill("a.", 240) + "shop.example/"
+        let pages: [(name: String, html: String)] = [
+            ("labels", links("https://" + fill("a.", 2_000) + "other.example/")),
+            ("the company's labels", links("https://" + fill("a.", 2_000) + "shop.example/")),
+            ("escaped labels", links("https://" + fill("%61.", 2_000) + "other.example/")),
+            ("labels as references", links("https://" + fill("&#97;.", 2_000) + "other.example/")),
+            ("the longest host", links(longest + "i.svg")), ("the longest host and a deep path", links(longest + fill("a/", 1_780) + "i.svg")),
+            ("a path that goes up", links("/" + fill("a/", 800) + fill("../", 1_200) + "i.svg")),
+            ("a path to escape", links("/" + fill("\u{516C}", 2_000) + "i.svg")),
+        ]
+        var times: [(String, Duration)] = []
+        for page in pages {
+            // Then what costs the reader the most, up to its limit.
+            let html = page.html + fill("<link href=/a rel='\(fill("a ", 2_040))'>", HomePageReader.byteLimit)
+            let sites = sites(page: .page(html))
+            let start = ContinuousClock.now
+            #expect(try await fetch(sites) == nil)
+            times.append((page.name, ContinuousClock.now - start))
+            #expect(sites.urls == [Self.page], "\(page.name)")
+            // About 0.03 seconds in the app's optimised build, and this one isn't optimised.
+            #expect(times.last!.1 < .seconds(2), "\(page.name)")
+        }
+        let costs = times.sorted { $0.1 > $1.1 }.map { "\($0): \($1)" }.joined(separator: "\n")
+        Attachment.record(Data(costs.utf8), named: "home-page-address-costs.txt")
+    }
+
+    /// Each address on a page is read against the page's own, which a redirect gives. So that is refused when its host is too
+    /// long for DNS or it is over 8 KiB.
+    @Test func aRedirectToALongAddressIsRefused() async throws {
+        func path(_ bytes: Int) -> String { Self.page + String(repeating: "a", count: bytes - Self.page.utf8.count) }
+        let labels = String(repeating: "a.", count: 2_000)
+        for (location, isFollowed) in [("https://\(labels)shop.example/", false), (path(8_192), true), (path(8_193), false)] {
+            let sites = RecordingSites { $0.absoluteString == Self.page ? .redirect(location) : .page("") }
+            #expect(try await fetch(sites) == nil)
+            #expect(sites.urls == [Self.page] + (isFollowed ? [location] : []), "\(location.utf8.count) bytes")
+        }
+    }
+
     /// One of the shops' icons: a JPEG that says it is a PNG.
     @Test func anIconsBytesSayWhatItIs() async throws {
         let jpeg = try TestIcon.file(.jpeg, side: 32)
@@ -217,9 +292,12 @@ struct HomePageFetchTests {
 
     @Test func aFailureOfTheNetworkIsNoAnswer() async throws {
         for failing in [Self.page, Self.icon] {
-            let asked = failing == Self.page ? [Self.page] : [Self.page, Self.icon]
+            // The other icon the page names gives no picture.
+            let all = failing == Self.page ? [Self.page] : [Self.page, Self.icon, "https://shop.example/b.png"]
             let html = Self.link("/i.png", "rel=apple-touch-icon") + Self.link("/b.png")
             for code in [URLError.notConnectedToInternet, .timedOut, .networkConnectionLost, .serverCertificateUntrusted] {
+                // With no connection, there is nothing more to try.
+                let asked = code == .notConnectedToInternet ? Array(all.prefix(2)) : all
                 let sites = RecordingSites { url in
                     if url.absoluteString == failing { throw URLError(code) }
                     return .page(html)
@@ -229,8 +307,25 @@ struct HomePageFetchTests {
             }
             let broken = RecordingSites { $0.absoluteString == failing ? .init(status: 503) : .page(html) }
             await #expect(throws: DomainIconFetcher.NoAnswer.self) { try await fetch(broken) }
-            #expect(broken.urls == asked)
+            #expect(broken.urls == all)
         }
+    }
+
+    /// The first icon a page names fails, as one at an old host for pictures would. The second is asked for, and shows.
+    @Test(arguments: [URLError.Code.timedOut, .serverCertificateUntrusted, nil])
+    func anIconThatFailsDoesNotHideTheNext(code: URLError.Code?) async throws {
+        let html = Self.link("/broken.png", "rel=apple-touch-icon") + Self.link("/i.png")
+        let sites = RecordingSites { url in
+            switch url.path() {
+            case "/": return .page(html)
+            case "/broken.png":
+                if let code { throw URLError(code) }
+                return .init(status: 503)
+            default: return .image(TestIcon.png(64, 64))
+            }
+        }
+        #expect(TestIcon.size(try await fetch(sites)) == "64x64")
+        #expect(sites.urls == [Self.page, "https://shop.example/broken.png", Self.icon])
     }
 
     /// DNS doesn't find the main domain. Only if it hasn't just answered may that mean that it doesn't exist.
@@ -920,6 +1015,55 @@ struct HomePageIconTests {
         fixture.pass(days: 1)
         try await fixture.open("news.shop.example")
         #expect(try fixture.pages == ["shop.example": failing == Self.page ? "noIcon" : "icon"])
+    }
+
+    /// The page comes, but the icon it names always fails. The page is asked for on three days, and then counts as naming none:
+    /// it is never asked for again, and the hosts below have their turn that day, or at an open if that came of the inbox.
+    @Test(arguments: [false, true])
+    func anIconThatAlwaysFailsHoldsTheHostsBelowForTwoDays(isOpened: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        fixture.answer(Self.icon) { .init(status: 503) }
+        let below = "https://news.shop.example/apple-touch-icon.png"
+        fixture.answer(below) { .image(TestIcon.png(48, 48)) }
+        try fixture.add("news.shop.example")
+        var asked = Self.paths("shop.example")
+        for day in 1...3 {
+            for _ in 0..<2 { try await fixture.ask(isOpened) }
+            asked += [Self.page, Self.icon]
+            if day == 3, isOpened { asked.append(below) }
+            #expect(fixture.sites.urls == asked, "Day \(day)")
+            #expect(try fixture.pages == ["shop.example": day == 3 ? "noIcon" : "-"], "Day \(day)")
+            fixture.pass(days: 1)
+        }
+        if !isOpened { asked.append(below) }
+        for _ in 0..<4 {
+            try await fixture.lookUpInbox(with: fixture.make())
+            try await fixture.open("news.shop.example")
+            #expect(fixture.sites.urls == asked)
+            fixture.pass(days: 1)
+        }
+        #expect(await fixture.icons.icon(for: "news.shop.example")?.width == 48)
+    }
+
+    /// Only days on which the page came count, and they needn't follow each other. An icon that works again by the third day
+    /// is kept.
+    @Test func aDayWithoutThePageSaysNothingOfItsIcon() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let page = try #require(fixture.answers.withLock { $0 }[Self.page])
+        fixture.answer(Self.icon) { .init(status: 503) }
+        for pageComes in [true, false, false, true, false] {
+            fixture.answer(Self.page) { pageComes ? try await page() : .init(status: 503) }
+            try await fixture.open("news.shop.example")
+            #expect(try fixture.pages == ["shop.example": "-"])
+            fixture.pass(days: 1)
+        }
+        fixture.answer(Self.page, page)
+        fixture.answer(Self.icon) { .image(TestIcon.png(64, 64)) }
+        try await fixture.open("news.shop.example")
+        #expect(try fixture.pages == ["shop.example": "icon"])
+        #expect(await fixture.icons.icon(for: "news.shop.example")?.width == 64)
     }
 
     /// Before an open, a page that never answers is asked for within the three lookups of decision 0157.

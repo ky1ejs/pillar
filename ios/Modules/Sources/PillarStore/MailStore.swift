@@ -1263,7 +1263,8 @@ public final class MailStore: Sendable {
             if asked["askedAt"] as Int64 > dayBefore { return result == .notFound ? .notFound : .refused }
         }
         try db.execute(sql: """
-            INSERT OR REPLACE INTO \(table) (\(key), askedAt) SELECT ?, ? WHERE EXISTS (\(reason))
+            INSERT INTO \(table) (\(key), askedAt) SELECT ?, ? WHERE EXISTS (\(reason))
+            ON CONFLICT (\(key)) DO UPDATE SET askedAt = excluded.askedAt, result = NULL
             """, arguments: [host, date.millisecondsSince1970] + arguments)
         return db.changesCount == 1 ? .claimed : .refused
     }
@@ -1340,7 +1341,7 @@ public final class MailStore: Sendable {
                     WHERE domain = :domain AND CASE WHEN hasLogo IS NULL THEN daysWithoutAnswer >= :days ELSE hasLogo = 0 END)
                 """, arguments: [
                     "domain": mainDomain, "icon": DomainIconResult.icon.rawValue, "noIcon": DomainIconResult.noIcon.rawValue,
-                    "days": Self.daysWithoutLogoLimit,
+                    "days": Self.failedDaysLimit,
                 ])
         } == true
     }
@@ -1355,6 +1356,20 @@ public final class MailStore: Sendable {
             guard db.changesCount == 1, result == .icon else { return }
             try db.execute(
                 sql: "UPDATE \(Schema.Table.iconHost) SET result = ? WHERE host = ?", arguments: [result.rawValue, mainDomain])
+        }
+    }
+
+    /// Notes that the home page of `mainDomain` came, to the request claimed at `claimedAt`, but an icon it names couldn't be
+    /// fetched and none gave a picture. Returns whether that has now been so on three days, which needn't follow each other:
+    /// the page then counts as naming no icon (decision 0161). Claims are a day apart. Call it once for a claim. Does nothing
+    /// when that claim is gone.
+    public func recordNamedIconFailure(mainDomain: String, claimedAt: Date) throws -> Bool {
+        try writer.write { db in
+            let days = try Int.fetchOne(db, sql: """
+                UPDATE \(Schema.Table.homePage) SET daysWithoutIcon = daysWithoutIcon + 1
+                WHERE domain = ? AND askedAt = ? AND result IS NULL RETURNING daysWithoutIcon
+                """, arguments: [mainDomain, claimedAt.millisecondsSince1970])
+            return days.map { $0 >= Self.failedDaysLimit } ?? false
         }
     }
 
@@ -1436,9 +1451,10 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// On how many days "no such record" must be the answer before it is kept as no logo by itself, and on how many there
-    /// must be no answer before the home page stops waiting for one.
-    private static let daysWithoutLogoLimit = 3
+    /// On how many days "no such record" must be the answer before it is kept as no logo by itself, on how many there must be
+    /// no answer before the home page stops waiting for one, and on how many the icon a page names must fail before the page
+    /// counts as naming none.
+    private static let failedDaysLimit = 3
 
     /// Notes that DNS said `mainDomain` has no logo record, to the request claimed at `claimedAt`. The third such answer is
     /// kept as no logo (decision 0155). Claims are a day apart, so each is on a day of its own. Call it once for a claim. Does
@@ -1449,7 +1465,7 @@ public final class MailStore: Sendable {
                 UPDATE \(Schema.Table.companyLogo) SET daysWithoutRecord = daysWithoutRecord + 1,
                   hasLogo = CASE WHEN daysWithoutRecord + 1 >= ? THEN 0 END
                 WHERE domain = ? AND askedAt = ? AND hasLogo IS NULL
-                """, arguments: [Self.daysWithoutLogoLimit, mainDomain, claimedAt.millisecondsSince1970])
+                """, arguments: [Self.failedDaysLimit, mainDomain, claimedAt.millisecondsSince1970])
         }
     }
 
