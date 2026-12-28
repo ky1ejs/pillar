@@ -32,7 +32,7 @@ struct DrawnInitials {
     }
 }
 
-/// Shows the avatar of `sender` in a window of its own for `settling`, then until `accept` takes the drawing or about 5
+/// Shows the avatar of `sender` in a window of its own for `settling`, then until `accept` takes the drawing or 30
 /// seconds pass, and returns the last one. What it looked up is then in memory, where `ImageRenderer`, which runs no
 /// task, draws it from.
 @MainActor
@@ -56,7 +56,9 @@ func avatarOnScreen(
     }
     _ = try draw()
     try await Task.sleep(for: settling)
-    for _ in 0..<50 {
+    // Until a deadline, not for a count of tries, which a loaded 3-core runner can end before the icon walk does.
+    let deadline = ContinuousClock.now + .seconds(30)
+    while ContinuousClock.now < deadline {
         let pixels = try draw()
         if accept(pixels) { return pixels }
         try await Task.sleep(for: .milliseconds(100))

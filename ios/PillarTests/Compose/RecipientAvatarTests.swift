@@ -263,7 +263,11 @@ final class RecipientAvatarTests {
         icons.opened(try store.recordOpenedDomains(messageIDs: addresses.indices.map { "o\($0)" }, at: .now) {
             shared.contains($0)
         })
-        for _ in 0..<500 where try store.picturesFound() == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        // Until a deadline, not for 500 tries of 10 ms, which a loaded 3-core runner can end before the walk does.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while try store.picturesFound() == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         try #require(try store.picturesFound() > 0, "The icon never came")
     }
 
