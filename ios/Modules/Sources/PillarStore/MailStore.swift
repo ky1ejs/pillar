@@ -1324,7 +1324,8 @@ public final class MailStore: Sendable {
                 if asked["askedAt"] as Int64 > dayBefore { return .refused }
             }
             try db.execute(sql: """
-                INSERT OR REPLACE INTO \(Schema.Table.companyLogo) (domain, askedAt) SELECT ?, ? WHERE EXISTS (\(reason))
+                INSERT INTO \(Schema.Table.companyLogo) (domain, askedAt) SELECT ?, ? WHERE EXISTS (\(reason))
+                ON CONFLICT (domain) DO UPDATE SET askedAt = excluded.askedAt
                 """, arguments: [mainDomain, date.millisecondsSince1970] + arguments)
             return db.changesCount == 1 ? .claimed : .refused
         }
@@ -1337,6 +1338,22 @@ public final class MailStore: Sendable {
             try db.execute(sql: """
                 UPDATE \(Schema.Table.companyLogo) SET hasLogo = ? WHERE domain = ? AND askedAt = ?
                 """, arguments: [hasLogo, mainDomain, claimedAt.millisecondsSince1970])
+        }
+    }
+
+    /// On how many days "no such record" must be the answer before it is kept as no logo by itself.
+    private static let daysWithoutRecordLimit = 3
+
+    /// Notes that DNS said `mainDomain` has no logo record, to the request claimed at `claimedAt`. The third such answer is
+    /// kept as no logo (decision 0155). Claims are a day apart, so each is on a day of its own. Call it once for a claim. Does
+    /// nothing when that claim is gone, as it is after sign-out.
+    public func recordNoLogoRecord(mainDomain: String, claimedAt: Date) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.companyLogo) SET daysWithoutRecord = daysWithoutRecord + 1,
+                  hasLogo = CASE WHEN daysWithoutRecord + 1 >= ? THEN 0 END
+                WHERE domain = ? AND askedAt = ? AND hasLogo IS NULL
+                """, arguments: [Self.daysWithoutRecordLimit, mainDomain, claimedAt.millisecondsSince1970])
         }
     }
 

@@ -86,9 +86,15 @@ struct PublicSuffixList: Sendable {
         return names.count > 1 ? (names[names.count - 2], false) : nil
     }
 
-    /// Whether the last part of `host`, in ASCII form, is a top-level domain on the list, which has every public one.
-    func hasListedTopLevel(_ host: String) -> Bool {
-        host.split(separator: ".").last.map(String.init).map { suffixes.contains($0) || wildcards.contains($0) } ?? false
+    /// Top-level domains on the list that no public website is under: `home.arpa` is for home networks, and `onion` for
+    /// Tor.
+    private static let notPublic: Set = ["arpa", "onion"]
+
+    /// Whether the last part of `host`, in ASCII form, is a top-level domain on the list, which has every public one, and
+    /// one that websites are under. A name a home network made up, or one under `local`, isn't.
+    func isInPublicDNS(_ host: String) -> Bool {
+        guard let top = host.split(separator: ".").last.map(String.init), !Self.notPublic.contains(top) else { return false }
+        return suffixes.contains(top) || wildcards.contains(top)
     }
 
     /// `name` in lower case, with each label in another script in its ASCII form, such as `xn--p1ai`. Nil if it isn't a

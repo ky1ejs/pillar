@@ -180,23 +180,23 @@ final class DomainIconsInTheAppTests {
 
     // MARK: The live app
 
-    /// The app's own wiring gives no source of records yet: only the icon is asked for, and nothing is noted of a logo.
-    @Test func theLiveAppLooksForNoLogo() async throws {
+    /// The app's own wiring hands its source of records on: the logo is fetched and shown, and no icon is asked for.
+    @Test func theLiveAppLooksForTheLogoFirst() async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let storeURL = folder.appending(path: "Mail.sqlite")
-        // As `makeMail` calls it for the live app, but for the folders, the transport and the network's state.
+        // As `makeMail` calls it for the live app, but for the folders, the transport, the records and the network's state.
         let mail = AppEnvironment.mail(
             storeURL: storeURL, client: GmailClient(tokens: StubTokens()), attachmentsFolder: folder.appending(path: "Attachments"),
-            draftURL: folder.appending(path: "Draft.json"), iconFetcher: DomainIconFetcher(transport: sites), isOnline: { true })
+            draftURL: folder.appending(path: "Draft.json"), iconFetcher: DomainIconFetcher(transport: sites),
+            logoRecords: Records(), isOnline: { true })
         let icons = try #require(mail.domainIcons)
         let store = try MailStore(url: storeURL)
         try add("m", to: store)
         try open("m", in: store, icons)
         try await waitForPicture(in: store)
-        let avatar = try await avatarOnScreen(Self.news, icons: icons) { $0.count(TestIcon.color) > 500 }
-        #expect(avatar.count(TestIcon.color) > 500 && avatar.count(TestLogo.color) == 0)
-        #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
-        #expect(try await store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM companyLogo") } == 0)
+        let avatar = try await avatarOnScreen(Self.news, icons: icons) { $0.count(TestLogo.color) > 500 }
+        #expect(avatar.count(TestLogo.color) > 500 && avatar.count(TestIcon.color) == 0)
+        #expect(sites.urls == ["https://example.com/logo.svg"])
     }
 
     private struct StubTokens: AccessTokenProvider {

@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let wideTable = #"""
 {
   "id": "m-odd-16",
   "threadId": "t-odd-16",
@@ -52,3 +55,7 @@
     }
   }
 }
+
+"""#
+}
+#endif

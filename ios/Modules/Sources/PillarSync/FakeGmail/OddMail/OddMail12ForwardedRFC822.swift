@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let forwardedRFC822 = #"""
 {
   "id": "m-odd-12",
   "threadId": "t-odd-12",
@@ -194,3 +197,7 @@
     ]
   }
 }
+
+"""#
+}
+#endif

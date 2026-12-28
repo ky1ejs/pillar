@@ -1,3 +1,6 @@
+#if DEBUG
+extension OddMail {
+    static let attachmentOnly = #"""
 {
   "id": "m-odd-10",
   "threadId": "t-odd-10",
@@ -56,3 +59,7 @@
     }
   }
 }
+
+"""#
+}
+#endif

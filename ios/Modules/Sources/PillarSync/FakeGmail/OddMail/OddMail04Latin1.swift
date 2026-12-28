@@ -1,13 +1,16 @@
+#if DEBUG
+extension OddMail {
+    static let latin1 = #"""
 {
-  "id": "m-odd-01",
-  "threadId": "t-odd-01",
+  "id": "m-odd-04",
+  "threadId": "t-odd-04",
   "labelIds": [
     "INBOX"
   ],
-  "snippet": "The street fair moves to Sunday. Same stalls, same times.",
+  "snippet": "Café crème at the Mühle",
   "sizeEstimate": 300,
   "historyId": "2000",
-  "internalDate": "1796086800000",
+  "internalDate": "1796097600000",
   "payload": {
     "partId": "",
     "mimeType": "text/html",
@@ -15,7 +18,7 @@
     "headers": [
       {
         "name": "From",
-        "value": "Hollow Lane Gazette <news@example.com>"
+        "value": "Ada Fernsby <ada@example.com>"
       },
       {
         "name": "To",
@@ -23,15 +26,15 @@
       },
       {
         "name": "Subject",
-        "value": "Odd mail: HTML only, no multipart"
+        "value": "Odd mail: HTML in ISO-8859-1"
       },
       {
         "name": "Date",
-        "value": "01 Dec 2026 09:00:00 +0000"
+        "value": "04 Dec 2026 09:00:00 +0000"
       },
       {
         "name": "Message-ID",
-        "value": "<m-odd-01@mail.example.com>"
+        "value": "<m-odd-04@mail.example.com>"
       },
       {
         "name": "MIME-Version",
@@ -39,7 +42,7 @@
       },
       {
         "name": "Content-Type",
-        "value": "text/html; charset=UTF-8"
+        "value": "text/html; charset=ISO-8859-1"
       },
       {
         "name": "Content-Transfer-Encoding",
@@ -47,8 +50,12 @@
       }
     ],
     "body": {
-      "size": 77,
-      "data": "PHA-VGhlIDxiPnN0cmVldCBmYWlyPC9iPiBtb3ZlcyB0byBTdW5kYXkuPC9wPjxwPlNhbWUgc3RhbGxzLCBzYW1lIHRpbWVzLjwvcD4"
+      "size": 62,
+      "data": "PHA-Q2Fm6SBjcuhtZSBhdCB0aGUgTfxobGUsIJFzaXggb5JjbG9ja5IgliBzZWUgeW91IHRoZXJlLjwvcD4"
     }
   }
 }
+
+"""#
+}
+#endif

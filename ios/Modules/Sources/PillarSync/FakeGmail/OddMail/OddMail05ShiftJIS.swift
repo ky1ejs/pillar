@@ -1,13 +1,16 @@
+#if DEBUG
+extension OddMail {
+    static let shiftJIS = #"""
 {
-  "id": "m-odd-07",
-  "threadId": "t-odd-07",
+  "id": "m-odd-05",
+  "threadId": "t-odd-05",
   "labelIds": [
     "INBOX"
   ],
-  "snippet": "来週の月曜日は休みです。",
+  "snippet": "会議は金曜日の午後三時です。",
   "sizeEstimate": 300,
   "historyId": "2000",
-  "internalDate": "1796108400000",
+  "internalDate": "1796101200000",
   "payload": {
     "partId": "",
     "mimeType": "text/html",
@@ -23,15 +26,15 @@
       },
       {
         "name": "Subject",
-        "value": "Odd mail: no charset, Shift_JIS meta tag"
+        "value": "Odd mail: HTML in Shift_JIS"
       },
       {
         "name": "Date",
-        "value": "07 Dec 2026 09:00:00 +0000"
+        "value": "05 Dec 2026 09:00:00 +0000"
       },
       {
         "name": "Message-ID",
-        "value": "<m-odd-07@mail.example.com>"
+        "value": "<m-odd-05@mail.example.com>"
       },
       {
         "name": "MIME-Version",
@@ -39,7 +42,7 @@
       },
       {
         "name": "Content-Type",
-        "value": "text/html"
+        "value": "text/html; charset=Shift_JIS"
       },
       {
         "name": "Content-Transfer-Encoding",
@@ -47,8 +50,12 @@
       }
     ],
     "body": {
-      "size": 141,
-      "data": "PGh0bWw-PGhlYWQ-PG1ldGEgaHR0cC1lcXVpdj0iQ29udGVudC1UeXBlIiBjb250ZW50PSJ0ZXh0L2h0bWw7IGNoYXJzZXQ9U2hpZnRfSklTIj48L2hlYWQ-PGJvZHk-PHA-l4iPVILMjI6XapP6gs2LeILdgsWCt4FCPC9wPjwvYm9keT48L2h0bWw-"
+      "size": 35,
+      "data": "PHA-ie-LY4LNi-CXapP6gsyM34zjjk-OnoLFgreBQjwvcD4"
     }
   }
 }
+
+"""#
+}
+#endif
