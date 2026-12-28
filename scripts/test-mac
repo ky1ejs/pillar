@@ -167,6 +167,14 @@ build() {
 # Keeps the files the builds so far warned about, so that a run stopped or failed after this still has the next one
 # compile them again.
 note_warnings() { "$ROOT/scripts/check-ios-warnings" "$@" --touched "$WARNED_FILES" >/dev/null 2>&1 || true; }
+# From here on, a build that fails or is stopped leaves its warnings too.
+trap 'stop_child; note_warnings --log "$BUILD_LOG" --log "$RELEASE_LOG"' EXIT
+
+# Before each launch: a build that ignored PILLAR_MAC_BUNDLE_ID would run in the installed Pillar's container.
+check_bundle_id() {
+  [ "$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist")" = "$BUNDLE_ID" ] \
+    || die "the app's bundle ID isn't $BUNDLE_ID, so it isn't launched; see PILLAR_MAC_BUNDLE_ID in ios/project.yml."
+}
 
 log "building the Mac app and its tests"
 build "$BUILD_LOG" build-for-testing
@@ -174,6 +182,7 @@ note_warnings --log "$BUILD_LOG"
 
 APP="$DERIVED/Build/Products/Debug/Pillar.app"
 [ -d "$APP/Contents/PlugIns/PillarMacTests.xctest" ] || die "the build put no PillarMacTests.xctest in the app."
+check_bundle_id
 
 # Launches the app with the test bundle and the checkers Xcode loads into a test run, and the variables it sets for them
 # (scripts/test-modules says what each is). libXCTestBundleInject runs the bundle's tests once the app has finished
@@ -246,6 +255,7 @@ build "$RELEASE_LOG" build -configuration Release COMPILER_INDEX_STORE_ENABLE=NO
 note_warnings --log "$BUILD_LOG" --log "$RELEASE_LOG"
 APP="$DERIVED/Build/Products/Release/Pillar.app"
 [ -d "$APP" ] || die "the build made no Pillar.app."
+check_bundle_id
 
 # 1. Every library the app and its frameworks load by @rpath is in its Frameworks folder.
 missing=0

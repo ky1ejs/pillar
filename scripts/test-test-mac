@@ -55,7 +55,8 @@ while [ $# -gt 0 ]; do
 done
 case "$MODE $configuration" in
   "build-fail Debug" | "release-fail Release") echo "A.swift:1:1: error: it does not compile"; exit 65 ;;
-  "build-hang Debug") echo "$$" >>"$PIDS"; exec sleep 60 ;;
+  "warn-fail Debug") echo "$REPO/ios/PillarMac/MainWindowView.swift:1:1: warning: ours"; echo "A.swift:1:1: error: no"; exit 65 ;;
+  "build-hang Debug") echo "$REPO/ios/PillarMac/MainWindowView.swift:1:1: warning: ours"; echo "$$" >>"$PIDS"; exec sleep 60 ;;
   "warn Debug" | "warn-release Release") echo "$REPO/ios/PillarMac/MainWindowView.swift:1:1: warning: ours" ;;
 esac
 mkdir -p "$data/SourcePackages"
@@ -63,6 +64,7 @@ touch "$data/SourcePackages/workspace-state.json"
 app="$data/Build/Products/$configuration/Pillar.app/Contents"
 rm -rf "$app"
 mkdir -p "$app/MacOS" "$app/Frameworks/GRDB.framework/Versions/A"
+if [ "$MODE" = "shipped-id-$configuration" ]; then echo dev.kylejs.pillar; else echo dev.kylejs.pillar.test-mac; fi >"$app/Info.plist"
 echo "GRDB:" >"$app/Frameworks/GRDB.framework/GRDB"
 echo "GRDB:" >"$app/Frameworks/GRDB.framework/Versions/A/GRDB"
 [ "$MODE" != no-framework ] || rm -r "$app/Frameworks/GRDB.framework"
@@ -107,7 +109,7 @@ case "$2" in
 esac
 EOF
 printf '%s\n' '#!/usr/bin/env bash' 'echo "$ENTITLEMENTS"' >"$tmp/bin/codesign"
-printf '%s\n' '#!/usr/bin/env bash' 'cat' >"$tmp/bin/plutil"
+printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1" = -extract ]; then cat "${!#}"; else cat; fi' >"$tmp/bin/plutil"
 printf '%s\n' '#!/usr/bin/env bash' 'echo "'"$tmp/Xcode"'"' >"$tmp/bin/xcode-select"
 # Nothing here may run a simulator, or stop a process by its name.
 for tool in xcrun killall pkill open; do
@@ -220,6 +222,11 @@ for entitlements in '{}' '{"com.apple.security.network.client":true}' "${signed/
   ! grep -qx launch "$CALLS" || fail "an app signed with $entitlements was launched"
 done
 pass "an app signed without the sandbox or with another entitlement fails the run"
+fails shipped-id-Debug 1 "the app's bundle ID isn't dev.kylejs.pillar.test-mac"
+! grep -qx tests "$CALLS" || fail "a test build under the shipped bundle ID was launched"
+fails shipped-id-Release 1 "the app's bundle ID isn't dev.kylejs.pillar.test-mac"
+! grep -qx launch "$CALLS" || fail "a Release build under the shipped bundle ID was launched"
+pass "an app built under the shipped bundle ID isn't launched, and fails the run"
 
 # --- warnings ------------------------------------------------------------------------------------------------------
 
@@ -237,6 +244,9 @@ for mode in warn warn-release; do
   [ -n "$(find "$source_file" -newer "$repo/scripts/test-mac")" ] || fail "$mode: the file with the warning wasn't touched"
 done
 pass "a compiler warning in either build exits 1 after everything has run, and its file is compiled again by the next run"
+fails warn-fail 1 'error: no'
+grep -qx ios/PillarMac/MainWindowView.swift "$build/mac-warned-files.txt" || fail "a failed build's warning was forgotten"
+pass "a compiler warning in a build that fails is kept for the next run"
 
 # --- stopped part way ----------------------------------------------------------------------------------------------
 
@@ -258,7 +268,9 @@ interrupted() {
   none_left
 }
 interrupted modules-hang TERM 143 modules
+rm "$build/mac-warned-files.txt"
 interrupted build-hang INT 130 build-for-testing
+grep -qx ios/PillarMac/MainWindowView.swift "$build/mac-warned-files.txt" || fail "a stopped build's warning was forgotten"
 interrupted tests-wait INT 130 tests
 interrupted tests-hang TERM 143 tests
 interrupted pass INT 130 launch

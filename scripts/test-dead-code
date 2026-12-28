@@ -177,6 +177,7 @@ grep -q -e ' -scheme Pillar .*generic/platform=iOS Simulator ' "$tmp/xcodebuild.
 grep -q -e ' -scheme PillarMac .*generic/platform=macOS ' "$tmp/xcodebuild.args" ||
   fail "it didn't build the Mac app for any Mac: $(cat "$tmp/xcodebuild.args")"
 for want in ' -configuration Release ' ' COMPILER_INDEX_STORE_ENABLE=YES' ' CODE_SIGNING_ALLOWED=NO ' \
+  ' PILLAR_MAC_BUNDLE_ID=dev.kylejs.pillar.dead-code ' \
   ' -onlyUsePackageVersionsFromResolvedFile '; do
   [ "$(grep -c -e "$want" "$tmp/xcodebuild.args")" = 2 ] ||
     fail "a build wasn't given '$want': $(cat "$tmp/xcodebuild.args")"
