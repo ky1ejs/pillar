@@ -23,9 +23,9 @@ set -euo pipefail
 # The files that decide how the screenshots look. When one moves or goes, change its line here in the same commit;
 # when scripts/readme-screenshots takes a new screenshot, add the views it shows.
 VIEWS=(
+  ios/Modules/Sources/PillarAvatars/AvatarView.swift
+  ios/Modules/Sources/PillarAvatars/InitialsAvatar.swift
   ios/Pillar/Assets.xcassets
-  ios/Pillar/Avatars/AvatarView.swift
-  ios/Pillar/Avatars/InitialsAvatar.swift
   ios/Pillar/Brand/Theme.swift
   ios/Pillar/Compose/ComposeView.swift
   ios/Pillar/Compose/RecipientChipField.swift

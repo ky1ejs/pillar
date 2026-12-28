@@ -1,3 +1,4 @@
+import PillarAvatars
 import PillarStore
 import SwiftUI
 

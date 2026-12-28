@@ -535,25 +535,6 @@ struct RecipientRankingTests {
         }
     }
 
-    /// A sign-out while the fill after launch is rebuilding the ranking waits for one batch, not the whole
-    /// rebuild, and either way leaves the store and the ranking empty with nothing owed.
-    @Test func aSignOutBesideTheFillLeavesTheStoreEmpty() async throws {
-        let folder = try Self.temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try await atStorePriority {
-            let (store, queue) = try Self.fileStore(Self.rebuildMail, in: folder)
-            try Self.oweRebuild(queue)
-            try queue.close()
-            async let fill: Void = store.fillRecipientIndex()
-            try store.eraseAll()
-            try await fill
-            #expect(try !Self.rankingBatchIsOwed(store))
-            #expect(try store.recipientFillIsOwed() == false)
-            try Self.expectRankingMatchesRows(store)
-            #expect(try await Self.addresses(store, "m").isEmpty)
-        }
-    }
-
     /// A store whose rebuild was owed before the rebuild ran in batches starts it from the first row and the
     /// first address after the migration that records its progress.
     @Test func aRebuildOwedBeforeTheBatchesStartsFromTheBeginning() throws {

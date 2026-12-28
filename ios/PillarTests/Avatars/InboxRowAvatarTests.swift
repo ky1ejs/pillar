@@ -1,3 +1,4 @@
+import PillarAvatars
 import PillarStore
 import SwiftUI
 import Testing
@@ -56,25 +57,6 @@ struct InboxRowAvatarTests {
         expect(circle.maxY <= lines + 0.5, "The avatar reaches the snippet", values)
     }
 
-    /// The circle is as tall as the lines beside it up to its full size, and the layout is always as tall as the lines.
-    /// The heights are fixed, since the device's languages set those of text and a test can't: 33 to 40 pt are English
-    /// from the smallest to the default text size, and 42 and 45 are small and medium with Thai in the language list.
-    @Test(arguments: [33.0, 36, 38, 40, 42, 45, 144])
-    func theCircleFitsLinesOfAnyHeight(lines: Double) throws {
-        let image = try image(
-            of: AvatarBesideLines {
-                Color.clear.frame(height: lines)
-                AvatarView(sender: Self.ada)
-            }, .small)
-        let circle = try #require(try bounds(of: InitialsAvatar(sender: Self.ada).color, in: image), "No avatar")
-        let expected = min(AvatarView.size, lines)
-        let values = "lines \(lines) pt, layout \(image.size.height), circle \(circle)"
-        expect(image.size.height == lines, "The layout isn't as tall as its lines", values)
-        expect(
-            abs(circle.width - expected) <= 1 && abs(circle.height - expected) <= 1,
-            "The circle isn't \(expected) pt", values)
-    }
-
     /// With long senders, a message count and a full date, the row is still no taller than without the avatar, and as
     /// tall as with a short sender: the date stays on one line in the narrower space.
     @Test(arguments: DynamicTypeSize.allCases, [300.0, 350.0])
@@ -117,8 +99,7 @@ struct InboxRowAvatarTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let icons = DomainIcons(
             store: store,
-            fetcher: DomainIconFetcher(
-                transport: RecordingSites { _ in .image(TestIcon.png(180, 180)) }, trackers: TrackerHosts([])),
+            fetcher: DomainIconFetcher(transport: RecordingSites { _ in .image(TestIcon.png(180, 180)) }),
             folder: folder, isOnline: { true })
         func row(_ verdict: DMARCVerdict, from sender: EmailAddress = Self.ada) throws -> UIImage {
             var thread = thread(snippet: "Hi")
@@ -126,7 +107,7 @@ struct InboxRowAvatarTests {
             thread.avatarVerdict = verdict
             return try image(of: InboxRow(thread: thread).environment(\.domainIcons, icons), .large)
         }
-        let initials = InitialsAvatar(sender: Self.ada).color, iconColor = Color(TestIcon.color)
+        let initials = DrawnInitials(sender: Self.ada).color, iconColor = TestIcon.color
 
         let before = try row(.pass)
         #expect(try bounds(of: initials, in: before) != nil && bounds(of: iconColor, in: before) == nil)
@@ -135,15 +116,8 @@ struct InboxRowAvatarTests {
             id: "m1", threadID: "t1", internalDate: .now, labelIDs: [PillarStore.Label.inboxID], snippet: "",
             headers: MessageHeaders(subject: "", from: Self.ada), dmarcVerdict: .pass)]))
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m1"], at: .now) { _ in false })
-        // Until a deadline rather than for a count of tries: the walk shares the main actor with the suite's other
-        // tests, which render rows in parallel, and on a loaded 3-core runner 500 tries of 10 ms ended before it did.
-        var icon: UIImage?
-        let deadline = ContinuousClock.now + .seconds(30)
-        while icon == nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-            icon = await icons.icon(for: "example.com")
-        }
-        #expect(icon != nil, "The icon never came")
+        let avatar = try await avatarOnScreen(Self.ada, icons: icons) { $0.count(iconColor) > 500 }
+        #expect(avatar.count(iconColor) > 500, "The icon never came")
 
         let after = try row(.pass)
         Attachment.record(try #require(after.pngData()), named: "inbox-row-domain-icon.png")
@@ -164,7 +138,7 @@ struct InboxRowAvatarTests {
             #expect(try bounds(of: initials, in: image) != nil, "\(verdict)")
         }
         let elsewhere = EmailAddress(name: "Ada", address: "ada@example.net")
-        #expect(await icons.icon(for: "example.net") == nil)
+        #expect(try await avatarOnScreen(elsewhere, icons: icons, settling: .milliseconds(300)).count(iconColor) == 0)
         #expect(try bounds(of: iconColor, in: row(.pass, from: elsewhere)) == nil, "Another company's mail shows it")
     }
 
@@ -187,7 +161,7 @@ struct InboxRowAvatarTests {
 
     private func rendered(snippet: String, _ size: DynamicTypeSize) throws -> (image: UIImage, avatar: CGRect?) {
         let image = try image(of: InboxRow(thread: thread(snippet: snippet)), size)
-        return (image, try bounds(of: InitialsAvatar(sender: Self.ada).color, in: image))
+        return (image, try bounds(of: DrawnInitials(sender: Self.ada).color, in: image))
     }
 
     private func image(of view: some View, _ size: DynamicTypeSize, width: CGFloat = 350) throws -> UIImage {

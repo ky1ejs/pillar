@@ -12,7 +12,7 @@ D110 draws the layers and their arrows. The table gives each module its kind and
 | Module | Kind | May import |
 |---|---|---|
 | `PillarStore` | core: models and the GRDB store | no module |
-| `PillarService` | core: the generated API client | no module (its `MailServiceClient` wrapper imports `PillarSync` today; PILLAR-264 drops that or adds it here) |
+| `PillarService` | core: the generated API client | `PillarSync`, for the snooze protocol its client answers (0149) |
 | `PillarSync` | core: Gmail client, sync, send, caches, the fake Gmail in `#if DEBUG` | `PillarStore` |
 | `PillarAuth` | service: sign-in protocol and models | core |
 | `PillarAuthLive` | service: Google SDK and keychain; linked by the app targets only | `PillarAuth`, core |

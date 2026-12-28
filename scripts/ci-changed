@@ -58,7 +58,8 @@ targets_for() {
     # scripts/readme-screenshots runs only by hand (decision 0130).
     # Gemfile and Gemfile.lock pin fastlane's gems, which only the signing lanes and the TestFlight upload use.
     # scripts/ci-tested only decides which macOS jobs a push to main may skip (decision 0107): no pull request's
-    # run reads it, its own test checks it, and a merge that changes it skips none. scripts/ci-ui-tests only decides
+    # run reads it, and its own test checks it; a merge that changes it is judged like any other (decision 0147).
+    # scripts/ci-ui-tests only decides
     # whether a push to main runs ci.yml's ui-tests job (decision 0144), and its own test checks it.
     # scripts/testflight-decide only decides whether a run of the TestFlight workflow releases (decision 0146): no
     # target's tests run it.

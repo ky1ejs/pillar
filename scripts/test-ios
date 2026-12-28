@@ -283,8 +283,9 @@ fi
 
 # --- Generated API code ---------------------------------------------------------------------------------------
 
-# The mail service's client in Pillar/Service/Generated/ must match api/openapi.yaml and the pinned generator. This
-# compares the hashes scripts/generate-api committed beside it, so it builds no generator (decision 0040).
+# The mail service's client in ios/Modules/Sources/PillarService/Generated/ must match api/openapi.yaml and the pinned
+# generator. This compares the hashes scripts/generate-api committed beside it, so it builds no generator (decision
+# 0040).
 phase "checking the generated API code"
 phase_start=$SECONDS
 "$ROOT/scripts/generate-api" --check-hashes >&2 || die "the app's generated API code is stale (see above)."

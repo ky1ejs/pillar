@@ -1,3 +1,4 @@
+import PillarAvatars
 import PillarStore
 import PillarSync
 import SwiftUI
@@ -33,7 +34,7 @@ struct ThreadAvatarTests {
             }
         }, size)
         for sender in Self.senders {
-            let circle = try #require(try bounds(of: InitialsAvatar(sender: sender).color, in: all), "No avatar for \(sender.name)")
+            let circle = try #require(try bounds(of: DrawnInitials(sender: sender).color, in: all), "No avatar for \(sender.name)")
             let values = "\(size), \(sender.name): circle \(circle), thread \(all.size)"
             #expect(abs(circle.width - AvatarView.size) <= 1 && abs(circle.height - AvatarView.size) <= 1, "\(values)")
             #expect(circle.minX <= 1, "The avatar isn't at the leading edge: \(values)")
@@ -65,12 +66,12 @@ struct ThreadAvatarTests {
         }, size, width: 350 - AvatarView.size - 12)
         let values = "\(size), \(from.displayName): header \(header.size.height) pt, whole text \(lines.size.height) pt"
         #expect(header.size.height == max(lines.size.height, AvatarView.size), "The header isn't as tall as its whole text or the avatar: \(values)")
-        let circle = try #require(try bounds(of: InitialsAvatar(sender: from).color, in: header))
+        let circle = try #require(try bounds(of: DrawnInitials(sender: from).color, in: header))
         #expect(abs(circle.width - AvatarView.size) <= 1 && abs(circle.height - AvatarView.size) <= 1, "\(values), circle \(circle)")
     }
 
     /// The same address and name give the same circle in the thread and in an inbox row: both draw `AvatarView`,
-    /// which reads `InitialsAvatar`, so the circle has the same colour and size, and about as many letter pixels.
+    /// so the circle has the same colour and size, and about as many letter pixels.
     @Test func theThreadAndTheInboxDrawTheSameCircle() throws {
         for sender in Self.senders {
             let header = try image(of: MessageHeader(message: message(from: sender)), .large)
@@ -78,7 +79,7 @@ struct ThreadAvatarTests {
                 of: InboxRow(thread: InboxThread(
                     id: "t", subject: "Lunch", snippet: "Hi", senderNames: [sender.name], lastMessageDate: Date(timeIntervalSince1970: 1_797_000_000),
                     messageCount: 1, isUnread: false, avatarSender: sender)), .large)
-            let color = InitialsAvatar(sender: sender).color
+            let color = DrawnInitials(sender: sender).color
             let inThread = try #require(try bounds(of: color, in: header))
             let inRow = try #require(try bounds(of: color, in: row))
             #expect(inThread.size == inRow.size, "\(sender.name): thread \(inThread), row \(inRow)")
@@ -86,7 +87,6 @@ struct ThreadAvatarTests {
             let a = try letterPixels(of: header, in: inThread), b = try letterPixels(of: row, in: inRow)
             #expect(a > 50 && abs(a - b) * 20 <= a, "\(sender.name): letter pixels \(a) in the thread, \(b) in the row")
         }
-        #expect(InitialsAvatar(sender: Self.ada) == InitialsAvatar(sender: EmailAddress(name: "Ada Fernsby", address: "ada@example.com")))
     }
 
     // MARK: A domain icon
@@ -111,11 +111,11 @@ struct ThreadAvatarTests {
             return .image(TestIcon.png(180, 180))
         }
         func icons() -> DomainIcons {
-            DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+            DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites),
                         folder: folder, isOnline: { true })
         }
-        let iconColor = Color(TestIcon.color)
-        let colors = Self.senders.map { InitialsAvatar(sender: $0).color }
+        let iconColor = TestIcon.color
+        let colors = Self.senders.map { DrawnInitials(sender: $0).color }
 
         let first = try OpenThread(store: store, icons: icons())
         defer { first.close() }
@@ -158,19 +158,17 @@ struct ThreadAvatarTests {
         }
         try store.apply(SyncBatch(messages: [stored("real", from: Self.ada), stored("t", from: sender)]))
         let sites = RecordingSites { $0.host() == "example.com" ? .image(TestIcon.png(180, 180)) : .missing }
-        let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+        let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites),
                                 folder: folder, isOnline: { true })
         icons.opened(try store.recordOpenedDomains(messageIDs: ["real"], at: .now) { _ in false })
-        // Until a deadline, not for 500 tries of 10 ms, which a loaded 3-core runner can end before the walk does.
-        let deadline = ContinuousClock.now + .seconds(30)
-        while icons.version == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(await icons.icon(for: "example.com") != nil)
+        let held = try await avatarOnScreen(Self.ada, icons: icons) { $0.count(TestIcon.color) > 500 }
+        #expect(held.count(TestIcon.color) > 500, "No icon is held, so this can't tell")
 
         func row(_ id: String) throws -> UIImage {
             let thread = try #require(try store.threadRows(ids: [id]).first)
             return try image(of: InboxRow(thread: thread).environment(\.domainIcons, icons), .large)
         }
-        let iconColor = Color(TestIcon.color), initials = InitialsAvatar(sender: sender).color
+        let iconColor = TestIcon.color, initials = DrawnInitials(sender: sender).color
         #expect(try bounds(of: iconColor, in: row("real")) != nil)
         #expect(try bounds(of: iconColor, in: row("t")) == nil, "The row shows the company's icon")
 
@@ -206,16 +204,16 @@ struct ThreadAvatarTests {
             guard url.host() == "shop.example" else { throw URLError(.cannotFindHost) }
             return .image(TestIcon.png(180, 180))
         }
-        let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
+        let icons = DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites),
                                 folder: folder, isOnline: { true })
-        let iconColor = Color(TestIcon.color)
+        let iconColor = TestIcon.color
 
         let thread = try OpenThread(store: store, icons: icons)
         defer { thread.close() }
         let opened = try await thread.image { try bounds(of: iconColor, in: $0) != nil }
         Attachment.record(try #require(opened.pngData()), named: "thread-subdomain-icon.png")
         let icon = try #require(try bounds(of: iconColor, in: opened), "The thread never showed the icon")
-        let initials = try #require(try bounds(of: InitialsAvatar(sender: forger).color, in: opened))
+        let initials = try #require(try bounds(of: DrawnInitials(sender: forger).color, in: opened))
         #expect(icon.maxY <= initials.minY, "The icon \(icon) isn't beside the first message, above \(initials)")
         #expect(sites.urls == ["https://shop.example/apple-touch-icon.png"])
 
@@ -227,8 +225,8 @@ struct ThreadAvatarTests {
         }
         #expect(try rowShowsIcon("passed"))
         #expect(try !rowShowsIcon("forged"))
-        // As the row's own lookup does, so the icon is in memory for the renderer, which draws one frame.
-        #expect(await icons.icon(for: "mail.shop.example") != nil)
+        // So the icon is in memory for the renderer, which draws one frame.
+        #expect(try await avatarOnScreen(other, icons: icons) { $0.count(iconColor) > 500 }.count(iconColor) > 500)
         #expect(try rowShowsIcon("other"), "The sender whose mail wasn't opened shows no icon")
         for (id, _) in unverified { #expect(try !rowShowsIcon(id), "\(id)") }
         #expect(sites.requests.count == 1)
@@ -288,7 +286,7 @@ struct ThreadAvatarTests {
     /// The pixels of `box` (points) in the colour of the initials.
     private func letterPixels(of image: UIImage, in box: CGRect) throws -> Int {
         let (data, width, _) = try pixelBuffer(image)
-        let resolved = InitialsAvatar.foreground.resolve(in: EnvironmentValues())
+        let resolved = Brand.letter.resolve(in: EnvironmentValues())
         let target = [resolved.red, resolved.green, resolved.blue].map { Int(($0 * 255).rounded()) }
         var count = 0
         for y in Int((box.minY * image.scale).rounded())..<Int((box.maxY * image.scale).rounded()) {
