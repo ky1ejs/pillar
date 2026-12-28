@@ -17,8 +17,8 @@ struct CompanyLogoFile {
     private static let numberLength = 40
     /// The farthest a point may be from the drawing's corner, in its pixels.
     private static let reach = 100 * Double(canvasSide)
-    /// The farthest a transform may put the origin, and the most each part of a point's sum may be. Past it, adding a
-    /// small number to a large one would lose enough of the small one to draw the shape in the wrong place.
+    /// The most the parts of a point's or the origin's sum may come to, each counted as positive. Past it, adding a small
+    /// number to a large one would lose enough of the small one to draw the shape in the wrong place.
     private static let sumLimit = 1e6 * reach
     /// The most lines all of a file's outlines are drawn as together. 10,000 numbers of `Q` give 320,000 at most. A `T`
     /// needs half as many numbers for a curve, and a circle none, so `numberLimit` alone doesn't bound them.
@@ -499,6 +499,9 @@ struct CompanyLogoFile {
     private struct Map {
         private(set) var a = 1.0, b = 0.0, c = 0.0, d = 1.0
         private var e = 0.0, f = 0.0
+        /// The same six with every part of every sum counted as positive: what rounding may have lost grows with these,
+        /// also where large parts cancelled.
+        private var sizes = (a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0)
 
         /// Puts the `viewBox` in the middle of the canvas, as large as fits.
         init?(viewBox text: String) {
@@ -511,6 +514,7 @@ struct CompanyLogoFile {
             (a, d) = (scale, scale)
             e = (side - width * scale) / 2 - x * scale
             f = (side - height * scale) / 2 - y * scale
+            sizes = (scale, 0, 0, scale, abs(e), abs(f))
             guard isUsable else { return nil }
         }
 
@@ -518,16 +522,16 @@ struct CompanyLogoFile {
         /// that no product runs over or under, and with room for rounding.
         private var isUsable: Bool {
             let largest = max(abs(a), abs(b), abs(c), abs(d))
-            guard largest > 0, largest.isFinite, abs(e) <= sumLimit, abs(f) <= sumLimit else { return false }
+            guard largest > 0, largest.isFinite, sizes.e <= sumLimit, sizes.f <= sumLimit else { return false }
             let one = (a / largest) * (d / largest), other = (b / largest) * (c / largest)
             return abs(one - other) > 1e-12 * (abs(one) + abs(other))
         }
 
-        /// Nil for a point out of `reach`, as one that isn't finite is, or one whose sum has a part past `sumLimit`.
+        /// Nil for a point out of `reach`, as one that isn't finite is, or one whose sum's parts are past `sumLimit`.
         func point(_ x: Double, _ y: Double) -> CGPoint? {
-            let (ax, cy, bx, dy) = (a * x, c * y, b * x, d * y)
-            guard abs(ax) <= sumLimit, abs(cy) <= sumLimit, abs(bx) <= sumLimit, abs(dy) <= sumLimit else { return nil }
-            let x = ax + cy + e, y = bx + dy + f
+            guard sizes.a * abs(x) + sizes.c * abs(y) + sizes.e <= sumLimit,
+                  sizes.b * abs(x) + sizes.d * abs(y) + sizes.f <= sumLimit else { return nil }
+            let (x, y) = (a * x + c * y + e, b * x + d * y + f)
             guard abs(x) <= reach, abs(y) <= reach else { return nil }
             return CGPoint(x: x, y: y)
         }
@@ -569,6 +573,9 @@ struct CompanyLogoFile {
         private mutating func apply(_ a2: Double, _ b2: Double, _ c2: Double, _ d2: Double, _ e2: Double, _ f2: Double) {
             (a, b, c, d, e, f) = (a * a2 + c * b2, b * a2 + d * b2, a * c2 + c * d2, b * c2 + d * d2,
                                   a * e2 + c * f2 + e, b * e2 + d * f2 + f)
+            let (a2, b2, c2, d2, e2, f2) = (abs(a2), abs(b2), abs(c2), abs(d2), abs(e2), abs(f2)), s = sizes
+            sizes = (s.a * a2 + s.c * b2, s.b * a2 + s.d * b2, s.a * c2 + s.c * d2, s.b * c2 + s.d * d2,
+                     s.a * e2 + s.c * f2 + s.e, s.b * e2 + s.d * f2 + s.f)
         }
     }
 

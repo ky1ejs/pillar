@@ -33,7 +33,7 @@ Refused where versions of SVG or programs differ: an `ellipse` with only one rad
 |---|---|
 | Lines all the file's shapes are drawn as | 350,000. 10,000 numbers of `Q`, 0135's costliest, are 320,000 |
 | Lines one arc is drawn as | 128 for each quarter turn |
-| A transform, after each function and with all those around it | finite, with an inverse, and the origin within 100 million times the drawing's side. The same distance bounds each part of a point's sum |
+| A transform, after each function and with all those around it | finite, with an inverse, and all the parts added up for the origin, each counted as positive, within 100 million times the drawing's side. The same bounds a point's, so large parts that cancel refuse the file |
 | Time | 2 seconds as before, now also checked at every transform, and at every row of each group drawn as a layer |
 
 The third is there because adding a small number to a huge one loses the small one: a file that moved a shape very far and then back would be drawn in the wrong place. 0135's limit on how far a point may be holds for every point of an arc.

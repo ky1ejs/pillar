@@ -377,6 +377,9 @@ struct CompanyLogoFileTests {
         "<g transform='scale(1e-200)scale(1e-200)'/>", "<g transform='scale(1e200)'><g transform='scale(1e200)'/></g>",
         "<g transform='translate(1e300)'/>", "<g transform='translate(1e20)translate(-1e20)'/>", "<g transform='rotate(9 1e20 0)'/>",
         "<g transform='matrix(1e200 0 0 1e200 1e200 0)'/>", "<g transform='scale(1e9)'><rect width='1' height='1'/></g>",
+        // Large parts cancel, in what the origin is added up from and in the other four numbers.
+        "<g transform='matrix(1 1 1 1.0000000001 0 0)translate(3e17 -3e17)translate(-3e17 3e17)'><rect width='9' height='9'/></g>",
+        "<g transform='matrix(1 1 1 1.0000000001 0 0)matrix(10000000001 -1e10 -1e10 1e10 0 0)'><rect width='99' height='9'/></g>",
         String(repeating: "<g transform='scale(1e-20)'>", count: 29) + String(repeating: "</g>", count: 29),
         String(repeating: "<g transform='scale(1e20)'>", count: 29) + String(repeating: "</g>", count: 29),
         // References to paint, plain and escaped, in any attribute
@@ -594,11 +597,13 @@ struct CompanyLogoFileTests {
         let faint = "<rect width='100' height='100' opacity='.01'/>", marks = times(16_000, "\u{345}\u{35D}\u{35C}\u{315}")
         // As many groups open at once as there may be, each with a shape beside the next so that it needs its own layer.
         let layers = times(33, times(29, "<g opacity='.9'>" + faint) + faint + times(29, "</g>"))
-        let curves = Self.farCurves(CompanyLogoFile.lineLimit / 128 - 2)
+        // The lines left beside `layers`, which has 990 rectangles of 4 lines.
+        let left = CompanyLogoFile.lineLimit - 990 * 4
         let files = [
-            ("layers", layers), ("the most lines under layers", curves + layers), ("the most lines under faint shapes", curves + times(1_990, faint)),
+            ("layers", layers), ("the most lines under layers", Self.farCurves(left / 128 - 1) + layers),
+            ("the most lines under faint shapes", Self.farCurves(left / 128 - 33) + times(1_990, faint)),
             ("faint circles", times(1_999, "<circle cx='50' cy='50' r='70' opacity='.01'/>")),
-            ("arcs", "<path d='M50 0a" + times(CompanyLogoFile.lineLimit / 512 - 1, "2400 2400 0 1 1 .1 0 ") + "'/>" + layers),
+            ("arcs", "<path d='M50 0a" + times(left / 512 - 1, "2400 2400 0 1 1 .1 0 ") + "'/>" + layers),
             ("transforms", "<g transform='" + times(14_000, "rotate(1)") + "'/>" + faint),
             ("marks in a transform", "<g transform='\(marks)'/>"), ("marks in an opacity", "<g opacity='\(marks)'/>"),
         ]
@@ -606,7 +611,8 @@ struct CompanyLogoFileTests {
     }
 
     /// Each file is drawn, or refused at the deadline: the reader's own, and one that ends inside a fill in this
-    /// unoptimised build.
+    /// unoptimised build. Within the reader's own, all but the files of marks must get past the parser, a tenth of a
+    /// second here, to the fill they are here for: a file refused early costs nothing.
     private static func expectAnEndInTime(_ files: [(String, String)], named attachment: String) throws {
         var times: [String] = []
         for (name, body) in files {
@@ -614,9 +620,10 @@ struct CompanyLogoFileTests {
             #expect(file.count <= CompanyLogoFile.byteLimit)
             for limit in [CompanyLogoFile.timeLimit, .milliseconds(200)] {
                 let start = ContinuousClock.now
-                let isDrawn = CompanyLogoFile(file, timeLimit: limit)?.image() != nil
+                let read = CompanyLogoFile(file, timeLimit: limit), isDrawn = read?.image() != nil
                 let time = ContinuousClock.now - start
                 times.append("\(name), \(limit): \(time), \(isDrawn ? "drawn" : "nothing drawn")")
+                #expect(read != nil || limit < CompanyLogoFile.timeLimit || name.hasPrefix("marks"), "\(name) is refused")
                 // The last step before the deadline, and a pause of this test's thread on a busy machine.
                 #expect(time < limit + .milliseconds(250), "\(name)")
             }
