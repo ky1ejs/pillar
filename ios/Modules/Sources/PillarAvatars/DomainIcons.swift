@@ -255,7 +255,8 @@ public final class DomainIcons {
         case found, kept
         /// None the app can show, or that isn't known yet.
         case none
-        /// DNS has no record, by the lookup claimed then. Like `Level.notFound`, no answer until the network is known to work.
+        /// DNS has no record, by the lookup claimed then. Like `Level.notFound`, no answer until the network is known to work,
+        /// or until it has been the answer on three days, which the store counts.
         case noRecord(claimedAt: Date)
     }
 
@@ -392,6 +393,8 @@ public final class DomainIcons {
             } catch DomainIconFetcher.NoAnswer.notFound {
                 // With no connection, the system's resolver says that there is no record.
                 guard await isOnline() else { throw DomainIconFetcher.NoAnswer.offline }
+                guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
+                try store.recordNoLogoRecord(mainDomain: mainDomain, claimedAt: date)
                 return .noRecord(claimedAt: date)
             }
             if let url {

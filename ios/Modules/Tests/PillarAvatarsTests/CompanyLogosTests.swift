@@ -354,6 +354,33 @@ struct CompanyLogosTests {
         #expect(try fixture.kept == [Self.main: kept ?? true])
     }
 
+    /// The main domain's icon is held already, so no site is asked. "No such record" is kept once it has been the answer on
+    /// three days, across relaunches and days with no answer, which don't count. A logo published before that shows.
+    @Test(arguments: [false, true])
+    func noRecordOnThreeDaysIsNoLogo(isPublishedLater: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try await fixture.open(Self.main, with: fixture.make(records: nil))
+        for (day, isAnswered) in [true, false, true, false].enumerated() {
+            fixture.records.change { _ in
+                if isAnswered { throw DomainIconFetcher.NoAnswer.notFound }
+                throw CannotTell()
+            }
+            try await fixture.open("news.shop.example", hoursLater: 24, with: fixture.make())
+            #expect(try fixture.kept == [Self.main: nil], "Day \(day + 1)")
+        }
+        fixture.records.change { _ in
+            guard isPublishedLater else { throw DomainIconFetcher.NoAnswer.notFound }
+            return URL(string: Self.file)
+        }
+        for _ in 0..<3 {
+            try await fixture.open("news.shop.example", hoursLater: 24, with: fixture.make())
+            #expect(try fixture.kept == [Self.main: isPublishedLater])
+        }
+        #expect(fixture.records.asked == Array(repeating: Self.main, count: 5))
+        #expect(fixture.sites.urls == [Self.icon] + (isPublishedLater ? [Self.file] : []))
+    }
+
     // MARK: Once
 
     /// An icon the app found before it looked for logos.
