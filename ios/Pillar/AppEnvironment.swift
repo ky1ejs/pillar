@@ -144,7 +144,7 @@ enum AppEnvironment {
             storeURL: try? MailStore.defaultURL(), client: GmailClient(tokens: session), accountID: accountID,
             draftURL: try? DraftStore.defaultURL(),
             snoozeService: snoozeService.map { HTTPMailServiceClient(baseURL: $0.serviceBaseURL) },
-            contacts: liveContacts(), iconFetcher: .live)
+            contacts: liveContacts(), iconFetcher: .live, logoRecords: CompanyLogoDNS.live)
     }
 
     /// The mail service the app registers its push token with: the real one for a configured build, a fake on fakes,
@@ -166,8 +166,7 @@ enum AppEnvironment {
     ///     images and the domain icons go beside it.
     ///   - contacts: the phone's Contacts for compose's suggestions and the avatars' photos, or nil for none.
     ///   - iconFetcher: asks companies' sites for their icons; nil asks for none and shows none.
-    ///   - logoRecords: says which logo each company publishes; nil looks for none. The live app has no source yet
-    ///     (decision 0135).
+    ///   - logoRecords: says which logo each company publishes (decision 0155); nil looks for none.
     ///   - isOnline: whether the network is usable, asked before each request for an icon.
     static func mail(
         storeURL: URL?, client: GmailClient, accountID: @escaping @MainActor @Sendable () -> String? = { nil },

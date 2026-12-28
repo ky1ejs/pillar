@@ -5,6 +5,7 @@ import PillarContacts
 import PillarStore
 import PillarSync
 import SwiftUI
+import Synchronization
 import Testing
 import UIKit
 @testable import Pillar
@@ -23,7 +24,9 @@ final class RecipientAvatarTests {
     private static let icon = TestIcon.color
 
     private let folder = FileManager.default.temporaryDirectory.appending(path: "RecipientAvatar-\(UUID().uuidString)")
-    private let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
+    private let sites = RecordingSites { url in
+        .image(url.path() == "/logo.svg" ? TestLogo.square : TestIcon.png(180, 180))
+    }
 
     deinit { try? FileManager.default.removeItem(at: folder) }
 
@@ -92,6 +95,47 @@ final class RecipientAvatarTests {
             ) { $0.count(showsIcon ? Self.icon : Self.initials(person)) > 500 }
             #expect((row.count(Self.icon) > 500) == showsIcon, "\(address)")
             #expect((row.count(Self.initials(person)) > 500) == !showsIcon, "\(address)")
+        }
+    }
+
+    /// The logo the recipient's company publishes, once the phone holds it, comes before its website's icon, which it holds
+    /// too, and after a contact's photo (decision 0135). Neither row asks a site or for a record.
+    @Test func aHeldLogoComesBeforeTheIconAndAfterThePhoto() async throws {
+        let store = try MailStore.inMemory(), records = Records()
+        // The icon was found before the app looked for logos.
+        try await open(["news@fernway.example"], in: store, icons(store))
+        let icons = icons(store, records: records)
+        try store.apply(SyncBatch(messages: [message("later", from: "news@fernway.example")]))
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["later"], at: .now) { _ in false })
+        try await wait("the logo") { (try? store.picturesFound()) == 2 }
+        #expect(await icons.icon(for: "fernway.example") != nil, "No icon is held, so this can't tell")
+        let asked = sites.urls
+        #expect(records.asked == ["fernway.example"] && asked.last == "https://fernway.example/logo.svg")
+
+        let row = try await shown(Self.bea, photos: nil, icons: icons) { $0.count(TestLogo.color) > 500 }
+        Attachment.record(try #require(row.image.pngData()), named: "suggestion-company-logo.png")
+        #expect(row.count(TestLogo.color) > 500 && row.count(Self.icon) == 0)
+
+        let people = [FakeContacts.Person(name: "Bea Thornton", addresses: ["bea@fernway.example"], photo: "contact-photo-bruno")]
+        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed, people: people))
+        let photo = try await shown(Self.bea, photos: photos, icons: icons) { $0.count(Self.sky) > 500 }
+        #expect(photo.count(Self.sky) > 500 && photo.count(TestLogo.color) == 0 && photo.count(Self.icon) == 0)
+
+        // At a company whose mail was never opened, there is no logo, and none is looked for.
+        let never = RecipientSuggestion(name: "Cleo Marsh", address: "cleo@orchard.example")
+        let initials = try await shown(never, photos: nil, icons: icons, settling: .milliseconds(300)) { _ in true }
+        #expect(initials.count(Self.initials(never)) > 500)
+        #expect(records.asked == ["fernway.example"] && sites.urls == asked, "A row asked for a logo")
+    }
+
+    /// Names a logo on each company's own site, and records the domains asked for.
+    private final class Records: CompanyLogoRecords {
+        private let recorded = Mutex<[String]>([])
+        var asked: [String] { recorded.withLock { $0 } }
+
+        func logoURL(for mainDomain: String) async throws -> URL? {
+            recorded.withLock { $0.append(mainDomain) }
+            return URL(string: "https://\(mainDomain)/logo.svg")
         }
     }
 
@@ -249,8 +293,9 @@ final class RecipientAvatarTests {
         DrawnInitials(sender: EmailAddress(name: person.name, address: person.address)).color
     }
 
-    private func icons(_ store: MailStore) -> DomainIcons {
-        DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true })
+    private func icons(_ store: MailStore, records: Records? = nil) -> DomainIcons {
+        DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: records, folder: folder,
+                    isOnline: { true })
     }
 
     private func iconsOnDisk(from address: String) async throws -> DomainIcons {

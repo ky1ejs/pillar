@@ -373,6 +373,9 @@ public final class DomainIcons {
             if let url = try await records.logoURL(for: mainDomain) {
                 try Task.checkCancellation()
                 logo = try await fetcher.logo(at: url) { try checkMayGoOn(mainDomain, for: cause) }
+            } else if await !isOnline() {
+                // With no connection, the system's resolver says that there is no record.
+                throw DomainIconFetcher.NoAnswer.offline
             }
         } catch DomainIconFetcher.NoAnswer.offline {
             throw DomainIconFetcher.NoAnswer.offline
