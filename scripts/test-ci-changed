@@ -101,6 +101,8 @@ scripts/test-ci-tested|
 scripts/ci-ui-tests|
 scripts/test-ci-ui-tests|
 scripts/test-ci-targets|
+scripts/testflight-decide|
+scripts/test-testflight-decide|
 scripts/test-ci-changed|
 scripts/test-label-pr|
 scripts/test-testflight|
