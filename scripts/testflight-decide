@@ -22,7 +22,10 @@
 #   while uploads were off, waits for the next push or a run by hand, rather than running the UI suite again every
 #   hour. A release began when its run took the concurrency group: when GitHub created its first job. Anything it
 #   can't read or trust releases nothing and exits 1, so the run shows red and GitHub mails it: it never ships an
-#   unchanged main, and never stops shipping without saying so.
+#   unchanged main, and never stops shipping without saying so. It reads at most the 1,000 runs, 10 pages of 100, that
+#   GitHub lists (decision 0152): with none of them on main's app that ran `ui-tests` or carries the mark, it releases,
+#   and says so naming the cap. Once that release's `ui-tests` ends, the next hourly run finds it on its first page and
+#   holds. While it is skipped or cancelled, each hourly run releases again, at the cap as below it: 0146's retry.
 # - An hourly run that holds because main's app already ran the UI suite also answers `ran=true`, and the workflow
 #   then runs its decide job's MARK_STEP. The next hourly run stops at the newest run on main's app that ran ui-tests
 #   or carries that mark, so it knows the app's release ended however many hourly runs held since.
@@ -47,9 +50,11 @@ WORKFLOW=testflight.yml
 ENVIRONMENT=testflight
 # The decide job's step that marks a run held because main's app already ran the UI suite. testflight.yml names it.
 MARK_STEP="Mark the hold for the next hourly run"
-# How many of the newest deployments to read, and how many runs a page.
+# How many of the newest deployments to read, how many runs a page, and how many pages GitHub serves a filtered list
+# (1,000 results at most, decision 0152).
 MAX_DEPLOYMENTS=20
 RUNS_PAGE=100
+RUNS_MAX_PAGES=10
 
 answer() {
   echo "release=$1"
@@ -227,6 +232,10 @@ while :; do
     esac
   done <<<"$runs"
   [ "$(grep -c . <<<"$runs")" -ge "$RUNS_PAGE" ] || break
+  # GitHub returns at most 1,000 results to a filtered list, so the page after the last is empty whether or not older
+  # runs exist. Ask for no 11th page: release, as an empty page would, and say why (decision 0152).
+  [ "$page" -lt "$RUNS_MAX_PAGES" ] ||
+    release "The hourly run releases: $waiting, and none of the 1,000 runs of this workflow on main that GitHub lists at most (its cap on a filtered list, 10 pages of 100) ran the UI suite on this app or carries the mark. Older runs can't be read."
   page=$((page + 1))
 done
 
