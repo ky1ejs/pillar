@@ -117,6 +117,20 @@ struct RecipientSuggestionModelTests {
         #expect(!model.isUnderSuggestions(.body))
     }
 
+    /// PILLAR-333: while the list shows, the "Not an address" line leaves out only the entry being typed; an earlier
+    /// chip that isn't an address keeps its warning. Once the cursor leaves, the line names both.
+    @Test func whileTheListShowsOnlyTheEntryBeingTypedLosesItsWarning() async throws {
+        let model = try model(ScriptedLookup(["may": Self.mays]))
+        model.focusMoved(to: .to)
+        model.to = "cleo, may"
+        #expect(try await settle { model.suggestionsField == .to })
+        #expect(model.invalidRecipients(.to) == ["cleo", "may"])
+        #expect(model.invalidRecipientsShown(.to) == ["cleo"])
+        #expect(model.invalidRecipientsShown(.cc).isEmpty)
+        model.focusMoved(to: .subject)
+        #expect(model.invalidRecipientsShown(.to) == ["cleo", "may"])
+    }
+
     /// A field without the cursor looks nothing up, and the subject and message never do.
     @Test func onlyTheRecipientFieldWithTheCursorLooksUp() async throws {
         let lookup = ScriptedLookup(["may": Self.mays])

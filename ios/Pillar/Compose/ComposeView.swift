@@ -29,6 +29,8 @@ struct ComposeView: View {
     @ScaledMetric(relativeTo: .body) private var rowPadding = 9
     /// The rows' and separators' inset from the sheet's edges.
     private let margin: CGFloat = 16
+    /// The most lines the subject wraps onto before it scrolls within itself.
+    private static let subjectLines = 4
     /// The scrolling area's height, and the height of everything above the message, which the message fills under.
     @State private var viewportHeight: CGFloat = 0
     @State private var fieldsHeight: CGFloat = 0
@@ -255,11 +257,21 @@ struct ComposeView: View {
             }
             if model.isShown(.subject), !model.isUnderSuggestions(.subject) {
                 // No label: the placeholder says what it is, and the heavier style sets it apart from the message.
-                TextField("Subject", text: $model.subject, prompt: Text("Subject").foregroundStyle(Theme.textSecondary))
+                // It wraps, so a long subject shows whole at the largest text sizes on a narrow phone, where one line
+                // clipped it (PILLAR-211); a vertical axis makes it a text view, where Return types a line break
+                // rather than submitting, so the line break is taken out again and moves on as Next.
+                TextField("Subject", text: $model.subject, prompt: Text("Subject").foregroundStyle(Theme.textSecondary),
+                          axis: .vertical)
+                    .lineLimit(1...Self.subjectLines)
                     .font(.title3.weight(.semibold))
                     .focused($focus, equals: .subject)
                     .submitLabel(.next)
                     .onSubmit { moveToNextField(from: .subject) }
+                    .onChange(of: model.subject) { old, new in
+                        guard let input = ComposeModel.subjectInput(old: old, new: new) else { return }
+                        model.subject = input.subject
+                        if input.isReturn { moveToNextField(from: .subject) }
+                    }
                     // Once it holds text, a field's title is no longer its label, and VoiceOver read the subject as an
                     // unnamed text field (PILLAR-211).
                     .accessibilityLabel("Subject")
@@ -676,14 +688,13 @@ struct ComposeView: View {
 
     /// The Next key: the cursor moves on to the next field the sheet shows, with what was typed left in place.
     private func moveToNextField(from field: ComposeModel.Field) {
-        let next = model.nextField(after: field)
-        // The row Next moves to may be under the suggestion list: the list goes first, so the row is there for the
-        // cursor, on the next turn: a focus set before the row is in place is lost.
-        guard model.isUnderSuggestions(next) else {
+        let (next, rowComes) = model.moveToNextField(from: field)
+        guard rowComes else {
             focus = next
             return
         }
-        model.focusMoved(to: next)
+        // The row was under the suggestion list, which is gone now: the row is there for the cursor on the next
+        // turn, as a focus set before the row is in place is lost.
         Task {
             await Task.yield()
             focus = next
@@ -846,9 +857,9 @@ struct ComposeView: View {
                 }
                 .accessibilityElement(children: .contain)
             }
-            let invalid = model.invalidRecipients(field)
-            // Not while the suggestions show under the field: the entry being typed isn't an address yet.
-            if !invalid.isEmpty, model.suggestionsField != field {
+            // Without the entry being typed while the suggestions show under the field: it isn't an address yet.
+            let invalid = model.invalidRecipientsShown(field)
+            if !invalid.isEmpty {
                 Text("Not an address: " + invalid.joined(separator: ", "))
                     .font(.footnote)
                     .foregroundStyle(Theme.error)
