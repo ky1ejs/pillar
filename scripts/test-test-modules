@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# Tests scripts/test-modules on Linux or macOS, against stand-ins for swift and for Xcode's testing helper, and the real
+# scripts/check-ios-warnings:
+# that it builds the package and its tests and then runs them, only from ios/Package.resolved's pins; that it leaves no
+# copy of those pins in the package, whichever way it ends; that it forgets SwiftPM's package state when the pins
+# change and only then; its exit status for a failed build, a failed test, a compiler or runtime warning, a test
+# that uses XCTest and a wrong argument; and that it prints the one report decision 0140 allows and passes, and fails
+# on any other; and that --affected runs every bundle but on a pull request, where it runs the bundles a stand-in
+# scripts/ci-modules names for HEAD's first parent to HEAD, fetching that parent into a shallow clone, and every bundle
+# whenever it can't tell (decision 0165). It can't check what only the real tools do, such as refusing a resolved file
+# that lacks a package, or loading the runtime checkers.
+#
+# Needs bash. scripts/test-scripts runs it. Exits 1 on the first failed check.
+#
+# The stand-in is written in single quotes, to expand when it runs.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# A copy of the scripts, with a package of one source file.
+repo="$tmp/repo"
+package="$repo/ios/Modules"
+source_file="$package/Sources/PillarStore/MailStore.swift"
+xcode="$tmp/Xcode.app/Contents/Developer"
+helper="$xcode/Toolchains/XcodeDefault.xctoolchain/usr/libexec/swift/pm/swiftpm-testing-helper"
+mkdir -p "$repo/scripts" "$(dirname "$source_file")" "$tmp/bin" "$(dirname "$helper")" \
+  "$package/Tests/PillarStoreTests" "$package/Tests/PillarSyncTests"
+cp "$ROOT/scripts/test-modules" "$ROOT/scripts/check-ios-warnings" "$repo/scripts/"
+echo '{"pins": []}' >"$repo/ios/Package.resolved"
+echo '// source' >"$source_file"
+state="$repo/ios/build/Modules/workspace-state.json"
+
+# Records each call and whether the package held the pins then. $MODE says what happens: pass, fail-build, fail-test,
+# warn (a warning in the module and one in a package's checkout, coloured unless NO_COLOR is set), warn-runtime (each
+# kind of runtime warning, after a line of the system's log that is none), report ($REPORT, with a backtrace) or
+# hang-test.
+printf '%s\n' '#!/usr/bin/env bash' \
+  'echo "swift $*" >>"$CALLS"' \
+  'cmp -s "$REPO/ios/Package.resolved" "$REPO/ios/Modules/Package.resolved" || echo "swift ran without the pins" >>"$CALLS"' \
+  'touch "$REPO/ios/build/Modules/workspace-state.json"' \
+  'case "$MODE $1" in' \
+  '  "fail-build build") echo "error: it does not compile"; exit 1 ;;' \
+  '  "warn build")' \
+  '    word=$([ -n "${NO_COLOR:-}" ] && echo "warning:" || printf "\033[33mwarning:")' \
+  '    echo "$REPO/ios/build/Modules/checkouts/GRDB.swift/GRDB/A.swift:1:1: $word a package'"'"'s"' \
+  '    echo "$REPO/ios/Modules/Sources/PillarStore/MailStore.swift:1:1: $word ours" ;;' \
+  'esac' \
+  '[[ "$*" != *--show-bin-path ]] || echo /products' >"$tmp/bin/swift"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "'"$xcode"'"' >"$tmp/bin/xcode-select"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'echo "helper $*" >>"$CALLS"' \
+  'echo "OSLOG 1 80 I 0 {version:2}	Initialization successful"' \
+  'case "$MODE $2" in' \
+  '  fail-test*PillarStoreTests) echo "✘ Test aTest() failed"; exit 1 ;;' \
+  '  warn-runtime*PillarStoreTests)' \
+  '    echo "Thread Performance Checker: Thread running at User-initiated waiting on a lower QoS thread"' \
+  '    echo "Main Thread Checker: UI API called on a background thread: -[NSView frame]"' \
+  '    subsystem=",subsystem:\"com.apple.runtime-issues\"" category=",category:\"SwiftUI\""' \
+  '    echo "OSLOG 1 80 L 0 {t:1.2,type:\"Error\",subsystem:\"com.example.app\"$category}	Task finished with error"' \
+  '    [ "$OS_LOG_DT_HOOK_MODE" = 0x101 ] || category=""' \
+  '    echo "OSLOG 1 80 L 1 {t:1.2,type:\"Fault\"$subsystem$category}	Accessing State"' \
+  '    [ "$OS_LOG_DT_HOOK_MODE" = 0x101 ] || subsystem=""' \
+  '    echo "OSLOG 1 80 L 2 {t:1.2$subsystem$category}	Accessing Environment"' \
+  '    echo "⚠︎ Test aTest() recorded a warning at A.swift:1:1: Issue recorded" ;;' \
+  '  report*PillarSyncTests) printf "%s\nPID: 1, TID: 2\nBacktrace\n0   libGRDB-dynamic.dylib   0x1 aFrame + 212\n" "$REPORT" ;;' \
+  '  hang-test*) echo "$$" >"$HUNG"; exec sleep 60 ;;' \
+  '  *) echo "◇ Test aTest() started."; echo "✔ Test aTest() passed" ;;' \
+  'esac' >"$helper"
+chmod +x "$tmp/bin/swift" "$tmp/bin/xcode-select" "$helper"
+export PATH="$tmp/bin:$PATH" REPO="$repo" CALLS="$tmp/calls" HUNG="$tmp/hung" REPORT=""
+unset GITHUB_ACTIONS GITHUB_EVENT_NAME NO_COLOR
+
+# run MODE [ARG...]: runs the copy; its status goes in $status and its output in $tmp/out.
+run() {
+  export MODE=$1
+  shift
+  : >"$CALLS"
+  status=0
+  "$repo/scripts/test-modules" "$@" >"$tmp/out" 2>&1 || status=$?
+  [ ! -e "$package/Package.resolved" ] || fail "a run ($MODE) left a Package.resolved in the package"
+}
+
+run pass
+[ "$status" = 0 ] || fail "a passing run exited $status: $(cat "$tmp/out")"
+store=/products/PillarStoreTests.xctest/Contents/MacOS/PillarStoreTests
+sync=/products/PillarSyncTests.xctest/Contents/MacOS/PillarSyncTests
+common="--package-path $package --scratch-path $repo/ios/build/Modules --only-use-versions-from-resolved-file"
+[ "$(cat "$CALLS")" = "swift build $common --build-tests
+swift build $common --show-bin-path
+helper --test-bundle-path $store $store --testing-library swift-testing
+helper --test-bundle-path $sync $sync --testing-library swift-testing" ] || fail "a passing run called: $(cat "$CALLS")"
+grep -qF '✔ Test aTest() passed' "$tmp/out" || fail "the tests' output wasn't shown: $(cat "$tmp/out")"
+grep -qE 'started|OSLOG' "$tmp/out" && fail "the line a test prints as it starts, or the system's log, was shown"
+pass "it builds the package with its tests, then runs each test bundle, from ios/Package.resolved's pins, and leaves no copy of them"
+
+echo kept >"$state"
+run pass
+[ "$(cat "$state")" = kept ] || fail "the package state was forgotten though the pins are the same"
+echo '{"pins": ["changed"]}' >"$repo/ios/Package.resolved"
+run pass
+[ "$(cat "$state")" != kept ] || fail "the package state was kept though the pins changed"
+pass "it keeps SwiftPM's package state while the pins are the same, and forgets it when they change"
+
+run fail-build
+[ "$status" = 1 ] || fail "a run whose build failed exited $status, not 1"
+grep -qF 'it does not compile' "$tmp/out" || fail "a failed build's output wasn't shown: $(cat "$tmp/out")"
+grep -q '^helper' "$CALLS" && fail "the tests ran after a failed build"
+pass "a failed build exits 1, shows why and runs no test"
+
+run fail-test
+[ "$status" = 1 ] || fail "a run with a failed test exited $status, not 1"
+grep -qF '✘ Test aTest() failed' "$tmp/out" || fail "the failed test wasn't shown: $(cat "$tmp/out")"
+grep -qF 'test-modules: passed' "$tmp/out" && fail "a run with a failed test said it passed"
+grep -qF "$sync" "$CALLS" || fail "a failed test stopped the next bundle"
+pass "a failed test exits 1 and is shown, and the next bundle still runs"
+
+run warn
+[ "$status" = 3 ] || fail "a run with a warning exited $status, not 3: $(cat "$tmp/out")"
+grep -q '^helper' "$CALLS" || fail "a warning stopped the tests"
+grep -qF 'ios/Modules/Sources/PillarStore/MailStore.swift:1:1: warning: ours' "$tmp/out" || fail "the warning wasn't listed: $(cat "$tmp/out")"
+grep -qF "a package's" "$tmp/out" && fail "a package's warning was counted: $(cat "$tmp/out")"
+pass "a warning in a module exits 3 after the tests, and a package's warning isn't counted"
+
+run warn-runtime
+[ "$status" = 3 ] || fail "a run with runtime warnings exited $status, not 3: $(cat "$tmp/out")"
+grep -qF '5 runtime warnings' "$tmp/out" || fail "the five runtime warnings weren't counted: $(cat "$tmp/out")"
+for line in 'Thread Performance Checker: Thread running at' 'Main Thread Checker: UI API called' 'SwiftUI: Accessing State' \
+    'SwiftUI: Accessing Environment' 'Test aTest() recorded a warning at A.swift:1:1'; do
+  grep -qF "  $line" "$tmp/out" || fail "a runtime warning wasn't listed ($line): $(cat "$tmp/out")"
+done
+grep -qF "$sync" "$CALLS" || fail "a runtime warning stopped the next bundle"
+run pass
+[ "$status" = 0 ] || fail "a run after one with runtime warnings exited $status: $(cat "$tmp/out")"
+pass "a runtime warning of each kind exits 3 after every test and is listed, and the next run doesn't count it"
+
+# The one allowed report (decision 0140), and the inversion decision 0065 fixed, each as the checker prints it.
+running="Thread Performance Checker: Thread running at User-initiated quality-of-service class waiting on a"
+no_class="$running thread without a QoS class specified (base priority 0). Investigate ways to avoid priority inversions"
+lower="$running lower QoS thread running at Default quality-of-service class. Investigate ways to avoid priority inversions"
+for on_github in "" true; do
+  REPORT="$no_class"$'\n'"$no_class" GITHUB_ACTIONS=$on_github run report
+  [ "$status" = 0 ] || fail "a run with only the allowed report exited $status: $(cat "$tmp/out")"
+  [ "$(grep -cxF "$no_class" "$tmp/out")" = 2 ] || fail "the allowed reports weren't both printed: $(cat "$tmp/out")"
+  grep -qF 'aFrame + 212' "$tmp/out" || fail "the allowed report's backtrace wasn't printed: $(cat "$tmp/out")"
+  [ "$(grep -c '^test-modules: .*specified": 2\. .*decision 0140' "$tmp/out")" = 1 ] \
+    || fail "one line didn't count the allowed reports and name decision 0140: $(cat "$tmp/out")"
+  [ "$(grep -c '^::warning title=[^:]*::.*specified": 2\. .*decision 0140' "$tmp/out")" = "$([ -z "$on_github" ] && echo 0 || echo 1)" ] \
+    || fail "a run with GITHUB_ACTIONS=\"$on_github\" annotated wrongly: $(cat "$tmp/out")"
+done
+run pass
+grep -qF 'decision 0140' "$tmp/out" && fail "a run without the allowed report named it: $(cat "$tmp/out")"
+pass "the report decision 0140 allows is printed with its backtrace and counted, passes, and is one warning on GitHub"
+
+REPORT=$lower run report
+[ "$status" = 3 ] || fail "a run with decision 0065's inversion exited $status, not 3: $(cat "$tmp/out")"
+grep -qF "  $lower" "$tmp/out" || fail "decision 0065's inversion wasn't listed: $(cat "$tmp/out")"
+REPORT="$no_class"$'\n'"$lower" run report
+[ "$status" = 3 ] || fail "a run with the allowed report and another exited $status, not 3: $(cat "$tmp/out")"
+grep -qF '1 runtime warnings' "$tmp/out" || fail "the allowed report beside another was counted as a warning: $(cat "$tmp/out")"
+grep -qF "  $lower" "$tmp/out" || fail "the report beside the allowed one wasn't listed: $(cat "$tmp/out")"
+for report in "$lower $no_class" "$no_class $lower" "${no_class/User-initiated/User-interactive}" "${no_class/priority 0/priority 4}"; do
+  REPORT=$report run report
+  [ "$status" = 3 ] || fail "a line that isn't exactly the allowed report exited $status, not 3: $report"
+done
+pass "any other report exits 3: decision 0065's inversion, alone, beside the allowed one or on its line, and another class or priority"
+
+echo '@testable import XCTest' >"$package/Tests/PillarSyncTests/Old.swift"
+run pass
+[ "$status" = 1 ] || fail "a module's test that uses XCTest exited $status, not 1"
+grep -qF 'Old.swift' "$tmp/out" || fail "the test that uses XCTest wasn't named: $(cat "$tmp/out")"
+rm "$package/Tests/PillarSyncTests/Old.swift"
+pass "a module's test that uses XCTest, which the helper would skip, exits 1 and is named"
+
+run warn
+touch -t 202001010000 "$source_file"
+run pass
+[ -n "$(find "$source_file" -newer "$repo/scripts/test-modules")" ] || fail "the file the last run found a warning in wasn't touched"
+touch -t 202001010000 "$source_file"
+run pass
+[ -z "$(find "$source_file" -newer "$repo/scripts/test-modules")" ] || fail "a file whose warning is gone was touched again"
+pass "a file with a warning is touched before the next build, until the warning is gone"
+
+run pass --bogus
+[ "$status" = 2 ] || fail "an unknown argument exited $status, not 2"
+[ ! -s "$CALLS" ] || fail "a run with an unknown argument called swift"
+run pass --affected --bogus
+[ "$status" = 2 ] || fail "--affected with another argument exited $status, not 2"
+pass "an argument other than --affected alone exits 2"
+
+# --affected (decision 0165): the copy is a git repository whose HEAD is a merge of two commits, as CI's checkout of a
+# pull request is, and a stand-in scripts/ci-modules prints $SELECT and exits $SELECT_STATUS. scripts/test-ci-modules
+# tests the real one.
+printf '%s\n' '#!/usr/bin/env bash' 'echo "ci-modules $* in $PWD" >>"$CALLS"' \
+  '[ -z "${SELECT:-}" ] || printf "%s\n" $SELECT' 'exit "${SELECT_STATUS:-0}"' >"$repo/scripts/ci-modules"
+chmod +x "$repo/scripts/ci-modules"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+printf 'ios/build/\nios/Modules/Package.resolved\n' >"$repo/.gitignore"
+for tests in "$package"/Tests/*/; do echo '// a test' >"$tests/Kept.swift"; done # git keeps no empty folder
+git -C "$repo" init -q -b main
+git -C "$repo" add -A && git -C "$repo" commit -q -m base
+git -C "$repo" checkout -q -b branch
+echo '// changed' >>"$source_file" && git -C "$repo" commit -q -am change
+git -C "$repo" checkout -q main
+echo '// main moved' >"$repo/README.md" && git -C "$repo" add -A && git -C "$repo" commit -q -m main
+main_head=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" merge -q --no-ff -m merge branch
+ran() { grep '^helper' "$CALLS" | sed -E 's|.*/([A-Za-z]+)\.xctest/.*|\1|' | tr '\n' ' ' | sed 's/ $//'; }
+
+for event in "" push schedule workflow_dispatch; do
+  GITHUB_EVENT_NAME=$event SELECT=PillarSyncTests run pass --affected
+  [ "$status" = 0 ] || fail "--affected on '$event' exited $status: $(cat "$tmp/out")"
+  [ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "--affected on '$event' ran '$(ran)'"
+  grep -q '^ci-modules' "$CALLS" && fail "--affected on '$event' asked scripts/ci-modules"
+  grep -qF "every module's tests run: this isn't a pull request's run" "$tmp/out" || fail "--affected on '$event' didn't say why all ran"
+done
+SELECT=PillarSyncTests run pass
+[ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "a run without --affected on a pull request ran '$(ran)'"
+pass "--affected runs every bundle on a push, a scheduled run, a run by hand and off CI, and without it a pull request does too"
+
+export GITHUB_EVENT_NAME=pull_request
+SELECT=PillarSyncTests run pass --affected
+[ "$status" = 0 ] || fail "a narrowed run exited $status: $(cat "$tmp/out")"
+[ "$(ran)" = "PillarSyncTests" ] || fail "a narrowed run ran '$(ran)', not PillarSyncTests"
+grep -qxF "ci-modules $main_head HEAD in $repo" "$CALLS" || fail "scripts/ci-modules wasn't asked about HEAD's first parent: $(cat "$CALLS")"
+grep -qF 'swift build' "$CALLS" || fail "a narrowed run didn't build"
+grep -qF 'test-modules: ran: PillarSyncTests; skipped, as nothing they build from changed' "$tmp/out" \
+  || fail "the run didn't say what it ran and skipped: $(cat "$tmp/out")"
+grep -qF 'skipped, as nothing they build from changed (scripts/ci-modules above says why): PillarStoreTests' "$tmp/out" \
+  || fail "the run didn't name the bundle it skipped: $(cat "$tmp/out")"
+SELECT="" run pass --affected
+[ "$status" = 0 ] || fail "a run that skips every bundle exited $status: $(cat "$tmp/out")"
+[ -z "$(ran)" ] || fail "a run that skips every bundle ran '$(ran)'"
+grep -qF 'swift build' "$CALLS" || fail "a run that skips every bundle didn't build"
+grep -qF 'test-modules: ran: none;' "$tmp/out" || fail "a run that skips every bundle didn't say so: $(cat "$tmp/out")"
+SELECT=PillarSyncTests run fail-test --affected
+[ "$status" = 0 ] || fail "a failing test in a skipped bundle failed the run ($status)"
+SELECT=PillarStoreTests run fail-test --affected
+[ "$status" = 1 ] || fail "a failing test in a bundle that ran exited $status, not 1"
+pass "on a pull request --affected builds everything and runs only the bundles scripts/ci-modules names for HEAD's first parent to HEAD, and says which it skipped"
+
+for select_status in 3 1 2; do
+  SELECT=PillarSyncTests SELECT_STATUS=$select_status run pass --affected
+  [ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "scripts/ci-modules exiting $select_status ran '$(ran)'"
+done
+grep -qF "every module's tests run: scripts/ci-modules exited 2" "$tmp/out" || fail "an error of scripts/ci-modules wasn't named: $(cat "$tmp/out")"
+SELECT="PillarSyncTests PillarGoneTests" run pass --affected
+[ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "a bundle with no folder ran '$(ran)'"
+pass "every bundle runs when scripts/ci-modules exits 3 or fails, or names a bundle with no folder"
+
+git -C "$repo" checkout -q branch
+SELECT=PillarSyncTests run pass --affected
+[ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "a HEAD that isn't a merge ran '$(ran)'"
+grep -q '^ci-modules' "$CALLS" && fail "a HEAD that isn't a merge asked scripts/ci-modules"
+git -C "$repo" checkout -q main
+pass "every bundle runs when HEAD isn't a merge of two commits"
+
+# A shallow clone, as actions/checkout makes, lacks the first parent: it is fetched from origin, or everything runs.
+shallow="$tmp/shallow"
+git clone -q --depth 1 "file://$repo" "$shallow"
+git -C "$shallow" cat-file -e "$main_head^{commit}" 2>/dev/null && fail "the shallow clone already had the first parent"
+mkdir -p "$shallow/ios/build"
+saved_repo=$repo saved_package=$package
+repo=$shallow REPO=$shallow package=$shallow/ios/Modules
+SELECT=PillarSyncTests run pass --affected
+[ "$(ran)" = "PillarSyncTests" ] || fail "a shallow clone ran '$(ran)': $(cat "$tmp/out")"
+grep -qxF "ci-modules $main_head HEAD in $shallow" "$CALLS" || fail "the shallow clone didn't compare with the fetched parent: $(cat "$CALLS")"
+rm -rf "$shallow"
+git clone -q --depth 1 "file://$saved_repo" "$shallow"
+git -C "$shallow" remote set-url origin "file://$tmp/nowhere"
+SELECT=PillarSyncTests run pass --affected
+[ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "a parent that can't be fetched ran '$(ran)'"
+grep -qF "every module's tests run: HEAD's first parent couldn't be fetched" "$tmp/out" || fail "an unfetched parent wasn't named: $(cat "$tmp/out")"
+repo=$saved_repo REPO=$saved_repo package=$saved_package
+unset GITHUB_EVENT_NAME
+pass "in a shallow clone the first parent is fetched, and when it can't be every bundle runs"
+
+# Stopped during the tests, as scripts/test-ios stops it: every process of the run, the deepest first.
+export MODE=hang-test
+rm -f "$HUNG"
+"$repo/scripts/test-modules" >"$tmp/out" 2>&1 &
+pid=$!
+for _ in $(seq 100); do [ -s "$HUNG" ] && break; sleep 0.1; done
+[ -s "$HUNG" ] || fail "the tests never started: $(cat "$tmp/out")"
+[ -e "$package/Package.resolved" ] || fail "the pins weren't there during the tests"
+kill -TERM "$pid" "$(cat "$HUNG")"
+status=0 && wait "$pid" || status=$?
+[ "$status" != 0 ] || fail "a stopped run exited 0"
+[ ! -e "$package/Package.resolved" ] || fail "a stopped run left a Package.resolved in the package"
+pass "a run stopped during the tests fails and leaves no copy of the pins"
+
+echo "test-test-modules: passed"

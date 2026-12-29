@@ -2,6 +2,8 @@
 import Bugger
 import CoreFoundation
 import Observation
+import PillarAvatars
+import PillarSync
 import SwiftUI
 import UIKit
 

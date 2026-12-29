@@ -1,4 +1,10 @@
 import Foundation
+import MailFeature
+import PillarAuth
+import PillarAuthLive
+import PillarAvatars
+import PillarContacts
+import PillarService
 import PillarStore
 import PillarSync
 import UIKit
@@ -27,6 +33,11 @@ enum AppEnvironment {
     /// their store in a file of their own, emptied at launch unless `--pillar-keep-store` is passed.
     static let fakeGmailArgument = "--pillar-fake-gmail="
     static let keepStoreArgument = "--pillar-keep-store"
+    /// Debug builds only: `--pillar-dark-appearance` draws the app's windows dark (`overrideUserInterfaceStyle`,
+    /// through `preferredColorScheme`), whatever the simulator's own appearance. The UI tests' dark captures and
+    /// dark accessibility audits launch with it, since `XCUIDevice.appearance` doesn't reach the running app on
+    /// every simulator (PILLAR-211).
+    static let darkAppearanceArgument = "--pillar-dark-appearance"
 
     /// Set by XCTest in the process that hosts unit tests.
     static let testHostVariable = "XCTestConfigurationFilePath"
@@ -38,20 +49,26 @@ enum AppEnvironment {
     }
     #endif
 
-    /// Builds the real Google client. Only the app's own launch calls it; no test does, since building
-    /// `GoogleSDKClient` sets up `GIDSignIn.sharedInstance`, which reads and writes the Keychain and UserDefaults.
+    /// Builds the real Google client. Only the app's own launch calls it; no test does, since building it sets up
+    /// `GIDSignIn.sharedInstance`, which reads and writes the Keychain and UserDefaults.
     typealias GoogleClientFactory = @MainActor (GoogleConfig) -> any GoogleSignInClient
+
+    /// Builds the store of the app's secrets, in a Keychain service and access group.
+    typealias SecretStoreFactory = @MainActor (_ service: String, _ accessGroup: String?) -> any SecretStore
+    static let keychainSecrets: SecretStoreFactory = keychainSecretStore(service:accessGroup:)
 
     /// - Parameters:
     ///   - onSignOut: clears what the app keeps for the account; the local store wires its clear here.
     ///   - makeGoogle: builds the Google client for a configured build. Tests pass their own, so they can check
     ///     this branch without building the SDK.
+    ///   - makeSecrets: builds the secret store for a configured build. Tests pass their own, as for `makeGoogle`.
     static func makeAuth(
         arguments: [String],
         info: [String: Any],
         environment: [String: String],
         onSignOut: @escaping SignOutHook,
-        makeGoogle: GoogleClientFactory = { GoogleSDKClient(config: $0) }
+        makeGoogle: GoogleClientFactory = { googleSignInClient(config: $0, presenter: topViewController) },
+        makeSecrets: SecretStoreFactory = keychainSecrets
     ) -> AuthModel {
         #if DEBUG
         if let mode = value(of: fakeAuthArgument, in: arguments) {
@@ -70,12 +87,25 @@ enum AppEnvironment {
                     google: makeGoogle(config.google),
                     service: HTTPMailServiceClient(baseURL: config.serviceBaseURL)
                 ),
-                secrets: KeychainSecretStore(service: KeychainSecretStore.appService),
+                // Installed builds keep the session under this service, in the app's default access group. Changing
+                // either signs their user out.
+                secrets: makeSecrets("dev.kylejs.pillar.auth", nil),
                 // The app's Keychain items and the SDK's are readable only after the first unlock.
                 isProtectedDataAvailable: { UIApplication.shared.isProtectedDataAvailable },
                 onSignOut: onSignOut
             )
         }
+    }
+
+    /// The view controller Google's sheet is presented from: the key window's topmost one.
+    private static func topViewController() -> UIViewController? {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        return top
     }
 
     /// Builds the mail store and its sync, on the real Gmail or, in Debug builds, on `FakeGmailServer`.
@@ -106,7 +136,8 @@ enum AppEnvironment {
                         attachmentsFolder: folder?.appending(path: "Attachments", directoryHint: .isDirectory),
                         draftURL: folder?.appending(path: "Draft.json"), snoozeService: snoozeService,
                         contacts: FakeContacts(arguments: arguments),
-                        iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)), isOnline: { true })
+                        iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)),
+                        logoRecords: FakeCompanyLogos(arguments: arguments), isOnline: { true })
         }
         #endif
         let snoozeService = try? AppConfig.load(from: info).get()
@@ -114,7 +145,7 @@ enum AppEnvironment {
             storeURL: try? MailStore.defaultURL(), client: GmailClient(tokens: session), accountID: accountID,
             draftURL: try? DraftStore.defaultURL(),
             snoozeService: snoozeService.map { HTTPMailServiceClient(baseURL: $0.serviceBaseURL) },
-            contacts: LiveContacts(), iconFetcher: .live)
+            contacts: liveContacts(), iconFetcher: .live, logoRecords: CompanyLogoDNS.live)
     }
 
     /// The mail service the app registers its push token with: the real one for a configured build, a fake on fakes,
@@ -136,11 +167,13 @@ enum AppEnvironment {
     ///     images and the domain icons go beside it.
     ///   - contacts: the phone's Contacts for compose's suggestions and the avatars' photos, or nil for none.
     ///   - iconFetcher: asks companies' sites for their icons; nil asks for none and shows none.
+    ///   - logoRecords: says which logo each company publishes (decision 0155); nil looks for none.
     ///   - isOnline: whether the network is usable, asked before each request for an icon.
     static func mail(
         storeURL: URL?, client: GmailClient, accountID: @escaping @MainActor @Sendable () -> String? = { nil },
         attachmentsFolder: URL? = nil, draftURL: URL?, snoozeService: (any SnoozeService)? = nil,
         contacts: (any ContactsProviding)? = nil, iconFetcher: DomainIconFetcher? = nil,
+        logoRecords: (any CompanyLogoRecords)? = nil,
         isOnline: @escaping @Sendable () async -> Bool = NetworkMonitor.isUp
     ) -> MailModel {
         let log = Logger(subsystem: "dev.kylejs.pillar", category: "mail")
@@ -171,23 +204,28 @@ enum AppEnvironment {
         // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system
         // empties the temporary one.
         let draftURL = draftURL ?? FileManager.default.temporaryDirectory.appending(path: "Draft.json")
-        // The sync fetches inbox mail's inline images ahead into the same cache the thread view reads, so a message
-        // opened while its image is on the way joins that fetch (decision 0071).
-        let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID,
-                                snoozeService: snoozeService)
         let imagesFolder = attachmentsFolder?.deletingLastPathComponent().appending(path: "RemoteImages")
             ?? (try? RemoteImageCache.defaultFolder())
         let iconsFolder = imagesFolder?.deletingLastPathComponent()
             .appending(path: "DomainIcons", directoryHint: .isDirectory)
         let icons = iconFetcher.flatMap { fetcher in
-            iconsFolder.map { DomainIcons(store: store, fetcher: fetcher, folder: $0, isOnline: isOnline) }
+            iconsFolder.map {
+                DomainIcons(store: store, fetcher: fetcher, logoRecords: logoRecords, folder: $0, isOnline: isOnline)
+            }
         }
+        // Verified mail in the inbox has its company looked up, whichever of the two learns that it is verified
+        // (decision 0157). Neither waits for that.
+        let onVerifiedMail: @Sendable () -> Void = { Task { @MainActor in icons?.inboxChanged() } }
+        // The sync fetches inbox mail's inline images ahead into the same cache the thread view reads, so a message
+        // opened while its image is on the way joins that fetch (decision 0071).
+        let syncer = SyncEngine(client: client, store: store, attachments: attachments, accountID: accountID,
+                                snoozeService: snoozeService, onVerifiedMail: onVerifiedMail)
         return MailModel(
             store: store, syncer: syncer,
             attachments: attachments,
             sender: MailSenders.gmail(client: client, store: store, syncer: syncer), drafts: DraftStore(url: draftURL),
             gmailSearch: GmailThreadSearch(client: client, store: store),
-            threadFetcher: ThreadFetcher(client: client, store: store),
+            threadFetcher: ThreadFetcher(client: client, store: store, onVerifiedMail: onVerifiedMail),
             remoteImageCache: imagesFolder.map { RemoteImageCache(folder: $0) }, contacts: contacts,
             domainIcons: icons)
     }
@@ -223,21 +261,17 @@ enum AppEnvironment {
         }
         let google = FakeGoogleSignInClient()
         let secrets = InMemorySecretStore()
-        func keep(_ handOff: KeptSession.HandOff) {
-            let record = KeptSession(account: FakeGoogleSignInClient.account, handOff: handOff)
-            try? secrets.write(try JSONEncoder().encode(record), for: AuthModel.sessionKey)
-        }
         let offline = GoogleSignInClientError.unavailable(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
         switch mode {
         case "signed-in":
             google.restoreResult = .success(true)
-            keep(.linked)
+            secrets.keepSession()
         case "signed-in-expired":
             google.restoreResult = .success(true)
-            keep(.notLinked(AuthModel.expiredReason))
+            secrets.keepSession(notLinked: AuthModel.expiredReason)
         case "link-other-account":
             google.restoreResult = .success(true)
-            keep(.notLinked(AuthModel.expiredReason))
+            secrets.keepSession(notLinked: AuthModel.expiredReason)
             google.signInResult = .success(GoogleSignInResult(
                 serverAuthCode: "fake-other-server-auth-code",
                 account: FakeGoogleSignInClient.otherAccount
@@ -245,16 +279,16 @@ enum AppEnvironment {
         case "offline":
             // A kept session whose restore can't reach Google.
             google.restoreResult = .failure(offline)
-            keep(.linked)
+            secrets.keepSession()
             google.accessTokenResult = .failure(offline)
         case "restore-hangs":
             google.restoreResult = .success(true)
             google.holdNextRestore()
-            keep(.linked)
+            secrets.keepSession()
         case "gmail-scope-missing":
             google.restoreResult = .success(true)
             google.keptGrantedScopes = FakeGoogleSignInClient.identityScopes
-            keep(.linked)
+            secrets.keepSession()
         case "sign-in-fails":
             google.signInResult = .failure(offline)
         default:

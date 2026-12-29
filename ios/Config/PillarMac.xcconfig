@@ -1,0 +1,8 @@
+// The Mac app's build settings: the iPhone app's four, for sign-in and the mail service, from Pillar.xcconfig and the
+// git-ignored Pillar.local.xcconfig it includes. Both apps have one bundle ID and one OAuth client (decision 0127).
+
+#include "Pillar.xcconfig"
+
+// The Mac app target's provisioning profile for a TestFlight archive. scripts/testflight upload mac writes this
+// git-ignored file for one archive and deletes it after; it doesn't exist otherwise.
+#include? "PillarMacSigning.local.xcconfig"

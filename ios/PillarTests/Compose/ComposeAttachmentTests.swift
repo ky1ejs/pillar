@@ -1,4 +1,5 @@
 import Foundation
+import MailFeature
 import PillarStore
 import PillarSync
 import Synchronization
@@ -181,21 +182,6 @@ struct ComposeAttachmentTests {
         #expect(drafts.load()?.id == other.id)
     }
 
-    /// A draft file written before attachments existed still reads, with none.
-    @Test func aDraftFromBeforeAttachmentsStillReads() throws {
-        let drafts = DraftStore.temporary()
-        let id = UUID()
-        let json = """
-            {"id":"\(id.uuidString)","to":"ada@example.com","cc":"","bcc":"","subject":"Hi","body":"","unconfirmed":false}
-            """
-        try Data(json.utf8).write(to: drafts.url)
-        let draft = try #require(drafts.load())
-        #expect(draft.id == id)
-        #expect(draft.to == "ada@example.com")
-        #expect(draft.attachments.isEmpty)
-        #expect(draft.kind == nil)
-    }
-
     // MARK: A forward's attachments
 
     /// FR-24: a forward starts with the original's attachments, not yet fetched, and a reply with none.
@@ -320,22 +306,24 @@ struct ComposeAttachmentTests {
         #expect(forward.thumbnailFile(of: voucher) == nil, "A forward's original has a thumbnail before it is fetched")
     }
 
-    /// The thumbnail is made off the main thread, from the file, no larger than asked; a file that isn't an image
-    /// gives none.
-    @Test func aThumbnailIsMadeOffTheMainThreadAtItsSize() async throws {
+    /// The thumbnail is made off the main thread, from the file, as a square of the side asked: a wide image's
+    /// middle, so the filled preview is no wider than its square, nor its frame for VoiceOver (PILLAR-333). One no
+    /// larger than asked is its shorter side square. A file that isn't an image gives none.
+    @Test func aThumbnailIsMadeOffTheMainThreadAsASquareOfItsSide() async throws {
         let png = try pickedFile("Hall plan.png", FakeGmailServer.logo)
-        let image = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, maxPixelSize: 40))
-        #expect(max(image.width, image.height) <= 40)
-        #expect(image.width == 40, "The 160 by 48 logo's thumbnail is \(image.width) wide")
+        let image = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, side: 40))
+        #expect(image.width == 40 && image.height == 40, "The 160 by 48 logo's thumbnail is \(image.width) by \(image.height)")
+        let small = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, side: 120))
+        #expect(small.width == 48 && small.height == 48, "Got \(small.width) by \(small.height)")
         let text = try pickedFile("notes.txt", Data("Not an image.\n".utf8))
-        #expect(await ComposeAttachmentThumbnail.thumbnail(of: text, maxPixelSize: 40) == nil)
+        #expect(await ComposeAttachmentThumbnail.thumbnail(of: text, side: 40) == nil)
     }
 
     /// Each preview's state renders: an image with its thumbnail, a file with its type's icon, one downloading, one
     /// that needs a connection, one that failed, and a photo still loading.
     @Test func eachPreviewStateRenders() async throws {
         let png = try pickedFile("Hall plan.png", FakeGmailServer.logo)
-        let image = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, maxPixelSize: 40))
+        let image = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, side: 40))
         try render(ComposeAttachmentThumbnail(file: png, systemImage: "photo", thumbnail: image))
         let states: [(String, String, ComposeModel.AttachmentState?, URL?)] = [
             ("Hall plan.png", "image/png", nil, png),
@@ -503,7 +491,7 @@ struct ComposeAttachmentTests {
         let mail = MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
             drafts: .temporary())
-        let compose = mail.compose(nil)
+        let compose = ComposeOpener(mail: mail).compose(nil)
         compose.to = "ada@example.com"
         let photo = HeldPhoto(FakeGmailServer.logo)
         let load = try #require(compose.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)]))

@@ -1,3 +1,5 @@
+import PillarAuth
+import PillarUI
 import SwiftUI
 
 /// The signed-out screen: one "Sign in with Google" button, with what went wrong above it.
@@ -21,11 +23,7 @@ struct SignInView: View {
             // Posts letters while the sign-in is under way.
             PillarMark(height: 88, posting: state == .signingIn)
                 .accessibilityHidden(true)
-            Image("Wordmark")
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(height: 36)
+            PillarWordmark(height: 36)
                 .foregroundStyle(Theme.textPrimary)
                 .accessibilityLabel("Pillar")
                 .accessibilityAddTraits(.isHeader)

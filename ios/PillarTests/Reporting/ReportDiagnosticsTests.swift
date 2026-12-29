@@ -1,5 +1,6 @@
 import Bugger
 import Foundation
+import MailFeature
 import PillarStore
 import PillarSync
 import Testing

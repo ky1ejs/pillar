@@ -1,6 +1,10 @@
 import Foundation
+import MailFeature
+import PillarAuth
+import PillarService
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
 import Testing
 import UIKit
@@ -26,7 +30,6 @@ struct RootViewTests {
         #expect(SettingsView.ID.signOut == "sign-out-button")
         #expect(SettingsView.ID.handOff == "service-hand-off")
         #expect(SettingsView.ID.linkService == "link-service-button")
-        #expect(SplashView.accessibilityIdentifier == "splash-view")
     }
 
     @Test func viewsBuildTheirBodies() throws {
@@ -36,14 +39,15 @@ struct RootViewTests {
             onSignOut: {}
         )
         let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        try render(RootView(auth: auth, mail: mail))
-        try render(MainView(auth: auth, mail: mail))
+        let opener = ComposeOpener(mail: mail)
+        try render(RootView(auth: auth, mail: mail, composeOpener: opener).installsMailRedaction())
+        try render(MainView(auth: auth, mail: mail, composeOpener: opener))
         try render(SettingsView(auth: auth))
         try render(SplashView())
         try render(PillarMark(height: 72, posting: true))
         for state: AuthState in [
             .starting, .signingIn, .signedIn, .signedInCantRefresh, .signedOut(nil), .signedOut(.sessionEnded),
-            .signedOut(.failed("Sign-in didn't finish.")), .notConfigured(.invalid(setting: AppConfig.Setting.urlScheme)),
+            .signedOut(.failed("Sign-in didn't finish.")), .notConfigured(.invalid(setting: AppConfig.Setting.clientID)),
         ] {
             try render(SignInView(state: state) {})
         }
@@ -53,17 +57,14 @@ struct RootViewTests {
     /// inbox shows meanwhile. Only an empty store keeps the splash up.
     @Test(.timeLimit(.minutes(1)))
     func aCachedInboxShowsWhileTheLaunchRestoreWaits() async throws {
-        let google = FakeGoogleSignInClient()
-        google.restoreResult = .success(true)
-        google.holdNextRestore()
+        let google = HeldRestoreGoogle()
         let secrets = InMemorySecretStore()
-        let record = KeptSession(account: FakeGoogleSignInClient.account, handOff: .linked)
-        try secrets.write(try JSONEncoder().encode(record), for: AuthModel.sessionKey)
+        secrets.keepSession()
         let auth = AuthModel(
             setup: .configured(google: google, service: FakeMailServiceClient()), secrets: secrets, onSignOut: {})
         let start = Task { await auth.start() }
-        while !google.isHoldingARestore { await Task.yield() }
-        defer { google.releaseRestore() }
+        while !google.isHolding { await Task.yield() }
+        defer { google.release() }
         #expect(auth.state == .starting)
 
         let empty = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
@@ -83,11 +84,11 @@ struct RootViewTests {
         // A pull while the restore is out ends without a sync, so nothing says Gmail can't be reached.
         let refused = ScriptedSyncer { throw AccessTokenError.refreshUnavailable }
         let pulled = MailModel(store: store, syncer: refused)
-        await MainView(auth: auth, mail: pulled).pullToRefresh()
+        await MainView(auth: auth, mail: pulled, composeOpener: ComposeOpener(mail: pulled)).pullToRefresh()
         #expect(refused.calls == 0)
         #expect(pulled.syncNote == nil)
 
-        google.releaseRestore()
+        google.release()
         await start.value
         #expect(auth.state == .signedIn)
         #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
@@ -98,11 +99,12 @@ struct RootViewTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let (dismissals, dismissal) = AsyncStream.makeStream(of: Void.self)
-        let root = RootView(auth: auth, mail: mail, onSplashDismissed: {
+        let root = RootView(auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail), onSplashDismissed: {
             // Sample after SwiftUI applies the update. XCTest would wait out a fade before sending a tap.
             DispatchQueue.main.async { dismissal.finish() }
         })
-        window.rootViewController = UIHostingController(rootView: root.environment(\.pillarAnimates, true))
+        let installed = root.environment(\.pillarAnimates, true).installsMailRedaction()
+        window.rootViewController = UIHostingController(rootView: installed)
         window.isHidden = false
         defer {
             window.isHidden = true

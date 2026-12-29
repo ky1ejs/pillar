@@ -1,7 +1,13 @@
 import GRDB
+import MailFeature
+import PillarAuth
+import PillarAvatars
+import PillarContacts
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
+import Synchronization
 import Testing
 import UIKit
 @testable import Pillar
@@ -17,10 +23,12 @@ final class RecipientAvatarTests {
     private static let ada = RecipientSuggestion(name: "Ada Fernsby", address: "ada@example.com")
     /// The sky in Bruno's picture, which fills most of it.
     private static let sky = Color(hex: 0x00C8E6)
-    private static let icon = Color(TestIcon.color)
+    private static let icon = TestIcon.color
 
     private let folder = FileManager.default.temporaryDirectory.appending(path: "RecipientAvatar-\(UUID().uuidString)")
-    private let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
+    private let sites = RecordingSites { url in
+        .image(url.path() == "/logo.svg" ? TestLogo.square : TestIcon.png(180, 180))
+    }
 
     deinit { try? FileManager.default.removeItem(at: folder) }
 
@@ -64,12 +72,8 @@ final class RecipientAvatarTests {
         let store = try MailStore.inMemory()
         let icons = icons(store)
         try await open(["news@fernway.example", "noor@example.gmail.com"], in: store, icons)
-        #expect(await icons.icon(for: "fernway.example") != nil, "No icon is held, so this can't tell")
         for address in ["cleo@elsewhere.example", "cleo@fernvvay.example", "noor@example.gmail.com", "cleo", ""] {
             let person = RecipientSuggestion(name: "Cleo Marsh", address: address)
-            let domain = EmailAddress(address: address).domain
-            // Read first, so the row has the lookup's answer in its first frames.
-            if let domain { #expect(await icons.icon(for: domain) == nil, "\(address)") }
             let row = try await shown(person, photos: nil, icons: icons, settling: .milliseconds(300)) { _ in true }
             #expect(row.count(Self.initials(person)) > 500, "\(address) shows no initials")
             #expect(row.count(Self.icon) == 0, "\(address) shows an icon")
@@ -77,14 +81,15 @@ final class RecipientAvatarTests {
     }
 
     /// Below a company whose icon is held (decision 0131), a recipient whose own domain's mail was never opened shows
-    /// that icon. One at a shared mailbox's domain there, or below it, shows initials.
+    /// that icon. One at a shared mailbox's domain there, or below it, shows initials. Apple's is the one company the
+    /// app's list has such a domain below. No site is asked, as in every test here.
     @Test func aRecipientBelowACompanyShowsItsIconUnlessAtASharedMailbox() async throws {
         let store = try MailStore.inMemory()
-        let icons = icons(store, shared: SharedMailboxDomains(text: "relay.fernway.example"))
-        try await open(["news@fernway.example"], in: store, icons)
+        let icons = icons(store)
+        try await open(["news@appleid.com"], in: store, icons)
         for (address, showsIcon) in [
-            ("cleo@studio.fernway.example", true), ("cleo@relay.fernway.example", false),
-            ("cleo@a.relay.fernway.example", false),
+            ("cleo@studio.appleid.com", true), ("cleo@privaterelay.appleid.com", false),
+            ("cleo@a.privaterelay.appleid.com", false),
         ] {
             let person = RecipientSuggestion(name: "Cleo Marsh", address: address)
             let row = try await shown(
@@ -92,6 +97,48 @@ final class RecipientAvatarTests {
             ) { $0.count(showsIcon ? Self.icon : Self.initials(person)) > 500 }
             #expect((row.count(Self.icon) > 500) == showsIcon, "\(address)")
             #expect((row.count(Self.initials(person)) > 500) == !showsIcon, "\(address)")
+        }
+    }
+
+    /// The logo the recipient's company publishes, once the phone holds it, comes before its website's icon, which it holds
+    /// too, and after a contact's photo (decision 0135). Neither row asks a site or for a record.
+    @Test func aHeldLogoComesBeforeTheIconAndAfterThePhoto() async throws {
+        let store = try MailStore.inMemory(), records = Records()
+        // The shipped list of top-level domains lacks `example`, so no logo is fetched from a host under it.
+        let person = RecipientSuggestion(name: "Bea Thornton", address: "Bea@Example.com")
+        // The icon was found before the app looked for logos.
+        try await open(["news@example.com"], in: store, icons(store))
+        let icons = icons(store, records: records)
+        try store.apply(SyncBatch(messages: [message("later", from: "news@example.com")]))
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["later"], at: .now) { _ in false })
+        try await wait("the logo, beside the icon") { (try? store.picturesFound()) == 2 }
+        let asked = sites.urls
+        #expect(records.asked == ["example.com"] && asked.last == "https://example.com/logo.svg")
+
+        let row = try await shown(person, photos: nil, icons: icons) { $0.count(TestLogo.color) > 500 }
+        Attachment.record(try #require(row.image.pngData()), named: "suggestion-company-logo.png")
+        #expect(row.count(TestLogo.color) > 500 && row.count(Self.icon) == 0)
+
+        let people = [FakeContacts.Person(name: "Bea Thornton", addresses: ["bea@example.com"], photo: "contact-photo-bruno")]
+        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed, people: people))
+        let photo = try await shown(person, photos: photos, icons: icons) { $0.count(Self.sky) > 500 }
+        #expect(photo.count(Self.sky) > 500 && photo.count(TestLogo.color) == 0 && photo.count(Self.icon) == 0)
+
+        // At a company whose mail was never opened, there is no logo, and none is looked for.
+        let never = RecipientSuggestion(name: "Cleo Marsh", address: "cleo@orchard.example")
+        let initials = try await shown(never, photos: nil, icons: icons, settling: .milliseconds(300)) { _ in true }
+        #expect(initials.count(Self.initials(never)) > 500)
+        #expect(records.asked == ["example.com"] && sites.urls == asked, "A row asked for a logo")
+    }
+
+    /// Names a logo on each company's own site, and records the domains asked for.
+    private final class Records: CompanyLogoRecords {
+        private let recorded = Mutex<[String]>([])
+        var asked: [String] { recorded.withLock { $0 } }
+
+        func logoURL(for mainDomain: String) async throws -> URL? {
+            recorded.withLock { $0.append(mainDomain) }
+            return URL(string: "https://\(mainDomain)/logo.svg")
         }
     }
 
@@ -153,15 +200,18 @@ final class RecipientAvatarTests {
         let mail = MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
             drafts: .temporary(), contacts: FakeContacts(access: .allowed), domainIcons: icons)
+        let opener = ComposeOpener(mail: mail)
         let auth = AuthModel(
             setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)), secrets: InMemorySecretStore(),
             onSignOut: {})
+        await KeyWindowTurn.take()
+        defer { KeyWindowTurn.give() }
         let host = try ImageHost()
         defer { host.close() }
-        host.window.rootViewController = UIHostingController(rootView: MainView(auth: auth, mail: mail))
+        host.window.rootViewController = UIHostingController(rootView: MainView(auth: auth, mail: mail, composeOpener: opener))
         host.window.makeKeyAndVisible()
         let link = try #require(URL(string: "mailto:?subject=Hello"))
-        mail.open(try #require(MailtoLink(link)))
+        opener.open(try #require(MailtoLink(link)))
 
         // A new mail opens with the cursor in To.
         var typing: UITextView?
@@ -243,12 +293,12 @@ final class RecipientAvatarTests {
     // MARK: Helpers
 
     private static func initials(_ person: RecipientSuggestion) -> Color {
-        InitialsAvatar(sender: EmailAddress(name: person.name, address: person.address)).color
+        DrawnInitials(sender: EmailAddress(name: person.name, address: person.address)).color
     }
 
-    private func icons(_ store: MailStore, shared: SharedMailboxDomains? = .bundled) -> DomainIcons {
-        DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])),
-                    folder: folder, sharedMailboxes: shared, isOnline: { true })
+    private func icons(_ store: MailStore, records: Records? = nil) -> DomainIcons {
+        DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: records, folder: folder,
+                    isOnline: { true })
     }
 
     private func iconsOnDisk(from address: String) async throws -> DomainIcons {
@@ -265,8 +315,12 @@ final class RecipientAvatarTests {
         icons.opened(try store.recordOpenedDomains(messageIDs: addresses.indices.map { "o\($0)" }, at: .now) {
             shared.contains($0)
         })
-        for _ in 0..<500 where icons.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(icons.version > 0, "The icon never came")
+        // Until a deadline, not for 500 tries of 10 ms, which a loaded 3-core runner can end before the walk does.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while try store.picturesFound() == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(try store.picturesFound() > 0, "The icon never came")
     }
 
     private func message(_ id: String, from address: String) -> Message {

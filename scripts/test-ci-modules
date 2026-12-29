@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Tests scripts/ci-modules on throwaway git repositories with a stand-in package of four modules, Core under Net under
+# UI and Solo beside them, each with a test target: which test targets each kind of change runs, that the graph comes
+# from the package (a module or a dependency added to the manifest is followed with no edit to the script), and that
+# whatever it can't place or read runs every test target.
+#
+# The package is described twice by one function: as a Package.swift, which a real `swift package dump-package` reads
+# where swift is on PATH (the Mac), and as that command's JSON, which a stand-in swift prints where it isn't (CI's
+# Linux runner). The output says which ran.
+#
+# Needs bash, git and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
+#
+# The stand-in and the lines looked for are written in single quotes, to expand when they run or as they are.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+command -v jq >/dev/null || { echo "skipped: scripts/test-ci-modules (no jq on PATH)"; exit 0; }
+
+# Ignore the machine's git config (signing, hooks, default branch), and commit as a made-up person.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+
+# PILLAR_TEST_STANDIN_SWIFT=1 uses the stand-in on a Mac too, to try what CI's Linux runner runs.
+if [ "${PILLAR_TEST_STANDIN_SWIFT:-}" != 1 ] && command -v swift >/dev/null && swift package --version >/dev/null 2>&1; then
+  real_swift=1
+  echo "test-ci-modules: the package is read by the real swift package dump-package"
+else
+  real_swift=""
+  echo "test-ci-modules: no swift on PATH, so a stand-in prints the package's description"
+  mkdir -p "$tmp/bin"
+  # Prints the description written beside the package's repository, as dump-package would print the manifest's.
+  printf '%s\n' '#!/usr/bin/env bash' \
+    '[ "$1 $2" = "package dump-package" ] || { echo "stand-in swift: $*" >&2; exit 1; }' \
+    'while [ $# -gt 0 ]; do [ "$1" != --package-path ] || dir=$2; shift; done' \
+    'cat "$dir/../../standin/description.json"' >"$tmp/bin/swift"
+  chmod +x "$tmp/bin/swift"
+  export PATH="$tmp/bin:$PATH"
+fi
+
+repo="$tmp/repo"
+git init -q -b main "$repo"
+cd "$repo"
+mkdir -p scripts docs ios/Pillar standin
+cp "$ROOT/scripts/ci-modules" scripts/
+printf 'ios/build/\n' >.gitignore
+
+# package [--path-dependency] NAME:TYPE:DEP,DEP ...: writes ios/Modules/Package.swift and its description, with a
+# source file in each target's folder. TYPE is regular or test.
+package() {
+  local swift_deps="" json_deps="[]" targets="" json_targets="" spec name type deps dep quoted json_list
+  if [ "$1" = --path-dependency ]; then
+    shift
+    swift_deps='.package(path: "../Other")'
+    json_deps='[{"fileSystem": [{"identity": "other", "path": "/Other"}]}]'
+  fi
+  for spec in "$@"; do
+    IFS=: read -r name type deps <<<"$spec"
+    quoted="" json_list=""
+    for dep in ${deps//,/ }; do
+      quoted+="${quoted:+, }\"$dep\""
+      json_list+="${json_list:+, }{\"byName\": [\"$dep\", null]}"
+    done
+    if [ "$type" = test ]; then
+      targets+="        .testTarget(name: \"$name\", dependencies: [$quoted]),"$'\n'
+      mkdir -p "ios/Modules/Tests/$name" && echo "// $name" >"ios/Modules/Tests/$name/$name.swift"
+    else
+      targets+="        .target(name: \"$name\", dependencies: [$quoted]),"$'\n'
+      mkdir -p "ios/Modules/Sources/$name" && echo "// $name" >"ios/Modules/Sources/$name/$name.swift"
+    fi
+    json_targets+="${json_targets:+, }{\"name\": \"$name\", \"type\": \"$type\", \"path\": null, \"dependencies\": [$json_list]}"
+  done
+  targets=${targets%$'\n'}
+  printf '%s\n' '// swift-tools-version: 5.9' 'import PackageDescription' 'let package = Package(' \
+    '    name: "Modules",' "    dependencies: [$swift_deps]," '    targets: [' "$targets" '    ]' ')' \
+    >ios/Modules/Package.swift
+  echo "{\"dependencies\": $json_deps, \"targets\": [$json_targets]}" >standin/description.json
+}
+
+FOUR=(Core:regular: CoreTests:test:Core Net:regular:Core NetTests:test:Net UI:regular:Net UITests:test:UI
+  Solo:regular: SoloTests:test:Solo)
+package "${FOUR[@]}"
+echo app >ios/Pillar/App.swift
+echo docs >docs/README.md
+for f in scripts/test-modules scripts/test-ios scripts/check-ios-warnings ios/Package.resolved .xcode-version; do
+  echo one >"$f"
+done
+git add -A && git commit -q -m base
+BASE=$(git rev-parse HEAD)
+
+# change FILE...: commits a change to each file on a branch from $BASE and checks it out; prints the new commit.
+change() {
+  git checkout -q -B change "$BASE"
+  for f in "$@"; do
+    mkdir -p "$(dirname "$f")"
+    echo two >>"$f"
+  done
+  git add -A && git commit -q -m change
+  git rev-parse HEAD
+}
+
+# expect NAME WANT [BASE [HEAD]]: ci-modules BASE HEAD (HEAD checked out) exits 0 and prints exactly WANT, test targets
+# joined by spaces in the manifest's order.
+expect() {
+  local name=$1 want=$2 base=${3:-$BASE} head=${4:-HEAD} got status=0
+  got=$(scripts/ci-modules "$base" "$head" 2>"$tmp/err") || status=$?
+  [ "$status" = 0 ] || fail "$name: exited $status, not 0: $(cat "$tmp/err")"
+  got=$(tr '\n' ' ' <<<"$got" | sed 's/ $//')
+  [ "$got" = "$want" ] || fail "$name: ran '$got', want '$want': $(cat "$tmp/err")"
+  pass "$name runs ${want:-no test target}"
+}
+
+# everything NAME WHY [BASE]: ci-modules exits 3, prints nothing and says WHY on stderr.
+everything() {
+  local name=$1 why=$2 base=${3:-$BASE} got status=0
+  got=$(scripts/ci-modules "$base" HEAD 2>"$tmp/err") || status=$?
+  [ "$status" = 3 ] || fail "$name: exited $status, not 3: $(cat "$tmp/err")"
+  [ -z "$got" ] || fail "$name: printed '$got' though it runs everything"
+  grep -qF "every module's tests run: $why" "$tmp/err" || fail "$name: didn't say why: $(cat "$tmp/err")"
+  pass "$name runs every module's tests ($why)"
+}
+
+# Criterion 5's six kinds of change.
+change ios/Modules/Sources/Solo/Solo.swift >/dev/null
+expect "a change in a leaf module nothing depends on" "SoloTests"
+change ios/Modules/Sources/UI/UI.swift >/dev/null
+expect "a change in the top module of a chain" "UITests"
+change ios/Modules/Sources/Core/Core.swift >/dev/null
+expect "a change in a module others depend on, directly and through another" "CoreTests NetTests UITests"
+grep -qF 'UITests runs: it builds from Core, which changed' "$tmp/err" || fail "the reason a dependent runs wasn't given: $(cat "$tmp/err")"
+grep -qF 'SoloTests skipped: nothing it builds from changed (SoloTests Solo)' "$tmp/err" || fail "the reason a module was skipped wasn't given: $(cat "$tmp/err")"
+pass "it says why each test target runs or is skipped"
+change ios/Modules/Sources/Net/Net.swift >/dev/null
+expect "a change in a module in the middle" "NetTests UITests"
+change ios/Modules/Package.swift >/dev/null
+everything "a change to the manifest" "ios/Modules/Package.swift changed"
+change ios/Modules/Tests/NetTests/NetTests.swift >/dev/null
+expect "a change to a test file only" "NetTests"
+change ios/Modules/Tests/CoreTests/Fixtures/new.json >/dev/null
+expect "a new file in a test target's folder" "CoreTests"
+change ios/Pillar/App.swift docs/README.md >/dev/null
+expect "a change outside every module (the app, docs)" ""
+change ios/Modules/Sources/Stray.swift >/dev/null
+everything "a file in no target's folder" "ios/Modules/Sources/Stray.swift is in no target's folder"
+change ios/Modules/notes.txt >/dev/null
+everything "a file beside the manifest" "ios/Modules/notes.txt is in no target's folder"
+change ios/Modules/Sources/Gone/Gone.swift >/dev/null
+everything "a folder no target has (a module the manifest dropped)" "ios/Modules/Sources/Gone/Gone.swift is in no target's folder"
+
+# What every module builds or runs from, outside the targets.
+for f in ios/Package.resolved .xcode-version scripts/test-modules scripts/ci-modules scripts/check-ios-warnings scripts/test-ios; do
+  change "$f" >/dev/null
+  everything "a change to $f" "$f changed"
+done
+# Files outside the package that a module's tests read (SplashLayoutTests reads the app's launch mark and Background).
+for f in ios/Pillar/Assets.xcassets/LaunchMark.imageset/LaunchMark.svg ios/Pillar/Assets.xcassets/Background.colorset/Contents.json; do
+  change "$f" >/dev/null
+  everything "a change to $f" "$f changed"
+done
+change ios/Modules/Sources/Solo/Solo.swift ios/Package.resolved >/dev/null
+everything "a module and the pins together" "ios/Package.resolved changed"
+
+# A rename counts both names: moving a file out of Solo changes Solo.
+git checkout -q -B change "$BASE"
+git mv ios/Modules/Sources/Solo/Solo.swift docs/Solo.swift
+git commit -q -m move
+expect "a file moved out of a module" "SoloTests"
+
+# The graph is the package's: a dependency or a module added to the manifest is followed with no edit to the script.
+git checkout -q -B change "$BASE"
+package Core:regular: CoreTests:test:Core Net:regular:Core NetTests:test:Net UI:regular:Net UITests:test:UI \
+  Solo:regular:Core SoloTests:test:Solo Extra:regular:UI ExtraTests:test:Extra
+git add -A && git commit -q -m "Solo depends on Core, and a new module"
+WIDER=$(git rev-parse HEAD)
+echo two >>ios/Modules/Sources/Core/Core.swift
+git commit -q -am core
+expect "a change to Core once Solo depends on it and a new module sits on UI" "CoreTests NetTests UITests SoloTests ExtraTests" "$WIDER"
+git checkout -q -B change "$WIDER"
+echo two >>ios/Modules/Sources/UI/UI.swift
+git commit -q -am ui
+expect "a change to UI, under the new module" "UITests ExtraTests" "$WIDER"
+
+# A package it can't see all of, or can't read.
+git checkout -q -B change "$BASE"
+package --path-dependency "${FOUR[@]}"
+git add -A && git commit -q -m "a local package"
+LOCAL=$(git rev-parse HEAD)
+echo two >>ios/Modules/Sources/Solo/Solo.swift
+git commit -q -am solo
+everything "a package that depends on another by a local path" "the package depends on a package by a local path" "$LOCAL"
+
+git checkout -q -B change "$BASE"
+echo 'not swift' >ios/Modules/Package.swift
+echo 'not json' >standin/description.json
+git commit -q -am "a broken manifest"
+BROKEN=$(git rev-parse HEAD)
+echo two >>ios/Modules/Sources/Solo/Solo.swift
+git commit -q -am solo
+if [ -n "$real_swift" ]; then
+  everything "a manifest that doesn't evaluate" "swift package dump-package failed" "$BROKEN"
+else
+  everything "a description that isn't JSON" "the package's description can't be read" "$BROKEN"
+fi
+
+git checkout -q change
+change ios/Modules/Sources/Solo/Solo.swift >/dev/null
+everything "a base this clone lacks" "the base 0123456789abcdef0123456789abcdef01234567 is not a commit in this clone" \
+  0123456789abcdef0123456789abcdef01234567
+
+status=0
+scripts/ci-modules "$BASE" 2>/dev/null || status=$?
+[ "$status" = 2 ] || fail "one argument exited $status, not 2"
+pass "the wrong arguments exit 2"
+
+# The callers: only scripts/test-ios asks for the narrowed run; scripts/test-mac runs every module's tests.
+grep -qF '"$ROOT/scripts/test-modules" --affected ' "$ROOT/scripts/test-ios" \
+  || fail "scripts/test-ios doesn't run scripts/test-modules --affected"
+grep -F 'scripts/test-modules"' "$ROOT/scripts/test-mac" | grep -qvF -- --affected \
+  || fail "scripts/test-mac runs scripts/test-modules with --affected, or not at all"
+pass "scripts/test-ios runs scripts/test-modules --affected, and scripts/test-mac runs it without"
+
+echo "test-ci-modules: passed"

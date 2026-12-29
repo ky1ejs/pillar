@@ -43,7 +43,7 @@ generate_go() {
 # --check-hashes compares, so CI's test-ios job sees stale code without building the generator. This script is an
 # input too, since it holds the generator's command line: any edit to it needs the Swift code regenerated.
 # shellcheck disable=SC2034
-swift_dir=ios/Pillar/Service/Generated swift_pattern='*'
+swift_dir=ios/Modules/Sources/PillarService/Generated swift_pattern='*'
 swift_hashes=generated.sha256
 swift_tool=ios/Tools/OpenAPIGenerator
 swift_config=api/swift/openapi-generator-config.yaml

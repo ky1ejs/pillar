@@ -1,4 +1,6 @@
+import PillarAvatars
 import PillarStore
+import PillarSync
 import SwiftUI
 import Testing
 import UIKit
@@ -41,7 +43,7 @@ struct AvatarAccessibilityTests {
 
     private func check(_ drawn: Pixels, avatarOf sender: EmailAddress, isAsTallAs text: Pixels, _ name: String) throws {
         Attachment.record(try #require(drawn.image.pngData()), named: "\(name).png")
-        let circle = try #require(drawn.bounds(InitialsAvatar(sender: sender).color), "\(name): no avatar")
+        let circle = try #require(drawn.bounds(DrawnInitials(sender: sender).color), "\(name): no avatar")
         let around = drawn.drawn(in: circle.insetBy(dx: -4, dy: -4), outside: circle)
         let values = """
             \(name): \(drawn.image.size) with the avatar, \(text.image.size) without, circle \(circle), \

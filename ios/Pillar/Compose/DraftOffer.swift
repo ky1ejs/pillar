@@ -1,4 +1,5 @@
 import PillarStore
+import PillarSync
 
 /// The kept-draft dialog's question, asked when New Mail, Reply, Reply All, Forward or a `mailto:` link finds a
 /// draft kept (decision 0062). A reply waits here as its inputs only: no compose sheet is built for it, so nothing
@@ -16,15 +17,15 @@ struct DraftOffer {
     }
 
     /// Continue Draft: the kept draft.
-    func continueDraft(in mail: MailModel) -> ComposeModel {
-        mail.compose(mail.drafts.load(in: mail.store))
+    func continueDraft(with opener: ComposeOpener) -> ComposeModel {
+        opener.compose(opener.drafts.load(in: opener.store))
     }
 
     /// Discard Draft: deletes the kept draft, then opens the reply, the link's mail, or a new mail.
-    func discardDraft(in mail: MailModel) throws -> ComposeModel {
-        if let id = mail.drafts.load(in: mail.store)?.id { try mail.drafts.discard(id: id, in: mail.store) }
-        if let mailto { return mail.compose(mailto) }
-        guard let reply else { return mail.compose(nil) }
-        return mail.reply(reply.kind, to: reply.item)
+    func discardDraft(with opener: ComposeOpener) throws -> ComposeModel {
+        if let id = opener.drafts.load(in: opener.store)?.id { try opener.drafts.discard(id: id, in: opener.store) }
+        if let mailto { return opener.compose(mailto) }
+        guard let reply else { return opener.compose(nil) }
+        return opener.reply(reply.kind, to: reply.item)
     }
 }

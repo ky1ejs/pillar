@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import MailFeature
 import PillarStore
 @testable import PillarSync
 import Testing
@@ -56,7 +57,7 @@ extension MailModelTests {
             store: store, syncer: engine, attachments: FakeAttachmentCache(),
             sender: MailSenders.gmail(client: client, store: store), drafts: .temporary())
 
-        let compose = mail.compose(nil)
+        let compose = ComposeOpener(mail: mail).compose(nil)
         // The sync lists the send-as addresses off its own path; the picker fills in when they land.
         for _ in 0..<100 where compose.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(compose.addresses.map(\.address) == ["sam@example.com", "sam.alias@example.com"])
@@ -154,9 +155,10 @@ extension MailModelTests {
     @Test func draftEditsAndAttachmentCleanupLeaveTheSnapshotUntilDiscardOrSignOut() async throws {
         let store = try ComposeFixture.store()
         let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        let opener = ComposeOpener(mail: mail)
         defer { mail.drafts.delete() }
         let mime = Data("Fixture message".utf8)
-        let old = mail.compose(nil)
+        let old = opener.compose(nil)
         old.to = "ada@example.com"
         #expect(old.attach(Data("Notes".utf8), filename: "notes.txt", mimeType: "text/plain"))
         let attachment = try #require(old.attachments.first)
@@ -164,7 +166,7 @@ extension MailModelTests {
         #expect(try store.insertOutgoingSend(
             draftID: old.id, messageID: "<first@example.com>", threadID: nil, mime: mime, session: session))
 
-        let new = mail.compose(nil)
+        let new = opener.compose(nil)
         new.to = "bruno@example.com"
         new.subject = "Another message"
         #expect(mail.drafts.load()?.id == new.id)
@@ -195,8 +197,9 @@ extension MailModelTests {
         let url = folder.appending(path: "Mail.sqlite")
         let store = try MailStore(url: url)
         let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        let opener = ComposeOpener(mail: mail)
         defer { mail.drafts.delete() }
-        let draft = mail.compose(nil)
+        let draft = opener.compose(nil)
         draft.to = "ada@example.com"
         let attachment = Data("Notes".utf8)
         #expect(draft.attach(attachment, filename: "notes.txt", mimeType: "text/plain"))
@@ -216,7 +219,7 @@ extension MailModelTests {
 
         #expect(throws: DatabaseError.self) {
             if canOfferReplacement {
-                _ = try offer.discardDraft(in: mail)
+                _ = try offer.discardDraft(with: opener)
             } else {
                 try draft.discard()
             }
@@ -228,7 +231,7 @@ extension MailModelTests {
         try await injector.write { try $0.execute(sql: "DROP TRIGGER rejectDiscard") }
 
         if canOfferReplacement {
-            #expect(try offer.discardDraft(in: mail).id != draft.id)
+            #expect(try offer.discardDraft(with: opener).id != draft.id)
         } else {
             try draft.discard()
             #expect(!draft.isEditable)
@@ -263,7 +266,7 @@ extension MailModelTests {
         let mail = MailModel(store: reopened, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
                              sender: MailSenders.gmail(client: client, store: reopened), drafts: fixture.drafts)
         #expect(mail.drafts.load(in: reopened)?.unconfirmed == false)
-        let compose = DraftOffer(reply: nil).continueDraft(in: mail)
+        let compose = DraftOffer(reply: nil).continueDraft(with: ComposeOpener(mail: mail))
         #expect(compose.id == draft.id && compose.status == .editing && compose.canSend)
         if clearDraft {
             compose.to = ""
@@ -371,7 +374,7 @@ extension MailModelTests {
             draftURL: fixture.folder.appending(path: "Draft.json"))
         #expect(mail.store.isUnavailableFallback)
         try mail.store.replaceSendAs(ComposeFixture.store().sendableAddresses())
-        let compose = mail.compose(nil)
+        let compose = ComposeOpener(mail: mail).compose(nil)
         compose.to = "ada@example.com"
         compose.subject = "Spring fair"
         #expect(compose.canSend)
@@ -418,7 +421,7 @@ extension MailModelTests {
         let reopened = try MailStore(url: fixture.url)
         let mail = MailModel(store: reopened, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
                              sender: MailSenders.gmail(client: client, store: reopened), drafts: fixture.drafts)
-        let retry = DraftOffer(reply: nil).continueDraft(in: mail)
+        let retry = DraftOffer(reply: nil).continueDraft(with: ComposeOpener(mail: mail))
         #expect(retry.id == compose.id && retry.status == .editing && retry.canSend)
         retry.subject = "Edited after refusal"
         FakeGmailServer.serve(.fixture)
@@ -452,7 +455,7 @@ extension MailModelTests {
 
     /// The stored message `id` of thread `threadID`, as the thread view has it.
     private func message(_ id: String, in threadID: String, of mail: MailModel) throws -> ThreadMessage {
-        let thread = ThreadModel(threadID: threadID, store: mail.store, attachments: mail.attachments)
+        let thread = mail.thread(for: ThreadRoute(threadID: threadID))
         return try #require(thread.messages.first { $0.id == id })
     }
 
@@ -461,7 +464,7 @@ extension MailModelTests {
     /// row (FR-20).
     @Test func fr24AReplyReachesTheFakeGmailFromTheAliasInItsThread() async throws {
         let mail = try await syncedMail()
-        let reply = mail.reply(.reply, to: try message("m-alias-1", in: "t-alias", of: mail))
+        let reply = ComposeOpener(mail: mail).reply(.reply, to: try message("m-alias-1", in: "t-alias", of: mail))
         #expect(reply.from == "sam.alias@example.com")
         #expect(reply.to == "ada@example.com")
         reply.body = "Sending it tonight." + reply.body
@@ -481,7 +484,7 @@ extension MailModelTests {
         #expect(parsed.body.contains("Ada Fernsby <ada@example.com> wrote:\r\n> Could you send me the stall list"))
 
         try await mail.syncer.sync()
-        let thread = ThreadModel(threadID: "t-alias", store: mail.store, attachments: mail.attachments)
+        let thread = mail.thread(for: ThreadRoute(threadID: "t-alias"))
         #expect(thread.messages.map(\.id) == ["m-alias-1", "m-sent-1"])
         for _ in 0..<50 where mail.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(mail.threads.map(\.id).sorted() == ["t-alias", "t-garden", "t-lunch", "t-news", "t-receipt"],
@@ -492,7 +495,7 @@ extension MailModelTests {
     /// original's headers and text in its body.
     @Test func fr24AForwardReachesTheFakeGmailAsANewThread() async throws {
         let mail = try await syncedMail()
-        let forward = mail.reply(.forward, to: try message("m-lunch-1", in: "t-lunch", of: mail))
+        let forward = ComposeOpener(mail: mail).reply(.forward, to: try message("m-lunch-1", in: "t-lunch", of: mail))
         forward.to = "dev@example.com"
         await forward.send()
 
@@ -512,7 +515,7 @@ extension MailModelTests {
 
     @Test func fr24OfflineReplyReplaysInItsOriginalThread() async throws {
         let mail = try await syncedMail(then: .offline)
-        let reply = mail.reply(.replyAll, to: try message("m-alias-1", in: "t-alias", of: mail))
+        let reply = ComposeOpener(mail: mail).reply(.replyAll, to: try message("m-alias-1", in: "t-alias", of: mail))
         #expect(reply.cc == "bruno@example.com")
         reply.body = "Tonight." + reply.body
         await reply.send()
@@ -537,7 +540,7 @@ extension MailModelTests {
 
     @Test func fr24OfflineForwardReplaysAsANewThread() async throws {
         let mail = try await syncedMail(then: .offline)
-        let forward = mail.reply(.forward, to: try message("m-alias-1", in: "t-alias", of: mail))
+        let forward = ComposeOpener(mail: mail).reply(.forward, to: try message("m-alias-1", in: "t-alias", of: mail))
         forward.to = "dev@example.com"
         await forward.send()
         #expect(forward.status == .queued)
@@ -557,7 +560,7 @@ extension MailModelTests {
     /// service with the attachment's bytes, type and filename as attached.
     @Test func fr24ANewMailsAttachmentReachesTheFakeGmailWithItsBytesTypeAndName() async throws {
         let mail = try await syncedMail()
-        let compose = mail.compose(nil)
+        let compose = ComposeOpener(mail: mail).compose(nil)
         compose.to = "ada@example.com"
         compose.subject = "Hall plan"
         compose.body = "The plan for the hall, and the notes."
@@ -594,7 +597,7 @@ extension MailModelTests {
             sender: MailSenders.gmail(client: client, store: store), drafts: .temporary())
         let original = try message("m-receipt-1", in: "t-receipt", of: mail)
 
-        let forward = mail.reply(.forward, to: original)
+        let forward = ComposeOpener(mail: mail).reply(.forward, to: original)
         #expect(forward.attachments.map(\.filename) == ["receipt.txt", "voucher.png"])
         #expect(FakeGmailServer.attachmentRequests.isEmpty, "An attachment was fetched before Send")
         forward.to = "dev@example.com"
@@ -629,7 +632,7 @@ extension MailModelTests {
         let mail = MailModel(
             store: store, syncer: engine, attachments: try AttachmentCaches.live(store: store, client: client, folder: folder),
             sender: MailSenders.gmail(client: client, store: store), drafts: .temporary())
-        let forward = mail.reply(.forward, to: try message("m-receipt-1", in: "t-receipt", of: mail))
+        let forward = ComposeOpener(mail: mail).reply(.forward, to: try message("m-receipt-1", in: "t-receipt", of: mail))
         forward.to = "dev@example.com"
         FakeGmailServer.serve(.offline)
 

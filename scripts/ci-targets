@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Prints the CI targets a run tests, as one TARGET=true or TARGET=false line for each, in the order service, ios,
+# mac.
+# CI's `changes` job writes these lines as its outputs, and every job that builds, tests or checks a target runs only
+# when its line says true (decisions 0038, 0092, 0144).
+#
+#   scripts/ci-targets pull_request HEAD [BEFORE]    HEAD is the merge commit GitHub tests; BEFORE is ignored
+#   scripts/ci-targets push HEAD BEFORE     HEAD is the pushed commit and BEFORE the commit before the push
+#
+# The change is scripts/ci-changed's, from a base to HEAD. On a pull request the base is HEAD's first parent: main as
+# GitHub merged the branch into it, so the change is the pull request's own, and a commit main gained after the branch
+# last merged it is not counted (decision 0144). The base SHA in the pull request's event is not used: it can be older
+# than that parent (pull request #220's run 52155901103). On a push the base is BEFORE.
+#
+# Every target is selected when:
+# - scripts/ci-changed or this script differs between the base and HEAD: a run uses its own copies, so a change to
+#   either can't narrow the run that tests it;
+# - on a pull request, HEAD is not a merge of two commits, or its first parent isn't in this clone;
+# - scripts/ci-changed can't work the change out, which it says on stderr.
+# It fails open to "test everything", never to "test nothing". A HEAD that isn't a commit, an event other than these
+# two, or the wrong arguments exit non-zero and print nothing, so the `changes` job fails and every job runs.
+#
+# Runs under the bash 3.2 that macOS ships.
+set -euo pipefail
+
+TARGETS="service ios mac"
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+usage() {
+  echo "usage: scripts/ci-targets pull_request HEAD [BEFORE] |scripts/ci-targets push HEAD BEFORE" >&2
+  exit 2
+}
+
+[ "$#" -ge 2 ] || usage
+event=$1
+head=$2
+case "$event" in
+  # ci.yml passes the event's `before` on every event. On a pull request it is ignored: empty on most actions, and on
+  # `synchronize` (a push to the branch) the branch's earlier head, which is not the base.
+  pull_request) [ "$#" -le 3 ] || usage ;;
+  push) [ "$#" -eq 3 ] || usage ;;
+  *) usage ;;
+esac
+
+head_commit=$(git rev-parse --verify --quiet "$head^{commit}") || {
+  echo "ci-targets: HEAD $head is not a commit in this clone." >&2
+  exit 1
+}
+
+print() {
+  for t in $TARGETS; do
+    case " $1 " in
+      *" $t "*) echo "$t=true" ;;
+      *) echo "$t=false" ;;
+    esac
+  done
+  exit 0
+}
+everything() {
+  echo "ci-targets: $1, so every target is selected." >&2
+  print "$TARGETS"
+}
+
+if [ "$event" = pull_request ]; then
+  # "<commit> <first parent> <second parent>" for a merge of two. A shallow clone that lacks the parents lists none.
+  read -r _ first second more <<<"$(git rev-list --parents -n 1 "$head_commit")"
+  [ -n "${second:-}" ] && [ -z "${more:-}" ] || everything "$head_commit is not a merge of two commits"
+  base=$(git rev-parse --verify --quiet "$first^{commit}") || everything "the first parent $first is not in this clone"
+  echo "ci-targets: comparing the merge commit $head_commit with its first parent $base." >&2
+else
+  base=$3
+fi
+
+# A base this clone can't read (none, all zeros, a commit it lacks) is left to scripts/ci-changed, which selects every
+# target and says why. A diff that fails counts as a difference.
+if git rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1 &&
+  ! git diff --quiet "$base" "$head_commit" -- scripts/ci-changed scripts/ci-targets 2>/dev/null; then
+  everything "scripts/ci-changed or scripts/ci-targets differs from the base's copy"
+fi
+# If scripts/ci-changed fails, -e ends this script here, non-zero and with nothing printed.
+targets=$("$HERE/ci-changed" "$base" "$head_commit")
+print "$(tr '\n' ' ' <<<"$targets")"

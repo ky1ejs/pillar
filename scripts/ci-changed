@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints the CI targets a change touches, one per line, in the order service, ios. Prints nothing when the change
+# Prints the CI targets a change touches, one per line, in the order service, ios, mac. Prints nothing when the change
 # touches no target, such as a docs-only change. CI's `changes` job runs it once per run, and every job that builds,
 # tests or checks a target runs only when this selects it (decisions 0038, 0092).
 #
@@ -8,9 +8,9 @@
 #                                           label it decides; pr-labels.yml applies them (decisions 0027, 0092)
 #
 # BASE and HEAD are commits (any revision git can resolve) in the git repository of the current directory. The
-# change is every file whose content differs between BASE and HEAD. On a pull request CI passes the PR's base and
-# the merge commit it tests, so the change is the PR's whole diff; on a push to main it passes the commit before
-# the push and the pushed commit.
+# change is every file whose content differs between BASE and HEAD. On a pull request CI passes the merge commit it
+# tests and that commit's first parent, so the change is the PR's whole diff; on a push to main it passes the commit
+# before the push and the pushed commit. scripts/ci-targets picks the base and runs this (decision 0144).
 #
 # When the change can't be worked out, it selects every target and says why on stderr: no BASE, a BASE of all
 # zeros (a new branch), a BASE this clone doesn't have (a shallow clone, or a commit a force-push dropped), or a
@@ -22,11 +22,12 @@
 # Runs under the bash 3.2 that macOS ships.
 set -euo pipefail
 
-TARGETS="service ios"
-LABELS="service ios ci"
+# ios is the iPhone app and mac the Mac app. They share ios/Modules and the project's spec.
+TARGETS="service ios mac"
+LABELS="service ios mac ci"
 
 # The mapping from paths to targets, in one place. A path selects the targets its first matching pattern lists.
-# A file under scripts/ that no pattern names selects both targets (it may be something a target's tests run, and
+# A file under scripts/ that no pattern names selects every target (it may be something a target's tests run, and
 # nobody has said which), so a new script is tested everywhere until it is mapped here. Any other path no pattern
 # matches, such as most of docs/, selects none.
 targets_for() {
@@ -35,42 +36,59 @@ targets_for() {
     # service's generator and the document's Go tests: only scripts/test-service and dead-code-service read them.
     api/go.mod | api/go.sum | api/go/* | api/*_test.go)
       echo "service" ;;
-    # The settings of the app's generator. Its version is pinned in ios/Tools/OpenAPIGenerator.
+    # The settings of the apps' generator. Its version is pinned in ios/Tools/OpenAPIGenerator. The Mac app is selected
+    # though it calls no service yet: its client is the iPhone app's, in ios/Modules (decision 0126).
     api/swift/*)
-      echo "ios" ;;
+      echo "ios mac" ;;
     # The API contract, api/openapi.yaml, and any file in api/ not named above. What generates from the contract,
     # this script, the workflow that runs the targets' jobs, the toolchain. .gitattributes, since it can change how
-    # files in either target are checked out. The dead code check, which checks both targets.
-    api/* | scripts/generate-api | scripts/ci-changed | .github/workflows/ci.yml | .tool-versions | .gitattributes | scripts/dead-code)
+    # files in any target are checked out.
+    api/* | scripts/generate-api | scripts/ci-changed | scripts/ci-targets | .github/workflows/ci.yml | .tool-versions | .gitattributes)
+      echo "service ios mac" ;;
+    # The dead code check. dead-code-ios, which scans both apps, runs when either is selected.
+    scripts/dead-code)
       echo "service ios" ;;
     # The service and its scripts, and docs/service.md, whose rule examples the service's TestDocsExamples reads.
     # scripts/test-dead-code needs Go, so the dead-code-service job is the one that runs it, for the app's half of the
     # check too. image.yml selects nothing: it only publishes from main.
     service/* | docs/service.md | scripts/test-service | scripts/build | scripts/test-dead-code)
       echo "service" ;;
-    # The app, its scripts, its Xcode release, the workflow that chooses where its macOS jobs run (decision 0050) and
-    # scripts/studio-queue, which can send test-ios to GitHub's runner (decision 0142).
+    # The Mac app's own files (decision 0128).
+    ios/PillarMac/* | ios/PillarMacTests/* | ios/Config/PillarMac.xcconfig | scripts/test-mac)
+      echo "mac" ;;
+    # What both apps are built from and tested with: the modules, the project's spec, the build settings in ios/Config
+    # (PillarMac.xcconfig includes Pillar.xcconfig), the packages' pins, the Xcode release, the scripts both test scripts
+    # run, and the workflow that chooses where the macOS jobs run (decision 0050).
+    ios/Modules/* | ios/project.yml | ios/Config/* | ios/Package.resolved | scripts/test-modules | scripts/check-ios-warnings | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml)
+      echo "ios mac" ;;
+    # The iPhone app, its scripts, and the rest of ios/, such as the signing lanes and the dead code check's config.
     # apple-project doesn't use this mapping: it reads every workflow and files anywhere in the repo, so it runs on
-    # every change.
-    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/check-ios-warnings | scripts/generate-ios-project | .xcode-version | .github/workflows/mac-runner.yml | scripts/studio-queue)
+    # every change. scripts/ci-modules is read only by scripts/test-modules --affected, which only scripts/test-ios
+    # passes (decision 0165). scripts/studio-queue can send test-ios, and only test-ios, to GitHub's runner (decision
+    # 0142).
+    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/ci-modules | scripts/studio-queue)
       echo "ios" ;;
     # Scripts that neither target's tests run: scripts/test-scripts runs these (CI's test-scripts job, which
     # starts on every change), the TestFlight upload is its own workflow, and the repo checks are their own jobs.
     # scripts/readme-screenshots runs only by hand (decision 0130).
     # Gemfile and Gemfile.lock pin fastlane's gems, which only the signing lanes and the TestFlight upload use.
     # scripts/ci-tested only decides which macOS jobs a push to main may skip (decision 0107): no pull request's
-    # run reads it, its own test checks it, and a merge that changes it skips none.
-    scripts/ci-tested | scripts/test-ci-tested | scripts/test-studio-queue | scripts/test-scripts | scripts/test-ci-changed | scripts/test-label-pr | scripts/test-testflight | scripts/test-test-ios | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/check-readme-screenshots | scripts/test-check-readme-screenshots | scripts/readme-screenshots | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
+    # run reads it, and its own test checks it; a merge that changes it is judged like any other (decision 0147).
+    # scripts/ci-ui-tests only decides
+    # whether a push to main runs ci.yml's ui-tests job (decision 0144), and its own test checks it.
+    # scripts/testflight-decide only decides whether a run of the TestFlight workflow releases (decision 0146): no
+    # target's tests run it.
+    scripts/ci-tested | scripts/test-ci-tested | scripts/ci-ui-tests | scripts/test-ci-ui-tests | scripts/test-ci-targets | scripts/testflight-decide | scripts/test-testflight-decide | scripts/test-studio-queue | scripts/test-scripts | scripts/test-ci-changed | scripts/test-label-pr | scripts/test-testflight | scripts/test-test-ios | scripts/test-test-mac | scripts/test-test-modules | scripts/test-ci-modules | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/check-readme-screenshots | scripts/test-check-readme-screenshots | scripts/readme-screenshots | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
       echo "" ;;
-    # Every other script: unknown, so both targets.
+    # Every other script: unknown, so every target.
     scripts/*)
-      echo "service ios" ;;
+      echo "service ios mac" ;;
     *)
       echo "" ;;
   esac
 }
 
-# The labels a path gives a pull request: the targets it selects when it is in a platform's or service's folder or in
+# The labels a path gives a pull request: the targets it selects when it is in the apps' or the service's folder or in
 # the contract between them, and ci for .github/. Nothing else carries a label, scripts/ included (decision 0027).
 labels_for() {
   case "$1" in

@@ -22,10 +22,12 @@
 # Runs under the bash 3.2 that macOS ships. Needs gh and jq.
 set -euo pipefail
 
-# test-ios overflows when this many jobs, or more, already wait for the Studio. Over the week to 2026-12-27 the mean
-# Pillar job on the Studio took 10.3 minutes on its two slots, so each job queued ahead adds about 5 minutes of wait.
-# GitHub's runner is estimated at 22 minutes more per job than the Studio, so the overflow wins from 4 queued jobs
-# (about 20 minutes of wait) onward. PILLAR-328 tunes it from measured runs.
+# test-ios overflows when this many jobs, or more, already wait for the Studio (decision 0142 has the sources).
+# Measured: test-ios takes a median 746 s on the Studio (73 jobs, 2026-12-28 and 29) and 2,027 s on GitHub's runner
+# (job 161849149740; 1,973 s cold), so GitHub's runner adds 1,281 s, 21.4 minutes: the break-even wait. The mean Pillar
+# job on the Studio took 11.9 minutes over the week to 2026-12-29, on two slots, so each job queued ahead adds about
+# 5.95 minutes of wait. 21.4 / 5.95 = 3.6: at 3 queued the wait is 17.9 minutes and test-ios stays, at 4 it is 23.8
+# and GitHub's runner is quicker. Work it out again when either job's time changes.
 OVERFLOW_AT=4
 # How many runs of each status to read. More than this many runs queued or in progress at once undercounts, which only
 # keeps test-ios on the Studio.

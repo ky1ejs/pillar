@@ -1,8 +1,6 @@
 import Foundation
-import ImageIO
 import PillarStore
 import PillarSync
-import UniformTypeIdentifiers
 import WebKit
 
 /// Where a mail's web view gets the bytes of its `cid:` images (FR-27): the message's own parts that its HTML
@@ -33,17 +31,8 @@ struct MailImages: Sendable {
         guard let part = InlineImages.part(named: url, in: parts),
               let mimeType = InlineImages.imageMIMEType(of: part) else { throw Failure.noSuchPart }
         let data = try await cache.contents(messageID: messageID, partID: part.partID)
-        guard Self.confirmsType(of: part, mimeType: mimeType, bytes: data) else { throw Failure.invalidImage }
+        guard InlineImages.confirmsType(of: part, mimeType: mimeType, bytes: data) else { throw Failure.invalidImage }
         return (data, mimeType)
-    }
-
-    /// Declared images carry their type in the message. An inferred image type needs matching bytes.
-    static func confirmsType(of part: MessagePart, mimeType: String, bytes: Data?) -> Bool {
-        guard part.mimeType.lowercased() == "application/octet-stream" else { return true }
-        guard let bytes, let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-              let identifier = CGImageSourceGetType(source) as String?
-        else { return false }
-        return UTType(identifier)?.preferredMIMEType == mimeType
     }
 }
 

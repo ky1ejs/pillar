@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Tests scripts/ci-tested on a throwaway git repository, against a stand-in for `gh`: that it names a job only when a
 # run of the merged pull request passed it on the very tree the push has, and names none in every other case (main had
-# moved on, the job didn't pass, a squash merge, a merge that changes the build cache's key or CI itself, GitHub not
-# answering), so that a job is never skipped on a tree it didn't pass on.
+# moved on, the job didn't pass, a squash merge, a merge that changes the build cache's key, GitHub not answering), so
+# that a job is never skipped on a tree it didn't pass on. A merge that changes a job's own definition in ci.yml (its
+# steps, its cache, its runner, ci.yml's top-level settings, and for test-ios and test-mac mac-runner.yml), or either of
+# those two passed off the Studio, runs that job. A merge that changes only CI's other files, its other jobs, workflows and scripts, is
+# skipped like any other (decision 0147).
 #
 # Needs bash, git and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
 #
@@ -26,10 +29,76 @@ repo="$tmp/repo"
 git init -q -b main "$repo"
 cd "$repo"
 mkdir -p ios scripts .github/workflows
-for f in README.md ios/App.swift ios/Package.resolved ios/project.yml .xcode-version .github/workflows/ci.yml \
-  .github/workflows/mac-runner.yml scripts/ci-changed scripts/ci-tested; do
+for f in README.md ios/App.swift ios/Package.resolved ios/project.yml .xcode-version \
+  .github/workflows/testflight.yml scripts/ci-changed scripts/ci-targets \
+  scripts/ci-tested scripts/ci-ui-tests; do
   echo one >"$f"
 done
+# mac-runner.yml's line that names the Studio's runner.
+cat >.github/workflows/mac-runner.yml <<'EOF'
+jobs:
+  runner:
+    steps:
+      - env:
+          STUDIO_LABEL: pillar-mac
+          HOSTED_RUNNER: xcode-27
+EOF
+# A ci.yml with the jobs of the real one, in short, and the lines that make test-ios's build cache as it has them.
+cat >.github/workflows/ci.yml <<'EOF'
+name: CI
+on:
+  push:
+    branches: [ main ]
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Work out the targets
+        run: scripts/ci-targets "$GITHUB_EVENT_NAME" "$GITHUB_SHA"
+  test-service:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: scripts/test-service
+  runner:
+    uses: ./.github/workflows/mac-runner.yml
+  test-ios:
+    needs: [ changes, runner ]
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    steps:
+      # The build cache, in ios/build/DerivedData.
+      - name: Restore the build cache
+        id: build-cache
+        if: steps.studio-caches.outputs.found != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-${{ hashFiles('ios/Package.resolved', 'ios/project.yml') }}
+          restore-keys: |
+            test-ios-${{ runner.os }}-xcode-${{ hashFiles('.xcode-version') }}-
+          path: |
+            ios/build/DerivedData
+            !ios/build/DerivedData/Logs
+      - name: Build and test
+        run: scripts/test-ios --no-ui
+  test-mac:
+    needs: [ changes, runner ]
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    steps:
+      - name: Build and test the Mac app
+        run: scripts/test-mac
+  # The dead code check.
+  dead-code-ios:
+    runs-on: xcode-27
+    steps:
+      - name: Check for dead code
+        run: scripts/dead-code ios
+  ui-tests:
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    steps:
+      - name: Run the UI tests
+        run: scripts/test-ios --ui-only
+EOF
 git add -A && git commit -q -m base
 B0=$(git rev-parse HEAD)
 
@@ -39,6 +108,17 @@ commit_on() {
   shift
   for f in "$@"; do echo "$RANDOM$RANDOM" >>"$f"; done
   git add -A && git commit -q -m change
+  git rev-parse HEAD
+}
+# edit_on PARENT FILE FROM TO: a commit on PARENT that replaces the text FROM with TO in FILE, which must hold FROM.
+# Prints it.
+edit_on() {
+  git checkout -q --detach "$1"
+  grep -qF -- "$3" "$2" || fail "edit_on: $2 has no '$3'"
+  awk -v from="$3" -v to="$4" '{ i = index($0, from); if (i) $0 = substr($0, 1, i - 1) to substr($0, i + length(from)); print }' \
+    "$2" >"$2.new"
+  mv "$2.new" "$2"
+  git add -A && git commit -q -m edit
   git rev-parse HEAD
 }
 # merge_into BASE HEAD: a merge commit of HEAD into BASE, as GitHub makes one to test a pull request, and another
@@ -81,12 +161,21 @@ runs() {
   done
   echo "{\"workflow_runs\": [$list]}" >"$FAKE/runs.json"
 }
-# jobs RUN NAME=CONCLUSION...: a run's jobs, as their last attempt ended.
+# jobs RUN NAME=CONCLUSION[@LABEL]...: a run's jobs, as their last attempt ended, and the runner label each ran on:
+# by default pillar-mac, the Studio's, for test-ios and test-mac, and xcode-27 for the rest. LABEL "none" gives no labels.
 jobs() {
-  local run=$1 list="" pair
+  local run=$1 list="" pair name rest conclusion label labels
   shift
   for pair in "$@"; do
-    list="$list${list:+,}{\"name\": \"${pair%%=*}\", \"conclusion\": $([ "${pair#*=}" = null ] && echo null || echo "\"${pair#*=}\"")}"
+    name=${pair%%=*}
+    rest=${pair#*=}
+    conclusion=${rest%%@*}
+    label=xcode-27
+    case "$name" in test-ios | test-mac) label=pillar-mac ;; esac
+    case "$rest" in *@*) label=${rest#*@} ;; esac
+    labels="[\"$label\"]"
+    [ "$label" != none ] || labels="[]"
+    list="$list${list:+,}{\"name\": \"$name\", \"labels\": $labels, \"conclusion\": $([ "$conclusion" = null ] && echo null || echo "\"$conclusion\"")}"
   done
   echo "{\"jobs\": [$list]}" >"$FAKE/jobs-$run.json"
 }
@@ -116,6 +205,16 @@ expect "both jobs passed on this tree" "test-ios dead-code-ios" "$B0" "$MERGED1"
 asked "head_sha=$HEAD1" || fail "it didn't ask for the runs of the pull request's head: $(cat "$CALLS")"
 asked "event=pull_request" || fail "it didn't ask for pull request runs only: $(cat "$CALLS")"
 pass "it asks GitHub for the pull request runs of the merged head commit"
+
+# test-mac is judged on its own, as the other two are (decision 0151).
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=skipped test-mac=success dead-code-ios=success
+expect "test-mac passed, and test-ios wasn't selected" "test-mac dead-code-ios" "$B0" "$MERGED1"
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success test-mac=failure dead-code-ios=success
+expect "test-mac failed in the pull request's run" "test-ios dead-code-ios" "$B0" "$MERGED1"
 
 for state in failure cancelled skipped timed_out null; do
   fresh
@@ -167,19 +266,136 @@ jobs 103 test-ios=success dead-code-ios=success
 jobs 104 test-ios=failure dead-code-ios=success
 expect "the newer of two runs on this tree failed test-ios" "dead-code-ios" "$B0" "$MERGED1"
 
-# --- merges it never skips for -------------------------------------------------------------------------------------
+# --- merges it skips neither job for ------------------------------------------------------------------------------
 
-for path in .xcode-version ios/Package.resolved ios/project.yml .github/workflows/ci.yml .github/workflows/mac-runner.yml \
-  scripts/ci-changed scripts/ci-tested; do
-  head=$(commit_on "$B0" ios/App.swift "$path")
-  tested=$(merge_into "$B0" "$head")
-  merged=$(merge_into "$B0" "$head")
+# expect_merge NAME WANT HEAD: the pull request with head HEAD, tested on B0 and merged into it with both jobs passed,
+# is skipped as WANT says. With WANT empty, nothing is asked of GitHub either: the commit alone decides.
+expect_merge() {
+  local name=$1 want=$2 tested merged
+  tested=$(merge_into "$B0" "$3")
+  merged=$(merge_into "$B0" "$3")
   fresh
   runs "105:$tested"
   jobs 105 test-ios=success dead-code-ios=success
-  expect "a merge that changes $path" "" "$B0" "$merged"
-  [ ! -s "$CALLS" ] || fail "a merge that changes $path still asked GitHub: $(cat "$CALLS")"
+  expect "$name" "$want" "$B0" "$merged"
+  if [ -z "$want" ]; then
+    [ ! -s "$CALLS" ] || fail "$name: it still asked GitHub: $(cat "$CALLS")"
+  fi
+}
+
+# The build cache's key, in its three files: neither job is skipped, and GitHub isn't asked.
+for path in .xcode-version ios/Package.resolved ios/project.yml; do
+  expect_merge "a merge that changes $path" "" "$(commit_on "$B0" ios/App.swift "$path")"
 done
+APP=$(commit_on "$B0" ios/App.swift)
+expect_merge "a merge that removes ci.yml" "" "$(git checkout -q --detach "$APP" && git rm -q .github/workflows/ci.yml &&
+  git commit -q -m remove && git rev-parse HEAD)"
+# ci.yml's settings above its jobs hold for every job.
+expect_merge "a merge that changes ci.yml's top-level permissions" "" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '  contents: read' '  contents: write')"
+
+# --- a merge that changes a job's own definition runs that job ----------------------------------------------------
+
+# test-ios's own lines: its cache key, restore keys, cached paths (in ios/build/ or not), the cache action's pin, when
+# a cache step runs, another step, and a step added that runs on a push only. dead-code-ios is still skipped.
+expect_merge "a merge that changes ci.yml's cache key" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml "hashFiles('.xcode-version') }}-\${{" "hashFiles('.xcode-version') }}-v2-\${{")"
+expect_merge "a merge that changes ci.yml's restore keys" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'restore-keys: |' 'restore-keys: |-')"
+expect_merge "a merge that changes ci.yml's cached paths" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '!ios/build/DerivedData/Logs' '!ios/build/DerivedData/Index.noindex')"
+expect_merge "a merge that adds a cached path outside ios/build/" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '            !ios/build/DerivedData/Logs' \
+    '            !ios/build/DerivedData/Logs\n            ios/Modules/.build')"
+expect_merge "a merge that changes ci.yml's pin of the cache action" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0' 'restore@1111111111111111111111111111111111111111 # v6.2.0')"
+expect_merge "a merge that changes when test-ios's cache step runs" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml "if: steps.studio-caches.outputs.found != 'true'" "if: always()")"
+expect_merge "a merge that changes another step of test-ios" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'run: scripts/test-ios --no-ui' 'run: scripts/test-ios --no-ui --verbose')"
+expect_merge "a merge that adds a step to test-ios with an if on the event" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '      - name: Build and test' \
+    "      - name: Fill the Studio's caches\n        if: github.event_name == 'push'\n        run: scripts/fill-caches\n      - name: Build and test")"
+expect_merge "a merge that makes a step of test-ios read the event" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'run: scripts/test-ios --no-ui' \
+    "run: scripts/test-ios \${{ github.event_name == 'push' && '--all' || '--no-ui' }}")"
+expect_merge "a merge that adds a step to dead-code-ios with an if on the ref" "test-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '      - name: Check for dead code' \
+    "      - name: Main only\n        if: github.ref == 'refs/heads/main'\n        run: scripts/dead-code ios --strict\n      - name: Check for dead code")"
+expect_merge "a merge that changes dead-code-ios's runner" "test-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'runs-on: xcode-27' 'runs-on: macos-latest')"
+# test-mac's own lines, and where it runs, which is where test-ios does.
+expect_mac() {
+  local name=$1 want=$2 tested merged
+  tested=$(merge_into "$B0" "$3")
+  merged=$(merge_into "$B0" "$3")
+  fresh
+  runs "106:$tested"
+  jobs 106 test-ios=success test-mac=success dead-code-ios=success
+  expect "$name" "$want" "$B0" "$merged"
+}
+expect_mac "a merge that changes a step of test-mac" "test-ios dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'run: scripts/test-mac' 'run: scripts/test-mac --verbose')"
+expect_mac "a merge that changes a step of test-ios, with test-mac passed" "test-mac dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'run: scripts/test-ios --no-ui' 'run: scripts/test-ios --no-ui --verbose')"
+expect_mac "a merge that changes mac-runner.yml, with test-mac passed" "dead-code-ios" \
+  "$(commit_on "$B0" .github/workflows/mac-runner.yml)"
+expect_mac "a merge that changes ci.yml's runner job, with test-mac passed" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'uses: ./.github/workflows/mac-runner.yml' 'uses: ./.github/workflows/mac-runner-2.yml')"
+# Layouts job_lines can't split by job: an anchor, which another job's alias would read, and a quoted job key.
+expect_merge "a merge that adds an anchor to ci.yml's changes job" "" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '      - name: Work out the targets' '      - &targets\n        name: Work out the targets')"
+expect_merge "a merge that quotes a job key in ci.yml" "" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '  ui-tests:' '  "ui-tests":')"
+# Where test-ios runs: the runner job and mac-runner.yml. dead-code-ios runs on its own label, and is still skipped.
+expect_merge "a merge that changes ci.yml's runner job" "dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'uses: ./.github/workflows/mac-runner.yml' 'uses: ./.github/workflows/mac-runner-2.yml')"
+expect_merge "a merge that changes mac-runner.yml" "dead-code-ios" "$(commit_on "$B0" .github/workflows/mac-runner.yml)"
+# The files pull request #227 changed (merged as df07318): it added a step to test-ios and changed when its cache steps
+# run, and changed two other workflows and the app's scripts. Its own pull request's last run had tested an older main,
+# so it ran test-ios then; on one tree test-ios runs too, for its own new lines.
+expect_merge "a merge of the files #227 changed, on one tree" "dead-code-ios" \
+  "$(commit_on "$(edit_on "$B0" .github/workflows/ci.yml "if: steps.studio-caches.outputs.found != 'true'" \
+    "if: steps.studio-caches.outputs.found != 'true' && true")" .github/workflows/testflight.yml \
+    .github/workflows/ui-tests.yml scripts/check-ios-launch scripts/test-ios README.md)"
+
+# --- merges of CI's own files elsewhere, skipped like any other ---------------------------------------------------
+
+for path in .github/workflows/testflight.yml scripts/ci-changed scripts/ci-targets scripts/ci-tested scripts/ci-ui-tests; do
+  expect_merge "a merge that changes $path" "test-ios dead-code-ios" "$(commit_on "$B0" "$path")"
+done
+# Other jobs of ci.yml: the changes job's push-only steps run on main whatever these two do.
+expect_merge "a merge that changes only ci.yml's changes job and scripts/ci-targets" "test-ios dead-code-ios" \
+  "$(commit_on "$(edit_on "$B0" .github/workflows/ci.yml 'run: scripts/ci-targets "$GITHUB_EVENT_NAME" "$GITHUB_SHA"' \
+    'run: scripts/ci-targets "$GITHUB_EVENT_NAME" "$GITHUB_SHA" "$BEFORE"')" scripts/ci-targets)"
+expect_merge "a merge that changes another job of ci.yml" "test-ios dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml 'run: scripts/test-service' 'run: scripts/test-service --race')"
+expect_merge "a merge that adds an event if to ci.yml's ui-tests job" "test-ios dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '      - name: Run the UI tests' \
+    "      - name: Run the UI tests\n        if: github.event_name == 'push'")"
+expect_merge "a merge that changes the app, ci.yml's other jobs and every CI script" "test-ios dead-code-ios" \
+  "$(commit_on "$(edit_on "$APP" .github/workflows/ci.yml 'run: scripts/test-service' 'run: scripts/test-service -v')" \
+    scripts/ci-changed scripts/ci-targets scripts/ci-tested scripts/ci-ui-tests)"
+# A comment is no part of a job, even inside it.
+expect_merge "a merge that changes a comment in test-ios naming ios/build/" "test-ios dead-code-ios" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '# The build cache, in ios/build/DerivedData.' '# The cache, in ios/build/.')"
+
+# --- where test-ios ran ---------------------------------------------------------------------------------------------
+
+# A pull request a bot opened runs test-ios on GitHub's runner, and main runs it on the Studio: only dead-code-ios,
+# which runs on xcode-27 for both, is skipped.
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success@xcode-27 dead-code-ios=success
+expect "test-ios passed on GitHub's runner, not the Studio" "dead-code-ios" "$B0" "$MERGED1"
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success@none dead-code-ios=success
+expect "test-ios passed on no runner GitHub names" "dead-code-ios" "$B0" "$MERGED1"
+fresh
+runs "101:$TESTED1"
+jobs 101 test-ios=success test-mac=success@xcode-27 dead-code-ios=success
+expect "test-mac passed on GitHub's runner, not the Studio" "test-ios dead-code-ios" "$B0" "$MERGED1"
 
 # A squash merge is one commit with one parent: nothing says which pull request it was.
 SQUASHED=$(commit_on "$B0" ios/App.swift)

@@ -61,6 +61,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$dd" ] || { echo "no -derivedDataPath" >&2; exit 1; }
+# What Xcode writes at the end of a build that used its compilation cache.
+! tail -1 "$CALLS" | grep -q COMPILATION_CACHE_ENABLE_CACHING=YES || echo "note: 7 hits / 9 cacheable tasks (77%)"
 [ "$(cat "$FAKE/build")" = pass ] || { echo "error: the stand-in build failed"; exit 65; }
 app="$dd/Build/Products/Release-iphonesimulator/Pillar.app"
 rm -rf "$app"
@@ -135,6 +137,9 @@ again() {
 STAMP="$repo/ios/build/LaunchCheck/built-from"
 APP="$repo/ios/build/LaunchCheck/DerivedData/Build/Products/Release-iphonesimulator/Pillar.app"
 
+# This run's own, if CI sets one.
+unset CI_COMPILATION_CACHE
+
 # --- passes ---------------------------------------------------------------------------------------------------
 
 run pass yes stays
@@ -204,6 +209,19 @@ grep -qF 'ok: every framework the app loads is embedded' <<<"$out" || fail "--bu
 grep -q '^simctl ' "$CALLS" && fail "--build used the simulator: $(cat "$CALLS")"
 pass "--build builds the Release configuration and checks its frameworks, without a simulator"
 
+# Xcode's compilation cache, only where CI names a folder for it, with scripts/test-ios's settings (decision 0141).
+grep -q COMPILATION_CACHE "$CALLS" && fail "a build with no CI_COMPILATION_CACHE used one: $(cat "$CALLS")"
+export CI_COMPILATION_CACHE="$tmp/a store"
+run pass yes stays --build
+unset CI_COMPILATION_CACHE
+[ "$status" = 0 ] || fail "--build with a compilation cache exited $status: $out"
+settings="COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH=$tmp/a store COMPILATION_CACHE_LIMIT_SIZE=3G"
+grep '^xcodebuild build ' "$CALLS" | grep -qF "$settings" || fail "--build went without the compilation cache's settings: $(cat "$CALLS")"
+grep -qF 'compilation cache, Release build: 7 hits / 9 cacheable tasks' <<<"$out" || fail "--build didn't log how much the cache answered: $out"
+of() { grep -o '(COMPILATION_CACHE_ENABLE_CACHING=.*)' "$ROOT/scripts/$1"; }
+[ -n "$(of test-ios)" ] && [ "$(of test-ios)" = "$(of check-ios-launch)" ] || fail "scripts/test-ios and scripts/check-ios-launch pass different compilation cache settings"
+pass "the Release build uses the compilation cache CI names, with test-ios's settings, and none without one"
+
 run pass no stays --build
 [ "$status" != 0 ] || fail "--build on a build that loads a framework it doesn't embed passed: $out"
 grep -qF "which the app doesn't embed" <<<"$out" || fail "--build didn't name the framework the app doesn't embed: $out"
@@ -253,6 +271,20 @@ again
 grep -q '^xcodebuild ' "$CALLS" || fail "the launch after a source was added since --build didn't build: $(cat "$CALLS")"
 rm "$repo/ios/Pillar/New.swift"
 pass "a launch after --build builds when a source, ios/project.yml or ios/Package.resolved changed, or a source was added"
+
+# What SwiftPM and Xcode write in the modules' package isn't an input: scripts/test-modules writes there between a
+# --build and its launch. A module's source and the package's manifest are.
+MODULES_BEFORE=$("$repo/scripts/check-ios-launch" --inputs)
+mkdir -p "$repo/ios/Modules/.build" "$repo/ios/Modules/.swiftpm" "$repo/ios/Modules/Sources/PillarStore"
+touch "$repo/ios/Modules/.build/a" "$repo/ios/Modules/.swiftpm/a" "$repo/ios/Modules/Package.resolved"
+[ "$("$repo/scripts/check-ios-launch" --inputs)" = "$MODULES_BEFORE" ] || fail "SwiftPM's own files in ios/Modules changed the inputs' hash"
+for input in ios/Modules/Package.swift ios/Modules/Sources/PillarStore/A.swift; do
+  echo '// new' >"$repo/$input"
+  [ "$("$repo/scripts/check-ios-launch" --inputs)" != "$MODULES_BEFORE" ] || fail "$input isn't in the inputs' hash"
+  rm "$repo/$input"
+done
+rm -rf "$repo/ios/Modules"
+pass "a module's source and the package's manifest are inputs, and what SwiftPM writes beside them isn't"
 
 run pass yes stays --build
 echo "0000" >"$STAMP"

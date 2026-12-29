@@ -1,10 +1,18 @@
 import Bugger
+import MailFeature
+import PillarAuth
+import PillarAuthLive
+#if DEBUG
+import PillarSync
+#endif
+import PillarUI
 import SwiftUI
 
 @main
 struct PillarApp: App {
     @State private var session: AppSession
     @State private var mail: MailModel
+    @State private var composeOpener: ComposeOpener
     // periphery:ignore - nothing reads it: the app holds the monitor so it keeps watching for the network's return.
     @State private var network: NetworkMonitor
     /// Nil when the build has no service to send reports to; reporting is then off.
@@ -58,6 +66,7 @@ struct PillarApp: App {
         _push = State(initialValue: push)
         _session = State(initialValue: session)
         _mail = State(initialValue: mail)
+        _composeOpener = State(initialValue: ComposeOpener(mail: mail))
         _network = State(initialValue: Self.makeNetworkMonitor(session: session, mail: mail, push: push))
         #if DEBUG
         let scenarios = UITestScenarios.listen(arguments: arguments) { arguments in
@@ -77,6 +86,11 @@ struct PillarApp: App {
         #endif
     }
 
+    #if DEBUG
+    /// Launched with `AppEnvironment.darkAppearanceArgument`: the app draws dark whatever the device's appearance.
+    private static let forcesDark = ProcessInfo.processInfo.arguments.contains(AppEnvironment.darkAppearanceArgument)
+    #endif
+
     /// Off under UI tests, which wait for animations to settle and test none of them.
     private var animatesUI: Bool {
         #if DEBUG
@@ -89,11 +103,11 @@ struct PillarApp: App {
     var body: some Scene {
         WindowGroup {
             let auth = session.auth
-            RootView(auth: auth, mail: mail)
+            RootView(auth: auth, mail: mail, composeOpener: composeOpener)
                 .task { await auth.start() }
                 .onOpenURL { url in
                     // A `mailto:` link opens compose; anything else is Google's redirect.
-                    if let link = MailtoLink(url) { mail.open(link) } else { auth.handle(url) }
+                    if let link = MailtoLink(url) { composeOpener.open(link) } else { auth.handle(url) }
                 }
                 // A session in place (sign-in, or a launch that restores one): register for silent pushes.
                 .onChange(of: auth.isSignedIn, initial: true) { _, signedIn in
@@ -102,6 +116,12 @@ struct PillarApp: App {
                 // A new sign-in (a UI test's scenario switch) starts the views afresh, and runs its start().
                 .id(session.generation)
                 .environment(\.pillarAnimates, animatesUI)
+                // Once, at the root: every sheet over the views inherits it. `RootView` stops the app if it is missing.
+                .installsMailRedaction()
+                #if DEBUG
+                // Applies to the window, so sheets over the root draw dark too.
+                .preferredColorScheme(Self.forcesDark ? .dark : nil)
+                #endif
                 // Outside the `id` above, so a report being written survives a UI test's scenario switch. Shake and
                 // screenshot open it behind a "Found a bug?" bar; Settings opens it from a button. The
                 // reporter can add photos, which needs no permission, and dictate, which asks for speech recognition
