@@ -23,11 +23,14 @@ struct SearchResultsViewTests {
     @Test func searchFindsInboxMailAndAllMailAddsArchivedMail() async throws {
         let screen = try await SearchScreen.open()
         defer { screen.close() }
+        // The list itself is a container, not an element, so `shows` can't see it: the lunch row stands for it.
+        #expect(screen.shows(InboxView.ID.row("t-lunch")), "The inbox doesn't show its lunch row")
 
         try await screen.search("tulip")
         try await screen.until("the garden thread is found") { screen.shows(SearchID.row("t-garden")) }
         #expect(screen.label(of: SearchID.row("t-garden"))?.contains("Garden club minutes") == true)
-        try await screen.until("the results replace the inbox list") { !screen.shows(InboxView.ID.list) }
+        // The inbox's lunch row doesn't match "tulip", so only the inbox list shows it.
+        try await screen.until("the results replace the inbox list") { !screen.shows(InboxView.ID.row("t-lunch")) }
         try await screen.open(SearchID.row("t-garden"))
         try await screen.until("the result opens its thread") {
             screen.label(of: ThreadView.ID.body("m-garden-1"))?.contains("the tulip bulbs arrive next week") == true
@@ -59,9 +62,10 @@ struct SearchResultsViewTests {
         #expect(screen.mail.search.allMail == false)
     }
 
-    /// Archive and Trash from the inbox (the row actions a swipe runs): the archived thread is found only with All
-    /// Mail on, and the trashed one nowhere, once Gmail has answered too.
-    @Test func anArchivedThreadIsFoundOnlyInAllMailAndATrashedOneNowhere() async throws {
+    /// A row's VoiceOver actions, Archive and Move to Trash, archive and trash its thread: the archived thread is found
+    /// only with All Mail on, and the trashed one nowhere, once Gmail has answered too. The swipes that do the same are
+    /// a real gesture (decision 0133), so `SearchTests` testRightSwipeArchivesAndLeftSwipeMovesToTrash keeps them.
+    @Test func voiceOversArchiveAndTrashActionsArchiveAndTrashTheThread() async throws {
         let screen = try await SearchScreen.open()
         defer { screen.close() }
         try screen.rowAction("Archive", on: InboxView.ID.row("t-lunch"))
@@ -115,11 +119,14 @@ struct SearchResultsViewTests {
     }
 
     /// Archiving a search result's thread from its thread view closes it onto the inbox search, run again: no results,
-    /// the text kept and All Mail still off.
+    /// the text kept and All Mail still off. The search is minimized, so this test opens it with the toolbar's Search
+    /// button on every device, where the others use the field wherever the system shows one.
     @Test func archivingFromInboxSearchRefreshesItsResults() async throws {
-        let screen = try await SearchScreen.open()
+        let screen = try await SearchScreen.open(minimizedSearch: true)
         defer { screen.close() }
         try await screen.search("tulip")
+        #expect(screen.searchOpenings.count == 1 && screen.searchOpenings.allSatisfy(\.isButton),
+                "The minimized search opened without its button: \(screen.searchOpenings)")
         try await screen.until("the garden thread is found") { screen.shows(SearchID.row("t-garden")) }
         try await screen.open(SearchID.row("t-garden"))
         try await screen.until("the thread offers Archive") { screen.shows("thread-archive") }
@@ -177,9 +184,26 @@ private final class SearchScreen {
     private let setAutomation: @convention(c) (Int32) -> Void
     private let automationWasOn: Int32
 
+    /// How a `search(_:)` reached the field: the field itself, where the system shows it, or the toolbar's Search button
+    /// that stands in for it until it is tapped, pressed by either of the two ways `search(_:)` has.
+    enum SearchOpening: String, CustomStringConvertible {
+        case field
+        case buttonPrimaryAction = "the Search button, by performPrimaryAction()"
+        case buttonActivate = "the Search button, by accessibilityActivate()"
+
+        var isButton: Bool { self != .field }
+        var description: String { rawValue }
+    }
+
+    /// How each `search(_:)` so far reached the field, in order. Each is also printed to the test's output.
+    private(set) var searchOpenings: [SearchOpening] = []
+
     /// The inbox, with the search field ready to type in. `offline`: Gmail's search and fetch fail as with no network.
-    /// It takes the key window's turn (`KeyWindowTurn`), which `close()` gives back.
-    static func open(offline: Bool = false) async throws -> SearchScreen {
+    /// `minimizedSearch`: the search shows as a toolbar button until it is pressed, as the system shows it where there
+    /// is no room for the field (CI's iPhone Duo on iOS 27.1), through SwiftUI's `searchToolbarBehavior(.minimize)` on
+    /// the navigation stack, outside `InboxView`. It takes the key window's turn (`KeyWindowTurn`), which `close()`
+    /// gives back.
+    static func open(offline: Bool = false, minimizedSearch: Bool = false) async throws -> SearchScreen {
         let store = try SearchFixture.store()
         let fetcher = FakeThreadFetch(store: store, offline: offline)
         let mail = MailModel(
@@ -192,7 +216,12 @@ private final class SearchScreen {
         await auth.signIn()
         await KeyWindowTurn.take()
         let screen: SearchScreen
-        do { screen = try SearchScreen(mail: mail, auth: auth, fetcher: fetcher) } catch { KeyWindowTurn.give(); throw error }
+        do {
+            screen = try SearchScreen(mail: mail, auth: auth, fetcher: fetcher, minimizedSearch: minimizedSearch)
+        } catch {
+            KeyWindowTurn.give()
+            throw error
+        }
         var ready = false
         defer { if !ready { screen.close() } }
         try await screen.until("the inbox shows") { screen.shows(InboxView.ID.row("t-garden")) }
@@ -200,7 +229,7 @@ private final class SearchScreen {
         return screen
     }
 
-    private init(mail: MailModel, auth: AuthModel, fetcher: FakeThreadFetch) throws {
+    private init(mail: MailModel, auth: AuthModel, fetcher: FakeThreadFetch, minimizedSearch: Bool) throws {
         self.mail = mail
         self.auth = auth
         self.fetcher = fetcher
@@ -221,6 +250,7 @@ private final class SearchScreen {
         window.rootViewController = UIHostingController(rootView: NavigationStack {
             InboxView(mail: mail, accountID: accountID)
         }
+        .searchToolbarBehavior(minimizedSearch ? .minimize : .automatic)
         .environment(\.threadTriage, triage)
         .installsMailRedaction())
         // Key, so the search field can take the cursor.
@@ -266,19 +296,32 @@ private final class SearchScreen {
     /// Puts the cursor in the search field, as a tap on it does, and types `text` in place of what it held, as the
     /// keyboard does: the field's binding gives it to the search. Where the system shows the search minimized, as a
     /// toolbar button with no field until it is tapped (the deleted UI tests' `openSearch` tapped it the same way; CI's
-    /// iPhone Duo on iOS 27.1 showed no field), the button is pressed first, as a tap does.
+    /// iPhone Duo on iOS 27.1 showed no field), the button is pressed first, as a tap does. The way it took is added to
+    /// `searchOpenings` and printed, which xcodebuild's own log keeps (`ios/build/xcodebuild.log`) and `test-ios`'s
+    /// printed log, xcbeautify's, drops. Which device takes which: an iPhone 18 Pro on iOS 27.0 shows the field, but
+    /// with `open(minimizedSearch: true)`, where its button is a `UIControl`, pressed by `performPrimaryAction()`;
+    /// CI's iPhone Duo on iOS 27.1 shows the button in every test. `archivingFromInboxSearchRefreshesItsResults` takes
+    /// the button on every device. No run seen takes the `accessibilityActivate()` fallback, for a button that isn't a
+    /// `UIControl`: whether the Duo does shows only in its xcodebuild log, which CI doesn't keep.
     func search(_ text: String) async throws {
         try await settle()
         try await until("the search field or its button shows") { searchField != nil || searchButton != nil }
+        let opening: SearchOpening
         if searchField == nil, let button = searchButton {
             if let control = button as? UIControl {
+                opening = .buttonPrimaryAction
                 control.performPrimaryAction()
             } else {
+                opening = .buttonActivate
                 try #require(button.accessibilityActivate(), "The search button didn't activate")
             }
             try await until("the search button opens the field") { searchField != nil }
             try await settle()
+        } else {
+            opening = .field
         }
+        searchOpenings.append(opening)
+        print("SearchResultsViewTests: the search for \"\(text)\" reached the field through \(opening)")
         let field = try #require(searchField, "No search field")
         if !field.isFirstResponder {
             try #require(field.becomeFirstResponder(), "The search field didn't take the cursor")
