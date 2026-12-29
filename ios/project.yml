@@ -86,6 +86,9 @@ targets:
         product: PillarService
       - package: Modules
         product: PillarAuth
+      # The brand and the seam for blacking out mail in bug report screenshots; Bugger's half is in this target.
+      - package: Modules
+        product: PillarUI
       # Google's SDK and the Keychain. Only app targets link it (decision 0126).
       - package: Modules
         product: PillarAuthLive
@@ -188,6 +191,8 @@ targets:
     dependencies:
       - package: Modules
         product: PillarStore
+      - package: Modules
+        product: PillarUI
       # For PillarStore. Embedded here, as in the iPhone app and for the same reason (decision 0140).
       - package: GRDB
         product: GRDB-dynamic

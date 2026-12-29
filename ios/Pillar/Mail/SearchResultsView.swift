@@ -1,5 +1,6 @@
 import MailFeature
 import PillarStore
+import PillarUI
 import SwiftUI
 
 /// Accessibility identifiers for the app-owned search results and controls.

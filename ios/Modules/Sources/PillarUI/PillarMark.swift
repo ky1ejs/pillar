@@ -5,7 +5,7 @@ import SwiftUI
 /// about 0.4 × `height`.
 ///
 /// With Reduce Motion, or with Pillar's animations off (`pillarAnimates`), it stays still.
-struct PillarMark: View {
+public struct PillarMark: View {
     var height: CGFloat
     var posting = false
     /// When the loop started. The splash passes the time `RootView` times its exit by; otherwise the loop starts
@@ -18,7 +18,13 @@ struct PillarMark: View {
 
     private var animates: Bool { posting && pillarAnimates && !reduceMotion }
 
-    var body: some View {
+    public init(height: CGFloat, posting: Bool = false, start: Date? = nil) {
+        self.height = height
+        self.posting = posting
+        self.start = start
+    }
+
+    public var body: some View {
         let width = height * PillarMarkDrawing.aspect
         let loopStart = start ?? postingSince
         Color.clear

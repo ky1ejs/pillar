@@ -14,8 +14,8 @@
 # new dependency needs no edit here. A file outside ios/Modules changes no module, unless it is one of RUN_ALL below.
 #
 # Every test target runs, and the script exits 3 having printed nothing, when:
-# - the change touches a file of RUN_ALL: the manifest, the pins, the Xcode release, or a script that builds or runs
-#   the tests;
+# - the change touches a file of RUN_ALL: the manifest, the pins, the Xcode release, a script that builds or runs
+#   the tests, or a file outside ios/Modules that a test there reads (the app's launch mark and Background colour);
 # - it touches a file under ios/Modules that is in no target's folder, which the script can't place;
 # - the package depends on a package by a local path, whose files it can't see, or names a product of a package it
 #   doesn't declare;
@@ -30,8 +30,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PACKAGE_DIR=ios/Modules
 # What every module's tests build or run from, outside any target's folder, one path a line: the manifest, the pins,
-# the Xcode release, the scripts that choose, build and run the tests or call the one that does, and the workflow and
-# runner choice of the job that runs them.
+# the Xcode release, the scripts that choose, build and run the tests or call the one that does, the workflow and
+# runner choice of the job that runs them, and the files outside the package that SplashLayoutTests reads.
 RUN_ALL="ios/Modules/Package.swift
 ios/Package.resolved
 .xcode-version
@@ -40,7 +40,9 @@ scripts/ci-modules
 scripts/check-ios-warnings
 scripts/test-ios
 .github/workflows/ci.yml
-.github/workflows/mac-runner.yml"
+.github/workflows/mac-runner.yml
+ios/Pillar/Assets.xcassets/LaunchMark.imageset/LaunchMark.svg
+ios/Pillar/Assets.xcassets/Background.colorset/Contents.json"
 
 log() { echo "ci-modules: $*" >&2; }
 everything() {

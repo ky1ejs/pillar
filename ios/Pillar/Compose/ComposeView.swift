@@ -1,5 +1,6 @@
 import PhotosUI
 import PillarStore
+import PillarUI
 import SwiftUI
 import UniformTypeIdentifiers
 

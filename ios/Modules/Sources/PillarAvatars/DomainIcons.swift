@@ -58,11 +58,16 @@ public final class DomainIcons {
     @ObservationIgnored private var inboxWaiting: [InboxCompany] = []
     @ObservationIgnored private var inboxLookups: [String: Task<Void, Never>] = [:]
     /// The hosts being asked, each for every walk that comes to it meanwhile.
-    @ObservationIgnored private var requests: [String: Task<Level, any Error>] = [:]
+    @ObservationIgnored private var requests: [String: Task<Reply<Level>, any Error>] = [:]
     /// The same for the main domains whose home page is being asked.
-    @ObservationIgnored private var pageRequests: [String: Task<Level?, any Error>] = [:]
+    @ObservationIgnored private var pageRequests: [String: Task<Reply<Level>, any Error>] = [:]
     /// The same for the main domains whose logo is being looked up.
-    @ObservationIgnored private var logoRequests: [String: Task<Logo, any Error>] = [:]
+    @ObservationIgnored private var logoRequests: [String: Task<Reply<Logo>, any Error>] = [:]
+    #if DEBUG
+    /// For tests: told as a lookup waits for a request that another made, and awaited before a refusal leaves its request.
+    @ObservationIgnored var onJoin: (() -> Void)?
+    @ObservationIgnored var beforeRefusal: (() async -> Void)?
+    #endif
     /// Icons read from disk already, by the sender's domain and by the host that gave them, and logos likewise.
     @ObservationIgnored private let inMemory = NSCache<NSString, CGImage>()
 
@@ -265,6 +270,21 @@ public final class DomainIcons {
         case unreached
     }
 
+    /// What a request that several lookups may wait for comes to.
+    private enum Reply<Answer: Sendable>: Sendable {
+        /// For each of them.
+        case answer(Answer)
+        /// Nothing was asked, by the claim of the lookup that made the request. Another's may be granted.
+        case refused(Refusal)
+    }
+
+    private enum Refusal {
+        /// The store's `.refused`.
+        case mayNotAsk
+        /// The main domain hasn't answered at the usual paths, so its page isn't asked for.
+        case pathsUnanswered
+    }
+
     /// What the lookup of a main domain's logo got.
     private enum Logo {
         /// A logo, now or from the store.
@@ -370,7 +390,7 @@ public final class DomainIcons {
 
     /// What `host` gives at the usual paths: asks it, unless it has answered or is being asked now.
     private func level(at host: String, for cause: Cause, claimedAt: Date, generation: Int) async throws -> Level {
-        try await once(host, in: \.requests) { [self] in
+        let reply = try await once(host, in: \.requests) { [self] in
             try await answer(
                 of: host, to: claim(host, for: cause, at: claimedAt), claimedAt: claimedAt, generation: generation
             ) {
@@ -378,6 +398,10 @@ public final class DomainIcons {
             } record: {
                 try store.recordIconAnswer($0, host: host, claimedAt: claimedAt)
             }
+        }
+        return switch reply {
+        case .answer(let level): level
+        case .refused: .unreached
         }
     }
 
@@ -397,8 +421,9 @@ public final class DomainIcons {
     private func homePage(
         of mainDomain: String, hasAnswered: Bool, for cause: Cause, claimedAt: Date, generation: Int
     ) async throws -> Level? {
-        try await once(mainDomain, in: \.pageRequests) { [self] in
-            guard let claim = try claimHomePage(of: mainDomain, for: cause, at: claimedAt) else { return nil }
+        let reply = try await once(mainDomain, in: \.pageRequests) { [self] in
+            guard let claim = try claimHomePage(of: mainDomain, for: cause, at: claimedAt)
+            else { return .refused(.pathsUnanswered) }
             return try await answer(of: mainDomain, to: claim, claimedAt: claimedAt, generation: generation) {
                 do {
                     return try await fetcher.iconNamedByHomePage(of: mainDomain, hasAnswered: hasAnswered) {
@@ -415,20 +440,43 @@ public final class DomainIcons {
                 try store.recordHomePageAnswer($0, mainDomain: mainDomain, claimedAt: claimedAt)
             }
         }
+        return switch reply {
+        case .answer(let level): level
+        case .refused(.mayNotAsk): .unreached
+        case .refused(.pathsUnanswered): nil
+        }
     }
 
-    /// What `ask` gives for `host`, or what the same request gives if one is under way.
+    /// What `ask` gives for `host`, or the answer of the same request if one is under way. A refusal is always the caller's
+    /// own: after another's, it asks for itself.
     private func once<Answer: Sendable>(
-        _ host: String, in requests: ReferenceWritableKeyPath<DomainIcons, [String: Task<Answer, any Error>]>,
-        _ ask: @escaping @Sendable () async throws -> Answer
-    ) async throws -> Answer {
-        if let request = self[keyPath: requests][host] { return try await request.value }
+        _ host: String,
+        in requests: ReferenceWritableKeyPath<DomainIcons, [String: Task<Reply<Answer>, any Error>]>,
+        _ ask: @escaping @Sendable () async throws -> Reply<Answer>
+    ) async throws -> Reply<Answer> {
+        /// Gives the request's place up, unless it is a later request's by now, as after a sign-out.
+        func end(_ request: Task<Reply<Answer>, any Error>) {
+            if self[keyPath: requests][host] == request { self[keyPath: requests][host] = nil }
+        }
+        while let request = self[keyPath: requests][host] {
+            #if DEBUG
+            onJoin?()
+            #endif
+            if case .answer(let answer) = try await request.value { return .answer(answer) }
+            // Its maker may not have come back to do so.
+            end(request)
+        }
         // Sign-out may have come since the caller last looked, and it can't cancel a request that is made after it.
         try Task.checkCancellation()
-        let request = Task { try await ask() }
+        let request = Task {
+            let reply = try await ask()
+            #if DEBUG
+            if case .refused = reply { await beforeRefusal?() }
+            #endif
+            return reply
+        }
         self[keyPath: requests][host] = request
-        // After a sign-out the place may be a later request's.
-        defer { if self[keyPath: requests][host] == request { self[keyPath: requests][host] = nil } }
+        defer { end(request) }
         return try await request.value
     }
 
@@ -437,11 +485,11 @@ public final class DomainIcons {
     nonisolated private func answer(
         of host: String, to claim: IconHostClaim, claimedAt: Date, generation: Int,
         fetch: () async throws -> Data?, record: (DomainIconResult) throws -> Void
-    ) async throws -> Level {
+    ) async throws -> Reply<Level> {
         switch claim {
-        case .answered(let result): return .answered(result, isNew: false)
-        case .notFound: return .notFound(claimedAt: nil)
-        case .refused: return .unreached
+        case .answered(let result): return .answer(.answered(result, isNew: false))
+        case .notFound: return .answer(.notFound(claimedAt: nil))
+        case .refused: return .refused(.mayNotAsk)
         case .claimed: break
         }
         let icon: Data?
@@ -449,13 +497,13 @@ public final class DomainIcons {
             icon = try await fetch()
         } catch DomainIconFetcher.NoAnswer.notFound {
             try record(.notFound)
-            return .notFound(claimedAt: claimedAt)
+            return .answer(.notFound(claimedAt: claimedAt))
         } catch DomainIconFetcher.NoAnswer.offline {
             throw DomainIconFetcher.NoAnswer.offline
         } catch {
             try Task.checkCancellation()
             log(error)
-            return .unreached
+            return .answer(.unreached)
         }
         if let icon {
             try await cache.store(icon, mimeType: "image/png", at: Self.fileURL(host), generation: generation)
@@ -463,14 +511,18 @@ public final class DomainIcons {
         guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
         let result = icon == nil ? DomainIconResult.noIcon : .icon
         try record(result)
-        return .answered(result, isNew: true)
+        return .answer(.answered(result, isNew: true))
     }
 
     /// The logo of `mainDomain`: looks it up, unless that is settled or it is being looked up now.
     private func logo(of mainDomain: String, for cause: Cause, at date: Date, generation: Int) async throws -> Logo {
         guard let logoRecords else { return .none }
-        return try await once(mainDomain, in: \.logoRequests) { [self] in
+        let reply = try await once(mainDomain, in: \.logoRequests) { [self] in
             try await lookUpLogo(of: mainDomain, in: logoRecords, for: cause, at: date, generation: generation)
+        }
+        return switch reply {
+        case .answer(let logo): logo
+        case .refused: .unknown
         }
     }
 
@@ -478,10 +530,10 @@ public final class DomainIcons {
     /// can't be reached keeps nothing, and doesn't hold up the icon. Throws when the walk should end.
     nonisolated private func lookUpLogo(
         of mainDomain: String, in records: any CompanyLogoRecords, for cause: Cause, at date: Date, generation: Int
-    ) async throws -> Logo {
+    ) async throws -> Reply<Logo> {
         switch try claimLogo(of: mainDomain, for: cause, at: date) {
-        case .answered(let hasLogo): return hasLogo ? .kept : .none
-        case .refused: return .unknown
+        case .answered(let hasLogo): return .answer(hasLogo ? .kept : .none)
+        case .refused: return .refused(.mayNotAsk)
         case .claimed: break
         }
         var logo: Data?
@@ -494,7 +546,7 @@ public final class DomainIcons {
                 guard await isOnline() else { throw DomainIconFetcher.NoAnswer.offline }
                 guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
                 try store.recordNoLogoRecord(mainDomain: mainDomain, claimedAt: date)
-                return .noRecord(claimedAt: date)
+                return .answer(.noRecord(claimedAt: date))
             }
             if let url {
                 try Task.checkCancellation()
@@ -507,14 +559,14 @@ public final class DomainIcons {
             log(error)
             // The mail that led here may no longer ask, which says nothing of the logo.
             if !(error is CancellationError) { try store.recordNoLogoAnswer(mainDomain: mainDomain, claimedAt: date) }
-            return .unknown
+            return .answer(.unknown)
         }
         if let logo {
             try await cache.store(logo, mimeType: "image/png", at: Self.logoFileURL(mainDomain), generation: generation)
         }
         guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
         try store.recordLogoAnswer(hasLogo: logo != nil, mainDomain: mainDomain, claimedAt: date)
-        return logo == nil ? .none : .found
+        return .answer(logo == nil ? .none : .found)
     }
 
     /// Leaves the domain out of the log: it says who writes to the user.
