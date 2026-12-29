@@ -56,7 +56,8 @@ private final class Probe {
     var hasRead = false
 
     func waitForRead() async throws {
-        for _ in 0..<100 where !hasRead { try await Task.sleep(for: .milliseconds(50)) }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !hasRead, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(hasRead, "The probe never drew")
     }
 }

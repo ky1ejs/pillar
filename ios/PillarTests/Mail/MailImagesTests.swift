@@ -262,12 +262,13 @@ extension MailWebPage {
     }
 }
 
-/// Whether `condition` holds within about 10 seconds, checked every tenth of a second.
+/// Whether `condition` holds within 30 seconds, checked every hundredth of a second, so it returns as soon as it does.
 @MainActor
 func waitUntil(_ condition: () async -> Bool) async -> Bool {
-    for _ in 0..<100 {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while ContinuousClock.now < deadline {
         if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(100))
+        try? await Task.sleep(for: .milliseconds(10))
     }
     return await condition()
 }

@@ -75,7 +75,8 @@ struct AvatarScrollTests {
         let list = try #require(Self.scrollView(in: host.window), "The inbox has no list")
 
         // The list only estimates its height until its rows have been laid out, so the end moves on the way down.
-        for _ in 0..<2_000 where !contacts.lookups.all.contains(Self.address(499)) {
+        let deadline = ContinuousClock.now + .seconds(60)
+        while !contacts.lookups.all.contains(Self.address(499)), ContinuousClock.now < deadline {
             let end = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
             list.contentOffset.y = min(end, list.contentOffset.y + list.bounds.height / 2)
             list.layoutIfNeeded()
@@ -137,7 +138,8 @@ struct AvatarScrollTests {
         host.window.layoutIfNeeded()
         let list = try #require(Self.scrollView(in: host.window), "The inbox has no list")
         let last = "news@mail.firm59.example"
-        for _ in 0..<1_000 where !contacts.lookups.all.contains(last) {
+        let deadline = ContinuousClock.now + .seconds(60)
+        while !contacts.lookups.all.contains(last), ContinuousClock.now < deadline {
             let end = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
             list.contentOffset.y = min(end, list.contentOffset.y + list.bounds.height / 2)
             list.layoutIfNeeded()

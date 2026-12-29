@@ -362,7 +362,8 @@ final class AvatarSourcesTests {
         // Holds the main thread until the files are gone, so that the rest of the sign-out comes before the looks.
         let signOut = isPhoto ? nil : Task { try await icons.removeAll() }
         await Task.yield()
-        for _ in 0..<5_000 where !isPhoto && FileManager.default.fileExists(atPath: folder.path) { usleep(1_000) }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !isPhoto, FileManager.default.fileExists(atPath: folder.path), ContinuousClock.now < deadline { usleep(1_000) }
         let screen = try Screen(avatars, colors: ["picture": color])
         defer { screen.close() }
         #expect(try screen.draw().count(color) > Grid.count * 1_100, "Not drawn from memory")
@@ -740,7 +741,7 @@ private final class Screen {
         while true {
             let pixels = try draw()
             if accept(pixels) { return pixels }
-            try await pause(.milliseconds(100), waitingFor: what, last: pixels)
+            try await pause(.milliseconds(20), waitingFor: what, last: pixels)
         }
     }
 

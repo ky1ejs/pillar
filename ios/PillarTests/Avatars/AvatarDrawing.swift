@@ -61,7 +61,7 @@ func avatarOnScreen(
     while ContinuousClock.now < deadline {
         let pixels = try draw()
         if accept(pixels) { return pixels }
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(20))
     }
     return try draw()
 }

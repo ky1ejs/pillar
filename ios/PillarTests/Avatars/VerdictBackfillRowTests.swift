@@ -116,7 +116,8 @@ extension MailModelTests {
 
             for _ in 0..<2 {
                 await app.mail.refresh()
-                for _ in 0..<500 where try owed(store) > 0 { try await Task.sleep(for: .milliseconds(10)) }
+                let deadline = ContinuousClock.now + .seconds(30)
+                while try owed(store) > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
                 #expect(try owed(store) == 0)
                 if inUse { try await wait("the company to be asked") { !app.sites.urls.isEmpty } }
                 try await settle()

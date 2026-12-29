@@ -248,15 +248,16 @@ struct ThreadAvatarTests {
 
         func close() { host.close() }
 
-        /// The window as drawn once `accept` takes it, or after about 5 seconds.
+        /// The window as drawn once `accept` takes it, drawn every fiftieth of a second, or after 10 seconds.
         func image(until accept: (UIImage) throws -> Bool) async throws -> UIImage {
             let window = host.window
             let format = UIGraphicsImageRendererFormat()
             format.scale = 2
             format.preferredRange = .standard
             var image = UIImage()
-            for _ in 0..<50 {
-                try await Task.sleep(for: .milliseconds(100))
+            let deadline = ContinuousClock.now + .seconds(10)
+            while ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
                 image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
                     window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
                 }

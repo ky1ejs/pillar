@@ -265,7 +265,7 @@ struct ContactPhotosTests {
             let pixels = try draw(window)
             if accept(pixels) { return pixels }
             do {
-                try await Task.sleep(for: .milliseconds(100))
+                try await Task.sleep(for: .milliseconds(20))
             } catch {
                 Issue.record("Never drawn: \(what)")
                 throw error

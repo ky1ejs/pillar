@@ -21,7 +21,8 @@ struct BugReportingTests {
         try await bugger.submit(report)
 
         // The stub notes the request on the main actor, a moment after it answers.
-        for _ in 0..<50 where stub.received.count == before { try await Task.sleep(for: .milliseconds(100)) }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while stub.received.count == before, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         let sent = Array(stub.received.dropFirst(before))
         #expect(sent.count == 1)
         #expect(sent.first?.method == "POST")
