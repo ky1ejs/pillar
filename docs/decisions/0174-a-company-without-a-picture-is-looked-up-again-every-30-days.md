@@ -21,9 +21,9 @@ A main domain's lookups for mail in the inbox come in rounds, until there is a p
 - **The first round** is 0157's: up to three lookups, on three days, each a day after the last at the earliest. The first asks for everything. The others ask only for what has no answer yet. Most companies answer at once, so theirs is one lookup.
 - **Each later round is one lookup, on one day,** 30 days after the last one. It asks for everything again: the logo's record, its file, both icon paths, the home page and the icon that names. As in any lookup, the first picture ends it. Whatever fails in it waits for the next round.
 - **So a company without a picture is asked on one day in 30,** 12 or 13 a year, once its first round is over. One that never answers is asked on days 0, 1 and 2, then 32, 62 and 92. Opens come on top.
-- **A picture ends it.** A company with a logo or an icon isn't asked again for the inbox, also where the logo's lookup failed on the day the icon came. Only an open asks for that logo then, as before. The one exception is a first question, not a second: an icon kept by a version that didn't look for logos yet still has its logo asked for once.
+- **A picture ends it.** A company with a logo or an icon isn't asked again for the inbox, also where the logo's lookup failed on the day the icon came. Only an open asks for that logo then, at most once a day until there is an answer, also where "none" was kept before. The one exception is a first question, not a second: an icon kept by a version that didn't look for logos yet still has its logo asked for once.
 - **Offline is no lookup.** The round waits for a connection.
-- **An open is apart.** It asks what it did before, starts no round, and neither uses one up nor puts one off. It goes by the kept answers, however old.
+- **An open is apart.** It asks what it did before, starts no round, and neither uses one up nor puts one off. It goes by the kept answers, however old, but for a logo whose newest lookup got no answer: it asks for that again.
 
 | What the phone knows of the main domain | Before this | Now, for mail in the inbox |
 |---|---|---|
@@ -35,7 +35,7 @@ A main domain's lookups for mail in the inbox come in rounds, until there is a p
 | Asked by opens only, all answered with none | Never asked again | **The first round, 30 days after the open** |
 | A host below the main domain, in any state | Asked only after an open, and once if it answers | The same |
 
-**One place decides.** `MailStore.dueInboxLookup` says whether a lookup is due and how old a "none" must be for it to ask again. The list of companies to ask and the claim of each lookup both go by it. The time and the number of the lookups for the inbox are in `inboxLookup`, which has the columns it had, and which no open writes. So one question that never gets an answer, asked again at each open, holds nothing else up.
+**One place decides.** `MailStore.dueInboxLookup` says whether a lookup is due and how old a "none" must be for it to ask again. The list of companies to ask and the claim of each lookup both go by it. The time and the number of the lookups for the inbox are in `inboxLookup`, which has the columns it had, and which no open writes. `companyLogo.askedAgainAt` has when a logo kept as "none" was last asked for without an answer, by either. So one question that never gets an answer, asked again at each open, holds nothing else up.
 
 **What the three count.** As in 0157, all of the first round's lookups count towards the three, also one that the site answered in part. That can no longer cost a company more than the rest of its first round, since the next round comes whatever the count is.
 
@@ -67,7 +67,7 @@ A company without a picture sees the requests of 0157 and 0161 on one day in 30,
 
 - A company that publishes its first picture shows initials for up to 30 days, and longer if its mail isn't in the inbox.
 - A later round that fails, because the site is down that day or the app is left or loses its connection during the lookup, is over. The next is 30 days later.
-- A company whose logo couldn't be reached on the day its icon came shows the icon until its mail is opened on a day the logo can be reached, or until sign-out.
+- **A company can keep its website icon though it publishes a logo,** if the logo couldn't be looked up on the day the icon came. The icon stays until one of the company's mails is opened, a day or more later, when the logo can be reached. If none is, it stays until sign-out.
 - A company with an icon that publishes its first logo later keeps the icon until sign-out.
 - A picture that the site changes or removes stays as it was, as before.
 - An open asks once a day for what is still unanswered, as before, so a company with a lasting fault also hears from the phone on days its mail is opened. What an open asked for within the last day, a round leaves out.

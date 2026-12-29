@@ -506,6 +506,8 @@ enum Schema {
             // starts afresh now, whatever was asked of it and when: no lookup is noted, and what it answered is old. Only main
             // domains are in `inboxLookup` and `companyLogo`. `iconHost` and `homePage` also hold hosts below one, whose rows
             // stay as they are.
+            // `askedAgainAt` has when the logo of one kept as having none was last asked for, while that has no answer.
+            try db.alter(table: Table.companyLogo) { $0.add(column: "askedAgainAt", .integer) }
             try db.execute(sql: """
                 CREATE TEMP TABLE withoutPicture AS
                   SELECT domain FROM (SELECT domain FROM inboxLookup UNION SELECT domain FROM companyLogo)

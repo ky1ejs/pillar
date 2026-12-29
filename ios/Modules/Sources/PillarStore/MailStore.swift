@@ -1112,7 +1112,7 @@ public final class MailStore: Sendable {
         _ db: Database, of mainDomain: String, forLogos: Bool, at date: Date
     ) throws -> DueInboxLookup? {
         let state = try db.cachedStatement(sql: """
-            SELECT inbox.askedAt AS lookedUpAt, inbox.tries, logo.askedAt AS logoAskedAt, logo.hasLogo,
+            SELECT inbox.askedAt AS lookedUpAt, inbox.tries, logo.askedAt AS logoAskedAt, logo.hasLogo, logo.askedAgainAt,
               icon.askedAt AS iconAskedAt, icon.result AS icon, page.askedAt AS pageAskedAt, page.result AS page
             FROM (SELECT ? AS domain) main
             LEFT JOIN \(Schema.Table.inboxLookup) inbox ON inbox.domain = main.domain
@@ -1140,7 +1140,8 @@ public final class MailStore: Sendable {
         func isToAsk(_ askedAt: Int64?, isAnswered: Bool) -> Bool {
             askedAt.map { $0 <= (isAnswered ? old : dayBefore).millisecondsSince1970 } ?? true
         }
-        guard forLogos && isToAsk(logoAskedAt, isAnswered: hasLogo != nil)
+        let logoAskedAgainAt: Int64? = row["askedAgainAt"]
+        guard forLogos && isToAsk(logoAskedAgainAt ?? logoAskedAt, isAnswered: hasLogo != nil && logoAskedAgainAt == nil)
                 || icon != .icon && isToAsk(row["iconAskedAt"], isAnswered: icon == .noIcon)
                 // With no icon at the usual paths, its home page is the last to ask (decision 0161).
                 || icon == .noIcon && isToAsk(row["pageAskedAt"], isAnswered: page == .noIcon)
@@ -1475,8 +1476,8 @@ public final class MailStore: Sendable {
 
     /// Whether `mainDomain` may be asked at `date` for the logo it publishes, for mail from the opened `domain` at or
     /// below it (decision 0135). If so, notes it, so nothing else asks too, and nothing does within a day of a request
-    /// that got no answer. Refused in the memory store that stands in for one that couldn't be opened, as in
-    /// `claimIconRequest`.
+    /// that got no answer, also where "none" is kept from before it (decision 0174). Refused in the memory store that stands
+    /// in for one that couldn't be opened, as in `claimIconRequest`.
     public func claimLogo(mainDomain: String, forMailFrom domain: String, at date: Date) throws -> LogoClaim {
         try claimLogo(
             mainDomain, at: date, askingAgainUpTo: nil,
@@ -1500,16 +1501,20 @@ public final class MailStore: Sendable {
         guard !isUnavailableFallback else { return .refused }
         return try writer.write { db in
             let asked = try Row.fetchOne(
-                db, sql: "SELECT askedAt, hasLogo FROM \(Schema.Table.companyLogo) WHERE domain = ?",
+                db, sql: "SELECT askedAt, hasLogo, askedAgainAt FROM \(Schema.Table.companyLogo) WHERE domain = ?",
                 arguments: [mainDomain])
+            let dayBefore = date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970
             if let asked {
                 let askedAt: Int64 = asked["askedAt"]
                 if let hasLogo = asked["hasLogo"] as Bool? {
-                    guard !hasLogo, let time, askedAt <= time.millisecondsSince1970 else { return .answered(hasLogo: hasLogo) }
-                    return try Self.mayAsk(db, reason, arguments)
-                        ? .claimedAgain(noneFrom: Date(millisecondsSince1970: askedAt)) : .refused
+                    let isDue = (asked["askedAgainAt"] as Int64?).map { $0 <= dayBefore }
+                        ?? time.map { askedAt <= $0.millisecondsSince1970 } ?? false
+                    guard !hasLogo, isDue else { return .answered(hasLogo: hasLogo) }
+                    try db.execute(
+                        sql: "UPDATE \(Schema.Table.companyLogo) SET askedAgainAt = ? WHERE domain = ? AND EXISTS (\(reason))",
+                        arguments: [date.millisecondsSince1970, mainDomain] + arguments)
+                    return db.changesCount == 1 ? .claimedAgain(noneFrom: Date(millisecondsSince1970: askedAt)) : .refused
                 }
-                let dayBefore = date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970
                 if askedAt > dayBefore { return .refused }
             }
             try db.execute(sql: """
@@ -1525,7 +1530,8 @@ public final class MailStore: Sendable {
     public func recordLogoAnswer(hasLogo: Bool, mainDomain: String, claimedAt: Date, noneFrom: Date? = nil) throws {
         try writer.write { db in
             try db.execute(sql: """
-                UPDATE \(Schema.Table.companyLogo) SET hasLogo = ?, askedAt = ? WHERE domain = ? AND askedAt = ?
+                UPDATE \(Schema.Table.companyLogo) SET hasLogo = ?, askedAt = ?, askedAgainAt = NULL
+                WHERE domain = ? AND askedAt = ?
                 """, arguments: [
                     hasLogo, claimedAt.millisecondsSince1970, mainDomain, (noneFrom ?? claimedAt).millisecondsSince1970,
                 ])
@@ -1544,9 +1550,12 @@ public final class MailStore: Sendable {
         try writer.write { db in
             try db.execute(sql: """
                 UPDATE \(Schema.Table.companyLogo) SET daysWithoutRecord = daysWithoutRecord + 1,
-                  hasLogo = CASE WHEN daysWithoutRecord + 1 >= ? THEN 0 END
-                WHERE domain = ? AND askedAt = ? AND hasLogo IS NULL
-                """, arguments: [Self.failedDaysLimit, mainDomain, claimedAt.millisecondsSince1970])
+                  hasLogo = CASE WHEN daysWithoutRecord + 1 >= :days THEN 0 ELSE hasLogo END,
+                  askedAgainAt = CASE WHEN daysWithoutRecord + 1 < :days THEN askedAgainAt END
+                WHERE domain = :domain AND CASE WHEN hasLogo IS NULL THEN askedAt ELSE askedAgainAt END = :claimedAt
+                """, arguments: [
+                    "days": Self.failedDaysLimit, "domain": mainDomain, "claimedAt": claimedAt.millisecondsSince1970,
+                ])
         }
     }
 

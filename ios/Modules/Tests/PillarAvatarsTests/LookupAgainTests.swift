@@ -340,6 +340,40 @@ struct LookupAgainTests {
         #expect(await fixture.icons.icon(for: "news.shop.example") != nil)
     }
 
+    /// The same, with mail opened on each day after. An open asks for the logo, though "none" was kept before, once a day until
+    /// there is an answer. The logo is there after `days` days, and then nothing is asked in 60 more daily opens.
+    @Test(arguments: [(record, 1), (logo, 1), (record, 31), (logo, 31)], [false, true])
+    func anOpenAsksForALogoThatFailedBesideAnIcon(failure: (step: String, days: Int), isTheUpdates: Bool) async throws {
+        let fixture = try Fixture(store: isTheUpdates ? try await storeFromMain(State.usedUp.rows) : nil)
+        defer { fixture.remove() }
+        if !isTheUpdates { try await fixture.sync(days: 30) }
+        fixture.forget()
+        fixture.fail([failure.step])
+        fixture.answer(Self.touchIcon) { .image(TestIcon.png(64, 64)) }
+        try await fixture.sync(days: failure.days, openingEvery: 1)
+        let once = Self.all.prefix { $0 != failure.step } + [failure.step]
+        #expect(fixture.asked == once + [Self.touchIcon] + Array(repeating: once, count: failure.days - 1).flatMap(\.self))
+        fixture.forget()
+        fixture.answer(Self.record) { .missing }
+        fixture.answer(Self.logo) { .image(TestLogo.square) }
+        try await fixture.sync(days: 61, openingEvery: 1)
+        #expect(fixture.asked == [Self.record, Self.logo])
+        #expect(await fixture.icons.logo(for: "news.shop.example") != nil)
+    }
+
+    /// DNS has no record any more, and the site can't be reached. On the third day that is the answer (decision 0155), so an open
+    /// doesn't ask each day for good.
+    @Test func anOpenAsksForAMissingRecordOnThreeDaysAtMost() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try await fixture.sync(days: 30, openingEvery: 1)
+        fixture.answer(Self.record) { throw DomainIconFetcher.NoAnswer.notFound }
+        fixture.fail([Self.touchIcon])
+        try await fixture.sync()
+        try await fixture.sync(days: 20, openingEvery: 1)
+        #expect(fixture.days(Self.record) == [0, 30, 31, 32])
+    }
+
     /// A round that is due while the phone has no connection waits for one, with its lookup unused.
     @Test func offlineIsNoLookup() async throws {
         let fixture = try Fixture()
