@@ -315,9 +315,9 @@ final class AvatarSourcesTests {
 
     /// Contacts changes again while the photos are still looked up, more than once in a frame. SwiftUI starts a view's
     /// `.task(id:)` again for only the first few changes of the id in a frame (three, on iOS 27.0), whatever changes it, so an
-    /// avatar that relied on that lost its photo: after four changes of Contacts, or after two in a frame in which its row had shown another sender.
+    /// avatar that relied on that lost its photo: after four changes of Contacts or of its row's sender, or two of each.
     /// Each round ends with a photo for every avatar, or with none.
-    @Test(arguments: [(senders: 0, contacts: 2), (senders: 0, contacts: 4), (senders: 2, contacts: 2)])
+    @Test(arguments: [(senders: 0, contacts: 2), (senders: 0, contacts: 4), (senders: 2, contacts: 2), (senders: 4, contacts: 1)])
     func everyAvatarFollowsContactsThatChangeSeveralTimesInAFrame(changes: (senders: Int, contacts: Int)) async throws {
         let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts), grid = Grid()
         let screen = try Screen(GridOfAvatars(grid: grid).environment(\.contactPhotos, photos), colors: ["photo": Self.green])
@@ -345,6 +345,28 @@ final class AvatarSourcesTests {
                 return hasPhoto ? photo > Grid.count * 1_100 : photo == 0
             }
         }
+    }
+
+    /// Avatars draw a picture from memory that goes before their first look, as Contacts changes or Kyle signs out. Each has
+    /// one source, since a picture landing from the other would draw it again.
+    @Test(arguments: [true, false]) func aPictureThatGoesBeforeTheFirstLookDoesNotStay(isPhoto: Bool) async throws {
+        let icons = try await iconsOnDisk(), contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
+        let color = isPhoto ? Self.green : Self.icon, picture = try Self.picture
+        let avatars = GridOfAvatars(grid: Grid())
+            .environment(\.contactPhotos, isPhoto ? photos : nil).environment(\.domainIcons, isPhoto ? nil : icons)
+        let before = try Screen(avatars)
+        _ = try await before.shot("Every picture") { contacts.answer(picture); return $0.count(color) > Grid.count * 1_100 }
+        before.close()
+        // Holds the main thread until the files are gone, so that the rest of the sign-out comes before the looks.
+        let signOut = isPhoto ? nil : Task { try await icons.removeAll() }
+        await Task.yield()
+        for _ in 0..<5_000 where !isPhoto && FileManager.default.fileExists(atPath: folder.path) { usleep(1_000) }
+        let screen = try Screen(avatars, colors: ["picture": color])
+        defer { screen.close() }
+        #expect(try screen.draw().count(color) > Grid.count * 1_100, "Not drawn from memory")
+        if isPhoto { photos.drop() }
+        try await signOut?.value
+        _ = try await screen.shot("No picture") { contacts.answer(nil); return $0.count(color) == 0 }
     }
 
     /// 300 avatars come and go, 15 at a time, while neither Contacts nor a company's picture changes. Only those on screen

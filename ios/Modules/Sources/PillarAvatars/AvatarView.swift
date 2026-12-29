@@ -59,6 +59,9 @@ public struct AvatarView: View {
 
     private var photo: CGImage? {
         guard let photos, photos.access.canRead else { return nil }
+        // A picture drawn from memory can go before the first look, which then finds none and changes no state: only this has it
+        // drawn again. Unlike `withObservationTracking`'s, SwiftUI drops what `body` observes when the avatar goes.
+        _ = photos.version
         return found?.address == sender.address ? found?.photo : photos.photoInMemory(for: sender.address)
     }
 
@@ -67,6 +70,7 @@ public struct AvatarView: View {
     private var company: (logo: CGImage?, icon: CGImage?)? {
         guard let domain else { return nil }
         if let loaded, loaded.domain == domain { return (loaded.logo, loaded.icon) }
+        _ = icons?.version // As in `photo`.
         return (icons?.logoInMemory(for: domain), icons?.iconInMemory(for: domain))
     }
 
@@ -82,9 +86,12 @@ public struct AvatarView: View {
         .frame(maxWidth: diameter, maxHeight: diameter)
         .accessibilityIdentifier(Self.id(of: picture))
         .accessibilityHidden(true)
-        // Each starts again when the row shows another sender, and looks again when its source says that something changed.
-        .task(id: [AnyHashable(sender.address), AnyHashable(photos.map(ObjectIdentifier.init))]) { await loadPhoto() }
-        .task(id: [AnyHashable(domain), AnyHashable(icons.map(ObjectIdentifier.init))]) { await loadCompany() }
+        // Each looks again when its source says that something changed. For another sender both start again, in a new view:
+        // after four changes of its id in a frame, `.task(id:)` can stay cancelled.
+        .background {
+            Color.clear.task { await loadPhoto() }.task { await loadCompany() }
+                .id([AnyHashable(sender.address), domain, photos.map(ObjectIdentifier.init), icons.map(ObjectIdentifier.init)])
+        }
     }
 
     /// Looks the contact's photo up now, and again after each change of Contacts or the access to it, until cancelled.
