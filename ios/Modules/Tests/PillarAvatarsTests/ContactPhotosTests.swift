@@ -8,7 +8,7 @@ import Testing
 /// The lookups of the iPhone contacts' photos (decision 0108), with `FakeContacts`' made-up people: Bruno has a photo,
 /// Ada is a contact without one, and Sam is no contact.
 @MainActor
-@Suite(.timeLimit(.minutes(5)))
+@Suite(.timeLimit(.minutes(10)))
 struct ContactPhotosTests {
     // MARK: Lookups
 

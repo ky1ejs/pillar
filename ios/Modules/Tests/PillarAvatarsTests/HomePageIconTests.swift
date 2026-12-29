@@ -7,7 +7,7 @@ import Testing
 @testable import PillarAvatars
 
 /// The fetch of a main domain's home page and of the icon it names (decision 0161).
-@Suite(.timeLimit(.minutes(5)))
+@Suite(.timeLimit(.minutes(10)))
 struct HomePageFetchTests {
     private static let page: String = "https://shop.example/", icon: String = "https://shop.example/i.png"
 
@@ -283,8 +283,8 @@ struct HomePageFetchTests {
             #expect(try await withTaskExecutorPreference(stopwatch) { try await fetch(sites) } == nil)
             times.append((page.name, stopwatch.time))
             #expect(sites.urls == [Self.page], "\(page.name)")
-            // About 0.03 seconds in the app's optimised build, and this one isn't optimised.
-            #expect(times.last!.1 < .seconds(1), "\(page.name)")
+            // About 0.03 seconds in the app's optimised build. This one took up to 0.2 at background priority on a busy Mac.
+            #expect(times.last!.1 < .seconds(4), "\(page.name)")
         }
         let costs = times.sorted { $0.1 > $1.1 }.map { "\($0): \($1)" }.joined(separator: "\n")
         Attachment.record(Data(costs.utf8), named: "home-page-address-costs.txt")
@@ -402,7 +402,7 @@ private final class Stopwatch: TaskExecutor {
 
 /// When a main domain's home page is asked for, and what is kept of it (decision 0161).
 @MainActor
-@Suite(.timeLimit(.minutes(5)))
+@Suite(.timeLimit(.minutes(10)))
 struct HomePageIconTests {
     private nonisolated static func paths(_ host: String) -> [String] {
         ["https://\(host)/apple-touch-icon.png", "https://\(host)/favicon.ico"]

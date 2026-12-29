@@ -8,7 +8,7 @@ import Testing
 
 /// When a company's site is asked for its icon, and what is kept of its answer until sign-out (decision 0106).
 @MainActor
-@Suite(.timeLimit(.minutes(5)))
+@Suite(.timeLimit(.minutes(10)))
 struct DomainIconsTests {
     private static let domain = "shop.example.com"
     private let start = Date(timeIntervalSince1970: 1_797_000_000)

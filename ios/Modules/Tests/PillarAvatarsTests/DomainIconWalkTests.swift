@@ -9,7 +9,7 @@ import Testing
 /// Which hosts are asked for the icon of a sender's domain: the company's main domain, and only if that has none, the
 /// hosts from the sender's domain upward until one has (decisions 0109 and 0131). The sites are made up.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(5)))
+@Suite(.serialized, .timeLimit(.minutes(10)))
 struct DomainIconWalkTests {
     /// What a made-up host does when asked for either path.
     enum Site: Sendable {

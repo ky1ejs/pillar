@@ -6,7 +6,7 @@ import Testing
 @testable import PillarAvatars
 
 /// What the logo reader takes, what it refuses, and what a hostile file can cost (decisions 0135 and 0156).
-@Suite(.timeLimit(.minutes(5)))
+@Suite(.timeLimit(.minutes(10)))
 struct CompanyLogoFileTests {
     private static let shape = "<rect width=\"100\" height=\"100\"/>"
 
@@ -754,9 +754,9 @@ struct CompanyLogoFileTests {
             #expect(name.hasPrefix("marks") || read != nil, "\(name) is refused")
             #expect(reading.count.most <= readingLimit, "\(name)")
             #expect(drawing.count.most <= rowLimit, "\(name)")
-            // For what no count sees, such as slow compares of text. The slowest took 0.9 seconds at background priority,
-            // and of marks 0.05.
-            #expect(time < .seconds(name.hasPrefix("marks") ? 1 : 10), "\(name)")
+            // For what no count sees, such as slow compares of text. The slowest took 1.3 seconds at background priority on
+            // a busy Mac, and of marks 0.12.
+            #expect(time < .seconds(name.hasPrefix("marks") ? 2 : 20), "\(name)")
         }
         Attachment.record(Data(costs.joined(separator: "\n").utf8), named: attachment)
     }

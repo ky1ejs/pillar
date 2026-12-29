@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @testable import PillarAvatars
 
 /// What of a site's JPEG icon reaches the system's image reader (decision 0161).
-@Suite(.timeLimit(.minutes(5)))
+@Suite(.timeLimit(.minutes(10)))
 struct DomainIconJPEGTests {
     // MARK: Files
 

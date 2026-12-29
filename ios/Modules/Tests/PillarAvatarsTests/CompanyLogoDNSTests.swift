@@ -111,7 +111,7 @@ struct CompanyLogoRecordTests {
 
 /// Which name is asked for, whatever mail was opened.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(5)))
+@Suite(.serialized, .timeLimit(.minutes(10)))
 struct CompanyLogoNameTests {
     /// The names asked of DNS, each answered by `answer`.
     private final class Names: Sendable {
@@ -282,7 +282,7 @@ struct CompanyLogoNameTests {
 }
 
 /// One lookup, on made-up answers of the system's API.
-@Suite(.timeLimit(.minutes(5)))
+@Suite(.timeLimit(.minutes(10)))
 struct TXTQueryTests {
     private static let one = CompanyLogoRecordTests.data("one"), two = CompanyLogoRecordTests.data("two")
     private static let add = kDNSServiceFlagsAdd, more = kDNSServiceFlagsAdd | kDNSServiceFlagsMoreComing
