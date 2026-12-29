@@ -832,6 +832,17 @@ chose "a runtime with no version" 27.0
 grep -qxF 'test-ios: runtime found: iOS 27.1 (build B27.1, com.apple.CoreSimulator.SimRuntime.iOS-27-1): unavailable (runtime bundle not found), no version listed; supports the iPhone 18 Pro: yes; iPhones: iPhone 18 Pro' "$tmp/out" \
   || fail "the run didn't log the runtime with no version: $(grep 'runtime found' "$tmp/out" || cat "$tmp/out")"
 pass "a runtime with no version is logged as such and never chosen, and doesn't stop the run"
+
+# The same, but the runtime with no version is available, so the selection itself reads it: without its own version
+# check, jq stops on the missing version (exit 5) and the run with it.
+runtimes noversionavailable "$(runtime_json 27.1 true "iPhone 18 Pro" | jq -c 'del(.version)')" "$(runtime_json 27.0 true "iPhone 18 Pro")"
+TEST_IOS_MODE=--no-ui start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with an available runtime that lists no version exited $status: $(cat "$tmp/out")"
+chose "an available runtime with no version" 27.0
+grep -qxF 'test-ios: runtime found: iOS 27.1 (build B27.1, com.apple.CoreSimulator.SimRuntime.iOS-27-1): available, no version listed; supports the iPhone 18 Pro: yes; iPhones: iPhone 18 Pro' "$tmp/out" \
+  || fail "the run didn't log the available runtime with no version: $(grep 'runtime found' "$tmp/out" || cat "$tmp/out")"
+pass "an available runtime with no version is never chosen, and doesn't stop the run"
 unset FAKE_RUNTIMES FAKE_SDK
 
 # --- the modes: --no-ui, --ui-only and --ui-and-launch --------------------------------------------------------------
