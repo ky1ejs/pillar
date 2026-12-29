@@ -548,6 +548,14 @@ struct CompanyLogoFileTests {
         "<path fill-rule='evenodd' d='M0 0Q9900 50 0 100T" + (0..<count - 1).map { "0 \([0, 100, 100, 0][$0 % 4])" }.joined(separator: " ") + "'/>"
     }
 
+    /// As many numbers of `Q` as a file may have. Each curve is drawn as the most lines one may be, nearly all of them in the
+    /// drawing's rows.
+    private static func farQuads() -> String {
+        func at() -> String { String(format: "%.3f", Double.random(in: 0...100)) }
+        return "<path fill-rule='evenodd' d='M0 0Q" + (0..<(CompanyLogoFile.numberLimit - 2) / 4)
+            .map { "9900 \(at()) \(at()) \($0.isMultiple(of: 2) ? 100 : 0)" }.joined(separator: " ") + "'/>"
+    }
+
     @Test func theDeadlineStopsTheReadAndTheDrawing() async throws {
         #expect(CompanyLogoFile(TestLogo.square, timeLimit: .zero) == nil)
         let file = try #require(CompanyLogoFile(TestLogo.square, timeLimit: .seconds(1)))
@@ -568,8 +576,7 @@ struct CompanyLogoFileTests {
             "<path fill-rule='evenodd' d='\(start)" + (0..<count).map { next($0.isMultiple(of: 2)) }.joined(separator: " ") + "'/>"
         }
         let rect = "<rect width='100' height='100'/>"
-        // Each is drawn as the most lines a curve may be, nearly all of them in the drawing's rows.
-        let far = path("M0 0Q", limit / 4) { "9900 \(at()) \(at()) \($0 ? 100 : 0)" }
+        let far = Self.farQuads()
         // Slow to compare or hash, as the reader once did: for up to 5 seconds in a fill, and 2 in names.
         func marks(_ count: Int) -> String {
             "\u{345}\u{35D}\u{35C}\u{315}\u{301}\u{316}\u{321}\u{334}".unicodeScalars.map { String(repeating: String($0), count: count) }.joined()
@@ -577,8 +584,6 @@ struct CompanyLogoFileTests {
         let files = [
             ("marks in a fill", "<g fill='\(marks(8_000))'/>"), ("marks in an id", "<g id='\(marks(8_000))'/>" + rect),
             ("marks in names", "<g a\(marks(3_100))='' b\(marks(3_100))='' c\(marks(1_600))=''/>"),
-            ("flat quads", path("M0 50Q", limit / 4) { _ in "200 \(at(50...50.05)) 0 \(at(50...50.05))" }),
-            ("flat quads, near", path("M0 50Q", limit / 4) { _ in "100 \(at(50...50.05)) 0 \(at(50...50.05))" }),
             ("steep quads", path("M0 0Q", limit / 4) { _ in "\(at(200...201)) \(at(200...201)) \(at(0...1)) \(at(0...1))" }),
             ("wide quads", path("M0 0Q", limit / 4) { "\(at()) \(at()) \($0 ? 100 : 0) \(at())" }),
             ("cubics", path("M0 0C", limit / 6) { "\(at()) \($0 ? 333 : -233) \(at()) \($0 ? -233 : 333) \(at()) \($0 ? 100 : 0)" }),
@@ -600,10 +605,13 @@ struct CompanyLogoFileTests {
         // The lines left beside `layers`, which has 990 rectangles of 4 lines.
         let left = CompanyLogoFile.lineLimit - 990 * 4
         let files = [
+            // The costliest found (decision 0156).
+            ("quads with a far control point under layers", Self.farQuads() + layers),
             ("layers", layers), ("the most lines under layers", Self.farCurves(left / 128 - 1) + layers),
             ("the most lines under faint shapes", Self.farCurves(left / 128 - 33) + times(1_990, faint)),
             ("faint circles", times(1_999, "<circle cx='50' cy='50' r='70' opacity='.01'/>")),
-            ("arcs", "<path d='M50 0a" + times(left / 512 - 1, "2400 2400 0 1 1 .1 0 ") + "'/>" + layers),
+            // Each almost a whole ellipse, as high as the drawing and far wider.
+            ("arcs", "<path d='M50 0a" + times(left / 512 - 1, "2400 50 0 1 0 .1 0 ") + "'/>" + layers),
             ("transforms", "<g transform='" + times(14_000, "rotate(1)") + "'/>" + faint),
             ("marks in a transform", "<g transform='\(marks)'/>"), ("marks in an opacity", "<g opacity='\(marks)'/>"),
         ]

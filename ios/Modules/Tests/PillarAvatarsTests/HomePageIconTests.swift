@@ -248,7 +248,10 @@ struct HomePageFetchTests {
         func fill(_ part: String, _ bytes: Int) -> String { String(repeating: part, count: bytes / part.utf8.count) }
         func links(_ address: String) -> String { String(repeating: Self.link(address), count: HomePageReader.iconLimit) }
         func letters(from first: UInt32, _ count: UInt32) -> String {
-            String(String.UnicodeScalarView((first..<first + count).compactMap(Unicode.Scalar.init)))
+            let letters = (first..<first + count).compactMap(Unicode.Scalar.init)
+            // `URL` refuses a host with one of those at once, and converts nothing.
+            #expect(!letters.contains { $0.properties.generalCategory == .unassigned })
+            return String(String.UnicodeScalarView(letters))
         }
         let longest = "https://" + fill("a.", 240) + "shop.example/"
         let pages: [(name: String, html: String)] = [
@@ -260,7 +263,7 @@ struct HomePageFetchTests {
             ("a path that goes up", links("/" + fill("a/", 800) + fill("../", 1_200) + "i.svg")),
             ("a path to escape", links("/" + fill("\u{516C}", 2_000) + "i.svg")),
             // `URL` turns these hosts into ASCII, in time by the square of the label. The first is the longest it is given.
-            ("a label in another script", links("https://" + letters(from: 0x250, 392) + ".other.example/")),
+            ("a label in another script", links("https://" + letters(from: 0x1F0, 392) + ".other.example/")),
             ("a longer label in another script", links("https://" + letters(from: 0x4E00, 666) + ".other.example/")),
         ]
         var times: [(String, Duration)] = []
@@ -456,9 +459,9 @@ struct HomePageIconTests {
             return icons
         }
 
-        nonisolated func add(_ domain: String, labels: Set<String> = [Label.inboxID]) throws {
+        nonisolated func add(_ domain: String, labels: Set<String> = [Label.inboxID], at date: Date = start) throws {
             try store.apply(SyncBatch(messages: [Message(
-                id: domain, threadID: domain, internalDate: start, labelIDs: labels, snippet: "",
+                id: domain, threadID: domain, internalDate: date, labelIDs: labels, snippet: "",
                 headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@\(domain)")), dmarcVerdict: .pass)]))
         }
 
@@ -493,15 +496,6 @@ struct HomePageIconTests {
                     (mirror.descendant($0) as? [String: Task<Void, Never>])?.isEmpty == true
                 } && mirror.descendant("inboxRead").map { Mirror(reflecting: $0).children.isEmpty } == true
             }
-        }
-
-        final class Joins { var count = 0 }
-
-        /// Counts the lookups that wait for a request another made, from now on.
-        func countJoins() -> Joins {
-            let joins = Joins()
-            icons.onJoin = { joins.count += 1 }
-            return joins
         }
 
         /// A request that asked nothing, since the store refused it, and that others can still join.
@@ -893,7 +887,7 @@ struct HomePageIconTests {
         }
         try fixture.startWalk("news.shop.example")
         try await wait("the second path") { fixture.sites.urls.count == 2 }
-        let joins = fixture.countJoins()
+        let joins = fixture.icons.countJoins()
         try fixture.startWalk("mail.shop.example")
         try await wait("the second walk to wait for the paths") { joins.count == 1 }
         release.finish()
@@ -1155,7 +1149,7 @@ struct HomePageIconTests {
     // MARK: Two lookups at once
 
     /// A walk begins while another, or a lookup for the inbox, asks for the page. Both get its answer. After a failure neither
-    /// asks again that day. The inbox starts no lookup of a company asked within the day, so it can only be the first.
+    /// asks again that day. The next test has the lookup for the inbox come second.
     @Test(arguments: [false, true], [false, true])
     func twoLookupsAtOnceAskForThePageOnce(isFirstOpened: Bool, pageAnswers: Bool) async throws {
         let (gate, release) = AsyncStream<Void>.makeStream()
@@ -1168,7 +1162,7 @@ struct HomePageIconTests {
         try fixture.add("news.shop.example")
         if isFirstOpened { try fixture.startWalk("news.shop.example") } else { fixture.icons.inboxChanged() }
         try await wait("the page") { fixture.sites.urls.contains(Self.page) }
-        let joins = fixture.countJoins()
+        let joins = fixture.icons.countJoins()
         try fixture.startWalk("mail.shop.example")
         try await wait("the walk to join the first lookup") { joins.count == 1 }
         release.finish()
@@ -1184,6 +1178,50 @@ struct HomePageIconTests {
         #expect(fixture.sites.urls == asked + (pageAnswers ? [] : [Self.page]))
     }
 
+    /// Three newer companies have every place, so this one waits, on a list read before anything asked it. A walk then asks for
+    /// its page, and the lookup for the inbox comes to it meanwhile, once a place is free. It waits for the walk's request, and
+    /// after a failure asks for nothing until the next day.
+    @Test(arguments: [false, true])
+    func aLookupForTheInboxJoinsAWalksRequestForThePage(pageAnswers: Bool) async throws {
+        let (gate, release) = AsyncStream<Void>.makeStream(), (place, freePlace) = AsyncStream<Void>.makeStream()
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let before = try #require(fixture.answers.withLock { $0 }[Self.page])
+        fixture.answer(Self.page) {
+            for await _ in gate { break }
+            return pageAnswers ? try await before() : .init(status: 503)
+        }
+        let newer = (0..<3).map { "firm\($0).example" }
+        for domain in newer {
+            try fixture.add(domain, at: Self.start + 60)
+            fixture.answer(Self.paths(domain)[0]) {
+                for await _ in place { break }
+                return .image(TestIcon.png(64, 64))
+            }
+        }
+        try fixture.add("news.shop.example")
+        func asked() -> [String] { fixture.sites.urls.filter { $0.contains("shop.example") } }
+        fixture.icons.inboxChanged()
+        try await wait("the newer companies") { fixture.sites.urls.count == newer.count }
+        #expect(asked().isEmpty)
+        try fixture.startWalk("mail.shop.example")
+        try await wait("the page") { asked().last == Self.page }
+        let joins = fixture.icons.countJoins()
+        freePlace.finish()
+        try await wait("the lookup for the inbox to join the walk") { joins.count == 1 }
+        release.finish()
+        try await fixture.end()
+        let first = Self.paths("shop.example") + [Self.page] + (pageAnswers ? [Self.icon] : [])
+        #expect(asked() == first)
+
+        fixture.pass(days: 0.99)
+        try await fixture.lookUpInbox()
+        #expect(asked() == first, "Asked again within a day")
+        fixture.pass(days: 0.02)
+        try await fixture.lookUpInbox()
+        #expect(asked() == first + (pageAnswers ? [] : [Self.page]))
+    }
+
     /// `mail` asks for the page before the main domain has answered at the paths, so it may not. `news` asks once it has, and
     /// finds the request of `mail` still there. Returns with `news` waiting for it.
     private func joinARefusedRequest(_ fixture: Fixture) async throws -> Fixture.HeldRefusal {
@@ -1197,7 +1235,7 @@ struct HomePageIconTests {
         let refusal = fixture.holdNextRefusal()
         try fixture.startWalk("mail.shop.example")
         try await wait("the refusal") { refusal.isHeld }
-        let joins = fixture.countJoins()
+        let joins = fixture.icons.countJoins()
         release.finish()
         try await wait("the walk to join the request") { joins.count == 1 }
         return refusal
@@ -1247,7 +1285,7 @@ struct HomePageIconTests {
         fixture.answer(path) { .image(TestIcon.png(64, 64)) }
         try fixture.add("news.shop.example")
         dns.before { [unowned fixture] in try fixture.add("news.shop.example", labels: []) }
-        let refusal = fixture.holdNextRefusal(), joins = fixture.countJoins()
+        let refusal = fixture.holdNextRefusal(), joins = fixture.icons.countJoins()
         fixture.icons.inboxChanged()
         try await wait("the refusal") { refusal.isHeld }
         try fixture.startWalk("mail.shop.example")
@@ -1270,7 +1308,7 @@ struct HomePageIconTests {
                 CREATE TRIGGER archive AFTER INSERT ON inboxLookup BEGIN UPDATE thread SET isInInbox = 0; END
                 """)
         }
-        let refusal = fixture.holdNextRefusal(), joins = fixture.countJoins()
+        let refusal = fixture.holdNextRefusal(), joins = fixture.icons.countJoins()
         fixture.icons.inboxChanged()
         try await wait("the refusal") { refusal.isHeld }
         try fixture.startWalk("mail.shop.example")
@@ -1282,6 +1320,47 @@ struct HomePageIconTests {
         // The first lookup may go on to the paths, now that mail from the company was opened.
         #expect(fixture.sites.urls.filter { $0 == Self.logo }.count == 1)
         #expect(await fixture.icons.logo(for: "mail.shop.example") != nil)
+    }
+
+    /// The same for the page, with the mail archived as the last path answers.
+    @Test func aWalkDoesNotTakeAnArchivedMailsRefusalOfThePageForItsOwn() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        fixture.answer(Self.paths("shop.example")[1]) { [unowned fixture] in
+            try fixture.add("news.shop.example", labels: [])
+            return .missing
+        }
+        try fixture.add("news.shop.example")
+        let refusal = fixture.holdNextRefusal(), joins = fixture.icons.countJoins()
+        fixture.icons.inboxChanged()
+        try await wait("the refusal") { refusal.isHeld }
+        try fixture.startWalk("mail.shop.example")
+        try await wait("the walk to join the request") { joins.count == 1 }
+        #expect(fixture.sites.urls == Self.paths("shop.example"))
+        refusal.release()
+        try await fixture.end()
+        #expect(fixture.sites.urls == Self.paths("shop.example") + [Self.page, Self.icon])
+        #expect(await fixture.icons.icon(for: "mail.shop.example") != nil)
+    }
+
+    /// The paths have no icon, and another lookup's icon from the page is kept before the walk asks whether it may ask for the
+    /// page. The walk ends with that icon, and asks for neither the page nor a host below. A trigger stands for the other
+    /// lookup: it writes as this walk keeps that there is no logo, which comes between the two.
+    @Test func aWalkTakesThePagesIconThatCameAfterThePaths() async throws {
+        let dns = DNS(.missing), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        try await #require(fixture.store.reader as? DatabaseQueue).write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER land AFTER UPDATE OF hasLogo ON companyLogo WHEN NEW.hasLogo = 0 BEGIN
+                  INSERT INTO homePage (domain, askedAt, result) VALUES ('shop.example', NEW.askedAt, 'icon');
+                  UPDATE iconHost SET result = 'icon' WHERE host = 'shop.example';
+                END
+                """)
+        }
+        try await fixture.open("news.shop.example")
+        #expect(fixture.sites.urls == Self.paths("shop.example"))
+        #expect(try fixture.hosts == ["shop.example": "icon"] && fixture.pages == ["shop.example": "icon"])
+        #expect(try fixture.store.iconHost(for: "news.shop.example") == "shop.example")
     }
 
     // MARK: Sign-out
