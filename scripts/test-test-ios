@@ -4,7 +4,9 @@
 # background Release build (scripts/check-ios-launch --build) fails it, a cancelled run stops the whole test run, the
 # background build too, at once and deletes the simulator it made, and, with the real
 # scripts/check-ios-launch, that nothing regenerates the project while the tests' xcodebuild runs. It also runs
-# --no-ui and --ui-only, passing, failing and cancelled during their tests. Every run here has the UI tests on two
+# --no-ui, --ui-only and --ui-and-launch, passing, failing and cancelled during their tests: --no-ui builds no Release
+# app and launches nothing, and --ui-and-launch launches after its UI tests and fails when the launch fails; and it
+# reads testflight.yml for the job that runs --ui-and-launch before the upload. Every run here has the UI tests on two
 # clones of the simulator: that run has the most processes to stop. It checks that each UI and unit test's line comes
 # while xcodebuild runs, that a unit test past its allowance stops the unit tests and fails the run naming it, and that
 # the run's own time limit stops everything with exit 124 after saying where it was (PILLAR-339).
@@ -708,33 +710,97 @@ for signal in TERM INT; do
   pass "SIG$signal during the UI tests stops them, the host sampler and the background Release build, with its child, and deletes the simulator"
 done
 
-# --- the two modes: --no-ui and --ui-only -------------------------------------------------------------------------
+# --- the modes: --no-ui, --ui-only and --ui-and-launch --------------------------------------------------------------
 
-# --no-ui runs everything but the UI tests: the background Release build, the unit tests, the launch and the warning
-# check, and no UI test run, host sampler or clones, though two workers are asked for.
+# --no-ui, a pull request's job, runs the modules' and unit tests and the warning check, and no UI test run, host
+# sampler or clones, though two workers are asked for. It builds no Release app, launches nothing and grants no paste
+# permission: TestFlight's release run has the launch check (decision 0168). A Release build log an earlier run left
+# isn't read, and the list of warned files keeps a file only that build warned about.
+mkdir -p "$repo/ios/build/LaunchCheck"
+echo "$repo/ios/Example.swift:1:1: warning: from an earlier run" >"$repo/ios/build/LaunchCheck/build.log"
+printf 'ios/Release/Only.swift\n' >"$repo/ios/build/warned-files.txt"
 TEST_IOS_MODE=--no-ui start pass
 status=0 && wait "$pid" || status=$?
 [ "$status" = 0 ] || fail "a passing --no-ui run exited $status: $(cat "$tmp/out")"
 grep -qF 'test-ios: passed' "$tmp/out" || fail "a passing --no-ui run didn't say so: $(cat "$tmp/out")"
 grep -qxF 'xcodebuild unit tests' "$CALLS" || fail "--no-ui ran no unit tests: $(cat "$CALLS")"
+grep -qxF 'test-modules' "$CALLS" || fail "--no-ui ran no modules' tests: $(cat "$CALLS")"
 grep -qxF 'xcodebuild UI tests' "$CALLS" && fail "--no-ui ran the UI tests: $(cat "$CALLS")"
-grep -qxF 'check-ios-launch --build --generated FAKE-HASH' "$CALLS" || fail "--no-ui built no Release build: $(cat "$CALLS")"
-grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" || fail "--no-ui didn't launch the Release build: $(cat "$CALLS")"
+grep -q '^check-ios-launch' "$CALLS" && fail "--no-ui ran the launch check, its build or its hash: $(cat "$CALLS")"
+grep -q '^simctl privacy' "$CALLS" && fail "--no-ui granted a permission no unit test needs: $(cat "$CALLS")"
 grep -qxF 'simctl --set testing list' "$CALLS" && fail "--no-ui looked for clones: $(cat "$CALLS")"
 grep -qF 'UI tests took' "$tmp/out" && fail "--no-ui sampled the host for UI tests: $(cat "$tmp/out")"
 check_call=$(grep '^check-ios-warnings .*--results' "$CALLS" | tail -1)
-[[ "$check_call" == *"--log $repo/ios/build/LaunchCheck/build.log"* && "$check_call" == *"--results $repo/ios/build/TestResults.xcresult"* ]] \
-  || fail "--no-ui's warning check missed the Release build's log or the unit tests' bundle: $check_call"
-[[ "$check_call" == *UITestResults.xcresult* ]] && fail "--no-ui's warning check read a UI test bundle: $check_call"
+[[ "$check_call" == *"--log $repo/ios/build/modules-build.log"* && "$check_call" == *"--results $repo/ios/build/TestResults.xcresult"* ]] \
+  || fail "--no-ui's warning check missed the modules' build log or the unit tests' bundle: $check_call"
+[[ "$check_call" == *UITestResults.xcresult* || "$check_call" == *LaunchCheck/build.log* ]] \
+  && fail "--no-ui's warning check read a UI test bundle or a Release build's log: $check_call"
+[[ "$check_call" == *"--touched $repo/ios/build/warned-files.txt"* ]] \
+  && fail "--no-ui rewrote the list of warned files without the Release build's: $check_call"
+grep -qxF 'ios/Release/Only.swift' "$repo/ios/build/warned-files.txt" \
+  || fail "--no-ui dropped a file only a Release build warned about from the list: $(cat "$repo/ios/build/warned-files.txt")"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a --no-ui run left its simulator"
-order=$(grep -E '^(xcodebuild (build-for-testing|unit tests)|simctl bootstatus|check-ios-launch SIM-UDID|check-ios-warnings .*--results.*)$' "$CALLS" \
+order=$(grep -E '^(xcodebuild (build-for-testing|unit tests)|simctl bootstatus|check-ios-warnings .*--results.*)$' "$CALLS" \
   | sed 's/^check-ios-warnings .*/check-ios-warnings/' | paste -sd, -)
-[ "$order" = "xcodebuild build-for-testing,simctl bootstatus,xcodebuild unit tests,check-ios-launch SIM-UDID,check-ios-warnings" ] \
+[ "$order" = "xcodebuild build-for-testing,simctl bootstatus,xcodebuild unit tests,check-ios-warnings" ] \
   || fail "--no-ui ran its stages in the order $order"
 # Every action from the scheme with only the unit tests, so the build makes no UI test bundle (decision 0153).
 [ "$(grep -c -- '-scheme Pillar-NoUI ' "$FAKE/xcodebuild.args")" = "$(wc -l <"$FAKE/xcodebuild.args" | tr -d ' ')" ] \
   || fail "--no-ui ran an xcodebuild action from another scheme than Pillar-NoUI: $(cat "$FAKE/xcodebuild.args")"
-pass "--no-ui builds from Pillar-NoUI, boots, runs the unit tests, launches the Release build and checks warnings, with no UI tests, sampler or clones"
+rm -rf "$repo/ios/build/LaunchCheck" "$repo/ios/build/warned-files.txt"
+pass "--no-ui builds from Pillar-NoUI, boots, runs the unit tests and checks warnings, with no Release build, launch, paste grant, UI tests, sampler or clones"
+
+# --ui-and-launch, TestFlight's release run before its upload: the Release build in the background from before the
+# tests' build, the UI tests, then the launch, and the warning check of those builds and tests; no modules' or unit
+# tests.
+TEST_IOS_MODE=--ui-and-launch start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a passing --ui-and-launch run exited $status: $(cat "$tmp/out")"
+grep -qF 'test-ios: passed' "$tmp/out" || fail "a passing --ui-and-launch run didn't say so: $(cat "$tmp/out")"
+grep -qxF 'xcodebuild UI tests' "$CALLS" || fail "--ui-and-launch ran no UI tests: $(cat "$CALLS")"
+grep -qxF 'xcodebuild unit tests' "$CALLS" && fail "--ui-and-launch ran the unit tests: $(cat "$CALLS")"
+grep -qxF 'test-modules' "$CALLS" && fail "--ui-and-launch ran the modules' tests: $(cat "$CALLS")"
+[ "$(line_of 'check-ios-launch --inputs')" -lt "$(line_of generate-ios-project)" ] \
+  || fail "--ui-and-launch didn't hash the launch check's inputs before generating the project: $(cat "$CALLS")"
+grep -qxF 'simctl privacy SIM-UDID grant pasteboard dev.kylejs.pillar' "$CALLS" \
+  || fail "--ui-and-launch didn't grant the paste permission its UI tests need: $(cat "$CALLS")"
+check_call=$(grep '^check-ios-warnings .*--results' "$CALLS" | tail -1)
+[[ "$check_call" == *"--log $repo/ios/build/LaunchCheck/build.log"* && "$check_call" == *"--results $repo/ios/build/UITestResults.xcresult"* ]] \
+  || fail "--ui-and-launch's warning check missed the Release build's log or the UI tests' bundle: $check_call"
+[[ "$check_call" == *modules-build.log* || "$check_call" == *"/TestResults.xcresult"* ]] \
+  && fail "--ui-and-launch's warning check read a log or bundle of a stage it skipped: $check_call"
+grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a --ui-and-launch run left its simulator"
+order=$(grep -E '^(check-ios-launch (--build --generated FAKE-HASH|SIM-UDID)|xcodebuild (build-for-testing|UI tests)|simctl bootstatus|check-ios-warnings .*--results.*)$' "$CALLS" \
+  | sed 's/^check-ios-warnings .*/check-ios-warnings/' | paste -sd, -)
+[ "$order" = "check-ios-launch --build --generated FAKE-HASH,xcodebuild build-for-testing,simctl bootstatus,xcodebuild UI tests,check-ios-launch SIM-UDID,check-ios-warnings" ] \
+  || fail "--ui-and-launch ran its stages in the order $order"
+[ "$(grep -c -- '-scheme Pillar-UIOnly ' "$FAKE/xcodebuild.args")" = "$(wc -l <"$FAKE/xcodebuild.args" | tr -d ' ')" ] \
+  || fail "--ui-and-launch ran an xcodebuild action from another scheme than Pillar-UIOnly: $(cat "$FAKE/xcodebuild.args")"
+pass "--ui-and-launch builds the Release build beside the tests' build, runs the UI tests, then launches it and checks both builds' warnings"
+
+# A launch that fails after UI tests that passed fails --ui-and-launch, so the TestFlight job that runs it fails.
+TEST_IOS_MODE=--ui-and-launch start pass
+echo fail >"$FAKE/launch"
+status=0 && wait "$pid" || status=$?
+[ "$status" = 1 ] || fail "a --ui-and-launch run whose launch failed exited $status, not 1: $(cat "$tmp/out")"
+grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" || fail "a --ui-and-launch run didn't launch: $(cat "$CALLS")"
+grep -qF 'test-ios: passed' "$tmp/out" && fail "a --ui-and-launch run whose launch failed said it passed"
+pass "a failed launch fails --ui-and-launch with the launch's status"
+
+# testflight.yml's ui-tests job runs --ui-and-launch, and upload needs that job with no status check function in its
+# if, so GitHub's default success() skips upload unless the job, launch included, passed (decisions 0139, 0168).
+workflow="$ROOT/.github/workflows/testflight.yml"
+ui_job=$(awk '/^  ui-tests:$/ { on = 1; next } on && /^  [a-z]/ { on = 0 } on' "$workflow")
+upload_job=$(awk '/^  upload:$/ { on = 1; next } on && /^  [a-z]/ { on = 0 } on' "$workflow")
+grep -qxF '        run: scripts/test-ios --ui-and-launch' <<<"$ui_job" \
+  || fail "testflight.yml's ui-tests job doesn't run scripts/test-ios --ui-and-launch"
+grep -q 'continue-on-error' <<<"$ui_job" && fail "testflight.yml's ui-tests job lets a step fail"
+grep -qxF '    needs: [decide, ui-tests]' <<<"$upload_job" || fail "testflight.yml's upload doesn't need ui-tests"
+upload_if=$(grep -E '^    if: ' <<<"$upload_job" || true)
+[ -n "$upload_if" ] || fail "testflight.yml's upload has no if"
+grep -qE 'always\(\)|failure\(\)|cancelled\(\)|success\(\)' <<<"$upload_if" \
+  && fail "testflight.yml's upload names a status check function, which can let it run past a failed ui-tests: $upload_if"
+pass "testflight.yml's upload runs only after ui-tests, which runs the UI tests and the launch check, passed"
 
 # --ui-only builds for testing, boots and runs the UI tests, then checks for warnings in only that build and those
 # tests: no unit tests, Release build or launch check, and no log or bundle an earlier run left for them.
@@ -765,21 +831,27 @@ rm -rf "$repo/ios/build/LaunchCheck"
 pass "--ui-only builds from Pillar-UIOnly, boots, runs the UI tests and checks only their warnings, with no unit tests, Release build or launch"
 
 # A failed stage fails each mode with its status.
-TEST_IOS_MODE=--no-ui start fail-unit hang
+TEST_IOS_MODE=--no-ui start fail-unit
 status=0 && wait "$pid" || status=$?
 [ "$status" = 65 ] || fail "a --no-ui run whose unit tests failed exited $status, not 65: $(cat "$tmp/out")"
+grep -q '^check-ios-launch' "$CALLS" && fail "a --no-ui run whose unit tests failed ran the launch check: $(cat "$CALLS")"
+# UI tests that fail while --ui-and-launch's Release build still runs: their status at once, the build stopped.
+TEST_IOS_MODE=--ui-and-launch start fail-ui hang
+status=0 && wait "$pid" || status=$?
+[ "$status" = 65 ] || fail "a --ui-and-launch run whose UI tests failed exited $status, not 65: $(cat "$tmp/out")"
 await_pids release.pid release-child.pid
 release=$(cat "$FAKE/release.pid") release_child=$(cat "$FAKE/release-child.pid")
 if alive "$release" || alive "$release_child"; then
   left=$(states "$release" "$release_child")
   kill -KILL "$release" "$release_child" 2>/dev/null || true
-  fail "a --no-ui run whose unit tests failed left the background Release build running: $left"
+  fail "a --ui-and-launch run whose UI tests failed left the background Release build running: $left"
 fi
-grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a --no-ui run whose unit tests failed still launched the Release build"
-TEST_IOS_MODE=--no-ui start pass fail
+grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a --ui-and-launch run whose UI tests failed still launched the Release build"
+TEST_IOS_MODE=--ui-and-launch start pass fail
 status=0 && wait "$pid" || status=$?
-[ "$status" = 1 ] || fail "a --no-ui run whose background Release build failed exited $status, not 1: $(cat "$tmp/out")"
-grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a --no-ui run whose background Release build failed still launched it"
+[ "$status" = 1 ] || fail "a --ui-and-launch run whose background Release build failed exited $status, not 1: $(cat "$tmp/out")"
+grep -qF 'the background Release build failed' "$tmp/out" || fail "a failed background Release build wasn't named: $(cat "$tmp/out")"
+grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" && fail "a --ui-and-launch run whose background Release build failed still launched it"
 TEST_IOS_MODE=--ui-only start fail-ui
 status=0 && wait "$pid" || status=$?
 [ "$status" = 65 ] || fail "a --ui-only run whose UI tests failed exited $status, not 65: $(cat "$tmp/out")"
@@ -788,7 +860,7 @@ TEST_IOS_MODE=--ui-only start fail-build
 status=0 && wait "$pid" || status=$?
 [ "$status" = 65 ] || fail "a --ui-only run whose tests' build failed exited $status, not 65: $(cat "$tmp/out")"
 grep -qxF 'simctl bootstatus' "$CALLS" && fail "a --ui-only run whose tests' build failed still booted the simulator"
-pass "a failed stage fails --no-ui and --ui-only with its status, and --no-ui stops its background Release build"
+pass "a failed stage fails --no-ui, --ui-only and --ui-and-launch with its status, and --ui-and-launch stops its background Release build"
 
 # Cancelled during each mode's tests: everything the run started stops, and nothing after the tests runs.
 # cancel_during <label> <signal> <pid file>...: signals the run, then checks it and every process named stopped.
@@ -828,10 +900,16 @@ cancel_during() {
   return 0
 }
 for signal in TERM INT; do
-  TEST_IOS_MODE=--no-ui start hang-unit hang
-  cancel_during "--no-ui's unit tests" "$signal" xcodebuild.pid child.pid release.pid release-child.pid
+  TEST_IOS_MODE=--no-ui start hang-unit
+  cancel_during "--no-ui's unit tests" "$signal" xcodebuild.pid child.pid
   grep -qxF 'xcodebuild UI tests' "$CALLS" && fail "SIG$signal during --no-ui's unit tests went on to UI tests"
-  pass "SIG$signal during --no-ui's unit tests stops them and the background Release build, with its child, and deletes the simulator"
+  pass "SIG$signal during --no-ui's unit tests stops them and deletes the simulator"
+
+  TEST_IOS_MODE=--ui-and-launch start hang-ui hang
+  cancel_during "--ui-and-launch's UI tests" "$signal" xcodebuild.pid child.pid release.pid release-child.pid
+  grep -qE '^test-ios: host: .*; time limit 2400 s, ' "$tmp/out" \
+    || fail "--ui-and-launch's time limit isn't 2400 s by default: $(grep '^test-ios: host: ' "$tmp/out")"
+  pass "SIG$signal during --ui-and-launch's UI tests stops them and the background Release build, with its child, launches nothing and deletes the simulator"
 
   TEST_IOS_MODE=--ui-only start hang-ui
   cancel_during "--ui-only's UI tests" "$signal" xcodebuild.pid child.pid
@@ -968,12 +1046,15 @@ $want"
       "unit tests: test bundle 2 (PillarStoreTests) started, " "unit tests: test bundle 2 (PillarStoreTests) ended: 1 tests in 1 suites" \
       "slowest unit test: unit fits(viewport:) 4.000 s" "unit tests' result bundle: " \
       "phase: generating the project started at " "phase: setting up the simulator ended after " \
-      "phase: Release build (background) started at " "phase: Release build (background) ended after " \
       "phase: build for testing ended after " "phase: simulator boot ended after " "phase: unit tests started at " \
-      "phase: unit tests ended after " "phase: launch check ended after " "phase: warnings check started at " \
+      "phase: unit tests ended after " "phase: warnings check started at " \
       "unit tests took "; do
     grep -qF "test-ios: $want" "$tmp/out" || fail "a --no-ui run $label didn't log \"$want\": $(cat "$tmp/out")"
   done
+  # --no-ui has no Release build or launch check (decision 0168); scripts/test-ios.test.cjs checks their phases' lines
+  # in a run with no mode.
+  grep -qE '^test-ios: phase: (Release build|waiting for the background Release build|launch check) ' "$tmp/out" \
+    && fail "a --no-ui run $label logged a Release build or launch phase: $(cat "$tmp/out")"
   [ "$(grep -n 'slowest unit test:' "$tmp/out" | head -1 | grep -c 'fits(viewport:)')" = 1 ] \
     || fail "the slowest unit test isn't listed first, $label: $(cat "$tmp/out")"
   grep -qE '^test-ios: host: [0-9?]+ cores, [0-9.?]+ GB of memory, macOS [^;]+; time limit 3000 s, unit test allowance 300 s' "$tmp/out" \
@@ -997,8 +1078,9 @@ done
 pass "with xcbeautify and without, each unit test is logged as it finishes, with its bundle, the phases, the host's numbers, the slowest tests and a still-running line"
 
 # A unit test that runs past its allowance stops the unit tests and fails the run, naming it, and stops the
-# background Release build; nothing after the tests runs.
-PILLAR_UNIT_TEST_ALLOWANCE=2 TEST_IOS_MODE=--no-ui start unit-hang hang
+# background Release build; nothing after the tests runs. These runs have no mode, which has both the unit tests and
+# the Release build (--no-ui has no Release build since decision 0168).
+PILLAR_UNIT_TEST_ALLOWANCE=2 start unit-hang hang
 await_pids xcodebuild.pid child.pid release.pid release-child.pid
 procs=("$(cat "$FAKE/xcodebuild.pid")" "$(cat "$FAKE/child.pid")" "$(cat "$FAKE/release.pid")" "$(cat "$FAKE/release-child.pid")")
 for _ in $(seq 150); do alive "$pid" || break; sleep 0.1; done
@@ -1038,7 +1120,7 @@ pass "a unit test past its allowance stops the unit tests and the background Rel
 # The same with an app the simulator runs apart from xcodebuild, and an xcodebuild that ignores SIGTERM while the app
 # runs, as on run 1, where the stop took 618 s: the app is sampled, then ended, and xcodebuild and its child are killed
 # PILLAR_TEST_STOP_GRACE s after SIGTERM, here 2 s.
-PILLAR_UNIT_TEST_ALLOWANCE=2 PILLAR_TEST_STOP_GRACE=2 TEST_IOS_MODE=--no-ui start unit-stubborn hang
+PILLAR_UNIT_TEST_ALLOWANCE=2 PILLAR_TEST_STOP_GRACE=2 start unit-stubborn hang
 await_pids xcodebuild.pid child.pid app.pid release.pid release-child.pid
 procs=("$(cat "$FAKE/xcodebuild.pid")" "$(cat "$FAKE/child.pid")" "$(cat "$FAKE/app.pid")" "$(cat "$FAKE/release.pid")" "$(cat "$FAKE/release-child.pid")")
 for _ in $(seq 200); do alive "$pid" || break; sleep 0.1; done
@@ -1080,7 +1162,7 @@ pass "a test past its allowance while others finish is named once, as a missed e
 
 # Two tests open in a quiet stretch: the oldest start line need not be the test holding the run, so the stop names
 # both, with how long each has been open (review of PR #249).
-PILLAR_UNIT_TEST_ALLOWANCE=2 TEST_IOS_MODE=--no-ui start unit-hang-two hang
+PILLAR_UNIT_TEST_ALLOWANCE=2 start unit-hang-two hang
 await_pids xcodebuild.pid child.pid release.pid release-child.pid
 procs=("$(cat "$FAKE/xcodebuild.pid")" "$(cat "$FAKE/child.pid")" "$(cat "$FAKE/release.pid")" "$(cat "$FAKE/release-child.pid")")
 for _ in $(seq 150); do alive "$pid" || break; sleep 0.1; done
@@ -1097,7 +1179,7 @@ tail -n 1 "$tmp/out" | grep -qE '^test-ios: the run was stopped: the unit test w
 pass "a stop with two unit tests open names both, with how long each has been open"
 
 # The same at the run's time limit: its report and last line name both open tests.
-PILLAR_TEST_IOS_TIME_LIMIT=4 PILLAR_UNIT_TEST_ALLOWANCE=0 TEST_IOS_MODE=--no-ui start unit-hang-two hang
+PILLAR_TEST_IOS_TIME_LIMIT=4 PILLAR_UNIT_TEST_ALLOWANCE=0 start unit-hang-two hang
 await_pids xcodebuild.pid child.pid release.pid release-child.pid
 procs=("$(cat "$FAKE/xcodebuild.pid")" "$(cat "$FAKE/child.pid")" "$(cat "$FAKE/release.pid")" "$(cat "$FAKE/release-child.pid")")
 for _ in $(seq 150); do alive "$pid" || break; sleep 0.1; done
@@ -1153,7 +1235,7 @@ limit_run() {
   grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a run past its time limit $label left its simulator"
   return 0
 }
-PILLAR_TEST_IOS_TIME_LIMIT=3 PILLAR_UNIT_TEST_ALLOWANCE=0 TEST_IOS_MODE=--no-ui start unit-hang hang
+PILLAR_TEST_IOS_TIME_LIMIT=3 PILLAR_UNIT_TEST_ALLOWANCE=0 start unit-hang hang
 limit_run "in the unit tests" "unit tests" xcodebuild.pid child.pid release.pid release-child.pid
 grep -qE '^test-ios: unit tests: 1 finished; running: stuck\(\) for [0-9]+ s$' "$tmp/out" \
   || fail "a run past its time limit in the unit tests didn't name the test running: $(cat "$tmp/out")"

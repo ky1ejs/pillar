@@ -1,8 +1,9 @@
 // Tests how scripts/test-ios drives xcodebuild and simctl, with fake tools on PATH: the tests are built before the
 // simulator boots, the boot is awaited before any test, each mode builds from its own scheme, unit tests run once, only the UI test target is retried,
 // neither test run collects diagnostics, the UI tests run on clones of the simulator only when asked,
-// the launch check's Release build starts in the background before the Debug build, what --no-ui and --ui-only
-// each run, that only the UI tests have a time limit per test, and that a UI run logs each test as it finishes, in
+// the launch check's Release build starts in the background before the Debug build, what --no-ui, --ui-only and
+// --ui-and-launch each run (only no mode and --ui-and-launch launch the Release build, and a failed launch fails
+// --ui-and-launch), that only the UI tests have a time limit per test, and that a UI run logs each test as it finishes, in
 // both forms of xcodebuild's lines; and what the run reports about itself (PILLAR-339): each unit test from Swift
 // Testing's and XCTest's lines, each test bundle, the slowest tests, the bundles a result bundle holds, the phases and
 // the settings of its own limits. scripts/test-test-ios checks that those lines come while xcodebuild runs, and the
@@ -53,8 +54,9 @@ const CLONES = JSON.stringify({
 });
 
 // env: variables for the run, over the defaults below. clones: what the parallel testing device set holds. args: the
-// script's arguments. uiLines: what the UI tests' xcodebuild prints.
-function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}', args = [], uiLines = '', tests = null, summary = '' } = {}) {
+// script's arguments. uiLines: what the UI tests' xcodebuild prints. exits: the status a call of a stand-in for another
+// script exits with, by the call as it is logged, such as { 'check-ios-launch FAKE-UDID': 1 }; 0 for the rest.
+function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}, clones = '{"devices":{}}', args = [], uiLines = '', tests = null, summary = '', exits = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-ios-'));
   // Run a copy of the script in a root of its own, so its rm -rf of ios/build never touches the checkout's.
   fs.mkdirSync(path.join(dir, 'root', 'scripts'), { recursive: true });
@@ -74,12 +76,14 @@ function run(uiFailsTwice, withRetry = false, withAttachment = false, { env = {}
   const uiOutput = path.join(dir, 'ui-output.txt');
   fs.writeFileSync(uiOutput, uiLines);
   // Every other script test-ios can call (the project generator, the generated API check, the Release launch
-  // check and any it gains later) is a stand-in that records its call and passes. These tests are of how test-ios
-  // drives simctl and xcodebuild; each of those scripts has its own test.
+  // check and any it gains later) is a stand-in that records its call and passes, unless exits says otherwise. These
+  // tests are of how test-ios drives simctl and xcodebuild; each of those scripts has its own test.
   for (const name of otherScripts()) {
     const standIn = path.join(dir, 'root', 'scripts', name);
     fs.mkdirSync(path.dirname(standIn), { recursive: true });
-    fs.writeFileSync(standIn, `#!/bin/bash\necho "${name} $*" >> "${calls}"\n`, { mode: 0o755 });
+    const failing = Object.entries(exits).filter(([call]) => call === name || call.startsWith(`${name} `))
+      .map(([call, status]) => `[ "${name} $*" != "${call}" ] || exit ${status}\n`).join('');
+    fs.writeFileSync(standIn, `#!/bin/bash\necho "${name} $*" >> "${calls}"\n${failing}`, { mode: 0o755 });
   }
   const write = (name, body) => fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   write('xcodegen', 'echo 2.44.1');
@@ -255,36 +259,97 @@ test('builds the Release launch check in the background from before the Debug bu
 // The warning check's call: the last one, which names the test result bundles.
 const warningCheck = (log) => log.filter((l) => l.startsWith('check-ios-warnings') && l.includes('--results')).pop() || '';
 
-test('--no-ui builds with the Release build beside it, runs the unit tests and the launch check, and no UI tests', () => {
+test('--no-ui builds, runs the modules\' and unit tests, and no UI tests, Release build, launch check or paste grant', () => {
   // Two workers asked for, which --no-ui ignores: it has no UI tests to clone the simulator for.
   const { result, log } = run(0, false, false, { args: ['--no-ui'], env: { PILLAR_UI_TEST_WORKERS: '2' } });
   assert.strictEqual(result.status, 0, result.stderr);
   assert.ok(log.some((l) => l.startsWith('generate-api --check-hashes')), log.join('\n'));
   assert.strictEqual(log.filter((l) => l.startsWith('generate-ios-project')).length, 1, log.join('\n'));
   const debug = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
-  const release = log.indexOf('check-ios-launch --build --generated unknown');
   const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
   const unit = unitRuns(log);
-  const launch = log.indexOf('check-ios-launch FAKE-UDID');
-  assert.ok(release >= 0 && release < debug && debug < boot, log.join('\n'));
+  assert.ok(debug >= 0 && debug < boot, log.join('\n'));
   assert.strictEqual(unit.length, 1, log.join('\n'));
   assert.ok(unit[0].includes('-collect-test-diagnostics never') && !unit[0].includes('-retry-tests-on-failure'), unit[0]);
-  assert.ok(boot < log.indexOf(unit[0]) && log.indexOf(unit[0]) < launch, log.join('\n'));
+  assert.ok(boot < log.indexOf(unit[0]), log.join('\n'));
+  // A pull request's job builds no Release app and launches nothing: TestFlight's release run does (decision 0168).
+  assert.ok(!log.some((l) => l.startsWith('check-ios-launch')), `the launch check, its build or its hash ran: ${log.join('\n')}`);
+  assert.ok(!/phase: (Release build|waiting for the background Release build|launch check) /.test(result.stderr), result.stderr);
+  // Only the UI tests read the pasteboard.
+  assert.ok(!log.some((l) => l.startsWith('xcrun simctl privacy')), `it granted a permission: ${log.join('\n')}`);
   // The scheme with only the unit tests, so the build makes no UI test bundle (decision 0153).
   assert.ok(allFromScheme(log, 'Pillar-NoUI'), log.join('\n'));
   assert.strictEqual(uiRuns(log).length, 0, 'a UI test run started');
   assert.ok(!log.some((l) => l.includes('-parallel-testing')), 'xcodebuild was asked for clones');
   assert.ok(!log.some((l) => l.startsWith('xcrun simctl --set testing')), 'it looked for clones');
-  assert.ok(!shutDownBeforeTheLaunch(log), 'the simulator was shut down before the launch check');
   assert.ok(!result.stderr.includes('UI tests took'), 'the host sampler ran');
+  // The Release build's log, an earlier run's if there is one, isn't read, and the warned files' list isn't rewritten
+  // without it, which would drop a file only the Release build warned about.
   const check = warningCheck(log);
-  assert.ok(check.includes('build-for-testing.log') && check.includes('LaunchCheck/build.log'), check);
+  assert.ok(check.includes('build-for-testing.log') && check.includes('modules-build.log'), check);
+  assert.ok(!check.includes('LaunchCheck/build.log'), check);
   assert.ok(check.includes('TestResults.xcresult') && !check.includes('UITestResults.xcresult'), check);
-  assert.ok(check.includes('--touched'), check);
-  assert.ok(log.indexOf(check) > launch, 'the warning check came before the launch');
+  assert.ok(check.includes('--touched') && !check.includes('warned-files.txt'), check);
+  assert.ok(log.indexOf(check) > log.indexOf(unit[0]), 'the warning check came before the unit tests');
   const exported = log.filter((l) => l.startsWith('xcrun xcresulttool export attachments'));
   assert.ok(exported.length === 1 && exported[0].includes('/TestResults.xcresult'), exported.join('\n'));
   assert.ok(result.stderr.includes('test-ios: passed'), result.stderr);
+});
+
+test('--ui-and-launch builds with the Release build beside it, runs the UI tests, then launches it, with no unit tests', () => {
+  const { result, log } = run(0, false, false, { args: ['--ui-and-launch'] });
+  assert.strictEqual(result.status, 0, result.stderr);
+  const inputs = log.indexOf('check-ios-launch --inputs');
+  const generate = log.findIndex((l) => l.startsWith('generate-ios-project'));
+  const release = log.indexOf('check-ios-launch --build --generated unknown');
+  const debug = log.findIndex((l) => l.startsWith('xcodebuild build-for-testing'));
+  const boot = log.findIndex((l) => l.startsWith('xcrun simctl bootstatus FAKE-UDID -b'));
+  const ui = uiRuns(log);
+  const launch = log.indexOf('check-ios-launch FAKE-UDID');
+  assert.strictEqual(ui.length, 1, log.join('\n'));
+  assert.ok(inputs >= 0 && inputs < generate, log.join('\n'));
+  assert.ok(release >= 0 && release < debug && debug < boot && boot < log.indexOf(ui[0]), log.join('\n'));
+  assert.ok(log.indexOf(ui[0]) < launch, `the launch must come after the UI tests: ${log.join('\n')}`);
+  assert.strictEqual(log.filter((l) => l.startsWith('check-ios-launch')).length, 3, 'one hash, one background build and one launch');
+  assert.ok(log.includes('xcrun simctl privacy FAKE-UDID grant pasteboard dev.kylejs.pillar'), log.join('\n'));
+  // The UI tests as --ui-only runs them, from the scheme with only the UI tests.
+  assert.ok(allFromScheme(log, 'Pillar-UIOnly'), log.join('\n'));
+  for (const arg of ['-retry-tests-on-failure', '-test-iterations 2', '-collect-test-diagnostics never',
+    '-test-timeouts-enabled YES', '-default-test-execution-time-allowance 600']) {
+    assert.ok(ui[0].includes(arg), `${arg} missing: ${ui[0]}`);
+  }
+  assert.strictEqual(unitRuns(log).length, 0, 'unit tests ran');
+  assert.ok(!log.some((l) => l.startsWith('test-modules')), log.join('\n'));
+  // The Release build's warnings count, as its build ran; the modules' and the unit tests', which didn't run, don't.
+  const check = warningCheck(log);
+  assert.ok(check.includes('build-for-testing.log') && check.includes('LaunchCheck/build.log'), check);
+  assert.ok(check.includes('UITestResults.xcresult') && !check.includes('/TestResults.xcresult'), check);
+  assert.ok(!check.includes('modules-build.log') && !check.includes('warned-files.txt'), check);
+  assert.ok(log.indexOf(check) > launch, 'the warning check came before the launch');
+  // The UI jobs' time limit: testflight.yml's ui-tests job has 45 minutes.
+  assert.ok(/test-ios: host: .*; time limit 2400 s/.test(result.stderr), result.stderr);
+  for (const name of ['Release build (background)', 'UI tests', 'waiting for the background Release build', 'launch check']) {
+    assert.ok(result.stderr.includes(`test-ios: phase: ${name} ended after `), `${name}: ${result.stderr}`);
+  }
+  assert.ok(result.stderr.includes('test-ios: passed'), result.stderr);
+});
+
+test('--ui-and-launch fails when the launch fails, when the Release build fails, and when the UI tests fail', () => {
+  // A launch that fails, after UI tests that passed: the run exits with the launch's status and lists its warnings.
+  const launch = run(0, false, false, { args: ['--ui-and-launch'], exits: { 'check-ios-launch FAKE-UDID': 1 } });
+  assert.strictEqual(launch.result.status, 1, launch.result.stderr);
+  assert.ok(launch.log.includes('check-ios-launch FAKE-UDID'), launch.log.join('\n'));
+  assert.ok(warningCheck(launch.log), 'a failed launch did not list its warnings');
+  assert.ok(!launch.result.stderr.includes('test-ios: passed'), launch.result.stderr);
+  // A Release build that fails: the run fails with its status, and nothing is launched.
+  const build = run(0, false, false, { args: ['--ui-and-launch'], exits: { 'check-ios-launch --build --generated unknown': 1 } });
+  assert.strictEqual(build.result.status, 1, build.result.stderr);
+  assert.ok(build.result.stderr.includes('the background Release build failed'), build.result.stderr);
+  assert.ok(!build.log.includes('check-ios-launch FAKE-UDID'), build.log.join('\n'));
+  // UI tests that fail after their retry: their status, and nothing is launched.
+  const ui = run(1, false, false, { args: ['--ui-and-launch'] });
+  assert.strictEqual(ui.result.status, 65, ui.result.stderr);
+  assert.ok(!ui.log.includes('check-ios-launch FAKE-UDID'), ui.log.join('\n'));
 });
 
 test('--ui-only builds and runs the UI tests as today, with no unit tests, Release build or launch check', () => {
@@ -309,7 +374,7 @@ test('--ui-only builds and runs the UI tests as today, with no unit tests, Relea
   assert.ok(check.includes('build-for-testing.log') && check.includes('UITestResults.xcresult'), check);
   assert.ok(!check.includes('LaunchCheck/build.log'), check);
   assert.ok(!check.includes('/TestResults.xcresult'), check);
-  assert.ok(!check.includes('--touched'), check);
+  assert.ok(!check.includes('warned-files.txt'), check);
   const exported = log.filter((l) => l.startsWith('xcrun xcresulttool export attachments'));
   assert.ok(exported.length === 1 && exported[0].includes('UITestResults.xcresult'), exported.join('\n'));
   assert.ok(result.stderr.includes('test-ios: passed'), result.stderr);
@@ -330,10 +395,11 @@ test('--ui-only fails with the UI tests\' status', () => {
 });
 
 test('an unknown argument, or the two modes together, exits 2 with the usage line before anything runs', () => {
-  for (const args of [['--bogus'], ['--no-ui', '--ui-only'], ['--ui-only', '--no-ui'], ['--no-ui', '--no-ui'], ['--no-ui', '--update-packages']]) {
+  for (const args of [['--bogus'], ['--no-ui', '--ui-only'], ['--ui-only', '--no-ui'], ['--no-ui', '--no-ui'], ['--no-ui', '--update-packages'],
+    ['--ui-only', '--ui-and-launch'], ['--no-ui', '--ui-and-launch']]) {
     const { result, log } = run(0, false, false, { args });
     assert.strictEqual(result.status, 2, `${args}: ${result.stderr}`);
-    assert.ok(result.stderr.includes('usage: scripts/test-ios [--no-ui | --ui-only | --update-packages]'), result.stderr);
+    assert.ok(result.stderr.includes('usage: scripts/test-ios [--no-ui | --ui-only | --ui-and-launch | --update-packages]'), result.stderr);
     assert.deepStrictEqual(log, [], `${args}: something ran`);
   }
 });
@@ -544,10 +610,11 @@ test('logs which test bundles the unit run ran, with their counts, from its resu
 });
 
 test('logs each phase\'s start and end, the background Release build\'s too, and the host as the run starts', () => {
-  const { result } = run(0, false, false, { args: ['--no-ui'] });
+  // No mode, which has every phase.
+  const { result } = run(0);
   assert.strictEqual(result.status, 0, result.stderr);
   for (const name of ['generating the project', 'checking the generated API code', 'setting up the simulator',
-    'Release build (background)', 'build for testing', 'simulator boot', 'unit tests',
+    'Release build (background)', 'build for testing', 'simulator boot', 'unit tests', 'UI tests',
     'waiting for the background Release build', 'launch check']) {
     const started = new RegExp(`test-ios: phase: ${name.replace(/[()]/g, '\\$&')} started at \\d\\d:\\d\\d:\\d\\d UTC, \\d+ s into the run`);
     const ended = new RegExp(`test-ios: phase: ${name.replace(/[()]/g, '\\$&')} ended after \\d+ s(, status 0)?, \\d+ s into the run \\(memory free `);
