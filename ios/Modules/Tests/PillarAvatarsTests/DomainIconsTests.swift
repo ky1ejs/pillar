@@ -189,8 +189,9 @@ struct DomainIconsTests {
     }
 
     @Test func twoOpensAtOnceAskOnce() async throws {
+        let held = Mutex(true)
         let fixture = try Fixture(at: start) { _ in
-            try await Task.sleep(for: .milliseconds(50))
+            while held.withLock({ $0 }) { await RecordingSites.hold(for: .milliseconds(5)) }
             return .image(TestIcon.png(64, 64))
         }
         defer { fixture.remove() }
@@ -198,6 +199,11 @@ struct DomainIconsTests {
         try fixture.open()
         try fixture.open()
         try fixture.open(with: other)
+        // The walk of one launch asks, and the other's ends while that request is out.
+        try await wait("Not one walk refused") {
+            !fixture.sites.requests.isEmpty && Fixture.isWalking(fixture.icons) != Fixture.isWalking(other)
+        }
+        held.withLock { $0 = false }
         try await wait("No icon was kept") { try fixture.result == "icon" }
         try await settle(fixture.icons, other)
         #expect(fixture.sites.requests.count == 1)

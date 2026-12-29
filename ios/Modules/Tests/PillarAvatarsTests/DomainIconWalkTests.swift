@@ -27,6 +27,8 @@ struct DomainIconWalkTests {
         let hosts: Mutex<[String: Site]>
         let clock = Mutex(Date(timeIntervalSince1970: 1_797_000_000))
         let online = Mutex(true)
+        /// How often the network's state has been asked for, which each walk does first.
+        let onlineChecks = Mutex(0)
         /// While true, every request waits.
         let held = Mutex(false)
         /// Requests to these hosts wait too.
@@ -70,7 +72,11 @@ struct DomainIconWalkTests {
             DomainIcons(
                 store: store,
                 fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([]), suffixes: suffixes),
-                folder: folder, sharedMailboxes: shared, isOnline: { [self] in online.withLock { $0 } },
+                folder: folder, sharedMailboxes: shared,
+                isOnline: { [self] in
+                    onlineChecks.withLock { $0 += 1 }
+                    return online.withLock { $0 }
+                },
                 now: { [self] in clock.withLock { $0 } })
         }
 
@@ -576,8 +582,12 @@ struct DomainIconWalkTests {
         defer { fixture.remove() }
         fixture.held.withLock { $0 = true }
         try fixture.open("news.shop.example", "mail.shop.example")
-        try await wait("Not asked") { fixture.sites.requests.count == 1 }
+        try await wait("Not both started") {
+            fixture.onlineChecks.withLock { $0 } == 2 && !fixture.sites.requests.isEmpty
+        }
+        // Then long enough for the second to ask too, which it shouldn't.
         try await Task.sleep(for: .milliseconds(300))
+        #expect(fixture.sites.requests.count == 1)
         #expect(fixture.walking == ["mail.shop.example", "news.shop.example"])
         fixture.held.withLock { $0 = false }
         try await wait("Not settled") {
