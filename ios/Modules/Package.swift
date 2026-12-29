@@ -98,15 +98,22 @@ let package = Package(
         // The SDK's constants and the Keychain queries as values: no test calls the SDK or the Keychain.
         .testTarget(name: "PillarAuthLiveTests", dependencies: ["PillarAuthLive", "PillarAuth"]),
 
-        // The models behind the inbox, a thread, search and snoozed mail. No views yet, and no other feature: compose
-        // reaches the mail through the hooks the app target sets (MailModel.setComposeHooks).
+        // The models behind the inbox, a thread, search and snoozed mail, and the views both apps show as they are: a
+        // conversation's row, a search's results and a conversation's menu. No other feature: compose reaches the mail
+        // through the hooks the app target sets (MailModel.setComposeHooks).
         .target(
-            name: "MailFeature", dependencies: ["PillarStore", "PillarSync", "PillarContacts", "PillarAvatars", grdb],
+            name: "MailFeature",
+            dependencies: [
+                "PillarStore", "PillarSync", "PillarContacts", "PillarAuth", "PillarAvatars", "PillarUI", grdb,
+            ],
             swiftSettings: extensionSafe),
         // Tests/MailFeatureTests/Shared is also compiled into the app's own tests (ios/project.yml).
         .testTarget(
             name: "MailFeatureTests",
-            dependencies: ["MailFeature", "PillarStore", "PillarSync", "PillarContacts", "PillarAvatars", grdb]),
+            dependencies: [
+                "MailFeature", "PillarStore", "PillarSync", "PillarContacts", "PillarService", "PillarAuth",
+                "PillarAvatars", "PillarUI", grdb,
+            ]),
 
         // The models behind compose, a reply, a forward and a `mailto:` link. No views yet, and no other feature: the app
         // target hands ComposeOpener the mail's services, and the mail its hooks. It links GRDB for the send-as list's
