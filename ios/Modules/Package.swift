@@ -32,6 +32,7 @@ let package = Package(
         .library(name: "MailFeature", targets: ["MailFeature"]),
         .library(name: "ComposeFeature", targets: ["ComposeFeature"]),
         .library(name: "PillarUI", targets: ["PillarUI"]),
+        .library(name: "PillarRoot", targets: ["PillarRoot"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
@@ -134,6 +135,20 @@ let package = Package(
         .target(name: "PillarUI", resources: [.process("Resources")], swiftSettings: extensionSafe),
         // Its name isn't PillarUITests, which is the app's UI test bundle in ios/project.yml.
         .testTarget(name: "PillarUIModuleTests", dependencies: ["PillarUI"]),
+
+        // What builds an app: the session, the mail model and the fake-data mode. The one module that may depend on
+        // features (scripts/engineering/check-swift-modules.sh). An app target passes in what is its platform's.
+        .target(
+            name: "PillarRoot",
+            dependencies: [
+                "PillarStore", "PillarSync", "PillarContacts", "PillarAvatars", "PillarService", "PillarAuth", "MailFeature",
+            ],
+            swiftSettings: extensionSafe),
+        // On the fakes and in temporary folders. Tests/PillarRootTests/Shared is also compiled into the app's own tests
+        // (ios/project.yml).
+        .testTarget(
+            name: "PillarRootTests",
+            dependencies: ["PillarRoot", "PillarStore", "PillarSync", "PillarAuth", "PillarService", "MailFeature"]),
     ],
     // Swift 6 brings complete strict concurrency checking, which ios/project.yml sets for the app's own targets.
     swiftLanguageModes: [.v6]

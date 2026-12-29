@@ -63,16 +63,28 @@ enum AttachmentError: Error, Sendable, Equatable {
 }
 
 public enum AttachmentCaches {
-    /// The cache the app uses: files in `folder`, created if needed, or in `Application Support/Pillar/Attachments`
-    /// when it is nil; bytes from `client`. The eviction limit is 256 MiB, with protected files kept (decision 0058).
-    public static func live(
-        store: MailStore, client: GmailClient, folder: URL? = nil
-    ) throws -> any AttachmentCaching {
-        let folder = try folder.map {
-            try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: true)
-            return $0
-        } ?? AttachmentCache.defaultFolder()
+    /// The cache the app uses: files in `folder`, created if needed; bytes from `client`. The eviction limit is 256 MiB,
+    /// with protected files kept (decision 0058).
+    public static func live(store: MailStore, client: GmailClient, folder: URL) throws -> any AttachmentCaching {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return AttachmentCache(folder: folder, store: store, client: client)
+    }
+
+    /// `Application Support/Pillar/Attachments` in the app's container, created if needed. Like the store's
+    /// database, its files stay readable after the first unlock, so a background sync can write them while the
+    /// phone is locked. It is left out of backups: every file in it can be fetched again.
+    public static func defaultFolder() throws -> URL {
+        var folder = try FileManager.default
+            .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appending(path: "Pillar", directoryHint: .isDirectory)
+            .appending(path: "Attachments", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
+        return folder
     }
 }
 
@@ -148,23 +160,6 @@ actor AttachmentCache: AttachmentCaching {
         self.folder = folder
         self.store = store
         self.client = client
-    }
-
-    /// `Application Support/Pillar/Attachments` in the app's container, created if needed. Like the store's
-    /// database, its files stay readable after the first unlock, so a background sync can write them while the
-    /// phone is locked. It is left out of backups: every file in it can be fetched again.
-    static func defaultFolder() throws -> URL {
-        var folder = try FileManager.default
-            .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appending(path: "Pillar", directoryHint: .isDirectory)
-            .appending(path: "Attachments", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(
-            at: folder, withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try folder.setResourceValues(values)
-        return folder
     }
 
     func file(messageID: String, partID: String) async throws -> URL {

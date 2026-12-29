@@ -6,12 +6,12 @@ import PillarSync
 /// which stands in for a relaunch; a release build never replaces it.
 @MainActor
 @Observable
-final class AppSession {
-    private(set) var auth: AuthModel
+public final class AppSession {
+    public private(set) var auth: AuthModel
     /// Bumped each time `auth` is replaced, so the views under it start afresh: no sheet left open, no state kept.
-    private(set) var generation = 0
+    public private(set) var generation = 0
 
-    init(auth: AuthModel) {
+    public init(auth: AuthModel) {
         self.auth = auth
     }
 
@@ -54,7 +54,7 @@ final class AppSession {
 /// (`AppSession.replace`) doesn't leave the mail asking a signed-out model. It is declared here, beside the class,
 /// because the protocol is `Sendable`, and Swift accepts that conformance only in the class's own file.
 extension AppSession: AccessTokenProvider {
-    func accessToken() async throws -> String {
+    public func accessToken() async throws -> String {
         try await auth.accessToken()
     }
 }
