@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Tests scripts/studio-queue against a stand-in for `gh`: that it says overflow=true only when at least the threshold
+# of this repository's jobs are queued for the Studio's label, counting jobs rather than runs and leaving out its own
+# run, and says overflow=false, with the reason, in every other case (below the threshold, another label, GitHub
+# failing or answering something unexpected), so a failed count never moves test-ios.
+#
+# Needs bash and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+STUDIO_QUEUE="$ROOT/scripts/studio-queue"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# The label the script must read from mac-runner.yml.
+LABEL=$(sed -n 's/^ *STUDIO_LABEL: *//p' "$ROOT/.github/workflows/mac-runner.yml")
+[ -n "$LABEL" ] || fail "mac-runner.yml has no STUDIO_LABEL line"
+
+# The stand-in for gh. It records each call, and answers the two questions studio-queue asks from files in $FAKE: the
+# runs of a status, and a run's jobs. With $FAKE/down it fails, as with no network.
+fake="$tmp/bin"
+mkdir -p "$fake"
+cat >"$fake/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "gh $*" >>"$CALLS"
+[ ! -e "$FAKE/down" ] || exit 1
+case "$*" in
+  "api -X GET repos/example/pillar/actions/runs -f status=queued "*) cat "$FAKE/runs-queued.json" ;;
+  "api -X GET repos/example/pillar/actions/runs -f status=in_progress "*) cat "$FAKE/runs-in_progress.json" ;;
+  "api -X GET repos/example/pillar/actions/runs/"*"/jobs "*)
+    id=${4#repos/example/pillar/actions/runs/}
+    cat "$FAKE/jobs-${id%/jobs}.json" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$fake/gh"
+export PATH="$fake:$PATH" FAKE="$tmp/fake" CALLS="$tmp/calls" GITHUB_REPOSITORY=example/pillar GITHUB_RUN_ID=900
+
+fresh() {
+  rm -rf "$FAKE" && mkdir -p "$FAKE" && : >"$CALLS"
+  echo '{"workflow_runs": []}' >"$FAKE/runs-queued.json"
+  echo '{"workflow_runs": []}' >"$FAKE/runs-in_progress.json"
+}
+# runs STATUS ID...: the runs GitHub lists with that status.
+runs() {
+  local status=$1 list="" id
+  shift
+  for id in "$@"; do list="$list${list:+,}{\"id\": $id, \"status\": \"$status\"}"; done
+  echo "{\"workflow_runs\": [$list]}" >"$FAKE/runs-$status.json"
+}
+# jobs RUN STATUS:LABEL...: a run's jobs, each with its status and its one label.
+jobs() {
+  local run=$1 list="" pair
+  shift
+  for pair in "$@"; do
+    list="$list${list:+,}{\"name\": \"job\", \"status\": \"${pair%%:*}\", \"labels\": [\"${pair#*:}\"]}"
+  done
+  echo "{\"jobs\": [$list]}" >"$FAKE/jobs-$run.json"
+}
+
+# expect NAME OVERFLOW REASON_PATTERN: studio-queue exits 0, prints overflow=OVERFLOW and a reason matching the pattern.
+expect() {
+  local name=$1 want=$2 pattern=$3 out
+  out=$("$STUDIO_QUEUE" 2>"$tmp/err") || fail "$name: studio-queue exited non-zero: $(cat "$tmp/err")"
+  [ "$(sed -n 1p <<<"$out")" = "overflow=$want" ] || fail "$name: printed '$out', want overflow=$want"
+  sed -n 2p <<<"$out" | grep -q "^reason=.*$pattern" || fail "$name: the reason '$(sed -n 2p <<<"$out")' doesn't match '$pattern'"
+  [ "$(wc -l <<<"$out" | tr -d ' ')" = 2 ] || fail "$name: printed more than two lines: $out"
+  grep -q "overflow=$want" "$tmp/err" || fail "$name: said nothing on stderr: $(cat "$tmp/err")"
+  pass "$name: overflow=$want"
+}
+
+# --- the threshold ----------------------------------------------------------------------------------------------------
+
+fresh
+runs queued 101 102
+runs in_progress 103
+jobs 101 "queued:$LABEL" "queued:$LABEL"
+jobs 102 "queued:$LABEL"
+jobs 103 "queued:$LABEL" "in_progress:$LABEL"
+expect "4 jobs queued, at the threshold" true "4 jobs of example/pillar are queued for $LABEL, at or over the overflow threshold of 4"
+if ! grep -q "status=queued" "$CALLS" || ! grep -q "status=in_progress" "$CALLS"; then
+  fail "it didn't list both queued and in-progress runs: $(cat "$CALLS")"
+fi
+grep -q "runs/101/jobs -f filter=latest" "$CALLS" || fail "it didn't ask for each run's latest jobs: $(cat "$CALLS")"
+pass "it lists queued and in-progress runs and each run's latest jobs"
+
+fresh
+runs queued 101
+runs in_progress 103
+jobs 101 "queued:$LABEL" "queued:$LABEL" "queued:$LABEL" "queued:$LABEL" "queued:$LABEL" "queued:$LABEL"
+jobs 103 "completed:$LABEL"
+expect "6 jobs queued, over the threshold" true "6 jobs .* at or over the overflow threshold of 4"
+
+fresh
+runs queued 101
+runs in_progress 103
+jobs 101 "queued:$LABEL" "queued:$LABEL"
+jobs 103 "queued:$LABEL" "in_progress:$LABEL" "completed:$LABEL"
+expect "3 jobs queued, below the threshold" false "3 jobs of example/pillar are queued for $LABEL, under the overflow threshold of 4"
+
+fresh
+expect "nothing queued" false "0 jobs .* under the overflow threshold of 4"
+
+# --- what counts ------------------------------------------------------------------------------------------------------
+
+# Jobs for another label (GitHub's runner, Linux) don't wait for the Studio.
+fresh
+runs queued 101
+jobs 101 "queued:$LABEL" "queued:xcode-27" "queued:ubuntu-24.04" "queued:macos-latest" "queued:$LABEL-other"
+expect "queued jobs of other labels" false "1 jobs .* under"
+
+# A run in progress with one job running on the Studio and the rest waiting: its waiting jobs count.
+fresh
+runs in_progress 103
+jobs 103 "in_progress:$LABEL" "queued:$LABEL" "queued:$LABEL" "queued:$LABEL" "queued:$LABEL"
+expect "a run with one job running and the others queued" true "4 jobs .* at or over"
+
+# The run doing the counting is left out, and a run listed under both statuses counts once.
+fresh
+runs queued 900 101
+runs in_progress 101
+jobs 900 "queued:$LABEL" "queued:$LABEL" "queued:$LABEL" "queued:$LABEL"
+jobs 101 "queued:$LABEL" "queued:$LABEL" "queued:$LABEL"
+expect "its own run, and a run listed twice" false "3 jobs .* under"
+grep -q "runs/900/jobs" "$CALLS" && fail "it asked for its own run's jobs: $(cat "$CALLS")"
+pass "it never asks for its own run's jobs"
+
+# A job with no labels yet (one waiting for its needs) doesn't count.
+fresh
+runs queued 101
+echo '{"jobs": [{"name": "a", "status": "queued", "labels": []}, {"name": "b", "status": "queued"}]}' >"$FAKE/jobs-101.json"
+expect "queued jobs with no labels" false "0 jobs .* under"
+
+# --- a count that can't be made ---------------------------------------------------------------------------------------
+
+fresh
+runs queued 101
+jobs 101 "queued:$LABEL" "queued:$LABEL" "queued:$LABEL" "queued:$LABEL"
+touch "$FAKE/down"
+expect "GitHub not answering" false "couldn't be counted (GitHub didn't list the queued runs)"
+
+fresh
+echo "not json" >"$FAKE/runs-in_progress.json"
+expect "a run list that isn't JSON" false "couldn't be counted (GitHub didn't list the in_progress runs)"
+
+fresh
+echo '{"message": "Resource not accessible by integration"}' >"$FAKE/runs-queued.json"
+expect "a refusal" false "couldn't be counted"
+
+fresh
+runs queued 101 102
+jobs 101 "queued:$LABEL" "queued:$LABEL" "queued:$LABEL" "queued:$LABEL"
+expect "a run whose jobs GitHub doesn't return" false "couldn't be counted (GitHub didn't list the jobs of run 102)"
+
+fresh
+runs queued 101
+echo '{"message": "Not Found"}' >"$FAKE/jobs-101.json"
+expect "a jobs answer with no jobs" false "couldn't be counted"
+
+fresh
+echo '{"workflow_runs": [{"id": "../101"}]}' >"$FAKE/runs-queued.json"
+expect "a run ID that isn't a number" false "couldn't be counted"
+grep -q '\.\./' "$CALLS" && fail "a run ID that isn't a number was asked of GitHub: $(cat "$CALLS")"
+
+fresh
+GITHUB_REPOSITORY="" expect "no GITHUB_REPOSITORY" false "couldn't be counted"
+GITHUB_REPOSITORY="example/pillar/../x" expect "a GITHUB_REPOSITORY that is no repository" false "couldn't be counted"
+GITHUB_RUN_ID="" expect "no GITHUB_RUN_ID" false "couldn't be counted"
+[ ! -s "$CALLS" ] || fail "it asked GitHub without a repository or run to name: $(cat "$CALLS")"
+pass "it asks GitHub nothing without a repository and a run"
+
+# --- usage ------------------------------------------------------------------------------------------------------------
+
+status=0
+"$STUDIO_QUEUE" extra >/dev/null 2>&1 || status=$?
+[ "$status" = 2 ] || fail "an argument exited $status, not 2"
+pass "an argument exits 2"
+
+echo "test-studio-queue: passed"
