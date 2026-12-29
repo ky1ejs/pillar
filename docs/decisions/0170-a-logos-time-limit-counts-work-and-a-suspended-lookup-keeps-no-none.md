@@ -16,7 +16,7 @@
 
 - **"None" isn't kept if the app was out of use for 5 seconds or longer** between the start of a request and its answer. That goes for "no such record" and "no such host" too. The system may have suspended the app then. It doesn't say so, and some of the errors it may give count as a site's answer. The logo or the icon stays unknown, as after a timeout, and is asked for again a day later at the earliest. A picture that came is kept.
 - **Nor does a site's answer after such a time settle what DNS didn't find before it.** The network may have changed.
-- **A day on which that happens** isn't one of the three after which "no such record" or a page's failing icon counts as none.
+- **A day on which that happens** isn't one of the three after which "no such record" or a page's failing icon counts as none. A logo's lookup that times out or that the app's absence spoils does count towards the three days without an answer in 0161, after which the home page is asked for though the logo is still unknown.
 - **Left for less than 5 seconds,** a lookup runs on and keeps what it finds, as [0157](0157-verified-mail-in-the-inbox-has-its-companys-main-domain-looked-up.md) has it.
 
 **Alternatives.** A longer limit by the same clock still loses a logo to a long suspension. Keeping nothing of a read that ran out of time would ask for a hostile file each day. Sorting the system's errors by whether a suspension can cause them needs a list nobody publishes, and doesn't cover DNS. Keeping nothing after any time out of use would drop the answers of lookups that end just after the app is left.

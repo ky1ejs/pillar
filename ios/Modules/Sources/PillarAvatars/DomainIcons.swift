@@ -37,6 +37,8 @@ public final class DomainIcons {
     @ObservationIgnored private let sharedMailboxes: SharedMailboxDomains?
     @ObservationIgnored private let isOnline: @Sendable () async -> Bool
     @ObservationIgnored private let now: @Sendable () -> Date
+    /// Times how long the app is away. Unlike `now`, nobody can set it back, and it goes on while the phone sleeps.
+    @ObservationIgnored private let instant: @Sendable () -> ContinuousClock.Instant
     /// The walks under way, by the domain each began at, at most `limit` at once, and the domains waiting for a place,
     /// in order. One thread can hold mail from many domains.
     @ObservationIgnored private var walks: [String: Task<Void, Never>] = [:]
@@ -51,16 +53,16 @@ public final class DomainIcons {
                 leftAt = nil
                 startInboxLookups()
             } else if oldValue {
-                leftAt = now()
+                leftAt = instant()
             }
         }
     }
     /// When the app left use, if it is out of it, and how many times it has been away for `awayLimit` or longer. The system
     /// may suspend the app then, which nothing tells it (decision 0170).
-    @ObservationIgnored private var leftAt: Date?
+    @ObservationIgnored private var leftAt: ContinuousClock.Instant?
     @ObservationIgnored private var absences = 0
-    /// In seconds. A lookup that ends sooner after the app is left counts as any other.
-    private static let awayLimit: TimeInterval = 5
+    /// A lookup that ends sooner after the app is left counts as any other.
+    private static let awayLimit = Duration.seconds(5)
     /// Set from `cancelRequests()` until `removeAll()` ends. Nothing starts meanwhile, though the mail may still be stored.
     @ObservationIgnored private var isStopped = false
     /// Set until the inbox is read for a call of `inboxChanged()`.
@@ -95,6 +97,7 @@ public final class DomainIcons {
 
     init(store: MailStore, fetcher: DomainIconFetcher, logoRecords: (any CompanyLogoRecords)? = nil, folder: URL,
          sharedMailboxes: SharedMailboxDomains? = .bundled,
+         instant: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
          isOnline: @escaping @Sendable () async -> Bool, now: @escaping @Sendable () -> Date = { .now }) {
         self.store = store
         self.fetcher = fetcher
@@ -103,6 +106,7 @@ public final class DomainIcons {
         self.sharedMailboxes = sharedMailboxes
         self.isOnline = isOnline
         self.now = now
+        self.instant = instant
     }
 
     // MARK: Asking
@@ -234,7 +238,7 @@ public final class DomainIcons {
         return isActive
     }
 
-    private var hasBeenAway: Bool { leftAt.map { now().timeIntervalSince($0) >= Self.awayLimit } ?? false }
+    private var hasBeenAway: Bool { leftAt.map { instant() - $0 >= Self.awayLimit } ?? false }
 
     /// Whether the app may have been suspended since `absences` was `count`. If so, "none" may come from a request that was
     /// cut off, or be judged by a network that has changed since, so it isn't kept.

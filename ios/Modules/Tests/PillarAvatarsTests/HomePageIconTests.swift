@@ -454,7 +454,7 @@ struct HomePageIconTests {
         let store: MailStore
         let folder = FileManager.default.temporaryDirectory.appending(path: "HomePageIconTests-\(UUID().uuidString)")
             .appending(path: "DomainIcons", directoryHint: .isDirectory)
-        let clock = Mutex(start)
+        let clock = Mutex(start), instant = Mutex(ContinuousClock.now)
         /// What each URL answers; any other is missing.
         let answers: Mutex<[String: @Sendable () async throws -> Reply]>
         var sites: RecordingSites!
@@ -476,7 +476,8 @@ struct HomePageIconTests {
         func make(records: Records? = nil) -> DomainIcons {
             let icons = DomainIcons(
                 store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])), logoRecords: records,
-                folder: folder, isOnline: { true }, now: { [self] in clock.withLock { $0 } })
+                folder: folder, instant: { [self] in instant.withLock { $0 } }, isOnline: { true },
+                now: { [self] in clock.withLock { $0 } })
             icons.isActive = true
             return icons
         }
@@ -491,7 +492,10 @@ struct HomePageIconTests {
             answers.withLock { $0[url] = answer }
         }
 
-        func pass(days: Double) { clock.withLock { $0 += days * 86_400 } }
+        func pass(days: Double) {
+            clock.withLock { $0 += days * 86_400 }
+            instant.withLock { $0 += .seconds(days * 86_400) }
+        }
 
         func startWalk(_ domain: String, with icons: DomainIcons? = nil) throws {
             try add(domain)
@@ -1121,20 +1125,22 @@ struct HomePageIconTests {
     }
 
     /// Nor is a day on which it cuts off the icon a page names one of the three after which the page counts as naming none.
-    @Test func aSuspensionIsNoDayWithoutTheIcon() async throws {
+    /// Also where the phone's clock is set back meanwhile, by more than the time away.
+    @Test(arguments: [0.0, 2]) func aSuspensionIsNoDayWithoutTheIcon(hoursSetBack: Double) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         fixture.answer(Self.icon) { [unowned fixture] in
             await MainActor.run {
                 fixture.icons.isActive = false
                 fixture.pass(days: 1.0 / 24)
+                fixture.clock.withLock { $0 -= hoursSetBack * 3_600 }
             }
             throw URLError(.networkConnectionLost)
         }
         for _ in 0..<4 {
             try await fixture.open("news.shop.example")
             fixture.icons.isActive = true
-            fixture.pass(days: 1)
+            fixture.pass(days: 2)
         }
         fixture.answer(Self.icon) { .image(TestIcon.png(64, 64)) }
         try await fixture.open("news.shop.example")
