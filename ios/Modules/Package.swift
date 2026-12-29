@@ -115,16 +115,18 @@ let package = Package(
                 "PillarAvatars", "PillarUI", grdb,
             ]),
 
-        // The models behind compose, a reply, a forward and a `mailto:` link. No views yet, and no other feature: the app
-        // target hands ComposeOpener the mail's services, and the mail its hooks. It links GRDB for the send-as list's
+        // The models behind compose, a reply, a forward and a `mailto:` link, and the views both apps show as they are:
+        // the recipient chips, the suggestions under them and an attachment's preview. No other feature: the app target
+        // hands ComposeOpener the mail's services, and the mail its hooks. It links GRDB for the send-as list's
         // observation.
         .target(
-            name: "ComposeFeature", dependencies: ["PillarStore", "PillarSync", "PillarContacts", grdb],
+            name: "ComposeFeature",
+            dependencies: ["PillarStore", "PillarSync", "PillarContacts", "PillarAvatars", "PillarUI", grdb],
             swiftSettings: extensionSafe),
         // Tests/ComposeFeatureTests/Shared is also compiled into the app's own tests (ios/project.yml).
         .testTarget(
             name: "ComposeFeatureTests",
-            dependencies: ["ComposeFeature", "PillarStore", "PillarSync", "PillarContacts", grdb]),
+            dependencies: ["ComposeFeature", "PillarStore", "PillarSync", "PillarContacts", "PillarUI", grdb]),
 
         // The brand both apps share: colours, the pillar box and its splash, and the seam through which an app blacks
         // out mail in a bug report's screenshot (`redactedMail()`). SwiftUI only, so it builds for macOS and iOS. Its

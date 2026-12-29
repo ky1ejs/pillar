@@ -94,9 +94,6 @@ struct ComposeView: View {
         #if DEBUG
         static let attachTestFile = "compose-attach-test-file"
         #endif
-        static func attachment(_ index: Int) -> String { "compose-attachment-\(index)" }
-        static func loadingPhoto(_ index: Int) -> String { "compose-loading-photo-\(index)" }
-        static func removeAttachment(_ index: Int) -> String { "compose-remove-attachment-\(index)" }
         /// Where the sheet scrolls to when an attachment or a loading photo is added: its preview.
         static func preview(_ id: UUID) -> String { "compose-preview-\(id.uuidString)" }
         static func invalid(_ field: String) -> String { "compose-invalid-\(field)" }
