@@ -3,7 +3,14 @@
 # simulator. scripts/test-mac runs it, and so does scripts/test-ios until CI's ci-complete is a required check (decision
 # 0151); run it alone after a change to a module.
 #
-# Usage: scripts/test-modules
+# Usage: scripts/test-modules              every module's tests
+#        scripts/test-modules --affected   on a pull request in CI, only the tests of the modules the change can affect
+#
+# --affected (decision 0165): scripts/test-ios passes it, and scripts/test-mac doesn't. It narrows the run only when
+# GITHUB_EVENT_NAME is pull_request and HEAD is a merge of two commits, as the merge commit CI tests is: it then runs
+# the test bundles scripts/ci-modules names for the change from HEAD's first parent to HEAD, fetching that parent if the
+# clone lacks it. Everything is still built. On any other event (a push to main, a scheduled run, a run by hand), off
+# CI, and whenever scripts/ci-modules can't say, every bundle runs. The log names the bundles it skipped.
 #
 # Exit status: 0 when the build and the tests pass with no compiler warning in the repo's code and no runtime warning
 # but the one decision 0140 allows, 1 when the build or a test fails, 2 on a usage error, 3 when the tests passed but the
@@ -37,7 +44,13 @@ WARNED_FILES="$IOS/build/modules-warned-files.txt"
 log() { echo "test-modules: $*" >&2; }
 die() { echo "test-modules: error: $*" >&2; exit 1; }
 
-[ $# = 0 ] || { echo "usage: scripts/test-modules" >&2; exit 2; }
+usage() { echo "usage: scripts/test-modules [--affected]" >&2; exit 2; }
+affected=""
+case "$#:${1:-}" in
+  0:) ;;
+  1:--affected) affected=1 ;;
+  *) usage ;;
+esac
 command -v swift >/dev/null || die "swift isn't on PATH."
 XCODE=$(xcode-select -p) || die "no Xcode is selected."
 [ -f "$IOS/Package.resolved" ] || die "ios/Package.resolved is missing. Run scripts/test-ios --update-packages and commit the file."
@@ -90,6 +103,43 @@ run_bundle() {
     --test-bundle-path "$1" "$1" --testing-library swift-testing </dev/null 2>&1
 }
 
+# The test bundles this run runs, one name a line, or "*" for all of them (--affected, decision 0165).
+choose_bundles() {
+  [ -n "$affected" ] || { echo '*'; return; }
+  if [ "${GITHUB_EVENT_NAME:-}" != pull_request ]; then
+    log "every module's tests run: this isn't a pull request's run (GITHUB_EVENT_NAME is ${GITHUB_EVENT_NAME:-unset})"
+    echo '*'; return
+  fi
+  # From the commit object itself: in a shallow clone git hides the parents it lacks.
+  local parents first chosen status=0
+  parents=$(git -C "$ROOT" cat-file -p HEAD 2>/dev/null | sed -n '/^$/q; s/^parent //p') || parents=""
+  if [ "$(grep -c . <<<"$parents")" != 2 ]; then
+    log "every module's tests run: HEAD isn't a merge of two commits, so there is no base to compare with"
+    echo '*'; return
+  fi
+  first=$(head -n 1 <<<"$parents")
+  if ! git -C "$ROOT" cat-file -e "$first^{commit}" 2>/dev/null; then
+    log "fetching HEAD's first parent, $first, to compare with"
+    if ! git -C "$ROOT" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch --quiet --no-tags --depth=1 origin "$first" </dev/null >&2; then
+      log "every module's tests run: HEAD's first parent couldn't be fetched"
+      echo '*'; return
+    fi
+  fi
+  chosen=$(cd "$ROOT" && "$ROOT/scripts/ci-modules" "$first" HEAD) || status=$?
+  if [ "$status" -ne 0 ]; then
+    [ "$status" -eq 3 ] || log "every module's tests run: scripts/ci-modules exited $status"
+    echo '*'; return
+  fi
+  while IFS= read -r name; do
+    if [ -n "$name" ] && [ ! -d "$PACKAGE/Tests/$name" ]; then
+      log "every module's tests run: scripts/ci-modules named $name, which has no folder in ios/Modules/Tests"
+      echo '*'; return
+    fi
+  done <<<"$chosen"
+  printf '%s\n' "$chosen"
+}
+bundles=$(choose_bundles)
+
 start=$SECONDS
 build_status=0
 log "building the modules and their tests for this Mac"
@@ -106,13 +156,22 @@ start=$SECONDS
 test_status=0
 products=$(swift_build --show-bin-path) || die "swift build didn't say where the tests are: $products"
 : >"$TESTS_LOG"
+ran="" skipped=""
 for tests in "$PACKAGE"/Tests/*/; do
   name=$(basename "$tests")
+  if [ "$bundles" != '*' ] && ! grep -qxF "$name" <<<"$bundles"; then
+    skipped+=" $name"
+    continue
+  fi
+  ran+=" $name"
   # grep fails when it prints nothing, which is no failure of the tests.
   run_bundle "$products/$name.xctest/Contents/MacOS/$name" | tee -a "$TESTS_LOG" \
     | { grep --line-buffered -vE '◇ |^OSLOG ' || true; } || test_status=$?
 done
 log "tests took $((SECONDS - start)) s"
+if [ -n "$skipped" ]; then
+  log "ran:${ran:- none}; skipped, as nothing they build from changed (scripts/ci-modules above says why):$skipped"
+fi
 runtime=$("$ROOT/scripts/check-ios-warnings" --tests-log "$TESTS_LOG" 2>&1) || { [ "$warnings" = 1 ] || found=""; warnings=1; found+=$'\n'$runtime; }
 # The reports themselves, with their backtraces, are in the tests' output above.
 allowed=$(sed -n 's/^check-ios-warnings: allowed: //p' <<<"$runtime")

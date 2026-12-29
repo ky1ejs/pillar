@@ -5,7 +5,9 @@
 # copy of those pins in the package, whichever way it ends; that it forgets SwiftPM's package state when the pins
 # change and only then; its exit status for a failed build, a failed test, a compiler or runtime warning, a test
 # that uses XCTest and a wrong argument; and that it prints the one report decision 0140 allows and passes, and fails
-# on any other. It can't check what only the real tools do, such as refusing a resolved file
+# on any other; and that --affected runs every bundle but on a pull request, where it runs the bundles a stand-in
+# scripts/ci-modules names for HEAD's first parent to HEAD, fetching that parent into a shallow clone, and every bundle
+# whenever it can't tell (decision 0165). It can't check what only the real tools do, such as refusing a resolved file
 # that lacks a package, or loading the runtime checkers.
 #
 # Needs bash. scripts/test-scripts runs it. Exits 1 on the first failed check.
@@ -72,7 +74,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
   'esac' >"$helper"
 chmod +x "$tmp/bin/swift" "$tmp/bin/xcode-select" "$helper"
 export PATH="$tmp/bin:$PATH" REPO="$repo" CALLS="$tmp/calls" HUNG="$tmp/hung" REPORT=""
-unset GITHUB_ACTIONS NO_COLOR
+unset GITHUB_ACTIONS GITHUB_EVENT_NAME NO_COLOR
 
 # run MODE [ARG...]: runs the copy; its status goes in $status and its output in $tmp/out.
 run() {
@@ -187,7 +189,97 @@ pass "a file with a warning is touched before the next build, until the warning 
 run pass --bogus
 [ "$status" = 2 ] || fail "an unknown argument exited $status, not 2"
 [ ! -s "$CALLS" ] || fail "a run with an unknown argument called swift"
-pass "an argument exits 2"
+run pass --affected --bogus
+[ "$status" = 2 ] || fail "--affected with another argument exited $status, not 2"
+pass "an argument other than --affected alone exits 2"
+
+# --affected (decision 0165): the copy is a git repository whose HEAD is a merge of two commits, as CI's checkout of a
+# pull request is, and a stand-in scripts/ci-modules prints $SELECT and exits $SELECT_STATUS. scripts/test-ci-modules
+# tests the real one.
+printf '%s\n' '#!/usr/bin/env bash' 'echo "ci-modules $* in $PWD" >>"$CALLS"' \
+  '[ -z "${SELECT:-}" ] || printf "%s\n" $SELECT' 'exit "${SELECT_STATUS:-0}"' >"$repo/scripts/ci-modules"
+chmod +x "$repo/scripts/ci-modules"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+printf 'ios/build/\nios/Modules/Package.resolved\n' >"$repo/.gitignore"
+for tests in "$package"/Tests/*/; do echo '// a test' >"$tests/Kept.swift"; done # git keeps no empty folder
+git -C "$repo" init -q -b main
+git -C "$repo" add -A && git -C "$repo" commit -q -m base
+git -C "$repo" checkout -q -b branch
+echo '// changed' >>"$source_file" && git -C "$repo" commit -q -am change
+git -C "$repo" checkout -q main
+echo '// main moved' >"$repo/README.md" && git -C "$repo" add -A && git -C "$repo" commit -q -m main
+main_head=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" merge -q --no-ff -m merge branch
+ran() { grep '^helper' "$CALLS" | sed -E 's|.*/([A-Za-z]+)\.xctest/.*|\1|' | tr '\n' ' ' | sed 's/ $//'; }
+
+for event in "" push schedule workflow_dispatch; do
+  GITHUB_EVENT_NAME=$event SELECT=PillarSyncTests run pass --affected
+  [ "$status" = 0 ] || fail "--affected on '$event' exited $status: $(cat "$tmp/out")"
+  [ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "--affected on '$event' ran '$(ran)'"
+  grep -q '^ci-modules' "$CALLS" && fail "--affected on '$event' asked scripts/ci-modules"
+  grep -qF "every module's tests run: this isn't a pull request's run" "$tmp/out" || fail "--affected on '$event' didn't say why all ran"
+done
+SELECT=PillarSyncTests run pass
+[ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "a run without --affected on a pull request ran '$(ran)'"
+pass "--affected runs every bundle on a push, a scheduled run, a run by hand and off CI, and without it a pull request does too"
+
+export GITHUB_EVENT_NAME=pull_request
+SELECT=PillarSyncTests run pass --affected
+[ "$status" = 0 ] || fail "a narrowed run exited $status: $(cat "$tmp/out")"
+[ "$(ran)" = "PillarSyncTests" ] || fail "a narrowed run ran '$(ran)', not PillarSyncTests"
+grep -qxF "ci-modules $main_head HEAD in $repo" "$CALLS" || fail "scripts/ci-modules wasn't asked about HEAD's first parent: $(cat "$CALLS")"
+grep -qF 'swift build' "$CALLS" || fail "a narrowed run didn't build"
+grep -qF 'test-modules: ran: PillarSyncTests; skipped, as nothing they build from changed' "$tmp/out" \
+  || fail "the run didn't say what it ran and skipped: $(cat "$tmp/out")"
+grep -qF 'skipped, as nothing they build from changed (scripts/ci-modules above says why): PillarStoreTests' "$tmp/out" \
+  || fail "the run didn't name the bundle it skipped: $(cat "$tmp/out")"
+SELECT="" run pass --affected
+[ "$status" = 0 ] || fail "a run that skips every bundle exited $status: $(cat "$tmp/out")"
+[ -z "$(ran)" ] || fail "a run that skips every bundle ran '$(ran)'"
+grep -qF 'swift build' "$CALLS" || fail "a run that skips every bundle didn't build"
+grep -qF 'test-modules: ran: none;' "$tmp/out" || fail "a run that skips every bundle didn't say so: $(cat "$tmp/out")"
+SELECT=PillarSyncTests run fail-test --affected
+[ "$status" = 0 ] || fail "a failing test in a skipped bundle failed the run ($status)"
+SELECT=PillarStoreTests run fail-test --affected
+[ "$status" = 1 ] || fail "a failing test in a bundle that ran exited $status, not 1"
+pass "on a pull request --affected builds everything and runs only the bundles scripts/ci-modules names for HEAD's first parent to HEAD, and says which it skipped"
+
+for select_status in 3 1 2; do
+  SELECT=PillarSyncTests SELECT_STATUS=$select_status run pass --affected
+  [ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "scripts/ci-modules exiting $select_status ran '$(ran)'"
+done
+grep -qF "every module's tests run: scripts/ci-modules exited 2" "$tmp/out" || fail "an error of scripts/ci-modules wasn't named: $(cat "$tmp/out")"
+SELECT="PillarSyncTests PillarGoneTests" run pass --affected
+[ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "a bundle with no folder ran '$(ran)'"
+pass "every bundle runs when scripts/ci-modules exits 3 or fails, or names a bundle with no folder"
+
+git -C "$repo" checkout -q branch
+SELECT=PillarSyncTests run pass --affected
+[ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "a HEAD that isn't a merge ran '$(ran)'"
+grep -q '^ci-modules' "$CALLS" && fail "a HEAD that isn't a merge asked scripts/ci-modules"
+git -C "$repo" checkout -q main
+pass "every bundle runs when HEAD isn't a merge of two commits"
+
+# A shallow clone, as actions/checkout makes, lacks the first parent: it is fetched from origin, or everything runs.
+shallow="$tmp/shallow"
+git clone -q --depth 1 "file://$repo" "$shallow"
+git -C "$shallow" cat-file -e "$main_head^{commit}" 2>/dev/null && fail "the shallow clone already had the first parent"
+mkdir -p "$shallow/ios/build"
+saved_repo=$repo saved_package=$package
+repo=$shallow REPO=$shallow package=$shallow/ios/Modules
+SELECT=PillarSyncTests run pass --affected
+[ "$(ran)" = "PillarSyncTests" ] || fail "a shallow clone ran '$(ran)': $(cat "$tmp/out")"
+grep -qxF "ci-modules $main_head HEAD in $shallow" "$CALLS" || fail "the shallow clone didn't compare with the fetched parent: $(cat "$CALLS")"
+rm -rf "$shallow"
+git clone -q --depth 1 "file://$saved_repo" "$shallow"
+git -C "$shallow" remote set-url origin "file://$tmp/nowhere"
+SELECT=PillarSyncTests run pass --affected
+[ "$(ran)" = "PillarStoreTests PillarSyncTests" ] || fail "a parent that can't be fetched ran '$(ran)'"
+grep -qF "every module's tests run: HEAD's first parent couldn't be fetched" "$tmp/out" || fail "an unfetched parent wasn't named: $(cat "$tmp/out")"
+repo=$saved_repo REPO=$saved_repo package=$saved_package
+unset GITHUB_EVENT_NAME
+pass "in a shallow clone the first parent is fetched, and when it can't be every bundle runs"
 
 # Stopped during the tests, as scripts/test-ios stops it: every process of the run, the deepest first.
 export MODE=hang-test

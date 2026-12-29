@@ -376,6 +376,15 @@ public final class MailStore: Sendable {
         return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add)
     }
 
+    /// Takes `UNREAD` off those of `messageIDs` that are shown and still unread, and queues the edit for delivery. A
+    /// message outside `messageIDs`, such as a reply stored since the user saw the thread, stays unread.
+    public func markRead(threadID: String, accountID: String, messageIDs: Set<String>) throws -> String? {
+        guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
+        return try queueLabelEdit(
+            threadID: threadID, accountID: accountID, labelID: Label.unreadID, add: false,
+            visibleMessageIDs: messageIDs)
+    }
+
     /// Applies one bulk action atomically. Each thread keeps its own outbox row and verification receipt.
     public func queueBulkEdit(threadIDs: Set<String>, accountID: String, edit: BulkMailboxEdit) throws -> [String] {
         guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
@@ -1295,8 +1304,8 @@ public final class MailStore: Sendable {
 
     /// Whether the home page of `mainDomain` may be asked at `date` for the icon it names, for mail from the opened `domain`
     /// at or below it (decision 0161). If so, notes it, so nothing else asks too, and nothing does within a day of a request
-    /// that got no answer. Nil unless the main domain is kept as having no icon at the usual paths. While the logo isn't known,
-    /// ask `homePageWaitsForLogo` first.
+    /// that got no answer. Answered if the main domain has an icon, which its page may have just given another lookup. Nil while
+    /// it isn't known whether it has one at the usual paths. While the logo isn't known, ask `homePageWaitsForLogo` first.
     public func claimHomePage(
         of mainDomain: String, forMailFrom domain: String, at date: Date
     ) throws -> IconHostClaim? {
@@ -1322,6 +1331,7 @@ public final class MailStore: Sendable {
         return try writer.write { db in
             let icon = try String.fetchOne(
                 db, sql: "SELECT result FROM \(Schema.Table.iconHost) WHERE host = ?", arguments: [mainDomain])
+            if icon == DomainIconResult.icon.rawValue { return .answered(.icon) }
             guard icon == DomainIconResult.noIcon.rawValue else { return nil }
             return try Self.claim(
                 db, table: Schema.Table.homePage, key: "domain", mainDomain, at: date, whereExists: reason, arguments)

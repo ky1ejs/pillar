@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios, scripts/test-mac,
-# scripts/test-modules, scripts/check-ios-launch, scripts/check-ios-warnings, scripts/ci-changed, scripts/ci-targets, scripts/ci-ui-tests,
+# scripts/test-modules, scripts/ci-modules, scripts/check-ios-launch, scripts/check-ios-warnings, scripts/ci-changed, scripts/ci-targets, scripts/ci-ui-tests,
 # scripts/ci-tested, scripts/testflight-decide,
 # .github/scripts/label-pr, scripts/dead-code,
 # the stale check of the app's generated API code in scripts/generate-api, the expiry logic of the signing lanes in
@@ -34,6 +34,7 @@ if command -v jq >/dev/null; then
   scripts/test-testflight-decide
 fi
 scripts/test-test-modules
+scripts/test-ci-modules
 scripts/test-check-ios-launch
 scripts/test-ci-changed
 scripts/test-ci-targets
