@@ -89,16 +89,34 @@ public struct AvatarView: View {
             guard !Task.isCancelled else { return }
             found = photo.map { (address, $0) }
         }
-        // Looks again when the row shows another sender, or a logo or icon lands on disk or goes.
-        .task(id: "\(domain ?? "") \(icons?.version ?? 0)") {
-            let domain = domain
-            var logo: CGImage?, icon: CGImage?
-            if let domain, let icons {
-                logo = await icons.logo(for: domain)
-                if logo == nil { icon = await icons.icon(for: domain) }
-            }
+        // Looks again when the row shows another sender, and in `loadCompany` when a logo or icon lands on disk or goes.
+        .task(id: Company(domain: domain, icons: icons.map(ObjectIdentifier.init))) { await loadCompany() }
+    }
+
+    /// Whose picture is looked for, and where.
+    private struct Company: Equatable {
+        let domain: String?
+        let icons: ObjectIdentifier?
+    }
+
+    /// Reads the company's picture from disk now, and again after each change of `icons.version`, until cancelled. The version
+    /// can't be in the task's id: SwiftUI starts the task again for only one change in a frame, and the pictures of several
+    /// companies can land in one, so the later ones would never show.
+    private func loadCompany() async {
+        guard let domain, let icons else {
+            loaded = nil
+            return
+        }
+        // One change waits while a picture is read, however many come.
+        let (changes, change) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        change.yield()
+        for await _ in changes {
+            // Before the read, so a change during it leads to another.
+            withObservationTracking { _ = icons.version } onChange: { change.yield() }
+            let logo = await icons.logo(for: domain)
+            let icon = logo == nil ? await icons.icon(for: domain) : nil
             guard !Task.isCancelled else { return }
-            loaded = if let domain, logo != nil || icon != nil { (domain, logo, icon) } else { nil }
+            loaded = logo != nil || icon != nil ? (domain, logo, icon) : nil
         }
     }
 
