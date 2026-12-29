@@ -66,6 +66,7 @@ A company without a picture sees the requests of 0157 and 0161 about once a mont
 - A company that publishes its first picture shows initials for up to 30 days, and longer if its mail isn't in the inbox.
 - A company with an icon that publishes its first logo later keeps the icon until sign-out.
 - A picture that the site changes or removes stays as it was, as before.
+- An open asks once a day for what is still unanswered, as before, and the 30 days count from that too. So a company whose mail is opened every few weeks or oftener, and whose logo can never be looked up, gets no new round.
 - An app that is closed during a lookup may have used one of the three tries, as before.
 - The days go by the phone's clock. One set back delays a round, and one set far ahead starts it early.
 
