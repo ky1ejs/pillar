@@ -14,6 +14,7 @@ struct PillarApp: App {
     @State private var session: AppSession
     @State private var mail: MailModel
     @State private var composeOpener: ComposeOpener
+    @State private var keptMailPages: KeptMailPages
     // periphery:ignore - nothing reads it: the app holds the monitor so it keeps watching for the network's return.
     @State private var network: NetworkMonitor
     /// Nil when the build has no service to send reports to; reporting is then off.
@@ -68,6 +69,7 @@ struct PillarApp: App {
         _session = State(initialValue: session)
         _mail = State(initialValue: mail)
         _composeOpener = State(initialValue: ComposeOpener(mail: mail))
+        _keptMailPages = State(initialValue: KeptMailPages(mail: mail))
         _network = State(initialValue: Self.makeNetworkMonitor(session: session, mail: mail, push: push))
         #if DEBUG
         let scenarios = UITestScenarios.listen(arguments: arguments) { arguments in
@@ -105,6 +107,7 @@ struct PillarApp: App {
         WindowGroup {
             let auth = session.auth
             RootView(auth: auth, mail: mail, composeOpener: composeOpener)
+                .environment(\.keptMailPages, keptMailPages)
                 .task { await auth.start() }
                 .onOpenURL { url in
                     // A `mailto:` link opens compose; anything else is Google's redirect.

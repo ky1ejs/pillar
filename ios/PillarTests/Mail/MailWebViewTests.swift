@@ -2076,7 +2076,7 @@ extension MailWebPage {
     }
 
     /// Whether the page has measured and fitted itself and no measurement is under way, within 30 seconds: what the
-    /// fixed settle times waited for (decision 0173). Proves nothing about what comes later; a test that shows the
+    /// fixed settle times waited for (decision 0176). Proves nothing about what comes later; a test that shows the
     /// page stays settled still waits out its time after this.
     fileprivate func settles() async -> Bool { await eventually { !isMeasuring } }
 }

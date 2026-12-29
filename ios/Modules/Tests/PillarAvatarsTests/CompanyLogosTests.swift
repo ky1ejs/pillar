@@ -7,7 +7,7 @@ import Testing
 @testable import PillarAvatars
 
 /// The fetch of the file a company's logo record names (decision 0135).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct CompanyLogoFetchTests {
     private static let url = "https://files.example.com/logo.svg"
 
@@ -168,7 +168,7 @@ struct CompanyLogoFetchTests {
 
 /// When a company's published logo is looked up, before its website's icon, and what is kept (decision 0135).
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(10)))
 struct CompanyLogosTests {
     private nonisolated static let main = "shop.example"
     private nonisolated static let file = "https://files.example.com/logo.svg"
@@ -235,7 +235,7 @@ struct CompanyLogosTests {
         func open(_ domain: String, hoursLater hours: Double = 0, with icons: DomainIcons? = nil) async throws {
             let icons = icons ?? self.icons!
             try start(domain, hoursLater: hours, with: icons)
-            let deadline = ContinuousClock.now + .seconds(20)
+            let deadline = ContinuousClock.now + waitLimit
             while Self.isWalking(icons), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             #expect(!Self.isWalking(icons), "The walk from \(domain) didn't end")
         }

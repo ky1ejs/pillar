@@ -137,7 +137,7 @@ struct MailScreenshotTests {
         #expect(try await screen.capture(until: { $0.longestBlackRun < 0.25 }).longestBlackRun < 0.25, "The sheet is black once up")
 
         cover.showsSheet = false
-        // A tenth of a second into the dismissal, as before decision 0173: the capture is of the sheet on its way.
+        // A tenth of a second into the dismissal, as before decision 0176: the capture is of the sheet on its way.
         let going = try await screen.capture(after: .milliseconds(100), until: { _ in true })
         #expect(screen.window.rootViewController?.presentedViewController != nil, "The sheet had gone before the capture")
         #expect(going.longestBlackRun > 0.5, "The rows aren't black while the sheet goes")

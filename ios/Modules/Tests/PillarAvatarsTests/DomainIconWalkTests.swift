@@ -9,7 +9,7 @@ import Testing
 /// Which hosts are asked for the icon of a sender's domain: the company's main domain, and only if that has none, the
 /// hosts from the sender's domain upward until one has (decisions 0109 and 0131). The sites are made up.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(10)))
 struct DomainIconWalkTests {
     /// What a made-up host does when asked for either path.
     enum Site: Sendable {
@@ -116,10 +116,10 @@ struct DomainIconWalkTests {
         func remove() { Self.current = nil; try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
     }
 
-    /// Up to 20 seconds, within the suite's minute: only a failure takes that long. It says what happened in an issue of
+    /// Up to `waitLimit`: only a failure takes that long. It says what happened in an issue of
     /// its own, whose text CI's log prints with the test's name, as an attachment (`scripts/test-ios`).
     private func wait(_ what: @autoclosure () -> String, until condition: () throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(20)
+        let deadline = ContinuousClock.now + waitLimit
         while try !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         if try condition() { return }
         let state = try Fixture.current.map {

@@ -1,4 +1,4 @@
-# 0173. A test waits on a condition, never for a fixed time, unless time is what it proves
+# 0176. A test waits on a condition, never for a fixed time, unless time is what it proves
 
 - **Date:** 2026-12-29
 - **Source:** PILLAR-390 (goal: CI pull requests, its Done when 20: a pull request's `test-ios` under 6 minutes). It came from Kyle's question of 2026-12-29: why each of Pillar's hosted tests costs about 0.78 s on the Mac Studio's CI, against 0.026 s for Cut's on the same machines.

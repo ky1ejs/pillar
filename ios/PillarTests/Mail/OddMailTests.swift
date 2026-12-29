@@ -99,7 +99,7 @@ extension MailModelTests {
         host.show(page.webView)
         try await page.load(html)
         #expect(await within { (heights.last ?? 0) > 20 }, "\(fixture): heights \(heights)")
-        // What the page's last measurement settles at: the signal decision 0173 put in place of a fixed 0.3 s.
+        // What the page's last measurement settles at: the signal decision 0176 put in place of a fixed 0.3 s.
         #expect(await within { !page.isMeasuring }, "\(fixture): the page never settled")
         let height = heights.last ?? 0
         #expect(height > 20 && height < MailHeight.maximum, "\(fixture): height \(height)")
