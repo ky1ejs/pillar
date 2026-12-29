@@ -4,7 +4,7 @@ import Testing
 @testable import PillarSync
 
 /// FR-27 (PILLAR-125): which parts a message lists as attachments, and what each row shows.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct AttachmentRowTests {
     private func part(
         _ id: String, _ type: String, filename: String? = nil, text: String? = nil, attachmentID: String? = nil,

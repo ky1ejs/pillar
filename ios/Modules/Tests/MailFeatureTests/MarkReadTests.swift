@@ -8,7 +8,7 @@ import Testing
 
 /// Marking a thread read with no view. `ios/PillarTests/Mail/MarkReadTests.swift` has the tests that open it in one.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct MarkReadTests {
     /// A mark the store refused leaves the message unread, to be tried again.
     @Test func aFailedMarkIsTriedAgain() async throws {

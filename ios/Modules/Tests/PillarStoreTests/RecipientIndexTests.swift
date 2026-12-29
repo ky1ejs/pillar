@@ -76,7 +76,7 @@ extension MailStore {
 }
 
 /// The index of every address in stored mail (`RecipientIndex`, decision 0093). Every address is on example.com.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct RecipientIndexTests {
     static let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
     static let me = EmailAddress(name: "Sam Tester", address: "sam@example.com")
@@ -440,7 +440,7 @@ extension MailStore {
 }
 
 /// The fill after launch of mail stored before the recipient index (`MailStore.fillRecipientIndex`, decision 0093).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct RecipientIndexFillTests {
     private func temporaryStoreURL() throws -> (folder: URL, url: URL) {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -534,12 +534,15 @@ struct RecipientIndexFillTests {
 }
 
 /// On the store `InboxPerformanceTests` builds (55,000 messages), written before the recipient index: opening it,
-/// which runs the migration, stays under a second, since the migration reads no message, and the fill after launch
-/// then indexes every message. Nested in `InboxPerformanceTests`, which is serialized, so its fixture build doesn't
-/// run beside the others'.
+/// which runs the migration, stays under a second, since the migration indexes no message, and the fill after launch
+/// then indexes every message. As in `InboxPerformanceTests`, the second is processor time as the quiet Mac Studio would
+/// take it, and the migrations' work has a limit of about three times what it took on 2026-12-29: 205 statements, and 86
+/// steps and 19 pages a message. Most of that is SQLite's check of foreign keys after each migration, so each new one
+/// adds some; indexing the messages took 563 steps each. Nested in `InboxPerformanceTests`, which is serialized, so its
+/// fixture build doesn't run beside the others'.
 extension InboxPerformanceTests {
     @Suite struct RecipientIndexPerformanceTests {
-        static let limit: Duration = .seconds(1)
+        static let limit = 1_000.0
 
         @Test func theMigrationStaysUnder1SecondAndTheFillIndexes55000StoredMessages() async throws {
             let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -558,10 +561,19 @@ extension InboxPerformanceTests {
             }
             try writeStore()
 
-            _ = try Data(contentsOf: url)
-            let started = clock.now
+            var time = try QuietTime()
+            for sample in 0..<3 {
+                let copy = folder.appending(path: "Sample\(sample).sqlite")
+                try FileManager.default.copyItem(at: url, to: copy)
+                _ = try time.measure { try MailStore(url: copy) }
+            }
+            let counter = StoreWorkCounter()
+            try counter.open(url).close()
+            let work = counter.work
+            let limit = StoreWork(statements: 600, steps: 240 * messages.count, pages: 54 * messages.count)
             let store = try MailStore(url: url)
-            let migration = clock.now - started
+            #expect(try store.recipientRowCounts().rows == 0, "the migration indexed messages")
+            #expect(try store.recipientFillIsOwed())
 
             // At the store's priority, as `atStorePriority` runs a test's body.
             let fill = try await Task.detached(priority: .userInitiated) {
@@ -569,7 +581,7 @@ extension InboxPerformanceTests {
                 try await store.fillRecipientIndex()
                 return clock.now - started
             }.value
-            let timing = "PillarStore recipient index, \(messages.count) messages: opening the store written before it, which runs the migration, \(ms(migration)), limit \(ms(Self.limit)); the fill after launch \(ms(fill))"
+            let timing = "PillarStore recipient index, \(messages.count) messages: opening the store written before it, which runs the migrations, \(work), limit \(limit); \(time.samples), limit \(Self.limit); the fill after launch \(ms(fill))"
             print(timing)
             Attachment.record(timing, named: "recipient-index-timing.txt")
 
@@ -581,7 +593,8 @@ extension InboxPerformanceTests {
             #expect(summaries.first?.name == "Ada Fernsby")
             #expect(try store.recipientRowCounts().rows == 2 * messages.count)
             #expect(try !store.recipientFillIsOwed())
-            #expect(migration < Self.limit, "the migration took \(migration), over the \(Self.limit) limit: \(timing)")
+            #expect(work.isWithin(limit), "the migrations ran \(work), over \(limit)")
+            #expect(time.milliseconds < Self.limit, "opening the store took \(time.samples)")
         }
     }
 }

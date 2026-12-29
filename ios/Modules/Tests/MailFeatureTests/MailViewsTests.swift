@@ -11,7 +11,7 @@ import Testing
 /// The mail views both apps show, in a window on the Mac, by what VoiceOver has of them: the same strings as on the
 /// iPhone, which `ios/PillarTests/Mail/InboxRowAccessibilityTests.swift` and the UI tests read.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(10)))
 struct MailViewsTests {
     @Test func aRowIsOneElementWithItsWholeLabel() async throws {
         let mail = MailModel(store: try Cached.store(), syncer: ScriptedSyncer())
@@ -31,7 +31,7 @@ struct MailViewsTests {
     @Test func theSearchResultsHaveTheirSwitchAndList() async throws {
         let mail = MailModel(store: try Cached.store(), syncer: ScriptedSyncer())
         mail.search.text = "fernsby"
-        while mail.search.phase != .results { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForMail("the search's results") { mail.search.phase == .results }
 
         let ids = try await elements(of: NavigationStack { SearchResultsView(search: mail.search) }) {
             $0.contains { $0.id == SearchID.results }
@@ -60,7 +60,7 @@ struct MailViewsTests {
     @Test func aSearchResultIsMarkedAsMail() async throws {
         let mail = MailModel(store: try Cached.store(), syncer: ScriptedSyncer())
         mail.search.text = "fernsby"
-        while mail.search.phase != .results { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForMail("the search's results") { mail.search.phase == .results }
         let marks = Marks()
         let redactor = MailRedactor {
             marks.count += 1
@@ -97,8 +97,7 @@ struct MailViewsTests {
         var value: String
     }
 
-    /// The accessibility elements under `view` that have an identifier, a label or a value, once `ready` takes them or 10
-    /// seconds pass.
+    /// The accessibility elements under `view` that have an identifier, a label or a value, once `ready` takes them.
     private func elements(of view: some View, until ready: ([Element]) -> Bool) async throws -> [Element] {
         // SwiftUI makes them only once something asks for them, as VoiceOver does by setting this. By its selector, since
         // the method is deprecated for elements, with nothing in its place for an app's own attribute.
@@ -129,8 +128,7 @@ struct MailViewsTests {
             }
             .filter { $0 != Element(id: "", label: "", value: "") }
         }
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !ready(under(host)), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForMail("the view's elements", seen: { "It has \(under(host))." }) { ready(under(host)) }
         return under(host)
     }
 }

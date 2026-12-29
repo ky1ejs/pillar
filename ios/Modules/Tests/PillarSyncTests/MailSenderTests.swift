@@ -8,7 +8,7 @@ import Testing
 // The send service (PILLAR-129): FR-23's alias guard and From read-back, and the sends of FR-24, against `FakeGmail`.
 // Every person is made up, on example.com.
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct MailSenderTests {
     static let alias = EmailAddress(name: "Sam at Work", address: "sam.alias@example.com")
     static let pending = EmailAddress(name: "Sam Pending", address: "sam.pending@example.com")

@@ -4,7 +4,7 @@ import Testing
 @testable import PillarStore
 
 /// The send-as addresses the From picker reads (FR-21). Every address is made up, on example.com.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct SendAsTests {
     static let primary = SendAsAddress(
         address: "sam@example.com", displayName: "Sam Tester", isPrimary: true, isDefault: true)

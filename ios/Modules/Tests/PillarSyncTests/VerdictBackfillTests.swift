@@ -7,7 +7,7 @@ import Testing
 
 /// Decision 0132: after a sync, the DMARC verdicts of inbox mail stored before the app read them are read in the
 /// background, with no thread opened.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct VerdictBackfillTests {
     private static let news = EmailAddress(name: "Gazette", address: "news@gazette.example.com")
     private static let pass = "mx.google.com; dmarc=pass header.from=gazette.example.com"

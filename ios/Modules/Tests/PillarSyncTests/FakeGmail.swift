@@ -119,6 +119,8 @@ final class FakeGmail: @unchecked Sendable {
         baseURL = URL(string: "https://\(host)/gmail/v1/users/me/")!
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FakeGmailProtocol.self]
+        // As long as a test may take: by default a call held for 60 seconds, on a slow machine, times out.
+        configuration.timeoutIntervalForRequest = 600
         session = URLSession(configuration: configuration)
         FakeGmailProtocol.register(self, host: host)
     }

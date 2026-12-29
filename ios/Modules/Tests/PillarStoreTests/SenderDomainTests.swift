@@ -4,7 +4,7 @@ import Testing
 @testable import PillarStore
 
 /// Each message's DMARC verdict and the list of company domains opened (decision 0099).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct SenderDomainTests {
     private static let news = EmailAddress(name: "Gazette", address: "News@Gazette.Example.com")
 

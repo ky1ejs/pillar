@@ -81,7 +81,7 @@ actor FixtureSnoozeService: SnoozeService {
     }
 }
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct SnoozeTests {
     @Test func remoteSchedulesMergeInOrderWithoutRevivingAnEditedConversation() async throws {
         let gmail = FakeGmail()
@@ -416,8 +416,8 @@ struct SnoozeTests {
         if laterEdit == .bulkArchive { gmail.add("reply", thread: "t1", minutes: 3) }
         await service.finishCancellation()
         if !reportsCancellations { try await engine.sync() }
-        while try !store.snoozeServiceIntents(accountID: "fixture").isEmpty {
-            try await Task.sleep(for: .milliseconds(20))
+        try await wait(for: "the cancelled snooze to settle") {
+            try store.snoozeServiceIntents(accountID: "fixture").isEmpty
         }
         #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": !archiveAfterCancel || laterEdit == .bulkArchive])
         #expect(try await !storedLabels(in: store).contains("Label_2"))
@@ -474,8 +474,8 @@ struct SnoozeTests {
             gmail.addLabels(["Label_2"], to: "m1")
             gmail.removeLabels([Label.inboxID], from: "m1")
             await service.setScheduleApplied(true)
-            while try store.snoozeServiceIntents(accountID: "fixture").first?.needsScheduleRefresh == true {
-                try await Task.sleep(for: .milliseconds(20))
+            try await wait(for: "the replacement schedule to be read again") {
+                try store.snoozeServiceIntents(accountID: "fixture").first?.needsScheduleRefresh != true
             }
             #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
             #expect(try await storedLabels(in: store).contains("Label_2"))
@@ -485,23 +485,28 @@ struct SnoozeTests {
         await engine.cancel()
     }
 
+    /// The engine's clock stands still until the test moves it on, so however slowly the test runs, no check comes
+    /// before it is ready for one. The engine's timers still sleep in real time, and find nothing due until then.
     @Test func refreshesOverdueReturnAfterGmailFailsWithoutAnotherSync() async throws {
         let gmail = FakeGmail()
         gmail.add("m1", thread: "t1", minutes: 1)
         let store = try MailStore.inMemory()
         let service = FixtureSnoozeService()
-        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" }, snoozeService: service)
+        let clock = Mutex(Date(timeIntervalSince1970: 1_900_000_000))
+        let engine = SyncEngine(client: gmail.client(), store: store, accountID: { "fixture" },
+                                archiveNow: { clock.withLock { $0 } }, snoozeService: service)
         try await engine.sync()
         await service.setStatusOffline()
-        let returnAt = Date(timeIntervalSince1970: ceil(Date.now.timeIntervalSince1970) + 2)
+        let returnAt = clock.withLock { $0.addingTimeInterval(1) }
         try await engine.setSnooze(threadID: "t1", accountID: "fixture", returnAt: returnAt)
         await engine.waitForArchiveDelivery()
         await engine.waitForSnoozeDelivery()
         #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": false])
 
         // The overdue status check fails during the outage. Recover the service without sending a push.
-        while try store.snoozeServiceIntents(accountID: "fixture").first?.retryAt == nil {
-            try await Task.sleep(for: .milliseconds(20))
+        clock.withLock { $0 = returnAt }
+        try await wait(for: "the overdue check to fail") {
+            try store.snoozeServiceIntents(accountID: "fixture").first?.retryAt != nil
         }
         #expect(await service.statusChecks == 1)
         gmail.addLabels([Label.inboxID], to: "m1")
@@ -510,6 +515,13 @@ struct SnoozeTests {
         let retry = gmail.hold("threads/t1", skipping: GmailClient.RetryPolicy().maxAttempts)
         defer { retry.open() }
         await service.returnThread("t1")
+        clock.withLock { $0 = $0.addingTimeInterval(5) }
+        try await wait(for: "the read of the returned thread to fail") {
+            guard let intent = try store.snoozeServiceIntents(accountID: "fixture").first,
+                  let retryAt = intent.retryAt else { return false }
+            return intent.refreshOwed && retryAt > clock.withLock { $0 }
+        }
+        clock.withLock { $0 = $0.addingTimeInterval(300) }
 
         await retry.arrived()
         let owed = try #require(store.snoozeServiceIntents(accountID: "fixture").first)

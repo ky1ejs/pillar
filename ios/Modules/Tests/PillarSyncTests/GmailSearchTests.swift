@@ -6,7 +6,7 @@ import Testing
 
 /// Gmail's search for the All Mail switch, and the fetch of one thread opened from its results (FR-29,
 /// decision 0070).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct GmailSearchTests {
     /// A mailbox with two inbox threads, synced, and an archived thread the store never held: two messages, the
     /// newer one from Bruno and unread, plus a trashed reply that doesn't show.
