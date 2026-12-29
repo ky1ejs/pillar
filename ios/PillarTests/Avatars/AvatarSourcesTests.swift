@@ -281,8 +281,8 @@ final class AvatarSourcesTests {
     // MARK: Many at once
 
     /// The inbox's lookups run three at a time, so several companies' pictures can land in one frame. SwiftUI starts a view's
-    /// `.task(id:)` again for only one change of the id in a frame, so an avatar that relied on that kept its initials though
-    /// its icon was on the phone.
+    /// `.task(id:)` again for only the first few changes of the id in a frame, so an avatar that relied on that kept its
+    /// initials though its icon was on the phone.
     @Test func everyAvatarShowsAPictureThatLandsWithOthers() async throws {
         let store = try MailStore.inMemory()
         try store.replaceSendAs([SendAsAddress(address: "sam@own.example", isPrimary: true, isDefault: true)])
@@ -314,8 +314,8 @@ final class AvatarSourcesTests {
     }
 
     /// Contacts changes again while the photos are still looked up, more than once in a frame. SwiftUI starts a view's
-    /// `.task(id:)` again for only three changes of the id in a frame, whatever changes it, so an avatar that relied on that
-    /// lost its photo: after four changes of Contacts, or after two in a frame in which its row had shown another sender.
+    /// `.task(id:)` again for only the first few changes of the id in a frame (three, on iOS 27.0), whatever changes it, so an
+    /// avatar that relied on that lost its photo: after four changes of Contacts, or after two in a frame in which its row had shown another sender.
     /// Each round ends with a photo for every avatar, or with none.
     @Test(arguments: [(senders: 0, contacts: 2), (senders: 0, contacts: 4), (senders: 2, contacts: 2)])
     func everyAvatarFollowsContactsThatChangeSeveralTimesInAFrame(changes: (senders: Int, contacts: Int)) async throws {
