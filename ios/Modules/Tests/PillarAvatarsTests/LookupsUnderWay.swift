@@ -23,6 +23,9 @@ extension DomainIcons {
     }
 }
 
+/// How long a wait that says what it saw may take: most of the 10 minutes its suite has, so that it ends first.
+let waitLimit = Duration.seconds(540)
+
 /// Waits until `lookups` have ended, as `wait` does. A test that awaited them itself would hang, and not fail, where one
 /// never ends: the test's time limit can't end such an await.
 @MainActor

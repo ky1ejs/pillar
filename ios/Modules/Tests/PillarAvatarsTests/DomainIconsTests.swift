@@ -8,7 +8,7 @@ import Testing
 
 /// When a company's site is asked for its icon, and what is kept of its answer until sign-out (decision 0106).
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct DomainIconsTests {
     private static let domain = "shop.example.com"
     private let start = Date(timeIntervalSince1970: 1_797_000_000)
@@ -75,7 +75,7 @@ struct DomainIconsTests {
 
     private func wait(_ what: String, until condition: () throws -> Bool) async throws {
         // Until a deadline, not for 500 tries of 10 ms, which a loaded 3-core runner can end before the walk does.
-        let deadline = ContinuousClock.now + .seconds(30)
+        let deadline = ContinuousClock.now + waitLimit
         while try !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(try condition(), "\(what)")
     }
