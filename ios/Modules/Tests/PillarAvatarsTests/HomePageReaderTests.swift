@@ -3,7 +3,7 @@ import Testing
 @testable import PillarAvatars
 
 /// What is read of a company's home page (decision 0161). The pages are made up.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(5)))
 struct HomePageReaderTests {
     /// The addresses `page` names, which must not depend on how its bytes were split.
     private static func addresses(_ page: String) -> [String] {
@@ -144,10 +144,10 @@ struct HomePageReaderTests {
             var text = Data(page.start.utf8)
             let part = Data(page.part.utf8)
             while text.count < HomePageReader.byteLimit { text += part }
-            let start = ContinuousClock.now
+            let start = Duration.onThisThread
             var reader = HomePageReader()
             reader.read(text)
-            times.append((page.name, ContinuousClock.now - start))
+            times.append((page.name, .onThisThread - start))
             #expect(reader.isDone, "\(page.name)")
             // About 0.006 seconds in the app's optimised build, and this one isn't optimised.
             #expect(times.last!.1 < .seconds(2), "\(page.name)")

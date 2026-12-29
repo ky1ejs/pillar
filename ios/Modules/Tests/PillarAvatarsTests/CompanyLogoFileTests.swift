@@ -6,11 +6,16 @@ import Testing
 @testable import PillarAvatars
 
 /// What the logo reader takes, what it refuses, and what a hostile file can cost (decisions 0135 and 0156).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(5)))
 struct CompanyLogoFileTests {
     private static let shape = "<rect width=\"100\" height=\"100\"/>"
 
-    private static func image(_ file: Data) -> CGImage? { CompanyLogoFile(file)?.image() }
+    /// Longer than any file here takes, so that a slow machine ends no read.
+    private static let ample = Duration.seconds(600)
+
+    private static func read(_ file: Data) -> CompanyLogoFile? { CompanyLogoFile(file, timeLimit: ample) }
+
+    private static func image(_ file: Data) -> CGImage? { read(file)?.image() }
 
     /// The colour at a point of the drawing, from its top left corner, as `rrggbb`.
     private static func color(_ image: CGImage, _ x: Int, _ y: Int) throws -> String {
@@ -486,9 +491,9 @@ struct CompanyLogoFileTests {
             entities += "<!ENTITY a\(level) '\(String(repeating: "&a\(level - 1);", count: 10))'>"
         }
         let file = Data("<!DOCTYPE svg [\(entities)]>".utf8) + TestLogo.file("<title>&a10;</title>" + Self.shape)
-        let start = ContinuousClock.now
+        let start = Duration.onThisThread
         #expect(CompanyLogoFile(file) == nil)
-        #expect(ContinuousClock.now - start < .seconds(1))
+        #expect(.onThisThread - start < .seconds(1))
     }
 
     /// Nothing to see on the avatar's white circle.
@@ -505,22 +510,21 @@ struct CompanyLogoFileTests {
         func file(_ count: Int) -> Data {
             TestLogo.square.dropLast(6) + Data(repeating: UInt8(ascii: " "), count: count - TestLogo.square.count) + Data("</svg>".utf8)
         }
-        #expect(CompanyLogoFile(file(CompanyLogoFile.byteLimit)) != nil)
-        #expect(CompanyLogoFile(file(CompanyLogoFile.byteLimit + 1)) == nil)
+        #expect(Self.read(file(CompanyLogoFile.byteLimit)) != nil)
+        #expect(Self.read(file(CompanyLogoFile.byteLimit + 1)) == nil)
     }
 
     @Test func theElementsAndTheirDepthAreBounded() {
         // The root is one of them.
         let elements = CompanyLogoFile.elementLimit - 1, depth = CompanyLogoFile.depthLimit - 2
-        // Low, since an unoptimised build could take longer than the time limit for as many over the whole drawing.
         #expect(Self.image(TestLogo.file(String(repeating: "<rect width='100' height='1'/>", count: elements))) != nil)
-        #expect(CompanyLogoFile(TestLogo.file(String(repeating: "<g/>", count: elements + 1))) == nil)
+        #expect(Self.read(TestLogo.file(String(repeating: "<g/>", count: elements + 1))) == nil)
         func nested(_ depth: Int) -> Data {
             TestLogo.file(String(repeating: "<g>", count: depth) + Self.shape + String(repeating: "</g>", count: depth))
         }
-        #expect(CompanyLogoFile(nested(depth)) != nil)
-        #expect(CompanyLogoFile(nested(depth + 1)) == nil)
-        #expect(CompanyLogoFile(TestLogo.file(String(repeating: "<g>", count: 40_000))) == nil)
+        #expect(Self.read(nested(depth)) != nil)
+        #expect(Self.read(nested(depth + 1)) == nil)
+        #expect(Self.read(TestLogo.file(String(repeating: "<g>", count: 40_000))) == nil)
     }
 
     /// Counted over the whole file, polygons and closes too.
@@ -528,19 +532,19 @@ struct CompanyLogoFileTests {
         let half = CompanyLogoFile.numberLimit / 2
         let polygon = "<polygon points='" + String(repeating: "9 ", count: half) + "'/>"
         func path(_ closes: Int) -> String { "<path d='M9 9" + String(repeating: "z", count: closes) + "'/>" }
-        #expect(CompanyLogoFile(TestLogo.file(polygon + path(half - 2))) != nil)
-        #expect(CompanyLogoFile(TestLogo.file(polygon + path(half - 1))) == nil)
-        #expect(CompanyLogoFile(TestLogo.file(polygon + polygon + "<path d='M9 9'/>")) == nil)
+        #expect(Self.read(TestLogo.file(polygon + path(half - 2))) != nil)
+        #expect(Self.read(TestLogo.file(polygon + path(half - 1))) == nil)
+        #expect(Self.read(TestLogo.file(polygon + polygon + "<path d='M9 9'/>")) == nil)
     }
 
     /// Counted over the whole file, whatever is drawn with them: a curve that needs one number pair, or a circle.
     @Test func theLinesAreBounded() {
         let curves = CompanyLogoFile.lineLimit / 128
         let circle = "<circle cx='50' cy='-2350' r='2400'/>"
-        #expect(CompanyLogoFile(TestLogo.file(Self.farCurves(curves - 2))) != nil)
-        #expect(CompanyLogoFile(TestLogo.file(Self.farCurves(curves + 1))) == nil)
-        #expect(CompanyLogoFile(TestLogo.file(Self.farCurves(curves - 2) + circle)) == nil)
-        #expect(CompanyLogoFile(TestLogo.file(String(repeating: circle, count: CompanyLogoFile.elementLimit - 1))) == nil)
+        #expect(Self.read(TestLogo.file(Self.farCurves(curves - 2))) != nil)
+        #expect(Self.read(TestLogo.file(Self.farCurves(curves + 1))) == nil)
+        #expect(Self.read(TestLogo.file(Self.farCurves(curves - 2) + circle)) == nil)
+        #expect(Self.read(TestLogo.file(String(repeating: circle, count: CompanyLogoFile.elementLimit - 1))) == nil)
     }
 
     /// A path of `count` curves, each two numbers and drawn as the most lines one may be.
@@ -551,13 +555,14 @@ struct CompanyLogoFileTests {
     /// As many numbers of `Q` as a file may have. Each curve is drawn as the most lines one may be, nearly all of them in the
     /// drawing's rows.
     private static func farQuads() -> String {
-        func at() -> String { String(format: "%.3f", Double.random(in: 0...100)) }
+        var random = SeededRandom()
+        func at() -> String { String(format: "%.3f", Double.random(in: 0...100, using: &random)) }
         return "<path fill-rule='evenodd' d='M0 0Q" + (0..<(CompanyLogoFile.numberLimit - 2) / 4)
             .map { "9900 \(at()) \(at()) \($0.isMultiple(of: 2) ? 100 : 0)" }.joined(separator: " ") + "'/>"
     }
 
     /// Does `act` at the check of the limit numbered `check`.
-    private static func atCheck(_ check: Int, _ act: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+    private static func atCheck(_ check: Int, _ act: @escaping @Sendable () -> Void) -> @Sendable () -> Bool {
         let count = Mutex(0)
         return {
             let number = count.withLock { count in
@@ -565,6 +570,7 @@ struct CompanyLogoFileTests {
                 return count
             }
             if number == check { act() }
+            return false
         }
     }
 
@@ -599,11 +605,74 @@ struct CompanyLogoFileTests {
         #expect(CompanyLogoFile(TestLogo.square, timeLimit: .zero) == nil)
     }
 
-    /// Files at the bounds, among them the costliest found. Each is drawn, or refused at the deadline: at the reader's own,
-    /// and at one that ends inside a fill in this unoptimised build. The system's own fill, which nothing can stop, takes
-    /// up to 3.8 seconds for the first three paths of quads.
-    @Test func theCostliestFilesEndInTime() throws {
-        var random = SystemRandomNumberGenerator()
+    /// What a read and its drawing do, by counts that are the same on every run and every machine.
+    private final class Meter: Sendable {
+        /// `most` is the most work between two checks, `late` the work after the check that ended the limit.
+        struct Count { var checks = 0, work = 0, sinceCheck = 0, most = 0, late = 0, isOver = false }
+        private let state = Mutex(Count())
+        private let lastCheck: Int, workLimit: Int
+
+        /// Ends the time limit at the check numbered `lastCheck`, or the first one after `workLimit`.
+        init(lastCheck: Int = .max, workLimit: Int = .max) { (self.lastCheck, self.workLimit) = (lastCheck, workLimit) }
+
+        var count: Count { state.withLock { $0 } }
+
+        func measure<Result>(_ act: () -> Result) -> Result {
+            CompanyLogoFile.$onCheck.withValue({ self.check() }, operation: {
+                CompanyLogoFile.$onWork.withValue({ self.add($0) }, operation: act)
+            })
+        }
+
+        private func check() -> Bool {
+            state.withLock {
+                $0.checks += 1
+                $0.sinceCheck = 0
+                if $0.checks >= lastCheck || $0.work >= workLimit { $0.isOver = true }
+                return $0.isOver
+            }
+        }
+
+        private func add(_ work: Int) {
+            state.withLock {
+                $0.work += work
+                $0.sinceCheck += work
+                $0.most = max($0.most, $0.sinceCheck)
+                if $0.isOver { $0.late += work }
+            }
+        }
+    }
+
+    /// One of each thing the limit is checked at: 9 elements, 3 transforms, and 11 commands and 3 points.
+    private static let checked = TestLogo.file(
+        "<g opacity='.5' transform='translate(1) scale(1) rotate(0)'>" + shape
+            + "<path d='M0 0H90V90L0 90 5 80Q9 9 9 0T9 9C1 1 2 2 9 0S2 2 9 0A5 5 0 0 1 0 0z'/></g>"
+            + "<polygon points='0 0 9 0 9 9'/><circle r='9'/><ellipse rx='9' ry='5'/><title>a</title><defs/>")
+
+    private static let readingChecks = 9 + 3 + 11 + 3
+    /// One before each row of the canvas, 4 for each of the drawing's, and one at the end.
+    private static let drawingChecks = CompanyLogoFile.side * 4 + 1
+
+    /// Fails if a check is taken out, or made less often.
+    @Test func theLimitIsCheckedAtEveryStep() {
+        let reading = Meter(), read = reading.measure { Self.read(Self.checked) }
+        #expect(reading.count.checks == Self.readingChecks)
+        let drawing = Meter(), image = drawing.measure { read?.image() }
+        #expect(image != nil && drawing.count.checks == Self.drawingChecks)
+    }
+
+    /// Whichever check the limit ends at, the reader does nothing after it.
+    @Test func nothingIsDoneOnceTheLimitIsOver() {
+        let reading = Self.readingChecks, drawing = Self.drawingChecks
+        for check in Array(1...reading) + [1, 2, drawing / 2, drawing - 1, drawing].map({ reading + $0 }) {
+            let meter = Meter(lastCheck: check)
+            #expect(meter.measure { Self.read(Self.checked)?.image() } == nil, "Check \(check)")
+            #expect(meter.count.checks == check && meter.count.late == 0, "Check \(check)")
+        }
+    }
+
+    /// Files at the bounds, among them the costliest found.
+    @Test func theCostliestFilesDoLittleBetweenTwoChecks() throws {
+        var random = SeededRandom()
         func at(_ range: ClosedRange<Double> = 0...100) -> String {
             String(format: "%.3f", Double.random(in: range, using: &random))
         }
@@ -632,11 +701,11 @@ struct CompanyLogoFileTests {
             ("quads with a far control point", far),
             ("the same under rects", far + String(repeating: rect, count: CompanyLogoFile.elementLimit - 2)),
         ]
-        try Self.expectAnEndInTime(files, named: "company-logo-costs.txt")
+        try Self.expectLittleBetweenChecks(files, named: "company-logo-costs.txt")
     }
 
     /// The same for arcs, circles, transforms and opacity.
-    @Test func theCostliestFadedAndTurnedFilesEndInTime() throws {
+    @Test func theCostliestFadedAndTurnedFilesDoLittleBetweenTwoChecks() throws {
         func times(_ count: Int, _ text: String) -> String { String(repeating: text, count: count) }
         let faint = "<rect width='100' height='100' opacity='.01'/>", marks = times(16_000, "\u{345}\u{35D}\u{35C}\u{315}")
         // As many groups open at once as there may be, each with a shape beside the next so that it needs its own layer.
@@ -654,29 +723,48 @@ struct CompanyLogoFileTests {
             ("transforms", "<g transform='" + times(14_000, "rotate(1)") + "'/>" + faint),
             ("marks in a transform", "<g transform='\(marks)'/>"), ("marks in an opacity", "<g opacity='\(marks)'/>"),
         ]
-        try Self.expectAnEndInTime(files, named: "company-logo-costs-faded.txt")
+        try Self.expectLittleBetweenChecks(files, named: "company-logo-costs-faded.txt")
     }
 
-    /// Each file is drawn, or refused at the deadline: the reader's own, and one that ends inside a fill in this
-    /// unoptimised build. Within the reader's own, all but the files of marks must get past the parser, a tenth of a
-    /// second here, to the fill they are here for: a file refused early costs nothing.
-    /// On a busy machine the parser alone may take that long, so whether it takes the file is asked with time to spare.
-    private static func expectAnEndInTime(_ files: [(String, String)], named attachment: String) throws {
-        var times: [String] = []
+    /// Reads each file, and draws the rows of it that hold its first few million steps: the lines are the same in each row.
+    private static func expectLittleBetweenChecks(_ files: [(String, String)], named attachment: String) throws {
+        // An arc is drawn as the most lines a command may be: 128 for each quarter turn. A shape before it may be closed.
+        let readingLimit = 4 * 128 + 2
+        // A row looks at each line once. It writes its 480 pixels once as it begins, once for each shape, and twice for each
+        // layer: as it opens, and as it is put on the one below.
+        let rowLimit = CompanyLogoFile.lineLimit + (1 + 2 * CompanyLogoFile.elementLimit) * CompanyLogoFile.side * 4
+        var costs: [String] = []
         for (name, body) in files {
             let file = TestLogo.file(body)
             #expect(file.count <= CompanyLogoFile.byteLimit)
-            for limit in [CompanyLogoFile.timeLimit, .milliseconds(200)] {
-                let start = Duration.onThisThread
-                let read = CompanyLogoFile(file, timeLimit: limit), isDrawn = read?.image() != nil
-                let time = .onThisThread - start
-                times.append("\(name), \(limit): \(time), \(isDrawn ? "drawn" : "nothing drawn")")
-                // The last step before the deadline.
-                #expect(time < limit + .milliseconds(250), "\(name)")
-            }
-            #expect(name.hasPrefix("marks") || CompanyLogoFile(file, timeLimit: .seconds(20)) != nil, "\(name) is refused")
+            let start = Duration.onThisThread
+            let reading = Meter(), read = reading.measure { Self.read(file) }
+            let drawing = Meter(workLimit: 3_000_000)
+            _ = drawing.measure { read?.image() }
+            let time = Duration.onThisThread - start
+            costs.append("\(name): \(time), reading \(reading.count), drawing \(drawing.count)")
+            // All but the files of marks must get to the fill they are here for.
+            #expect(name.hasPrefix("marks") || read != nil, "\(name) is refused")
+            #expect(reading.count.most <= readingLimit, "\(name)")
+            #expect(drawing.count.most <= rowLimit, "\(name)")
+            // For what no count sees, such as slow compares of text. The slowest took 0.9 seconds at background priority,
+            // and of marks 0.05.
+            #expect(time < .seconds(name.hasPrefix("marks") ? 1 : 10), "\(name)")
         }
-        Attachment.record(Data(times.joined(separator: "\n").utf8), named: attachment)
+        Attachment.record(Data(costs.joined(separator: "\n").utf8), named: attachment)
+    }
+}
+
+/// The same numbers on every run (SplitMix64).
+struct SeededRandom: RandomNumberGenerator {
+    private var state: UInt64 = 388
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var bits = state
+        bits = (bits ^ (bits >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        bits = (bits ^ (bits >> 27)) &* 0x94D0_49BB_1331_11EB
+        return bits ^ (bits >> 31)
     }
 }
 

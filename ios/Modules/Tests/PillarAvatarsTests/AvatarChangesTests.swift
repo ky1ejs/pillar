@@ -3,7 +3,7 @@ import Testing
 
 /// When an avatar looks at its pictures' source again. The app's `AvatarSourcesTests` have it on screen.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(5)))
 struct AvatarChangesTests {
     /// Three changes during a look lead to one more. One that comes before the avatar goes leads to none.
     @Test func changesDuringALookLeadToOneMoreUnlessTheAvatarGoes() async throws {

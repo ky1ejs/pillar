@@ -102,16 +102,16 @@ struct CompanyLogoRecordTests {
         let records = [marks, Array(repeating: UInt8(ascii: ";"), count: 4_000), Array("v=BIMI1".utf8) + Array(repeating: UInt8(ascii: ";"), count: 4_000),
                        Array(repeating: UInt8(ascii: " "), count: 4_000)].map(data)
         #expect(records.allSatisfy { $0.count <= 4_096 })
-        let time = ContinuousClock().measure {
-            for record in records { #expect(CompanyLogoRecord.logoURL(in: Array(repeating: record, count: 64)) == nil) }
-        }
+        let start = Duration.onThisThread
+        for record in records { #expect(CompanyLogoRecord.logoURL(in: Array(repeating: record, count: 64)) == nil) }
+        let time = .onThisThread - start
         #expect(time < .seconds(10), "\(time)")
     }
 }
 
 /// Which name is asked for, whatever mail was opened.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct CompanyLogoNameTests {
     /// The names asked of DNS, each answered by `answer`.
     private final class Names: Sendable {
@@ -282,7 +282,7 @@ struct CompanyLogoNameTests {
 }
 
 /// One lookup, on made-up answers of the system's API.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(5)))
 struct TXTQueryTests {
     private static let one = CompanyLogoRecordTests.data("one"), two = CompanyLogoRecordTests.data("two")
     private static let add = kDNSServiceFlagsAdd, more = kDNSServiceFlagsAdd | kDNSServiceFlagsMoreComing

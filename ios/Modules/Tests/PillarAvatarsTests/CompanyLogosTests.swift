@@ -7,7 +7,7 @@ import Testing
 @testable import PillarAvatars
 
 /// The fetch of the file a company's logo record names (decision 0135).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(5)))
 struct CompanyLogoFetchTests {
     private static let url = "https://files.example.com/logo.svg"
 
@@ -168,7 +168,7 @@ struct CompanyLogoFetchTests {
 
 /// When a company's published logo is looked up, before its website's icon, and what is kept (decision 0135).
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct CompanyLogosTests {
     private nonisolated static let main = "shop.example"
     private nonisolated static let file = "https://files.example.com/logo.svg"

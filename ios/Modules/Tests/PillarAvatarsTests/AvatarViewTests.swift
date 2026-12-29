@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 /// The avatar by itself: which picture it shows and how large. The app's tests have it in its rows, on screen.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(5)))
 struct AvatarViewTests {
     private static let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
 
