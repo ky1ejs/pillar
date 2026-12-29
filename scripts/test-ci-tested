@@ -347,6 +347,21 @@ expect_merge "a merge that adds an anchor to ci.yml's changes job" "" \
   "$(edit_on "$APP" .github/workflows/ci.yml '      - name: Work out the targets' '      - &targets\n        name: Work out the targets')"
 expect_merge "a merge that quotes a job key in ci.yml" "" \
   "$(edit_on "$APP" .github/workflows/ci.yml '  ui-tests:' '  "ui-tests":')"
+# In flow style too (PILLAR-351's review): an anchor in one job and its alias in another (decision 0169).
+expect_merge "a merge that adds a flow-style anchor to ci.yml's changes job" "" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '        run: scripts/ci-targets' '        with: { a: &x b }\n        run: scripts/ci-targets')"
+expect_merge "a merge that adds a flow-style alias to ci.yml's test-service job" "" \
+  "$(edit_on "$APP" .github/workflows/ci.yml '      - run: scripts/test-service' '      - [ *stp ]')"
+# A shell pattern such as *bot*) in a run block is the block's text, not an alias: a merge of another job still skips.
+CASE_RUN=$(edit_on "$B0" .github/workflows/ci.yml '        run: scripts/ci-targets "$GITHUB_EVENT_NAME" "$GITHUB_SHA"' \
+  '        run: |\n          case "$ACTOR" in\n            *bot*) exit 0 ;;\n          esac\n          scripts/ci-targets')
+CASE_HEAD=$(edit_on "$CASE_RUN" .github/workflows/ci.yml 'run: scripts/test-service' 'run: scripts/test-service -v')
+CASE_TESTED=$(merge_into "$CASE_RUN" "$CASE_HEAD")
+CASE_MERGED=$(merge_into "$CASE_RUN" "$CASE_HEAD")
+fresh
+runs "107:$CASE_TESTED"
+jobs 107 test-ios=success dead-code-ios=success
+expect "a merge of another job, in a ci.yml with *bot*) in a run block" "test-ios dead-code-ios" "$CASE_RUN" "$CASE_MERGED"
 # Where test-ios runs: the runner job and mac-runner.yml. dead-code-ios runs on its own label, and is still skipped.
 expect_merge "a merge that changes ci.yml's runner job" "dead-code-ios" \
   "$(edit_on "$APP" .github/workflows/ci.yml 'uses: ./.github/workflows/mac-runner.yml' 'uses: ./.github/workflows/mac-runner-2.yml')"

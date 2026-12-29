@@ -15,6 +15,11 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
+# The scripts the UI run runs, the app's scripts it doesn't, and CI's own (decision 0169).
+UI_SCRIPTS="scripts/test-ios scripts/generate-ios-project scripts/generate-api scripts/check-ios-warnings"
+OTHER_APP_SCRIPTS="scripts/check-ios-launch scripts/test-modules scripts/ci-modules scripts/dead-code scripts/ci-changed scripts/ci-targets"
+CI_SCRIPTS="scripts/ci-tested scripts/ci-ui-tests scripts/ci-job-lines scripts/testflight-decide scripts/test-ci-ui-tests scripts/test-scripts"
+
 # --- the repo's own workflows ----------------------------------------------------------------------------------------
 
 # The real trigger parses, to the paths it holds today. When testflight.yml's push paths change, the script follows
@@ -33,6 +38,37 @@ grep -qF "!(needs.changes.result == 'success' && (needs.changes.outputs.ios == '
   fail "ci.yml's ui-tests job doesn't skip on the changes job's ui-tests output"
 pass "ci.yml's ui-tests job skips only on the script's false"
 
+# What the UI run executes, as the script lists it (decision 0169), against the scripts themselves. ui-tests' one
+# script step is scripts/test-ios --ui-only: no other scripts/ anywhere in the job, a run block's text included, and no
+# local action or workflow.
+ui_runs=$(awk '/^  ui-tests:/ { on = 1; next } /^  [A-Za-z0-9_-]+:/ { on = 0 } on' "$ci")
+if [ "$(grep -o 'scripts/' <<<"$ui_runs" | wc -l | tr -d ' ')" != 1 ] || ! grep -qE '^ +(- )?run: scripts/test-ios --ui-only$' <<<"$ui_runs" ||
+  grep -qE "uses: *[\"']?\./" <<<"$ui_runs"; then
+  fail "ci.yml's ui-tests job runs another script than scripts/test-ios --ui-only: $ui_runs"
+fi
+[ "$(sed -n 's/^UI_RUN_SCRIPTS="\(.*\)"$/\1/p' "$CI_UI_TESTS")" = "$UI_SCRIPTS" ] ||
+  fail "ci-ui-tests' UI_RUN_SCRIPTS isn't '$UI_SCRIPTS'; change this test, decision 0169 and the script together"
+[ "$(sed -n 's/^NOT_IN_UI_RUN="\(.*\)"$/\1/p' "$CI_UI_TESTS")" = "$OTHER_APP_SCRIPTS" ] ||
+  fail "ci-ui-tests' NOT_IN_UI_RUN isn't '$OTHER_APP_SCRIPTS'; change this test, decision 0169 and the script together"
+# Every script scripts/test-ios runs is in one list or the other, and the two it runs only without --ui-only are
+# check-ios-launch and test-modules (scripts/test-test-ios checks that --ui-only runs neither).
+# shellcheck disable=SC2016 # the text of scripts/test-ios
+called=$(grep -Eo '"\$ROOT/scripts/[A-Za-z0-9._-]+"' "$ROOT/scripts/test-ios" | sed 's/^"\$ROOT\///; s/"$//' | sort -u | tr '\n' ' ')
+[ "$called" = "scripts/check-ios-launch scripts/check-ios-warnings scripts/generate-api scripts/generate-ios-project scripts/test-modules " ] ||
+  fail "scripts/test-ios runs the scripts '$called'; sort each into UI_RUN_SCRIPTS or NOT_IN_UI_RUN"
+# Any script it names in any other form, a comment's included, is in one list too.
+while IFS= read -r s; do
+  case " $UI_SCRIPTS $OTHER_APP_SCRIPTS " in *" $s "*) ;; *) fail "scripts/test-ios names $s; sort it into UI_RUN_SCRIPTS or NOT_IN_UI_RUN" ;; esac
+done < <(grep -Eo 'scripts/[A-Za-z0-9._-]+' "$ROOT/scripts/test-ios" | sort -u)
+# The three scripts the UI run calls besides test-ios run no script of the repo.
+for s in scripts/generate-ios-project scripts/generate-api scripts/check-ios-warnings; do
+  # shellcheck disable=SC2016 # the forms a script names another by
+  if grep -Eq '\$\{?(ROOT|root)\}?/scripts/|\$\{?HERE\}?/|\$\(dirname "\$0"\)/[a-z]' "$ROOT/$s"; then
+    fail "$s runs another script of the repo; add it to UI_RUN_SCRIPTS"
+  fi
+done
+pass "the UI run's scripts are scripts/test-ios and the three it runs with --ui-only, and the lists hold every script it calls"
+
 # --- pushes ----------------------------------------------------------------------------------------------------------
 
 # Ignore the machine's git config (signing, hooks, default branch), and commit as a made-up person.
@@ -43,11 +79,52 @@ repo="$tmp/repo"
 git init -q -b main "$repo"
 cd "$repo"
 mkdir -p docs service ios/Pillar scripts .github/workflows
-for f in README.md docs/approvals.md service/main.go ios/App.swift ios/Pillar/View.swift scripts/test-ios .xcode-version \
-  .github/workflows/mac-runner.yml; do
+# shellcheck disable=SC2086 # one path a word
+for f in README.md docs/approvals.md service/main.go ios/App.swift ios/Pillar/View.swift .xcode-version \
+  .github/workflows/mac-runner.yml .github/workflows/ui-tests.yml $UI_SCRIPTS $OTHER_APP_SCRIPTS $CI_SCRIPTS; do
   echo one >"$f"
 done
+# The real mapping, which ci-ui-tests reads from the base when a push changes it.
+cp "$ROOT/scripts/ci-changed" scripts/ci-changed
 cp "$ROOT/.github/workflows/testflight.yml" .github/workflows/testflight.yml
+# A ci.yml with the real one's jobs in short: ui-tests and the runner job it takes its runner from, and others.
+cat >.github/workflows/ci.yml <<'EOF'
+name: CI
+on:
+  push:
+    branches: [ main ]
+permissions:
+  contents: read
+jobs:
+  # Picks the jobs.
+  changes:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Work out the targets
+        run: scripts/ci-targets "$GITHUB_EVENT_NAME" "$GITHUB_SHA"
+      - name: Find whether the TestFlight workflow runs the UI suite
+        run: |
+          ui=$(scripts/ci-ui-tests "$BASE" "$GITHUB_SHA") || ui=""
+  runner:
+    uses: ./.github/workflows/mac-runner.yml
+  test-ios:
+    needs: [ changes, runner ]
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    steps:
+      - name: Build and test
+        run: scripts/test-ios --no-ui
+  dead-code-ios:
+    runs-on: xcode-27
+    steps:
+      - run: scripts/dead-code ios
+  ui-tests:
+    needs: [ changes, runner ]
+    if: ${{ github.event_name == 'push' && needs.changes.outputs.ui-tests != 'false' }}
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    steps:
+      - name: Run the UI tests
+        run: scripts/test-ios --ui-only
+EOF
 git add -A && git commit -q -m base
 BASE=$(git rev-parse HEAD)
 
@@ -69,7 +146,7 @@ expect() {
   local name=$1 want=$2 got
   got=$("$CI_UI_TESTS" "$3" "$4" 2>"$tmp/err") || fail "$name: ci-ui-tests exited non-zero: $(cat "$tmp/err")"
   [ "$got" = "$want" ] || fail "$name: printed '$got', want '$want' ($(cat "$tmp/err"))"
-  if [ "$want" = true ]; then pass "$name: ci.yml runs the UI suite"; else pass "$name: ci.yml leaves it to TestFlight"; fi
+  if [ "$want" = true ]; then pass "$name: ci.yml runs the UI suite"; else pass "$name: ci.yml skips it"; fi
 }
 
 # The five pushes of the task's criterion 4.
@@ -224,3 +301,224 @@ EOF
 git checkout -q --detach "$BASE"
 git rm -q .github/workflows/testflight.yml && echo two >>ios/App.swift && git commit -q -am "no testflight"
 expect "a push that deletes testflight.yml" true "$BASE" "$(git rev-parse HEAD)"
+
+# --- what the UI run executes (decision 0169) -------------------------------------------------------------------------
+
+# edit_on PARENT FILE FROM TO: a commit on PARENT that replaces the text FROM with TO in FILE, which must hold FROM; a
+# \n in TO is a new line. Prints it.
+edit_on() {
+  git checkout -q --detach "$1"
+  grep -qF -- "$3" "$2" || fail "edit_on: $2 has no '$3'"
+  awk -v from="$3" -v to="$4" '{ i = index($0, from); if (i) $0 = substr($0, 1, i - 1) to substr($0, i + length(from)); print }' \
+    "$2" >"$2.new"
+  mv "$2.new" "$2"
+  git add -A && git commit -q -m edit
+  git rev-parse HEAD
+}
+CI=.github/workflows/ci.yml
+
+# The kinds of the task's criterion 3. A merge of the TestFlight workflow and CI scripts the UI run doesn't call,
+# as #237's was, skips; so does each such script alone.
+# shellcheck disable=SC2086 # one path a word
+expect "a push of testflight.yml, CI's scripts and the app's scripts the UI run doesn't call" false "$BASE" \
+  "$(change "$BASE" .github/workflows/testflight.yml .github/workflows/ui-tests.yml $OTHER_APP_SCRIPTS $CI_SCRIPTS README.md)"
+for s in $OTHER_APP_SCRIPTS; do
+  expect "a push that changes only $s" false "$BASE" "$(change "$BASE" "$s")"
+done
+# Each script the UI run calls, alone, runs it.
+for s in $UI_SCRIPTS; do
+  expect "a push that changes only $s" true "$BASE" "$(change "$BASE" "$s")"
+done
+expect "a push of CI's scripts and scripts/test-ios" true "$BASE" "$(change "$BASE" scripts/ci-changed scripts/ci-tested scripts/test-ios)"
+grep -q "scripts/test-ios, which scripts/test-ios --ui-only runs" "$tmp/err" || fail "it didn't name scripts/test-ios: $(cat "$tmp/err")"
+# An app change that starts TestFlight skips, as before, with CI's scripts or without.
+expect "a push of CI's scripts and an app file under ios/" false "$BASE" "$(change "$BASE" scripts/ci-changed ios/App.swift)"
+grep -q "starts the TestFlight workflow" "$tmp/err" || fail "it didn't say TestFlight runs it: $(cat "$tmp/err")"
+
+# ci.yml: ui-tests' own lines, the runner job and the top-level settings run it; any other job, or a comment, doesn't.
+expect "a push that changes a step of ui-tests" true "$BASE" \
+  "$(edit_on "$BASE" "$CI" 'run: scripts/test-ios --ui-only' 'run: scripts/test-ios --ui-only --verbose')"
+grep -q "ui-tests' definition" "$tmp/err" || fail "it didn't name ui-tests' definition: $(cat "$tmp/err")"
+expect "a push that changes ui-tests' if" true "$BASE" \
+  "$(edit_on "$BASE" "$CI" "needs.changes.outputs.ui-tests != 'false'" "true")"
+expect "a push that adds a step to ui-tests" true "$BASE" \
+  "$(edit_on "$BASE" "$CI" '      - name: Run the UI tests' "      - name: Fill a cache\n        run: echo fill\n      - name: Run the UI tests")"
+expect "a push that changes ci.yml's runner job" true "$BASE" \
+  "$(edit_on "$BASE" "$CI" 'uses: ./.github/workflows/mac-runner.yml' 'uses: ./.github/workflows/mac-runner-2.yml')"
+expect "a push that changes ci.yml's top-level permissions" true "$BASE" "$(edit_on "$BASE" "$CI" '  contents: read' '  contents: write')"
+expect "a push that changes mac-runner.yml" true "$BASE" "$(change "$BASE" .github/workflows/mac-runner.yml)"
+expect "a push that changes another job of ci.yml" false "$BASE" \
+  "$(edit_on "$BASE" "$CI" 'run: scripts/test-ios --no-ui' 'run: scripts/test-ios --no-ui --verbose')"
+expect "a push that changes ci.yml's changes job and scripts/ci-targets" false "$BASE" \
+  "$(change "$(edit_on "$BASE" "$CI" 'runs-on: ubuntu-24.04' 'runs-on: ubuntu-26.04')" scripts/ci-targets)"
+expect "a push that adds a job to ci.yml" false "$BASE" \
+  "$(edit_on "$BASE" "$CI" '  dead-code-ios:' "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo lint\n  dead-code-ios:")"
+expect "a push that changes a comment in ci.yml" false "$BASE" "$(edit_on "$BASE" "$CI" '# Picks the jobs.' '# Picks the jobs to run.')"
+expect "a push that deletes ci.yml" true "$BASE" "$(git checkout -q --detach "$BASE" && git rm -q "$CI" && git commit -q -m rm && git rev-parse HEAD)"
+# A layout scripts/ci-job-lines can't split by job: an anchor and alias in flow style, a quoted job key.
+expect "a push that adds a flow-style anchor to the changes job" true "$BASE" \
+  "$(edit_on "$BASE" "$CI" '        run: scripts/ci-targets' '        with: { a: &x b }\n        run: scripts/ci-targets')"
+expect "a push that quotes a job key in ci.yml" true "$BASE" "$(edit_on "$BASE" "$CI" '  dead-code-ios:' '  "dead-code-ios":')"
+# A shell pattern inside a run block is no alias: a change to another job still skips.
+# shellcheck disable=SC2016 # the lines of ci.yml, as written there
+WITH_CASE=$(edit_on "$BASE" "$CI" '          ui=$(scripts/ci-ui-tests' '          case "$ACTOR" in\n            *bot*) exit 0 ;;\n          esac\n          ui=$(scripts/ci-ui-tests')
+expect "a push that changes another job of a ci.yml with *bot*) in a run block" false "$WITH_CASE" \
+  "$(edit_on "$WITH_CASE" "$CI" 'run: scripts/test-ios --no-ui' 'run: scripts/test-ios --no-ui --verbose')"
+
+# A merge, as main gets them: its range is the commit before the push and the merge, whatever the branch's own base.
+# A branch cut from an old main that changes only CI's files skips, though main has since changed scripts/test-ios.
+MAIN1=$(change "$BASE" scripts/test-ios)
+OLD_BRANCH=$(change "$BASE" scripts/ci-changed .github/workflows/testflight.yml)
+git checkout -q --detach "$MAIN1" && git merge -q --no-ff -m "merge an old branch" "$OLD_BRANCH"
+expect "a merge of a branch from an old main that changes only CI's files" false "$MAIN1" "$(git rev-parse HEAD)"
+# The same branch with scripts/test-ios in it runs, and so does a push of both commits at once.
+OLD_UI_BRANCH=$(change "$BASE" scripts/ci-changed scripts/check-ios-warnings)
+git checkout -q --detach "$MAIN1" && git merge -q --no-ff -m "merge an old branch" "$OLD_UI_BRANCH"
+expect "a merge of a branch from an old main that changes scripts/check-ios-warnings" true "$MAIN1" "$(git rev-parse HEAD)"
+git checkout -q --detach "$MAIN1" && git merge -q --no-ff -m "merge an old branch" "$OLD_BRANCH"
+expect "a push of two merges, the first of which changes scripts/test-ios" true "$BASE" "$(git rev-parse HEAD)"
+
+# Moves and deletions count by both names: a script moved out of the UI run's list, or to a name nobody mapped, runs.
+git checkout -q --detach "$BASE" && git mv scripts/check-ios-warnings scripts/check-warnings && git commit -q -m move
+expect "a push that moves scripts/check-ios-warnings" true "$BASE" "$(git rev-parse HEAD)"
+git checkout -q --detach "$BASE" && git mv scripts/check-ios-launch scripts/launch-check && git commit -q -m move
+expect "a push that moves scripts/check-ios-launch to a name ci-changed doesn't map" true "$BASE" "$(git rev-parse HEAD)"
+git checkout -q --detach "$BASE" && git mv docs/approvals.md docs/approval.md && git commit -q -m move
+expect "a push that moves a doc" false "$BASE" "$(git rev-parse HEAD)"
+git checkout -q --detach "$BASE" && git rm -q scripts/generate-ios-project && git commit -q -m delete
+expect "a push that deletes scripts/generate-ios-project" true "$BASE" "$(git rev-parse HEAD)"
+git checkout -q --detach "$BASE" && git rm -q scripts/check-ios-launch && git commit -q -m delete
+expect "a push that deletes scripts/check-ios-launch" false "$BASE" "$(git rev-parse HEAD)"
+# A file it can't place runs: a new script ci-changed doesn't map, a file in api/, the contract's tools.
+expect "a push that adds a script ci-changed doesn't map" true "$BASE" "$(change "$BASE" scripts/new-tool scripts/ci-changed)"
+expect "a push that changes api/openapi.yaml" true "$BASE" "$(change "$BASE" api/openapi.yaml)"
+expect "a push that changes .gitattributes" true "$BASE" "$(change "$BASE" .gitattributes)"
+
+# A shallow clone that lacks the push's base can't tell.
+SKIPPED=$(change "$BASE" scripts/ci-changed)
+git clone -q --depth 1 "file://$repo" "$tmp/shallow" 2>/dev/null
+git -C "$tmp/shallow" fetch -q --depth 1 origin "$SKIPPED" 2>/dev/null
+got=$(cd "$tmp/shallow" && "$CI_UI_TESTS" "$BASE" "$SKIPPED" 2>"$tmp/err") || fail "a shallow clone: exited non-zero: $(cat "$tmp/err")"
+[ "$got" = true ] || fail "a shallow clone without the base printed '$got', want true"
+grep -q "not in this clone" "$tmp/err" || fail "a shallow clone: no reason on stderr: $(cat "$tmp/err")"
+pass "a shallow clone without the push's base: ci.yml runs the UI suite"
+
+# Copies of the script beside a broken ci-changed or ci-job-lines: what it can't read, it runs for.
+for broken in mapping helper; do
+  dir="$tmp/broken-$broken"
+  mkdir -p "$dir"
+  cp "$CI_UI_TESTS" "$ROOT/scripts/ci-changed" "$ROOT/scripts/ci-job-lines" "$dir/"
+  if [ "$broken" = mapping ]; then
+    printf '#!/usr/bin/env bash\necho ios\n' >"$dir/ci-changed"
+    want_why="targets_for couldn't be read"
+    head_commit=$(change "$BASE" scripts/ci-changed)
+  else
+    printf '#!/usr/bin/env bash\nexit 2\n' >"$dir/ci-job-lines"
+    want_why="can't split by job"
+    head_commit=$(edit_on "$BASE" "$CI" 'run: scripts/test-ios --no-ui' 'run: scripts/test-ios --no-ui --verbose')
+  fi
+  chmod +x "$dir"/*
+  got=$("$dir/ci-ui-tests" "$BASE" "$head_commit" 2>"$tmp/err") || fail "a broken $broken: exited non-zero: $(cat "$tmp/err")"
+  [ "$got" = true ] || fail "a broken $broken printed '$got', want true: $(cat "$tmp/err")"
+  grep -qF "$want_why" "$tmp/err" || fail "a broken $broken: stderr doesn't say '$want_why': $(cat "$tmp/err")"
+  pass "a $broken it can't read: ci.yml runs the UI suite"
+done
+
+# A push that changes scripts/ci-changed is judged by the base's mapping too: a new copy that maps api/swift/* to mac
+# alone, in the push that changes a file there, still runs; a base copy with no targets_for it can read runs too.
+cp "$ROOT/scripts/ci-changed" "$tmp/broken-mapping/ci-changed"
+perl -0pi -e 's|api/swift/\*\)\n      echo "ios mac"|api/swift/*)\n      echo "mac"|' "$tmp/broken-mapping/ci-changed"
+[ "$(sed -n '/^    api\/swift\/\*)$/{n;p;}' "$tmp/broken-mapping/ci-changed")" = '      echo "mac" ;;' ] || fail "the remapped copy isn't remapped"
+got=$("$tmp/broken-mapping/ci-ui-tests" "$BASE" "$(change "$BASE" scripts/ci-changed api/swift/config.yaml)" 2>"$tmp/err")
+[ "$got" = true ] || fail "a push that maps api/swift/* away from the app and changes it printed '$got': $(cat "$tmp/err")"
+pass "a push that maps api/swift/* away from the app and changes a file there: ci.yml runs the UI suite"
+BAD=$(edit_on "$BASE" scripts/ci-changed 'targets_for() {' 'targets() {')
+expect "a push from a base whose scripts/ci-changed has no targets_for" true "$BAD" "$(change "$BAD" scripts/ci-changed README.md)"
+grep -qF "the base's scripts/ci-changed" "$tmp/err" || fail "an unreadable base mapping: no reason on stderr: $(cat "$tmp/err")"
+
+# --- scripts/ci-job-lines --odd: what can carry one job's lines into another ------------------------------------------
+
+# odd NAME WANT: ci-job-lines --odd on a commit whose ci.yml is the lines on stdin exits 0 (WANT odd) or 1 (plain).
+odd() {
+  local name=$1 want=$2 status=0
+  git checkout -q --detach "$BASE"
+  cat >"$CI"
+  git add -A && git commit -q -m "odd: $name"
+  "$ROOT/scripts/ci-job-lines" --odd HEAD || status=$?
+  case "$want:$status" in
+    odd:0 | plain:1) pass "ci-job-lines --odd: $name reads as $want" ;;
+    *) fail "ci-job-lines --odd: $name exited $status, want $want" ;;
+  esac
+}
+odd "a block-style anchor and alias" odd <<'EOF'
+jobs:
+  a:
+    steps:
+      - &s
+        run: echo
+  b:
+    steps:
+      - *s
+EOF
+odd "a flow-style anchor and alias, as in PILLAR-351's review" odd <<'EOF'
+on: push
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    steps: [ &stp { run: "echo hi" } ]
+  test-ios:
+    runs-on: xcode-27
+    steps: [ *stp ]
+EOF
+odd "an anchor in a flow mapping" odd <<'EOF'
+jobs:
+  a:
+    with: { X: &x a }
+EOF
+odd "a merge key" odd <<'EOF'
+jobs:
+  a:
+    env:
+      <<: *defaults
+EOF
+odd "a quoted job key" odd <<'EOF'
+jobs:
+  "a":
+    runs-on: x
+EOF
+odd "a shell pattern in a run block" plain <<'EOF'
+jobs:
+  a:
+    steps:
+      - run: |
+          case "$ACTOR" in
+            *bot*) echo bot ;;
+            &x) ;;
+          esac
+      - name: after
+        run: >-
+          echo *also-text
+  b:
+    runs-on: x
+EOF
+odd "an alias after a run block ends" odd <<'EOF'
+jobs:
+  a:
+    steps:
+      - run: |
+          echo hi
+      - *s
+EOF
+odd "& and * inside quotes, an expression and a comment" plain <<'EOF'
+jobs:
+  a:
+    if: ${{ a && b || github.ref == 'refs/*main' }}
+    env:
+      A: "echo &x *y"
+      B: 'it''s *z'
+    paths:
+      - 'ios/**'
+      - docs/**
+    # *not-an-alias &nor-an-anchor
+    run: echo it's done # *c
+EOF
