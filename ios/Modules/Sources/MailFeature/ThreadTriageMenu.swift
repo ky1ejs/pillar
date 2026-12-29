@@ -2,7 +2,7 @@ import PillarStore
 import SwiftUI
 
 /// The single-conversation actions available without swiping or selecting inbox rows.
-struct ThreadTriageMenu: View {
+public struct ThreadTriageMenu: View {
     let actions: ThreadTriageActions
     let threadID: String
     let messages: [ThreadMessage]
@@ -13,7 +13,18 @@ struct ThreadTriageMenu: View {
     @State private var editFailed = false
     @State private var snoozeReturnTime: Date?
 
-    var body: some View {
+    /// `chooseSnoozeTime` asks for a time to return, starting from the one it is snoozed until now, if any.
+    public init(
+        actions: ThreadTriageActions, threadID: String, messages: [ThreadMessage],
+        chooseSnoozeTime: @escaping (Date?) -> Void
+    ) {
+        self.actions = actions
+        self.threadID = threadID
+        self.messages = messages
+        self.chooseSnoozeTime = chooseSnoozeTime
+    }
+
+    public var body: some View {
         Menu("More Actions", systemImage: "ellipsis.circle") {
             Button("Move to Trash", systemImage: "trash", role: .destructive) {
                 edit {

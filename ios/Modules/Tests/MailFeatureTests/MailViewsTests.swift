@@ -1,4 +1,6 @@
 import AppKit
+import PillarAuth
+import PillarService
 import PillarStore
 import PillarSync
 import PillarUI
@@ -59,6 +61,21 @@ struct MailViewsTests {
     }
 
     private final class Marks { var count = 0 }
+
+    @Test func theMenuIsOneButton() async throws {
+        let mail = MailModel(store: try Cached.store(), syncer: ScriptedSyncer())
+        let auth = AuthModel(
+            setup: .configured(google: FakeGoogleSignInClient(), service: FakeMailServiceClient()),
+            secrets: InMemorySecretStore(), onSignOut: {})
+        await auth.start()
+        await auth.signIn()
+        let actions = ThreadTriageActions(auth: auth, mail: mail, accountID: try #require(auth.mailAccountID))
+
+        let elements = try await elements(
+            of: ThreadTriageMenu(actions: actions, threadID: "t-lunch", messages: []) { _ in }) { !$0.isEmpty }
+
+        #expect(elements.map(\.id) == ["thread-more-actions"])
+    }
 
     private struct Element: Equatable {
         var id: String

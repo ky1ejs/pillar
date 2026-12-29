@@ -1,48 +1,10 @@
 import ComposeFeature
 import MailFeature
-import PillarAuth
 import PillarAvatars
 import PillarStore
 import PillarSync
 import PillarUI
 import SwiftUI
-
-struct ThreadTriageActions: Equatable, Sendable {
-    let auth: AuthModel
-    let mail: MailModel
-    let accountID: String
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.auth === rhs.auth && lhs.mail === rhs.mail && lhs.accountID == rhs.accountID
-    }
-
-    @MainActor func archive(_ threadID: String) async throws {
-        guard auth.mailAccountID == accountID else { throw CancellationError() }
-        try await mail.syncer.archive(threadID: threadID, accountID: accountID)
-        await mail.search.refreshInboxResults()
-    }
-
-    @MainActor func setSnooze(_ threadID: String, returnAt: Date?) async throws {
-        guard auth.mailAccountID == accountID else { throw CancellationError() }
-        try await mail.syncer.setSnooze(threadID: threadID, accountID: accountID, returnAt: returnAt)
-        await mail.search.refreshInboxResults()
-    }
-
-    @MainActor func moveToTrash(_ threadID: String, visibleMessageIDs: Set<String>? = nil) async throws {
-        guard auth.mailAccountID == accountID else { throw CancellationError() }
-        try await mail.syncer.trash(threadID: threadID, accountID: accountID, visibleMessageIDs: visibleMessageIDs)
-        await mail.search.refreshAfterTrash(threadID: threadID)
-    }
-
-    @MainActor func markRead(_ threadID: String, messageIDs: Set<String>) async throws {
-        guard auth.mailAccountID == accountID else { throw CancellationError() }
-        try await mail.syncer.markRead(threadID: threadID, accountID: accountID, messageIDs: messageIDs)
-    }
-}
-
-extension EnvironmentValues {
-    @Entry var threadTriage: ThreadTriageActions?
-}
 
 /// One thread: its messages oldest first, each with sender, recipients, date and body (FR-20): HTML in a web view
 /// with scripts off and remote content blocked (FR-25, FR-26) and its inline images shown from the attachment cache
