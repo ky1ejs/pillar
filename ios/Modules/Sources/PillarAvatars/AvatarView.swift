@@ -90,13 +90,7 @@ public struct AvatarView: View {
             found = photo.map { (address, $0) }
         }
         // Looks again when the row shows another sender, and in `loadCompany` when a logo or icon lands on disk or goes.
-        .task(id: Company(domain: domain, icons: icons.map(ObjectIdentifier.init))) { await loadCompany() }
-    }
-
-    /// Whose picture is looked for, and where.
-    private struct Company: Equatable {
-        let domain: String?
-        let icons: ObjectIdentifier?
+        .task(id: [AnyHashable(domain), AnyHashable(icons.map(ObjectIdentifier.init))]) { await loadCompany() }
     }
 
     /// Reads the company's picture from disk now, and again after each change of `icons.version`, until cancelled. The version
