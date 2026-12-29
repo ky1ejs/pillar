@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests the Mac app: generates the Xcode project from ios/project.yml, runs the modules' tests (scripts/test-modules),
-# builds PillarMac and runs PillarMacTests in it, then builds the Release app, launches it and checks it stays running.
+# builds PillarMac and runs PillarMacTests in it, then builds the Release app, checks its frameworks, entitlements and
+# icon, launches it and checks it stays running.
 # With --mail-web it also builds and runs PillarMacMailTests, after PillarMacTests.
 # CI's test-mac job runs it, with no option; run it locally the same way. It needs a Mac with someone logged in, and no
 # simulator, no signing identity, no UI automation and no screen recording permission. Two windows show on the desktop
@@ -76,7 +77,7 @@ case "$*" in
   --mail-web) MAIL_WEB=1 ;;
   *) echo "usage: scripts/test-mac [--mail-web]" >&2; exit 2 ;;
 esac
-for tool in xcodebuild xcode-select otool codesign plutil jq pgrep; do
+for tool in xcodebuild xcode-select otool codesign plutil jq pgrep iconutil sips assetutil; do
   command -v "$tool" >/dev/null || die "$tool isn't on PATH."
 done
 XCODE=$(xcode-select -p) || die "no Xcode is selected."
@@ -350,7 +351,11 @@ entitlements=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -c
 com.apple.security.network.client=true" ] || die "the app is signed with entitlements other than the sandbox and outgoing network (decision 0125): ${entitlements:-none}"
 log "ok: the app embeds every framework it loads, and is signed with the sandbox and outgoing network only"
 
-# 3. It stays running. ApplePersistenceIgnoreState, so that macOS doesn't ask about windows an earlier run left.
+# 3. The icon, which App Store Connect checks only at the upload (ITMS-90236, decision 0160). scripts/testflight runs the
+# same check on the archived app.
+"$ROOT/scripts/check-mac-icon" "$APP" || exit 1
+
+# 4. It stays running. ApplePersistenceIgnoreState, so that macOS doesn't ask about windows an earlier run left.
 "$APP/Contents/MacOS/Pillar" -ApplePersistenceIgnoreState YES </dev/null >"$LAUNCH_LOG" 2>&1 &
 CHILD=$!
 log "launched the Release app, process $CHILD"

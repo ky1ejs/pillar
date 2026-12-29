@@ -102,6 +102,7 @@ ios/PillarMacTests/MainWindowTests.swift|mac
 ios/PillarMacNot/File.swift|ios
 ios/fastlane/Fastfile|ios
 scripts/test-mac|mac
+scripts/check-mac-icon|mac
 scripts/test-ios|ios
 scripts/test-modules|ios mac
 scripts/generate-ios-project|ios mac
@@ -136,6 +137,7 @@ scripts/test-check-lfs|
 scripts/check-readme-screenshots|
 scripts/test-check-readme-screenshots|
 scripts/readme-screenshots|
+scripts/make-mac-icon|
 scripts/testflight|
 scripts/engineering/check-lfs.sh|
 scripts/engineering/check-actions-pinned.sh|

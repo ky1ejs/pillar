@@ -27,7 +27,7 @@ repo="$tmp/repo"
 build="$repo/ios/build"
 source_file="$repo/ios/PillarMac/MainWindowView.swift"
 mkdir -p "$repo/scripts" "$(dirname "$source_file")" "$tmp/bin" "$tmp/Xcode"
-cp "$ROOT/scripts/test-mac" "$ROOT/scripts/check-ios-warnings" "$repo/scripts/"
+cp "$ROOT/scripts/test-mac" "$ROOT/scripts/check-ios-warnings" "$ROOT/scripts/check-mac-icon" "$repo/scripts/"
 echo '{"pins": []}' >"$repo/ios/Package.resolved"
 echo '// source' >"$source_file"
 
@@ -75,7 +75,17 @@ touch "$data/SourcePackages/workspace-state.json"
 app="$data/Build/Products/$configuration/Pillar.app/Contents"
 rm -rf "$app"
 mkdir -p "$app/MacOS" "$app/Frameworks/GRDB.framework/Versions/A"
-if [ "$MODE" = "shipped-id-$configuration" ]; then echo dev.kylejs.pillar; else echo dev.kylejs.pillar.test-mac; fi >"$app/Info.plist"
+# The stand-in plutil reads this as KEY=VALUE lines. The stand-in Assets.car is the JSON assetutil would print, and the
+# stand-in AppIcon.icns holds the width in pixels of its largest image.
+mkdir -p "$app/Resources"
+{
+  if [ "$MODE" = "shipped-id-$configuration" ]; then echo CFBundleIdentifier=dev.kylejs.pillar; else echo CFBundleIdentifier=dev.kylejs.pillar.test-mac; fi
+  [ "$MODE" = no-icon ] || [ "$MODE" = no-icon-file ] || echo CFBundleIconFile=AppIcon
+  [ "$MODE" = no-icon ] || [ "$MODE" = no-icon-name ] || echo CFBundleIconName=AppIcon
+} >"$app/Info.plist"
+if [ "$MODE" = icns-small ]; then echo 256; else echo 1024; fi >"$app/Resources/AppIcon.icns"
+[ "$MODE" != no-icns ] || rm "$app/Resources/AppIcon.icns"
+if [ "$MODE" = car-small ]; then echo '[{"Name":"AppIcon","PixelWidth":512}]'; else echo '[{"Color":1},{"Name":"AppIcon","PixelWidth":1024}]'; fi >"$app/Resources/Assets.car"
 echo "GRDB:" >"$app/Frameworks/GRDB.framework/GRDB"
 echo "GRDB:" >"$app/Frameworks/GRDB.framework/Versions/A/GRDB"
 [ "$MODE" != no-framework ] || rm -r "$app/Frameworks/GRDB.framework"
@@ -142,7 +152,11 @@ case "$2" in
 esac
 EOF
 printf '%s\n' '#!/usr/bin/env bash' 'echo "$ENTITLEMENTS"' >"$tmp/bin/codesign"
-printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1" = -extract ]; then cat "${!#}"; else cat; fi' >"$tmp/bin/plutil"
+printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1" = -extract ]; then grep "^$2=" "${!#}" | cut -d= -f2- | grep .; else cat; fi' >"$tmp/bin/plutil"
+# iconutil -c iconset -o DIR ICNS: a folder with the one image the stand-in icns has. sips -g pixelWidth FILE, assetutil --info FILE.
+printf '%s\n' '#!/usr/bin/env bash' 'mkdir -p "$4"; cp "$5" "$4/icon_512x512@2x.png"' >"$tmp/bin/iconutil"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "${!#}"; echo "  pixelWidth: $(cat "${!#}")"' >"$tmp/bin/sips"
+printf '%s\n' '#!/usr/bin/env bash' 'cat "${!#}"' >"$tmp/bin/assetutil"
 printf '%s\n' '#!/usr/bin/env bash' 'echo "'"$tmp/Xcode"'"' >"$tmp/bin/xcode-select"
 # Nothing here may run a simulator, or stop a process by its name.
 for tool in xcrun killall pkill open; do
@@ -311,6 +325,19 @@ fails shipped-id-Debug 1 "the app's bundle ID isn't dev.kylejs.pillar.test-mac"
 fails shipped-id-Release 1 "the app's bundle ID isn't dev.kylejs.pillar.test-mac"
 ! grep -q 'launched the Release app' "$tmp/out" || fail "a Release build under the shipped bundle ID was launched"
 pass "an app built under the shipped bundle ID isn't launched, and fails the run"
+
+# The icon (decision 0160): each of these is a Release app App Store Connect would refuse.
+fails no-icon 1 "has no CFBundleIconFile"
+fails no-icon-file 1 "has no CFBundleIconFile"
+fails no-icon-name 1 "has no CFBundleIconName"
+fails no-icns 1 "has no Contents/Resources/AppIcon.icns"
+fails icns-small 1 "has no 1024 px image (the 512 pt @2x one)"
+fails car-small 1 "Assets.car has no 1024 px image named AppIcon"
+for mode in no-icon no-icon-file no-icon-name no-icns icns-small car-small; do
+  run "$mode"
+  ! grep -qx launch "$CALLS" || fail "$mode: an app without its icon was launched"
+done
+pass "a Release app with no icon, no ICNS, an ICNS without the 1024 px image or an Assets.car without it fails the run before it is launched"
 
 # --- warnings ------------------------------------------------------------------------------------------------------
 

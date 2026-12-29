@@ -141,7 +141,7 @@ public struct DomainIconFetcher: Sendable {
             at: home, accept: "text/html", over: transport, mainDomain: mainDomain,
             answered: hasAnswered ? [mainDomain] : [], trackers: trackers, beforeRequest: beforeRequest
         ) { response, url, body in
-            Self.isHTML(response) ? (url: url, icons: try await icons(in: body)) : nil
+            Self.isHTML(response) ? (url: url, icons: try await icons(in: body, declared: response.expectedContentLength)) : nil
         }
         guard let page else { return nil }
         // Neither path is asked for again, nor the page as if it were an icon.
@@ -177,13 +177,19 @@ public struct DomainIconFetcher: Sendable {
 
     /// The icons the page in `body` names, the most useful first. It stops reading once the reader is done, which ends the
     /// request.
-    private func icons(in body: AsyncThrowingStream<Data, any Error>) async throws -> [HomePageReader.Icon] {
-        var reader = HomePageReader()
+    private func icons(
+        in body: AsyncThrowingStream<Data, any Error>, declared: Int64
+    ) async throws -> [HomePageReader.Icon] {
+        var reader = HomePageReader(), count = 0
         do {
             for try await chunk in body {
                 reader.read(chunk)
+                count += chunk.count
                 if reader.isDone { break }
             }
+            try Task.checkCancellation()
+            // A page cut short may name its icon in the part that didn't come.
+            if !reader.isDone, count < declared { throw NoAnswer.failed }
         } catch RemoteImageFetcher.Failure.tooLarge {
             // The bytes within the transport's own limit, which is above the reader's, have come.
         }
@@ -299,6 +305,8 @@ public struct DomainIconFetcher: Sendable {
         }
         // A cancelled stream ends as a finished one does.
         try Task.checkCancellation()
+        // Fewer bytes than declared, which is -1 if nothing was: cut short on the way, so not what the site has to give.
+        guard data.count >= declared else { throw NoAnswer.failed }
         return data
     }
 
