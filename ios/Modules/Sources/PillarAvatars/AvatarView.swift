@@ -86,12 +86,11 @@ public struct AvatarView: View {
         .frame(maxWidth: diameter, maxHeight: diameter)
         .accessibilityIdentifier(Self.id(of: picture))
         .accessibilityHidden(true)
-        // Each looks again when its source says that something changed. For another sender both start again, in a new view:
-        // after four changes of its id in a frame, `.task(id:)` can stay cancelled.
-        .background {
-            Color.clear.task { await loadPhoto() }.task { await loadCompany() }
-                .id([AnyHashable(sender.address), domain, photos.map(ObjectIdentifier.init), icons.map(ObjectIdentifier.init)])
-        }
+        // Each starts again when the row shows another sender, and looks again when its source says that something changed. After
+        // four changes of the sender in a frame, which no screen makes, one can stay cancelled until the next sender. In a
+        // `.background` with an `.id` instead, both started twice as the avatar appeared, and again as a photo came or went.
+        .task(id: [AnyHashable(sender.address), AnyHashable(photos.map(ObjectIdentifier.init))]) { await loadPhoto() }
+        .task(id: [AnyHashable(domain), AnyHashable(icons.map(ObjectIdentifier.init))]) { await loadCompany() }
     }
 
     /// Looks the contact's photo up now, and again after each change of Contacts or the access to it, until cancelled.

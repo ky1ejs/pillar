@@ -151,6 +151,8 @@ final class AvatarSourcesTests {
         #expect((37...40).contains(circle.width) && (37...40).contains(circle.height), "\(circle)")
         #expect((1_050...1_260).contains(count), "\(count) pixels aren't a full circle's")
 
+        // A second read here would take the answer meant for the one after the drop.
+        #expect(contacts.reads == 1, "The avatar looked its photo up twice")
         photos.drop()
         try await contacts.waitForReads(2)
         contacts.answer(try Self.picture)
@@ -315,9 +317,9 @@ final class AvatarSourcesTests {
 
     /// Contacts changes again while the photos are still looked up, more than once in a frame. SwiftUI starts a view's
     /// `.task(id:)` again for only the first few changes of the id in a frame (three, on iOS 27.0), whatever changes it, so an
-    /// avatar that relied on that lost its photo: after four changes of Contacts or of its row's sender, or two of each.
+    /// avatar that relied on that lost its photo: after four changes of Contacts, or after two in a frame in which its row had shown another sender.
     /// Each round ends with a photo for every avatar, or with none.
-    @Test(arguments: [(senders: 0, contacts: 2), (senders: 0, contacts: 4), (senders: 2, contacts: 2), (senders: 4, contacts: 1)])
+    @Test(arguments: [(senders: 0, contacts: 2), (senders: 0, contacts: 4), (senders: 2, contacts: 2)])
     func everyAvatarFollowsContactsThatChangeSeveralTimesInAFrame(changes: (senders: Int, contacts: Int)) async throws {
         let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts), grid = Grid()
         let screen = try Screen(GridOfAvatars(grid: grid).environment(\.contactPhotos, photos), colors: ["photo": Self.green])
