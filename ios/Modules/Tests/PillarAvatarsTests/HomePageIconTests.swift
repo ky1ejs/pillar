@@ -495,6 +495,41 @@ struct HomePageIconTests {
             }
         }
 
+        final class Joins { var count = 0 }
+
+        /// Counts the lookups that wait for a request another made, from now on.
+        func countJoins() -> Joins {
+            let joins = Joins()
+            icons.onJoin = { joins.count += 1 }
+            return joins
+        }
+
+        /// A request that asked nothing, since the store refused it, and that others can still join.
+        @MainActor
+        final class HeldRefusal {
+            private(set) var isHeld = false
+            private let gate: AsyncStream<Void>, end: AsyncStream<Void>.Continuation
+
+            init() { (gate, end) = AsyncStream<Void>.makeStream() }
+
+            func release() { end.finish() }
+
+            /// Ignores a cancellation, as a request about to end would.
+            func hold() async {
+                isHeld = true
+                await Task { [gate] in for await _ in gate {} }.value
+            }
+        }
+
+        func holdNextRefusal() -> HeldRefusal {
+            let refusal = HeldRefusal()
+            icons.beforeRefusal = { [unowned icons = icons!] in
+                icons.beforeRefusal = nil
+                await refusal.hold()
+            }
+            return refusal
+        }
+
         /// Looks up the company of `news.shop.example`, by an open or for the inbox.
         func ask(_ isOpened: Bool) async throws {
             if isOpened { try await open("news.shop.example") } else { try await lookUpInbox() }
@@ -858,8 +893,9 @@ struct HomePageIconTests {
         }
         try fixture.startWalk("news.shop.example")
         try await wait("the second path") { fixture.sites.urls.count == 2 }
+        let joins = fixture.countJoins()
         try fixture.startWalk("mail.shop.example")
-        try await Task.sleep(for: .milliseconds(200))
+        try await wait("the second walk to wait for the paths") { joins.count == 1 }
         release.finish()
         try await fixture.end()
         #expect(dns.asked == 1)
@@ -1116,21 +1152,136 @@ struct HomePageIconTests {
         #expect(fixture.sites.urls == (isOpened ? all : Array(all.prefix(url == Self.page ? 3 : 2))))
     }
 
-    @Test func twoWalksAtOnceAskForThePageOnce() async throws {
+    // MARK: Two lookups at once
+
+    /// A walk begins while another, or a lookup for the inbox, asks for the page. Both get its answer. After a failure neither
+    /// asks again that day. The inbox starts no lookup of a company asked within the day, so it can only be the first.
+    @Test(arguments: [false, true], [false, true])
+    func twoLookupsAtOnceAskForThePageOnce(isFirstOpened: Bool, pageAnswers: Bool) async throws {
         let (gate, release) = AsyncStream<Void>.makeStream()
         let fixture = try Fixture()
         defer { fixture.remove() }
         fixture.answer(Self.page) {
             for await _ in gate { break }
-            return .page("<link rel=icon href=\"/files/i.png\">")
+            return pageAnswers ? .page("<link rel=icon href=\"/files/i.png\">") : .init(status: 503)
         }
-        try fixture.startWalk("news.shop.example")
-        try fixture.startWalk("mail.shop.example")
+        try fixture.add("news.shop.example")
+        if isFirstOpened { try fixture.startWalk("news.shop.example") } else { fixture.icons.inboxChanged() }
         try await wait("the page") { fixture.sites.urls.contains(Self.page) }
-        try await Task.sleep(for: .milliseconds(200))
+        let joins = fixture.countJoins()
+        try fixture.startWalk("mail.shop.example")
+        try await wait("the walk to join the first lookup") { joins.count == 1 }
         release.finish()
         try await fixture.end()
+        let asked = Self.paths("shop.example") + [Self.page] + (pageAnswers ? [Self.icon] : [])
+        #expect(fixture.sites.urls == asked)
+
+        fixture.pass(days: 0.99)
+        for domain in ["news.shop.example", "mail.shop.example"] { try await fixture.open(domain) }
+        #expect(fixture.sites.urls == asked, "Asked again within a day")
+        fixture.pass(days: 0.02)
+        for domain in ["news.shop.example", "mail.shop.example"] { try await fixture.open(domain) }
+        #expect(fixture.sites.urls == asked + (pageAnswers ? [] : [Self.page]))
+    }
+
+    /// `mail` asks for the page before the main domain has answered at the paths, so it may not. `news` asks once it has, and
+    /// finds the request of `mail` still there. Returns with `news` waiting for it.
+    private func joinARefusedRequest(_ fixture: Fixture) async throws -> Fixture.HeldRefusal {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        fixture.answer(Self.paths("shop.example")[1]) {
+            for await _ in gate { break }
+            return .missing
+        }
+        try fixture.startWalk("news.shop.example")
+        try await wait("the second path") { fixture.sites.urls.count == 2 }
+        let refusal = fixture.holdNextRefusal()
+        try fixture.startWalk("mail.shop.example")
+        try await wait("the refusal") { refusal.isHeld }
+        let joins = fixture.countJoins()
+        release.finish()
+        try await wait("the walk to join the request") { joins.count == 1 }
+        return refusal
+    }
+
+    /// The other walk's "not yet" isn't "no icon": the page is asked for, once, and nothing below the main domain.
+    @Test func aWalkDoesNotTakeAnothersRefusalOfThePageForItsOwn() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let refusal = try await joinARefusedRequest(fixture)
+        #expect(fixture.sites.urls == Self.paths("shop.example"))
+        refusal.release()
+        try await fixture.end()
         #expect(fixture.sites.urls == Self.paths("shop.example") + [Self.page, Self.icon])
+        #expect(try fixture.pages == ["shop.example": "icon"])
+    }
+
+    /// Sign-out while one walk waits for the other's refusal: neither asks for anything, though the next account has the same
+    /// mail and could.
+    @Test func signOutDuringARefusalAsksAndKeepsNothing() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let refusal = try await joinARefusedRequest(fixture)
+        let walks = try #require(
+            Mirror(reflecting: fixture.icons!).descendant("walks") as? [String: Task<Void, Never>])
+        #expect(walks.count == 2)
+        fixture.icons.cancelRequests()
+        try fixture.store.eraseAll()
+        try await fixture.icons.removeAll()
+        #expect(try fixture.pages.isEmpty && fixture.hosts.isEmpty && fixture.files.isEmpty)
+
+        try fixture.store.replaceSendAs([SendAsAddress(address: "sam@own.example", isPrimary: true, isDefault: true)])
+        try fixture.keepNoIcon()
+        try fixture.store.recordOpenedDomains(messageIDs: ["news.shop.example"], at: Self.start) { _ in false }
+        refusal.release()
+        for walk in walks.values { await walk.value }
+        #expect(fixture.sites.urls == Self.paths("shop.example"))
+        #expect(try fixture.pages.isEmpty && fixture.files.isEmpty)
+    }
+
+    /// The mail that led to a lookup for the inbox is archived before the main domain is asked, so it may not be. An opened
+    /// mail's walk, which waits for that lookup, may ask.
+    @Test func aWalkDoesNotTakeAnArchivedMailsRefusalOfTheHostForItsOwn() async throws {
+        let dns = DNS(.missing), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        let path = Self.paths("shop.example")[0]
+        fixture.answer(path) { .image(TestIcon.png(64, 64)) }
+        try fixture.add("news.shop.example")
+        dns.before { [unowned fixture] in try fixture.add("news.shop.example", labels: []) }
+        let refusal = fixture.holdNextRefusal(), joins = fixture.countJoins()
+        fixture.icons.inboxChanged()
+        try await wait("the refusal") { refusal.isHeld }
+        try fixture.startWalk("mail.shop.example")
+        try await wait("the walk to join the request") { joins.count == 1 }
+        #expect(fixture.sites.urls.isEmpty)
+        refusal.release()
+        try await fixture.end()
+        #expect(fixture.sites.urls == [path])
+        #expect(await fixture.icons.icon(for: "mail.shop.example") != nil)
+    }
+
+    /// The same for the logo, with the mail archived right after its lookup was allowed.
+    @Test func aWalkDoesNotTakeAnArchivedMailsRefusalOfTheLogoForItsOwn() async throws {
+        let dns = DNS(.names(Self.logo)), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        fixture.answer(Self.logo) { .image(TestLogo.square) }
+        try fixture.add("news.shop.example")
+        try await #require(fixture.store.reader as? DatabaseQueue).write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER archive AFTER INSERT ON inboxLookup BEGIN UPDATE thread SET isInInbox = 0; END
+                """)
+        }
+        let refusal = fixture.holdNextRefusal(), joins = fixture.countJoins()
+        fixture.icons.inboxChanged()
+        try await wait("the refusal") { refusal.isHeld }
+        try fixture.startWalk("mail.shop.example")
+        try await wait("the walk to join the request") { joins.count == 1 }
+        #expect(dns.asked == 0)
+        refusal.release()
+        try await fixture.end()
+        #expect(dns.asked == 1)
+        // The first lookup may go on to the paths, now that mail from the company was opened.
+        #expect(fixture.sites.urls.filter { $0 == Self.logo }.count == 1)
+        #expect(await fixture.icons.logo(for: "mail.shop.example") != nil)
     }
 
     // MARK: Sign-out
