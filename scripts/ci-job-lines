@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Reads a job's definition out of a commit's .github/workflows/ci.yml, for scripts/ci-tested and scripts/ci-ui-tests,
+# which each compare it before and after a push to decide whether main runs a job again (decisions 0147, 0169).
+#
+#   scripts/ci-job-lines COMMIT JOB...   COMMIT's ci.yml with every job but the named ones taken out
+#   scripts/ci-job-lines --odd COMMIT    exits 0 when COMMIT's ci.yml has a layout the first form can't split by job,
+#                                        and 1 when it hasn't
+#
+# The first form leaves out comments and blank lines, and keeps ci.yml's top-level settings (on, permissions,
+# concurrency, env, defaults), which count for every job. A job starts at a line of two spaces' indent under `jobs:`.
+# Anything it can't place, such as a `jobs:` line with more on it or a job indented otherwise, is kept, so it differs
+# when it changes. It prints nothing when COMMIT has no ci.yml, so a ci.yml added or removed differs.
+#
+# What --odd finds, and what a caller does on it: anything that can carry one job's lines into another, so comparing a
+# job's own lines would miss a change to it. That is a YAML anchor or alias anywhere outside a quoted string, a
+# comment or a block scalar's text (`&name` or `*name` at the start of a value, after `- `, or after a space, `[`,
+# `{` or `,`, so flow style too), or a line at a job's indent that isn't a plain job key, such as a quoted one. Both
+# callers then treat every job's definition as changed. A shell line inside a `run: |` block, such as `*bot*)`, is the
+# block's text and is not read as an alias. A false match only runs a job; so the check errs toward finding one: a
+# plain scalar holding ` *word` counts, and so does a block scalar it can't follow (one whose text starts at its
+# key's own indent).
+#
+# Runs under the bash 3.2 that macOS ships.
+set -euo pipefail
+
+CI_YML=.github/workflows/ci.yml
+
+# The commit's ci.yml with comments and blank lines left out; nothing when it has none.
+lines() {
+  { git show "$1:$CI_YML" 2>/dev/null || true; } | { grep -Ev '^[[:space:]]*(#|$)' || true; }
+}
+
+if [ "${1:-}" = --odd ]; then
+  [ "$#" -eq 2 ] || { echo "usage: scripts/ci-job-lines --odd COMMIT" >&2; exit 2; }
+  lines "$2" | awk -v q="'" '
+    function indent(s) { match(s, /^ */); return RLENGTH }
+    # The line with each quoted string made "" and any comment taken off, read left to right. A quote opens a string
+    # only where a value can start (at the line start, or after a space, [, {, a comma, : or -), so an apostrophe
+    # inside a plain word is text. A string still open at the end of the line runs to it.
+    function strip(s,   out, i, n, c, p, open) {
+      out = ""; n = length(s); i = 1
+      while (i <= n) {
+        c = substr(s, i, 1)
+        p = (i == 1) ? " " : substr(s, i - 1, 1)
+        if (c == "#" && p ~ /[ \t]/) break
+        if ((c == "\"" || c == q) && p ~ /[][ \t{,:-]/) {
+          open = c; i++
+          while (i <= n) {
+            c = substr(s, i, 1)
+            if (open == "\"" && c == "\\") { i += 2; continue }
+            if (c == open) { if (open == q && substr(s, i + 1, 1) == q) { i += 2; continue } break }
+            i++
+          }
+          out = out "\"\""; i++; continue
+        }
+        out = out c; i++
+      }
+      return out
+    }
+    BEGIN { block = -1 }
+    {
+      # Inside a block scalar: its text runs while lines are indented deeper than its key.
+      if (block >= 0) { if (indent($0) > block) next; block = -1 }
+      # The indent of the key a value belongs to: the indent of the line, plus the width of each "- " before it.
+      key = indent($0)
+      rest = substr($0, key + 1)
+      while (rest ~ /^-[ ]+/) { match(rest, /^-[ ]+/); key += RLENGTH; rest = substr(rest, RLENGTH + 1) }
+      line = strip($0)
+      if (line ~ /^[^ ]/) injobs = (line ~ /^jobs:[ ]*$/)
+      # An anchor or an alias: & or * and a name, where a value or a flow item can start.
+      if (line ~ /(^|[][ {,])[&*][A-Za-z0-9_-]/) found = 1
+      # A line at the indent of a job that is not a plain job key.
+      if (injobs && line ~ /^  [^ ]/ && line !~ /^  [A-Za-z0-9_-]+:/) found = 1
+      # A value that starts a block scalar: | or >, with an optional chomping and indentation indicator.
+      if (line ~ /(^|[ :-])[|>][-+0-9]*[ ]*$/) block = key
+    }
+    END { exit !found }'
+  exit
+fi
+
+if [ "$#" -lt 2 ]; then
+  echo "usage: scripts/ci-job-lines COMMIT JOB... | scripts/ci-job-lines --odd COMMIT" >&2
+  exit 2
+fi
+commit=$1
+shift
+lines "$commit" | awk -v keep=" $* " '
+  /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); job = ""; print; next }
+  injobs && /^  [A-Za-z0-9_-]+:/ { job = $0; sub(/^  /, "", job); sub(/:.*/, "", job) }
+  !injobs || job == "" || index(keep, " " job " ") { print }'
