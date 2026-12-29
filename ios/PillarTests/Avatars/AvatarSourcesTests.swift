@@ -313,6 +313,68 @@ final class AvatarSourcesTests {
         _ = try await screen.shot("No icon after the sign-out") { $0.count(Self.icon) == 0 }
     }
 
+    /// Contacts changes again while the photos are still looked up, more than once in a frame. SwiftUI starts a view's
+    /// `.task(id:)` again for only three changes of the id in a frame, whatever changes it, so an avatar that relied on that
+    /// lost its photo: after four changes of Contacts, or after two in a frame in which its row had shown another sender.
+    /// Each round ends with a photo for every avatar, or with none.
+    @Test(arguments: [(senders: 0, contacts: 2), (senders: 0, contacts: 4), (senders: 2, contacts: 2)])
+    func everyAvatarFollowsContactsThatChangeSeveralTimesInAFrame(changes: (senders: Int, contacts: Int)) async throws {
+        let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts), grid = Grid()
+        let screen = try Screen(GridOfAvatars(grid: grid).environment(\.contactPhotos, photos), colors: ["photo": Self.green])
+        defer { screen.close() }
+        defer { contacts.answer(nil) }
+        try await contacts.waitForReads(Grid.count)
+        let picture = try Self.picture
+        // Long enough for SwiftUI to take the change and the lookups to start, and well within a frame.
+        func turn() async { for _ in 0..<30 { await Task.yield() } }
+
+        // A round's changes can fall into two frames and lose nothing, so there are ten.
+        for round in 0..<10 {
+            for change in 0..<changes.senders {
+                grid.host = change.isMultiple(of: 2) ? "example.net" : "example.com"
+                await turn()
+            }
+            for _ in 0..<changes.contacts {
+                photos.drop()
+                await turn()
+            }
+            let hasPhoto = round.isMultiple(of: 2)
+            _ = try await screen.shot("Round \(round), \(hasPhoto ? "every" : "no") photo") {
+                contacts.answer(hasPhoto ? picture : nil)
+                let photo = $0.count(Self.green)
+                return hasPhoto ? photo > Grid.count * 1_100 : photo == 0
+            }
+        }
+    }
+
+    /// 300 avatars come and go, 15 at a time, while neither Contacts nor a company's picture changes. Only those on screen
+    /// wait to be told of the next change, and once the screen has gone, none does.
+    @Test func anAvatarThatGoesNoLongerWaitsForChanges() async throws {
+        let icons = try await iconsOnDisk()
+        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed)), grid = Grid()
+        /// How many wait for `icons`, and for `photos`.
+        func waiting() throws -> [Int] {
+            try [Mirror(reflecting: icons), Mirror(reflecting: photos)].map { source in
+                let changes = try #require(source.descendant("changes"))
+                let avatars = Mirror(reflecting: changes).descendant("avatars") as? [UUID: AsyncStream<Void>.Continuation]
+                return try #require(avatars).count
+            }
+        }
+        #expect(try waiting() == [0, 0])
+        let screen = try Screen(
+            GridOfAvatars(grid: grid).environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+        defer { screen.close() }
+        for round in 0..<20 {
+            grid.first = round * Grid.count
+            _ = try screen.draw()
+            try await wait("round \(round)'s avatars alone", seen: { "Waiting: \((try? waiting()) ?? [])" }) {
+                (try? waiting()) == [Grid.count, Grid.count]
+            }
+        }
+        screen.close()
+        try await wait("every avatar to go", seen: { "Waiting: \((try? waiting()) ?? [])" }) { (try? waiting()) == [0, 0] }
+    }
+
     private static func isIdle(_ icons: DomainIcons) -> Bool {
         (Mirror(reflecting: icons).descendant("inboxLookups") as? [String: Task<Void, Never>])?.isEmpty == true
     }
@@ -607,6 +669,26 @@ private struct ReusedRow: View {
     let shown: Shown
 
     var body: some View { InboxRow(thread: shown.thread).padding(40) }
+}
+
+/// Which senders `GridOfAvatars` shows. A new `first` brings new avatars, a new `host` other senders to the same ones.
+@Observable @MainActor
+private final class Grid {
+    static let count = 15
+    var first = 0
+    var host = "example.com"
+}
+
+private struct GridOfAvatars: View {
+    let grid: Grid
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(44)), count: 5)) {
+            ForEach(grid.first..<grid.first + Grid.count, id: \.self) {
+                AvatarView(sender: EmailAddress(address: "person\($0)@\(grid.host)"), verdict: .pass)
+            }
+        }
+    }
 }
 
 /// A view in a window of the app's.
