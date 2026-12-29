@@ -78,8 +78,6 @@ struct MailScreenshotTests {
                 isOnline: { true }))
         mail.domainIcons?.opened(
             try store.recordOpenedDomains(messageIDs: ["m-sale", "m-kettle", "m-book"], at: .now) { _ in false })
-        // At least half of one 40-point circle, at one pixel a point, and for three more than two whole ones.
-        let enoughIcon = place == .thread ? 600 : 2_600
 
         let cover = Cover()
         cover.isCovered = true
@@ -93,15 +91,21 @@ struct MailScreenshotTests {
             mail.search.setEditing(true)
             mail.search.text = "lunch"
         }
-        // Each at least half of one 40-point circle, at one pixel a point.
+        // At least half of a 40-point circle of each, and in the lists more than two whole ones in the icon's colour, so all
+        // three companies' pictures.
+        func hasAll(_ capture: Capture) -> Bool {
+            let circle = 1_257 * pow(Double(capture.width) / screen.window.bounds.width, 2)
+            return Double(min(capture.avatarPixels, capture.photoPixels)) > circle / 2
+                && Double(capture.iconPixels) > circle * (place == .thread ? 0.5 : 2.2)
+        }
         let covered = try await screen.capture(until: {
-            $0.avatarPixels > 600 && $0.photoPixels > 600 && $0.iconPixels > enoughIcon
+            hasAll($0)
                 && (place != .search || mail.search.phase == .results)
         })
         Attachment.record(covered.data, named: "\(place)-avatars-unmarked-capture.png")
         #expect(place != .search || mail.search.phase == .results, "The search found nothing")
         #expect(
-            covered.avatarPixels > 600 && covered.photoPixels > 600 && covered.iconPixels > enoughIcon, """
+            hasAll(covered), """
                 Not all of them show without the marks, so this can't tell them black: initials \(covered.avatarPixels), \
                 photo \(covered.photoPixels), icon \(covered.iconPixels) px
                 """)
@@ -422,6 +426,8 @@ private final class Screen {
 private struct Capture {
     private let blackRunByRow: [Double]
     let data: Data
+    /// In pixels.
+    let width: Int
     /// The longest run of black pixels along one row, as a share of the width.
     let longestBlackRun: Double
     /// The share of rows that are at least half black.
@@ -455,6 +461,7 @@ private struct Capture {
         self.data = data
         let image = try #require(UIImage(data: data)?.cgImage)
         let width = image.width, height = image.height
+        self.width = width
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let context = try #require(CGContext(
             data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
