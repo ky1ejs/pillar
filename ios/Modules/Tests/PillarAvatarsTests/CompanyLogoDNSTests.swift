@@ -287,7 +287,7 @@ struct TXTQueryTests {
     private static let one = CompanyLogoRecordTests.data("one"), two = CompanyLogoRecordTests.data("two")
     private static let add = kDNSServiceFlagsAdd, more = kDNSServiceFlagsAdd | kDNSServiceFlagsMoreComing
 
-    private func records(_ system: FakeDNSService, timeLimit: Duration = .seconds(50)) async throws -> [[UInt8]] {
+    private func records(_ system: FakeDNSService, timeLimit: Duration = waitLimit) async throws -> [[UInt8]] {
         try await TXTQuery(name: "default._bimi.shop.example.", timeLimit: timeLimit, calls: system.calls).records()
     }
 

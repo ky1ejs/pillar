@@ -762,17 +762,18 @@ struct CompanyLogoFileTests {
         // A row looks at each line once. It writes its 480 pixels once as it begins, once for each shape, and twice for each
         // layer: as it opens, and as it is put on the one below.
         let rowLimit = CompanyLogoFile.lineLimit + (1 + 2 * CompanyLogoFile.elementLimit) * CompanyLogoFile.side * 4
-        var costs: [String] = [], steps: [(name: String, reading: Meter.Count, drawing: Meter.Count)] = []
+        var costs: [String] = [], steps: [(name: String, read: Duration, reading: Meter.Count, drawing: Meter.Count)] = []
         let before = timeToBlend(rowLimit)
         for (name, body) in files {
             let file = TestLogo.file(body)
             #expect(file.count <= CompanyLogoFile.byteLimit)
             let start = Duration.onThisThread
             let reading = Meter(), read = reading.measure { Self.read(file) }
+            let readTime = Duration.onThisThread - start
             let drawing = Meter(workLimit: name.hasSuffix("drawn whole") ? .max : 3_000_000)
             _ = drawing.measure { read?.image() }
             let time = Duration.onThisThread - start
-            steps.append((name, reading.count, drawing.count))
+            steps.append((name, readTime, reading.count, drawing.count))
             costs.append("\(name): \(time), reading \(reading.count), drawing \(drawing.count)")
             // All but the files of marks must get to the fill they are here for.
             #expect(name.hasPrefix("marks") || read != nil, "\(name) is refused")
@@ -786,10 +787,12 @@ struct CompanyLogoFileTests {
         // the most work a row may do, nor one of the drawing over the most this file's rows did.
         let blend = max(before, timeToBlend(rowLimit))
         costs.append("the loop: \(blend)")
-        for (name, reading, drawing) in steps {
+        for (name, readTime, reading, drawing) in steps {
             // At least a twentieth, since the end of the drawing costs the same for every file.
             let share = Double(max(drawing.most, rowLimit / 20)) / Double(rowLimit)
-            #expect(reading.longest < blend * 10, "\(name)")
+            // Ten times the most seen: 0.12 of the loop's time for a step of the reading, and 0.36 for all of it.
+            #expect(reading.longest < blend * 1.2, "\(name)")
+            #expect(readTime < blend * 3.6, "\(name)")
             #expect(drawing.longest < blend * 10 * share, "\(name)")
         }
         Attachment.record(Data(costs.joined(separator: "\n").utf8), named: attachment)
