@@ -1801,11 +1801,18 @@ private final class Reports {
 #if os(macOS)
 /// A borderless window of its own, as wide as a phone, for web views to load in. The bundle has no host app, so this
 /// makes the process an application first.
+///
+/// Its scroll bars are overlay ones, as the iPhone's scroll indicators are, which take none of the page's width. Without
+/// this, macOS picks by the pointing device: a Mac with a trackpad gets overlay ones, but CI's VM, with none, gets
+/// scroll bars that are always shown and take 17 of the page's 390 points while the web view is shorter than its mail,
+/// so the page is laid out 373 wide (PILLAR-379, job 162182610294). The setting is this process's only.
 @MainActor
 private final class Host {
     let window: NSWindow
 
     init() throws {
+        UserDefaults.standard.setVolatileDomain(["AppleShowScrollBars": "WhenScrolling"],
+                                                forName: UserDefaults.argumentDomain)
         _ = NSApplication.shared
         window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 390, height: 844), styleMask: [.borderless],
                           backing: .buffered, defer: false)
@@ -1826,11 +1833,18 @@ private final class Host {
 }
 
 /// A PNG of one colour, `width` by `height` pixels, as `UIGraphicsImageRenderer` at scale 1 draws one on the iPhone.
+/// The pixels are written as bytes: `setColor(_:atX:y:)` with a grey `NSColor` logs two colour space lines a pixel.
 private func solidPNG(width: Int, height: Int) throws -> Data {
     let image = try #require(NSBitmapImageRep(
         bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
-        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-    for x in 0..<width { for y in 0..<height { image.setColor(.gray, atX: x, y: y) } }
+        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: width * 4, bitsPerPixel: 32))
+    let pixels = try #require(image.bitmapData)
+    for offset in stride(from: 0, to: width * height * 4, by: 4) {
+        pixels[offset] = 128
+        pixels[offset + 1] = 128
+        pixels[offset + 2] = 128
+        pixels[offset + 3] = 255
+    }
     return try #require(image.representation(using: .png, properties: [:]))
 }
 #else
