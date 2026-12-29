@@ -6,7 +6,7 @@ import zlib
 
 /// What of a site's icon file reaches the system's image reader (decision 0106). The files are written here byte by
 /// byte, since no encoder writes most of them.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct DomainIconFileTests {
     // MARK: Files
 

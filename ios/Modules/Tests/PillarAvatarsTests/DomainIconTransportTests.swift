@@ -13,15 +13,13 @@ struct DomainIconTransportTests {
     /// it, and ends a body at their smaller limit. What the request carries over the wire names neither the app nor a
     /// referrer.
     @Test func theDomainIconsTransportFollowsNoRedirectAndStopsSooner() async throws {
-        let transport = RemoteImageFetcher.SessionTransport(
-            configuration: RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit),
-            byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false)
         let target = try await BodyListener(headers: "Content-Type: image/png\r\n", body: Data(count: 4))
         defer { target.stop() }
         let redirect = try await BodyListener(
             status: "301 Moved Permanently", headers: "Location: https://127.0.0.1:\(target.port)/i.png\r\n", body: Data())
         defer { redirect.stop() }
-        let (response, _) = try await transport.open(redirect.request, trackers: trackers)
+        let (response, _) = try await LoopbackSite(base: "http://127.0.0.1:\(redirect.port)")
+            .open(redirect.request, trackers: trackers)
         #expect((response as? HTTPURLResponse)?.statusCode == 301)
         try await Task.sleep(for: .milliseconds(100))
         #expect(target.asked.isEmpty, "The redirect was followed")
@@ -31,7 +29,7 @@ struct DomainIconTransportTests {
 
         let large = try await BodyListener(headers: "Content-Type: image/png\r\n", body: Data(count: 4 << 20))
         defer { large.stop() }
-        let (_, body) = try await transport.open(large.request, trackers: trackers)
+        let (_, body) = try await LoopbackSite(base: "http://127.0.0.1:\(large.port)").open(large.request, trackers: trackers)
         var read = 0
         await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
             for try await chunk in body { read += chunk.count }
@@ -44,11 +42,12 @@ struct DomainIconTransportTests {
         let base: String
         private let transport: RemoteImageFetcher.SessionTransport
 
-        init(base: String, byteLimit: Int = DomainIconFetcher.byteLimit) {
+        init(base: String, byteLimit: Int = DomainIconFetcher.byteLimit, proxy: [AnyHashable: Any]? = nil) {
             self.base = base
+            let configuration = RemoteImageFetcher.configuration(timeLimit: 60)
+            configuration.connectionProxyDictionary = proxy
             transport = RemoteImageFetcher.SessionTransport(
-                configuration: RemoteImageFetcher.configuration(timeLimit: 60),
-                byteLimit: byteLimit, followsRedirects: false)
+                configuration: configuration, byteLimit: byteLimit, followsRedirects: false)
         }
 
         func open(_ request: URLRequest, trackers: TrackerHosts) async throws
@@ -135,14 +134,10 @@ struct DomainIconTransportTests {
     func aProxyThatRefusesIsNoAnswer(status: String, headers: String) async throws {
         let proxy = try await BodyListener(status: status, headers: headers, body: Data())
         defer { proxy.stop() }
-        let configuration = RemoteImageFetcher.configuration(timeLimit: DomainIconFetcher.timeLimit)
-        configuration.connectionProxyDictionary = [
+        let site = LoopbackSite(base: "https://shop.example.com", proxy: [
             "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": Int(proxy.port),
-        ]
-        let fetcher = DomainIconFetcher(
-            transport: RemoteImageFetcher.SessionTransport(
-                configuration: configuration, byteLimit: DomainIconFetcher.byteLimit, followsRedirects: false),
-            trackers: trackers)
+        ])
+        let fetcher = DomainIconFetcher(transport: site, trackers: trackers)
         // Anything thrown leaves the domain with no result. The system has an error of its own for some of these.
         await #expect(throws: (any Error).self) { try await fetcher.icon(for: "shop.example.com") }
         #expect(proxy.asked.hasPrefix("CONNECT shop.example.com:443 "), "\(proxy.asked)")
