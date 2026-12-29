@@ -32,7 +32,7 @@ struct ContactPhotosTests {
         let first = Task { await photos.photo(for: "bruno@example.com") }
         let second = Task { await photos.photo(for: "Bruno@example.com") }
         try await contacts.waitForReads(1)
-        for _ in 0..<20 { await Task.yield() }
+        try await wait("both avatars to ask") { Self.waiting(photos) == 2 }
         contacts.answer(Self.picture)
         #expect(await first.value != nil)
         #expect(await second.value != nil)
@@ -46,9 +46,9 @@ struct ContactPhotosTests {
         func ask() -> Task<CGImage?, Never> { Task { await photos.photo(for: "bruno@example.com") } }
         let gone = ask(), stays = ask()
         try await contacts.waitForReads(1)
-        try await settle()
+        try await wait("both avatars to ask") { Self.waiting(photos) == 2 }
         gone.cancel()
-        try await settle()
+        try await wait("the avatar to go") { Self.waiting(photos) != 2 }
         #expect(contacts.cancelled == 0, "Cancelled for the avatar that stays")
         contacts.answer(Self.picture)
         #expect(await stays.value != nil)
@@ -57,7 +57,7 @@ struct ContactPhotosTests {
         photos.drop()
         let both = [ask(), ask()]
         try await contacts.waitForReads(2)
-        try await settle()
+        try await wait("both avatars to ask") { Self.waiting(photos) == 2 }
         for avatar in both { avatar.cancel() }
         try await wait("the lookup to be cancelled") { contacts.cancelled == 1 }
         contacts.answer(nil)
@@ -218,8 +218,10 @@ struct ContactPhotosTests {
     private static let adaWithPhoto = FakeContacts.Person(
         name: "Ada Fernsby", addresses: ["ada@example.com"], photo: "contact-photo-maya")
 
-    /// Long enough for the tasks just started or cancelled to have run.
-    private func settle() async throws { try await Task.sleep(for: .milliseconds(100)) }
+    /// How many avatars wait for the one lookup that is out. Nil with none out.
+    private static func waiting(_ photos: ContactPhotos) -> Int? {
+        Mirror(reflecting: photos).descendant("lookups", 0, "value", "waiting") as? Int
+    }
 
     private static let green = Color(hex: 0x00C800)
     private static let picture = TestImage.png(120, 120) { context in
