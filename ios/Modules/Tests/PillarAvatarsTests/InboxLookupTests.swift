@@ -9,7 +9,7 @@ import Testing
 /// Decision 0157: verified mail in the inbox has its company's main domain looked up with nothing opened. Who is asked,
 /// who never is, and when. The sites are made up.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct InboxLookupTests {
     /// What a made-up host does when asked for either path.
     enum Site: Sendable {

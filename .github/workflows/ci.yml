@@ -19,9 +19,9 @@ name: CI
 # then: the merge repeats what the pull request tested, unless main moved on in between. A failed or empty answer runs them.
 # The repository variable CI_ALWAYS_TEST_MAIN, set to true, makes every push run them again.
 #
-# `changes` also counts this repository's jobs already queued for the Mac Studio (scripts/studio-queue), and when there
-# are at least OVERFLOW_AT (in that script), test-ios goes to GitHub's runner, with a warning on the run (decision
-# 0142). test-mac and ui-tests never do.
+# `changes` also counts this repository's jobs already queued for the Mac Studio (scripts/studio-queue) and logs it.
+# The overflow that sent test-ios to GitHub's runner at OVERFLOW_AT (decision 0142) is off, in the runner job below
+# (decision 0173). test-mac and ui-tests never overflow.
 #
 # The workflow scripts' tests and the repo checks (test-scripts, git-lfs, actions-pinned, apple-project) read files
 # across the repo, so they run on every change and wait for nothing. They were scripts.yml and engineering-checks.yml
@@ -192,8 +192,11 @@ jobs:
           build-args: VERSION=sha-${{ github.sha }}
 
   # Where test-ios, test-mac and ui-tests run: the Mac Studio or GitHub's xcode-27 runner (decision 0050, .github/workflows/mac-runner.yml).
-  # It waits for `changes`'s count of the Studio's queue, and runs whatever `changes` did: with no count, test-ios
-  # goes where the template chooses (decision 0142).
+  # It waits for `changes`'s count of the Studio's queue, and runs whatever `changes` did (decision 0142).
+  # The overflow is off (decision 0173, Kyle's answer to PILLAR-D164): overflow is the constant 'false', so test-ios
+  # goes where the template chooses whatever the count, and the count is only logged. Turning it on again needs Kyle's
+  # yes in a new decision record: then pass the changes job's studio-overflow output here, and change the check of
+  # this line in scripts/test-studio-queue, which fails until then.
   runner:
     needs: changes
     if: ${{ !cancelled() }}
@@ -201,8 +204,8 @@ jobs:
     permissions:
       contents: read
     with:
-      overflow: ${{ needs.changes.outputs.studio-overflow }}
-      queue: ${{ needs.changes.outputs.studio-queue }}
+      overflow: 'false'
+      queue: ${{ format('the overflow is off in ci.yml (decision 0173), so this count moves nothing; {0}', needs.changes.outputs.studio-queue || 'no count was made') }}
 
   test-ios:
     # The Mac Studio's pillar-mac or GitHub's xcode-27 image, as the runner job chose (decision 0050). On GitHub's
@@ -210,9 +213,9 @@ jobs:
     # `changes` decides on Linux whether it runs, so a change that doesn't touch the app never takes a macOS runner
     # (decision 0052), nor does a push whose merged pull request already passed it on this tree (decision 0107).
     # A failed runner job still skips it (0050's "Limits").
-    # It reads the runner job's test-runs-on and test-studio, which send it to GitHub's runner when at least
-    # OVERFLOW_AT (scripts/studio-queue) of the repository's jobs already wait for the Studio (decision 0142); it then
-    # runs as any run on GitHub's runner does, with one more step first, "Overflowed from the Mac Studio".
+    # It reads the runner job's test-runs-on and test-studio, which would send it to GitHub's runner when the Studio's
+    # queue is long (decision 0142). That overflow is off (decision 0173, in the runner job), so they are runs-on and
+    # studio, and "Overflowed from the Mac Studio" is skipped.
     needs: [ changes, runner ]
     if: ${{ !cancelled() && needs.runner.result == 'success' && !(needs.changes.result == 'success' && (needs.changes.outputs.ios == 'false' || needs.changes.outputs.test-ios-tested == 'true')) }}
     runs-on: ${{ fromJSON(needs.runner.outputs.test-runs-on) }}

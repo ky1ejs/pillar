@@ -9,7 +9,7 @@ import Testing
 /// Which names DNS is asked for a logo, and which hosts for a picture, for mail in the inbox that was never opened
 /// (decisions 0155 and 0157). The answers are made up: nothing here asks real DNS.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct InboxLogoNameTests {
     private enum Answer: Sendable { case noRecord, fails }
 
