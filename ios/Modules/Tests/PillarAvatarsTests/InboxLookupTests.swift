@@ -147,6 +147,8 @@ struct InboxLookupTests {
 
     nonisolated private static func icon(_ host: String) -> String { "https://\(host)/apple-touch-icon.png" }
     nonisolated private static func favicon(_ host: String) -> String { "https://\(host)/favicon.ico" }
+    /// Asked for once neither path gave an icon (decision 0161).
+    nonisolated private static func page(_ host: String) -> String { "https://\(host)/" }
 
     // MARK: Who is asked
 
@@ -154,11 +156,11 @@ struct InboxLookupTests {
     /// asked, and nothing is recorded as opened.
     @Test(arguments: [
         (Site.icon, [icon("shop.example")]),
-        (.noIcon, [icon("shop.example"), favicon("shop.example")]),
+        (.noIcon, [icon("shop.example"), favicon("shop.example"), page("shop.example")]),
         (.fails(.cannotFindHost), [icon("shop.example")]),
         (.fails(.timedOut), [icon("shop.example")]),
         (.redirects("https://www.shop.example/icon.png"), [icon("shop.example"), "https://www.shop.example/icon.png"]),
-        (.redirects("https://elsewhere.example/icon.png"), [icon("shop.example"), favicon("shop.example")]),
+        (.redirects("https://elsewhere.example/icon.png"), [icon("shop.example"), favicon("shop.example"), page("shop.example")]),
     ])
     func onlyTheMainDomainIsAskedBeforeAnOpen(site: Site, urls: [String]) async throws {
         let fixture = try Fixture(["shop.example": site])
@@ -280,14 +282,14 @@ struct InboxLookupTests {
         for (number, name) in free.enumerated() { try fixture.add("free\(number)", from: "news@mail.\(name)") }
         try fixture.add("company", from: "news@mail.shop.co.uk")
         try await lookUp(fixture, with: icons)
-        let before = [Self.icon("shop.co.uk"), Self.favicon("shop.co.uk")]
+        let before = [Self.icon("shop.co.uk"), Self.favicon("shop.co.uk"), Self.page("shop.co.uk")]
         #expect(fixture.asked == before)
         #expect(records.asked.withLock { $0 } == ["shop.co.uk"])
 
         let ids = free.indices.map { "free\($0)" } + ["company"]
         icons.opened(try fixture.store.recordOpenedDomains(messageIDs: ids, at: Fixture.start) { _ in false })
         try await wait("the walks to end", seen: { "Asked \(fixture.asked)" }) { Fixture.isIdle(icons) }
-        #expect(Set(fixture.asked.dropFirst(2)) == Set(free.map(Self.icon) + [Self.icon("mail.shop.co.uk")]))
+        #expect(Set(fixture.asked.dropFirst(3)) == Set(free.map(Self.icon) + [Self.icon("mail.shop.co.uk")]))
         #expect(records.asked.withLock { $0.sorted() } == (free + ["shop.co.uk"]).sorted())
     }
 
@@ -385,7 +387,7 @@ struct InboxLookupTests {
         let (before, after): ([String], [String]) = switch step {
         case .logoFile: ([], [logo])
         case .icon: ([logo], [first])
-        case .secondPath: ([first], [Self.favicon("shop.example")])
+        case .secondPath: ([first], [Self.favicon("shop.example"), Self.page("shop.example")])
         case .redirect: ([first], ["https://www.shop.example/icon.png"])
         }
         try await wait("the lookup's first question") {
@@ -750,7 +752,7 @@ struct InboxLookupTests {
         defer { fixture.remove() }
         try fixture.add("m1", from: "news@k7f3.mail.shop.example")
         try await lookUp(fixture)
-        let before = [Self.icon("shop.example"), Self.favicon("shop.example")]
+        let before = [Self.icon("shop.example"), Self.favicon("shop.example"), Self.page("shop.example")]
         #expect(fixture.asked == before)
 
         fixture.icons.opened(try fixture.store.recordOpenedDomains(messageIDs: ["m1"], at: Fixture.start) { _ in false })
