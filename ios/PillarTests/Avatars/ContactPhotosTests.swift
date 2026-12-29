@@ -1,3 +1,4 @@
+import ComposeFeature
 import MailFeature
 import PillarAuth
 import PillarAvatars
