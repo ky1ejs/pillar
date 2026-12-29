@@ -454,7 +454,7 @@ struct HomePageIconTests {
         let store: MailStore
         let folder = FileManager.default.temporaryDirectory.appending(path: "HomePageIconTests-\(UUID().uuidString)")
             .appending(path: "DomainIcons", directoryHint: .isDirectory)
-        let clock = Mutex(start)
+        let clock = Mutex(start), instant = Mutex(ContinuousClock.now)
         /// What each URL answers; any other is missing.
         let answers: Mutex<[String: @Sendable () async throws -> Reply]>
         var sites: RecordingSites!
@@ -476,7 +476,8 @@ struct HomePageIconTests {
         func make(records: Records? = nil) -> DomainIcons {
             let icons = DomainIcons(
                 store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])), logoRecords: records,
-                folder: folder, isOnline: { true }, now: { [self] in clock.withLock { $0 } })
+                folder: folder, instant: { [self] in instant.withLock { $0 } }, isOnline: { true },
+                now: { [self] in clock.withLock { $0 } })
             icons.isActive = true
             return icons
         }
@@ -491,7 +492,10 @@ struct HomePageIconTests {
             answers.withLock { $0[url] = answer }
         }
 
-        func pass(days: Double) { clock.withLock { $0 += days * 86_400 } }
+        func pass(days: Double) {
+            clock.withLock { $0 += days * 86_400 }
+            instant.withLock { $0 += .seconds(days * 86_400) }
+        }
 
         func startWalk(_ domain: String, with icons: DomainIcons? = nil) throws {
             try add(domain)
@@ -1050,6 +1054,97 @@ struct HomePageIconTests {
         try await wait("the other company") { fixture.sites.urls.contains("https://other.example/") }
         try await fixture.end()
         #expect(!fixture.sites.urls.dropFirst(Self.steps.count - 1).contains { $0.contains("shop.example") })
+    }
+
+    // MARK: Suspension
+
+    /// The app is left as each kind of request is under way: the logo's DNS record and file, the icon at both paths, the
+    /// page and the icon it names. Each then ends in a way that says "none". It isn't kept where the app was away long enough
+    /// to be suspended, on three days after an open, and the picture shows once the request is answered. An app away for a
+    /// second keeps it.
+    @Test(arguments: steps, [(false, 60.0), (true, 60.0), (false, 1.0), (true, 1.0)])
+    func anAnswerThatASuspensionMayHaveCutOffIsNotKept(step: String, _ way: (isOpened: Bool, away: Double)) async throws {
+        let (isOpened, away) = way, isOfTheLogo = step == "name" || step == Self.logo
+        let dns = DNS(step == "name" ? .missing : .names(Self.logo)), fixture = try Fixture(records: dns.records)
+        defer { fixture.remove() }
+        fixture.answer(Self.logo) { .image(TestLogo.file("<image/>")) }
+        if step != Self.page, step != Self.icon { fixture.answer(Self.page) { .page("<title>Shop</title>") } }
+        let working = fixture.answers.withLock { $0 }[step]
+        let leave: @Sendable () async -> Void = { [unowned fixture] in
+            await MainActor.run {
+                fixture.icons.isActive = false
+                fixture.pass(days: away / 86_400)
+            }
+        }
+        if step == "name" {
+            dns.before(leave)
+        } else {
+            fixture.answer(step) {
+                await leave()
+                // One of the system's errors that count as the site's answer.
+                throw URLError(.unknown)
+            }
+        }
+        try fixture.add("news.shop.example")
+        // Three lookups for the inbox are all that a company gets.
+        let isKept = away < 5, days = isKept || !isOpened ? 1 : 3
+        for _ in 0..<days {
+            try await fixture.ask(isOpened)
+            fixture.icons.isActive = true
+            fixture.pass(days: 1)
+        }
+        dns.before {}
+        dns.answer(.names(Self.logo))
+        fixture.answer(step) { try await working?() ?? .image(TestIcon.png(64, 64)) }
+        if isOfTheLogo { fixture.answer(Self.logo) { .image(TestLogo.square) } }
+        try await fixture.ask(isOpened)
+        let isShown = isOfTheLogo ? await fixture.icons.logo(for: "news.shop.example") != nil
+            : await fixture.icons.icon(for: "news.shop.example") != nil
+        #expect(isShown != isKept, "Asked \(fixture.sites.urls)")
+    }
+
+    /// DNS doesn't find the logo's record or the main domain, and then the app is suspended. A site that answers once it is
+    /// back says nothing of the network from before.
+    @Test func anAnswerAfterASuspensionSettlesNothingFromBeforeIt() async throws {
+        let dns = DNS(.missing), fixture = try Fixture(records: dns.records), below = Self.paths("news.shop.example")[0]
+        defer { fixture.remove() }
+        for path in Self.paths("shop.example") { fixture.answer(path) { throw URLError(.cannotFindHost) } }
+        fixture.answer(below) { [unowned fixture] in
+            await MainActor.run {
+                fixture.icons.isActive = false
+                fixture.pass(days: 1.0 / 24)
+                fixture.icons.isActive = true
+            }
+            return .image(TestIcon.png(64, 64))
+        }
+        try await fixture.open("news.shop.example")
+        #expect(fixture.sites.urls == [Self.paths("shop.example")[0], below])
+        #expect(await fixture.icons.icon(for: "news.shop.example") != nil)
+        #expect(try fixture.logo == "unknown, 1 without a record, 0 without an answer")
+        #expect(try fixture.hosts["shop.example"] == "notFound")
+    }
+
+    /// Nor is a day on which it cuts off the icon a page names one of the three after which the page counts as naming none.
+    /// Also where the phone's clock is set back meanwhile, by more than the time away.
+    @Test(arguments: [0.0, 2]) func aSuspensionIsNoDayWithoutTheIcon(hoursSetBack: Double) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        fixture.answer(Self.icon) { [unowned fixture] in
+            await MainActor.run {
+                fixture.icons.isActive = false
+                fixture.pass(days: 1.0 / 24)
+                fixture.clock.withLock { $0 -= hoursSetBack * 3_600 }
+            }
+            throw URLError(.networkConnectionLost)
+        }
+        for _ in 0..<4 {
+            try await fixture.open("news.shop.example")
+            fixture.icons.isActive = true
+            fixture.pass(days: 2)
+        }
+        fixture.answer(Self.icon) { .image(TestIcon.png(64, 64)) }
+        try await fixture.open("news.shop.example")
+        #expect(await fixture.icons.icon(for: "news.shop.example") != nil)
     }
 
     // MARK: No answer
