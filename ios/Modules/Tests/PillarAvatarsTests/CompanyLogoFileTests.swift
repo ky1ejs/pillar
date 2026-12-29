@@ -565,7 +565,7 @@ struct CompanyLogoFileTests {
 
     /// Files at the bounds, among them the costliest found. Each is drawn, or refused at the deadline: at the reader's own,
     /// and at one that ends inside a fill in this unoptimised build. The system's own fill, which nothing can stop, takes
-    /// up to 3.8 seconds for the first three.
+    /// up to 3.8 seconds for the first three paths of quads.
     @Test func theCostliestFilesEndInTime() throws {
         var random = SystemRandomNumberGenerator()
         func at(_ range: ClosedRange<Double> = 0...100) -> String {
@@ -584,6 +584,9 @@ struct CompanyLogoFileTests {
         let files = [
             ("marks in a fill", "<g fill='\(marks(8_000))'/>"), ("marks in an id", "<g id='\(marks(8_000))'/>" + rect),
             ("marks in names", "<g a\(marks(3_100))='' b\(marks(3_100))='' c\(marks(1_600))=''/>"),
+            // Nearly level, on top of each other, and across the middle of a row, which a line has to cross to be filled.
+            ("flat quads", path("M0 50.1Q", limit / 4) { _ in "200 \(at(50.08...50.13)) 0 \(at(50.08...50.13))" }),
+            ("flat quads, near", path("M0 50.1Q", limit / 4) { _ in "100 \(at(50.08...50.13)) 0 \(at(50.08...50.13))" }),
             ("steep quads", path("M0 0Q", limit / 4) { _ in "\(at(200...201)) \(at(200...201)) \(at(0...1)) \(at(0...1))" }),
             ("wide quads", path("M0 0Q", limit / 4) { "\(at()) \(at()) \($0 ? 100 : 0) \(at())" }),
             ("cubics", path("M0 0C", limit / 6) { "\(at()) \($0 ? 333 : -233) \(at()) \($0 ? -233 : 333) \(at()) \($0 ? 100 : 0)" }),
