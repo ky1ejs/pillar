@@ -183,8 +183,10 @@ struct InboxLogoNameTests {
         defer { fixture.remove() }
         try fixture.add("m", from: "shop.example")
         if asItStarts { try await startLookup(fixture) }
+        let lookups = try fixture.icons.lookupsUnderWay()
         try await refuse(refusal, in: fixture)
         fixture.onlineChecks.withLock { $0.answered = .max }
+        try await waitForEnd(of: lookups)
         try await fixture.lookUp()
         try await Task.sleep(for: .milliseconds(100))
         #expect(fixture.names.isEmpty && fixture.hosts.isEmpty)

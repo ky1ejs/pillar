@@ -27,6 +27,8 @@ struct DomainIconWalkTests {
         let hosts: Mutex<[String: Site]>
         let clock = Mutex(Date(timeIntervalSince1970: 1_797_000_000))
         let online = Mutex(true)
+        /// How often the network's state has been asked for, which each walk does first.
+        let onlineChecks = Mutex(0)
         /// While true, every request waits.
         let held = Mutex(false)
         /// Requests to these hosts wait too.
@@ -59,8 +61,9 @@ struct DomainIconWalkTests {
         /// The running test's, for `wait` and `settle`.
         static var current: Fixture?
         /// The domains whose walk hasn't ended. An open of one asks nothing.
-        var walking: [String]? {
-            (Mirror(reflecting: icons!).descendant("walks") as? [String: Task<Void, Never>])?.keys.sorted()
+        var walking: [String]? { Self.walking(icons) }
+        static func walking(_ icons: DomainIcons) -> [String]? {
+            (Mirror(reflecting: icons).descendant("walks") as? [String: Task<Void, Never>])?.keys.sorted()
         }
 
         /// The icons as another launch would make them, on the same store, folder and sites.
@@ -69,7 +72,11 @@ struct DomainIconWalkTests {
             DomainIcons(
                 store: store,
                 fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([]), suffixes: suffixes),
-                folder: folder, sharedMailboxes: shared, isOnline: { [self] in online.withLock { $0 } },
+                folder: folder, sharedMailboxes: shared,
+                isOnline: { [self] in
+                    onlineChecks.withLock { $0 += 1 }
+                    return online.withLock { $0 }
+                },
                 now: { [self] in clock.withLock { $0 } })
         }
 
@@ -125,10 +132,13 @@ struct DomainIconWalkTests {
         Issue.record("\(what()): \(state ?? "")")
     }
 
-    /// Until every walk has ended, then long enough for a request that shouldn't happen to have happened.
-    private func settle() async throws {
-        if let fixture = Fixture.current { try await wait("A walk didn't end") { fixture.walking == [] } }
+    /// Until every walk has ended, then long enough for one that shouldn't happen to have started, and until that has ended
+    /// too. The walks are those of `icons`, or of the running test's fixture.
+    private func settle(_ icons: DomainIcons? = nil) async throws {
+        let icons = try #require(icons ?? Fixture.current?.icons)
+        try await wait("A walk didn't end") { Fixture.walking(icons) == [] }
         try await Task.sleep(for: .milliseconds(300))
+        try await wait("A walk didn't end") { Fixture.walking(icons) == [] }
     }
 
     private static func hosts(for domain: String, trackers: [String] = []) -> [String] {
@@ -312,6 +322,7 @@ struct DomainIconWalkTests {
         try await wait("Not settled") { try fixture.found("news.shop.example.co.uk") == "noIcon" }
         #expect(fixture.asked == ["example.co.uk", "news.shop.example.co.uk", "shop.example.co.uk"])
         #expect(fixture.sites.requests.count == 7)
+        try await settle()
         try fixture.open("news.shop.example.co.uk", hoursLater: 24 * 365)
         try await settle()
         #expect(fixture.sites.requests.count == 7, "Asked again once settled")
@@ -331,8 +342,8 @@ struct DomainIconWalkTests {
             headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@f.e.d.c.b.a.shop.example")),
             dmarcVerdict: .pass)]))
         icons.opened(try store.recordOpenedDomains(messageIDs: ["m"], at: .now) { _ in false })
-        try await wait("The walk didn't end") { sites.requests.count >= 52 }
-        try await settle()
+        try await wait("The walk didn't get that far") { sites.requests.count >= 52 }
+        try await settle(icons)
         #expect(sites.requests.count == 52)
     }
 
@@ -431,6 +442,7 @@ struct DomainIconWalkTests {
         #expect(fixture.asked == ["shop.example", "a.b.shop.example", "b.shop.example"])
         #expect(try fixture.results["a.b.shop.example"] == "-", "A failure was kept as an answer")
         let count = fixture.sites.requests.count
+        try await settle()
         try fixture.open("a.b.shop.example", hoursLater: 48)
         try await settle()
         #expect(fixture.sites.requests.count == count)
@@ -570,8 +582,12 @@ struct DomainIconWalkTests {
         defer { fixture.remove() }
         fixture.held.withLock { $0 = true }
         try fixture.open("news.shop.example", "mail.shop.example")
-        try await wait("Not asked") { fixture.sites.requests.count == 1 }
+        try await wait("Not both started") {
+            fixture.onlineChecks.withLock { $0 } == 2 && !fixture.sites.requests.isEmpty
+        }
+        // Then long enough for the second to ask too, which it shouldn't.
         try await Task.sleep(for: .milliseconds(300))
+        #expect(fixture.sites.requests.count == 1)
         #expect(fixture.walking == ["mail.shop.example", "news.shop.example"])
         fixture.held.withLock { $0 = false }
         try await wait("Not settled") {
@@ -673,8 +689,7 @@ struct DomainIconWalkTests {
         // Opening mail from every one of them asks only the host that never answered, and the home pages of the two main domains
         // that have no icon (decision 0161), which name none here.
         shown.opened(Set(settled.keys).union(["news.none.example", "b.open.example"]))
-        for _ in 0..<2_000 where shown.version == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        try await Task.sleep(for: .milliseconds(300))
+        try await settle(shown)
         #expect(sites.urls.sorted() == [
             "https://b.open.example/apple-touch-icon.png", "https://none.example/", "https://open.example/",
         ])
@@ -743,9 +758,11 @@ struct DomainIconWalkTests {
         ]
         #expect(fixture.sites.urls.sorted() == asked)
         #expect(try fixture.found("a.mail.shop.example") == nil && fixture.found("b.mail.shop.example") == nil)
+        let walks = try fixture.icons.lookupsUnderWay()
         try fixture.store.eraseAll()
         try await fixture.icons.removeAll()
         fixture.heldHosts.withLock { $0 = [] }
+        try await waitForEnd(of: walks)
         try await settle()
         #expect(fixture.sites.urls.sorted() == asked)
         #expect(try fixture.results.isEmpty)

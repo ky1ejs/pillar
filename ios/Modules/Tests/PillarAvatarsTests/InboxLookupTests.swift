@@ -142,8 +142,16 @@ struct InboxLookupTests {
         try await wait("the lookups to end", seen: { "Asked \(fixture.asked)" }) { Fixture.isIdle(icons) }
     }
 
-    /// Long enough for a request that shouldn't happen to have happened.
-    private func settle() async throws { try await Task.sleep(for: .milliseconds(200)) }
+    /// Until every lookup of `icons` has ended, then long enough for one that shouldn't happen to have started, and until that
+    /// has ended too.
+    private func settle(_ icons: DomainIcons) async throws {
+        try await wait("the lookups to end") { Fixture.isIdle(icons) }
+        try await pause()
+        try await wait("the lookups to end") { Fixture.isIdle(icons) }
+    }
+
+    /// Long enough for a request that shouldn't happen to have happened, while others are held on purpose.
+    private func pause() async throws { try await Task.sleep(for: .milliseconds(200)) }
 
     nonisolated private static func icon(_ host: String) -> String { "https://\(host)/apple-touch-icon.png" }
     nonisolated private static func favicon(_ host: String) -> String { "https://\(host)/favicon.ico" }
@@ -493,7 +501,7 @@ struct InboxLookupTests {
         #expect(fixture.asked.count == 1, "Asked again within a day")
 
         fixture.pass(hours: 0.2)
-        try await settle()
+        try await settle(relaunched)
         #expect(fixture.asked.count == 1, "Asked again with no sync")
         fixture.hosts.withLock { $0 = [:] }
         try await lookUp(fixture, with: relaunched)
@@ -598,7 +606,7 @@ struct InboxLookupTests {
         fixture.held.withLock { $0 = Set(companies) }
         fixture.icons.inboxChanged()
         try await wait("three requests") { fixture.asked.count == 3 }
-        try await settle()
+        try await pause()
         #expect(Set(fixture.asked) == Set(companies.prefix(3).map(Self.icon)))
         for next in 3..<50 {
             _ = fixture.held.withLock { $0?.remove(companies[next - 3]) }
@@ -629,7 +637,7 @@ struct InboxLookupTests {
         #expect(fixture.asked.last == Self.icon("shop.example"))
         fixture.held.withLock { $0 = ["shop.example", "company1.example", "company2.example"] }
         try await wait("the first company's answer") { fixture.files.count == 1 }
-        try await settle()
+        try await pause()
         #expect(fixture.asked.count == 4, "The inbox made a fourth lookup")
 
         fixture.held.withLock { $0 = [] }
@@ -646,7 +654,7 @@ struct InboxLookupTests {
         // As at a launch by a push, before any view: nothing has said the app is in use.
         let icons = fixture.make()
         icons.inboxChanged()
-        try await settle()
+        try await settle(icons)
         #expect(fixture.asked.isEmpty)
 
         // What the sync owed starts with the app in use, and what waits stops with it.
@@ -655,8 +663,7 @@ struct InboxLookupTests {
         try await wait("three requests") { fixture.asked.count == 3 }
         icons.isActive = false
         fixture.held.withLock { $0 = [] }
-        try await wait("the lookups to end") { Fixture.isIdle(icons) }
-        try await settle()
+        try await settle(icons)
         #expect(fixture.asked.count == 3, "A lookup started with the app not in use")
 
         icons.isActive = true
@@ -674,14 +681,15 @@ struct InboxLookupTests {
         fixture.icons.inboxChanged()
         try await wait("three requests") { fixture.asked.count == 3 }
 
+        let lookups = try fixture.icons.lookupsUnderWay()
         // In `MailModel.eraseAll`'s order.
         fixture.icons.cancelRequests()
         try fixture.store.eraseAll()
         try await fixture.icons.removeAll()
         fixture.held.withLock { $0 = [] }
-        try await wait("the held answers") { fixture.running.withLock { $0.now } == 0 }
+        try await waitForEnd(of: lookups)
         fixture.icons.inboxChanged()
-        try await settle()
+        try await settle(fixture.icons)
         #expect(fixture.asked.count == 3)
         #expect(fixture.files.isEmpty)
         #expect(try fixture.count("iconHost") == 0 && fixture.count("companyLogo") == 0)
@@ -697,9 +705,11 @@ struct InboxLookupTests {
         fixture.held.withLock { $0 = nil }
         fixture.icons.inboxChanged()
         try await wait("three requests") { fixture.asked.count == 3 }
+        let lookups = try fixture.icons.lookupsUnderWay()
         fixture.icons.cancelRequests()
         fixture.held.withLock { $0 = [] }
-        try await settle()
+        try await waitForEnd(of: lookups)
+        try await settle(fixture.icons)
         #expect(fixture.asked.count == 3)
     }
 
@@ -716,7 +726,7 @@ struct InboxLookupTests {
             fixture.icons.isActive = true
             fixture.icons.opened(
                 try fixture.store.recordOpenedDomains(messageIDs: ["m0"], at: Fixture.start) { _ in false })
-            try await settle()
+            try await settle(fixture.icons)
         }
         #expect(fixture.asked.isEmpty)
 
@@ -737,9 +747,11 @@ struct InboxLookupTests {
         defer { fixture.remove() }
         try fixture.add("m", from: "news@shop.example")
         try await startLookup(fixture)
+        let lookups = try fixture.icons.lookupsUnderWay()
         fixture.icons.cancelRequests()
         fixture.onlineChecks.withLock { $0.answered = .max }
-        try await settle()
+        try await waitForEnd(of: lookups)
+        try await settle(fixture.icons)
         #expect(fixture.asked.isEmpty)
         #expect(try fixture.count("inboxLookup") == 0)
     }

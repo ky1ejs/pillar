@@ -199,6 +199,8 @@ struct CompanyLogosTests {
             .appending(path: "DomainIcons", directoryHint: .isDirectory)
         let clock = Mutex(Date(timeIntervalSince1970: 1_797_000_000))
         let online = Mutex(true)
+        /// How often the network's state has been asked for, which each walk does first.
+        let onlineChecks = Mutex(0)
         /// What each URL answers; any other is missing.
         let answers: Mutex<[String: @Sendable () async throws -> RecordingSites.Reply]>
         let records: Records
@@ -220,7 +222,10 @@ struct CompanyLogosTests {
             DomainIcons(
                 store: store, fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([])), logoRecords: records,
                 folder: folder, sharedMailboxes: SharedMailboxDomains(text: "relay.shop.example"),
-                isOnline: { [self] in online.withLock { $0 } }, now: { [self] in clock.withLock { $0 } })
+                isOnline: { [self] in
+                    onlineChecks.withLock { $0 += 1 }
+                    return online.withLock { $0 }
+                }, now: { [self] in clock.withLock { $0 } })
         }
 
         /// As another launch would make them.
@@ -450,6 +455,10 @@ struct CompanyLogosTests {
         defer { fixture.remove() }
         try fixture.start("news.shop.example")
         try fixture.start("mail.shop.example")
+        try await wait("both walks to start") {
+            fixture.onlineChecks.withLock { $0 } == 2 && !fixture.records.asked.isEmpty
+        }
+        // Then long enough for the second to ask too, which it shouldn't.
         try await Task.sleep(for: .milliseconds(200))
         release.finish()
         try await fixture.open("a.shop.example")
@@ -494,9 +503,11 @@ struct CompanyLogosTests {
         }
         let asked = atTheRecord ? [] : [Self.file]
         #expect(fixture.sites.urls == asked && fixture.records.asked.count == 1)
+        let walks = try fixture.icons.lookupsUnderWay()
         try fixture.store.eraseAll()
         try await fixture.icons.removeAll()
         release.finish()
+        try await waitForEnd(of: walks)
         try await Task.sleep(for: .milliseconds(300))
         #expect(fixture.sites.urls == asked)
         #expect(try fixture.kept.isEmpty && fixture.files.isEmpty)
