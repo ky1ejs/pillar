@@ -117,10 +117,10 @@ struct DomainIconsTests {
         defer { fixture.remove() }
         try fixture.open()
         try await wait("No result was kept") { try fixture.result == "noIcon" }
-        #expect(fixture.sites.requests.count == 4, "Two paths, at the main domain and at the domain")
+        #expect(fixture.sites.requests.count == 5, "Two paths at the main domain and at the domain, and the main domain's page")
         try fixture.open(hoursLater: 24 * 365)
         try await settle()
-        #expect(fixture.sites.requests.count == 4)
+        #expect(fixture.sites.requests.count == 5)
         #expect(fixture.files.isEmpty)
         #expect(await fixture.icons.icon(for: Self.domain) == nil)
     }
