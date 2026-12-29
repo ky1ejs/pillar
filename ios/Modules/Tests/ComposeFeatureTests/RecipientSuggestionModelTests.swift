@@ -3,7 +3,7 @@ import PillarStore
 import PillarSync
 import Synchronization
 import Testing
-@testable import Pillar
+@testable import ComposeFeature
 
 /// A recipient lookup that answers each text from a script, holding the texts it is told to until released.
 private final class ScriptedLookup: Sendable {
@@ -36,8 +36,7 @@ private final class ScriptedLookup: Sendable {
     }
 }
 
-/// Compose's recipient suggestions (`ComposeModel`'s lookup and pick, `RecipientSuggestionList`). Made-up people on
-/// example.com.
+/// Compose's recipient suggestions (`ComposeModel`'s lookup and pick). Made-up people on example.com.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct RecipientSuggestionModelTests {
@@ -233,24 +232,5 @@ struct RecipientSuggestionModelTests {
         model.to = "may"
         #expect(try await settle { model.suggestions.count == 2 })
         #expect(model.suggestions == [Self.mayaChen, Self.mayPatel])
-    }
-
-    // MARK: The list
-
-    @Test func theListRenders() throws {
-        try render(RecipientSuggestionList(suggestions: Self.mays + [
-            RecipientSuggestion(name: "", address: "cleo@example.com"),
-        ]) { _ in })
-    }
-
-    @Test func aRowShowsTheNameOverTheAddressAndReadsThemInThatOrder() {
-        #expect(RecipientSuggestionList.lines(Self.studioMaya) == ("Maya Chen", "mchen@studio.example.com"))
-        #expect(RecipientSuggestionList.accessibilityLabel(Self.studioMaya) == "Maya Chen, mchen@studio.example.com")
-    }
-
-    @Test func aPersonWithNoNameShowsTheAddressFirst() {
-        let cleo = RecipientSuggestion(name: " ", address: "cleo@example.com")
-        #expect(RecipientSuggestionList.lines(cleo) == ("cleo@example.com", nil))
-        #expect(RecipientSuggestionList.accessibilityLabel(cleo) == "cleo@example.com")
     }
 }
