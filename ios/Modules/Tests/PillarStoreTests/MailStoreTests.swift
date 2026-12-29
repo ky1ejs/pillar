@@ -825,6 +825,37 @@ struct ArchiveOutboxTests {
         #expect(!retried.isParked && retried.attempts == 0 && retried.retryAt == nil)
     }
 
+    /// Decision 0164: only the messages the user saw are marked read, once, and a sync that still carries `UNREAD`
+    /// doesn't bring it back while the edit is queued.
+    @Test func markingReadTargetsOnlyTheSeenUnreadMessages() throws {
+        let store = try MailStore.inMemory()
+        let unread: Set<String> = [Label.inboxID, Label.unreadID]
+        let batch = SyncBatch(messages: [
+            Fixtures.message("read", thread: "t1", minutes: 0, labels: [Label.inboxID]),
+            Fixtures.message("seen", thread: "t1", minutes: 1, labels: unread),
+            Fixtures.message("later", thread: "t1", minutes: 2, labels: unread),
+        ])
+        try store.apply(batch)
+        func unreadIDs() throws -> [String] {
+            try store.reader.read { db in try MailStore.fetchThreadMessages("t1", db) }
+                .filter { $0.labelIDs.contains(Label.unreadID) }.map(\.id)
+        }
+
+        #expect(try store.markRead(threadID: "t1", accountID: "fixture", messageIDs: ["read", "seen"]) != nil)
+        let edit = try #require(try store.pendingArchives(accountID: "fixture").first)
+        #expect(edit.messageIDs == ["seen"] && edit.labelID == Label.unreadID && !edit.addsLabel)
+        #expect(try unreadIDs() == ["later"])
+        #expect(try store.threadRows(ids: ["t1"]).first?.isUnread == true)
+        #expect(try store.markRead(threadID: "t1", accountID: "fixture", messageIDs: ["read", "seen"]) == nil)
+
+        try store.apply(batch)
+        #expect(try unreadIDs() == ["later"])
+
+        #expect(try store.markRead(threadID: "t1", accountID: "fixture", messageIDs: ["later"]) != nil)
+        #expect(try store.threadRows(ids: ["t1"]).first?.isUnread == false)
+        #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
+    }
+
     @Test func unavailableStoreRejectsTrashAndLabelEdits() throws {
         let store = try MailStore.inMemory(isUnavailableFallback: true)
         try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))
@@ -832,6 +863,7 @@ struct ArchiveOutboxTests {
         let denied = CocoaError(.fileWriteUnknown)
 
         #expect(throws: denied) { try store.trash(threadID: "t1", accountID: "fixture") }
+        #expect(throws: denied) { try store.markRead(threadID: "t1", accountID: "fixture", messageIDs: ["m1"]) }
         #expect(throws: denied) {
             try store.setLabel(threadID: "t1", accountID: "fixture", labelID: "Label_1", add: true)
         }

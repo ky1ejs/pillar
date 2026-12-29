@@ -205,6 +205,13 @@ public actor SyncEngine {
         }
     }
 
+    /// Marks the messages the user has seen as read, in the store at once and in Gmail through the queue.
+    public func markRead(threadID: String, accountID: String, messageIDs: Set<String>) async throws {
+        try await queueMailboxEdit(accountID: accountID) {
+            [try store.markRead(threadID: threadID, accountID: accountID, messageIDs: messageIDs)].compactMap { $0 }
+        }
+    }
+
     public func bulkEdit(threadIDs: Set<String>, accountID: String, edit: BulkMailboxEdit) async throws {
         try await queueMailboxEdit(accountID: accountID) {
             try store.queueBulkEdit(threadIDs: threadIDs, accountID: accountID, edit: edit)
