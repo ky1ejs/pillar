@@ -14,6 +14,8 @@ Rendered from the catalogue's assets, not captured on a device.
 
 `icon-light.svg`, `icon-dark.svg` and `icon-tinted.svg` are the sources of the three 1024 px icons in `ios/Pillar/Assets.xcassets/AppIcon.appiconset`. To change the icon, edit the SVGs and render each again at 1024 × 1024 with no alpha channel (the App Store refuses an icon with one), for example with `rsvg-convert -w 1024 -h 1024` and then flattening to RGB. The PNGs in the catalogue were made that way.
 
+The Mac app's icon is made from the iPhone's: `scripts/make-mac-icon` draws `AppIcon.png` in Apple's Mac template (an 824 px rounded square with a margin and a shadow) and writes the sizes into `ios/PillarMac/Assets.xcassets/AppIcon.appiconset`. Run it after the iPhone's icon changes and commit what it writes. Decision 0160 says why it isn't a `.icon` file.
+
 ## Mark
 
 The flat-capped pillar box, in 120 × 200 units. `PillarMarkDrawing` (in `ios/Modules/Sources/PillarUI/PillarMark.swift`) draws it, and the launch images `LaunchMark.svg` and `LaunchMark-Dark.svg` hold the same shapes. Change them together, or the splash jumps as it takes over from the launch screen. `SplashLayoutTests` checks that the launch image's size matches the splash's layout.

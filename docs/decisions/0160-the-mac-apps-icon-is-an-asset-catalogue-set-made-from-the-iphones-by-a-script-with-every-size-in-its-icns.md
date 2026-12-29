@@ -1,0 +1,20 @@
+# 0160. The Mac app's icon is an asset catalogue set made from the iPhone's by a script, with every size in its ICNS
+
+- **Date:** 2026-12-28
+- **Source:** Orca task PILLAR-376, found in PILLAR-283. The choices are the task author's, not Kyle's. Fills in [0125](0125-a-native-mac-app-joins-pillar-on-shared-modules.md) and [0127](0127-mac-builds-reach-kyle-through-testflight-with-the-iphone-apps-bundle-id.md); the brand is [0035](0035-app-identity-and-splash.md)'s.
+
+**Context.** The Mac app had no icon. App Store Connect refuses a Mac package without one (ITMS-90236, "Missing required icon"), and only at the upload, which `scripts/testflight upload mac` reaches last. macOS gives an app icon no shape of its own, unlike the iPhone's: the image carries its rounded outline, its margin and its shadow.
+
+**Choice 1: an `AppIcon.appiconset` with the `mac` idiom, every size from 16 pt to 512 pt @2x, drawn from the iPhone's icon.** `scripts/make-mac-icon` reads `ios/Pillar/Assets.xcassets/AppIcon.appiconset/AppIcon.png`, which is full-bleed, and draws it in Apple's template: an 824 px superellipse in a 1024 px canvas, a 100 px margin, a shadow 12 px down with a 28 px blur. Each of the seven sizes is drawn from the source on its own. The script is Core Graphics in a Swift script, so it adds no dependency, and is run by hand when the iPhone's icon changes, as `docs/brand/README.md` says. The mark, the colours and the proportions are the iPhone's; nothing new is drawn.
+
+**Choice 2: the asset catalogue set, not Icon Composer's `.icon`.** Both reach the app through `actool`, and both give a full ICNS with Choice 3's setting. The set wins on effort: its PNGs are what a script already writes, while a `.icon` needs a hand-written `icon.json`, since Icon Composer is an app. What a `.icon` would add is macOS's own masking and lighting on macOS 26 and later, which is a matter of taste for later (Reopen if).
+
+**Choice 3: `ASSETCATALOG_COMPILER_STANDALONE_ICON_BEHAVIOR: all` on `PillarMac`.** By default `actool` writes only a small subset of sizes into the loose `AppIcon.icns`, and keeps the rest in `Assets.car`; `actool`'s manual says of `--standalone-icon-behavior`: "By default, a small subset of sizes are included as loose files ... This can be set to all or none to include more or fewer icon sizes". The default ICNS stops at 256 px. App Store Connect is reported to read the 512 pt @2x image from the ICNS, so the setting is `all`, which puts all ten images in it, the 1024 px one included. No script phase is needed.
+
+**Choice 4: one check of a built app's icon, `scripts/check-mac-icon`, run twice.** `Info.plist` has `CFBundleIconFile` and `CFBundleIconName`, the ICNS it names exists and its 512 pt @2x image is 1024 px wide, and `Assets.car` holds a 1024 px image of that name. `scripts/test-mac` runs it on the Release app, which CI's `test-mac` job does on every change to the Mac app; `scripts/testflight upload mac` runs it on the archived app, before it exports or uploads anything, since the TestFlight workflow doesn't wait for CI's. `scripts/test-test-mac` and `scripts/test-testflight` show each missing piece fail the run.
+
+**Alternatives.** A `.icon` file alone: see Choice 2. The iPhone's image as it is, in a catalogue set: a square with no margin, which Finder and the Dock show larger and sharper-cornered than Apple's own icons. A committed `AppIcon.icns`: a second binary to keep in step with the catalogue. A post-build script that makes the ICNS with `iconutil`: it works, but it is a second writer of a file `actool` already writes, with each file of the `.iconset` declared to the script sandbox.
+
+**What it costs.** Two copies of the artwork (the iPhone's and the Mac's PNGs) that must be made again together, by hand. The superellipse is close to Apple's continuous corner, not the same curve. On macOS 26 and later the system may still frame an icon that isn't a `.icon` file.
+
+**Reopen if (proposed).** Kyle wants the Tahoe look, which takes a `.icon`: it works with the same setting, so only the source of the icon changes.

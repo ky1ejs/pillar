@@ -1,0 +1,116 @@
+#!/usr/bin/env swift
+// Makes the Mac app's icon images from the iPhone app's icon (decision 0160). Run it by hand after the iPhone icon
+// changes, and commit what it writes:
+//
+//   scripts/make-mac-icon
+//
+// It reads ios/Pillar/Assets.xcassets/AppIcon.appiconset/AppIcon.png, which is a full-bleed square, and draws it in the
+// shape macOS gives an app icon (Apple's template, a 1024 px canvas): the artwork in an 824 px rounded square with a
+// 100 px margin all round, whose corners are a superellipse close to Apple's continuous curve, and a soft shadow under
+// it. Each size is drawn from the source on its own, not scaled from the 1024 px one, so the small ones stay sharp.
+// It writes the seven distinct sizes and the catalogue's Contents.json into ios/PillarMac/Assets.xcassets/AppIcon.appiconset.
+// Only Core Graphics: no tool to install.
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+let root = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+    .deletingLastPathComponent().deletingLastPathComponent()
+let source = root.appendingPathComponent("ios/Pillar/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
+let out = root.appendingPathComponent("ios/PillarMac/Assets.xcassets/AppIcon.appiconset")
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("make-mac-icon: \(message)\n".utf8))
+    exit(1)
+}
+
+guard let reader = CGImageSourceCreateWithURL(source as CFURL, nil),
+      let art = CGImageSourceCreateImageAtIndex(reader, 0, nil),
+      art.width == 1024, art.height == 1024
+else { fail("\(source.path) isn't a 1024 px image.") }
+
+/// The icon's outline in a square of `side` points: a superellipse |x|^n + |y|^n = r^n, with n = 5, which is near
+/// the continuous corner of Apple's icon shape.
+func outline(_ rect: CGRect) -> CGPath {
+    let path = CGMutablePath()
+    let n = 5.0
+    let steps = 720
+    for step in 0...steps {
+        let angle = Double(step) / Double(steps) * 2 * Double.pi
+        let c = cos(angle), s = sin(angle)
+        let x = rect.midX + rect.width / 2 * CGFloat(copysign(pow(abs(c), 2 / n), c))
+        let y = rect.midY + rect.height / 2 * CGFloat(copysign(pow(abs(s), 2 / n), s))
+        if step == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
+    }
+    path.closeSubpath()
+    return path
+}
+
+func render(pixels: Int) -> CGImage {
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    guard let context = CGContext(
+        data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { fail("no bitmap of \(pixels) px.") }
+    context.interpolationQuality = .high
+    let k = CGFloat(pixels) / 1024
+    let body = CGRect(x: 100 * k, y: 100 * k, width: 824 * k, height: 824 * k)
+    let shape = outline(body)
+    // The shadow, from the shape filled with the art, so it follows the outline. Apple's template: 28 px blur, 12 px down.
+    context.saveGState()
+    context.setShadow(offset: CGSize(width: 0, height: -12 * k), blur: 28 * k,
+                      color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.3))
+    context.addPath(shape)
+    context.setFillColor(CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+    context.fillPath()
+    context.restoreGState()
+    context.saveGState()
+    context.addPath(shape)
+    context.clip()
+    context.draw(art, in: body)
+    context.restoreGState()
+    guard let image = context.makeImage() else { fail("no image of \(pixels) px.") }
+    return image
+}
+
+func write(_ image: CGImage, to url: URL) {
+    guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+    else { fail("can't write \(url.path).") }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { fail("can't write \(url.path).") }
+}
+
+try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+for pixels in [16, 32, 64, 128, 256, 512, 1024] {
+    write(render(pixels: pixels), to: out.appendingPathComponent("icon_\(pixels).png"))
+}
+
+// Every size macOS asks of an icon, each 1x and 2x.
+var images: [String] = []
+for points in [16, 32, 128, 256, 512] {
+    for scale in [1, 2] {
+        images.append("""
+            {
+              "filename": "icon_\(points * scale).png",
+              "idiom": "mac",
+              "scale": "\(scale)x",
+              "size": "\(points)x\(points)"
+            }
+        """)
+    }
+}
+let contents = """
+{
+  "images": [
+\(images.joined(separator: ",\n"))
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}
+
+"""
+try contents.write(to: out.appendingPathComponent("Contents.json"), atomically: true, encoding: .utf8)
+print("make-mac-icon: wrote \(out.path)")
