@@ -266,13 +266,14 @@ struct SenderDomainTests {
         #expect(!plan.contains { $0.contains("SCAN") && !$0.hasPrefix("SCAN sendAs") }, "plan: \(plan)")
     }
 
-    /// A main domain is looked up for inbox mail once a day and three times in all. Sign-out forgets the count.
+    /// A main domain that doesn't answer is looked up for inbox mail once a day and three times, and again from 30 days after
+    /// the last. Sign-out forgets the count.
     @Test func aMainDomainIsLookedUpThreeTimesForTheInbox() async throws {
         try await atStorePriority { [self] in
             let store = try MailStore.inMemory(), host = "example.com"
             let start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
             func claim(_ date: Date, _ id: String = "m1") throws -> Bool {
-                try store.claimInboxLookup(host, forInboxMessage: id, at: date)
+                try store.claimInboxLookup(host, forInboxMessage: id, forLogos: true, at: date)
             }
             func waits(_ date: Date) async throws -> Bool {
                 try await store.unsettledMainDomains([host], forLogos: true, at: date).isEmpty
@@ -289,8 +290,11 @@ struct SenderDomainTests {
             #expect(try claim(start + day))
             #expect(try claim(start + 2 * day))
             #expect(try !claim(start + 3 * day))
-            #expect(try !claim(start + 365 * day))
-            #expect(try await waits(start + 365 * day))
+            #expect(try !claim(start + 32 * day - 1))
+            #expect(try await waits(start + 32 * day - 1))
+            #expect(try await !waits(start + 32 * day))
+            for number in 32...34 { #expect(try claim(start + Double(number) * day)) }
+            #expect(try !claim(start + 35 * day))
 
             try store.eraseAll()
             try store.apply(SyncBatch(messages: [message("m1")]))
@@ -353,7 +357,7 @@ struct SenderDomainTests {
             let store = try MailStore.inMemory(isUnavailableFallback: true)
             try store.apply(SyncBatch(messages: [message("m1")]))
             try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
-            #expect(try !store.claimInboxLookup("example.com", forInboxMessage: "m1", at: Fixtures.start))
+            #expect(try !store.claimInboxLookup("example.com", forInboxMessage: "m1", forLogos: true, at: Fixtures.start))
             #expect(try store.claimIconHost("example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
             #expect(try store.claimLogo(mainDomain: "example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
             #expect(try store.claimHomePage(
@@ -604,7 +608,8 @@ struct SenderDomainTests {
         #expect(try claim(start + 3 * day) == .answered(hasLogo: false))
     }
 
-    /// A store from the version before that count: what it holds of logos stays, and the count starts at none.
+    /// A store from the version before that count: what it holds of logos stays, and the count starts at none. The
+    /// companies without one may be asked again at once (decision 0174).
     @Test func aStoreFromBeforeMissingRecordsWereCountedKeepsItsLogos() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -625,7 +630,7 @@ struct SenderDomainTests {
             try Row.fetchAll(db, sql: "SELECT domain, askedAt, hasLogo, daysWithoutRecord FROM companyLogo ORDER BY domain")
                 .map { "\($0["domain"] as String) \($0["askedAt"] as Int) \($0["hasLogo"] as Int? ?? -1) \($0["daysWithoutRecord"] as Int)" }
         }
-        #expect(rows == ["plain.example 5 0 0", "shop.example 5 1 0", "silent.example 5 -1 0"])
+        #expect(rows == ["plain.example 0 0 0", "shop.example 5 1 0", "silent.example 0 -1 0"])
     }
 
     /// A store from the version before logos: its icons stay, and its domains can be asked for a logo.

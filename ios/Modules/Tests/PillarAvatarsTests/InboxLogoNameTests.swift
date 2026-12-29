@@ -243,7 +243,8 @@ struct InboxLogoNameTests {
         #expect(fixture.names == [Self.name] && fixture.hosts == ["shop.example"])
     }
 
-    /// DNS that can't be reached is asked on three days, and then only after an open, which gives the inbox no more tries.
+    /// DNS that can't be reached is asked on three days, and then only after an open, which gives the inbox no more tries. A day
+    /// on which the site answered isn't one of the three.
     @Test(arguments: [true, false])
     func aNameThatCannotBeReachedIsAskedOnThreeDays(siteAnswers: Bool) async throws {
         let fixture = try Fixture()
@@ -251,19 +252,20 @@ struct InboxLogoNameTests {
         fixture.answer.withLock { $0 = .fails }
         fixture.sitesAnswer.withLock { $0 = siteAnswers }
         try fixture.add("m", from: "mail.shop.example")
-        for day in 1...5 {
+        let days = siteAnswers ? 4 : 3
+        for day in 1...6 {
             for _ in 0..<2 { try await fixture.lookUp() }
-            #expect(fixture.names == Array(repeating: Self.name, count: min(day, 3)), "Day \(day)")
+            #expect(fixture.names == Array(repeating: Self.name, count: min(day, days)), "Day \(day)")
             #expect(fixture.hosts == Array(repeating: "shop.example", count: siteAnswers ? 1 : min(day, 3)), "Day \(day)")
             fixture.nextDay()
             fixture.relaunch()
         }
         #expect(try fixture.hasLogo == nil)
         try await fixture.open("m")
-        #expect(fixture.names.count == 4)
+        #expect(fixture.names.count == days + 1)
         fixture.nextDay()
         try await fixture.lookUp()
-        #expect(fixture.names.count == 4)
+        #expect(fixture.names.count == days + 1)
     }
 
     /// "No such record" on three days settles as no logo, when no site is asked, as the icon is held already, and when the

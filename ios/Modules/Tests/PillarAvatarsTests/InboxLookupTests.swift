@@ -465,9 +465,9 @@ struct InboxLookupTests {
 
     // MARK: Once
 
-    /// An answer holds across a relaunch and a year.
-    @Test(arguments: [Site.icon, .noIcon])
-    func aMainDomainThatAnsweredIsNeverAskedAgain(site: Site) async throws {
+    /// An answer holds across a relaunch: an icon for good, and "no icon" for 30 days (`LookupAgainTests`).
+    @Test(arguments: [(Site.icon, 365), (.noIcon, 29.9)])
+    func aMainDomainThatAnsweredIsNotAskedAgain(site: Site, days: Double) async throws {
         let fixture = try Fixture(["shop.example": site])
         defer { fixture.remove() }
         try fixture.add("m1", from: "news@mail.shop.example")
@@ -477,7 +477,7 @@ struct InboxLookupTests {
 
         try fixture.add("m2", from: "news@other.shop.example", minutes: 5)
         try await lookUp(fixture)
-        fixture.pass(hours: 24 * 365)
+        fixture.pass(hours: 24 * days)
         try await lookUp(fixture)
         let relaunched = fixture.make()
         relaunched.isActive = true
@@ -540,8 +540,9 @@ struct InboxLookupTests {
         #expect(fixture.asked == Array(repeating: Self.icon("shop.example"), count: 7))
     }
 
-    /// The same for a logo that can't be reached, beside an icon that settled on the first day.
-    @Test func aLogoThatNeverAnswersIsLookedUpThreeTimes() async throws {
+    /// The same for a logo that can't be reached, beside an icon that settled on the first day. The site answered that day, so
+    /// it isn't one of the three.
+    @Test func aLogoThatNeverAnswersIsLookedUpThreeTimesMore() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.add("m1", from: "news@shop.example")
@@ -551,11 +552,11 @@ struct InboxLookupTests {
             try await lookUp(fixture, with: icons)
             fixture.pass(hours: 24)
         }
-        #expect(records.asked.withLock { $0.count } == 3)
+        #expect(records.asked.withLock { $0.count } == 4)
         #expect(fixture.asked == [Self.icon("shop.example")])
         icons.opened(try fixture.store.recordOpenedDomains(messageIDs: ["m1"], at: Fixture.start) { _ in false })
         try await wait("the walk to end") { Fixture.isIdle(icons) }
-        #expect(records.asked.withLock { $0.count } == 4)
+        #expect(records.asked.withLock { $0.count } == 5)
     }
 
     @Test func offlineNothingIsAskedOrNoted() async throws {
