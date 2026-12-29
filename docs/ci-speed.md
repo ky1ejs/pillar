@@ -1,6 +1,6 @@
 # CI speed: where `test-ios` spends its time, and three ways to shorten it
 
-An assessment, written on 2026-12-27 for task PILLAR-328 (replan PILLAR-327). It measures and recommends; it changes no workflow, script or cache. Every time is in UTC, and every number has its source beside it: a workflow run and job ID, a file and line, or a command. The commands are collected in the pull request that added this page. An estimate is marked as one, with its inputs.
+An assessment, written on 2026-12-27 for task PILLAR-328 (replan PILLAR-327). Section 6, added on 2026-12-29 for PILLAR-379, measures which hosted tests could leave the simulator. It measures and recommends; it changes no workflow, script or cache. Every time is in UTC, and every number has its source beside it: a workflow run and job ID, a file and line, or a command. The commands are collected in the pull request that added this page. An estimate is marked as one, with its inputs.
 
 Words used below:
 
@@ -302,3 +302,120 @@ The UI suite is the Studio's largest job. It runs only on main: `ci.yml`'s `ui-t
 So a merge that changes the app costs the Studio about 52 minutes of UI suite, in two jobs of 26 minutes, beside a pull request `test-ios` of 11.7. Pillar's Studio jobs created since #218 merged and finished by 2026-12-27 20:15 took 3.8 slot-hours of `test-ios` (21 jobs), 2.0 of `ui-tests` (4 jobs) and 0.4 of `dead-code-ios` (12 jobs, from runs with a `ci.yml` from before #188): the UI suite was a third of the slot time in 4 of 37 jobs (sum of the run of every job a Studio runner took, from the jobs list). PILLAR-312 removes `ci.yml`'s copy for pushes the TestFlight workflow covers, which halves that. The job cut off at 45 minutes is what PILLAR-326 (#230, open) looks into: its log has nothing from the start of the UI tests at 16:39:23 to the cancel at 17:22:23 (#230's description). #230 found a slow mode on this Mac's host in which each UI test's tear-down waits about 120 s in `XCTCrashLogTracker.waitForPendingCrashlogs`, and #224 saw the same 120-second wait locally on every UI test; #230 says it isn't known to happen in CI. Where it does, a UI run's time is not a measurement of the suite.
 
 Needless Studio jobs: a pull request behind main can run `test-ios` for main's own commits when they touch the app (PILLAR-D136, fixed in PILLAR-312), and 36 pull request `test-ios` jobs of the last 24 hours were cancelled by a newer push, some after a runner took them. Each of these holds a slot that a waiting job could use; neither is one of the three ways, and both shorten the queue that sections 2 and 4 depend on.
+
+## 6. Which hosted tests could leave the simulator (2026-12-29, PILLAR-379)
+
+Kyle asked, on 2026-12-28, "Why are we still using the sim?" and "So there no way we can skip the sim?". This section answers with a run. Decision 0166 records what changed.
+
+**The answer: no, not now.** The simulator's own costs are its boot and the wait before the first hosted test: 39 s and 105 s in main's job 162124296730. They stay while any hosted test does. About 267 s of the hosted bundle's 350 s tests the iPhone's own views, the iPhone's WebKit layout or iPhone-only features, and Kyle kept another 75.6 s on the simulator, the mail tests that would rest on macOS's WebKit standing in for the iPhone's (PILLAR-D160 B). If everything marked "can leave" below left, the hosted phase would go from 456 s to about 448 s. Had he accepted the stand-in, it would have been about 372 s. The job would still boot a simulator either way.
+
+The Mac's bundle stays in the repo and runs only when asked: `scripts/test-mac --mail-web` builds `PillarMacMailTests` from its own scheme and runs it after `PillarMacTests`. CI's `test-mac` passes no option, so it builds and runs what it did before (decision 0166). It is kept for `MailWeb`'s move into its module (PILLAR-272) and for a move of tests should PILLAR-D160 be reopened.
+
+### 6.1 `MailWebPageTests` on the Mac
+
+What stopped it building for macOS was one file of app code, `ios/Pillar/Mail/MailWebView.swift`, at `efcdf73`. The other three files of the mail web view, `MailImages.swift`, `RemoteImages.swift` and `RemoteImageLoader.swift`, built as they are. `MailWebView.swift` stopped at `import UIKit`. With that line alone changed, 24 errors remained, in four places:
+
+- the link tint, `UIColor` and `UITraitCollection`;
+- the default browser, `UIApplication`;
+- the web view's set-up: `dataDetectorTypes` and everything on `scrollView`, which macOS's web view doesn't have, with `isOpaque`, `backgroundColor`, `overrideUserInterfaceStyle` and the content-size observation;
+- the SwiftUI wrapper, a `UIViewRepresentable`.
+
+Decision 0166 puts the Mac's half in `#if os(macOS)`, and `PillarMacMailTests` builds the four files with the iPhone's own test file. The test file has its own iPhone-only parts behind `#if os(iOS)`: the window host, two image renderers, Quick Look and the two tests of the SwiftUI wrapper.
+
+| Run | Where | Tests (cases) | Passed | `MailWebPageTests` | Start of the phase to the first test |
+|---|---|---|---|---|---|
+| main's job 162124296730, `test-ios` | Mac Studio VM, iPhone Duo, iOS 27.1 | 64 (125) in the 5 suites | all | 155.1 s | 105 s into the unit phase, after a 39 s boot |
+| local, `scripts/test-mac` at `871991b` | Mac Studio host, macOS 27.2, no simulator | 58 (107) | all | 82.7 s | about 1 s: the step took 84 s, its tests 82.7 s |
+| local, before the three tests below were put behind `#if os(iOS)` | same | 61 (121) | 58; 3 failed | 101.3 s | about 1 s |
+| the pull request's first `test-mac`, run 52428714559, job 162182610294, at `871991b` | Mac Studio VM, 6 cores, 8 GB, no simulator | 58 (107) | 55; 3 failed, 15 issues | 97.6 s | 1 to 4 s: the step took 99 s, its tests 97.6 s; xctest writes its output at the end, so the log can't place it closer |
+| the same run's `test-ios`, job 162182610266 | Mac Studio VM, iPhone simulator | 64 (125) | all | 166.3 s | |
+| local, the same bundle with `AppleShowScrollBars` set to `Always` in the test process | Mac Studio host | 58 (107) | 55; the same 3 failed, the same 15 issues | 82.7 s | |
+| local, `scripts/test-mac` at `38f7e58`, with overlay scroll bars pinned (the same code as `f012fa1`) | Mac Studio host | 58 (107) | all | 81.3 s | about 1 s: the step took 82 s |
+| the pull request's `test-mac` at `f012fa1`, run 52437478189, job 162212130747 | Mac Studio VM, no simulator | 58 (107) | all | 94.1 s | 1 to 4 s: the step took 95 s, its tests 94.075 s |
+| the same run's `test-ios`, job 162212130565 | Mac Studio VM, iPhone simulator | 64 (125) | all | 161.0 s | |
+
+The local time this section uses is 81.3 s, the run at `38f7e58`. The 82.7 s and 101.3 s rows are earlier runs, at `871991b` and before three tests went behind `#if os(iOS)`. The times are not like for like: the local run was on the host, with 18 cores and other sessions' load, and the jobs on a VM with 6. The suite is `.serialized`, so its time is mostly its own waits, and cores matter little (1.2). On the VM the passing run took 94.1 s, 13 s more than on the host, and 67 s less than the simulator's run of all 64 tests in the same CI run.
+
+In those runs `PillarMacMailTests` ran in every `test-mac`. It no longer does: `scripts/test-mac --mail-web` runs it, and CI passes no option. The numbers above are its measurement.
+
+**What failed in the VM, and why.** `aMailMadeForTheDevicesWidthKeepsItsPhoneLayout`, both cases of `anImageThatLoadsLaterUndoesTheCaps` and 6 of the 11 cases of `anImagesSpaceIsHeldBeforeItLoads` found the page 17 points narrower than the window's 390. One example: "Banner before it loaded: 317.0 by 95.09375", where the test expects 334 by 100.2. The VM has no trackpad, so macOS shows scroll bars that are always visible. While a page is measured the web view is shorter than its mail, so WebKit shows a vertical scroller, and that scroller takes 17 points of the layout width. The host's trackpad gives it overlay scroll bars, which take none, as the iPhone's scroll indicators take none. With `AppleShowScrollBars` set to `Always` in the test process alone, the host fails the same 3 tests with the same 15 issues. So the Mac's test window now sets overlay scroll bars for its own process, and every test is unchanged. Nothing failed for what the VM lacks. Its windows ordered front, and its web views loaded and laid out in the VM's own session and graphics, on 6 cores and 8 GB. All three failing tests are among those marked "Must stay" in 6.2. The failure is one more case of the finding there: a pass on the Mac depends on the Mac's own settings, which the iPhone doesn't have. The run also logged 264,000 colour space lines from the test file's Mac-only PNG helper, two a pixel. The helper now writes the bytes.
+
+### 6.2 Whether the Mac's pass proves what the iPhone's does
+
+Each test of the five suites is in one group. The simulator column is from job 162124296730, and the Mac column from the local run at `871991b`, 82.7 s, the one run whose times were split by group; the run at `38f7e58` took 81.3 s in all.
+
+The verdicts are the three of criterion 4: can leave now, can leave once named code moves, or must stay. Kyle answered PILLAR-D160 on 2026-12-29 with B: macOS's WebKit doesn't stand in for the iPhone's, so the groups that would rest on it must stay.
+
+| Group | Tests (cases) | Simulator | Mac | Same code and assertion? | Verdict |
+|---|---|---|---|---|---|
+| Logic: navigation, the head, height and width sums, the scheme task, the fetch slots' queue, the configuration | 19 (22) | 0.8 s | 0.8 s | Yes. No layout is involved | Can leave now |
+| Loading: scripts off, remote content blocked, the image check, tracking pixels, the image cache, fetch slots | 15 (22) | 33.5 s | 19.3 s | The same Swift and scripts, and the same assertions. The WebKit build differs: macOS's, not the iPhone's. FR-25's privacy guarantee rests on the iPhone's | Must stay: macOS's WebKit doesn't stand in for the iPhone's (PILLAR-D160 B) |
+| Process end: reload after the content process dies, the reload budget | 4 (4) | 11.9 s | 5.3 s | The same code and assertions: the test kills the process by its ID on both. The WebKit build differs, as for loading | Must stay, as for loading (PILLAR-D160 B) |
+| Fixed height: the view as tall as the mail, however it ends, also with a stalled image | 4 (15) | 7.3 s | 2.3 s | The same code and assertions: the first measurement runs the same script, from the same two signals. The page is laid out by macOS's WebKit | Must stay, as for loading (PILLAR-D160 B) |
+| Resize: the height after a width change, a mail laid out by the view's height | 3 (4) | 14.3 s | 13.1 s | No. A width change reaches the page through the Mac's frame-change notification, not the iPhone's content-size observation | Must stay |
+| Viewport, zoom and capping | 7 (34) | 54.8 s | 29.8 s, 6 tests | No. macOS's WebKit ignores `<meta name="viewport">`, so a test that the app's viewport beats the mail's passes on the Mac whatever the app's script does. `aMailThatCappingDoesntFitIsZoomed` fails 2 of its 12 cases there: a box under a fixed height stays capped at full size | Must stay |
+| Sender layout: spacing, margins, held image boxes, fonts, link tint | 9 (20) | 23.8 s | 12.1 s, 7 tests | The same app style and script, laid out by another platform's WebKit. `aMailKeepsItsSendersSpacing` fails on the Mac: the gap under the scaled banner is 1.05 points off the ordinary web view's, over its 1 point. `linksTakeTheAppsTintUnlessTheMailColoursThem` fails because the tint is in the app's asset catalogue, and the Mac's bundle has no app | Must stay |
+| iPhone only: Quick Look, and the SwiftUI wrapper's footer and text fallback | 3 (4) | 8.8 s | not built | No. `QLPreviewController` and the `UIViewRepresentable` are iPhone only | Must stay |
+| **All** | 64 (125) | 155.1 s | 82.7 s, 58 tests | | 0.8 s can leave now. 154.3 s must stay, 52.7 s of it by PILLAR-D160 B alone |
+
+What stopped each of the 6 tests that don't run on the Mac, by kind:
+
+- **iPhone only by nature:** `quickLookLoadsNoRemoteContent`, iOS's `QLPreviewController`; `theFooterAppearsAtTheMeasuredHeightBeforeAStalledImageFinishes` and `aMailThatKeepsEndingTheProcessShowsAsText`, the iPhone's SwiftUI wrapper. The Mac app would need its own.
+- **Where the code lives:** `linksTakeTheAppsTintUnlessTheMailColoursThem`, since the tint is in the app's asset catalogue. It passes hosted in the Mac app, whose catalogue has the same colour, but that host's sandbox fails 14 other tests (decision 0166).
+- **A real difference in rendering:** `aMailKeepsItsSendersSpacing`, a 1.05 point gap; `aMailThatCappingDoesntFitIsZoomed`, two mails whose caps the iPhone undoes and the Mac keeps.
+
+Nothing leaves the simulator in this change. Of the 42 tests that run the same code, only the logic, 0.8 s, runs no WebKit and could leave. The other 23, 52.7 s, would have left had Kyle accepted macOS's WebKit as a stand-in for the iPhone's; by PILLAR-D160 B they stay. When `MailWeb` becomes a module (PILLAR-272), decision 0126's "each module's tests run on the Mac" doesn't cover its resize, viewport and sender-layout tests: those still need iOS.
+
+### 6.3 Every suite in the hosted bundle
+
+From main's job 162124296730. The times are each suite's own "passed after"; `DomainIconsInTheAppTests` prints none, so its time is the sum of its tests. "Now" means the code a suite tests builds for macOS today, in a module or as `PillarMacMailTests` builds the mail web view. "After a move" names the module decision 0126 puts the code in. "Stay" gives the reason.
+
+| Suite | Time (s) | Verdict | Why |
+|---|---|---|---|
+| `MailWebPageTests` | 155.1 | 0.8 now, 154.3 stay | 6.2. 52.7 s of the stay is the loading, process-end and fixed-height tests, by PILLAR-D160 B |
+| `MailModelTests` | 40.7 | Stay | It drives `MailModel`, a module's, through the iPhone's inbox and thread views, and renders each odd mail in the iPhone's web view (`everyOddMailRendersInTheWebView`, 16.9 s). The model's own tests are in `MailFeatureTests` |
+| `AvatarSourcesTests` | 25.9 | Stay | The iPhone's inbox rows and thread header in a window. The avatars' logic is tested in `PillarAvatarsTests` |
+| `MailScreenshotTests` | 23.2 | Stay | Bug report screenshots of the iPhone's views. Bug reporting is the iPhone's (0126) |
+| `MailImagesTests` | 22.9 | Stay | `MailImages.swift` builds for macOS, but its tests render in WebKit, with the same window host as `MailWebPageTests`: they would rest on macOS's WebKit standing in for the iPhone's, which PILLAR-D160 B declined. Not run on the Mac |
+| `RecipientAvatarTests` | 14.2 | Stay | The iPhone's compose rows and `UITextView` |
+| `ComposeViewTests` | 13.9 | Stay | The iPhone's compose view |
+| `ContactPhotosTests` | 13.0 | Stay | The iPhone's inbox and thread views |
+| `AvatarScrollTests` | 7.6 | Stay | Scrolling the iPhone's inbox, a `UICollectionView` |
+| `ThreadAvatarTests` | 6.3 | Stay | The iPhone's thread view, drawn |
+| `AvatarAccessibilityTests` | 5.0 | Stay | The iPhone's views' accessibility |
+| `InboxRowAvatarTests` | 3.8 | Stay | The iPhone's inbox row, `UIFont` and `UITraitCollection` |
+| `AvatarColoursTests` | 2.4 | After a move: `PillarUI` (PILLAR-268) | The theme's colours, read as `UIColor`: a per-platform read on the Mac |
+| `ComposeModelTests` | 2.0 | After a move: `ComposeFeature` (PILLAR-266) | The model moves. Its `UITextView` keys stay with the iPhone's view |
+| `DomainIconsInTheAppTests` | 1.9 | Stay | The live app's wiring, `AppEnvironment` |
+| `ContactsSuggestionTests` | 1.9 | After a move: `ComposeFeature` | `ComposeModel` |
+| `ComposeOpenerTests` | 1.7 | Stay | The iPhone's root view and its compose sheet |
+| `SilentPushHandlerTests` | 1.4 | Stay | Push is the iPhone's (0126) |
+| `RootViewTests` | 0.9 | Stay | The iPhone's root views |
+| `ComposeAttachmentTests` | 0.8 | Stay | Renders the iPhone's compose view |
+| `RecipientChipTests` | 0.6 | Stay | The iPhone's chip field |
+| `RecipientSuggestionModelTests` | 0.5 | After a move: `ComposeFeature` | The suggestion model |
+| `SignInWiringTests` | 0.2 | Stay | The app's wiring |
+| `SyncFailureTests` | 0.1 | Stay | Renders the iPhone's inbox |
+| `MailtoLinkTests` | 0.1 | After a move: `ComposeFeature` | `MailtoLink`, `ComposeModel` |
+| `PushRegistrationTests` | 0.1 | Stay | Push is the iPhone's |
+| `UITestScenariosTests` | 0.1 | Stay | The iPhone's UI test scenarios |
+| `BugReportingTests` | 0.0 | Stay | Bug reporting is the iPhone's |
+| `InboxSwipeTests` | 0.0 | Stay | `UITouch` and `UIScrollView` |
+| `MessageTextTests` | 0.0 | Now | `LinkedText.swift` imports only Foundation and `PillarSync` |
+| `ReportDiagnosticsTests` | 0.0 | Stay | Bug reporting is the iPhone's |
+| `BrandAssetsTests` | 0.0 | Stay | The iPhone's asset catalogue and launch screen |
+| `ReplyRulesTests` | 0.0 | After a move: `ComposeFeature` | `ReplyRules` |
+| `MailWidthTests`, `MailHTMLTests`, `MailNavigationTests`, `MailHeightTests` | 0.0 | Now | They run on the Mac in `PillarMacMailTests` (6.2, logic) |
+| `AppEnvironmentTests` | 0.0 | Stay | The app's wiring |
+| `RemoteImagesTests` | 0.0 | Now | `RemoteImages.swift` builds for macOS |
+| `SplashGateTests`, `LetterDropTests` | 0.0 | After a move: `PillarUI` | The brand |
+| `DraftPlaceTests` | 0.0 | After a move: `ComposeFeature` | Where a draft lives |
+| `InfoPlistTests` | 0.0 | Stay | The iPhone's Info.plist |
+
+Summed, with the times rounded as shown:
+
+- Can leave now: about 1 s (0.9 s): `MailWebPageTests`' logic, 0.8 s, and the suites under 0.1 s.
+- After a move: 7.0 s.
+- Must stay: about 342 s. That is about 267 s of the iPhone's own views, WebKit layout and iPhone-only features, and 75.6 s that runs the same code on macOS's WebKit, kept by PILLAR-D160 B: `MailWebPageTests`' loading, process-end and fixed-height tests, 52.7 s, and `MailImagesTests`, 22.9 s.
+
+The phase is 456 s: the 105 s before the first test and the bundle's 350 s. If every "can leave" suite left, 0.9 s now and 7.0 s after the moves, it would take 456 - 7.9 = about 448 s. Had Kyle accepted macOS's WebKit, the 75.6 s would have left too: 448 - 75.6 = about 372 s. The simulator's boot, 39 s here and 61 s in 0153's runs, stays in both. `test-mac` would take on what moved, at about the Mac's times in 6.2.

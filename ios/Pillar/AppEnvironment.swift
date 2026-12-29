@@ -137,7 +137,7 @@ enum AppEnvironment {
                         draftURL: folder?.appending(path: "Draft.json"), snoozeService: snoozeService,
                         contacts: FakeContacts(arguments: arguments),
                         iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)),
-                        logoRecords: FakeCompanyLogos(), isOnline: { true })
+                        logoRecords: FakeCompanyLogos(arguments: arguments), isOnline: { true })
         }
         #endif
         let snoozeService = try? AppConfig.load(from: info).get()

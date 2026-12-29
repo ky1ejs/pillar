@@ -1,6 +1,7 @@
 import Foundation
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
 import Testing
 @testable import Pillar

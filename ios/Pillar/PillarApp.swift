@@ -5,6 +5,7 @@ import PillarAuthLive
 #if DEBUG
 import PillarSync
 #endif
+import PillarUI
 import SwiftUI
 
 @main
@@ -118,6 +119,8 @@ struct PillarApp: App {
                 // A new sign-in (a UI test's scenario switch) starts the views afresh, and runs its start().
                 .id(session.generation)
                 .environment(\.pillarAnimates, animatesUI)
+                // Once, at the root: every sheet over the views inherits it. `RootView` stops the app if it is missing.
+                .installsMailRedaction()
                 #if DEBUG
                 // Applies to the window, so sheets over the root draw dark too.
                 .preferredColorScheme(Self.forcesDark ? .dark : nil)

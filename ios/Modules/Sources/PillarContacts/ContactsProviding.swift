@@ -170,7 +170,8 @@ public final class FakeContacts: ContactsProviding {
     }
 
     /// Maya Chen is also in the fake Gmail's `recipients` mail, so an address in both shows once. Bruno Quill and Ada
-    /// Fernsby write its lunch thread, he with a photo and she with none.
+    /// Fernsby write its lunch thread, he with a photo and she with none. Rosa Penhale writes from a company with a logo, in
+    /// its `companies` mail.
     public static let people = [
         Person(name: "Maya Chen", addresses: ["maya@example.com"], photo: "contact-photo-maya"),
         Person(name: "Maya Okafor", addresses: ["maya.okafor@example.com"]),
@@ -178,6 +179,7 @@ public final class FakeContacts: ContactsProviding {
         Person(name: "Theo Brandt", addresses: ["theo@example.com"]),
         Person(name: "Ada Fernsby", addresses: ["ada@example.com"]),
         Person(name: "Bruno Quill", addresses: ["Bruno@Example.com"], photo: "contact-photo-bruno"),
+        Person(name: "Rosa Penhale", addresses: ["rosa@tidewell.example"], photo: "contact-photo-maya"),
     ]
 
     private struct State {

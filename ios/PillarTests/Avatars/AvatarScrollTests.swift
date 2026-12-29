@@ -14,10 +14,10 @@ import UIKit
 @MainActor
 @Suite(.timeLimit(.minutes(2)))
 struct AvatarScrollTests {
-    /// 500 threads, each from another person, at 25 companies whose icons an earlier launch left on disk. Scrolling from
-    /// the first to the last looks their photos up, looks their icons up in the store and on disk, never on the main
-    /// thread, and asks no company's site. `NewestFirstReadsTests` has that `LiveContacts` reads photos on a queue of
-    /// their own.
+    /// 500 threads, each from another person, at 25 companies whose pictures an earlier launch left on disk: logos for the 100
+    /// threads of five of them, and icons for the rest. Scrolling from the first to the last looks their photos up, looks
+    /// their pictures up in the store and on disk, never on the main thread, and asks no company's site or record.
+    /// `NewestFirstReadsTests` has that `LiveContacts` reads photos on a queue of their own.
     @Test func scrollingALongInboxLooksNothingUpOnTheMainThread() async throws {
         let store = try MailStore.inMemory()
         let folder = FileManager.default.temporaryDirectory.appending(path: "AvatarScroll-\(UUID().uuidString)")
@@ -32,9 +32,10 @@ struct AvatarScrollTests {
                     from: EmailAddress(name: "Person \(number)", address: Self.address(number))),
                 dmarcVerdict: .pass)
         }, historyID: "100"))
-        let sites = RecordingSites { _ in .image(TestIcon.png(64, 64)) }
+        let sites = RecordingSites { .image($0.path().hasSuffix(".svg") ? TestLogo.square : TestIcon.png(64, 64)) }
+        let records = FiveLogos()
         func icons() -> DomainIcons {
-            DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites),
+            DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: records,
                         folder: folder, isOnline: { true })
         }
         let earlier = icons()
@@ -46,16 +47,19 @@ struct AvatarScrollTests {
         }
         // scripts/test-ios prints this, but not a failed check's message, so CI's log shows how many icons came and when.
         Attachment.record(
-            "\(try store.picturesFound()) of 25 icons, from \(sites.requests.count) requests, in \(ContinuousClock.now - start)",
+            "\(try store.picturesFound()) of 25 pictures, from \(sites.requests.count) requests, in \(ContinuousClock.now - start)",
             named: "avatar-scroll-icons.txt")
         try #require(try store.picturesFound() == 25)
-        #expect(sites.requests.count == 25)
+        #expect(sites.requests.count == 25 && records.lookups.all.count == 25)
+        #expect(sites.urls.count { $0.hasSuffix(".svg") } == 5)
 
         // The store runs a synchronous read on its caller's thread, so the trace sees which one asked.
-        let storeLookups = Lookups()
+        let logoLookups = Lookups(), iconLookups = Lookups()
         try await store.reader.read { db in
             db.trace { event in
-                if "\(event)".contains("SELECT iconHost FROM") { storeLookups.record("") }
+                let sql = "\(event)"
+                if sql.contains("SELECT hasLogo FROM") { logoLookups.record("") }
+                if sql.contains("SELECT iconHost FROM") || sql.contains("SELECT result FROM iconHost") { iconLookups.record("") }
             }
         }
         let contacts = WatchedContacts()
@@ -80,13 +84,16 @@ struct AvatarScrollTests {
 
         #expect(contacts.lookups.all.contains(Self.address(499)), "The scroll never reached the last thread")
         #expect(contacts.lookups.all.count > 250, "Only \(contacts.lookups.all.count) photos were looked up")
-        #expect(storeLookups.all.count >= 25, "Only \(storeLookups.all.count) icons were looked up")
-        #expect(storeLookups.onMain == 0, "The store was read for an icon on the main thread")
+        #expect(logoLookups.all.count >= 25, "Only \(logoLookups.all.count) logos were looked up")
+        #expect(iconLookups.all.count >= 20, "Only \(iconLookups.all.count) icons were looked up")
+        #expect(logoLookups.onMain == 0 && iconLookups.onMain == 0, "The store was read for a picture on the main thread")
         let cache = Mirror(reflecting: try #require(mail.domainIcons)).descendant("cache") as? RemoteImageCache
         let files = try await #require(cache).fileReads
-        #expect(files.all >= 25, "Only \(files.all) icon files were read")
-        #expect(files.onMain == 0, "An icon file was read on the main thread")
+        #expect(files.all >= 25, "Only \(files.all) picture files were read")
+        #expect(files.onMain == 0, "A picture file was read on the main thread")
         #expect(sites.requests.count == 25, "The scroll asked a site")
+        #expect(records.lookups.all.count == 25, "The scroll looked a record up")
+        #expect(records.lookups.onMain == 0, "A record was looked up on the main thread")
     }
 
     /// A sync brought mail from 30 companies, and then 30 more came with nothing to say so. Scrolling past all of it and
@@ -169,6 +176,17 @@ private final class Lookups: Sendable {
             $0.all.append(what)
             if isMain { $0.onMain += 1 }
         }
+    }
+}
+
+/// The records of the scroll's companies, of which the first five publish a logo.
+private final class FiveLogos: CompanyLogoRecords {
+    let lookups = Lookups()
+
+    func logoURL(for mainDomain: String) async throws -> URL? {
+        lookups.record(mainDomain)
+        return (0..<5).contains { mainDomain == "company\($0).example" }
+            ? URL(string: "https://files.example.com/\(mainDomain).svg") : nil
     }
 }
 

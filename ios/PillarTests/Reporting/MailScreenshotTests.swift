@@ -6,6 +6,7 @@ import PillarAvatars
 import PillarContacts
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
 import Testing
 import UIKit
@@ -41,7 +42,8 @@ struct MailScreenshotTests {
     enum AvatarScreen: CaseIterable { case inbox, search, thread }
 
     /// The avatars are mail too (decisions 0098, 0106 and 0108): on each screen that has them, initials, a contact's
-    /// photo and a company's icon all show while a sheet covers the mail, and none does in the shot.
+    /// photo and a company's icon all show while a sheet covers the mail, and none does in the shot. The lists also have a
+    /// logo a company publishes (decision 0135) and a JPEG another's home page names (decision 0161), in the icon's colour.
     @Test(arguments: AvatarScreen.allCases)
     func everyAvatarIsBlack(place: AvatarScreen) async throws {
         let store = try Fixture.store()
@@ -51,15 +53,32 @@ struct MailScreenshotTests {
         (news.dmarcVerdict, reply.dmarcVerdict) = (.pass, .pass)
         // With the lunch thread's Bruno and the shop's icon, Ada's initials make the third in a search for lunch.
         let menu = Fixture.message("m-menu", thread: "t-menu", minutes: 70, from: Fixture.ada, subject: "Lunch menu")
-        try store.apply(SyncBatch(messages: [news, reply, menu]))
+        var kettle = Fixture.message(
+            "m-kettle", thread: "t-kettle", minutes: 80, from: EmailAddress(address: "news@kettles.example"), subject: "Lunch kettle")
+        var book = Fixture.message(
+            "m-book", thread: "t-book", minutes: 90, from: EmailAddress(address: "news@books.example"), subject: "Lunch reading")
+        (kettle.dmarcVerdict, book.dmarcVerdict) = (.pass, .pass)
+        try store.apply(SyncBatch(messages: [news, reply, menu, kettle, book]))
         let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotIcon-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
+        let logo = TestLogo.file("<rect width='100' height='100' fill='#ff00ff'/>")
+        let jpeg = try TestIcon.file(.jpeg, side: 180)
+        let sites = RecordingSites { url in
+            switch url.absoluteString {
+            case "https://example.com/apple-touch-icon.png": .image(TestIcon.png(180, 180))
+            case "https://files.example.com/logo.svg": .image(logo)
+            case "https://books.example/": .page("<link rel=icon href=/named.jpg>")
+            case "https://books.example/named.jpg": .image(jpeg)
+            default: .missing
+            }
+        }
         let mail = MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
             drafts: .temporary(), contacts: FakeContacts(access: .allowed), domainIcons: DomainIcons(
-                store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true }))
-        mail.domainIcons?.opened(try store.recordOpenedDomains(messageIDs: ["m-sale"], at: .now) { _ in false })
+                store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: KettlesLogo(), folder: folder,
+                isOnline: { true }))
+        mail.domainIcons?.opened(
+            try store.recordOpenedDomains(messageIDs: ["m-sale", "m-kettle", "m-book"], at: .now) { _ in false })
 
         let cover = Cover()
         cover.isCovered = true
@@ -73,16 +92,21 @@ struct MailScreenshotTests {
             mail.search.setEditing(true)
             mail.search.text = "lunch"
         }
-        // Each at least half of one 40-point circle, at one pixel a point.
+        // At least half of a 40-point circle of each, and in the lists more than two whole ones in the icon's colour, so all
+        // three companies' pictures.
+        func hasAll(_ capture: Capture) -> Bool {
+            let circle = 1_257 * pow(Double(capture.width) / screen.window.bounds.width, 2)
+            return Double(min(capture.avatarPixels, capture.photoPixels)) > circle / 2
+                && Double(capture.iconPixels) > circle * (place == .thread ? 0.5 : 2.2)
+        }
         let covered = try await screen.capture(until: {
-            $0.avatarPixels > 600 && $0.photoPixels > 600 && $0.iconPixels > 600
-                && (place != .search || mail.search.phase == .results)
+            hasAll($0) && (place != .search || mail.search.phase == .results)
         })
         Attachment.record(covered.data, named: "\(place)-avatars-unmarked-capture.png")
         #expect(place != .search || mail.search.phase == .results, "The search found nothing")
         #expect(
-            covered.avatarPixels > 600 && covered.photoPixels > 600 && covered.iconPixels > 600, """
-                Not all three show without the marks, so this can't tell them black: initials \(covered.avatarPixels), \
+            hasAll(covered), """
+                Not all of them show without the marks, so this can't tell them black: initials \(covered.avatarPixels), \
                 photo \(covered.photoPixels), icon \(covered.iconPixels) px
                 """)
 
@@ -95,51 +119,10 @@ struct MailScreenshotTests {
             "In the shot: initials \(shown.avatarPixels), photo \(shown.photoPixels), icon \(shown.iconPixels) px")
     }
 
-    /// So is the logo a company publishes (decision 0135), here in the color of `TestIcon`, and the icon its home page names
-    /// (decision 0161).
-    @Test(arguments: [true, false])
-    func aCompanysLogoOrTheIconItsPageNamesIsBlack(isLogo: Bool) async throws {
-        let logo = TestLogo.file("<rect width='100' height='100' fill='#ff00ff'/>")
-        let sites = RecordingSites { url in
-            switch url.path() {
-            case "/logo.svg" where isLogo: .image(logo)
-            case "/": .page("<link rel=icon href=/named.png>")
-            case "/named.png": .image(TestIcon.png(180, 180))
-            default: .missing
-            }
+    private struct KettlesLogo: CompanyLogoRecords {
+        func logoURL(for mainDomain: String) async throws -> URL? {
+            mainDomain == "kettles.example" ? URL(string: "https://files.example.com/logo.svg") : nil
         }
-        let store = try Fixture.store()
-        let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotLogo-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try store.apply(SyncBatch(messages: [Message(
-            id: "m5", threadID: "t-shop", internalDate: Date(timeIntervalSince1970: 1_797_009_000),
-            labelIDs: [Label.inboxID], snippet: "Sale",
-            headers: MessageHeaders(subject: "Sale", from: EmailAddress(address: "news@shop.example.com")),
-            dmarcVerdict: .pass)]))
-        let mail = MailModel(
-            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
-            drafts: .temporary(), domainIcons: DomainIcons(
-                store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: isLogo ? LogoRecords() : nil, folder: folder,
-                isOnline: { true }))
-        mail.domainIcons?.opened(try store.recordOpenedDomains(messageIDs: ["m5"], at: .now) { _ in false })
-        let cover = Cover()
-        let screen = try Screen(InboxHost(mail: mail, cover: cover))
-        defer { screen.close() }
-        cover.isCovered = true
-        // At least half of a 40-point circle, at one pixel a point.
-        let covered = try await screen.capture(until: { $0.iconPixels > 600 })
-        #expect(covered.iconPixels > 600, "The picture doesn't show without the marks, so this can't tell it black")
-
-        cover.isCovered = false
-        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
-        Attachment.record(shown.data, named: "inbox-company-\(isLogo ? "logo" : "named-icon")-capture.png")
-        #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
-        #expect(shown.iconPixels == 0, "The picture shows in the shot")
-        #expect(sites.urls.last == "https://example.com/\(isLogo ? "logo.svg" : "named.png")")
-    }
-
-    private struct LogoRecords: CompanyLogoRecords {
-        func logoURL(for mainDomain: String) async throws -> URL? { URL(string: "https://\(mainDomain)/logo.svg") }
     }
 
     /// A real sheet with `onSheetCovering` alone: the marks come off once it is up, and are back as it starts to go.
@@ -414,7 +397,7 @@ private final class Screen {
     init(_ view: some View) throws {
         scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: view)
+        window.rootViewController = UIHostingController(rootView: view.installsMailRedaction())
         window.isHidden = false
     }
 
@@ -443,6 +426,8 @@ private final class Screen {
 private struct Capture {
     private let blackRunByRow: [Double]
     let data: Data
+    /// In pixels.
+    let width: Int
     /// The longest run of black pixels along one row, as a share of the width.
     let longestBlackRun: Double
     /// The share of rows that are at least half black.
@@ -476,6 +461,7 @@ private struct Capture {
         self.data = data
         let image = try #require(UIImage(data: data)?.cgImage)
         let width = image.width, height = image.height
+        self.width = width
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let context = try #require(CGContext(
             data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,

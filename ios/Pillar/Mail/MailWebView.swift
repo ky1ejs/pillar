@@ -2,8 +2,14 @@ import CryptoKit
 import PillarStore
 import PillarSync
 import SwiftUI
-import UIKit
 import WebKit
+// Only the iPhone app builds this file. A macOS test target, PillarMacMailTests, builds it too, to run MailWebPageTests
+// without a simulator (PILLAR-379): what differs is in `#if os(macOS)`, and the iPhone's code is unchanged.
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// A message's HTML as the web view loads it, and the locks on what it may load (decisions 0054, 0063 and 0069).
 ///
@@ -140,8 +146,15 @@ enum MailHTML {
 
     /// The app's tint (`AccentColor`) as CSS, in its light appearance: a mail's page is always light.
     static let linkColor: String = {
+        #if os(macOS)
+        var tint = NSColor.systemBlue
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            tint = (NSColor(named: "AccentColor") ?? .systemBlue).usingColorSpace(.sRGB) ?? .systemBlue
+        }
+        #else
         let tint = (UIColor(named: "AccentColor") ?? .systemBlue)
             .resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        #endif
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         tint.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         let byte = { (value: CGFloat) in Int((min(max(value, 0), 1) * 255).rounded()) }
@@ -506,7 +519,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// never load, or nil for the list the app ships (`TrackerHosts.txt`). `fetcher`: how approved remote images
     /// are fetched, or nil for the app's own (`RemoteImageFetcher`). `fetchSlots`: the places fetches wait for, or
     /// nil for the app's one set, which every page shares.
-    init(open: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0) }, images: MailImages? = nil,
+    init(open: @escaping @MainActor (URL) -> Void = MailWebPage.openInBrowser, images: MailImages? = nil,
          trackers: TrackerHosts? = nil, fetcher: (any RemoteImageFetching)? = nil,
          fetchSlots: RemoteImageFetchSlots? = nil, remoteImageCache: RemoteImageCache? = nil,
          now: @escaping () -> ContinuousClock.Instant = { .now }) {
@@ -524,7 +537,9 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.mediaTypesRequiringUserActionForPlayback = .all
+        #if !os(macOS)
         configuration.dataDetectorTypes = []
+        #endif
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 1), configuration: configuration)
         super.init()
         webView.navigationDelegate = self
@@ -533,6 +548,13 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             WeakScriptMessageHandler(self), contentWorld: .defaultClient, name: MailHeight.parsedMessage)
         configuration.userContentController.addScriptMessageHandler(
             RemoteImageCheck(self), contentWorld: .defaultClient, name: RemoteImages.messageName)
+        #if os(macOS)
+        // Not the iPhone's code: macOS's web view has no scroll view to stop or watch. Its page is light, as on the
+        // iPhone, and a new frame stands in for a new content size, so it is measured again at a new width.
+        webView.appearance = NSAppearance(named: .aqua)
+        webView.underPageBackgroundColor = .white
+        frameObservation = FrameObservation(of: webView) { [weak self] in self?.contentChanged() }
+        #else
         // The thread's scroll view scrolls; the mail is as tall as its content and never scrolls inside.
         webView.scrollView.isScrollEnabled = false
         webView.scrollView.bounces = false
@@ -546,7 +568,16 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         sizeObservation = webView.scrollView.observe(\.contentSize) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.contentChanged() }
         }
+        #endif
     }
+
+    #if os(macOS)
+    private var frameObservation: FrameObservation?
+
+    static func openInBrowser(_ url: URL) { NSWorkspace.shared.open(url) }
+    #else
+    static func openInBrowser(_ url: URL) { UIApplication.shared.open(url) }
+    #endif
 
     /// Loads `html` with the https images the check approves and nothing else remote, and returns once the page
     /// has loaded, approved images and all. Throws, loading nothing, if the tracker list can't be read or the
@@ -845,6 +876,30 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+#if os(macOS)
+/// Watches a view's frame for its page, and stops watching when the page lets it go, as the iPhone's
+/// `NSKeyValueObservation` does. Notification center keeps a block's registration until it is removed, so dropping
+/// the token alone would leave one behind for each page.
+private final class FrameObservation {
+    private let token: any NSObjectProtocol
+
+    @MainActor
+    init(of view: NSView, onChange: @escaping @MainActor @Sendable () -> Void) {
+        view.postsFrameChangedNotifications = true
+        token = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: view, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { onChange() }
+        }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(token)
+    }
+}
+#endif
+
+#if !os(macOS)
 /// A message's HTML body in the thread: a web view with scripts off, https images that aren't likely tracking
 /// pixels loaded through the app, and all other remote content blocked, as tall as the mail. Shows the mail as plain text instead if the web view
 /// can't be made safe, or has stopped loading the mail after its content process ended too often.
@@ -992,3 +1047,4 @@ private struct MailWebRepresentable: UIViewRepresentable {
                                     generation: coordinator.generation)
     }
 }
+#endif

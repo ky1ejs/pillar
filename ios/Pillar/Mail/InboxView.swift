@@ -3,6 +3,7 @@ import MailFeature
 import PillarAvatars
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass

@@ -235,35 +235,47 @@ extension MailModelTests {
         #expect(try store.messagesWithoutVerdict(inThread: "t-news").isEmpty)
     }
 
-    /// Contacts denied, no icon kept and every site out of reach, then Gmail too, on the same store: initials in the first
-    /// frame of the inbox and of a thread, and still once the lookups have failed, with no error but the inbox's own note
-    /// once Gmail can't be reached. Built as the fake-data mode builds its mail.
+    /// Contacts denied, no picture kept and every site and logo record out of reach, then Gmail too, on the same store:
+    /// initials in the first frame of the inbox and of a thread, and still once the lookups have failed, with no error but
+    /// the inbox's own note once Gmail can't be reached. No failure is kept as an answer. Built as the fake-data mode builds
+    /// its mail.
     @Test func withNoContactsAndNoNetworkEveryAvatarShowsInitials() async throws {
         defer { FakeGmailServer.serve(.offline) }
         let folder = FileManager.default.temporaryDirectory.appending(path: "NoNetwork-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let arguments = ["--pillar-fake-contacts=denied", "--pillar-fake-icons=unreachable"]
-        for mode in [FakeGmailServer.Mode.avatars, .offline] {
+        let earlier = FakeDomainIconTransport.requests.count
+        for mode in [FakeGmailServer.Mode.companies, .offline] {
             let mail = AppEnvironment.mail(
                 storeURL: folder.appending(path: "Mail.sqlite"), client: fakeClient(mode), accountID: { "account" },
                 attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
                 contacts: FakeContacts(arguments: arguments),
-                iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)), isOnline: { true })
+                iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)),
+                logoRecords: FakeCompanyLogos(arguments: arguments), isOnline: { true })
             // So that the inbox's own lookups fail too.
             mail.domainIcons?.isActive = true
             await mail.refresh()
-            #expect((mail.syncNote == nil) == (mode == .avatars), "\(mode): \(mail.syncNote ?? "no note")")
-            #expect(mail.threads.count == 9)
+            #expect((mail.syncNote == nil) == (mode == .companies), "\(mode): \(mail.syncNote ?? "no note")")
+            #expect(mail.threads.count == 8)
             try await expectInitials(mail.threads.map(\.avatarSender), in: InboxView(mail: mail), mail, "\(mode)-inbox")
-            // Two companies, then two contacts, one of them with a photo.
-            for id in ["t-fernway", "t-news", "t-lunch"] {
+            // Three companies, and a contact with a photo at the first.
+            for id in ["t-logo", "t-icon", "t-page", "t-contact"] {
                 let thread = mail.thread(for: ThreadRoute(threadID: id))
                 try await expectInitials(
                     thread.messages.map(\.message.headers.from), in: ThreadView(model: thread), mail, "\(mode)-\(id)")
             }
-            #expect(FakeDomainIconTransport.requests.contains { $0.hasPrefix("https://example.com/") }, "No site was tried")
+            #expect(FakeDomainIconTransport.requests.count > earlier, "No site was tried")
             #expect(try mail.store.picturesFound() == 0)
+            let answers = try await mail.store.reader.read { db in
+                try Int.fetchOne(db, sql: """
+                    SELECT (SELECT count(*) FROM companyLogo WHERE hasLogo IS NOT NULL)
+                        + (SELECT count(*) FROM iconHost WHERE result IS NOT NULL)
+                        + (SELECT count(*) FROM homePage WHERE result IS NOT NULL)
+                        + (SELECT count(*) FROM openedDomain WHERE iconResult IS NOT NULL)
+                    """)
+            }
+            #expect(answers == 0, "A failure was kept as an answer")
         }
     }
 

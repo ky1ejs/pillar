@@ -1,12 +1,15 @@
 #if DEBUG
 import Foundation
 
-/// The icons the fake-data mode's sites serve, by host: drawn pictures, 180 pixels a side, each PNG file as base64, which
+/// The icons the fake-data mode's sites serve, by host: drawn pictures, 180 pixels a side, each file as base64, which
 /// decodes to the bytes a site would send. They are here and not files of their own because a package can't leave a file
 /// out of the Release app, and Xcode can rewrite a PNG resource in a form no site serves (decisions 0106 and 0150).
+/// All are PNGs but the last, a JPEG that only a home page names (decision 0161).
 enum FakeDomainIcons {
-    static let files = ["fernway.example": fernway, "gazette.example.com": gazette]
-        .compactMapValues { Data(base64Encoded: $0) }
+    static let files = [
+        "fernway.example": fernway, "gazette.example.com": gazette, "brackenbury.example": brackenbury,
+        "images.quillfeather.example": quillfeather,
+    ].compactMapValues { Data(base64Encoded: $0) }
 
     private static let fernway = """
         iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAFk0lEQVR42u2dsYqUVxSAz2P4BOnTWSQ+gJBiwUgaG8OaImi3plmwEbJilQRCIB\
@@ -46,6 +49,60 @@ enum FakeDomainIcons {
         ByBAkxESBHQiIRBMgRJMREgBwJiUQQIEeQEBMBciQkEkGAHEFCTATIkZBIBAFyBAkxESBHQiIRBMgRJMREgBwJiUQQIEeQEBMBciQkEkGAHEFC\
         TATIkZBIBAFyBAkxESBHQiIRBMgRJMREgBwJiUQQIEeQEBMBciQkEkGAHEFCTATIkZBIBAFyBAkxESBHQiIRBMgRJMREgBwJiUQQIEeQEBMBci\
         QkEkGAHEFCTATIkZBIBAFyBAkxESBHQiIRBMgRJMREgBwJiUQQIEeQEBMBciQkEkGAHEFCTAR+A/BWHTj3QCPbAAAAAElFTkSuQmCC
+        """
+
+    private static let brackenbury = """
+        iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAA\
+        ABAAEAAKACAAQAAAABAAAAtKADAAQAAAABAAAAtAAAAABW1ZZ5AAAEKElEQVR4Ae3csU0dUBBEUWO5IHdAFy6C0AFFEDh0TOxqXJLlnJWWYBC7ewj/Ww3M\
+        nasf8vD0+PrFDwJvEfj61oc+Q+A/AXLwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoC\
+        RAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3Jw\
+        oCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNB3JwoCRAjhKNh2+fDcHLn++f7U/6sL/n+cffD/tdnV/km6ND6egNOY4O36lNjg6lozfkODp8pzY5OpSO3pDj6P\
+        Cd2uToUDp6Q46jw3dqk6ND6egNOY4O36lNjg6lozfkODp8pzY5OpSO3pDj6PCd2uToUDp6Q46jw3dqk6ND6egNOY4O36lNjg6lozfkODp8pzY5OpSO3pDj\
+        6PCd2uToUDp6Q46jw3dqk6ND6egNOY4O36lNjg6lozfkODp8pzY5OpSO3pDj6PCd2uToUDp6Q46jw3dqk6ND6egNOY4O36lNjg6lozfkODp8pzY5OpSO3p\
+        Dj6PCd2uToUDp68+n+D+nH/C/O56df7xr85ffPd93vOPbNsWPHSAtyRLDuCCXHjh0jLcgRwbojlBw7doy0IEcE645QcuzYMdKCHBGsO0LJsWPHSAtyRLDu\
+        CCXHjh0jLcgRwbojlBw7doy0IEcE645QcuzYMdKCHBGsO0LJsWPHSAtyRLDuCCXHjh0jLcgRwbojlBw7doy0IEcE645QcuzYMdKCHBGsO0LJsWPHSAtyRL\
+        DuCCXHjh0jLcgRwbojlBw7doy0IEcE645QcuzYMdKCHBGsO0LJsWPHSAtyRLDuCCXHjh0jLcgRwbojlBw7doy0IEcE645QcuzYMdKCHBGsO0LJsWPHSAty\
+        RLDuCCXHjh0jLcgRwbojlBw7doy0IEcE645QcuzYMdKCHBGsO0LJsWPHSAtyRLDuCCXHjh0jLcgRwbojlBw7doy0IEcE645QcuzYMdLi4enxNRIsdD4B3x\
+        zzN4w1IEcM7fxgcszfMNaAHDG084PJMX/DWANyxNDODybH/A1jDcgRQzs/mBzzN4w1IEcM7fxgcszfMNaAHDG084PJMX/DWANyxNDODybH/A1jDcgRQzs/\
+        mBzzN4w1IEcM7fxgcszfMNaAHDG084PJMX/DWANyxNDODybH/A1jDcgRQzs/mBzzN4w1IEcM7fxgcszfMNaAHDG084PJMX/DWANyxNDODybH/A1jDcgRQz\
+        s/mBzzN4w1IEcM7fxgcszfMNaAHDG084PJMX/DWANyxNDODybH/A1jDf4BdpILmYWHcn8AAAAASUVORK5CYII=
+        """
+
+    private static let quillfeather = """
+        /9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAtKADAAQAAA\
+        ABAAAAtAAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAtAC0AwEiAAIRAQMRAf/E\
+        AB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNico\
+        IJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrC\
+        w8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAA\
+        ECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2\
+        d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAw\
+        ICAwQDAwMEBQQEBAQFBwUFBQUFBwgHBwcHBwcICAgICAgICAoKCgoKCgsLCwsLDQ0NDQ0NDQ0NDf/bAEMBAgICAwMDBgMDBg0JBwkNDQ0NDQ0NDQ0NDQ0N\
+        DQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDf/dAAQADP/aAAwDAQACEQMRAD8Ax6KKKD+zAooooAKKKKACiiigAooooAKKKKACiiigAo\
+        oooAKKKKACiiigAooooAKKKKAP/9DHooooP7MCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooA//0ceiiig/swKKKKACiiig\
+        AooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigD//Sx6KKKD+zAooooAKKK/Xf/hl/4Gf9Cz/5P33/AMkVz18TGjbm6nzuf8TYXKPZ/WYyfP\
+        e3Kk9rb3a7n5EUV+u//DL/AMDP+hZ/8n77/wCSKP8Ahl/4Gf8AQs/+T99/8kVz/wBp0uz/AK+Z89/xEzK/+fc/uj/8kfkRRX67/wDDL/wM/wChZ/8AJ++/\
+        +SKP+GX/AIGf9Cz/AOT99/8AJFH9p0uz/r5h/wARMyv/AJ9z+6P/AMkfjvq2rafoeny6pqkvkWsG3zJNrPjewUcKCxyxA4Fc5pPxC8H65qEWl6XqHn3U+7\
+        y4/JmTOxSx5ZAowoJ5NfoR+2h8B/hR4M/Zp8Y+JfDWh/Y9Ss/7L8mf7XdS7PN1K1jb5ZJnQ5RyOQcZyOa/Lr9i/wAL6F4z/aW8HeGvEtt9s028/tTzoPMe\
+        Lf5Wm3Ui/NGyOMOgPBGcYPFdVLEQqUnVWyLjx1SrReIoQfs473Xvaau1pW22v1PcaK/Xf/hl/wCBn/Qs/wDk/ff/ACRR/wAMv/Az/oWf/J++/wDkiuX+06\
+        XZ/wBfMj/iJmV/8+5/dH/5I/Iiiv13/wCGX/gZ/wBCz/5P33/yRR/wy/8AAz/oWf8Ayfvv/kij+06XZ/18w/4iZlf/AD7n90f/AJI/Iiiv13/4Zf8AgZ/0\
+        LP8A5P33/wAkV8iftVfC/wAC/Df/AIRf/hC9M/s7+0f7Q+0/6RPP5nkfZ/L/ANdJJjb5jfdxnPOcDGlLHU6k1CKZ6GU8c4DMMVDB0YTUpXtdK2ib6Sfbsf\
+        IdFFFdh9mFFFFABRRRQB//08eiiig/swKKKKACv30r8C6/fSvJzT7Pz/Q/JfFL/mF/7f8A/bAoooryT8lCiiigD49/b5/5NM8df9wj/wBOtnX49/sDf8nZ\
+        +Bf+4v8A+mq8r9hP2+f+TTPHX/cI/wDTrZ1+Pf7A3/J2fgX/ALi//pqvK9rBf7pU+f5H1WVf8i2t/wBvf+ko/pGooorxT5UKKKKACvgX9uL/AJkr/uK/+2\
+        lffVfAv7cX/Mlf9xX/ANtK68D/AB4/P8j63gX/AJHlD/t7/wBIkfAtFFFfQn9DhRRRQAUUUUAf/9THooooP7MCiiigAr99K/Auv30ryc0+z8/0PyXxS/5h\
+        f+3/AP2wKKKK8k/JQooooA+Pf2+f+TTPHX/cI/8ATrZ1+Pf7A3/J2fgX/uL/APpqvK/YT9vn/k0zx1/3CP8A062dfj3+wN/ydn4F/wC4v/6aryvawX+6VP\
+        n+R9VlX/Itrf8Ab3/pKP6RqKKK8U+VCiiigAr4F/bi/wCZK/7iv/tpX31XwL+3F/zJX/cV/wDbSuvA/wAePz/I+t4F/wCR5Q/7e/8ASJHwLRRRX0J/Q4UU\
+        UUAFFFFAH//Vx6KKKD+zAooooAK/fSvwLr99K8nNPs/P9D8l8Uv+YX/t/wD9sCiiivJPyUKKKKAPj39vn/k0zx1/3CP/AE62dfj3+wN/ydn4F/7i/wD6ar\
+        yv2E/b5/5NM8df9wj/ANOtnX49/sDf8nZ+Bf8AuL/+mq8r2sF/ulT5/kfVZV/yLa3/AG9/6Sj+kaiiivFPlQooooAK+Bf24v8AmSv+4r/7aV99V8C/txf8\
+        yV/3Ff8A20rrwP8AHj8/yPreBf8AkeUP+3v/AEiR8C0UUV9Cf0OFFFFABRRRQB//1seiiig/swKKKKACv30r8C699/4ag+Of/Qzf+SFj/wDI9cOMw0q1uX\
+        ofD8Z8M4rN/Y/VpRXJzX5m1vy7WT7H670V+RH/AA1B8c/+hm/8kLH/AOR6P+GoPjn/ANDN/wCSFj/8j1xf2ZV7r+vkfD/8QzzT/n5D75f/ACJ+u9FfkR/w\
+        1B8c/wDoZv8AyQsf/kej/hqD45/9DN/5IWP/AMj0f2ZV7r+vkH/EM80/5+Q++X/yJ9a/t8/8mmeOv+4R/wCnWzr8e/2Bv+Ts/Av/AHF//TVeV758avjF8Z\
+        /ih8MtZ8Dajq/9p2+p/Zd9r9ms4PM8i5inH7xYoyu0xhvvDOMc5wfln4K6L8Tfhf8AE3RvHOnQ/wBmXGmfatl1vtp/L8+2lgP7tjIG3CQr904znjGR6OHw\
+        0oYeVNvV3/I7qHCOPwtGWClZud9VdxV1bV20tu9Nj+nCivyI/wCGoPjn/wBDN/5IWP8A8j0f8NQfHP8A6Gb/AMkLH/5Hrzv7Mq91/XyOH/iGeaf8/IffL/\
+        5E/XeivyI/4ag+Of8A0M3/AJIWP/yPR/w1B8c/+hm/8kLH/wCR6P7Mq91/XyD/AIhnmn/PyH3y/wDkT9d6+Bf24v8AmSv+4r/7aV4F/wANQfHP/oZv/JCx\
+        /wDkeuB8c/FDx18SPsX/AAmmp/2j/Z3m/Zv9Hgg8vz9nmf6mOPO7y1+9nGOMZOdsNgalOopyaPc4b4Gx+X5jTxlacHGN72bvrFrrFd+5wFFFFeqfqgUUUU\
+        AFFFFAH//Xx6KKKD+zAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAP/9DHooooP7MCiiigAooooAKKKKACiiigAooooAKK\
+        KKACiiigAooooAKKKKACiiigAooooA//0ceiiig/swKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigD//Sx6KKKD+zAooooA\
+        KKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAP/9k=
         """
 }
 #endif

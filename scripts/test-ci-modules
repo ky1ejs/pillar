@@ -158,6 +158,11 @@ for f in ios/Package.resolved .xcode-version scripts/test-modules scripts/ci-mod
   change "$f" >/dev/null
   everything "a change to $f" "$f changed"
 done
+# Files outside the package that a module's tests read (SplashLayoutTests reads the app's launch mark and Background).
+for f in ios/Pillar/Assets.xcassets/LaunchMark.imageset/LaunchMark.svg ios/Pillar/Assets.xcassets/Background.colorset/Contents.json; do
+  change "$f" >/dev/null
+  everything "a change to $f" "$f changed"
+done
 change ios/Modules/Sources/Solo/Solo.swift ios/Package.resolved >/dev/null
 everything "a module and the pins together" "ios/Package.resolved changed"
 

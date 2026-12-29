@@ -30,6 +30,7 @@ let package = Package(
         .library(name: "PillarAuth", targets: ["PillarAuth"]),
         .library(name: "PillarAuthLive", targets: ["PillarAuthLive"]),
         .library(name: "MailFeature", targets: ["MailFeature"]),
+        .library(name: "PillarUI", targets: ["PillarUI"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
@@ -65,7 +66,7 @@ let package = Package(
         // The avatars: contacts' photos, companies' logos and icons, and initials. The fake pictures of Debug builds are
         // in its code and PillarContacts', since a resource can't be left out of the Release app (decision 0150).
         .target(
-            name: "PillarAvatars", dependencies: ["PillarStore", "PillarSync", "PillarContacts"],
+            name: "PillarAvatars", dependencies: ["PillarStore", "PillarSync", "PillarContacts", "PillarUI"],
             resources: [.copy("PublicSuffixList.dat"), .copy("SharedMailboxDomains.txt")], swiftSettings: extensionSafe),
         // Tests/PillarAvatarsTests/Shared is also compiled into the app's own tests (ios/project.yml).
         .testTarget(
@@ -105,6 +106,12 @@ let package = Package(
         .testTarget(
             name: "MailFeatureTests",
             dependencies: ["MailFeature", "PillarStore", "PillarSync", "PillarContacts", "PillarAvatars", grdb]),
+        // The brand both apps share: colours, the pillar box and its splash, and the seam through which an app blacks
+        // out mail in a bug report's screenshot (`redactedMail()`). SwiftUI only, so it builds for macOS and iOS. Its
+        // colours and the wordmark are the module's own asset catalogue, loaded with `bundle: .module`.
+        .target(name: "PillarUI", resources: [.process("Resources")], swiftSettings: extensionSafe),
+        // Its name isn't PillarUITests, which is the app's UI test bundle in ios/project.yml.
+        .testTarget(name: "PillarUIModuleTests", dependencies: ["PillarUI"]),
     ],
     // Swift 6 brings complete strict concurrency checking, which ios/project.yml sets for the app's own targets.
     swiftLanguageModes: [.v6]

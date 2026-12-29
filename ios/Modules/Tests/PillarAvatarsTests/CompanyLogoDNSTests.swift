@@ -269,9 +269,12 @@ struct CompanyLogoNameTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(system.live == 3 && names.asked.count == 3)
 
+        let walks = try fixture.icons.lookupsUnderWay()
         try fixture.store.eraseAll()
         try await fixture.icons.removeAll()
         try await wait("the lookups to be cancelled") { system.live == 0 }
+        try await waitForEnd(of: walks)
+        try await fixture.settle()
         try await Task.sleep(for: .milliseconds(200))
         #expect(system.freed == 3 && names.asked.count == 3)
         #expect(try fixture.kept.isEmpty && fixture.sites.urls.isEmpty)
