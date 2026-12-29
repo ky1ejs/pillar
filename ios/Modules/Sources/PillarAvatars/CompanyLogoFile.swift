@@ -86,16 +86,26 @@ struct CompanyLogoFile {
 
         var isOver: Bool {
             #if DEBUG
-            CompanyLogoFile.onCheck?()
+            if CompanyLogoFile.onCheck?() == true { return true }
             #endif
             return Self.done >= end
         }
     }
 
     #if DEBUG
-    /// For tests: called on the reading thread at each check of the limit, where it can hold the thread.
-    @TaskLocal static var onCheck: (@Sendable () -> Void)?
+    /// For tests: called on the reading thread at each check of the limit, where it can hold the thread. True ends the
+    /// limit there.
+    @TaskLocal static var onCheck: (@Sendable () -> Bool)?
+    /// For tests: called with each part of the work between two checks, as `count` has it.
+    @TaskLocal static var onWork: (@Sendable (Int) -> Void)?
     #endif
+
+    /// Tells a test of work done: lines made, lines looked at to fill a row, or pixels written.
+    private static func count(_ work: Int) {
+        #if DEBUG
+        onWork?(work)
+        #endif
+    }
 
     /// Nil unless every part of the file is one the reader knows, within the bounds and `timeLimit`, which also counts
     /// for `image`. All of it runs on the caller's thread, the system's parser included.
@@ -204,6 +214,7 @@ struct CompanyLogoFile {
             case .endLayer(let opacity):
                 depth -= 1
                 let below = depth == 0 ? canvas : layer - length
+                Self.count(length)
                 for column in 0..<length {
                     let pixel = layer[column] * opacity
                     below[column] = pixel + below[column] * (1 - pixel.w)
@@ -217,7 +228,12 @@ struct CompanyLogoFile {
     /// the system's own fill, which takes many seconds for some small files. Here a row costs no more than a look at
     /// each line and a write to each pixel, whatever the shape.
     private func fill(_ shape: Shape, _ row: Int, on layer: UnsafeMutablePointer<Pixel>, _ crossings: inout Crossings) {
-        for line in shape.lines where line.top <= row && row < line.bottom {
+        // Counted one by one, so that a second look counts too. A Release build drops it with `count`.
+        var looks = 0
+        defer { Self.count(looks) }
+        for line in shape.lines {
+            looks &+= 1
+            guard line.top <= row && row < line.bottom else { continue }
             let column = line.column(row)
             crossings.turns[column] += line.turn
             crossings.columns[column / 64] |= 1 << UInt64(column % 64)
@@ -242,11 +258,13 @@ struct CompanyLogoFile {
         if color.w == 1 {
             set(color, at: start, count: count)
         } else {
+            self.count(count)
             for index in 0..<count { start[index] = color + start[index] * (1 - color.w) }
         }
     }
 
     private static func set(_ color: Pixel, at start: UnsafeMutablePointer<Pixel>, count: Int) {
+        self.count(count)
         withUnsafePointer(to: color) { memset_pattern16(start, $0, count * MemoryLayout<Pixel>.stride) }
     }
 
@@ -636,6 +654,7 @@ struct CompanyLogoFile {
 
         private mutating func addLine(to point: CGPoint) {
             linesLeft -= 1
+            CompanyLogoFile.count(1)
             if linesLeft >= 0, let last = ends?.last, let line = Line(from: last, to: point) { lines.append(line) }
             ends?.last = point
         }

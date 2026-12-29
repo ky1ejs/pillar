@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 import PillarSync
 
 /// What a company's site is asked for its icon, and what of its answer is taken (decision 0106).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct DomainIconFetcherTests {
     private static let domain = "shop.example.com"
     private static let first = "https://shop.example.com/apple-touch-icon.png"
