@@ -419,3 +419,13 @@ Summed, with the times rounded as shown:
 - Must stay: about 342 s. That is about 267 s of the iPhone's own views, WebKit layout and iPhone-only features, and 75.6 s that runs the same code on macOS's WebKit, kept by PILLAR-D160 B: `MailWebPageTests`' loading, process-end and fixed-height tests, 52.7 s, and `MailImagesTests`, 22.9 s.
 
 The phase is 456 s: the 105 s before the first test and the bundle's 350 s. If every "can leave" suite left, 0.9 s now and 7.0 s after the moves, it would take 456 - 7.9 = about 448 s. Had Kyle accepted macOS's WebKit, the 75.6 s would have left too: 448 - 75.6 = about 372 s. The simulator's boot, 39 s here and 61 s in 0153's runs, stays in both. `test-mac` would take on what moved, at about the Mac's times in 6.2.
+
+## 7. Inside each hosted test (2026-12-29, PILLAR-390)
+
+Decision 0173 has the table of the 40 slowest hosted tests in main's job 162516334361, the cause of each, and what is left. In short, the hosted bundle's 346 s there was:
+
+- about 110 s of fixed sleeps in the tests,
+- about 100 s of WebKit's own work, since every test makes a new web view, and with it a new content process,
+- about 100 s of full-window drawing in the avatar and screenshot suites.
+
+About 50 s of those sleeps waited for the mail web view's measurement. They now wait on `MailWebPage.isMeasuring`, and every wait helper checks every 10 to 20 ms. Locally, the tests both versions ran went from 348.9 s to 277.6 s. The rest of the sleeps, about 55 s, prove that something doesn't happen, and they stay until a signal can prove the same. The wait before the first test isn't in the tests: locally the host app is installed 135 s into the phase.

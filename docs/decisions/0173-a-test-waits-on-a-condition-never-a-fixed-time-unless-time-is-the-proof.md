@@ -26,16 +26,40 @@ The wait before the first test (50 s on CI, 142 s locally) is not in the tests. 
 **What changed, and what each test asserts.** Every test asserts what it asserted before. Where a fixed settle time came before a read, the test now first expects `settles()`. That adds a check: the page reached a settled state within 30 s, where before the read happened whatever state the page was in after the fixed time.
 
 - `MailWebViewTests`: `fitted()` (used by `aBoxTooWideForThePhoneIsCapped` and `aMailThatCappingDoesntFitIsZoomed`), `aMailLaidOutByTheViewsHeightSettles`, `aMailWithItsOwnViewportFitsAndSettles`, `theHeightShrinksWhenTheViewGetsWider`, `aMailThatFitsStaysAtFullSizeWhenTheViewGetsWider`, `aMailMadeForTheDevicesWidthKeepsItsPhoneLayout` and `anImagesSpaceIsHeldBeforeItLoads` wait on `settles()` in place of their settle times. The two "settles" tests still wait their 2 s to show that no more heights come. The window now starts when the page settles, where it used to start 2 s after the first height, so it covers every height after the settle.
-- `OddMailTests.everyOddMailRendersInTheWebView` waits on `isMeasuring` in place of 0.3 s.
+- `OddMailTests.everyOddMailRendersInTheWebView` waits on `isMeasuring` in place of 0.3 s. Before it checks the scroll view's width, it also waits for that width to catch up with the page ("Measured", below).
 - The helpers `eventually`, `shows`, `within` and `waitUntil`, the reference web view's load, and the polls in `ThreadAvatarTests`, `MailScreenshotTests`, `AvatarSourcesTests`' `Screen`, `ContactPhotosTests` and `avatarOnScreen` check every 10 or 20 ms against a deadline, in place of every 100 ms against a count. `shows(tries:)` still looks for its whole time when the text never comes, so `aMailThatKeepsEndingTheProcessStopsLoadingAgain` still proves for 2 s that the mail never comes back. `theInboxRowsAreBlackAgainAsARealSheetStartsToGo` still captures 0.1 s into the dismissal.
 - The `for … where` loops outside Compose are `while` loops. Compose's are left for the move into `ComposeFeature`: `ComposeViewTests.until()` walks the accessibility tree up to 250 times after its condition holds.
 
-**Measured.** RESULTS
+**Measured.** All runs are local `scripts/test-ios --no-ui` runs on the Mac Studio's host, iPhone 18 Pro on iOS 27.0, with the host shared with other sessions. The baseline ran at `9246161`, before the change. Runs A, B and C ran with the change merged with main at `d68d3f9`, which had moved compose's model tests into `ComposeFeature`. Over the 289 hosted tests that both sides ran, the time went from 348.9 s to 277.6 s, 71 s less. The whole hosted bundle went from 354 s to 278, 276 and 292 s in runs A, B and C, which all passed (run C at a host load of up to 124). The tests that gained most:
+
+| Test (cases) | before | after |
+|---|---|---|
+| `aMailThatCappingDoesntFitIsZoomed` (12) | 18.3 | 5.1 |
+| `anImagesSpaceIsHeldBeforeItLoads` (11) | 17.6 | 8.0 |
+| `aMailWithItsOwnViewportFitsAndSettles` (4) | 18.2 | 9.8 |
+| `everyOddMailRendersInTheWebView` (21) | 16.4 | 10.1 |
+| `aBoxTooWideForThePhoneIsCapped` (5) | 7.9 | 2.1 |
+| `everyAvatarFollowsContactsThatChangeSeveralTimesInAFrame` (3) | 15.3 | 10.0 |
+| `aMailLaidOutByTheViewsHeightSettles` (2) | 9.1 | 5.3 |
+| `aMailMadeForTheDevicesWidthKeepsItsPhoneLayout` | 2.8 | 0.5 |
+| `aMailThatFitsStaysAtFullSizeWhenTheViewGetsWider` | 2.6 | 0.5 |
+| `theHeightShrinksWhenTheViewGetsWider` | 2.6 | 0.5 |
+
+`MailWebViewTests.swift`'s tests went from 155.7 s to 103.2 s. The modules' tests took 107 s before, and 93, 106 and 98 s after: the loops changed there are cheap, and the difference is within the host's noise.
+
+One settle time was waiting for more than the measurement. In `everyOddMailRendersInTheWebView`, the web view's scroll view takes a new zoom's content size a frame or more after the page has it, so fixtures 16 and 19 failed when only `isMeasuring` was waited on. The test now waits until the scroll view's width is the page's own width at its zoom, or the view's where that is wider, and then checks it against the view as before.
 
 **Animations.** UIKit's animations stay on in the test host. `theInboxRowsAreBlackAgainAsARealSheetStartsToGo` asserts during a sheet's dismissal animation, and turning animations off would take that from it.
 
 **Left for later tasks,** by cause, with the seconds of main's job 162516334361:
 
-LEFT
+| Cause | About | What it would take |
+|---|---|---|
+| Negative waits ("nothing happens within N s") | 55 s hosted: about 30 s in `MailWebViewTests` (no connection, no more heights, Quick Look's 3 s), 25 s in the avatar suites (no icon, still initials) | A signal that the thing would have happened by now. For a connection: a control request the page makes after the one under test, if WebKit's order can be shown. For an icon: the lookup's own end, where the app reports one. Each needs its own task, since the proof is the test's |
+| A new web view and content process for every test | about 100 s hosted, in `MailWebViewTests`, `OddMailTests` and `MailImagesTests` | One web view shared across a suite's tests where they don't need a fresh one. The content-process tests (`theMailLoadsAgain…`, `aMailThatKeepsEnding…` twice, `aLongOpenMail…`, `reopeningTheThread…`) and the tests that count heights from a first load do need a fresh one |
+| Full-window drawing | about 90 s hosted, in the avatar and screenshot suites | Drawing the avatar's own view, not the 390×844 window, and attaching PNGs only on a failure |
+| Compose's `for … where` loops and `type()`'s 250 ms | a few seconds, in `ComposeViewTests` and `ComposeFeatureTests` | The same change as here, in compose's own task |
+| Before the first hosted test | 50 s on CI, 134 to 142 s locally | Not the tests. The host app is installed 135 s into the phase locally, and the first test runs 7 s after that. On CI the simulator isn't slimmed (decision 0163, homelab issue 253) |
+| The modules' three longest tests | about 70 s of the modules' 90 s: `CompanyLogoFileTests` 16 s (real work against a limit), `PillarStoreTests`' performance tests 7 to 16 s each, `SnoozeTests.refreshesOverdueReturnAfterGmailFailsWithoutAnotherSync` 14 s (a return 2 s off on the wall clock and `GmailClient`'s real retry backoff) | For the snooze test, an injectable clock and retry policy in `PillarSync`. For the others, smaller fixtures that still prove the limit, or a run of their own |
 
 **Reopen if** a test needs a fixed wait that this record doesn't allow, or a signal turns up for one of the negative waits.
