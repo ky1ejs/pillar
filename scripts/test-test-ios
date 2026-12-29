@@ -747,6 +747,8 @@ grep -qF 'test-ios: passed' "$tmp/out" || fail "a passing --ui-only run didn't s
 grep -qxF 'xcodebuild UI tests' "$CALLS" || fail "--ui-only ran no UI tests: $(cat "$CALLS")"
 grep -qxF 'xcodebuild unit tests' "$CALLS" && fail "--ui-only ran the unit tests: $(cat "$CALLS")"
 grep -q '^check-ios-launch' "$CALLS" && fail "--ui-only ran the launch check or its build: $(cat "$CALLS")"
+# scripts/ci-ui-tests skips the UI suite on main for a change to either script, as one --ui-only doesn't run (0169).
+grep -qx 'test-modules' "$CALLS" && fail "--ui-only ran the modules' tests: $(cat "$CALLS")"
 grep -qF 'UI tests took' "$tmp/out" || fail "--ui-only logged no UI test time and host line: $(cat "$tmp/out")"
 check_call=$(grep '^check-ios-warnings .*--results' "$CALLS" | tail -1)
 [[ "$check_call" == *"--log $repo/ios/build/build-for-testing.log"* && "$check_call" == *"--results $repo/ios/build/UITestResults.xcresult"* ]] \

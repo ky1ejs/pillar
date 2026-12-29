@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prints whether ci.yml's ui-tests job runs the UI suite for a push to main: one line, true or false. CI's `changes`
-# job runs it on a push, with main's copy, and ui-tests is skipped only on false (decision 0144).
+# job runs it on a push, with main's copy, and ui-tests is skipped only on false (decisions 0144, 0169).
 #
 #   scripts/ci-ui-tests BASE HEAD           true or false, with the reason on stderr
 #   scripts/ci-ui-tests --paths FILE        the paths of FILE's push trigger, one per line, as this script reads them
@@ -10,28 +10,50 @@
 # The TestFlight workflow runs the whole UI suite on a push to main that its push trigger's `paths` start it for
 # (decision 0139) only when its `decide` job releases that push; a held push gets its UI run with the next release, and
 # no workflow runs the suite for it at once (decision 0146). So ci.yml doesn't run it for such a push either. It prints
-# false when either holds:
+# false when any of these holds:
 # - scripts/ci-changed doesn't select the ios target: ui-tests has nothing to test, as for test-ios;
 # - the push adds or changes a file that matches one of the push trigger's paths in HEAD's
 #   .github/workflows/testflight.yml, the copy GitHub reads for this push. The paths are read from that file each time,
-#   so the two lists can't drift apart.
+#   so the two lists can't drift apart;
+# - the push changes nothing the UI run executes (decision 0169, PILLAR-D149): every file it adds, changes, deletes or
+#   moves (by both names) is one of these:
+#   - a file ci-changed's targets_for maps to no ios target, read from that function itself, and from the base's copy
+#     too when the push changes scripts/ci-changed (but for a script the push adds);
+#   - a script in NOT_IN_UI_RUN below: one ci-changed maps to the app that scripts/test-ios --ui-only doesn't run;
+#   - ci.yml, with ui-tests' definition as it was: ci.yml with every job but ui-tests and runner taken out
+#     (scripts/ci-job-lines, as scripts/ci-tested reads test-ios's), and neither side with a YAML anchor, an alias or
+#     a job key that can't be split by job.
+#   So it still runs for the app (any other path targets_for maps to ios, a new script it doesn't name included), the
+#   scripts in UI_RUN_SCRIPTS, mac-runner.yml, which chooses where ui-tests runs, and ui-tests' definition. A merge of
+#   other workflows, other jobs of ci.yml or other CI scripts skips it.
 #
-# Anything else prints true, so ci.yml runs the suite: a change to the app that starts no TestFlight run, such as one
-# to scripts/test-ios alone, and anything it can't be sure of. That is a range it can't work out (no BASE, a BASE of
-# all zeros, a BASE this clone doesn't have or that isn't an ancestor of HEAD); a push trigger it doesn't read (any key
-# under `push` but `branches`, `tags` and `paths`, `paths` or `branches` not in block or bracket form, branches other
-# than main alone, a path other than a plain one or a folder ending in `/**`); a push of more than 300 files, beyond
-# which GitHub's paths filter may not read the one that matches; and a push whose only match is a deleted file. It
-# fails open to "run the suite", at worst twice, never to "run it nowhere". Only a HEAD that isn't a commit, or the
-# wrong arguments, exits non-zero.
+# Anything else prints true, so ci.yml runs the suite: a change to what the UI run executes that starts no TestFlight
+# run, such as one to scripts/test-ios alone, and anything it can't be sure of. That is a range it can't work out (no
+# BASE, a BASE of all zeros, a BASE this clone doesn't have or that isn't an ancestor of HEAD); a push trigger it
+# doesn't read (any key under `push` but `branches`, `tags` and `paths`, `paths` or `branches` not in block or bracket
+# form, branches other than main alone, a path other than a plain one or a folder ending in `/**`); a push of more than
+# 300 files, beyond which GitHub's paths filter may not read the one that matches; a push whose only match is a deleted
+# file; a targets_for it can't read; and a list of changed files it can't read. It fails open to "run the suite", at
+# worst twice, never to "run it nowhere". Only a HEAD that isn't a commit, or the wrong arguments, exits non-zero.
 #
 # Runs under the bash 3.2 that macOS ships.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 TESTFLIGHT=.github/workflows/testflight.yml
+CI_YML=.github/workflows/ci.yml
+MAC_RUNNER=.github/workflows/mac-runner.yml
 # "Diffs are limited to 300 files": GitHub's documentation of `on.push.paths`.
 MAX_FILES=300
+# ci.yml's jobs that make ui-tests' definition: the job, and the one it takes its runner from (with mac-runner.yml).
+UI_JOBS="ui-tests runner"
+# The scripts ui-tests' one step, scripts/test-ios --ui-only, runs, read from it: itself, scripts/generate-ios-project,
+# scripts/generate-api --check-hashes and scripts/check-ios-warnings. None of the last three runs another script.
+UI_RUN_SCRIPTS="scripts/test-ios scripts/generate-ios-project scripts/generate-api scripts/check-ios-warnings"
+# Scripts scripts/ci-changed maps to the app that the UI run doesn't run: scripts/test-ios runs check-ios-launch and
+# test-modules (which runs ci-modules) only without --ui-only, dead-code-ios runs dead-code, and the changes job runs
+# ci-changed and ci-targets. scripts/test-ci-ui-tests checks both lists against scripts/test-ios.
+NOT_IN_UI_RUN="scripts/check-ios-launch scripts/test-modules scripts/ci-modules scripts/dead-code scripts/ci-changed scripts/ci-targets"
 
 runs() {
   echo "ci-ui-tests: $1, so ci.yml's ui-tests job runs the UI suite." >&2
@@ -42,6 +64,15 @@ skips() {
   echo "ci-ui-tests: $1, so ci.yml's ui-tests job is skipped." >&2
   echo false
   exit 0
+}
+
+# job_lines COMMIT JOB... and odd_layout COMMIT, as scripts/ci-tested has them: scripts/ci-job-lines reads both. If it
+# fails, job_lines prints a line naming the commit, so the two sides differ, and odd_layout answers yes.
+job_lines() { "$HERE/ci-job-lines" "$@" || echo "scripts/ci-job-lines failed on $1"; }
+odd_layout() {
+  local status=0
+  "$HERE/ci-job-lines" --odd "$1" || status=$?
+  [ "$status" -ne 1 ]
 }
 
 # Reads a workflow on stdin and prints its push trigger's `paths`, one per line. Prints a line starting with
@@ -172,4 +203,73 @@ found=${result#* }
 
 [ "$count" -le "$MAX_FILES" ] || runs "the push changes $count files, more than $MAX_FILES"
 [ -z "$found" ] || skips "$found starts the TestFlight workflow, whose ui-tests job runs the suite"
-runs "the push changes the app, and no file it adds or changes starts the TestFlight workflow"
+
+# What ui-tests executes, beyond the app (decision 0169). The app is every path scripts/ci-changed's targets_for maps
+# to ios, read from that function itself so the two can't drift apart. If it can't be read, it can't tell.
+mapping=$(sed -n '/^targets_for() {$/,/^}$/p' "$HERE/ci-changed" 2>/dev/null) || mapping=""
+mapped=""
+if [ -n "$mapping" ] && eval "$mapping" 2>/dev/null; then mapped=$(targets_for ios/App.swift 2>/dev/null) || mapped=""; fi
+case " $mapped " in
+  *" ios "*) ;;
+  *) runs "scripts/ci-changed's targets_for couldn't be read" ;;
+esac
+# A push that changes scripts/ci-changed is judged by its base's targets_for too, so it can't move a file it changes
+# out of the app unseen. A script the push adds is in the base's copy only by its catch-all, so only the new copy places
+# it. If the base's copy can't be read, it can't tell.
+base_targets_for() { :; }
+if ! git diff --quiet "$base_commit" "$head_commit" -- scripts/ci-changed 2>/dev/null; then
+  mapping=$(git show "$base_commit:scripts/ci-changed" 2>/dev/null | sed -n '/^targets_for() {$/,/^}$/p' | sed '1s/^/base_/') || mapping=""
+  mapped=""
+  if [ -n "$mapping" ] && eval "$mapping" 2>/dev/null; then mapped=$(base_targets_for ios/App.swift 2>/dev/null) || mapped=""; fi
+  case " $mapped " in *" ios "*) ;; *) runs "the base's scripts/ci-changed has no targets_for it can read" ;; esac
+fi
+base_for() {
+  case "$1" in scripts/*) git cat-file -e "$base_commit:$1" 2>/dev/null || return 0 ;; esac
+  base_targets_for "$1"
+}
+
+# ui-tests' own definition, as scripts/ci-tested reads test-ios's: ci.yml with every job but ui-tests and runner taken
+# out, so its top-level settings too. "same" when the push leaves it as it was.
+ci_def=same
+if ! git diff --quiet "$base_commit" "$head_commit" -- "$CI_YML" 2>/dev/null; then
+  # shellcheck disable=SC2086 # one job a word
+  if odd_layout "$base_commit" || odd_layout "$head_commit"; then
+    ci_def="an anchor, an alias or a job key that scripts/ci-job-lines can't split by job"
+  elif [ "$(job_lines "$base_commit" $UI_JOBS)" != "$(job_lines "$head_commit" $UI_JOBS)" ]; then
+    ci_def="ui-tests' definition: the job, the runner job or the top-level settings"
+  fi
+fi
+
+# ui_reason PATH: why a change to PATH can change the UI run's result, or nothing when it can't.
+ui_reason() {
+  local s
+  for s in $UI_RUN_SCRIPTS; do
+    [ "$1" != "$s" ] || { echo "$1, which scripts/test-ios --ui-only runs"; return 0; }
+  done
+  case "$1" in
+    "$MAC_RUNNER") echo "$1, which chooses where ui-tests runs"; return 0 ;;
+    "$CI_YML") [ "$ci_def" = same ] || echo "$CI_YML, in $ci_def"; return 0 ;;
+  esac
+  for s in $NOT_IN_UI_RUN; do
+    [ "$1" != "$s" ] || return 0
+  done
+  case " $(targets_for "$1") $(base_for "$1") " in
+    *" ios "*) echo "$1, which is the app's" ;;
+  esac
+}
+
+# The first changed path, by either name of a move, that the UI run executes. Every path is read, so git is never cut
+# off mid-list.
+reason=$(
+  git diff -z --name-only --no-renames "$base_commit" "$head_commit" | {
+    first="" path=""
+    while IFS= read -r -d '' path; do
+      [ -z "$first" ] || continue
+      first=$(ui_reason "$path")
+    done
+    [ -z "$path" ] || exit 1
+    printf '%s' "$first"
+  }
+) || runs "the list of changed files couldn't be read"
+[ -z "$reason" ] || runs "the push changes $reason, and no file it adds or changes starts the TestFlight workflow"
+skips "the push changes nothing the UI run executes: no app file, none of $UI_RUN_SCRIPTS, nor ui-tests' definition"

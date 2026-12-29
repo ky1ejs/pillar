@@ -23,8 +23,8 @@ struct CompanyLogoFile {
     /// The most lines all of a file's outlines are drawn as together. 10,000 numbers of `Q` give 320,000 at most. A `T`
     /// needs half as many numbers for a curve, and a circle none, so `numberLimit` alone doesn't bound them.
     static let lineLimit = 350_000
-    /// Checked at every element, path command and transform, and at every row of pixels each shape or group fills.
-    /// Decision 0156 has the costliest file found.
+    /// The most processor time the reading and the drawing may take together (decision 0170). Checked at every element,
+    /// path command and transform, and at every row of the drawing.
     static let timeLimit = Duration.seconds(2)
     /// How far a curve's lines may be from it, in the canvas's pixels: a sixteenth of one of the drawing's.
     private static let curveError = 0.25
@@ -38,7 +38,8 @@ struct CompanyLogoFile {
 
     /// What is drawn, in order.
     private let steps: [Step]
-    private let deadline: ContinuousClock.Instant
+    /// What the reading left of the limit, for the drawing.
+    private let workLeft: Duration
 
     /// A pixel's red, green, blue and opacity from 0 to 1, the first three already multiplied by the last.
     private typealias Pixel = SIMD4<Float>
@@ -71,18 +72,43 @@ struct CompanyLogoFile {
         }
     }
 
+    /// A limit on the processor time of the thread that makes it, which only that thread may check. Time in which the
+    /// thread doesn't run, as while the app is suspended or the phone is busy, doesn't count.
+    private struct Work {
+        private let end: UInt64
+
+        init(limit: Duration) { end = Self.done + UInt64(max(0, limit / .nanoseconds(1))) }
+
+        /// The thread's processor time so far, in nanoseconds.
+        private static var done: UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+
+        var left: Duration { .nanoseconds(max(0, Int64(end) - Int64(Self.done))) }
+
+        var isOver: Bool {
+            #if DEBUG
+            CompanyLogoFile.onCheck?()
+            #endif
+            return Self.done >= end
+        }
+    }
+
+    #if DEBUG
+    /// For tests: called on the reading thread at each check of the limit, where it can hold the thread.
+    @TaskLocal static var onCheck: (@Sendable () -> Void)?
+    #endif
+
     /// Nil unless every part of the file is one the reader knows, within the bounds and `timeLimit`, which also counts
-    /// for `image`.
+    /// for `image`. All of it runs on the caller's thread, the system's parser included.
     init?(_ data: Data, timeLimit: Duration = timeLimit) {
-        deadline = .now + timeLimit
+        let work = Work(limit: timeLimit)
         guard let markup = Self.markup(data) else { return nil }
-        let elements = Elements(deadline: deadline)
+        let elements = Elements(work: work)
         let parser = XMLParser(data: markup)
         // Already the default. `markup` has refused every way to declare an entity too.
         parser.shouldResolveExternalEntities = false
         parser.delegate = elements
         guard parser.parse(), !elements.isRefused else { return nil }
-        steps = elements.steps
+        (steps, workLeft) = (elements.steps, work.left)
     }
 
     /// The file without its byte order mark and XML declaration, so that the system's parser sees only elements, text
@@ -125,9 +151,9 @@ struct CompanyLogoFile {
         return Data(bytes)
     }
 
-    /// The drawing on white. Nil once the time is up, and when nothing of it can be seen there.
+    /// The drawing on white. Nil once the limit is reached, and when nothing of it can be seen there.
     func image() -> CGImage? {
-        let side = Self.side
+        let side = Self.side, work = Work(limit: workLeft)
         guard let large = Self.canvas(side: Self.canvasSide, isFloat: true), let small = Self.canvas(side: side),
               let start = large.data else { return nil }
         let length = Self.canvasSide
@@ -137,9 +163,12 @@ struct CompanyLogoFile {
         defer { layers.deallocate() }
         var crossings = Crossings()
         for row in 0..<length {
-            guard draw(row, on: canvas + row * length, layers, &crossings) else { return nil }
+            // Once a row is enough: one takes about a millisecond in the costliest file. Asking at each shape too made the
+            // whole take up to 1.7 times as long.
+            guard !work.isOver else { return nil }
+            draw(row, on: canvas + row * length, layers, &crossings)
         }
-        guard ContinuousClock.now < deadline, let drawing = large.makeImage() else { return nil }
+        guard !work.isOver, let drawing = large.makeImage() else { return nil }
         // At this quality each pixel is the average of the pixels it covers. `high` adds halos at the edges.
         small.interpolationQuality = .medium
         small.draw(drawing, in: CGRect(x: 0, y: 0, width: side, height: side))
@@ -156,9 +185,9 @@ struct CompanyLogoFile {
         var columns = [UInt64](repeating: 0, count: canvasSide / 64 + 1)
     }
 
-    /// Draws one row of the whole drawing on `canvas`, with `layers` for its groups. False once the time is up.
+    /// Draws one row of the whole drawing on `canvas`, with `layers` for its groups.
     private func draw(_ row: Int, on canvas: UnsafeMutablePointer<Pixel>, _ layers: UnsafeMutablePointer<Pixel>,
-                      _ crossings: inout Crossings) -> Bool {
+                      _ crossings: inout Crossings) {
         let length = Self.canvasSide
         // How many layers are open.
         var depth = 0, layer = canvas
@@ -167,14 +196,12 @@ struct CompanyLogoFile {
             switch step {
             case .shape(let shape):
                 guard shape.top <= row, row < shape.bottom else { continue }
-                guard ContinuousClock.now < deadline else { return false }
                 fill(shape, row, on: layer, &crossings)
             case .beginLayer:
                 layer = layers + depth * length
                 depth += 1
                 Self.set(.zero, at: layer, count: length)
             case .endLayer(let opacity):
-                guard ContinuousClock.now < deadline else { return false }
                 depth -= 1
                 let below = depth == 0 ? canvas : layer - length
                 for column in 0..<length {
@@ -184,7 +211,6 @@ struct CompanyLogoFile {
                 layer = below
             }
         }
-        return ContinuousClock.now < deadline
     }
 
     /// Fills one row of `shape`: a pixel is in it if its centre is. The app does this itself because nothing can stop
@@ -241,7 +267,7 @@ struct CompanyLogoFile {
         private(set) var steps: [Step] = []
         private(set) var isRefused = false
 
-        private let deadline: ContinuousClock.Instant
+        private let work: Work
         /// The elements open now, outermost first.
         private var open: [Element] = []
         private var elementCount = 0
@@ -279,13 +305,13 @@ struct CompanyLogoFile {
             "circle": placed.union(["cx", "cy", "r"]), "ellipse": placed.union(["cx", "cy", "rx", "ry"]),
         ]
 
-        init(deadline: ContinuousClock.Instant) { self.deadline = deadline }
+        init(work: Work) { self.work = work }
 
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
                     attributes: [String: String]) {
             guard !isRefused else { return }
             elementCount += 1
-            if elementCount <= elementLimit, open.count < depthLimit, ContinuousClock.now < deadline,
+            if elementCount <= elementLimit, open.count < depthLimit, !work.isOver,
                let element = element(name, attributes) {
                 open.append(element)
             } else {
@@ -349,7 +375,7 @@ struct CompanyLogoFile {
                 element.opacity = opacity
             }
             if let text = attributes["transform"] {
-                guard let map = element.map?.transformed(by: text, deadline: deadline) else { return nil }
+                guard let map = element.map?.transformed(by: text, work: work) else { return nil }
                 element.map = map
             }
 
@@ -437,7 +463,7 @@ struct CompanyLogoFile {
         /// What `read` makes of `text`, its numbers and lines taken from those the file has left.
         private func outline(_ text: String, _ map: Map?, _ read: (inout Outline) -> Bool) -> [Line]? {
             guard let map else { return nil }
-            var outline = Outline(text: Characters(text), map: map, deadline: deadline, numbersLeft: numbersLeft,
+            var outline = Outline(text: Characters(text), map: map, work: work, numbersLeft: numbersLeft,
                                   linesLeft: linesLeft)
             guard read(&outline) else { return nil }
             outline.close()
@@ -541,13 +567,13 @@ struct CompanyLogoFile {
 
         /// With the transforms `text` lists, the last of them nearest the shape. Nil for one the reader doesn't know, or
         /// if the map isn't usable after any of them.
-        func transformed(by text: String, deadline: ContinuousClock.Instant) -> Map? {
+        func transformed(by text: String, work: Work) -> Map? {
             var text = Characters(text), map = self, isFirst = true
             text.skipSpaces()
             while text.next != nil {
                 if !isFirst { text.skipSeparator() }
                 isFirst = false
-                guard ContinuousClock.now < deadline, let (name, values) = text.function() else { return nil }
+                guard !work.isOver, let (name, values) = text.function() else { return nil }
                 switch (name, values.count) {
                 case ("matrix", 6): map.apply(values[0], values[1], values[2], values[3], values[4], values[5])
                 case ("translate", 1): map.apply(1, 0, 0, 1, values[0], 0)
@@ -595,7 +621,7 @@ struct CompanyLogoFile {
     private struct Outline {
         var text: Characters
         let map: Map
-        let deadline: ContinuousClock.Instant
+        let work: Work
         var numbersLeft: Int
         /// Below 0 once there are too many, which refuses the file.
         var linesLeft: Int
@@ -623,7 +649,7 @@ struct CompanyLogoFile {
         /// too many in all.
         private mutating func numbers(_ count: Int, isRepeat: Bool) -> [Double]? {
             numbersLeft -= max(count, 1)
-            guard numbersLeft >= 0, linesLeft >= 0, ContinuousClock.now < deadline else { return nil }
+            guard numbersLeft >= 0, linesLeft >= 0, !work.isOver else { return nil }
             var numbers: [Double] = []
             for index in 0..<count {
                 // Only an arc has 7, and two of them are flags.

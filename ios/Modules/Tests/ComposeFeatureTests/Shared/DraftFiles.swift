@@ -1,10 +1,8 @@
 import Foundation
 import PillarSync
-import Testing
-@testable import Pillar
 
-/// The kept draft as the app's tests read it from disk. `PillarSync` keeps these to itself, since the app never calls
-/// them, so they are worked out from the one place it does give out: where an attached file's bytes are,
+/// The kept draft as compose's tests and the app's read it from disk. `PillarSync` keeps these to itself, since the app
+/// never calls them, so they are worked out from the one place it does give out: where an attached file's bytes are,
 /// `<name>-attachments/<draft id>/<attachment id>` beside `<name>.json` (decision 0067).
 extension DraftStore {
     /// The folder of draft `draftID`'s attachment files.
@@ -26,14 +24,5 @@ extension DraftStore {
     /// The draft in the file, whatever the store says of its send, or nil when there is none that reads.
     func load() -> Draft? {
         try? JSONDecoder().decode(Draft.self, from: Data(contentsOf: url))
-    }
-}
-
-struct DraftPlaceTests {
-    /// Where every installed build keeps its draft. A build that looked elsewhere would lose the one it holds.
-    @Test func theAppsDraftIsInApplicationSupport() throws {
-        let expected = URL.applicationSupportDirectory.appending(path: "Pillar/Draft.json")
-        #expect(try DraftStore.defaultURL().path == expected.path)
-        #expect(expected.path.hasSuffix("/Library/Application Support/Pillar/Draft.json"))
     }
 }

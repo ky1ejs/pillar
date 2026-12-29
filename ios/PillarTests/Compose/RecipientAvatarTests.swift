@@ -1,3 +1,4 @@
+import ComposeFeature
 import GRDB
 import MailFeature
 import PillarAuth
@@ -155,11 +156,11 @@ final class RecipientAvatarTests {
         let asked = sites.urls, rows = try iconRows(store)
         #expect(!asked.isEmpty && rows.count == 2, "Opening mail records nothing, so this can't tell: \(asked), \(rows)")
 
-        let people = [Self.bea] + unopened.map { RecipientSuggestion(name: "Bea Orchard", address: $0) }
+        // Bea is a contact with no photo; the two are suggested from their mail, which names nobody.
+        let bea = FakeContacts.Person(name: Self.bea.name, addresses: [Self.bea.address])
+        let sender = Self.initials(RecipientSuggestion(name: "", address: unopened[0]))
         let photos = ContactPhotos(contacts: FakeContacts(access: .allowed))
-        let model = ComposeModel(
-            store: store, sender: FakeMailSender(), drafts: .temporary(), cache: FakeAttachmentCache(),
-            suggest: { _ in people })
+        let model = ComposeOpener.newMail(on: store, contacts: FakeContacts(access: .allowed, people: [bea]))
         model.toggleCopyFields()
         let screen = try show(ComposeView(model: model) {}, photos, icons)
         defer { screen.close() }
@@ -173,12 +174,12 @@ final class RecipientAvatarTests {
             }
             for _ in 0..<500 where model.suggestionsField != field { try await Task.sleep(for: .milliseconds(10)) }
             let shown = try await draw(screen) {
-                $0.count(Self.icon) > 500 && $0.count(Self.initials(people[1])) > 500
+                $0.count(Self.icon) > 500 && $0.count(sender) > 500
             }
             Attachment.record(try #require(shown.image.pngData()), named: "compose-suggestions-\(field).png")
             #expect(model.suggestionsField == field && model.suggestions.count == 3)
             #expect(shown.count(Self.icon) > 500, "\(field): the held icon doesn't show")
-            #expect(shown.count(Self.initials(people[1])) > 500, "\(field): a domain never opened shows no initials")
+            #expect(shown.count(sender) > 500, "\(field): a domain never opened shows no initials")
         }
         // Time for a walk to have begun.
         try await Task.sleep(for: .milliseconds(500))

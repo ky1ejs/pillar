@@ -18,7 +18,8 @@
 #   (job_inputs below). Then main runs the very steps the pull request ran, with the same `if`s on the event and the
 #   same cache steps, and a change to any of those runs the job on main. A change to the other jobs, the other
 #   workflows or CI's scripts doesn't hold the skip back (decision 0147). A change to a ci.yml, on either side, with a
-#   YAML anchor or alias or a job key it can't read, such as a quoted one, changes every job's definition.
+#   YAML anchor or alias, in block or flow style, or a job key it can't read, such as a quoted one, changes every job's
+#   definition; a shell line in a `run: |` block, such as `*bot*)`, is no alias (scripts/ci-job-lines, decision 0169).
 # - A run of ci.yml for the pull request's head commit tested a commit with HEAD's tree. GitHub tests a pull request on
 #   a merge of its head into its base as the base then stood, and records that commit on the run, as the commit the
 #   run read mac-runner.yml from (referenced_workflows). When the base was BASE, that merge and the real one have one
@@ -36,6 +37,7 @@
 # Runs under the bash 3.2 that macOS ships. Needs git, gh and jq.
 set -euo pipefail
 
+HERE=$(cd "$(dirname "$0")" && pwd)
 JOBS="test-ios test-mac dead-code-ios"
 WORKFLOW=ci.yml
 # How many of the head commit's runs to look at, newest first. A pull request has one run for each push, and a few
@@ -61,27 +63,15 @@ job_inputs() {
 }
 
 # job_lines COMMIT JOB...: COMMIT's ci.yml with every job but the named ones taken out, and comments and blank lines
-# left out. A job starts at a line of two spaces' indent under `jobs:`. Anything it can't place, such as a `jobs:` line
-# with more on it or a job indented otherwise, is kept, so it differs when it changes. Empty when COMMIT has no
-# ci.yml, so a ci.yml added or removed differs.
-job_lines() {
-  local commit=$1
-  shift
-  { git show "$commit:$CI_YML" 2>/dev/null || true; } | { grep -Ev '^[[:space:]]*(#|$)' || true; } |
-    awk -v keep=" $* " '
-      /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); job = ""; print; next }
-      injobs && /^  [A-Za-z0-9_-]+:/ { job = $0; sub(/^  /, "", job); sub(/:.*/, "", job) }
-      !injobs || job == "" || index(keep, " " job " ") { print }'
-}
-
-# odd_layout COMMIT: whether COMMIT's ci.yml has what job_lines can't split by job: a YAML anchor or alias, which can
-# carry one job's lines into another, or a line at a job's indent that isn't a plain job key, such as a quoted one.
+# left out; odd_layout COMMIT: whether COMMIT's ci.yml has what job_lines can't split by job, a YAML anchor or alias
+# (flow style too) or a job key it can't read. scripts/ci-job-lines does both, for scripts/ci-ui-tests as well, and its
+# header says how (decision 0169). If the helper fails, job_lines prints a line naming the commit, so the two sides
+# differ, and odd_layout answers yes: either way the job runs.
+job_lines() { "$HERE/ci-job-lines" "$@" || echo "scripts/ci-job-lines failed on $1"; }
 odd_layout() {
-  { git show "$1:$CI_YML" 2>/dev/null || true; } | { grep -Ev '^[[:space:]]*(#|$)' || true; } |
-    awk '/^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/) }
-      /^[[:space:]]*(-[[:space:]]+)*([^#:]*:[[:space:]]+)?[&*][A-Za-z0-9_-]/ { found = 1 }
-      injobs && /^  [^[:space:]]/ && !/^  [A-Za-z0-9_-]+:/ { found = 1 }
-      END { exit !found }'
+  local status=0
+  "$HERE/ci-job-lines" --odd "$1" || status=$?
+  [ "$status" -ne 1 ]
 }
 
 none() {

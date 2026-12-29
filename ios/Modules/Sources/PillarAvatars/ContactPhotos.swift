@@ -13,7 +13,10 @@ public final class ContactPhotos {
     /// Where access stands, as last checked.
     public private(set) var access: ContactsAccess
     /// Changes when the kept results are dropped, so avatars on screen look again.
-    private(set) var version = 0
+    private(set) var version = 0 {
+        didSet { changes.send() }
+    }
+    @ObservationIgnored let changes = AvatarChanges()
 
     @ObservationIgnored private let contacts: any ContactsProviding
     /// The finished lookups, by lowercased address; `.some(nil)` for an address with no photo.

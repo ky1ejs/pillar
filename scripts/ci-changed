@@ -81,6 +81,10 @@ targets_for() {
     # (decision 0172), and its own test checks it.
     scripts/ci-complete | scripts/test-ci-complete | scripts/ci-tested | scripts/test-ci-tested | scripts/ci-ui-tests | scripts/test-ci-ui-tests | scripts/test-ci-targets | scripts/testflight-decide | scripts/test-testflight-decide | scripts/test-studio-queue | scripts/test-scripts | scripts/test-ci-changed | scripts/test-label-pr | scripts/test-testflight | scripts/test-test-ios | scripts/test-test-mac | scripts/test-test-modules | scripts/test-ci-modules | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/check-readme-screenshots | scripts/test-check-readme-screenshots | scripts/readme-screenshots | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
       echo "" ;;
+    # scripts/ci-job-lines reads a job's definition out of ci.yml for scripts/ci-tested and scripts/ci-ui-tests alone
+    # (decision 0169).
+    scripts/ci-job-lines)
+      echo "" ;;
     # Every other script: unknown, so every target.
     scripts/*)
       echo "service ios mac" ;;
