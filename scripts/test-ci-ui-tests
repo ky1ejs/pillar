@@ -39,9 +39,11 @@ grep -qF "!(needs.changes.result == 'success' && (needs.changes.outputs.ios == '
 pass "ci.yml's ui-tests job skips only on the script's false"
 
 # What the UI run executes, as the script lists it (decision 0169), against the scripts themselves. ui-tests' one
-# script step is scripts/test-ios --ui-only.
-ui_runs=$(awk '/^  ui-tests:/ { on = 1; next } /^  [A-Za-z0-9_-]+:/ { on = 0 } on && /^[ ]*(- )?run:/' "$ci")
-if [ "$(grep -c 'scripts/' <<<"$ui_runs")" != 1 ] || ! grep -qE 'run: scripts/test-ios --ui-only$' <<<"$ui_runs"; then
+# script step is scripts/test-ios --ui-only: no other scripts/ anywhere in the job, a run block's text included, and no
+# local action or workflow.
+ui_runs=$(awk '/^  ui-tests:/ { on = 1; next } /^  [A-Za-z0-9_-]+:/ { on = 0 } on' "$ci")
+if [ "$(grep -o 'scripts/' <<<"$ui_runs" | wc -l | tr -d ' ')" != 1 ] || ! grep -qE '^ +(- )?run: scripts/test-ios --ui-only$' <<<"$ui_runs" ||
+  grep -qE "uses: *[\"']?\./" <<<"$ui_runs"; then
   fail "ci.yml's ui-tests job runs another script than scripts/test-ios --ui-only: $ui_runs"
 fi
 [ "$(sed -n 's/^UI_RUN_SCRIPTS="\(.*\)"$/\1/p' "$CI_UI_TESTS")" = "$UI_SCRIPTS" ] ||
@@ -54,6 +56,10 @@ fi
 called=$(grep -Eo '"\$ROOT/scripts/[A-Za-z0-9._-]+"' "$ROOT/scripts/test-ios" | sed 's/^"\$ROOT\///; s/"$//' | sort -u | tr '\n' ' ')
 [ "$called" = "scripts/check-ios-launch scripts/check-ios-warnings scripts/generate-api scripts/generate-ios-project scripts/test-modules " ] ||
   fail "scripts/test-ios runs the scripts '$called'; sort each into UI_RUN_SCRIPTS or NOT_IN_UI_RUN"
+# Any script it names in any other form, a comment's included, is in one list too.
+while IFS= read -r s; do
+  case " $UI_SCRIPTS $OTHER_APP_SCRIPTS " in *" $s "*) ;; *) fail "scripts/test-ios names $s; sort it into UI_RUN_SCRIPTS or NOT_IN_UI_RUN" ;; esac
+done < <(grep -Eo 'scripts/[A-Za-z0-9._-]+' "$ROOT/scripts/test-ios" | sort -u)
 # The three scripts the UI run calls besides test-ios run no script of the repo.
 for s in scripts/generate-ios-project scripts/generate-api scripts/check-ios-warnings; do
   # shellcheck disable=SC2016 # the forms a script names another by
@@ -78,6 +84,8 @@ for f in README.md docs/approvals.md service/main.go ios/App.swift ios/Pillar/Vi
   .github/workflows/mac-runner.yml .github/workflows/ui-tests.yml $UI_SCRIPTS $OTHER_APP_SCRIPTS $CI_SCRIPTS; do
   echo one >"$f"
 done
+# The real mapping, which ci-ui-tests reads from the base when a push changes it.
+cp "$ROOT/scripts/ci-changed" scripts/ci-changed
 cp "$ROOT/.github/workflows/testflight.yml" .github/workflows/testflight.yml
 # A ci.yml with the real one's jobs in short: ui-tests and the runner job it takes its runner from, and others.
 cat >.github/workflows/ci.yml <<'EOF'
@@ -415,6 +423,18 @@ for broken in mapping helper; do
   grep -qF "$want_why" "$tmp/err" || fail "a broken $broken: stderr doesn't say '$want_why': $(cat "$tmp/err")"
   pass "a $broken it can't read: ci.yml runs the UI suite"
 done
+
+# A push that changes scripts/ci-changed is judged by the base's mapping too: a new copy that maps api/swift/* to mac
+# alone, in the push that changes a file there, still runs; a base copy with no targets_for it can read runs too.
+cp "$ROOT/scripts/ci-changed" "$tmp/broken-mapping/ci-changed"
+perl -0pi -e 's|api/swift/\*\)\n      echo "ios mac"|api/swift/*)\n      echo "mac"|' "$tmp/broken-mapping/ci-changed"
+[ "$(sed -n '/^    api\/swift\/\*)$/{n;p;}' "$tmp/broken-mapping/ci-changed")" = '      echo "mac" ;;' ] || fail "the remapped copy isn't remapped"
+got=$("$tmp/broken-mapping/ci-ui-tests" "$BASE" "$(change "$BASE" scripts/ci-changed api/swift/config.yaml)" 2>"$tmp/err")
+[ "$got" = true ] || fail "a push that maps api/swift/* away from the app and changes it printed '$got': $(cat "$tmp/err")"
+pass "a push that maps api/swift/* away from the app and changes a file there: ci.yml runs the UI suite"
+BAD=$(edit_on "$BASE" scripts/ci-changed 'targets_for() {' 'targets() {')
+expect "a push from a base whose scripts/ci-changed has no targets_for" true "$BAD" "$(change "$BAD" scripts/ci-changed README.md)"
+grep -qF "the base's scripts/ci-changed" "$tmp/err" || fail "an unreadable base mapping: no reason on stderr: $(cat "$tmp/err")"
 
 # --- scripts/ci-job-lines --odd: what can carry one job's lines into another ------------------------------------------
 

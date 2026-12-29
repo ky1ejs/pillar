@@ -17,7 +17,8 @@
 #   so the two lists can't drift apart;
 # - the push changes nothing the UI run executes (decision 0169, PILLAR-D149): every file it adds, changes, deletes or
 #   moves (by both names) is one of these:
-#   - a file ci-changed's targets_for maps to no ios target, read from that function itself;
+#   - a file ci-changed's targets_for maps to no ios target, read from that function itself, and from the base's copy
+#     too when the push changes scripts/ci-changed (but for a script the push adds);
 #   - a script in NOT_IN_UI_RUN below: one ci-changed maps to the app that scripts/test-ios --ui-only doesn't run;
 #   - ci.yml, with ui-tests' definition as it was: ci.yml with every job but ui-tests and runner taken out
 #     (scripts/ci-job-lines, as scripts/ci-tested reads test-ios's), and neither side with a YAML anchor, an alias or
@@ -212,6 +213,20 @@ case " $mapped " in
   *" ios "*) ;;
   *) runs "scripts/ci-changed's targets_for couldn't be read" ;;
 esac
+# A push that changes scripts/ci-changed is judged by its base's targets_for too, so it can't move a file it changes
+# out of the app unseen. A script the push adds is in the base's copy only by its catch-all, so only the new copy places
+# it. If the base's copy can't be read, it can't tell.
+base_targets_for() { :; }
+if ! git diff --quiet "$base_commit" "$head_commit" -- scripts/ci-changed 2>/dev/null; then
+  mapping=$(git show "$base_commit:scripts/ci-changed" 2>/dev/null | sed -n '/^targets_for() {$/,/^}$/p' | sed '1s/^/base_/') || mapping=""
+  mapped=""
+  if [ -n "$mapping" ] && eval "$mapping" 2>/dev/null; then mapped=$(base_targets_for ios/App.swift 2>/dev/null) || mapped=""; fi
+  case " $mapped " in *" ios "*) ;; *) runs "the base's scripts/ci-changed has no targets_for it can read" ;; esac
+fi
+base_for() {
+  case "$1" in scripts/*) git cat-file -e "$base_commit:$1" 2>/dev/null || return 0 ;; esac
+  base_targets_for "$1"
+}
 
 # ui-tests' own definition, as scripts/ci-tested reads test-ios's: ci.yml with every job but ui-tests and runner taken
 # out, so its top-level settings too. "same" when the push leaves it as it was.
@@ -238,7 +253,7 @@ ui_reason() {
   for s in $NOT_IN_UI_RUN; do
     [ "$1" != "$s" ] || return 0
   done
-  case " $(targets_for "$1") " in
+  case " $(targets_for "$1") $(base_for "$1") " in
     *" ios "*) echo "$1, which is the app's" ;;
   esac
 }
