@@ -55,11 +55,11 @@ struct InboxRowAccessibilityTests {
         mail.search.text = "fernsby"
         for _ in 0..<500 where mail.search.phase != .results { try await Task.sleep(for: .milliseconds(10)) }
 
-        let rows = try rows(in: NavigationStack { SearchResultsView(search: mail.search) }, named: "search-row-")
+        let rows = try rows(in: NavigationStack { SearchResultsView(search: mail.search) }, named: SearchID.row(""))
 
         #expect(rows == [
-            Row(id: "search-row-t-lunch", label: Self.lunch, value: "Unread", actions: [], isButton: true),
-            Row(id: "search-row-t-garden", label: Self.garden, value: "", actions: [], isButton: true),
+            Row(id: SearchID.row("t-lunch"), label: Self.lunch, value: "Unread", actions: [], isButton: true),
+            Row(id: SearchID.row("t-garden"), label: Self.garden, value: "", actions: [], isButton: true),
         ])
     }
 

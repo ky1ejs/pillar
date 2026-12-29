@@ -32,7 +32,7 @@ VIEWS=(
   ios/Pillar/Compose/RecipientChipField.swift
   ios/Pillar/Mail/InboxView.swift
   ios/Modules/Sources/MailFeature/InboxRow.swift
-  ios/Pillar/Mail/SearchResultsView.swift
+  ios/Modules/Sources/MailFeature/SearchResultsView.swift
   ios/Pillar/Mail/SnoozedView.swift
   ios/Pillar/RootView.swift
   ios/PillarUITests/ReadmeScreenshotTests.swift

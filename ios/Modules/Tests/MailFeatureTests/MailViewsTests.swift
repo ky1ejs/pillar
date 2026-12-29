@@ -1,6 +1,7 @@
 import AppKit
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
 import Testing
 @testable import MailFeature
@@ -24,6 +25,40 @@ struct MailViewsTests {
             Element(id: "", label: "Ada Fernsby, \(dates[1]), Garden club minutes, Snippet of m3", value: ""),
         ])
     }
+
+    @Test func theSearchResultsHaveTheirSwitchAndList() async throws {
+        let mail = MailModel(store: try Cached.store(), syncer: ScriptedSyncer())
+        mail.search.text = "fernsby"
+        while mail.search.phase != .results { try await Task.sleep(for: .milliseconds(10)) }
+
+        let ids = try await elements(of: NavigationStack { SearchResultsView(search: mail.search) }) {
+            $0.contains { $0.id == SearchID.results }
+        }.map(\.id)
+
+        #expect(ids.contains(SearchID.allMail), "\(ids)")
+        #expect(ids.contains(SearchID.results), "\(ids)")
+    }
+
+    /// Black in a bug report's screenshot (decision 0047). The iPhone also covers the whole screen during a search, so
+    /// `MailScreenshotTests` can't tell a row that lost its own mark.
+    @Test func aSearchResultIsMarkedAsMail() async throws {
+        let mail = MailModel(store: try Cached.store(), syncer: ScriptedSyncer())
+        mail.search.text = "fernsby"
+        while mail.search.phase != .results { try await Task.sleep(for: .milliseconds(10)) }
+        let marks = Marks()
+        let redactor = MailRedactor {
+            marks.count += 1
+            return AnyView(Color.clear)
+        }
+
+        _ = try await elements(
+            of: NavigationStack { SearchResultsView(search: mail.search) }.environment(\.mailRedactor, redactor)
+        ) { _ in marks.count >= 2 }
+
+        #expect(marks.count >= 2, "\(marks.count) marks for two results")
+    }
+
+    private final class Marks { var count = 0 }
 
     private struct Element: Equatable {
         var id: String
