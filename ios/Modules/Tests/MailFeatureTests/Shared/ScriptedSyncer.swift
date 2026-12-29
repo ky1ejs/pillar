@@ -74,6 +74,10 @@ extension MailSyncing {
     func setLabel(threadID: String, accountID: String, labelID: String, add: Bool) async throws {
         throw CancellationError()
     }
+
+    func markRead(threadID: String, accountID: String, messageIDs: Set<String>) async throws {
+        throw CancellationError()
+    }
 }
 
 extension MailModel {

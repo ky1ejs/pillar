@@ -305,7 +305,7 @@ Needless Studio jobs: a pull request behind main can run `test-ios` for main's o
 
 ## 6. Which hosted tests could leave the simulator (2026-12-29, PILLAR-379)
 
-Kyle asked, on 2026-12-28, "Why are we still using the sim?" and "So there no way we can skip the sim?". This section answers with a run. Decision 0165 records what changed.
+Kyle asked, on 2026-12-28, "Why are we still using the sim?" and "So there no way we can skip the sim?". This section answers with a run. Decision 0166 records what changed.
 
 **The answer: no, not now.** The simulator's own costs are its boot and the wait before the first hosted test: 39 s and 105 s in main's job 162124296730. They stay while any hosted test does. About 267 s of the hosted bundle's 350 s tests the iPhone's own views, the iPhone's WebKit layout or iPhone-only features. If everything marked "can leave" below left, the hosted phase would go from 456 s to about 372 s. The job would still boot a simulator.
 
@@ -318,7 +318,7 @@ What stopped it building for macOS was one file of app code, `ios/Pillar/Mail/Ma
 - the web view's set-up: `dataDetectorTypes` and everything on `scrollView`, which macOS's web view doesn't have, with `isOpaque`, `backgroundColor`, `overrideUserInterfaceStyle` and the content-size observation;
 - the SwiftUI wrapper, a `UIViewRepresentable`.
 
-Decision 0165 puts the Mac's half in `#if os(macOS)`, and `PillarMacMailTests` builds the four files with the iPhone's own test file. The test file has its own iPhone-only parts behind `#if os(iOS)`: the window host, two image renderers, Quick Look and the two tests of the SwiftUI wrapper.
+Decision 0166 puts the Mac's half in `#if os(macOS)`, and `PillarMacMailTests` builds the four files with the iPhone's own test file. The test file has its own iPhone-only parts behind `#if os(iOS)`: the window host, two image renderers, Quick Look and the two tests of the SwiftUI wrapper.
 
 | Run | Where | Tests (cases) | Passed | `MailWebPageTests` | Start of the phase to the first test |
 |---|---|---|---|---|---|
@@ -348,7 +348,7 @@ Each test of the five suites is in one group. The simulator column is from job 1
 What stopped each of the 6 tests that don't run on the Mac, by kind:
 
 - **iPhone only by nature:** `quickLookLoadsNoRemoteContent`, iOS's `QLPreviewController`; `theFooterAppearsAtTheMeasuredHeightBeforeAStalledImageFinishes` and `aMailThatKeepsEndingTheProcessShowsAsText`, the iPhone's SwiftUI wrapper. The Mac app would need its own.
-- **Where the code lives:** `linksTakeTheAppsTintUnlessTheMailColoursThem`, since the tint is in the app's asset catalogue. It passes hosted in the Mac app, whose catalogue has the same colour, but that host's sandbox fails 14 other tests (decision 0165).
+- **Where the code lives:** `linksTakeTheAppsTintUnlessTheMailColoursThem`, since the tint is in the app's asset catalogue. It passes hosted in the Mac app, whose catalogue has the same colour, but that host's sandbox fails 14 other tests (decision 0166).
 - **A real difference in rendering:** `aMailKeepsItsSendersSpacing`, a 1.05 point gap; `aMailThatCappingDoesntFitIsZoomed`, two mails whose caps the iPhone undoes and the Mac keeps.
 
 Nothing leaves the simulator in this change. The 42 tests that run the same code are a move of about 53.5 s if Kyle accepts macOS's WebKit as a stand-in for the iPhone's, and 0.8 s without it, the logic that runs no WebKit. When `MailWeb` becomes a module (PILLAR-272), decision 0126's "each module's tests run on the Mac" doesn't cover its resize, viewport and sender-layout tests: those still need iOS.

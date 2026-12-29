@@ -91,6 +91,7 @@ public final class FakeGmailServer: Sendable {
     private let changedLabels = Mutex<[String: Set<String>]>([:])
     private let archivedMessageIDs = Mutex<Set<String>>([])
     private let archiveAttempts = Mutex(0)
+    private let hasRefusedArchive = Mutex(false)
     private let archivesAtFirstHistory = Mutex<Set<String>?>(nil)
     private let now = Date.now
     /// Each mail `messages.send` took, with the raw bytes it came as, in order.
@@ -620,14 +621,18 @@ public final class FakeGmailServer: Sendable {
 
     /// Remembers which fixture messages an accepted archive removed from Inbox.
     fileprivate func batchModify(_ body: Data?) -> (Int, Any) {
-        if mode == .archiveRefusedOnce, archiveAttempts.withLock({ $0 }) == 1 {
-            return (400, ["error": ["code": 400]])
-        }
         guard let body, let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let ids = request["ids"] as? [String],
               let removals = request["removeLabelIds"] as? [String],
               let additions = request["addLabelIds"] as? [String]
         else { return (400, ["error": ["code": 400, "status": "INVALID_ARGUMENT"]]) }
+        // Only an archive is refused: opening an unread thread sends its read mark first.
+        if mode == .archiveRefusedOnce, removals.contains(Label.inboxID), hasRefusedArchive.withLock({ refused in
+            defer { refused = true }
+            return !refused
+        }) {
+            return (400, ["error": ["code": 400]])
+        }
         if removals.contains(Label.inboxID) { archivedMessageIDs.withLock { $0.formUnion(ids) } }
         for item in fixtureMail where ids.contains(item.id) {
             changedLabels.withLock { changes in

@@ -370,6 +370,58 @@ struct SearchModelTests {
             isUnread: false)
     }
 
+    /// Decision 0164: opening a result shows its row as read, in the stored rows and in Gmail's, with no new search.
+    @Test func anOpenedResultShowsAsReadWithoutSearchingAgain() async throws {
+        let gmail = HeldGmail()
+        var stored = Self.gmailRow("t-stored", minutes: 50)
+        var found = Self.gmailRow("t-found", minutes: 40)
+        var other = Self.gmailRow("t-other", minutes: 30)
+        stored.isUnread = true
+        found.isUnread = true
+        other.isUnread = true
+        let rows = [stored]
+        let search = SearchModel(searcher: StoredMailSearch(read: { _, _ in rows }), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "tulip"
+        await waitUntil { gmail.count == 1 }
+        gmail.answer(0, [found, other])
+        await waitUntil { search.gmailState == .answered && search.results.count == 3 }
+
+        search.markRead(threadID: "t-stored")
+        search.markRead(threadID: "t-found")
+        #expect(search.results.filter(\.isUnread).map(\.id) == ["t-other"])
+        #expect(search.gmailState == .answered)
+        #expect(gmail.count == 1)
+    }
+
+    /// A row kept from the previous text can be opened while the newer search runs. That search's answer, read before
+    /// the open, doesn't bring the unread row back; the search after it is believed again.
+    @Test func anAnswerFromBeforeTheOpenKeepsTheRowRead() async throws {
+        let gmail = HeldGmail()
+        var found = Self.gmailRow("t-found", minutes: 40)
+        found.isUnread = true
+        let search = SearchModel(searcher: StoredMailSearch(read: { _, _ in [] }), gmail: gmail, gmailDelay: .zero)
+        search.allMail = true
+        search.text = "tul"
+        await waitUntil { gmail.count == 1 }
+        gmail.answer(0, [found])
+        await waitUntil { search.gmailState == .answered }
+
+        search.text = "tulip"
+        await waitUntil { gmail.count == 2 }
+        #expect(search.results.map(\.isUnread) == [true])
+        search.markRead(threadID: "t-found")
+        gmail.answer(1, [found])
+        await waitUntil { search.gmailState == .answered }
+        #expect(search.results.map(\.isUnread) == [false])
+
+        search.text = "tulips"
+        await waitUntil { gmail.count == 3 }
+        gmail.answer(2, [found])
+        await waitUntil { search.gmailState == .answered }
+        #expect(search.results.map(\.isUnread) == [true])
+    }
+
     /// FR-29: with All Mail on, the stored results show at once, with the quiet mark while Gmail is asked; Gmail's
     /// threads are merged in when they come, each thread once (the stored row wins), newest first.
     @Test func allMailShowsStoredResultsFirstAndMergesGmailsIn() async throws {

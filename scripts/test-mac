@@ -12,7 +12,7 @@
 #   PILLAR_LAUNCH_WAIT      How many seconds the Release app has to stay running (default: 8).
 #   PILLAR_MAC_TESTS_LIMIT  How many seconds PillarMacTests may take before the run stops them and fails (default: 300).
 #   PILLAR_MAC_MAIL_TESTS_LIMIT  The same for PillarMacMailTests (default: 600; they took 101 s on the Mac Studio's
-#                           host, and the iPhone's run of the same suites about 155 s on CI's VM).
+#                           host and 99 s on CI's VM, and the iPhone's run of the same suites about 166 s there).
 #   CI_COMPILATION_CACHE    A folder for Xcode's compilation cache, as in scripts/test-ios (decision 0141).
 #
 # Exit status: 0 when everything passes with no compiler warning in the repo's code and no runtime warning in the
