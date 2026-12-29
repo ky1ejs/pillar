@@ -2,7 +2,8 @@
 # Tests scripts/studio-queue against a stand-in for `gh`: that it says overflow=true only when at least the threshold
 # of this repository's jobs are queued for the Studio's label, counting jobs rather than runs and leaving out its own
 # run, and says overflow=false, with the reason, in every other case (below the threshold, another label, GitHub
-# failing or answering something unexpected), so a failed count never moves test-ios.
+# failing or answering something unexpected), so a failed count never moves test-ios. It also reads the real ci.yml
+# and fails unless the overflow is off there (decision 0173): the lock that keeps it from coming back by accident.
 #
 # Needs bash and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
 set -euo pipefail
@@ -171,6 +172,33 @@ GITHUB_REPOSITORY="example/pillar/../x" expect "a GITHUB_REPOSITORY that is no r
 GITHUB_RUN_ID="" expect "no GITHUB_RUN_ID" false "couldn't be counted"
 [ ! -s "$CALLS" ] || fail "it asked GitHub without a repository or run to name: $(cat "$CALLS")"
 pass "it asks GitHub nothing without a repository and a run"
+
+# --- the overflow is off in ci.yml (decision 0173) --------------------------------------------------------------------
+
+# The lock on Kyle's answer to PILLAR-D164: ci.yml's runner job passes mac-runner.yml the constant 'false' as its
+# overflow input, so no test-ios overflows whatever this script counts, and nothing else in ci.yml reads the changes
+# job's studio-overflow output. Turning the overflow on again needs Kyle's yes in a new decision record, and this check
+# changes with ci.yml then.
+overflow_off() {
+  local runner
+  runner=$(awk '/^  runner:/ { on = 1; next } /^  [A-Za-z0-9_-]+:/ { on = 0 } on' "$1")
+  [ "$(grep -E '^ *overflow:' <<<"$runner" || true)" = "      overflow: 'false'" ] &&
+    ! grep -qF 'needs.changes.outputs.studio-overflow' "$1"
+}
+CI_YML="$ROOT/.github/workflows/ci.yml"
+overflow_off "$CI_YML" ||
+  fail "ci.yml's runner job must pass overflow: 'false', and nothing may read studio-overflow (decision 0173)"
+# The check itself: ci.yml as it was before decision 0173, and a test-ios that reads the count around the runner job.
+# shellcheck disable=SC2016 # the lines of ci.yml, as written there
+sed "s/^      overflow: 'false'\$/      overflow: \${{ needs.changes.outputs.studio-overflow }}/" "$CI_YML" >"$tmp/ci-on.yml"
+cmp -s "$CI_YML" "$tmp/ci-on.yml" && fail "the stand-in for ci.yml before decision 0173 changed nothing in ci.yml"
+overflow_off "$tmp/ci-on.yml" && fail "the check passed a ci.yml whose runner job passes the count's overflow"
+# shellcheck disable=SC2016 # as above
+sed 's/^    runs-on: \${{ fromJSON(needs.runner.outputs.test-runs-on) }}$/    runs-on: ${{ needs.changes.outputs.studio-overflow == '"'true'"' \&\& '"'xcode-27'"' || fromJSON(needs.runner.outputs.test-runs-on) }}/' \
+  "$CI_YML" >"$tmp/ci-around.yml"
+cmp -s "$CI_YML" "$tmp/ci-around.yml" && fail "the stand-in for a test-ios that reads the count changed nothing in ci.yml"
+overflow_off "$tmp/ci-around.yml" && fail "the check passed a ci.yml whose test-ios reads studio-overflow"
+pass "ci.yml's runner job passes overflow: 'false', and nothing reads the count's overflow (decision 0173)"
 
 # --- usage ------------------------------------------------------------------------------------------------------------
 
