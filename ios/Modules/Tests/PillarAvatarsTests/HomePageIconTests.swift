@@ -559,7 +559,7 @@ struct HomePageIconTests {
         func keepNoIcon() throws {
             try add("news.shop.example")
             let date = start - 86_400
-            #expect(try store.claimIconHost("shop.example", forInboxMessage: "news.shop.example", at: date) == .claimed)
+            #expect(try store.claimIconHost("shop.example", forInboxMessage: "news.shop.example", at: date, askingAgainUpTo: .distantPast) == .claimed)
             try store.recordIconAnswer(.noIcon, host: "shop.example", claimedAt: date)
         }
 
@@ -653,8 +653,10 @@ struct HomePageIconTests {
 
         fixture.pass(days: 365)
         try await fixture.open("a.mail.shop.example")
-        try await fixture.lookUpInbox(with: fixture.make())
         #expect(fixture.sites.urls == asked, "Asked again")
+        // By then a lookup for the inbox asks the main domain again, and nothing below it (decision 0174).
+        try await fixture.lookUpInbox(with: fixture.make())
+        #expect(fixture.sites.urls == asked + asked.prefix(3))
     }
 
     /// The company may publish a logo, which couldn't be told: its page isn't asked for, nor anything below, until that is
@@ -714,7 +716,7 @@ struct HomePageIconTests {
         return store
     }
 
-    /// It is asked for its page once, by the inbox or by an open, and not for its paths again.
+    /// It is asked for its page once, by an open or for the inbox, which also asks for its paths again (decision 0174).
     @Test(arguments: [false, true], [false, true])
     func aCompanyKeptWithNoIconIsAskedOnceMore(isOpened: Bool, hasIcon: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "HomePageIconTests-\(UUID().uuidString)")
@@ -737,7 +739,7 @@ struct HomePageIconTests {
         #expect(fixture.sites.urls.isEmpty)
         fixture.icons.isActive = true
         try await ask()
-        let asked = [Self.page] + (hasIcon ? [Self.icon] : [])
+        let asked = (isOpened ? [] : Self.paths("shop.example")) + [Self.page] + (hasIcon ? [Self.icon] : [])
         #expect(fixture.sites.urls == asked)
         // The first open of the other company settles its walk, which tells the avatars too.
         #expect(fixture.icons.version == (hasIcon ? 1 : 0) + (isOpened ? 1 : 0))
@@ -922,7 +924,9 @@ struct HomePageIconTests {
         #expect(fixture.sites.urls == Self.paths("shop.example") + [Self.page, Self.icon])
     }
 
-    /// A store from the version that first looked for logos in DNS, by what it kept of the logo of a company with no icon.
+    /// A store from the version that first looked for logos in DNS, by what it kept of the logo of a company with no icon. An
+    /// open asks only for what isn't known. A lookup for the inbox asks for all of it again, unless there is a logo (decision
+    /// 0174).
     struct KeptLogo: Sendable {
         let hasLogo: String, daysWithoutRecord: Int, names: Int, urls: [String]
     }
@@ -933,7 +937,7 @@ struct HomePageIconTests {
         KeptLogo(hasLogo: "NULL", daysWithoutRecord: 2, names: 1, urls: [page, icon]),
         KeptLogo(hasLogo: "NULL", daysWithoutRecord: 0, names: 1, urls: [page, icon]),
     ], [false, true])
-    func aStoreThatKnowsOfLogosIsAskedOnlyForThePage(kept: KeptLogo, isOpened: Bool) async throws {
+    func aStoreThatKnowsOfLogosIsAskedForThePage(kept: KeptLogo, isOpened: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "HomePageIconTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -950,7 +954,9 @@ struct HomePageIconTests {
             try await fixture.ask(isOpened)
             fixture.pass(days: 1)
         }
-        #expect(dns.asked == kept.names && fixture.sites.urls == kept.urls)
+        let asksAgain = !isOpened && kept.hasLogo != "1"
+        #expect(dns.asked == (asksAgain ? 1 : kept.names))
+        #expect(fixture.sites.urls == (asksAgain ? Self.paths("shop.example") : []) + kept.urls)
         #expect(try fixture.logo?.hasPrefix(kept.hasLogo == "1" ? "logo" : "none") == true)
     }
 
@@ -1296,10 +1302,10 @@ struct HomePageIconTests {
     }
 
     /// Three newer companies have every place, so this one waits, on a list read before anything asked it. A walk then asks for
-    /// its page, and the lookup for the inbox comes to it meanwhile, once a place is free. It waits for the walk's request, and
-    /// after a failure asks for nothing until the next day.
+    /// its page, and the company's turn for the inbox comes meanwhile, once a place is free. All that it may be asked has been
+    /// asked that day, so no lookup is made. After a failure the next day's asks.
     @Test(arguments: [false, true])
-    func aLookupForTheInboxJoinsAWalksRequestForThePage(pageAnswers: Bool) async throws {
+    func aLookupForTheInboxLeavesThePageToAWalk(pageAnswers: Bool) async throws {
         let (gate, release) = AsyncStream<Void>.makeStream(), (place, freePlace) = AsyncStream<Void>.makeStream()
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -1323,9 +1329,10 @@ struct HomePageIconTests {
         #expect(asked().isEmpty)
         try fixture.startWalk("mail.shop.example")
         try await wait("the page") { asked().last == Self.page }
-        let joins = fixture.icons.countJoins()
         freePlace.finish()
-        try await wait("the lookup for the inbox to join the walk") { joins.count == 1 }
+        try await wait("the company's turn") {
+            (Mirror(reflecting: fixture.icons!).descendant("inboxLookups") as? [String: Task<Void, Never>])?.isEmpty == true
+        }
         release.finish()
         try await fixture.end()
         let first = Self.paths("shop.example") + [Self.page] + (pageAnswers ? [Self.icon] : [])

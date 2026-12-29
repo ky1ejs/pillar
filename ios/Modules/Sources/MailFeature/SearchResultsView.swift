@@ -1,4 +1,3 @@
-import MailFeature
 import PillarStore
 import PillarUI
 import SwiftUI
@@ -19,10 +18,14 @@ enum SearchID {
 /// The threads a search found, as inbox rows, newest first, under the All Mail switch. With All Mail on, a small
 /// spinner beside the switch shows while Gmail is asked, and a line under it says when the results are from this
 /// iPhone only. When Gmail has more, the last row loads its next page (decision 0070).
-struct SearchResultsView: View {
+public struct SearchResultsView: View {
     @Bindable var search: SearchModel
 
-    var body: some View {
+    public init(search: SearchModel) {
+        self.search = search
+    }
+
+    public var body: some View {
         VStack(spacing: 0) {
             Toggle(isOn: $search.allMail) {
                 HStack(spacing: 8) {
