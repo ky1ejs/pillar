@@ -306,6 +306,11 @@ final class AvatarSourcesTests {
         try await wait("the lookups") { sites.requests.count == senders.count && Self.isIdle(icons) }
         // An icon covers most of its circle's 1,257 square points.
         _ = try await screen.shot("Every sender's icon") { $0.count(Self.icon) > senders.count * 1_100 }
+
+        // Sign-out, with all of them on screen.
+        try store.eraseAll()
+        try await icons.removeAll()
+        _ = try await screen.shot("No icon after the sign-out") { $0.count(Self.icon) == 0 }
     }
 
     private static func isIdle(_ icons: DomainIcons) -> Bool {
@@ -331,7 +336,8 @@ final class AvatarSourcesTests {
         defer { contacts.answer(nil) }
         try await contacts.waitForReads(1)
 
-        /// Check every frame for half a second, and then until the expected picture comes or the time limit ends the test.
+        /// Check every frame for half a second, and then until the expected picture comes or the time limit ends the test. The
+        /// first frame with a wrong picture ends it too: a picture that stays would fail every later frame, each in CI's log.
         func watch(_ sender: EmailAddress, _ verdict: DMARCVerdict, ends: Color, never: [Color], _ when: String,
                    afterFirstFrame: (() async throws -> Void)? = nil) async throws {
             row.thread = thread(from: sender, verdict)
@@ -339,7 +345,7 @@ final class AvatarSourcesTests {
             var last = try screen.draw()
             var afterFirstFrame = afterFirstFrame
             while true {
-                for color in never { #expect(last.count(color) == 0, "\(when): \(screen.seen(last))") }
+                for color in never { try #require(last.count(color) == 0, "\(when): \(screen.seen(last))") }
                 if let action = afterFirstFrame {
                     afterFirstFrame = nil
                     try await action()

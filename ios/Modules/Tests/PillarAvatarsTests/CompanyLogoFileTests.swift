@@ -548,6 +548,14 @@ struct CompanyLogoFileTests {
         "<path fill-rule='evenodd' d='M0 0Q9900 50 0 100T" + (0..<count - 1).map { "0 \([0, 100, 100, 0][$0 % 4])" }.joined(separator: " ") + "'/>"
     }
 
+    /// As many numbers of `Q` as a file may have. Each curve is drawn as the most lines one may be, nearly all of them in the
+    /// drawing's rows.
+    private static func farQuads() -> String {
+        func at() -> String { String(format: "%.3f", Double.random(in: 0...100)) }
+        return "<path fill-rule='evenodd' d='M0 0Q" + (0..<(CompanyLogoFile.numberLimit - 2) / 4)
+            .map { "9900 \(at()) \(at()) \($0.isMultiple(of: 2) ? 100 : 0)" }.joined(separator: " ") + "'/>"
+    }
+
     @Test func theDeadlineStopsTheReadAndTheDrawing() async throws {
         #expect(CompanyLogoFile(TestLogo.square, timeLimit: .zero) == nil)
         let file = try #require(CompanyLogoFile(TestLogo.square, timeLimit: .seconds(1)))
@@ -557,7 +565,7 @@ struct CompanyLogoFileTests {
 
     /// Files at the bounds, among them the costliest found. Each is drawn, or refused at the deadline: at the reader's own,
     /// and at one that ends inside a fill in this unoptimised build. The system's own fill, which nothing can stop, takes
-    /// up to 3.8 seconds for the first three.
+    /// up to 3.8 seconds for the first three paths of quads.
     @Test func theCostliestFilesEndInTime() throws {
         var random = SystemRandomNumberGenerator()
         func at(_ range: ClosedRange<Double> = 0...100) -> String {
@@ -568,8 +576,7 @@ struct CompanyLogoFileTests {
             "<path fill-rule='evenodd' d='\(start)" + (0..<count).map { next($0.isMultiple(of: 2)) }.joined(separator: " ") + "'/>"
         }
         let rect = "<rect width='100' height='100'/>"
-        // Each is drawn as the most lines a curve may be, nearly all of them in the drawing's rows.
-        let far = path("M0 0Q", limit / 4) { "9900 \(at()) \(at()) \($0 ? 100 : 0)" }
+        let far = Self.farQuads()
         // Slow to compare or hash, as the reader once did: for up to 5 seconds in a fill, and 2 in names.
         func marks(_ count: Int) -> String {
             "\u{345}\u{35D}\u{35C}\u{315}\u{301}\u{316}\u{321}\u{334}".unicodeScalars.map { String(repeating: String($0), count: count) }.joined()
@@ -577,8 +584,9 @@ struct CompanyLogoFileTests {
         let files = [
             ("marks in a fill", "<g fill='\(marks(8_000))'/>"), ("marks in an id", "<g id='\(marks(8_000))'/>" + rect),
             ("marks in names", "<g a\(marks(3_100))='' b\(marks(3_100))='' c\(marks(1_600))=''/>"),
-            ("flat quads", path("M0 50Q", limit / 4) { _ in "200 \(at(50...50.05)) 0 \(at(50...50.05))" }),
-            ("flat quads, near", path("M0 50Q", limit / 4) { _ in "100 \(at(50...50.05)) 0 \(at(50...50.05))" }),
+            // Nearly level, on top of each other, and across the middle of a row, which a line has to cross to be filled.
+            ("flat quads", path("M0 50.1Q", limit / 4) { _ in "200 \(at(50.08...50.13)) 0 \(at(50.08...50.13))" }),
+            ("flat quads, near", path("M0 50.1Q", limit / 4) { _ in "100 \(at(50.08...50.13)) 0 \(at(50.08...50.13))" }),
             ("steep quads", path("M0 0Q", limit / 4) { _ in "\(at(200...201)) \(at(200...201)) \(at(0...1)) \(at(0...1))" }),
             ("wide quads", path("M0 0Q", limit / 4) { "\(at()) \(at()) \($0 ? 100 : 0) \(at())" }),
             ("cubics", path("M0 0C", limit / 6) { "\(at()) \($0 ? 333 : -233) \(at()) \($0 ? -233 : 333) \(at()) \($0 ? 100 : 0)" }),
@@ -600,10 +608,13 @@ struct CompanyLogoFileTests {
         // The lines left beside `layers`, which has 990 rectangles of 4 lines.
         let left = CompanyLogoFile.lineLimit - 990 * 4
         let files = [
+            // The costliest found (decision 0156).
+            ("quads with a far control point under layers", Self.farQuads() + layers),
             ("layers", layers), ("the most lines under layers", Self.farCurves(left / 128 - 1) + layers),
             ("the most lines under faint shapes", Self.farCurves(left / 128 - 33) + times(1_990, faint)),
             ("faint circles", times(1_999, "<circle cx='50' cy='50' r='70' opacity='.01'/>")),
-            ("arcs", "<path d='M50 0a" + times(left / 512 - 1, "2400 2400 0 1 1 .1 0 ") + "'/>" + layers),
+            // Each almost a whole ellipse, as high as the drawing and far wider.
+            ("arcs", "<path d='M50 0a" + times(left / 512 - 1, "2400 50 0 1 0 .1 0 ") + "'/>" + layers),
             ("transforms", "<g transform='" + times(14_000, "rotate(1)") + "'/>" + faint),
             ("marks in a transform", "<g transform='\(marks)'/>"), ("marks in an opacity", "<g opacity='\(marks)'/>"),
         ]
@@ -613,21 +624,27 @@ struct CompanyLogoFileTests {
     /// Each file is drawn, or refused at the deadline: the reader's own, and one that ends inside a fill in this
     /// unoptimised build. Within the reader's own, all but the files of marks must get past the parser, a tenth of a
     /// second here, to the fill they are here for: a file refused early costs nothing.
+    /// On a busy machine the parser alone may take that long, so whether it takes the file is asked with time to spare.
     private static func expectAnEndInTime(_ files: [(String, String)], named attachment: String) throws {
         var times: [String] = []
         for (name, body) in files {
             let file = TestLogo.file(body)
             #expect(file.count <= CompanyLogoFile.byteLimit)
             for limit in [CompanyLogoFile.timeLimit, .milliseconds(200)] {
-                let start = ContinuousClock.now
+                let start = Duration.onThisThread
                 let read = CompanyLogoFile(file, timeLimit: limit), isDrawn = read?.image() != nil
-                let time = ContinuousClock.now - start
+                let time = .onThisThread - start
                 times.append("\(name), \(limit): \(time), \(isDrawn ? "drawn" : "nothing drawn")")
-                #expect(read != nil || limit < CompanyLogoFile.timeLimit || name.hasPrefix("marks"), "\(name) is refused")
-                // The last step before the deadline, and a pause of this test's thread on a busy machine.
+                // The last step before the deadline.
                 #expect(time < limit + .milliseconds(250), "\(name)")
             }
+            #expect(name.hasPrefix("marks") || CompanyLogoFile(file, timeLimit: .seconds(20)) != nil, "\(name) is refused")
         }
         Attachment.record(Data(times.joined(separator: "\n").utf8), named: attachment)
     }
+}
+
+extension Duration {
+    /// The processor time this thread has had, which a pause doesn't add to.
+    static var onThisThread: Duration { .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) }
 }
