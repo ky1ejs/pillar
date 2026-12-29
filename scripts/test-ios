@@ -3,18 +3,21 @@
 # ios/project.yml and runs the tests of the app's modules on the Mac (scripts/test-modules) and the Pillar scheme's unit
 # and UI tests on an iOS simulator, then launches the Release build installed on the same simulator
 # (scripts/check-ios-launch). CI's test-ios job runs it with --no-ui, and its ui-tests job, on a push to main only, with
-# --ui-only (decision 0137); run it locally the same way.
+# --ui-only (decision 0137); TestFlight's release run, before its upload, with --ui-and-launch (decision 0168); run it
+# locally the same way.
 #
 # Usage: scripts/test-ios                    generate, then test
-#        scripts/test-ios --no-ui            the same without the UI tests: the build for testing with the Release
-#                                            build beside it, the modules' tests, the unit tests, the launch check and the
-#                                            warnings check
+#        scripts/test-ios --no-ui            the build for testing, the modules' tests, the unit tests and the warnings
+#                                            check; no UI tests, no Release build and no launch check
 #        scripts/test-ios --ui-only          only the UI tests: the build for testing, the UI tests and the warnings
 #                                            check of that build and those tests; no modules' tests, no unit tests, no
 #                                            Release build and no launch check
+#        scripts/test-ios --ui-and-launch    --ui-only with the launch check: the build for testing with the Release
+#                                            build beside it, the UI tests, the launch check and the warnings check of
+#                                            those builds and tests
 #        scripts/test-ios --update-packages  generate, re-resolve the Swift packages and write ios/Package.resolved
 #
-# The two modes together, or any other argument, exit 2 with the usage line.
+# Two modes together, or any other argument, exit 2 with the usage line.
 #
 # Swift packages: ios/Package.resolved pins every package, the transitive ones too. The script copies it into the
 # generated project, where Xcode reads it, and builds with -onlyUsePackageVersionsFromResolvedFile and
@@ -45,8 +48,8 @@
 #                          for more, and on the host the clones slow every other session and CI (decision 0101).
 #   PILLAR_TEST_IOS_TIME_LIMIT
 #                          Seconds after the script starts at which it stops itself (default: 3000, 50 minutes, and
-#                          2400, 40 minutes, with --ui-only; 0 for none), as below, so that CI's job limits of 60
-#                          minutes, and 45 for the UI jobs, never cut it off.
+#                          2400, 40 minutes, with --ui-only or --ui-and-launch; 0 for none), as below, so that CI's
+#                          job limits of 60 minutes, and 45 for the UI jobs, never cut it off.
 #   PILLAR_UNIT_TEST_ALLOWANCE
 #                          Seconds one unit test may run (default: 300; 0 for none), as below.
 #   PILLAR_TEST_STOP_GRACE Seconds a process the run stops may take to end after SIGTERM before it gets SIGKILL
@@ -72,10 +75,10 @@
 # that it exceeded its allowance, and the run goes on to the next test, about two minutes later. xcodebuild doesn't
 # give such a test its retry, so it fails the run. Each unit test has an allowance of PILLAR_UNIT_TEST_ALLOWANCE
 # seconds, kept by the script, since XCTest's limit doesn't reach Swift Testing: a test that runs longer while no other
-# test finishes stops the unit tests, and the run fails, naming it and every test still open. The launch check's
-# Release build (scripts/check-ios-launch --build) runs in the background from the start of the tests' build until it
-# is done, through the boot if need be. With CI's build cache it ends before the tests' build; with no cache it can run
-# on past the boot, untimed on CI.
+# test finishes stops the unit tests, and the run fails, naming it and every test still open. In a mode with the launch
+# check (no mode, --ui-and-launch), its Release build (scripts/check-ios-launch --build) runs in the background from
+# the start of the tests' build until it is done, through the boot if need be. With CI's build cache it ends before the
+# tests' build; with no cache it can run on past the boot, untimed on CI.
 #
 # While the UI tests run, the script logs a line as each UI test run finishes, a retry too, such as
 #   test-ios: UI test passed: InboxTests/testArchive in 6.903 s (12 finished, 192 s into the UI tests; memory free
@@ -114,9 +117,9 @@
 #     and the warnings check skips a result bundle the stop cut short, which can't be read.
 #
 # Warnings: after the tests and the launch check, scripts/check-ios-warnings fails the run on any compiler warning in
-# the repo's own code, from the tests' build, the modules' and the Release build, and on any runtime warning the modules'
-# or the app's tests recorded (decision 0065), but for the one report decision 0140 allows in the modules' tests, which
-# it only counts. Every test still runs first, so one run lists all of them. An incremental build doesn't repeat the
+# the repo's own code, from the tests' build, the modules' and the Release build, each where the mode builds it, and on
+# any runtime warning the modules' or the app's tests recorded (decision 0065), but for the one report decision 0140
+# allows in the modules' tests, which it only counts. Every test still runs first, so one run lists all of them. An incremental build doesn't repeat the
 # warnings of a file it doesn't compile again, so the files that had one are touched before the next run's build.
 #
 # A crash that may not be ours: a UI test can fail with "Critical process xctest crashed in (null)" though neither the
@@ -136,24 +139,29 @@ RESOLVED="$IOS/Package.resolved"
 PROJECT_RESOLVED="$IOS/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 
 UPDATE_PACKAGES=0
-# Which tests run: all (no argument), no-ui (--no-ui) or ui-only (--ui-only).
+# Which tests run: all (no argument), no-ui (--no-ui), ui-only (--ui-only) or ui-and-launch (--ui-and-launch).
 MODE=all
-usage() { echo "usage: scripts/test-ios [--no-ui | --ui-only | --update-packages]" >&2; exit 2; }
+usage() { echo "usage: scripts/test-ios [--no-ui | --ui-only | --ui-and-launch | --update-packages]" >&2; exit 2; }
 [ $# -le 1 ] || usage
 case "${1:-}" in
   "") ;;
   --no-ui) MODE=no-ui ;;
   --ui-only) MODE=ui-only ;;
+  --ui-and-launch) MODE=ui-and-launch ;;
   --update-packages) UPDATE_PACKAGES=1 ;;
   *) usage ;;
 esac
 # The scheme the tests build and run from. build-for-testing builds every test target in its scheme, whatever
 # -skip-testing or -only-testing says, so each mode has a scheme with only the test target it runs (decision 0153):
-# --no-ui builds no UI test bundle, and --ui-only no unit test bundle.
+# --no-ui builds no UI test bundle, and --ui-only and --ui-and-launch no unit test bundle.
+# What each mode runs: UNIT the modules' tests and the app's unit tests, UI the UI tests, LAUNCH the launch check and
+# its Release build. A pull request's CI runs --no-ui, with no launch check, and TestFlight's release run runs
+# --ui-and-launch before its upload (decision 0168).
 case "$MODE" in
-  all) SCHEME=Pillar ;;
-  no-ui) SCHEME=Pillar-NoUI ;;
-  ui-only) SCHEME=Pillar-UIOnly ;;
+  all) SCHEME=Pillar UNIT=1 UI=1 LAUNCH=1 ;;
+  no-ui) SCHEME=Pillar-NoUI UNIT=1 UI=0 LAUNCH=0 ;;
+  ui-only) SCHEME=Pillar-UIOnly UNIT=0 UI=1 LAUNCH=0 ;;
+  ui-and-launch) SCHEME=Pillar-UIOnly UNIT=0 UI=1 LAUNCH=1 ;;
 esac
 
 log() { echo "test-ios: $*" >&2; }
@@ -174,11 +182,11 @@ esac
 
 # The run's own limits and how often it reports (see the header). 3000 s leaves the job's setup and clean-up 10 of
 # its 60 minutes: a job cut off at its limit kept no log on GitHub's runner (job 161288462678, PILLAR-339). 300 s is
-# about 17 times the slowest unit test's 17.7 s on the Studio (docs/ci-speed.md, section 1.2). --ui-only gets 2400 s,
-# since the three jobs that run it (ci.yml's and ui-tests.yml's ui-tests, testflight.yml's) have 45 minutes, and the
-# UI suite took 4,051 s on GitHub's runner (run 3).
+# about 17 times the slowest unit test's 17.7 s on the Studio (docs/ci-speed.md, section 1.2). --ui-only and
+# --ui-and-launch get 2400 s, since the three jobs that run them (ci.yml's and ui-tests.yml's ui-tests with --ui-only,
+# testflight.yml's with --ui-and-launch) have 45 minutes, and the UI suite took 4,051 s on GitHub's runner (run 3).
 DEFAULT_TIME_LIMIT=3000
-[ "$MODE" != ui-only ] || DEFAULT_TIME_LIMIT=2400
+[ "$UNIT" = 1 ] || DEFAULT_TIME_LIMIT=2400
 TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-$DEFAULT_TIME_LIMIT}
 UNIT_ALLOWANCE=${PILLAR_UNIT_TEST_ALLOWANCE:-300}
 TEST_QUIET=${PILLAR_TEST_QUIET_SECONDS:-60}
@@ -271,7 +279,7 @@ phase_end() {
 LAUNCH_INPUTS=""
 phase "generating the project"
 phase_start=$SECONDS
-if [ "$UPDATE_PACKAGES" = 0 ] && [ "$MODE" != ui-only ]; then
+if [ "$UPDATE_PACKAGES" = 0 ] && [ "$LAUNCH" = 1 ]; then
   LAUNCH_INPUTS=$("$ROOT/scripts/check-ios-launch" --inputs) || LAUNCH_INPUTS=""
 fi
 
@@ -333,7 +341,7 @@ CREATED_SIM=""
 # xcodebuild deletes them when its run ends. A run stopped part way leaves them behind, booted, so they are shut down
 # and deleted here: only clones of this run's simulator, by their name, "Clone <number> of <its name>".
 delete_clones() {
-  [ "$UI_WORKERS" -gt 1 ] && [ "$MODE" != no-ui ] || return 0
+  [ "$UI_WORKERS" -gt 1 ] && [ "$UI" = 1 ] || return 0
   local udid
   for udid in $(xcrun simctl --set testing list devices -j 2>/dev/null \
       | jq -r --arg name "$SIM_NAME" '.devices[]?[]?
@@ -1050,8 +1058,9 @@ run_tests() {
   # slowed the tests beside it. A child of this subshell, so the INT and TERM traps' stop_tree of TEST_PID stops it
   # too; a failed build, boot or tests stop it below. With --generated it builds the project generated above and never
   # regenerates it, which XcodeGen does by deleting and rewriting it, under the tests' xcodebuild. A hash that
-  # couldn't be taken is passed as one that matches nothing. --ui-only has no launch check, so builds none.
-  # Its phase lines and RELEASE_STATE say when it starts and ends, so a log shows whether it ran beside the tests.
+  # couldn't be taken is passed as one that matches nothing. --no-ui and --ui-only have no launch check, so build none
+  # (decision 0168). Its phase lines and RELEASE_STATE say when it starts and ends, so a log shows whether it ran beside
+  # the tests.
   release_build() {
     local start=$SECONDS status=0
     echo "running $start" >"$RELEASE_STATE"
@@ -1062,7 +1071,7 @@ run_tests() {
     return "$status"
   }
   local release_pid=""
-  if [ "$MODE" != ui-only ]; then
+  if [ "$LAUNCH" = 1 ]; then
     log "building the Release launch check in the background (scripts/check-ios-launch --build)"
     release_build </dev/null &
     release_pid=$!
@@ -1110,7 +1119,7 @@ run_tests() {
   # passed but the build or a test gave warnings: the check at the end of the run reads both logs and fails on them.
   # --affected: a pull request's run in CI runs only the modules' tests its change can affect; every other run, all of
   # them (decision 0165).
-  if [ "$MODE" != ui-only ]; then
+  if [ "$UNIT" = 1 ]; then
     log "the modules' tests, on this Mac (scripts/test-modules --affected)"
     local modules_status=0
     "$ROOT/scripts/test-modules" --affected || modules_status=$?
@@ -1135,16 +1144,20 @@ run_tests() {
   # Paste permission for the app (PILLAR-209): a UI test puts a list on the pasteboard from its runner, and the app's
   # read of another app's pasteboard from code (its UI-test paste hook) needs it. Without it the system asks, a test
   # can't answer, and the paste is denied silently. simctl's help doesn't list the service, but takes "pasteboard".
-  # The only change the script makes to a simulator it didn't create.
-  xcrun simctl privacy "$SIM_UDID" grant pasteboard dev.kylejs.pillar \
-    || log "warning: couldn't grant the app paste permission; the paste UI test will fail"
+  # The only change the script makes to a simulator it didn't create. Only a mode with the UI tests grants it: no unit
+  # test and no launch reads the pasteboard, and the grant took 32 s after the boot in a --no-ui job on the Mac Studio
+  # (job 162124296730).
+  if [ "$UI" = 1 ]; then
+    xcrun simctl privacy "$SIM_UDID" grant pasteboard dev.kylejs.pillar \
+      || log "warning: couldn't grant the app paste permission; the paste UI test will fail"
+  fi
 
   # Unit tests run once: a failure there is real. The UI tests drive the app through the runner's simulator and can
   # fail to launch or terminate it with no assertion of their own failing, so they get one retry: a test that fails
-  # twice still fails the run. --ui-only runs only the UI tests, and --no-ui only the unit tests.
+  # twice still fails the run. --ui-only and --ui-and-launch run only the UI tests, and --no-ui only the unit tests.
   # A test that fails both runs makes xcodebuild exit non-zero; keep the status so the retry report below still prints.
   local ui_status=0
-  if [ "$MODE" != ui-only ]; then
+  if [ "$UNIT" = 1 ]; then
     log "unit tests (no retries)"
     #
     # -collect-test-diagnostics never, for both test runs (PILLAR-110, decision 0101): on the mac studio a run whose
@@ -1194,7 +1207,7 @@ run_tests() {
     fi
   fi
 
-  if [ "$MODE" != no-ui ]; then
+  if [ "$UI" = 1 ]; then
     # With more than one worker, xcodebuild clones the simulator that many times and gives each clone whole test
     # classes (decision 0101). The clones run the tests, so the simulator itself is shut down meanwhile: beside them it
     # would only take memory and CPU. The launch check after the tests boots it again.
@@ -1235,7 +1248,7 @@ run_tests() {
 
   # Failed tests fail the job whatever the build does, so stop the build rather than wait for it. Otherwise wait,
   # and a failed Release build, or one that loads a framework it doesn't embed, fails the run with its status.
-  # --no-ui waits for it after the unit tests; --ui-only started none.
+  # A mode with no launch check started none.
   local release_status=0
   if [ -z "$release_pid" ]; then
     :
@@ -1250,7 +1263,7 @@ run_tests() {
     [ "$release_status" -eq 0 ] || log "the background Release build failed (scripts/check-ios-launch --build exited $release_status)"
   fi
 
-  if [ "$MODE" != no-ui ]; then
+  if [ "$UI" = 1 ]; then
     # xcodebuild retries quietly. Say so when a UI test needed its second run.
     local retried
     retried=$(xcrun xcresulttool get test-results tests --path "$UI_RESULT" 2>/dev/null \
@@ -1265,8 +1278,9 @@ run_tests() {
 
 log "testing on \"$SIM_NAME\" ($SIM_UDID)"
 case "$MODE" in
-  no-ui) log "--no-ui: no UI tests" ;;
+  no-ui) log "--no-ui: no UI tests, Release build or launch check" ;;
   ui-only) log "--ui-only: only the UI tests; no modules' or unit tests, Release build or launch check" ;;
+  ui-and-launch) log "--ui-and-launch: the UI tests and the launch check; no modules' or unit tests" ;;
 esac
 # In the background, and waited on, so the INT and TERM traps above run as soon as a signal comes. A failed run's
 # status is kept, not left to set -e, so the attachments below print on a failed run too, and is returned after them.
@@ -1286,8 +1300,8 @@ mkdir -p "$ATTACHMENTS"
 # Only the bundles of the tests this mode runs, here and in the warning check below, so neither reads a bundle an
 # earlier run left for tests this one skipped.
 BUNDLES=()
-[ "$MODE" = ui-only ] || BUNDLES+=("$UNIT_RESULT")
-[ "$MODE" = no-ui ] || BUNDLES+=("$UI_RESULT")
+[ "$UNIT" = 0 ] || BUNDLES+=("$UNIT_RESULT")
+[ "$UI" = 0 ] || BUNDLES+=("$UI_RESULT")
 for bundle in "${BUNDLES[@]}"; do
   out="$ATTACHMENTS/$(basename "$bundle" .xcresult)"
   mkdir -p "$out"
@@ -1302,13 +1316,15 @@ for bundle in "${BUNDLES[@]}"; do
 done
 
 # The tests' build log, the modules' and the Release build's when this mode builds them, and the bundles of the tests it
-# runs. --ui-only builds no Release app, so the Release build's log there is an earlier run's and isn't read; nor does it
-# rewrite the list of warned files, which would drop a file only the Release build warned about. The list already has
-# what this run's build found, added when the build ended.
+# runs. A mode that builds no Release app (--no-ui, --ui-only) doesn't read the Release build's log, which would be an
+# earlier run's, nor one that runs no modules' tests their logs. Only a run that builds all three (no mode) rewrites the
+# list of warned files: one that builds less would drop a file only a build it skipped warned about. Any other mode adds
+# what it found to the list, which already has what this run's tests' build found, added when that build ended.
 check_warnings() {
   phase "warnings check"
-  local args=(--log "$BUILD_LOG")
-  [ "$MODE" = ui-only ] || args+=(--log "$MODULES_BUILD_LOG" --tests-log "$MODULES_TESTS_LOG" --log "$BUILD/LaunchCheck/build.log")
+  local args=(--log "$BUILD_LOG") status=0 found="$BUILD/warned-this-run.txt"
+  [ "$UNIT" = 0 ] || args+=(--log "$MODULES_BUILD_LOG" --tests-log "$MODULES_TESTS_LOG")
+  [ "$LAUNCH" = 0 ] || args+=(--log "$BUILD/LaunchCheck/build.log")
   # Only a bundle xcodebuild finished writing: one that a stop cut short has no Info.plist, and the check failed on
   # reading it, which made its error the run's last on run 1, in place of the stop's (PILLAR-339).
   local bundle
@@ -1319,8 +1335,16 @@ check_warnings() {
       log "warnings check: no whole result bundle at ${bundle#"$ROOT/"}, so the tests' runtime warnings aren't checked"
     fi
   done
-  [ "$MODE" = ui-only ] || args+=(--touched "$WARNED_FILES")
-  "$ROOT/scripts/check-ios-warnings" "${args[@]}"
+  if [ "$MODE" = all ]; then
+    "$ROOT/scripts/check-ios-warnings" "${args[@]}" --touched "$WARNED_FILES" || status=$?
+  else
+    rm -f "$found"
+    "$ROOT/scripts/check-ios-warnings" "${args[@]}" --touched "$found" || status=$?
+    { cat "$WARNED_FILES" "$found" 2>/dev/null || true; } | sed '/^$/d' | sort -u >"$WARNED_FILES.new" \
+      && mv "$WARNED_FILES.new" "$WARNED_FILES"
+    rm -f "$found"
+  fi
+  return "$status"
 }
 # A failed run lists its warnings too, so they can be fixed with the failure; its own status is the one it exits with.
 if [ "$TEST_STATUS" -ne 0 ]; then
@@ -1331,9 +1355,9 @@ fi
 # The tests run the Debug build from Xcode, which finds frameworks in the build folder. A TestFlight build is
 # Release and installed, so launch one of those too (PILLAR-81). It was built during the tests, so it skips its build
 # here unless an input changed since. In the background, as the tests are, so the traps above stop it at once.
-# --ui-only has no launch check.
+# --no-ui and --ui-only have no launch check: TestFlight's release run has it, with --ui-and-launch (decision 0168).
 LAUNCH_STATUS=0
-if [ "$MODE" != ui-only ]; then
+if [ "$LAUNCH" = 1 ]; then
   phase "launch check"
   phase_start=$SECONDS
   log "launching the Release build on \"$SIM_NAME\""
