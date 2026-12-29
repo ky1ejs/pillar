@@ -243,8 +243,8 @@ struct InboxLogoNameTests {
         #expect(fixture.names == [Self.name] && fixture.hosts == ["shop.example"])
     }
 
-    /// DNS that can't be reached is asked on three days, and then only after an open, which gives the inbox no more tries. A day
-    /// on which the site answered isn't one of the three.
+    /// DNS that can't be reached is asked on three days, and then only after an open, which gives the inbox no more tries. If
+    /// the site gives its icon on the first day, that is the last one before the open (decision 0174).
     @Test(arguments: [true, false])
     func aNameThatCannotBeReachedIsAskedOnThreeDays(siteAnswers: Bool) async throws {
         let fixture = try Fixture()
@@ -252,11 +252,11 @@ struct InboxLogoNameTests {
         fixture.answer.withLock { $0 = .fails }
         fixture.sitesAnswer.withLock { $0 = siteAnswers }
         try fixture.add("m", from: "mail.shop.example")
-        let days = siteAnswers ? 4 : 3
-        for day in 1...6 {
+        let days = siteAnswers ? 1 : 3
+        for day in 1...5 {
             for _ in 0..<2 { try await fixture.lookUp() }
             #expect(fixture.names == Array(repeating: Self.name, count: min(day, days)), "Day \(day)")
-            #expect(fixture.hosts == Array(repeating: "shop.example", count: siteAnswers ? 1 : min(day, 3)), "Day \(day)")
+            #expect(fixture.hosts == Array(repeating: "shop.example", count: min(day, days)), "Day \(day)")
             fixture.nextDay()
             fixture.relaunch()
         }
@@ -268,8 +268,8 @@ struct InboxLogoNameTests {
         #expect(fixture.names.count == days + 1)
     }
 
-    /// "No such record" on three days settles as no logo, when no site is asked, as the icon is held already, and when the
-    /// site never answers. An open then asks for no name.
+    /// "No such record" on three days settles as no logo, when no site is asked, as the icon is held already and only an open
+    /// asks (decision 0174), and when the site never answers. An open then asks for no name.
     @Test(arguments: [true, false])
     func noRecordOnThreeDaysSettles(isIconHeld: Bool) async throws {
         let fixture = try Fixture()
@@ -278,11 +278,14 @@ struct InboxLogoNameTests {
         fixture.sitesAnswer.withLock { $0 = false }
         if isIconHeld {
             let date = Fixture.start - 60
-            #expect(try fixture.store.claimIconHost("shop.example", forInboxMessage: "m", at: date) == .claimed)
+            #expect(try fixture.store.claimIconHost(
+                "shop.example", forInboxMessage: "m", at: date, askingAgainUpTo: .distantPast) == .claimed)
             try fixture.store.recordIconAnswer(.icon, host: "shop.example", claimedAt: date)
         }
         for day in 1...5 {
-            for _ in 0..<2 { try await fixture.lookUp() }
+            for _ in 0..<2 {
+                if isIconHeld { try await fixture.open("m") } else { try await fixture.lookUp() }
+            }
             #expect(fixture.names == Array(repeating: Self.name, count: min(day, 3)), "Day \(day)")
             #expect(try fixture.hasLogo == (day < 3 ? nil : false), "Day \(day)")
             fixture.nextDay()

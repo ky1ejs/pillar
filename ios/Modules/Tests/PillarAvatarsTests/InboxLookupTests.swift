@@ -540,9 +540,9 @@ struct InboxLookupTests {
         #expect(fixture.asked == Array(repeating: Self.icon("shop.example"), count: 7))
     }
 
-    /// The same for a logo that can't be reached, beside an icon that settled on the first day. The site answered that day, so
-    /// it isn't one of the three.
-    @Test func aLogoThatNeverAnswersIsLookedUpThreeTimesMore() async throws {
+    /// A logo that can't be reached, at a company that gives its icon that day. With a picture, it isn't asked again (decision
+    /// 0174), but by an open.
+    @Test func aLogoThatDoesNotAnswerIsNotLookedUpAgainBesideAnIcon() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.add("m1", from: "news@shop.example")
@@ -552,11 +552,11 @@ struct InboxLookupTests {
             try await lookUp(fixture, with: icons)
             fixture.pass(hours: 24)
         }
-        #expect(records.asked.withLock { $0.count } == 4)
+        #expect(records.asked.withLock { $0.count } == 1)
         #expect(fixture.asked == [Self.icon("shop.example")])
         icons.opened(try fixture.store.recordOpenedDomains(messageIDs: ["m1"], at: Fixture.start) { _ in false })
         try await wait("the walk to end") { Fixture.isIdle(icons) }
-        #expect(records.asked.withLock { $0.count } == 5)
+        #expect(records.asked.withLock { $0.count } == 2)
     }
 
     @Test func offlineNothingIsAskedOrNoted() async throws {

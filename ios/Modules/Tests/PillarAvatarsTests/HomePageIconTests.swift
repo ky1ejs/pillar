@@ -559,7 +559,7 @@ struct HomePageIconTests {
         func keepNoIcon() throws {
             try add("news.shop.example")
             let date = start - 86_400
-            #expect(try store.claimIconHost("shop.example", forInboxMessage: "news.shop.example", at: date) == .claimed)
+            #expect(try store.claimIconHost("shop.example", forInboxMessage: "news.shop.example", at: date, askingAgainUpTo: .distantPast) == .claimed)
             try store.recordIconAnswer(.noIcon, host: "shop.example", claimedAt: date)
         }
 
@@ -1232,7 +1232,7 @@ struct HomePageIconTests {
         #expect(await fixture.icons.icon(for: "news.shop.example")?.width == 64)
     }
 
-    /// Before an open, a page that never answers is asked for on the day the paths answered, and in three lookups after it.
+    /// Before an open, a page that never answers is asked for within the three lookups of decision 0157.
     @Test func thePageHasNoMoreTriesBeforeAnOpen() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -1242,9 +1242,9 @@ struct HomePageIconTests {
             for _ in 0..<2 { try await fixture.lookUpInbox(with: fixture.make()) }
             fixture.pass(days: 1)
         }
-        #expect(fixture.sites.urls == Self.paths("shop.example") + Array(repeating: Self.page, count: 4))
+        #expect(fixture.sites.urls == Self.paths("shop.example") + Array(repeating: Self.page, count: 3))
         try await fixture.open("news.shop.example")
-        #expect(fixture.sites.urls.filter { $0 == Self.page }.count == 5)
+        #expect(fixture.sites.urls.filter { $0 == Self.page }.count == 4)
     }
 
     // MARK: The right to ask

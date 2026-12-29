@@ -502,27 +502,20 @@ enum Schema {
         }
 
         migrator.registerMigration(lookupsAgain) { db in
-            // A main domain that gave no picture is looked up again after 30 days (decision 0174). `tries` counts the lookups
-            // of the round it is in. `hasAnswer` says that its site has answered since the last of them, which so doesn't
-            // count. Each of the others says that the round has still to ask again about one kept answer, a "none", which
-            // stands meanwhile: `companyLogo`'s, `iconHost`'s and `homePage`'s.
-            try db.alter(table: Table.inboxLookup) { t in
-                for column in ["hasAnswer", "logoIsOld", "iconIsOld", "pageIsOld"] {
-                    t.add(column: column, .boolean).notNull().defaults(to: false)
-                }
-            }
-            // Each main domain without a picture has a round now, whatever was asked of it and when. Only main domains are in
-            // these two tables. `iconHost` and `homePage` also hold hosts below one, which keep their rows.
+            // A main domain that gave no picture is looked up again after 30 days (decision 0174). Each one without a picture
+            // starts afresh now, whatever was asked of it and when: no lookup is noted, and what it answered is old. Only main
+            // domains are in `inboxLookup` and `companyLogo`. `iconHost` and `homePage` also hold hosts below one, whose rows
+            // stay as they are.
             try db.execute(sql: """
-                INSERT INTO inboxLookup (domain, askedAt, tries, hasAnswer, logoIsOld, iconIsOld, pageIsOld)
-                  SELECT domain, 0, 0, 1, 1, 1, 1 FROM (SELECT domain FROM inboxLookup UNION SELECT domain FROM companyLogo)
+                CREATE TEMP TABLE withoutPicture AS
+                  SELECT domain FROM (SELECT domain FROM inboxLookup UNION SELECT domain FROM companyLogo)
                   WHERE domain NOT IN (SELECT domain FROM companyLogo WHERE hasLogo)
-                    AND domain NOT IN (SELECT host FROM iconHost WHERE result = 'icon')
-                  ON CONFLICT (domain) DO UPDATE SET
-                    askedAt = 0, tries = 0, hasAnswer = 1, logoIsOld = 1, iconIsOld = 1, pageIsOld = 1;
-                UPDATE companyLogo SET askedAt = 0 WHERE domain IN (SELECT domain FROM inboxLookup WHERE logoIsOld);
-                UPDATE iconHost SET askedAt = 0 WHERE host IN (SELECT domain FROM inboxLookup WHERE iconIsOld);
-                UPDATE homePage SET askedAt = 0 WHERE domain IN (SELECT domain FROM inboxLookup WHERE pageIsOld);
+                    AND domain NOT IN (SELECT host FROM iconHost WHERE result = 'icon');
+                UPDATE companyLogo SET askedAt = 0 WHERE domain IN (SELECT domain FROM withoutPicture);
+                UPDATE iconHost SET askedAt = 0 WHERE host IN (SELECT domain FROM withoutPicture);
+                UPDATE homePage SET askedAt = 0 WHERE domain IN (SELECT domain FROM withoutPicture);
+                DELETE FROM inboxLookup WHERE domain IN (SELECT domain FROM withoutPicture);
+                DROP TABLE withoutPicture;
                 """)
         }
 

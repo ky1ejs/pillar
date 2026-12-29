@@ -266,14 +266,14 @@ struct SenderDomainTests {
         #expect(!plan.contains { $0.contains("SCAN") && !$0.hasPrefix("SCAN sendAs") }, "plan: \(plan)")
     }
 
-    /// A main domain that doesn't answer is looked up for inbox mail once a day and three times, and again from 30 days after
-    /// the last. Sign-out forgets the count.
+    /// A main domain that doesn't answer is looked up for inbox mail once a day and three times, and then once in 30 days.
+    /// Sign-out forgets the count.
     @Test func aMainDomainIsLookedUpThreeTimesForTheInbox() async throws {
         try await atStorePriority { [self] in
             let store = try MailStore.inMemory(), host = "example.com"
             let start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
             func claim(_ date: Date, _ id: String = "m1") throws -> Bool {
-                try store.claimInboxLookup(host, forInboxMessage: id, forLogos: true, at: date)
+                try store.claimInboxLookup(host, forInboxMessage: id, forLogos: true, at: date) != nil
             }
             func waits(_ date: Date) async throws -> Bool {
                 try await store.unsettledMainDomains([host], forLogos: true, at: date).isEmpty
@@ -293,8 +293,10 @@ struct SenderDomainTests {
             #expect(try !claim(start + 32 * day - 1))
             #expect(try await waits(start + 32 * day - 1))
             #expect(try await !waits(start + 32 * day))
-            for number in 32...34 { #expect(try claim(start + Double(number) * day)) }
-            #expect(try !claim(start + 35 * day))
+            #expect(try claim(start + 32 * day))
+            #expect(try !claim(start + 33 * day))
+            #expect(try !claim(start + 62 * day - 1))
+            #expect(try claim(start + 62 * day))
 
             try store.eraseAll()
             try store.apply(SyncBatch(messages: [message("m1")]))
@@ -328,8 +330,8 @@ struct SenderDomainTests {
         let store = try MailStore.inMemory(), host = "example.com"
         let start = Fixtures.start, day: TimeInterval = 24 * 60 * 60
         func claims(_ id: String, _ date: Date) throws -> [String] {
-            ["\(try store.claimIconHost(host, forInboxMessage: id, at: date))",
-             "\(try store.claimLogo(mainDomain: host, forInboxMessage: id, at: date))"]
+            ["\(try store.claimIconHost(host, forInboxMessage: id, at: date, askingAgainUpTo: .distantPast))",
+             "\(try store.claimLogo(mainDomain: host, forInboxMessage: id, at: date, askingAgainUpTo: .distantPast))"]
         }
         try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
         let refused = ["refused", "refused"], claimed = ["claimed", "claimed"]
@@ -357,11 +359,13 @@ struct SenderDomainTests {
             let store = try MailStore.inMemory(isUnavailableFallback: true)
             try store.apply(SyncBatch(messages: [message("m1")]))
             try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
-            #expect(try !store.claimInboxLookup("example.com", forInboxMessage: "m1", forLogos: true, at: Fixtures.start))
-            #expect(try store.claimIconHost("example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
-            #expect(try store.claimLogo(mainDomain: "example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
+            #expect(try store.claimInboxLookup("example.com", forInboxMessage: "m1", forLogos: true, at: Fixtures.start) == nil)
+            #expect(try store.claimIconHost(
+                "example.com", forInboxMessage: "m1", at: Fixtures.start, askingAgainUpTo: .distantPast) == .refused)
+            #expect(try store.claimLogo(
+                mainDomain: "example.com", forInboxMessage: "m1", at: Fixtures.start, askingAgainUpTo: .distantPast) == .refused)
             #expect(try store.claimHomePage(
-                of: "example.com", forInboxMessage: "m1", at: Fixtures.start) == .refused)
+                of: "example.com", forInboxMessage: "m1", at: Fixtures.start, askingAgainUpTo: .distantPast) == .refused)
             #expect(try await store.unsettledMainDomains(["example.com"], forLogos: true, at: Fixtures.start).isEmpty)
         }
     }
@@ -373,11 +377,13 @@ struct SenderDomainTests {
             try store.replaceSendAs([SendAsAddress(address: Fixtures.me.address, isPrimary: true, isDefault: true)])
             try store.apply(SyncBatch(messages: [message("m1")]))
             func ask(_ host: String, icon: DomainIconResult?) throws {
-                #expect(try store.claimIconHost(host, forInboxMessage: "m1", at: start) == .claimed)
+                #expect(try store.claimIconHost(
+                    host, forInboxMessage: "m1", at: start, askingAgainUpTo: .distantPast) == .claimed)
                 if let icon { try store.recordIconAnswer(icon, host: host, claimedAt: start) }
             }
             func ask(_ host: String, hasLogo: Bool?) throws {
-                #expect(try store.claimLogo(mainDomain: host, forInboxMessage: "m1", at: start) == .claimed)
+                #expect(try store.claimLogo(
+                    mainDomain: host, forInboxMessage: "m1", at: start, askingAgainUpTo: .distantPast) == .claimed)
                 if let hasLogo { try store.recordLogoAnswer(hasLogo: hasLogo, mainDomain: host, claimedAt: start) }
             }
             try ask("icon", icon: .icon)
@@ -400,11 +406,12 @@ struct SenderDomainTests {
             #expect(try await unsettled(logos: true, start + day - 1)
                 == ["new", "icon", "none", "missing", "silent", "both", "nologo"])
             #expect(try await unsettled(logos: true, start + day)
-                == ["new", "icon", "none", "missing", "silent", "both", "nologo", "logosilent"])
+                == ["new", "icon", "none", "missing", "silent", "both", "nologo"], "A company with an icon was asked again")
 
             // With no icon at the paths, the home page is the last to ask (decision 0161).
             for (host, answer) in [("none", nil), ("both", DomainIconResult.noIcon)] {
-                #expect(try store.claimHomePage(of: host, forInboxMessage: "m1", at: start) == .claimed)
+                #expect(try store.claimHomePage(
+                    of: host, forInboxMessage: "m1", at: start, askingAgainUpTo: .distantPast) == .claimed)
                 if let answer { try store.recordHomePageAnswer(answer, mainDomain: host, claimedAt: start) }
             }
             #expect(try await unsettled(logos: false, start + day - 1) == ["new", "nologo"])

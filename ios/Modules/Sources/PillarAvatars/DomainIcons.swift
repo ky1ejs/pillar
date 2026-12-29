@@ -206,11 +206,12 @@ public final class DomainIcons {
     /// before each request, whether its mail still allows one.
     nonisolated private func lookUp(_ company: InboxCompany, generation: Int) async -> Bool {
         guard await isOnline(), await mayStartInboxLookup(), !Task.isCancelled else { return false }
-        let date = now(), start = await absences, cause = Cause.inInbox(messageID: company.messageID)
+        let date = now(), start = await absences
         do {
-            guard try store.claimInboxLookup(
+            guard let time = try store.claimInboxLookup(
                 company.mainDomain, forInboxMessage: company.messageID, forLogos: logoRecords != nil, at: date)
             else { return false }
+            let cause = Cause.inInbox(messageID: company.messageID, asksAgainUpTo: time)
             var logo = try await logo(of: company.mainDomain, for: cause, at: date, generation: generation)
             switch logo {
             case .found: return true
@@ -254,28 +255,30 @@ public final class DomainIcons {
     private enum Cause {
         /// The walk of a sender's domain recorded as opened.
         case opened(String)
-        /// Verified mail in the inbox.
-        case inInbox(messageID: String)
+        /// Verified mail in the inbox, whose lookup asks again for a "none" from `asksAgainUpTo` or before (decision 0174).
+        case inInbox(messageID: String, asksAgainUpTo: Date)
     }
 
     /// Throws when a request of the lookup of `mainDomain` may no longer be made. What a walk asks for stays allowed until
     /// sign-out, which cancels it.
     nonisolated private func checkMayGoOn(_ mainDomain: String, for cause: Cause) throws {
-        guard case .inInbox(let messageID) = cause else { return }
+        guard case .inInbox(let messageID, _) = cause else { return }
         guard try store.mayGoOnAsking(mainDomain, forInboxMessage: messageID) else { throw CancellationError() }
     }
 
     nonisolated private func claim(_ host: String, for cause: Cause, at date: Date) throws -> IconHostClaim {
         switch cause {
         case .opened(let domain): try store.claimIconHost(host, forWalkFrom: domain, claimedAt: date)
-        case .inInbox(let messageID): try store.claimIconHost(host, forInboxMessage: messageID, at: date)
+        case .inInbox(let messageID, let time):
+            try store.claimIconHost(host, forInboxMessage: messageID, at: date, askingAgainUpTo: time)
         }
     }
 
     nonisolated private func claimLogo(of mainDomain: String, for cause: Cause, at date: Date) throws -> LogoClaim {
         switch cause {
         case .opened(let domain): try store.claimLogo(mainDomain: mainDomain, forMailFrom: domain, at: date)
-        case .inInbox(let messageID): try store.claimLogo(mainDomain: mainDomain, forInboxMessage: messageID, at: date)
+        case .inInbox(let messageID, let time):
+            try store.claimLogo(mainDomain: mainDomain, forInboxMessage: messageID, at: date, askingAgainUpTo: time)
         }
     }
 
@@ -284,7 +287,8 @@ public final class DomainIcons {
     ) throws -> IconHostClaim? {
         switch cause {
         case .opened(let domain): try store.claimHomePage(of: mainDomain, forMailFrom: domain, at: date)
-        case .inInbox(let messageID): try store.claimHomePage(of: mainDomain, forInboxMessage: messageID, at: date)
+        case .inInbox(let messageID, let time):
+            try store.claimHomePage(of: mainDomain, forInboxMessage: messageID, at: date, askingAgainUpTo: time)
         }
     }
 
@@ -334,7 +338,8 @@ public final class DomainIcons {
         case none
         /// DNS has no record, by the lookup claimed then. Like `Level.notFound`, no answer until the network is known to work,
         /// or until it has been the answer on three days, which the store counts.
-        case noRecord(claimedAt: Date)
+        /// `noneFrom` is the time of a "none" kept from before.
+        case noRecord(claimedAt: Date, noneFrom: Date?)
         /// Not known yet: it was asked for, now or within the last day, and there was no answer.
         case unknown
     }
@@ -342,8 +347,8 @@ public final class DomainIcons {
     /// A site of the company of `mainDomain` answered in a lookup that got `logo` and began when `absences` was `start`. So
     /// the network works, and if DNS found no record of a logo there is none.
     nonisolated private func siteAnswered(_ mainDomain: String, settling logo: inout Logo, since start: Int) async throws {
-        guard case .noRecord(let claimedAt) = logo, await !mayHaveBeenSuspended(since: start) else { return }
-        try store.recordLogoAnswer(hasLogo: false, mainDomain: mainDomain, claimedAt: claimedAt)
+        guard case .noRecord(let claimedAt, let noneFrom) = logo, await !mayHaveBeenSuspended(since: start) else { return }
+        try store.recordLogoAnswer(hasLogo: false, mainDomain: mainDomain, claimedAt: claimedAt, noneFrom: noneFrom)
         logo = .none
     }
 
@@ -439,7 +444,7 @@ public final class DomainIcons {
             ) {
                 try await fetcher.icon(for: host) { try checkMayGoOn(host, for: cause) }
             } record: {
-                try store.recordIconAnswer($0, host: host, claimedAt: claimedAt)
+                try store.recordIconAnswer($0, host: host, claimedAt: claimedAt, noneFrom: $1)
             }
         }
         return switch reply {
@@ -482,7 +487,7 @@ public final class DomainIcons {
                     return nil
                 }
             } record: {
-                try store.recordHomePageAnswer($0, mainDomain: mainDomain, claimedAt: claimedAt)
+                try store.recordHomePageAnswer($0, mainDomain: mainDomain, claimedAt: claimedAt, noneFrom: $1)
             }
         }
         return switch reply {
@@ -525,26 +530,28 @@ public final class DomainIcons {
         return try await request.value
     }
 
-    /// Asks `host` with `fetch` if `claim` allows it, and keeps its icon and, with `record`, its answer. Throws when the walk
-    /// should end.
+    /// Asks `host` with `fetch` if `claim` allows it, and keeps its icon and, with `record`, its answer, which also gets the
+    /// time of the "none" that the answer replaces. Throws when the walk should end.
     nonisolated private func answer(
         of host: String, to claim: IconHostClaim, claimedAt: Date, generation: Int,
-        fetch: () async throws -> Data?, record: (DomainIconResult) throws -> Void
+        fetch: () async throws -> Data?, record: (DomainIconResult, Date?) throws -> Void
     ) async throws -> Reply<Level> {
+        let noneFrom: Date?
         switch claim {
         case .answered(let result): return .kept(.answered(result, isNew: false))
         case .notFound: return .kept(.notFound(claimedAt: nil))
         case .refused: return .refused(.mayNotAsk)
-        case .claimed, .claimedAgain: break
+        case .claimed: noneFrom = nil
+        case .claimedAgain(let time): noneFrom = time
         }
-        let unreached = claim == .claimedAgain ? Level.unreachedAgain : .unreached
+        let unreached = noneFrom == nil ? Level.unreached : .unreachedAgain
         let start = await absences, icon: Data?
         do {
             icon = try await fetch()
             if icon == nil, await mayHaveBeenSuspended(since: start) { throw DomainIconFetcher.NoAnswer.failed }
         } catch DomainIconFetcher.NoAnswer.notFound {
-            guard claim != .claimedAgain, await !mayHaveBeenSuspended(since: start) else { return .answer(unreached) }
-            try record(.notFound)
+            guard noneFrom == nil, await !mayHaveBeenSuspended(since: start) else { return .answer(unreached) }
+            try record(.notFound, nil)
             return .answer(.notFound(claimedAt: claimedAt))
         } catch DomainIconFetcher.NoAnswer.offline {
             throw DomainIconFetcher.NoAnswer.offline
@@ -558,7 +565,7 @@ public final class DomainIcons {
         }
         guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
         let result = icon == nil ? DomainIconResult.noIcon : .icon
-        try record(result)
+        try record(result, noneFrom)
         return .answer(.answered(result, isNew: true))
     }
 
@@ -580,11 +587,12 @@ public final class DomainIcons {
     nonisolated private func lookUpLogo(
         of mainDomain: String, in records: any CompanyLogoRecords, for cause: Cause, at date: Date, generation: Int
     ) async throws -> Reply<Logo> {
-        let claim = try claimLogo(of: mainDomain, for: cause, at: date)
-        switch claim {
+        let noneFrom: Date?
+        switch try claimLogo(of: mainDomain, for: cause, at: date) {
         case .answered(let hasLogo): return .kept(hasLogo ? .kept : .none)
         case .refused: return .refused(.mayNotAsk)
-        case .claimed, .claimedAgain: break
+        case .claimed: noneFrom = nil
+        case .claimedAgain(let time): noneFrom = time
         }
         let start = await absences
         var logo: Data?
@@ -598,7 +606,7 @@ public final class DomainIcons {
                 guard await !mayHaveBeenSuspended(since: start) else { throw DomainIconFetcher.NoAnswer.failed }
                 guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
                 try store.recordNoLogoRecord(mainDomain: mainDomain, claimedAt: date)
-                return .answer(.noRecord(claimedAt: date))
+                return .answer(.noRecord(claimedAt: date, noneFrom: noneFrom))
             }
             if let url {
                 try Task.checkCancellation()
@@ -612,13 +620,13 @@ public final class DomainIcons {
             log(error)
             // The mail that led here may no longer ask, which says nothing of the logo.
             if !(error is CancellationError) { try store.recordNoLogoAnswer(mainDomain: mainDomain, claimedAt: date) }
-            return .answer(claim == .claimedAgain ? .none : .unknown)
+            return .answer(noneFrom == nil ? .unknown : .none)
         }
         if let logo {
             try await cache.store(logo, mimeType: "image/png", at: Self.logoFileURL(mainDomain), generation: generation)
         }
         guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
-        try store.recordLogoAnswer(hasLogo: logo != nil, mainDomain: mainDomain, claimedAt: date)
+        try store.recordLogoAnswer(hasLogo: logo != nil, mainDomain: mainDomain, claimedAt: date, noneFrom: noneFrom)
         return .answer(logo == nil ? .none : .found)
     }
 

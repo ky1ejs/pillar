@@ -31,6 +31,8 @@ struct LookupAgainTests {
     private final class Fixture {
         let store: MailStore
         private let folder = FileManager.default.temporaryDirectory.appending(path: "LookupAgainTests-\(UUID().uuidString)")
+        /// Whether the phone has a connection.
+        let isOnline = Mutex(true)
         private let clock = Mutex(start), log = Mutex<[(day: Int, asked: String)]>([])
         private let answers: Mutex<[String: @Sendable () async throws -> Reply]>
         private(set) var icons: DomainIcons!
@@ -57,7 +59,8 @@ struct LookupAgainTests {
                     _ = try await reply(domain == "shop.example" ? record : "record of \(domain)")
                     return URL(string: logo)
                 },
-                folder: folder.appending(path: "DomainIcons", directoryHint: .isDirectory), isOnline: { true },
+                folder: folder.appending(path: "DomainIcons", directoryHint: .isDirectory),
+                isOnline: { [self] in isOnline.withLock { $0 } },
                 now: { [self] in clock.withLock { $0 } })
             icons.isActive = true
         }
@@ -90,10 +93,12 @@ struct LookupAgainTests {
 
         func pass(days: Double) { clock.withLock { $0 += days * 86_400 } }
 
-        /// Syncs twice a day for `days` days from now, each time with the app launched again.
-        func sync(days: Int) async throws {
-            for _ in 0..<2 * days {
+        /// Syncs twice a day for `days` days from now, each time with the app launched again. With `interval`, mail is opened
+        /// before the first sync of each day that many days after the last, not on the first day.
+        func sync(days: Int, openingEvery interval: Int? = nil) async throws {
+            for half in 0..<2 * days {
                 relaunch()
+                if let interval, half > 0, half.isMultiple(of: 2 * interval) { try await open() }
                 try await sync()
                 pass(days: 0.5)
             }
@@ -158,7 +163,8 @@ struct LookupAgainTests {
         for asked in Self.all { #expect(fixture.days(asked) == [90, 120, 150, 180], "\(asked)") }
     }
 
-    /// Whichever of its pictures a company gave, and whatever became of the rest, it isn't asked again.
+    /// Whichever of its pictures a company gave, it isn't asked again, also for a logo that couldn't be looked up. Then the page
+    /// waited for that, and so its icon came on the third day.
     @Test(arguments: [logo, touchIcon, favicon, icon], [false, true])
     func aCompanyThatGaveAPictureIsNotAskedAgain(source: String, logoFails: Bool) async throws {
         let fixture = try Fixture()
@@ -167,7 +173,8 @@ struct LookupAgainTests {
         if logoFails { fixture.fail([Self.record]) }
         fixture.answer(source) { .image(source == Self.logo ? TestLogo.square : TestIcon.png(64, 64)) }
         try await fixture.sync(days: 10)
-        #expect(fixture.asked.last == (logoFails ? Self.record : source))
+        #expect(fixture.asked.last == source)
+        #expect(fixture.days(source) == [logoFails && source == Self.icon ? 2 : 0])
         fixture.forget()
         try await fixture.sync(days: 90)
         #expect(fixture.asked.isEmpty)
@@ -247,59 +254,130 @@ struct LookupAgainTests {
         #expect(running.withLock { $0.most } == 3)
     }
 
-    // MARK: What counts as a try
+    // MARK: How often
 
-    /// Three days in a row, then not for 30 days after the third.
+    /// What always fails, the days of the first round on which each thing is then asked for, and what an open asks for again.
+    struct Year: Sendable {
+        var fails: [String] = []
+        let first: [String: [Int]], opens: Set<String>
+    }
+
+    private nonisolated static let three = [0, 1, 2]
+    private nonisolated static let years = [
+        Year(first: [record: [0], logo: [0], touchIcon: [0], favicon: [0], page: [0], icon: [0]], opens: []),
+        // The page waits for the logo until the third day (decision 0161).
+        Year(fails: [record], first: [record: three, touchIcon: [0], favicon: [0], page: [2], icon: [2]], opens: [record]),
+        Year(fails: [logo], first: [record: three, logo: three, touchIcon: [0], favicon: [0], page: [2], icon: [2]],
+             opens: [record, logo]),
+        Year(fails: [touchIcon], first: [record: [0], logo: [0], touchIcon: three], opens: [touchIcon]),
+        Year(fails: [favicon], first: [record: [0], logo: [0], touchIcon: three, favicon: three], opens: [touchIcon, favicon]),
+        Year(fails: [page], first: [record: [0], logo: [0], touchIcon: [0], favicon: [0], page: three], opens: [page]),
+        // The third such day settles the page as naming no icon (decision 0161).
+        Year(fails: [icon], first: [record: [0], logo: [0], touchIcon: [0], favicon: [0], page: three, icon: three], opens: []),
+        Year(fails: [record, touchIcon], first: [record: three, touchIcon: three], opens: [record, touchIcon]),
+    ]
+
+    /// The first round has at most three days, and each later one is a single day, 30 after the last lookup, which asks for all
+    /// that can be asked. Whatever fails, and however often mail is opened, no round is put off or added.
+    @Test(arguments: years, [nil, 7, 20])
+    func eachLaterRoundIsOneDay(year: Year, openedEvery interval: Int?) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        fixture.fail(year.fails)
+        try await fixture.sync(days: 365, openingEvery: interval)
+        let later = Array(stride(from: year.fails.isEmpty ? 30 : 32, to: 365, by: 30))
+        #expect(later.count == 12)
+        let opens = interval.map { Array(stride(from: $0, to: 365, by: $0)) } ?? []
+        for asked in Self.all {
+            let rounds = year.first[asked].map { $0 + later } ?? []
+            #expect(fixture.days(asked) == Set(rounds + (year.opens.contains(asked) ? opens : [])).sorted(), "\(asked)")
+        }
+    }
+
+    /// One question never gets an answer, and mail is opened every 20 days. A picture that is there from day 40 is found by the
+    /// round after that, and is the last thing asked for.
+    @Test(arguments: [(record, touchIcon), (record, icon), (touchIcon, logo), (favicon, logo), (page, logo), (page, favicon)], [nil, 20])
+    func aQuestionWithoutAnAnswerDoesNotHideAPicture(steps: (fails: String, source: String), openedEvery: Int?) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        fixture.fail([steps.fails])
+        try await fixture.sync(days: 40, openingEvery: openedEvery)
+        fixture.answer(steps.source) { .image(steps.source == Self.logo ? TestLogo.square : TestIcon.png(64, 64)) }
+        try await fixture.sync(days: 23, openingEvery: openedEvery)
+        #expect(fixture.days(steps.source).last == 62)
+        let hasLogo = await fixture.icons.logo(for: "news.shop.example") != nil
+        let hasIcon = await fixture.icons.icon(for: "news.shop.example") != nil
+        #expect(steps.source == Self.logo ? hasLogo : hasIcon)
+        fixture.forget()
+        try await fixture.sync(days: 90)
+        #expect(fixture.asked.isEmpty)
+    }
+
+    /// Its site can't be reached, nor DNS for its logo.
     @Test(arguments: [URLError.Code.timedOut, .cannotFindHost])
-    func aCompanyThatNeverAnswersIsAskedOnThreeDaysInEachRound(code: URLError.Code) async throws {
+    func aCompanyThatNeverAnswersIsAskedOnThreeDaysAndThenOnOneInEachRound(code: URLError.Code) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         fixture.fail([Self.record, Self.touchIcon], code)
         try await fixture.sync(days: 90)
-        let days = [0, 1, 2, 32, 33, 34, 64, 65, 66]
+        let days = [0, 1, 2, 32, 62]
         #expect(fixture.days(Self.record) == days && fixture.days(Self.touchIcon) == days)
         #expect(fixture.asked.count == 2 * days.count)
     }
 
-    /// Its DNS works and names a logo that isn't there. That is no sign that its site can be reached.
-    @Test func anAnswerAboutTheLogoAloneLeavesThreeTries() async throws {
-        let fixture = try Fixture()
+    /// The icon comes in a round in which the logo's lookup fails. With a picture, the company isn't asked again, whether the
+    /// round is a later one or the update's.
+    @Test(arguments: [record, logo], [false, true])
+    func anIconEndsTheRoundThoughTheLogoFails(step: String, isTheUpdates: Bool) async throws {
+        let fixture = try Fixture(store: isTheUpdates ? try await storeFromMain(State.usedUp.rows) : nil)
         defer { fixture.remove() }
-        fixture.fail([Self.touchIcon])
-        try await fixture.sync(days: 40)
-        #expect(fixture.days(Self.record) == [0, 32])
-        #expect(fixture.days(Self.touchIcon) == [0, 1, 2, 32, 33, 34])
+        if !isTheUpdates { try await fixture.sync(days: 30) }
+        fixture.forget()
+        fixture.fail([step])
+        fixture.answer(Self.touchIcon) { .image(TestIcon.png(64, 64)) }
+        try await fixture.sync(days: 90)
+        #expect(fixture.asked == Self.all.prefix { $0 != step } + [step, Self.touchIcon])
+        #expect(await fixture.icons.icon(for: "news.shop.example") != nil)
     }
 
-    /// The site answers at the paths on the first day, and never gives its page. That first day isn't one of the three.
-    @Test func aLookupThatTheSiteAnsweredIsNoTry() async throws {
+    /// A round that is due while the phone has no connection waits for one, with its lookup unused.
+    @Test func offlineIsNoLookup() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        fixture.fail([Self.page])
-        try await fixture.sync(days: 40)
-        #expect(fixture.days(Self.record) == [0, 33] && fixture.days(Self.favicon) == [0, 33])
-        #expect(fixture.days(Self.page) == [0, 1, 2, 3, 33, 34, 35, 36])
-    }
-
-    /// After five rounds that were answered, a round without an answer still has all three.
-    @Test func answeredRoundsUseNoTryUp() async throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        try await fixture.sync(days: 150)
-        #expect(fixture.days(Self.touchIcon) == [0, 30, 60, 90, 120])
-        fixture.fail([Self.record, Self.touchIcon])
         try await fixture.sync(days: 30)
-        #expect(fixture.days(Self.touchIcon).suffix(3) == [150, 151, 152])
+        fixture.forget()
+        fixture.isOnline.withLock { $0 = false }
+        try await fixture.sync(days: 3)
+        #expect(fixture.asked.isEmpty)
+        fixture.isOnline.withLock { $0 = true }
+        try await fixture.sync(days: 31)
+        for asked in Self.all { #expect(fixture.days(asked) == [33, 63], "\(asked)") }
+    }
+
+    /// The phone's clock is set back 400 days and put right 5 days later: the round comes when it would have.
+    @Test func aClockSetBackAddsNoRound() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try await fixture.sync(days: 10)
+        fixture.forget()
+        fixture.pass(days: -400)
+        try await fixture.sync(days: 5)
+        #expect(fixture.asked.isEmpty)
+        fixture.pass(days: 400)
+        try await fixture.sync(days: 50)
+        #expect(fixture.days(Self.touchIcon) == [30, 60])
     }
 
     // MARK: While it is asked again
 
-    /// A step that fails on day 30, what is asked for that day, and what the day after, when it answers again.
+    /// A step that fails in a round, what is asked for that day, and what the update's round asks for the day after, when the
+    /// step answers again.
     struct Failure: Sendable {
         let step: String, code: URLError.Code, first: [String], next: [String]
     }
 
-    /// What was kept stays, nothing on screen is told to change, and only what wasn't answered is asked for the next day.
+    /// What was kept stays, and nothing on screen is told to change. The update's round asks the next day only for what wasn't
+    /// answered. A later round is over.
     @Test(arguments: [
         Failure(step: record, code: .timedOut, first: [record, touchIcon, favicon, page, icon], next: [record, logo]),
         Failure(step: logo, code: .timedOut, first: all, next: [record, logo]),
@@ -308,11 +386,11 @@ struct LookupAgainTests {
         Failure(step: favicon, code: .timedOut, first: [record, logo, touchIcon, favicon], next: [touchIcon, favicon, page, icon]),
         Failure(step: page, code: .timedOut, first: [record, logo, touchIcon, favicon, page], next: [page, icon]),
         Failure(step: icon, code: .timedOut, first: all, next: [page, icon]),
-    ])
-    func aFailureKeepsTheEarlierAnswer(failure: Failure) async throws {
-        let fixture = try Fixture()
+    ], [false, true])
+    func aFailureKeepsTheEarlierAnswer(failure: Failure, isTheUpdates: Bool) async throws {
+        let fixture = try Fixture(store: isTheUpdates ? try await storeFromMain(State.usedUp.rows) : nil)
         defer { fixture.remove() }
-        try await fixture.sync(days: 30)
+        if !isTheUpdates { try await fixture.sync(days: 30) }
         let version = fixture.icons.version
         fixture.forget()
         fixture.fail([failure.step], failure.code)
@@ -328,11 +406,14 @@ struct LookupAgainTests {
         #expect(fixture.asked.isEmpty, "Asked twice in a day")
         fixture.pass(days: 0.1)
         try await fixture.sync()
-        #expect(fixture.asked == failure.next)
+        #expect(fixture.asked == (isTheUpdates ? failure.next : []))
         #expect(try fixture.kept == Self.none)
         fixture.forget()
-        try await fixture.sync(days: 29)
+        // The update's round had its last lookup today, and a later one's was yesterday.
+        try await fixture.sync(days: isTheUpdates ? 30 : 29)
         #expect(fixture.asked.isEmpty)
+        try await fixture.sync(days: 1)
+        #expect(fixture.asked == Self.all)
     }
 
     /// An icon from a host below shows for its sender, found after an open. It stays through a round that fails and one that is
@@ -350,6 +431,7 @@ struct LookupAgainTests {
         #expect(await width() == 48)
         fixture.fail([Self.record, Self.touchIcon])
         try await fixture.sync(days: 40)
+        // The first round for the inbox, since the open had asked for all of it.
         #expect(fixture.days(Self.touchIcon) == [0, 30, 31, 32])
         #expect(await width() == 48)
         for asked in [Self.record, Self.touchIcon] { fixture.answer(asked) { .missing } }
