@@ -20,7 +20,10 @@
 # - ui-tests: the run isn't a push to main, or `changes` succeeded and said ios=false or ui-tests=false (decision 0144).
 # `changes`, `runner` and the repo checks (test-scripts, git-lfs, actions-pinned, apple-project) are never skipped by
 # choice, so they must succeed. A job skipped any other way was skipped because a job it waits for failed or was
-# cancelled, as test-ios is when `runner` fails, and it fails ci-complete. So does a job that failed or was cancelled,
+# cancelled, as test-ios is when `runner` fails, and it fails ci-complete. One cancelled job is accepted: ui-tests on a
+# push to main (EVENT push, REF refs/heads/main), whose waiting run a newer push's replaces, which GitHub records as
+# cancelled; the newer run carries the suite (Kyle's yes to PILLAR-D165, decision 0172). A ui-tests cancelled by hand
+# there passes too, since the two look the same. So does any other job that failed or was cancelled,
 # a `changes` that didn't succeed, and anything this script doesn't know: a result other than success or skipped, a
 # job missing from NEEDS or one NEEDS has that JOBS doesn't, an event other than pull_request or push, or NEEDS that
 # isn't a JSON object. It fails closed.
@@ -207,6 +210,13 @@ for job in $JOBS; do
       echo "ci-complete: FAIL: $job: not among the jobs ci-complete waited for"; bad=1 ;;
     success)
       echo "ci-complete: ok: $job: success" ;;
+    cancelled)
+      if [ "$job" = ui-tests ] && [ "$event" = push ] && [ "$ref" = refs/heads/main ]; then
+        echo "ci-complete: ok: ui-tests: cancelled, on a push to main, where a newer push's run replaces a waiting one (PILLAR-D165)"
+      else
+        echo "ci-complete: FAIL: $job: cancelled"; bad=1
+      fi
+      ;;
     skipped)
       why=$(skip_reason "$job")
       if [ -n "$why" ]; then

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests scripts/ci-complete (decision 0172): each kind of skip ci-complete must accept and each it must refuse, a failed
-# or cancelled job, a `changes` that didn't succeed, and input it doesn't know; then that its list of jobs matches
+# or cancelled job, the one cancel it accepts (ui-tests on a push to main), a `changes` that didn't succeed, and input
+# it doesn't know; then that its list of jobs matches
 # ci.yml's, and that the list check fails on a copy of ci.yml with a job added, a job left out of ci-complete's needs,
 # or ci-complete's `if` or `needs` in another form.
 #
@@ -94,6 +95,21 @@ verdict "test-mac cancelled" fail "FAIL: test-mac: cancelled" "${PR[@]}" ui-test
 verdict "a failure in a job the workflow chose to skip for, ui-tests on main" fail "FAIL: ui-tests: failure" "${MAIN[@]}" build-image=skipped out:ui-tests=false ui-tests=failure
 verdict "changes failed, and every job ran and passed" fail "FAIL: changes didn't succeed" "${PR[@]}" ui-tests=skipped changes=failure
 verdict "changes cancelled" fail "FAIL: changes: cancelled" "${PR[@]}" ui-tests=skipped changes=cancelled
+
+# A cancelled ui-tests (Kyle's yes to PILLAR-D165): accepted on a push to main, where a newer push's run replaces a
+# waiting one, and nowhere else; and no other job's cancel is accepted there.
+verdict "ui-tests cancelled on a push to main" pass "ok: ui-tests: cancelled, on a push to main" "${MAIN[@]}" build-image=skipped ui-tests=cancelled
+verdict "ui-tests cancelled on a pull request" fail "FAIL: ui-tests: cancelled" "${PR[@]}" ui-tests=cancelled
+verdict "ui-tests cancelled on a push to another branch" fail "FAIL: ui-tests: cancelled" push refs/heads/release build-image=skipped ui-tests=cancelled
+verdict "ui-tests failed on a push to main" fail "FAIL: ui-tests: failure" "${MAIN[@]}" build-image=skipped ui-tests=failure
+for j in $JOBS; do
+  [ "$j" = ui-tests ] && continue
+  verdict "$j cancelled on a push to main" fail "FAIL: $j: cancelled" "${MAIN[@]}" build-image=skipped "$j=cancelled"
+done
+verdict "ui-tests cancelled on a push to main beside a failed test-ios" fail "FAIL: test-ios: failure" "${MAIN[@]}" build-image=skipped ui-tests=cancelled test-ios=failure
+verdict "ui-tests cancelled on a push to main beside a skip the workflow didn't choose" fail "FAIL: test-mac: skipped, though" "${MAIN[@]}" build-image=skipped ui-tests=cancelled test-mac=skipped
+verdict "ui-tests cancelled on a push to main after changes failed" fail "FAIL: changes: failure" "${MAIN[@]}" build-image=skipped ui-tests=cancelled changes=failure
+verdict "ui-tests cancelled in a run for an event it has no rules for" fail "the event 'schedule' is one this script has no rules for" schedule refs/heads/main ui-tests=cancelled
 
 # What it doesn't know.
 verdict "a result it doesn't know" fail "FAIL: apple-project: neutral" "${PR[@]}" ui-tests=skipped apple-project=neutral
