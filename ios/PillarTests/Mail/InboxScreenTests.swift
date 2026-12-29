@@ -141,7 +141,7 @@ extension MailModelTests {
                 return height > 100 && abs(view.frame.height - height) < 2
             }
             if open < 3 {
-                try screen.back(to: "Inbox")
+                try await screen.back(to: "Inbox")
                 try await screen.until("open \(open): the inbox is back") {
                     screen.webView(body) == nil && screen.shows(row)
                 }

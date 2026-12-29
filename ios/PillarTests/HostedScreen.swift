@@ -93,25 +93,37 @@ final class HostedScreen {
         try #require(control.accessibilityActivate(), "\(id) didn't activate")
     }
 
-    /// Goes back to the screen titled `title`, as the navigation bar's back button does: the bar's back button is
-    /// there, the screen under the top one is titled `title`, and the navigation controller pops. The button is found
-    /// as the UI tests found it, by UIKit's identifier `BackButton` or by the label `title`: whether its label is the
-    /// title below or another is UIKit's choice, which differs by iOS release and device (on iOS 27.0's iPhone 18 Pro
-    /// it is the title, with the identifier; on CI's iPhone Duo with iOS 27.1 no button was labelled the title, in job
-    /// 162451444598). (The back element doesn't answer
-    /// `accessibilityActivate()`, so the pop is the navigation controller's own.)
-    func back(to title: String) throws {
-        try #require(
-            allElements.contains {
-                $0.accessibilityTraits.contains(.button)
-                    && (Self.identifier(of: $0) == "BackButton" || $0.accessibilityLabel == title)
-            },
-            "No back button. The window shows: \(onScreen)")
-        let navigation = try #require(Self.navigationController(in: window.rootViewController), "No navigation stack")
-        let below = navigation.viewControllers.dropLast().last
-        try #require(below?.navigationItem.title == title,
-                     "The screen to go back to is \(below?.navigationItem.title ?? "none"), not \(title)")
-        try #require(navigation.popViewController(animated: false) != nil, "Nothing to go back from")
+    /// Goes back to the screen titled `title`, as the navigation bar's back button does: once the bar shows its back
+    /// button, for the bar's back item, which is the screen under the top one, titled `title`, the navigation
+    /// controller pops to it, and this waits until that screen is on top.
+    ///
+    /// The button is found as the UI tests found it, by UIKit's identifier `BackButton`, whatever its traits, or as a
+    /// button labelled `title`. How UIKit makes it accessible differs by iOS release and device: on iOS 27.0's iPhone 18
+    /// Pro it is one element, a button labelled the title, with the identifier; on CI's iPhone Duo with iOS 27.1 the
+    /// node with the identifier has no label (job 162680187619), and "Back" is on the elements inside it, so it is a
+    /// container, not an element with the button trait. (The back element doesn't answer `accessibilityActivate()`,
+    /// so the pop is the navigation controller's own, as the button's is.)
+    func back(to title: String) async throws {
+        let navigation = try #require(
+            Self.navigationController(in: window.rootViewController), "No navigation stack. The window shows: \(onScreen)")
+        try await until("the navigation bar's back button shows") {
+            Self.tree(window).contains {
+                Self.identifier(of: $0) == "BackButton"
+                    || ($0.isAccessibilityElement && $0.accessibilityTraits.contains(.button)
+                        && $0.accessibilityLabel == title)
+            }
+        }
+        let top = try #require(navigation.topViewController, "Nothing on the navigation stack")
+        let below = try #require(navigation.viewControllers.dropLast().last, "Nothing under \(top) to go back to")
+        try #require(below.navigationItem.title == title,
+                     "The screen to go back to is \(below.navigationItem.title ?? "untitled"), not \(title)")
+        try #require(!top.navigationItem.hidesBackButton, "The top screen hides its back button")
+        try #require(navigation.navigationBar.backItem === below.navigationItem,
+                     "The navigation bar's back item isn't the screen titled \(title)")
+        try #require(navigation.popViewController(animated: false) === top, "The navigation controller didn't pop")
+        try await until("the screen titled \(title) is on top") {
+            navigation.topViewController === below && navigation.navigationBar.topItem === below.navigationItem
+        }
     }
 
     private static func navigationController(in controller: UIViewController?) -> UINavigationController? {
