@@ -376,6 +376,15 @@ public final class MailStore: Sendable {
         return try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add)
     }
 
+    /// Takes `UNREAD` off those of `messageIDs` that are shown and still unread, and queues the edit for delivery. A
+    /// message outside `messageIDs`, such as a reply stored since the user saw the thread, stays unread.
+    public func markRead(threadID: String, accountID: String, messageIDs: Set<String>) throws -> String? {
+        guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
+        return try queueLabelEdit(
+            threadID: threadID, accountID: accountID, labelID: Label.unreadID, add: false,
+            visibleMessageIDs: messageIDs)
+    }
+
     /// Applies one bulk action atomically. Each thread keeps its own outbox row and verification receipt.
     public func queueBulkEdit(threadIDs: Set<String>, accountID: String, edit: BulkMailboxEdit) throws -> [String] {
         guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
