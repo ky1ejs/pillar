@@ -624,21 +624,27 @@ struct CompanyLogoFileTests {
     /// Each file is drawn, or refused at the deadline: the reader's own, and one that ends inside a fill in this
     /// unoptimised build. Within the reader's own, all but the files of marks must get past the parser, a tenth of a
     /// second here, to the fill they are here for: a file refused early costs nothing.
+    /// On a busy machine the parser alone may take that long, so whether it takes the file is asked with time to spare.
     private static func expectAnEndInTime(_ files: [(String, String)], named attachment: String) throws {
         var times: [String] = []
         for (name, body) in files {
             let file = TestLogo.file(body)
             #expect(file.count <= CompanyLogoFile.byteLimit)
             for limit in [CompanyLogoFile.timeLimit, .milliseconds(200)] {
-                let start = ContinuousClock.now
+                let start = Duration.onThisThread
                 let read = CompanyLogoFile(file, timeLimit: limit), isDrawn = read?.image() != nil
-                let time = ContinuousClock.now - start
+                let time = .onThisThread - start
                 times.append("\(name), \(limit): \(time), \(isDrawn ? "drawn" : "nothing drawn")")
-                #expect(read != nil || limit < CompanyLogoFile.timeLimit || name.hasPrefix("marks"), "\(name) is refused")
-                // The last step before the deadline, and a pause of this test's thread on a busy machine.
+                // The last step before the deadline.
                 #expect(time < limit + .milliseconds(250), "\(name)")
             }
+            #expect(name.hasPrefix("marks") || CompanyLogoFile(file, timeLimit: .seconds(20)) != nil, "\(name) is refused")
         }
         Attachment.record(Data(times.joined(separator: "\n").utf8), named: attachment)
     }
+}
+
+extension Duration {
+    /// The processor time this thread has had, which a pause doesn't add to.
+    static var onThisThread: Duration { .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) }
 }

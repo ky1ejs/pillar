@@ -242,6 +242,14 @@ struct HomePageFetchTests {
         #expect(sites.urls == [Self.page, "https://shop.example" + path])
     }
 
+    /// A host may be written in 800 bytes, with its port. The first of these is one over.
+    @Test func aHostWrittenInTooManyBytesIsNotAskedFor() async throws {
+        let html = [785, 784].map { Self.link("https://shop.example:" + String(repeating: "0", count: $0) + "443/\($0).png") }.joined()
+        let sites = sites(page: .page(html))
+        #expect(try await fetch(sites) != nil)
+        #expect(sites.urls == [Self.page, "https://shop.example/784.png"])
+    }
+
     /// The step from the page's bytes to the addresses to ask, on the pages that cost it the most: 64 addresses each, none of
     /// which is asked for. The time of the first went by the square of its host's labels.
     @Test func theCostliestAddressesAreJudgedInTime() async throws {
@@ -271,12 +279,12 @@ struct HomePageFetchTests {
             // Then what costs the reader the most, up to its limit.
             let html = page.html + fill("<link href=/a rel='\(fill("a ", 2_040))'>", HomePageReader.byteLimit)
             let sites = sites(page: .page(html))
-            let start = ContinuousClock.now
-            #expect(try await fetch(sites) == nil)
-            times.append((page.name, ContinuousClock.now - start))
+            let stopwatch = Stopwatch()
+            #expect(try await withTaskExecutorPreference(stopwatch) { try await fetch(sites) } == nil)
+            times.append((page.name, stopwatch.time))
             #expect(sites.urls == [Self.page], "\(page.name)")
             // About 0.03 seconds in the app's optimised build, and this one isn't optimised.
-            #expect(times.last!.1 < .seconds(2), "\(page.name)")
+            #expect(times.last!.1 < .seconds(1), "\(page.name)")
         }
         let costs = times.sorted { $0.1 > $1.1 }.map { "\($0): \($1)" }.joined(separator: "\n")
         Attachment.record(Data(costs.utf8), named: "home-page-address-costs.txt")
@@ -375,6 +383,20 @@ struct HomePageFetchTests {
         }
         await #expect(throws: CancellationError.self) { try await Task { try await fetch(sites) }.value }
         #expect(sites.urls == [Self.page])
+    }
+}
+
+/// Runs a task and adds up the processor time it takes. `time` waits for the part of the task that is ending.
+private final class Stopwatch: TaskExecutor {
+    private let queue = DispatchQueue(label: "stopwatch"), spent = Mutex(Duration.zero)
+    var time: Duration { queue.sync { spent.withLock { $0 } } }
+
+    func enqueue(_ job: UnownedJob) {
+        queue.async {
+            let start = Duration.onThisThread
+            job.runSynchronously(on: self.asUnownedTaskExecutor())
+            self.spent.withLock { $0 += .onThisThread - start }
+        }
     }
 }
 
