@@ -24,7 +24,10 @@ public protocol CompanyLogoRecords: Sendable {
 @Observable @MainActor
 public final class DomainIcons {
     /// Changes when an icon lands on disk or all are removed, so avatars on screen look again.
-    private(set) var version = 0
+    private(set) var version = 0 {
+        didSet { changes.send() }
+    }
+    @ObservationIgnored let changes = AvatarChanges()
 
     @ObservationIgnored private let store: MailStore
     @ObservationIgnored private let fetcher: DomainIconFetcher
