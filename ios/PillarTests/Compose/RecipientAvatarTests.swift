@@ -270,7 +270,10 @@ final class RecipientAvatarTests {
         @ScaledMetric(relativeTo: .body) private var circle = 40
 
         var body: some View {
-            let lines = RecipientSuggestionList.lines(suggestion)
+            // The two lines as the list shows them: the name over the address, or the address alone.
+            let name = suggestion.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lines = name.isEmpty
+                ? (first: suggestion.address, second: String?.none) : (first: name, second: suggestion.address)
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     Circle().fill(Self.fill).frame(width: circle, height: circle)

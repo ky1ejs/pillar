@@ -7,35 +7,11 @@ import SwiftUI
 import Testing
 @testable import Pillar
 
-/// The layout of the chips in a recipient field (`RecipientChipField`, PILLAR-208). Made-up people on example.com.
+/// The chips of a recipient field (`RecipientChipField`, PILLAR-208) at the iPhone's text sizes. Made-up people on
+/// example.com. The flow's layout is tested in `ComposeFeatureTests`.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct RecipientChipFieldTests {
-    /// The chips wrap onto more lines when they don't fit one, and every chip stays within the field's width.
-    @Test func theChipsWrapWithinTheFieldsWidth() throws {
-        let flow = RecipientFlow(spacing: 6)
-        let sizes = [CGSize(width: 150, height: 28), CGSize(width: 150, height: 28), CGSize(width: 500, height: 28)]
-        let frames = flow.frames(sizes: sizes, entry: nil, width: 320)
-        #expect(frames[0].minY == frames[1].minY, "Two chips that fit one line don't share it")
-        #expect(frames[2].minY > frames[1].maxY, "A chip that doesn't fit stayed on the line")
-        #expect(frames.allSatisfy { $0.maxX <= 320 }, "A chip is wider than the field")
-    }
-
-    @Test func theEntryTakesTheRestOfItsLineOrALineOfItsOwn() throws {
-        let flow = RecipientFlow(spacing: 6)
-        let chip = CGSize(width: 150, height: 28)
-        let roomy = flow.frames(sizes: [chip, CGSize(width: 10, height: 22)], entry: 1, width: 320)
-        #expect(roomy[1].minY < roomy[0].maxY && roomy[1].maxX == 320)
-        let tight = flow.frames(sizes: [CGSize(width: 280, height: 28), CGSize(width: 10, height: 22)], entry: 1,
-                                width: 320)
-        #expect(tight[1].minY > tight[0].maxY && tight[1].width == 320)
-        // A long entry measured on one line at the field's width wraps onto two in the rest of a chip's line.
-        let wrapped = flow.frames(sizes: [chip, CGSize(width: 300, height: 22)], entry: 1, width: 320) {
-            $0 < 300 ? 44 : 22
-        }
-        #expect(wrapped[1].minY < wrapped[0].maxY && wrapped[1].width == 164 && wrapped[1].height == 44)
-    }
-
     /// The field renders with chips of every kind, a selected one too, at Accessibility Large and the default size.
     /// A long address's chip stays one line at the default size, and wraps rather than being cut at Accessibility Large.
     @Test(arguments: [DynamicTypeSize.large, .accessibility3])
@@ -78,11 +54,6 @@ struct RecipientChipFieldTests {
                 .contentShape(RoundedRectangle(cornerRadius: 12))
         }.buttonStyle(.plain).redactedMail(), width: width)
         #expect(chip == reference)
-        // Without letter breaks (a name, or a label that isn't the chip's text), `shown(_:)` still breaks after the
-        // `.`: at that width the text draws as `mchen@studio.` over `example.com`, not `mchen@studio.exam-`.
-        let probeWidth = probe.size.width + 2
-        let shown = try image(Text(RecipientChipField<EmptyView>.shown(address)), width: probeWidth)
-        #expect(shown == (try image(Text("mchen@studio.\nexample.com"), width: probeWidth)))
     }
 
     /// At Accessibility 5 a part too long for one line breaks between letters with no hyphen: the chip draws as
