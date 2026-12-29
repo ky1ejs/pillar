@@ -251,7 +251,7 @@ struct KeptMailPagesTests {
         }
     }
 
-    private static func webView(in view: UIView) -> WKWebView? { webViews(in: view).first }
+    static func webView(in view: UIView) -> WKWebView? { webViews(in: view).first }
 
     private static func webViews(in view: UIView) -> [WKWebView] {
         (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap(webViews)
@@ -272,7 +272,7 @@ struct KeptMailPagesTests {
     }
 
     /// Whether the middle of the fixture's image is drawn red on screen now.
-    private static func showsRed(_ view: WKWebView) -> Bool {
+    static func showsRed(_ view: WKWebView) -> Bool {
         guard view.bounds.height > 200 else { return false }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -291,7 +291,7 @@ struct KeptMailPagesTests {
 }
 
 /// Serves one 300 by 200 red PNG for every image, or fails as with no connection.
-private final class OneImage: RemoteImageFetching {
+final class OneImage: RemoteImageFetching {
     static let red: Data = {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
