@@ -45,10 +45,18 @@ final class MailImageSchemeHandler: NSObject, WKURLSchemeHandler {
     private let images: MailImages?
     /// Requests being answered, by the task WebKit gave. WebKit's `stop` removes one, after which it gets nothing.
     private var running: [ObjectIdentifier: Task<Void, Never>] = [:]
+    /// Whether a part the mail has couldn't be read or fetched in the current load.
+    private var missedImage = false
+
+    /// Whether every image asked for so far has arrived, but for those no retry would show.
+    var hasEveryImage: Bool { !missedImage && running.isEmpty }
 
     init(images: MailImages?) {
         self.images = images
     }
+
+    /// A new load of the mail, which asks for its images again.
+    func begin() { missedImage = false }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
         let key = ObjectIdentifier(urlSchemeTask)
@@ -70,6 +78,7 @@ final class MailImageSchemeHandler: NSObject, WKURLSchemeHandler {
                 urlSchemeTask.didReceive(image.data)
                 urlSchemeTask.didFinish()
             case .failure(let error):
+                if !(error is MailImages.Failure) { missedImage = true }
                 urlSchemeTask.didFailWithError(error)
             }
         }
