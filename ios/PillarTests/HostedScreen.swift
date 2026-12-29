@@ -38,21 +38,36 @@ final class HostedScreen {
         setAutomation(automationWasOn)
     }
 
-    /// Waits a tenth of a second at a time, for up to `seconds`, for `condition`, and fails with `what` if it never
-    /// holds.
-    func until(_ what: String, within seconds: Int = 10, _ condition: () -> Bool) async throws {
-        for _ in 0..<(seconds * 10) where !condition() { try await Task.sleep(for: .milliseconds(100)) }
-        try #require(condition(), "Never: \(what)")
+    /// Checks `condition` every tenth of a second until it holds or `seconds` have passed on the clock, and fails
+    /// with `what` and what the window shows if it never holds. The limit is in time, not in checks, and generous
+    /// (CI's runners can be loaded far past their cores): a condition that holds at once returns at once.
+    func until(_ what: String, within seconds: Int = 30, _ condition: () -> Bool) async throws {
+        try await until(what, within: seconds) { () async -> Bool in condition() }
     }
 
     /// The same for a condition that waits, such as a web view's script.
-    func until(_ what: String, within seconds: Int = 10, _ condition: () async -> Bool) async throws {
-        for _ in 0..<(seconds * 10) {
+    func until(_ what: String, within seconds: Int = 30, _ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while ContinuousClock.now < deadline {
             if await condition() { return }
             try await Task.sleep(for: .milliseconds(100))
         }
         let holds = await condition()
-        try #require(holds, "Never: \(what)")
+        try #require(holds, "Never, in \(seconds) s: \(what). The window shows: \(onScreen)")
+    }
+
+    /// What the window shows, for a failure's message: its size and its scene's, the navigation stack's titles, and
+    /// each identified element with its label.
+    var onScreen: String {
+        let scene = window.windowScene.map { "\($0.effectiveGeometry.coordinateSpace.bounds.size)" } ?? "none"
+        let titles = Self.navigationController(in: window.rootViewController)?.viewControllers
+            .map { $0.navigationItem.title ?? "untitled" } ?? []
+        let elements = Self.tree(window).compactMap { node -> String? in
+            let id = Self.identifier(of: node)
+            guard !id.isEmpty || node.isAccessibilityElement else { return nil }
+            return "\(id.isEmpty ? "-" : id) \"\((node.accessibilityLabel ?? "").prefix(40))\""
+        }
+        return "window \(window.frame.size), scene \(scene), navigation \(titles); \(elements.joined(separator: "; "))"
     }
 
     /// The accessibility elements with identifier `id`, in the window as it is now.
@@ -78,14 +93,24 @@ final class HostedScreen {
         try #require(control.accessibilityActivate(), "\(id) didn't activate")
     }
 
-    /// Goes back to the screen titled `title`, as the navigation bar's back button does: the bar's back element is
-    /// there, labelled `title`, and its navigation controller pops. (The back element doesn't answer
+    /// Goes back to the screen titled `title`, as the navigation bar's back button does: the bar's back button is
+    /// there, the screen under the top one is titled `title`, and the navigation controller pops. The button is found
+    /// as the UI tests found it, by UIKit's identifier `BackButton` or by the label `title`: whether its label is the
+    /// title below or another is UIKit's choice, which differs by iOS release and device (on iOS 27.0's iPhone 18 Pro
+    /// it is the title, with the identifier; on CI's iPhone Duo with iOS 27.1 no button was labelled the title, in job
+    /// 162451444598). (The back element doesn't answer
     /// `accessibilityActivate()`, so the pop is the navigation controller's own.)
     func back(to title: String) throws {
         try #require(
-            allElements.contains { $0.accessibilityTraits.contains(.button) && $0.accessibilityLabel == title },
-            "No back button to \(title)")
+            allElements.contains {
+                $0.accessibilityTraits.contains(.button)
+                    && (Self.identifier(of: $0) == "BackButton" || $0.accessibilityLabel == title)
+            },
+            "No back button. The window shows: \(onScreen)")
         let navigation = try #require(Self.navigationController(in: window.rootViewController), "No navigation stack")
+        let below = navigation.viewControllers.dropLast().last
+        try #require(below?.navigationItem.title == title,
+                     "The screen to go back to is \(below?.navigationItem.title ?? "none"), not \(title)")
         try #require(navigation.popViewController(animated: false) != nil, "Nothing to go back from")
     }
 

@@ -79,7 +79,7 @@ extension MailModelTests {
         // The launch's restore, on the fake whose restore never answers, stays out for the rest of the process.
         let auth = Self.fakeAuth("restore-hangs")
         Task { await auth.start() }
-        let mail = Self.fakeMail(.fixture, auth: auth, in: folder)
+        let mail = try await Self.laterMail(.fixture, auth: auth, in: folder)
         let screen = try HostedScreen(Self.root(auth: auth, mail: mail))
         defer { screen.close() }
 
@@ -160,7 +160,7 @@ extension MailModelTests {
 
         let auth = Self.fakeAuth("offline")
         await auth.start()
-        let mail = Self.fakeMail(.offline, auth: auth, in: folder)
+        let mail = try await Self.laterMail(.offline, auth: auth, in: folder)
         let screen = try HostedScreen(Self.root(auth: auth, mail: mail))
         defer { screen.close() }
         let row = InboxView.ID.row("t-news")
@@ -258,15 +258,58 @@ extension MailModelTests {
     }
 
     /// An earlier launch on `folder`, signed in: its first sync, and the inline images it fetches ahead written to
-    /// disk, as they are long before the next launch.
+    /// disk, as they are long before the next launch. It returns once that launch has let go of its store, as a
+    /// process that ends does (`laterMail` has why).
     private static func syncOnce(_ mode: FakeGmailServer.Mode, in folder: LaunchFolder) async throws {
-        let auth = fakeAuth("signed-in")
-        await auth.start()
-        let mail = fakeMail(mode, auth: auth, in: folder)
-        await mail.refresh()
-        try #require(mail.syncNote == nil && !mail.threads.isEmpty, "The earlier launch didn't sync")
-        for _ in 0..<100 where !folder.holdsAFile(in: "Attachments") { try await Task.sleep(for: .milliseconds(100)) }
-        try #require(folder.holdsAFile(in: "Attachments"), "The earlier launch wrote no inline image")
+        weak var earlierStore: MailStore?
+        do {
+            let auth = fakeAuth("signed-in")
+            await auth.start()
+            let mail = fakeMail(mode, auth: auth, in: folder)
+            earlierStore = mail.store
+            await mail.refresh()
+            try #require(mail.syncNote == nil && !mail.threads.isEmpty, "The earlier launch didn't sync")
+            try await eventually("the earlier launch wrote an inline image") { folder.holdsAFile(in: "Attachments") }
+        }
+        // Its background work (the search and recipient index fills, the fetch ahead) holds the store until it ends.
+        try await eventually("the earlier launch let go of its store") { earlierStore == nil }
+    }
+
+    /// Checks `condition` every tenth of a second for up to 30 s on the clock, and fails with `what` if it never holds.
+    private static func eventually(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        try #require(condition(), "Never, in 30 s: \(what)")
+    }
+
+    /// A later launch's mail, on the store the earlier launch (`syncOnce`) left in `folder`, opened as the app opens it
+    /// and checked to be that file, not the empty store in memory `AppEnvironment.mail` falls back to when the file
+    /// won't open.
+    ///
+    /// In one test process the earlier launch's store closes when its last user lets go, at a time nothing here
+    /// chooses, and its last connection's close checkpoints the database and holds it locked meanwhile. A store
+    /// opened in that moment fails at once (GRDB's default busy mode, which `MailStore` keeps), and the inbox is
+    /// empty: CI's failure of `aSyncedInlineImageShowsOffline` on 2026-12-29 ("Never: the cached inbox shows"). In the
+    /// app the earlier launch is another process, long gone. So this first opens the file itself, again until it
+    /// opens, and keeps it open while the launch opens its own store: with a connection open, no close in between
+    /// is the last.
+    private static func laterMail(
+        _ mode: FakeGmailServer.Mode, auth: AuthModel, in folder: LaunchFolder
+    ) async throws -> MailModel {
+        let url = folder.url.appending(path: "Mail.sqlite")
+        var held: MailStore?
+        var refusal = "none"
+        let deadline = ContinuousClock.now + .seconds(30)
+        while held == nil, ContinuousClock.now < deadline {
+            do { held = try MailStore(url: url) } catch {
+                refusal = String(describing: error)
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        try #require(held != nil, "The earlier launch's store never opened again: \(refusal)")
+        let mail = withExtendedLifetime(held) { fakeMail(mode, auth: auth, in: folder) }
+        try #require(!mail.store.isUnavailableFallback, "The launch couldn't open the earlier launch's store")
+        return mail
     }
 
     /// The app's root on `auth` and `mail`, with animations off as under UI tests.
