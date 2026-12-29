@@ -235,7 +235,8 @@ struct CompanyLogosTests {
         func open(_ domain: String, hoursLater hours: Double = 0, with icons: DomainIcons? = nil) async throws {
             let icons = icons ?? self.icons!
             try start(domain, hoursLater: hours, with: icons)
-            for _ in 0..<2_000 where Self.isWalking(icons) { try await Task.sleep(for: .milliseconds(5)) }
+            let deadline = ContinuousClock.now + waitLimit
+            while Self.isWalking(icons), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             #expect(!Self.isWalking(icons), "The walk from \(domain) didn't end")
         }
 

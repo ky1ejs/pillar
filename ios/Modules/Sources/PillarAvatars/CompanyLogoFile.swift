@@ -100,7 +100,7 @@ struct CompanyLogoFile {
     @TaskLocal static var onWork: (@Sendable (Int) -> Void)?
     #endif
 
-    /// Tells a test of work done: lines made or looked at, or pixels written.
+    /// Tells a test of work done: lines made, lines looked at to fill a row, or pixels written.
     private static func count(_ work: Int) {
         #if DEBUG
         onWork?(work)
@@ -228,8 +228,12 @@ struct CompanyLogoFile {
     /// the system's own fill, which takes many seconds for some small files. Here a row costs no more than a look at
     /// each line and a write to each pixel, whatever the shape.
     private func fill(_ shape: Shape, _ row: Int, on layer: UnsafeMutablePointer<Pixel>, _ crossings: inout Crossings) {
-        Self.count(shape.lines.count)
-        for line in shape.lines where line.top <= row && row < line.bottom {
+        // Counted one by one, so that a second look counts too. A Release build drops it with `count`.
+        var looks = 0
+        defer { Self.count(looks) }
+        for line in shape.lines {
+            looks &+= 1
+            guard line.top <= row && row < line.bottom else { continue }
             let column = line.column(row)
             crossings.turns[column] += line.turn
             crossings.columns[column / 64] |= 1 << UInt64(column % 64)

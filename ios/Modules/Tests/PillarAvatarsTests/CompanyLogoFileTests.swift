@@ -615,7 +615,11 @@ struct CompanyLogoFileTests {
     /// What a read and its drawing do, by counts that are the same on every run and every machine.
     private final class Meter: Sendable {
         /// `most` is the most work between two checks, `late` the work after the check that ended the limit.
-        struct Count { var checks = 0, work = 0, sinceCheck = 0, most = 0, late = 0, isOver = false }
+        /// `longest` is the most processor time from one check to the next, the time before the first and after the last too.
+        struct Count {
+            var checks = 0, work = 0, sinceCheck = 0, most = 0, late = 0, isOver = false
+            var checked = Duration.zero, longest = Duration.zero
+        }
         private let state = Mutex(Count())
         private let lastCheck: Int, workLimit: Int
 
@@ -625,7 +629,9 @@ struct CompanyLogoFileTests {
         var count: Count { state.withLock { $0 } }
 
         func measure<Result>(_ act: () -> Result) -> Result {
-            CompanyLogoFile.$onCheck.withValue({ self.check() }, operation: {
+            state.withLock { $0.checked = .onThisThread }
+            defer { state.withLock { $0.longest = max($0.longest, .onThisThread - $0.checked) } }
+            return CompanyLogoFile.$onCheck.withValue({ self.check() }, operation: {
                 CompanyLogoFile.$onWork.withValue({ self.add($0) }, operation: act)
             })
         }
@@ -634,6 +640,8 @@ struct CompanyLogoFileTests {
             state.withLock {
                 $0.checks += 1
                 $0.sinceCheck = 0
+                $0.longest = max($0.longest, .onThisThread - $0.checked)
+                $0.checked = .onThisThread
                 if $0.checks >= lastCheck || $0.work >= workLimit { $0.isOver = true }
                 return $0.isOver
             }
@@ -707,6 +715,8 @@ struct CompanyLogoFileTests {
             ("tall quads", path("M0 0Q", limit / 4) { "\(at()) \(at()) \(at()) \($0 ? 100 : 0)" }),
             ("quads with a far control point", far),
             ("the same under rects", far + String(repeating: rect, count: CompanyLogoFile.elementLimit - 2)),
+            // Its curves cross each other, which the system's own fill takes seconds over (decision 0135).
+            ("tall quads, drawn whole", path("M0 0Q", 1_000) { "\(at()) \(at()) \(at()) \($0 ? 100 : 0)" }),
         ]
         try Self.expectLittleBetweenChecks(files, named: "company-logo-costs.txt")
     }
@@ -733,6 +743,18 @@ struct CompanyLogoFileTests {
         try Self.expectLittleBetweenChecks(files, named: "company-logo-costs-faded.txt")
     }
 
+    /// The time a plain loop takes to put `count` pixels on others, as the end of a layer does: the slowest work counted.
+    private static func timeToBlend(_ count: Int) -> Duration {
+        let above = [SIMD4<Float>](repeating: .one, count: CompanyLogoFile.side * 4)
+        var below = above
+        let start = Duration.onThisThread
+        for index in 0..<count {
+            let pixel = above[index % above.count] * 0.5
+            below[index % above.count] = pixel + below[index % above.count] * (1 - pixel.w)
+        }
+        return .onThisThread - start
+    }
+
     /// Reads each file, and draws the rows of it that hold its first few million steps: the lines are the same in each row.
     private static func expectLittleBetweenChecks(_ files: [(String, String)], named attachment: String) throws {
         // An arc is drawn as the most lines a command may be: 128 for each quarter turn. A shape before it may be closed.
@@ -740,15 +762,17 @@ struct CompanyLogoFileTests {
         // A row looks at each line once. It writes its 480 pixels once as it begins, once for each shape, and twice for each
         // layer: as it opens, and as it is put on the one below.
         let rowLimit = CompanyLogoFile.lineLimit + (1 + 2 * CompanyLogoFile.elementLimit) * CompanyLogoFile.side * 4
-        var costs: [String] = []
+        var costs: [String] = [], steps: [(name: String, reading: Meter.Count, drawing: Meter.Count)] = []
+        let before = timeToBlend(rowLimit)
         for (name, body) in files {
             let file = TestLogo.file(body)
             #expect(file.count <= CompanyLogoFile.byteLimit)
             let start = Duration.onThisThread
             let reading = Meter(), read = reading.measure { Self.read(file) }
-            let drawing = Meter(workLimit: 3_000_000)
+            let drawing = Meter(workLimit: name.hasSuffix("drawn whole") ? .max : 3_000_000)
             _ = drawing.measure { read?.image() }
             let time = Duration.onThisThread - start
+            steps.append((name, reading.count, drawing.count))
             costs.append("\(name): \(time), reading \(reading.count), drawing \(drawing.count)")
             // All but the files of marks must get to the fill they are here for.
             #expect(name.hasPrefix("marks") || read != nil, "\(name) is refused")
@@ -757,6 +781,16 @@ struct CompanyLogoFileTests {
             // For what no count sees, such as slow compares of text. The slowest took 1.3 seconds at background priority on
             // a busy Mac, and of marks 0.12.
             #expect(time < .seconds(name.hasPrefix("marks") ? 2 : 20), "\(name)")
+        }
+        // For what the reader doesn't count, such as a fill by the system: no step takes ten times what the loop takes over
+        // the most work a row may do, nor one of the drawing over the most this file's rows did.
+        let blend = max(before, timeToBlend(rowLimit))
+        costs.append("the loop: \(blend)")
+        for (name, reading, drawing) in steps {
+            // At least a twentieth, since the end of the drawing costs the same for every file.
+            let share = Double(max(drawing.most, rowLimit / 20)) / Double(rowLimit)
+            #expect(reading.longest < blend * 10, "\(name)")
+            #expect(drawing.longest < blend * 10 * share, "\(name)")
         }
         Attachment.record(Data(costs.joined(separator: "\n").utf8), named: attachment)
     }

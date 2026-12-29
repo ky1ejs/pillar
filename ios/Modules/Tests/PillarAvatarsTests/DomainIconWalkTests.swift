@@ -116,10 +116,11 @@ struct DomainIconWalkTests {
         func remove() { Self.current = nil; try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
     }
 
-    /// Up to 20 seconds, within the suite's minute: only a failure takes that long. It says what happened in an issue of
+    /// Up to `waitLimit`: only a failure takes that long. It says what happened in an issue of
     /// its own, whose text CI's log prints with the test's name, as an attachment (`scripts/test-ios`).
     private func wait(_ what: @autoclosure () -> String, until condition: () throws -> Bool) async throws {
-        for _ in 0..<2_000 where try !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        let deadline = ContinuousClock.now + waitLimit
+        while try !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         if try condition() { return }
         let state = try Fixture.current.map {
             "hosts \($0.hosts.withLock { $0 }), asked \($0.sites.urls), results \(try $0.results), walking \($0.walking ?? [])"
