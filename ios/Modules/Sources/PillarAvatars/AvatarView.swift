@@ -59,10 +59,13 @@ public struct AvatarView: View {
 
     private var photo: CGImage? {
         guard let photos, photos.access.canRead else { return nil }
+        if let found, found.address == sender.address { return found.photo }
+        let photo = photos.photoInMemory(for: sender.address)
         // A picture drawn from memory can go before the first look, which then finds none and changes no state: only this has it
-        // drawn again. Unlike `withObservationTracking`'s, SwiftUI drops what `body` observes when the avatar goes.
-        _ = photos.version
-        return found?.address == sender.address ? found?.photo : photos.photoInMemory(for: sender.address)
+        // drawn again. With no picture there is nothing to go, and the look tells of one that lands. Unlike
+        // `withObservationTracking`'s, SwiftUI drops what `body` observes when the avatar goes.
+        if photo != nil { _ = photos.version }
+        return photo
     }
 
     private var domain: String? { isRecipient || verdict == .pass ? sender.domain : nil }
@@ -70,8 +73,9 @@ public struct AvatarView: View {
     private var company: (logo: CGImage?, icon: CGImage?)? {
         guard let domain else { return nil }
         if let loaded, loaded.domain == domain { return (loaded.logo, loaded.icon) }
-        _ = icons?.version // As in `photo`.
-        return (icons?.logoInMemory(for: domain), icons?.iconInMemory(for: domain))
+        let logo = icons?.logoInMemory(for: domain), icon = icons?.iconInMemory(for: domain)
+        if logo != nil || icon != nil { _ = icons?.version } // As in `photo`.
+        return (logo, icon)
     }
 
     public var body: some View {
