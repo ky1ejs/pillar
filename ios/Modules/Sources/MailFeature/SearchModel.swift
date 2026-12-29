@@ -132,6 +132,8 @@ public final class SearchModel {
     @ObservationIgnored private let searcher: any MailSearching
     @ObservationIgnored private let gmail: (any GmailSearching)?
     @ObservationIgnored private let gmailDelay: Duration
+    /// The threads `markRead(threadID:)` was told of since the newest search started.
+    @ObservationIgnored private var readSinceSearch: Set<String> = []
     /// Counts the searches started, so an answer that isn't the newest's is dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var running: Task<Void, Never>?
@@ -208,6 +210,23 @@ public final class SearchModel {
         await running?.value
     }
 
+    /// Shows the thread's row as read, once it is open with nothing unread. The search isn't run again: with All Mail on that
+    /// would ask Gmail again and drop the pages loaded so far.
+    public func markRead(threadID: String) {
+        readSinceSearch.insert(threadID)
+        storedResults = showingRead(storedResults)
+        gmailResults.threads = showingRead(gmailResults.threads)
+    }
+
+    /// `threads` with those read since the search started shown as read: its answer may have been read before.
+    private func showingRead(_ threads: [InboxThread]) -> [InboxThread] {
+        threads.map { thread in
+            var thread = thread
+            if readSinceSearch.contains(thread.id) { thread.isUnread = false }
+            return thread
+        }
+    }
+
     /// The field gained or lost focus. Losing it with nothing typed ends the session.
     public func setEditing(_ editing: Bool) {
         isEditing = editing
@@ -262,6 +281,7 @@ public final class SearchModel {
         askingMore?.cancel()
         askingMore = nil
         generation += 1
+        readSinceSearch = []
         gmailState = .notAsked
         isLoadingMore = false
         loadingMoreFailed = false
@@ -318,7 +338,7 @@ public final class SearchModel {
         storedSearch = search
         switch answer {
         case .success(let threads):
-            storedResults = threads
+            storedResults = showingRead(threads)
             storedPhase = threads.isEmpty ? .noResults : .results
         case .failure(let error):
             // The error's type only: its description could carry the query.
@@ -334,7 +354,7 @@ public final class SearchModel {
         asking = nil
         switch answer {
         case .success(let page):
-            gmailResults = (search, page.threads, page.nextPageToken)
+            gmailResults = (search, showingRead(page.threads), page.nextPageToken)
             gmailState = .answered
         case .failure(let error):
             // No connection, or Gmail refused: the stored results stand. The error's type only, as above.
@@ -352,7 +372,7 @@ public final class SearchModel {
         switch answer {
         case .success(let page):
             let shown = Set(gmailResults.threads.map(\.id))
-            gmailResults.threads += page.threads.filter { !shown.contains($0.id) }
+            gmailResults.threads += showingRead(page.threads.filter { !shown.contains($0.id) })
             gmailResults.nextPage = page.nextPageToken
         case .failure(let error):
             // The error's type only, as above.
