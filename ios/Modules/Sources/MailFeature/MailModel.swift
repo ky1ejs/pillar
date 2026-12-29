@@ -92,6 +92,8 @@ public final class MailModel {
     @ObservationIgnored private var closeCompose: (@MainActor () -> Void)?
     /// Forgets a `mailto:` link that waits to open in compose.
     @ObservationIgnored private var forgetComposeLink: (@MainActor () -> Void)?
+    /// Drops the pages of the mails read last (`KeptMailPages`, decision 0162).
+    @ObservationIgnored private var dropKeptPages: (@MainActor () -> Void)?
 
     public init(
         store: MailStore, syncer: any MailSyncing, attachments: any AttachmentCaching, sender: any MailSender,
@@ -261,6 +263,13 @@ public final class MailModel {
         forgetComposeLink = forgetLink
     }
 
+    /// Sets what erasing the mail's files calls to drop the pages that show it, which this model doesn't know. Once only:
+    /// the pages of a second `KeptMailPages` would leave the first one's behind.
+    public func setKeptPagesHook(_ drop: @escaping @MainActor () -> Void) {
+        assert(dropKeptPages == nil, "This mail already has kept pages")
+        dropKeptPages = drop
+    }
+
     /// The sign-out hook: closes the open compose model, stops any sync and deletes the account's mail, the draft
     /// with it. Safe to run more than once.
     public func eraseAll() async throws {
@@ -291,6 +300,7 @@ public final class MailModel {
     /// With the store erased: stops every fetch of part bytes and removes every file, so none of the account's
     /// bytes outlive it (decision 0053).
     private func removeAllFiles() async {
+        dropKeptPages?()
         do {
             try await remoteImageCache?.removeAllFiles()
         } catch {
