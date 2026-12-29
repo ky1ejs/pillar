@@ -101,7 +101,10 @@ case "$*" in
     echo '{"runtimes": [{"platform": "iOS", "isAvailable": true, "version": "27.0",
       "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
       "supportedDeviceTypes": [{"productFamily": "iPhone", "identifier": "iPhone-Example"}]}]}' ;;
-  "simctl create"*) echo SIM-UDID ;;
+  # The one mode whose app test-ios finds by its simulator's path gets a UDID of its own, so a run in another checkout
+  # on this host, which pgrep sees too, can't sample or kill this run's app.
+  "simctl create"*)
+    if [ "$(cat "$FAKE/mode")" = unit-stubborn ]; then echo "SIM-UDID-${FAKE//\//-}" | tee "$FAKE/udid"; else echo SIM-UDID; fi ;;
   "simctl delete"*) echo "$*" >>"$CALLS" ;;
   "simctl terminate"*) echo "$*" >>"$CALLS" ;;
   # A result bundle reads only once xcodebuild has finished it, with its Info.plist.
@@ -154,7 +157,7 @@ case "$(cat "$FAKE/mode")" in
     # A unit test that never ends, in an app that the simulator runs apart from xcodebuild, and an xcodebuild that
     # ignores SIGTERM while the app runs, as on run 1 (PILLAR-339), with a child that ignores it too.
     [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
-    app="$FAKE/Devices/SIM-UDID/data/Containers/Bundle/Application/APP-1/Pillar.app/Pillar"
+    app="$FAKE/Devices/$(cat "$FAKE/udid")/data/Containers/Bundle/Application/APP-1/Pillar.app/Pillar"
     mkdir -p "$(dirname "$app")"
     # Its command line holds the app's path, as the real app's does, and it waits on a FIFO with no child process,
     # which would show the same command line while it forked.
@@ -770,9 +773,18 @@ check_call=$(grep '^check-ios-warnings .*--results' "$CALLS" | tail -1)
 [[ "$check_call" == *modules-build.log* || "$check_call" == *"/TestResults.xcresult"* ]] \
   && fail "--ui-and-launch's warning check read a log or bundle of a stage it skipped: $check_call"
 grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "a --ui-and-launch run left its simulator"
-order=$(grep -E '^(check-ios-launch (--build --generated FAKE-HASH|SIM-UDID)|xcodebuild (build-for-testing|UI tests)|simctl bootstatus|check-ios-warnings .*--results.*)$' "$CALLS" \
+# The background build races the tests' build to the call log, so it is checked only against what test-ios orders it
+# with: started before the tests' build, and ended before the launch, which waits for it.
+grep -qxF 'check-ios-launch --build --generated FAKE-HASH' "$CALLS" \
+  || fail "--ui-and-launch built no Release build on the project it generated: $(cat "$CALLS")"
+[ "$(grep -nF 'building the Release launch check in the background' "$tmp/out" | head -1 | cut -d: -f1)" \
+  -lt "$(grep -nF 'phase: build for testing' "$tmp/out" | head -1 | cut -d: -f1)" ] \
+  || fail "--ui-and-launch didn't start the Release build before the tests' build: $(cat "$tmp/out")"
+[ "$(line_of 'check-ios-launch --build --generated FAKE-HASH')" -lt "$(line_of 'check-ios-launch SIM-UDID')" ] \
+  || fail "--ui-and-launch launched before its Release build: $(cat "$CALLS")"
+order=$(grep -E '^(check-ios-launch SIM-UDID|xcodebuild (build-for-testing|UI tests)|simctl bootstatus|check-ios-warnings .*--results.*)$' "$CALLS" \
   | sed 's/^check-ios-warnings .*/check-ios-warnings/' | paste -sd, -)
-[ "$order" = "check-ios-launch --build --generated FAKE-HASH,xcodebuild build-for-testing,simctl bootstatus,xcodebuild UI tests,check-ios-launch SIM-UDID,check-ios-warnings" ] \
+[ "$order" = "xcodebuild build-for-testing,simctl bootstatus,xcodebuild UI tests,check-ios-launch SIM-UDID,check-ios-warnings" ] \
   || fail "--ui-and-launch ran its stages in the order $order"
 [ "$(grep -c -- '-scheme Pillar-UIOnly ' "$FAKE/xcodebuild.args")" = "$(wc -l <"$FAKE/xcodebuild.args" | tr -d ' ')" ] \
   || fail "--ui-and-launch ran an xcodebuild action from another scheme than Pillar-UIOnly: $(cat "$FAKE/xcodebuild.args")"
@@ -795,6 +807,18 @@ upload_job=$(awk '/^  upload:$/ { on = 1; next } on && /^  [a-z]/ { on = 0 } on'
 grep -qxF '        run: scripts/test-ios --ui-and-launch' <<<"$ui_job" \
   || fail "testflight.yml's ui-tests job doesn't run scripts/test-ios --ui-and-launch"
 grep -q 'continue-on-error' <<<"$ui_job" && fail "testflight.yml's ui-tests job lets a step fail"
+# A step skipped by its own if: leaves the job green, so upload would run with no launch. Other steps may have one.
+launch_step_if() {
+  awk 'function done() { if (step ~ /\n        run: scripts\/test-ios --ui-and-launch\n/) printf "%s", step }
+    /^      - / { done(); step = "\n" } { step = step $0 "\n" } END { done() }' <<<"$1" \
+    | grep -E '^(      - |        )if:' || true
+}
+[ -z "$(launch_step_if "$ui_job")" ] || fail "testflight.yml's launch step has an if, which can skip it: $(launch_step_if "$ui_job")"
+for where in before after; do
+  probe=$(awk -v where="$where" '/^        run: scripts\/test-ios --ui-and-launch$/ && where == "before" { print "        if: false" }
+    1; /^        run: scripts\/test-ios --ui-and-launch$/ && where == "after" { print "        if: false" }' <<<"$ui_job")
+  [ -n "$(launch_step_if "$probe")" ] || fail "the check missed an if: false $where the launch step's run: $probe"
+done
 grep -qxF '    needs: [decide, ui-tests]' <<<"$upload_job" || fail "testflight.yml's upload doesn't need ui-tests"
 upload_if=$(grep -E '^    if: ' <<<"$upload_job" || true)
 [ -n "$upload_if" ] || fail "testflight.yml's upload has no if"
@@ -1004,7 +1028,9 @@ for signal in TERM INT; do
   grep -qxF 'xcodebuild saw the first test logged' "$CALLS" || fail "the first test wasn't logged before SIG$signal: $(cat "$tmp/out")"
   sleep 1.5
   grep -qF 'stopping the test run' "$tmp/out" || fail "SIG$signal didn't stop the test run: $(cat "$tmp/out")"
-  after=$(sed -n '/stopping the test run/,$p' "$tmp/out" | grep -c 'UI tests: none finished' || true)
+  # From the cleanup on: the ticker may still write once between "stopping the test run" and the stop reaching it.
+  after=$(sed -n '/deleting simulator/,$p' "$tmp/out" | grep -c 'UI tests: none finished' || true)
+  grep -qF 'deleting simulator' "$tmp/out" || fail "SIG$signal during the UI tests didn't reach the cleanup: $(cat "$tmp/out")"
   [ "$after" = 0 ] || fail "the still-running line went on after SIG$signal: $(cat "$tmp/out")"
   pass "SIG$signal during the UI tests stops the reader of their lines and the still-running ticker with the run"
 done
@@ -1142,7 +1168,7 @@ grep -qxF "sample $(cat "$FAKE/app.pid")" "$CALLS" || fail "the app wasn't sampl
 grep -qE "^test-ios: sampling the app's process \([0-9]+\) for 5 s" "$tmp/out" || fail "the sample wasn't announced: $(cat "$tmp/out")"
 grep -qF 'test-ios: sample:       500 closure #1 in Tests.stuck()  StuckTests.swift:12' "$tmp/out" \
   || fail "the sample's call graph wasn't printed: $(cat "$tmp/out")"
-grep -qxF 'simctl terminate SIM-UDID dev.kylejs.pillar' "$CALLS" || fail "the app wasn't ended in the simulator: $(cat "$CALLS")"
+grep -qxF "simctl terminate $(cat "$FAKE/udid") dev.kylejs.pillar" "$CALLS" || fail "the app wasn't ended in the simulator: $(cat "$CALLS")"
 grep -qF "test-ios: the unit tests' xcodebuild was still running 2 s after SIGTERM; sending SIGKILL" "$tmp/out" \
   || fail "the stubborn xcodebuild wasn't killed after the grace: $(cat "$tmp/out")"
 [ "$(tail -n 1 "$tmp/out")" = "test-ios: the run was stopped: the unit test stuck() ran over its allowance of 2 s (PILLAR_UNIT_TEST_ALLOWANCE), so the unit tests were stopped" ] \

@@ -308,7 +308,12 @@ test('--ui-and-launch builds with the Release build beside it, runs the UI tests
   const launch = log.indexOf('check-ios-launch FAKE-UDID');
   assert.strictEqual(ui.length, 1, log.join('\n'));
   assert.ok(inputs >= 0 && inputs < generate, log.join('\n'));
-  assert.ok(release >= 0 && release < debug && debug < boot && boot < log.indexOf(ui[0]), log.join('\n'));
+  // The background build races the tests' build to the log, so it is held only to what test-ios orders: started
+  // before the tests' build, and ended before the launch, which waits for it.
+  const started = result.stderr.indexOf('building the Release launch check in the background');
+  assert.ok(started >= 0 && started < result.stderr.indexOf('phase: build for testing'), result.stderr);
+  assert.ok(release >= 0 && release < launch, log.join('\n'));
+  assert.ok(debug >= 0 && debug < boot && boot < log.indexOf(ui[0]), log.join('\n'));
   assert.ok(log.indexOf(ui[0]) < launch, `the launch must come after the UI tests: ${log.join('\n')}`);
   assert.strictEqual(log.filter((l) => l.startsWith('check-ios-launch')).length, 3, 'one hash, one background build and one launch');
   assert.ok(log.includes('xcrun simctl privacy FAKE-UDID grant pasteboard dev.kylejs.pillar'), log.join('\n'));
