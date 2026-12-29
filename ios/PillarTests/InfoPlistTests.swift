@@ -1,14 +1,6 @@
 import Foundation
 import Testing
 
-/// A build's Info.plist with made-up sign-in settings, under the keys `AppConfig` reads.
-let configuredInfo: [String: any Sendable] = [
-    "PillarGoogleClientID": "1234-abcd.apps.googleusercontent.com",
-    "PillarGoogleURLScheme": "com.googleusercontent.apps.1234-abcd",
-    "PillarGoogleServerClientID": "5678-efgh.apps.googleusercontent.com",
-    "PillarServiceBaseURL": "https://pillar.example.com",
-]
-
 struct InfoPlistTests {
     @Test func builtInfoPlistCarriesTheSettings() throws {
         // The test host is the app, so this is the Info.plist the build made from Pillar.xcconfig.

@@ -158,6 +158,8 @@ targets:
       - path: Modules/Tests/MailFeatureTests/Shared
       # The held sender, the send-as list, the raw message's reader and the kept draft's files, shared the same way.
       - path: Modules/Tests/ComposeFeatureTests/Shared
+      # A configured build's Info.plist, and one made-up mail.
+      - path: Modules/Tests/PillarRootTests/Shared
     dependencies:
       - target: Pillar
       # The tests import the modules too, but don't link them: they use the app's copy, through

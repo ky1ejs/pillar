@@ -3,6 +3,7 @@ import GRDB
 import MailFeature
 import PillarAuth
 import PillarAvatars
+import PillarRoot
 import PillarStore
 import PillarSync
 import Synchronization
@@ -138,8 +139,7 @@ final class DomainIconsInTheAppTests {
             }
         }
         icons.isActive = true
-        let auth = AppEnvironment.makeAuth(arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
-                                           onSignOut: { try await mail.eraseAll() })
+        let auth = AppEnvironment.makeFakeAuth(mode: "signed-in", onSignOut: { try await mail.eraseAll() })
         await auth.start()
         let signOut = Task { await auth.signOut() }
         try await wait("the sign-out to wait for the sync") { syncer.isStopping }
@@ -205,9 +205,8 @@ final class DomainIconsInTheAppTests {
         let storeURL = folder.appending(path: "Mail.sqlite")
         // As `makeMail` calls it for the live app, but for the folders, the transport, the records and the network's state.
         let mail = AppEnvironment.mail(
-            storeURL: storeURL, client: GmailClient(tokens: StubTokens()), attachmentsFolder: folder.appending(path: "Attachments"),
-            draftURL: folder.appending(path: "Draft.json"), iconFetcher: DomainIconFetcher(transport: sites),
-            logoRecords: Records(), isOnline: { true })
+            in: folder, client: GmailClient(tokens: StubTokens()), iconFetcher: DomainIconFetcher(transport: sites),
+            logoRecords: Records())
         let icons = try #require(mail.domainIcons)
         let store = try MailStore(url: storeURL)
         try add("m", to: store)

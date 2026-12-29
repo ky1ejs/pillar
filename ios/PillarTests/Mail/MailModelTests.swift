@@ -2,6 +2,7 @@ import Foundation
 import MailFeature
 import PillarAuth
 import PillarAuthLive
+import PillarRoot
 import PillarStore
 import PillarSync
 import SwiftUI
