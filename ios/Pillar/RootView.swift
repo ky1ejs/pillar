@@ -284,7 +284,8 @@ struct MainView: View {
 }
 
 extension ComposeOpener {
-    /// The compose of `mail`, whose sign-out closes it. The app and the tests build every opener here.
+    /// The compose of `mail`, whose sign-out closes it. The app builds its opener here, as do the tests of the mail and
+    /// compose together.
     convenience init(mail: MailModel) {
         self.init(
             store: mail.store, sender: mail.sender, drafts: mail.drafts, attachments: mail.attachments,

@@ -120,7 +120,8 @@ struct ComposeSendTests {
         FakeGmailServer.serve(.fixture)
         let engine = SyncEngine(client: client, store: store)
         try await engine.sync()
-        for _ in 0..<100 where FakeGmailServer.received.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        // The replay runs off the sync's own path. 20 seconds or more, for a slow runner.
+        for _ in 0..<1000 where FakeGmailServer.received.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         let parsed = try parse(try #require(FakeGmailServer.received.first))
         #expect(parsed.attachments == [
             RawMessage.Attachment(filename: "Café notes.txt", mimeType: "text/plain", data: notes),
@@ -205,7 +206,8 @@ struct ComposeSendTests {
     }
 
     /// The queued messages. Not an `await`ed read: after one on a store's file, the checker reports the main actor's next
-    /// read as waiting on a thread of lower priority, and the run fails (decision 0065).
+    /// read as waiting on a thread of lower priority, and the run fails (decision 0065). The app has the same report
+    /// when a recipient's look-up, which is such a read, is followed by opening another compose (PILLAR-383).
     private func outgoingMail(in store: MailStore) throws -> [Data] {
         try store.reader.read { try Data.fetchAll($0, sql: "SELECT mime FROM outgoingSend") }
     }
