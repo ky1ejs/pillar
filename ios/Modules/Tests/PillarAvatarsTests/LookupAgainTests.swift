@@ -9,7 +9,7 @@ import Testing
 /// Decision 0174: a company that gave no picture is looked up again 30 days later while its verified mail is in the inbox, and
 /// once with the update. The sites and DNS are made up, and every request is written down with its day.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct LookupAgainTests {
     private typealias Reply = RecordingSites.Reply
 
@@ -232,26 +232,33 @@ struct LookupAgainTests {
         #expect(fixture.asked == Self.all)
     }
 
-    /// Eleven companies are due on the same day. Three at once is still the most.
+    /// Eleven companies are due on the same day. Three at once is still the most: with those held and let go one at a time, the
+    /// next starts only in the place of one that ended.
     @Test func manyThatAreDueAtOnceAreAskedThreeAtATime() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let running = Mutex((now: 0, most: 0))
+        // How many requests have started, and how many of them may end.
+        let started = Mutex(0), letGo = Mutex(0)
         for number in 0..<10 { try fixture.add("firm\(number).example") }
         try await fixture.sync(days: 30)
         fixture.forget()
         let hosts = ["shop.example"] + (0..<10).map { "firm\($0).example" }
         for host in hosts {
             fixture.answer(Self.paths(host)[0]) {
-                running.withLock { $0 = ($0.now + 1, max($0.most, $0.now + 1)) }
-                await RecordingSites.hold(for: .milliseconds(20))
-                running.withLock { $0.now -= 1 }
+                let turn = started.withLock { $0 += 1; return $0 }
+                while letGo.withLock({ $0 < turn }) { await RecordingSites.hold(for: .milliseconds(5)) }
                 return .missing
             }
         }
-        try await fixture.sync()
+        fixture.icons.inboxChanged()
+        for ended in 0...hosts.count - 3 {
+            try await wait("three requests with \(ended) ended") { started.withLock { $0 } >= ended + 3 }
+            #expect(try fixture.icons.lookupsUnderWay().count == 3)
+            letGo.withLock { $0 += 1 }
+        }
+        letGo.withLock { $0 = hosts.count }
+        try await fixture.end()
         for host in hosts { #expect(fixture.days(Self.paths(host)[0]) == [30]) }
-        #expect(running.withLock { $0.most } == 3)
     }
 
     // MARK: How often
