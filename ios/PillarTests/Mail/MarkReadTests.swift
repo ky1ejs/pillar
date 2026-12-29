@@ -101,6 +101,29 @@ struct MarkReadTests {
         #expect(fixture.syncer.marks == [["m2"]])
     }
 
+    /// A search's rows are a snapshot, so the open thread's row is cleared whether this open marked it (`false`) or
+    /// another client had and a sync brought that (`true`).
+    @Test(arguments: [false, true])
+    func anOpenedThreadsSearchRowShowsAsRead(readElsewhere: Bool) async throws {
+        let fixture = try await fixture()
+        let search = fixture.mail.search
+        search.text = "lunch"
+        try await wait { search.results.first?.isUnread == true }
+        if readElsewhere {
+            try fixture.mail.store.apply(SyncBatch(messages: [
+                Self.message("m2", minutes: 1, labels: [PillarStore.Label.inboxID]),
+            ]))
+            try await wait { fixture.thread.isRead }
+        }
+        let host = try ImageHost()
+        defer { host.close() }
+
+        show(view(fixture), in: host)
+
+        try await wait { search.results.first?.isUnread == false }
+        #expect(fixture.syncer.marks == (readElsewhere ? [] : [["m2"]]))
+    }
+
     @Test func aMessageThatArrivesInTheOpenThreadIsMarkedToo() async throws {
         let fixture = try await fixture()
         let host = try ImageHost()

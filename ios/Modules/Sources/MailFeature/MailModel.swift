@@ -507,6 +507,11 @@ public final class ThreadModel {
         }
     }
 
+    /// Whether the thread shows messages and none is unread.
+    public var isRead: Bool {
+        !messages.isEmpty && !messages.contains { $0.message.labelIDs.contains(Label.unreadID) }
+    }
+
     /// The shown messages to mark read: those unread, but for any marked since the thread opened. One of those that is
     /// unread again was made so in another client, which this open must not undo.
     public var unreadMessageIDs: Set<String> {

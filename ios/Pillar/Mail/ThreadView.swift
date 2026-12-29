@@ -35,7 +35,6 @@ struct ThreadTriageActions: Equatable, Sendable {
     @MainActor func markRead(_ threadID: String, messageIDs: Set<String>) async throws {
         guard auth.mailAccountID == accountID else { throw CancellationError() }
         try await mail.syncer.markRead(threadID: threadID, accountID: accountID, messageIDs: messageIDs)
-        mail.search.markRead(threadID: threadID)
     }
 }
 
@@ -77,6 +76,9 @@ struct ThreadView: View {
     private var unreadOnScreen: Set<String> {
         scenePhase == .active && triage != nil ? model.unreadMessageIDs : []
     }
+
+    /// Whether the thread is open in front of the user with nothing in it unread, just marked or read elsewhere.
+    private var isReadOnScreen: Bool { scenePhase == .active && model.isRead }
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -176,6 +178,10 @@ struct ThreadView: View {
         .onChange(of: unreadOnScreen, initial: true) { _, unread in
             guard let triage, !unread.isEmpty else { return }
             Task { await model.markRead(unread) { try await triage.markRead(model.threadID, messageIDs: $0) } }
+        }
+        // A search's rows are as they were when it ran, so one can still show as unread a thread read since.
+        .onChange(of: isReadOnScreen, initial: true) { _, isRead in
+            if isRead { triage?.mail.search.markRead(threadID: model.threadID) }
         }
         .sheet(item: $snoozePicker, onDismiss: { snoozePickerCoversMail = false }) { request in
             SnoozeTimePicker(returnAt: request.returnAt) { returnAt in

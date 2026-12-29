@@ -208,7 +208,7 @@ public final class SearchModel {
         await running?.value
     }
 
-    /// Shows the thread's row as read once an open has marked it. The search isn't run again: with All Mail on that
+    /// Shows the thread's row as read, once it is open with nothing unread. The search isn't run again: with All Mail on that
     /// would ask Gmail again and drop the pages loaded so far.
     public func markRead(threadID: String) {
         for index in storedResults.indices where storedResults[index].id == threadID {
