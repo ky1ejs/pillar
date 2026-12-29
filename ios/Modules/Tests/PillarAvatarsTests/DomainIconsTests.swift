@@ -80,8 +80,15 @@ struct DomainIconsTests {
         #expect(try condition(), "\(what)")
     }
 
-    /// Long enough for a request that shouldn't happen to have happened.
-    private func settle() async throws { try await Task.sleep(for: .milliseconds(150)) }
+    /// Until every walk has ended, then long enough for a request that shouldn't happen to have happened. An open while a
+    /// walk of its domain is under way asks nothing, so a test that opens again waits for the walk, not for a time.
+    private func settle(_ fixture: Fixture) async throws {
+        try await wait("A walk didn't end") { !fixture.isWalking }
+        try await pause()
+    }
+
+    /// Long enough for a request that shouldn't happen to have happened, while walks are held on purpose.
+    private func pause() async throws { try await Task.sleep(for: .milliseconds(150)) }
 
     @Test func anIconIsAskedForOnceAndKept() async throws {
         let fixture = try Fixture(at: start) { _ in .image(TestIcon.png(180, 180)) }
@@ -100,12 +107,14 @@ struct DomainIconsTests {
         #expect(!fixture.files.joined().contains("shop"), "The file is named for the domain")
         #expect(try fixture.folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
 
-        // Never again: not at once, not a year on, not in another launch.
+        // Never again: not at once, not a year on, not in another launch. Once the walk has ended, so that the store, and
+        // not the walk still under way, is what keeps the opens from asking.
+        try await wait("The walk didn't end") { !fixture.isWalking }
         try fixture.open()
         try fixture.open(hoursLater: 24 * 365)
         let relaunched = fixture.make()
         try fixture.open(hoursLater: 24 * 365, with: relaunched)
-        try await settle()
+        try await settle(fixture)
         #expect(fixture.sites.requests.count == 1)
         #expect(relaunched.iconInMemory(for: Self.domain) == nil)
         #expect(await relaunched.icon(for: Self.domain) != nil)
@@ -118,8 +127,9 @@ struct DomainIconsTests {
         try fixture.open()
         try await wait("No result was kept") { try fixture.result == "noIcon" }
         #expect(fixture.sites.requests.count == 5, "Two paths at the main domain and at the domain, and the main domain's page")
+        try await wait("The walk didn't end") { !fixture.isWalking }
         try fixture.open(hoursLater: 24 * 365)
-        try await settle()
+        try await settle(fixture)
         #expect(fixture.sites.requests.count == 5)
         #expect(fixture.files.isEmpty)
         #expect(await fixture.icons.icon(for: Self.domain) == nil)
@@ -129,19 +139,23 @@ struct DomainIconsTests {
     @Test func aFailedRequestIsTriedAgainAtMostOnceADay() async throws {
         let fails = Mutex(true)
         let fixture = try Fixture(at: start) { _ in
-            if fails.withLock({ $0 }) { throw URLError(.timedOut) }
+            if fails.withLock({ $0 }) {
+                // Slower than a fixed wait, as on a busy machine: the walk is still under way when a test looks.
+                try await Task.sleep(for: .milliseconds(400))
+                throw URLError(.timedOut)
+            }
             return .image(TestIcon.png(64, 64))
         }
         defer { fixture.remove() }
         try fixture.open()
         try await wait("The main domain wasn't asked") { fixture.sites.requests.count == 1 }
-        try await settle()
+        try await settle(fixture)
         #expect(try fixture.result == nil)
 
         fails.withLock { $0 = false }
         try fixture.open()
         try fixture.open(hoursLater: 23.9)
-        try await settle()
+        try await settle(fixture)
         #expect(fixture.sites.requests.count == 1, "Asked again within a day")
 
         try fixture.open(hoursLater: 0.1)
@@ -160,7 +174,7 @@ struct DomainIconsTests {
         #expect(fixture.sites.requests.isEmpty)
 
         fixture.online.withLock { $0 = true }
-        try await settle()
+        try await settle(fixture)
         #expect(fixture.sites.requests.isEmpty, "The connection coming back asked by itself")
         try fixture.open()
         try await wait("The next open didn't ask") { try fixture.result == "icon" }
@@ -177,7 +191,7 @@ struct DomainIconsTests {
         try fixture.open()
         try fixture.open(with: other)
         try await wait("No icon was kept") { try fixture.result == "icon" }
-        try await settle()
+        try await settle(fixture)
         #expect(fixture.sites.requests.count == 1)
     }
 
@@ -208,14 +222,14 @@ struct DomainIconsTests {
         fixture.icons.opened(domains)
         fixture.icons.opened(domains)
         try await wait("Nothing was asked") { fixture.sites.requests.count >= 3 }
-        try await settle()
+        try await pause()
         #expect(fixture.sites.requests.count == 3)
 
         if signsOut { try await fixture.icons.removeAll() }
         held.withLock { $0 = false }
         try await wait("Requests are still held") { running.withLock { $0.now } == 0 }
         if signsOut {
-            try await settle()
+            try await settle(fixture)
             #expect(fixture.sites.requests.count == 3)
         } else {
             try await wait("Not every icon came") { fixture.files.count == 10 }
@@ -231,7 +245,7 @@ struct DomainIconsTests {
             store: fixture.store, fetcher: DomainIconFetcher(transport: fixture.sites, trackers: TrackerHosts(["example.com"])),
             folder: fixture.folder, isOnline: { true })
         try fixture.open(with: icons)
-        try await settle()
+        try await settle(fixture)
         #expect(fixture.sites.requests.isEmpty)
     }
 
@@ -260,7 +274,7 @@ struct DomainIconsTests {
         try fixture.open(hoursLater: 1)
         release.yield()
         try await wait("The held answer never came") { answered.withLock { $0 } }
-        try await settle()
+        try await settle(fixture)
 
         #expect(fixture.files.isEmpty)
         #expect(try fixture.result == nil)
