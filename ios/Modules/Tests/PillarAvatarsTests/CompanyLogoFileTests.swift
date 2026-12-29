@@ -537,6 +537,13 @@ struct CompanyLogoFileTests {
         #expect(Self.read(TestLogo.file(polygon + polygon + "<path d='M9 9'/>")) == nil)
     }
 
+    /// Reading a number of 100,000 digits is slow.
+    @Test func theLengthOfANumberIsBounded() {
+        func file(_ length: Int) -> Data { TestLogo.file("<path d='M" + String(repeating: "0", count: length - 1) + "9 9'/>") }
+        #expect(Self.read(file(40)) != nil)
+        #expect(Self.read(file(41)) == nil)
+    }
+
     /// Counted over the whole file, whatever is drawn with them: a curve that needs one number pair, or a circle.
     @Test func theLinesAreBounded() {
         let curves = CompanyLogoFile.lineLimit / 128
