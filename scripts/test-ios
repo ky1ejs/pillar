@@ -649,14 +649,17 @@ MIN_VERSION=$(awk -F'"' '/^[[:space:]]+IPHONEOS_DEPLOYMENT_TARGET:/ { print $2; 
 
 # Every iOS runtime installed, available or not, one line each, in every run: whether it is available, whether it is in
 # the range from the deployment target to the SDK, whether it supports SIM_DEVICE, and the iPhones it supports. So a CI
-# log shows what its image holds (PILLAR-391), and why a run stopped when no runtime fits.
+# log shows what its image holds (PILLAR-391), and why a run stopped when no runtime fits. A runtime with no version
+# (simctl can list a broken one so) is logged as such and never chosen, rather than stopping the run.
 RUNTIMES=$(xcrun simctl list runtimes -j)
 echo "$RUNTIMES" | jq -r --arg device "$SIM_DEVICE" --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
   def ver: split(".") | map(tonumber) | .[0:2];
   .runtimes[] | select(.platform == "iOS")
   | "runtime found: \(.name // .identifier) (build \(.buildversion // "?"), \(.identifier)): "
     + (if .isAvailable == true then "available" else "unavailable" + (if .availabilityError then " (\(.availabilityError))" else "" end) end)
-    + (if (.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver) then "" else ", outside iOS \($min) to \($sdk)" end)
+    + (if (.version | type) != "string" then ", no version listed"
+       elif (.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver) then ""
+       else ", outside iOS \($min) to \($sdk)" end)
     + "; supports the \($device): " + (if any(.supportedDeviceTypes[]?; .name == $device) then "yes" else "no" end)
     + "; iPhones: " + ([.supportedDeviceTypes[]? | select(.productFamily == "iPhone") | .name] | if length == 0 then "none" else join(", ") end)' \
   | while IFS= read -r line; do log "$line"; done
@@ -690,7 +693,7 @@ else
   # takes another device. A runtime's list of device types is in no fixed order, so the device is found by name.
   RUNTIME=$(echo "$RUNTIMES" | jq -c --arg device "$SIM_DEVICE" --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
     def ver: split(".") | map(tonumber) | .[0:2]; # major.minor: a 27.1.1 runtime fits the 27.1 SDK
-    [.runtimes[] | select(.platform == "iOS" and .isAvailable == true)
+    [.runtimes[] | select(.platform == "iOS" and .isAvailable == true and (.version | type) == "string")
       | select((.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver))
       | select(any(.supportedDeviceTypes[]?; .name == $device))]
     | sort_by(.version | split(".") | map(tonumber)) | last // empty')
