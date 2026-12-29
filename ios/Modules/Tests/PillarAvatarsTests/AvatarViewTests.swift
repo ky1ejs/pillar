@@ -84,18 +84,33 @@ struct AvatarViewTests {
 
     // MARK: The fake-data mode
 
-    /// Decision 0106: the fake sites serve files as a site does, which the app takes, and one of them a logo.
-    @Test func theFakeSitesServeIconsAndALogoTheAppTakes() async throws {
+    /// Decision 0106: the fake sites serve files as a site does, which the app takes: icons, one of them a JPEG that only a
+    /// home page names, and two logos. It refuses the third logo.
+    @Test func theFakeSitesServeIconsAndLogosTheAppTakes() async throws {
         let fetcher = DomainIconFetcher(transport: FakeDomainIconTransport(arguments: []))
-        for host in ["fernway.example", "gazette.example.com"] {
+        for host in ["fernway.example", "gazette.example.com", "brackenbury.example"] {
             #expect(TestIcon.size(try await fetcher.icon(for: host)) == "120x120", "\(host)")
         }
-        #expect(try await fetcher.icon(for: "elsewhere.example") == nil)
-        let logo = try #require(await FakeCompanyLogos().logoURL(for: "tidewell.example"))
-        #expect(TestIcon.size(try await fetcher.logo(at: logo)) == "120x120")
+        for host in ["elsewhere.example", "quillfeather.example"] {
+            #expect(try await fetcher.icon(for: host) == nil, "\(host)")
+        }
+        let named = try await fetcher.iconNamedByHomePage(of: "quillfeather.example", hasAnswered: true)
+        #expect(TestIcon.size(named) == "120x120")
+        let jpeg = try #require(FakeDomainIcons.files["images.quillfeather.example"])
+        #expect(jpeg.starts(with: [0xFF, 0xD8, 0xFF]))
 
-        let unreachable = DomainIconFetcher(transport: FakeDomainIconTransport(arguments: ["--pillar-fake-icons=unreachable"]))
+        let records = FakeCompanyLogos()
+        for (domain, isTaken) in ["tidewell.example": true, "marrowby.example": true, "brackenbury.example": false] {
+            let logo = try #require(await records.logoURL(for: domain))
+            #expect(FakeCompanyLogos.files[logo.absoluteString] != nil, "\(domain)")
+            #expect(TestIcon.size(try await fetcher.logo(at: logo)) == (isTaken ? "120x120" : nil), "\(domain)")
+        }
+        #expect(try await records.logoURL(for: "fernway.example") == nil)
+
+        let arguments = ["--pillar-fake-icons=unreachable"]
+        let unreachable = DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments))
         await #expect(throws: DomainIconFetcher.NoAnswer.self) { try await unreachable.icon(for: "fernway.example") }
+        await #expect(throws: URLError.self) { try await FakeCompanyLogos(arguments: arguments).logoURL(for: "tidewell.example") }
     }
 
     private func image() throws -> CGImage { try #require(TestImage.read(TestIcon.png(8, 8))) }

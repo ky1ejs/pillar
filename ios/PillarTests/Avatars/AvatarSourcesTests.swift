@@ -278,6 +278,40 @@ final class AvatarSourcesTests {
         #expect(sites.requests.count == 1)
     }
 
+    // MARK: Many at once
+
+    /// The inbox's lookups run three at a time, so several companies' pictures can land in one frame. SwiftUI starts a view's
+    /// `.task(id:)` again for only one change of the id in a frame, so an avatar that relied on that kept its initials though
+    /// its icon was on the phone.
+    @Test func everyAvatarShowsAPictureThatLandsWithOthers() async throws {
+        let store = try MailStore.inMemory()
+        try store.replaceSendAs([SendAsAddress(address: "sam@own.example", isPrimary: true, isDefault: true)])
+        let senders = (0..<15).map { EmailAddress(address: "news@firm\($0).example") }
+        try store.apply(SyncBatch(messages: senders.map { sender in
+            Message(
+                id: sender.address, threadID: sender.address, internalDate: Date(timeIntervalSince1970: 1_797_000_000),
+                labelIDs: [PillarStore.Label.inboxID], snippet: "", headers: MessageHeaders(subject: "Sale", from: sender),
+                dmarcVerdict: .pass)
+        }))
+        let icons = icons(store)
+        let screen = try Screen(
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(44)), count: 5)) {
+                ForEach(senders, id: \.address) { AvatarView(sender: $0, verdict: .pass) }
+            }.environment(\.domainIcons, icons),
+            colors: ["icon": Self.icon])
+        defer { screen.close() }
+        #expect(try screen.draw().count(Self.icon) == 0)
+        icons.isActive = true
+        icons.inboxChanged()
+        try await wait("the lookups") { sites.requests.count == senders.count && Self.isIdle(icons) }
+        // An icon covers most of its circle's 1,257 square points.
+        _ = try await screen.shot("Every sender's icon") { $0.count(Self.icon) > senders.count * 1_100 }
+    }
+
+    private static func isIdle(_ icons: DomainIcons) -> Bool {
+        (Mirror(reflecting: icons).descendant("inboxLookups") as? [String: Task<Void, Never>])?.isEmpty == true
+    }
+
     // MARK: Reuse
 
     /// One row comes to show other senders while pictures are shown or on their way. In no frame does a sender have a

@@ -3,9 +3,9 @@ import Foundation
 import PillarSync
 import Synchronization
 
-/// The fake-data mode's sites: serves the icon `FakeDomainIcons` has for a made-up domain, and the logo of
-/// `FakeCompanyLogos`, and answers 404 to everything else. With `--pillar-fake-icons=unreachable`, every
-/// request fails as with no network. Nothing leaves the process.
+/// The fake-data mode's sites: serves the icons `FakeDomainIcons` has for made-up domains, the one home page that names an
+/// icon, and the logos of `FakeCompanyLogos`, and answers 404 to everything else. With `--pillar-fake-icons=unreachable`,
+/// every request fails as with no network. Nothing leaves the process.
 public struct FakeDomainIconTransport: RemoteImageTransport {
     static let argument = "--pillar-fake-icons="
     private static let recorded = Mutex<[String]>([])
@@ -15,8 +15,10 @@ public struct FakeDomainIconTransport: RemoteImageTransport {
 
     private let isReachable: Bool
 
-    public init(arguments: [String]) {
-        isReachable = arguments.last { $0.hasPrefix(Self.argument) } != Self.argument + "unreachable"
+    public init(arguments: [String]) { isReachable = Self.isReachable(arguments) }
+
+    static func isReachable(_ arguments: [String]) -> Bool {
+        arguments.last { $0.hasPrefix(argument) } != argument + "unreachable"
     }
 
     public func open(_ request: URLRequest, trackers: TrackerHosts) async throws
@@ -24,29 +26,54 @@ public struct FakeDomainIconTransport: RemoteImageTransport {
         guard let url = request.url, let host = url.host() else { throw URLError(.badURL) }
         Self.recorded.withLock { $0.append(url.absoluteString) }
         guard isReachable else { throw URLError(.notConnectedToInternet) }
-        let picture = url == FakeCompanyLogos.url ? Data(FakeCompanyLogos.file.utf8)
-            : url.path() == "/apple-touch-icon.png"
-            ? FakeDomainIcons.files[host] : nil
+        let isPage = url.absoluteString == Self.pageURL
+        let file = isPage ? Data(Self.page.utf8)
+            : ["/apple-touch-icon.png", "/files/book.jpg"].contains(url.path()) ? FakeDomainIcons.files[host]
+            : FakeCompanyLogos.files[url.absoluteString].map { Data($0.utf8) }
         guard let response = HTTPURLResponse(
-            url: url, statusCode: picture == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: nil)
+            url: url, statusCode: file == nil ? 404 : 200, httpVersion: "HTTP/1.1",
+            headerFields: isPage ? ["Content-Type": "text/html; charset=utf-8"] : nil)
         else { throw URLError(.badServerResponse) }
         return (response, AsyncThrowingStream { body in
-            if let picture { body.yield(picture) }
+            if let file { body.yield(file) }
             body.finish()
         })
     }
+
+    /// The home page of a company with no file at either usual path. It says that its JPEG is a PNG, as a shop's page was
+    /// seen to (decision 0161).
+    private static let pageURL = "https://quillfeather.example/"
+    private static let page = """
+        <!DOCTYPE html><html><head><title>Quillfeather Books</title>
+        <link rel="icon" type="image/png" href="//images.quillfeather.example/files/book.jpg?width=180"></head></html>
+        """
 }
 
-/// The fake-data mode's logo records: one made-up company, `tidewell.example`, publishes a logo, on a host of its own.
+/// The fake-data mode's logo records: three made-up companies publish a logo, each at `files.example.com`. The app refuses
+/// Brackenbury's for its gradient (decision 0135). With `--pillar-fake-icons=unreachable`, no record can be looked up.
 public struct FakeCompanyLogos: CompanyLogoRecords {
-    public init() {}
+    private let isReachable: Bool
 
-    static let url = URL(string: "https://files.example.com/tidewell/logo.svg")
+    public init(arguments: [String] = []) { isReachable = FakeDomainIconTransport.isReachable(arguments) }
 
-    public func logoURL(for mainDomain: String) async throws -> URL? { mainDomain == "tidewell.example" ? Self.url : nil }
+    private static let urls = [
+        "tidewell.example": "https://files.example.com/tidewell/logo.svg",
+        "brackenbury.example": "https://files.example.com/brackenbury/logo.svg",
+        "marrowby.example": "https://files.example.com/marrowby/logo.svg",
+    ]
+    static let files = [
+        "https://files.example.com/tidewell/logo.svg": tidewell,
+        "https://files.example.com/brackenbury/logo.svg": brackenbury,
+        "https://files.example.com/marrowby/logo.svg": marrowby,
+    ]
+
+    public func logoURL(for mainDomain: String) async throws -> URL? {
+        guard isReachable else { throw URLError(.notConnectedToInternet) }
+        return Self.urls[mainDomain].flatMap { URL(string: $0) }
+    }
 
     /// Two waves under a sun, on a square of its own colour.
-    static let file = """
+    private static let tidewell = """
         <?xml version="1.0" encoding="UTF-8"?>
         <svg version="1.2" baseProfile="tiny-ps" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
           <title>Tidewell Kettles</title>
@@ -56,6 +83,28 @@ public struct FakeCompanyLogos: CompanyLogoRecords {
             <path d="M0 60q12-9 24 0q12 9 24 0q12-9 24 0q12 9 24 0v8q-12 9-24 0q-12-9-24 0q-12 9-24 0q-12-9-24 0z"/>
             <path d="M0 78q12-9 24 0q12 9 24 0q12-9 24 0q12 9 24 0v18h-96z"/>
           </g>
+        </svg>
+        """
+
+    /// The mallet of its website's icon, on a gradient.
+    private static let brackenbury = """
+        <svg version="1.2" baseProfile="tiny-ps" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90">
+          <title>Brackenbury Tools</title>
+          <defs>
+            <linearGradient id="a"><stop offset="0" stop-color="#6a3fa0"/><stop offset="1" stop-color="#b03fa0"/></linearGradient>
+          </defs>
+          <rect width="90" height="90" fill="url(#a)"/>
+          <path fill="#f4e9d0" d="M24 22h42v20h-42z"/>
+          <path fill="#e0a92e" d="M41 42h8v28h-8z"/>
+        </svg>
+        """
+
+    /// Three coins in a row.
+    private static let marrowby = """
+        <svg version="1.2" baseProfile="tiny-ps" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90">
+          <title>Marrowby Savings</title>
+          <rect width="90" height="90" fill="#e8e2d0"/>
+          <path fill="#a86b12" d="M12 36h18v18h-18zM36 36h18v18h-18zM60 36h18v18h-18z"/>
         </svg>
         """
 }

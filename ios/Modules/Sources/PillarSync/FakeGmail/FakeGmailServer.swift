@@ -34,6 +34,10 @@ import Synchronization
 ///   account wrote in last.
 /// - `company-logo`: as `fixture`, plus verified mail from `news.tidewell.example`, whose main domain publishes a logo in
 ///   the fake-data mode (decision 0135), and mail that says it is from there and failed Gmail's check.
+/// - `companies`: one thread for each way a company's avatar comes out in the fake-data mode, and nothing else (decisions
+///   0131, 0135, 0157 and 0161). Newest first: a published logo, a website icon, an icon only at the subdomain the mail
+///   is from, a logo the app refuses beside a website icon, a JPEG that only the home page names, a failed check at a
+///   company with a logo, a shared mailbox, and a contact with a photo at the first company.
 /// - `held`: as `fixture`, with every answer waiting until a UI test releases it, so a test can act before Gmail answers (the swipe tests keep the store and never release it).
 /// - `scrolling`: a long list of plain-text fixture threads for inbox scroll and navigation tests.
 /// - `odd-mail`: the odd mails of `OddMail`, one inbox thread each, with their attachments' made-up bytes.
@@ -66,6 +70,7 @@ public final class FakeGmailServer: Sendable {
         case recipients
         case avatars
         case companyLogo = "company-logo"
+        case companies
         case oddMail = "odd-mail"
         case arrivingHeld = "arriving-held"
         case arrivingOnResumeHeld = "arriving-on-resume-held"
@@ -400,6 +405,38 @@ public final class FakeGmailServer: Sendable {
             authenticationResults: "mx.google.com; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=tidewell.example"),
     ]
 
+    /// `companies` mode's mail, each in a thread of its own.
+    private static let companyMail: [Mail] = [
+        companyMail("logo", 1, from: "Tidewell Kettles", "hello@news.tidewell.example", "The copper kettle is back",
+                    "The copper kettle you asked about is in the shop again, in two sizes."),
+        companyMail("icon", 2, from: "Fernway Outfitters", "hello@news.fernway.example", "Your boots are on their way",
+                    "Your walking boots left our workshop this morning. They should reach you on Tuesday."),
+        companyMail("subdomain", 3, from: "Hollow Lane Gazette", "news@gazette.example.com", "This week on Hollow Lane",
+                    "The street fair is on Saturday from ten until four."),
+        companyMail("refused-logo", 4, from: "Brackenbury Tools", "shop@mail.brackenbury.example", "Your mallet is ready",
+                    "The mallet you left with us has a new handle. Collect it any weekday."),
+        companyMail("page", 5, from: "Quillfeather Books", "letters@post.quillfeather.example", "New on our shelves",
+                    "Four new books about the coast came in this week."),
+        companyMail("forged", 6, from: "Marrowby Savings", "prizes@marrowby.example", "You have won a prize",
+                    "Answer today to claim your prize.", verdict: "fail"),
+        companyMail("shared", 7, from: "Noor Haddad", "noor@example.gmail.com", "Spare bicycle",
+                    "Do you still have the spare bicycle?"),
+        companyMail("contact", 8, from: "Rosa Penhale", "rosa@tidewell.example", "The workshop tour",
+                    "I can show you around the workshop on Thursday."),
+    ]
+
+    /// Mail that Gmail's check gave `verdict`, `position` times 20 minutes old.
+    private static func companyMail(
+        _ id: String, _ position: Double, from name: String, _ address: String, _ subject: String, _ text: String,
+        verdict: String = "pass"
+    ) -> Mail {
+        let domain = address.split(separator: "@").last ?? ""
+        return Mail(
+            id: "m-\(id)", thread: "t-\(id)", minutesAgo: position * 20, from: "\(name) <\(address)>",
+            to: "Sam Tester <sam@example.com>", subject: subject, labels: ["INBOX"], plain: text,
+            authenticationResults: "mx.google.com; dmarc=\(verdict) (p=NONE sp=NONE dis=NONE) header.from=\(domain)")
+    }
+
     /// Enough plain-text mail to flick the inbox without hitting either end.
     private static let scrollingMailbox: [Mail] = (1...60).map { number in
         Mail(id: "m-scroll-\(number)", thread: "t-scroll-\(number)", minutesAgo: Double(number),
@@ -435,6 +472,7 @@ public final class FakeGmailServer: Sendable {
         case .recipients: return Self.mailbox + Self.recipientMail + sentMail
         case .avatars: return Self.mailbox + Self.avatarMail + sentMail
         case .companyLogo: return Self.mailbox + Self.logoMail + sentMail
+        case .companies: return Self.companyMail + sentMail
         case .archived:
             var trip = Self.trip
             if tripArchived.withLock({ $0 }) { trip.labels = [] }
