@@ -151,6 +151,9 @@ struct MailImagesTests {
         await cache.release()
         try await loading.value
         #expect(await waitUntil { (try? await page.logoSize()) == "160x48" }, "The image never showed")
+        // A reload the image's arrival started would come after it shows, and nothing reports that none is coming: a
+        // fixed 100 ms, the old interval of `waitUntil`, for one to start (decision 0176).
+        try await Task.sleep(for: .milliseconds(100))
         #expect(try await page.run("String(document.documentElement.dataset.pillarTest)") == "same")
         #expect(await cache.fetches == 1)
     }

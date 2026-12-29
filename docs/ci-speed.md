@@ -422,10 +422,59 @@ The phase is 456 s: the 105 s before the first test and the bundle's 350 s. If e
 
 ## 7. Inside each hosted test (2026-12-29, PILLAR-390)
 
-Decision 0176 has the table of the 40 slowest hosted tests in main's job 162516334361, the cause of each, and what is left. In short, the hosted bundle's 346 s there was:
+The table of the 40 slowest hosted tests, with the cause of each, is below. Decision 0176 has the rule for new tests, what changed, and what is left by cause. In short, the hosted bundle's 346 s in main's job 162516334361 was:
 
 - about 110 s of fixed sleeps in the tests,
 - about 100 s of WebKit's own work, since every test makes a new web view, and with it a new content process,
 - about 100 s of full-window drawing in the avatar and screenshot suites.
 
 About 50 s of those sleeps waited for the mail web view's measurement. They now wait on `MailWebPage.isMeasuring`, and every wait helper checks every 10 to 20 ms. Locally, the tests both versions ran went from 348.9 s to 277.6 s. The rest of the sleeps, about 55 s, prove that something doesn't happen, and they stay until a signal can prove the same. The wait before the first test isn't in the tests: locally the host app is installed 135 s into the phase.
+
+### 7.1 The 40 slowest hosted tests
+
+Seconds for all of a test's cases. "Before" is main's job 162516334361, at `9599d8c`. "After" is #283's job 162639766840, on the same 290 tests as main's jobs 162537242479 and 162586763256 (the description of #283 has those two columns too). Compose's tests had moved to `ComposeFeature`'s module by then, except the four view tests below. The file and line numbers are of main at `9246161`, before the change. "Negative" is a fixed wait that proves something doesn't happen, which stays (decision 0176); "signal" is a settle time that now waits on `MailWebPage.isMeasuring`.
+
+| # | Test (cases) | Before | After | What the time is |
+|---|---|---|---|---|
+| 1 | `aMailWithItsOwnViewportFitsAndSettles` (4) | 18.1 | 9.6 | `MailWebViewTests.swift:1104` waited 2 s for the measurement to settle (signal), and `:1106` waits 2 s to show no more heights come (negative): 16 s of sleeps |
+| 2 | `aMailThatCappingDoesntFitIsZoomed` (12) | 17.8 | 5.0 | `fitted()`'s settle of 1 s at `:1256`, 12 s in all (signal). The rest is 12 web loads |
+| 3 | `anImagesSpaceIsHeldBeforeItLoads` (11) | 16.9 | 8.8 | Settles of 0.5 s at `:1662` and 0.3 s at `:1668`, 8.8 s (signal). Two web views each, the reference one polled every 100 ms at `:1569` |
+| 4 | `everyOddMailRendersInTheWebView` (21) | 15.5 | 11.5 | `OddMailTests.swift:102`'s settle of 0.3 s, 6.3 s (signal). A store built for each case, a web load, a 100 ms poll at `:139` |
+| 5 | `everyAvatarFollowsContactsThatChangeSeveralTimesInAFrame` (3) | 15.2 | 11.3 | 30 rounds of full-window drawings of 15 avatars, polled every 100 ms (`AvatarSourcesTests.swift:743`). No sleep: drawing |
+| 6 | `misnestedPixelsMakeNoConnection` (8) | 10.3 | 12.8 | 0.5 s "no connection" waits at `:384` and `:389`, 4 to 8 s (negative). 16 web loads |
+| 7 | `withNoContactsAndNoNetworkEveryAvatarShowsInitials` | 9.5 | 10.2 | `OpenedDomainTests.swift:295`, 0.5 s "still initials later" 10 times, 5 s (negative). Two fake-Gmail syncs, 20 full drawings at 390×1200 and 20 PNG attachments |
+| 8 | `aMailLaidOutByTheViewsHeightSettles` (2) | 9.0 | 4.9 | `:986`'s settle of 2 s (signal) and `:988`'s "stops changing" 2 s (negative): 8 s |
+| 9 | `webKitLoadsSelectedCIDImagesAndKeepsResponsiveAttachments` (11) | 8.7 | 12.2 | 11 web loads, polled every 100 ms (`MailImagesTests.swift:268`). WebKit's work |
+| 10 | `aBoxTooWideForThePhoneIsCapped` (5) | 7.4 | 2.2 | `fitted()`'s 1 s, 5 times (signal) |
+| 11 | `scrollingALongInboxLooksNothingUpOnTheMainThread` | 6.2 | 4.6 | Real work: a 500-message inbox scrolled, 25 pictures in 1.9 s |
+| 12 | `quickLookLoadsNoRemoteContent` (2) | 6.1 | 6.1 | `:271`, 3 s for each case: Quick Look's load and "no connection" (negative) |
+| 13 | `aPhotoTakesTheInitialsCircleAndAddsNoHeight` (12) | 5.7 | 5.4 | `ImageRenderer` at scale 3, twice for each text size. Real drawing |
+| 14 | `aPhotoReplacesWhatWasThereAndGivesItBack` (3) | 5.5 | 5.0 | An icon walk and decode to disk for each case (`iconsOnDisk`), 6 shots polled every 100 ms |
+| 15 | `aReusedRowNeverShowsAnothersPicture` | 5.4 | 5.5 | `watch()` watches every frame for at least 0.5 s, 7 times (`:440`, negative "in no frame"), and a 0.75 s slow answer at `:455`, which is what the test is about: 4.25 s |
+| 16 | `onlyVerifiedMailFromTheCompanyShowsItsLogo` (7) | 4.9 | 5.0 | `:190`, 0.5 s "no logo comes" 5 times (negative), and an icon walk for each case |
+| 17 | `everyAvatarIsBlack` (3) | 4.3 | 6.1 | `MailScreenshotTests.swift:414` slept 100 ms before every capture. Bugger's capture with a PNG encode |
+| 18 | `eachCompanyShowsItsPictureAndIsAskedOnce` | 4.3 | 4.9 | `CompaniesTests`' `settle()` of 0.5 s, 4 times (`:154`, negative), and 100 ms polls |
+| 19 | `theParsedMailsViewportIsRestored` (9) | 4.2 | 3.8 | 9 web loads, one of a 4,000-paragraph mail. WebKit's work |
+| 20 | `aMailThatKeepsEndingTheProcessStopsLoadingAgain` | 3.9 | 3.7 | 4 content-process kills and reloads, then `shows(tries: 20)`, 2 s "never comes back" (`:1333`, negative) |
+| 21 | `signOutRemovesThePictureAndTheAnswer` (3) | 3.8 | 3.8 | `DomainIconsInTheAppTests`' `settle()` of 0.3 s (negative), and icon walks to disk |
+| 22 | `aSenderNeverOpenedShowsItsMainDomainsIcon` (5) | 3.8 | 3.9 | `:223`, 0.5 s "no icon comes" 4 times (negative) |
+| 23 | `ccAndBccOpenOnTheControlCloseOnceEmpty…` (Compose) | 3.7 | 4.3 | `until()` (`ComposeViewTests.swift:186`) goes on checking after its condition holds; `type()` sleeps 150 and 100 ms (`:239`, `:241`). Left for compose's task |
+| 24 | `theWebViewIsAsTallAsAMailEndingIn` (7) | 3.3 | 3.1 | 7 web loads, `eventually` polled every 100 ms (`:2077`) |
+| 25 | `aLongOpenMailRegainsItsReloadBudget` | 3.1 | 3.2 | 6 content-process reloads. Real work |
+| 26 | `remoteContentIsBlocked` | 3.0 | 3.4 | `:234`, 2 s "no connection" (negative) |
+| 27 | `httpsImagesLoadAndLikelyTrackingPixelsDont` | 2.9 | 3.3 | `:333`, 2 s "no pixel connects" (negative) |
+| 28 | `aRowShowsItsCompanysIconWithNothingOpened` (2) | 2.9 | 4.1 | `:562`'s 0.5 s "not asked while away" and `:576`'s 0.3 s (negative), and a fake-Gmail sync |
+| 29 | `theComposeSheetCoversTheInboxAndItsFieldsAreBlack` | 2.8 | 2.8 | The sheet's animation, and captures after a 100 ms sleep each |
+| 30 | `theInboxRowsAreBlackAgainAsARealSheetStartsToGo` | 2.8 | 2.7 | Asserts during the sheet's dismissal, so animations stay on for it. Captures as above |
+| 31 | `aHeaderKeepsItsLinesClearOfTheAvatar` (6) | 2.7 | 2.9 | Drawings at accessibility sizes. Real drawing |
+| 32 | `aMailMadeForTheDevicesWidthKeepsItsPhoneLayout` | 2.7 | 0.5 | `:1144`, a 1 s settle twice (signal) |
+| 33 | `aMailCantHideFromTheHeight` (6) | 2.7 | 2.8 | 6 web loads, 100 ms polls |
+| 34 | `aMailThatFitsStaysAtFullSizeWhenTheViewGetsWider` | 2.6 | 0.5 | `:1036` and `:1042`, 1 s settles (signal) |
+| 35 | `theHeightShrinksWhenTheViewGetsWider` | 2.6 | 0.5 | `:1009` and `:1014`, 1 s settles (signal) |
+| 36 | `reopeningTheThreadResetsTheReloadCount` | 2.5 | 3.0 | 5 content-process kills, `shows` polled every 100 ms (`:2054`) |
+| 37 | `aRecipientWithNoHeldIconOrAtASharedMailboxShowsInitials` (Compose) | 2.5 | 2.5 | `RecipientAvatarTests.swift:184`, a 0.5 s negative, and drawings polled every 100 ms (`:374`) |
+| 38 | `aBccWithTheCursorStaysWhenTheControlClosesTheRows` (Compose) | 2.4 | 2.6 | `until()` and `type()` as in 23 |
+| 39 | `withTheCheckOffNothingRemoteLoads` | 2.4 | 2.5 | `:408`, 2 s "no connection" (negative) |
+| 40 | `anInvalidBccStaysShownWithItsLineWhenTheControlClosesTheRows` (Compose) | 2.4 | 2.6 | As in 23 |
+
+The nine tests whose settle times became the signal (1 to 4, 8, 10, 32, 34 and 35) took 106.2 and 107.3 s in main's two comparable jobs and 43.5 s in #283's. The tests whose waits are negative, WebKit's or drawing's moved with the host.

@@ -66,6 +66,28 @@ func avatarOnScreen(
     return try draw()
 }
 
+/// Whether `icons` has nothing under way or waiting: no walk of opened mail, no lookup for the inbox, no read of the
+/// inbox and no request. A lookup that ended has stored its answer by then, and told the avatars on screen of any
+/// picture it found. Read from the outside, since `DomainIcons` reports none of it; a name that is no longer there
+/// reads as busy, so the wait fails rather than passing early.
+@MainActor
+func isIdle(_ icons: DomainIcons) -> Bool {
+    let mirror = Mirror(reflecting: icons)
+    let lists = ["walks", "waiting", "inboxWaiting", "inboxLookups", "requests", "pageRequests", "logoRequests"]
+    guard lists.allSatisfy({ (mirror.descendant($0) as? any Collection)?.isEmpty == true }),
+          let read = mirror.descendant("inboxRead") else { return false }
+    return (read as? Task<Void, Never>) == nil
+}
+
+/// Waits until `icons` is idle, for at most 30 seconds: the signal that what was asked has been answered, which a check
+/// that nothing more is asked or shown waits on (decision 0176).
+@MainActor
+func waitUntilIdle(_ icons: DomainIcons) async throws {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while !isIdle(icons), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(isIdle(icons), "The icons' lookups never ended")
+}
+
 extension MailStore {
     /// How many logos and icons the walks have found. Each file is on disk before the store says so.
     func picturesFound() throws -> Int {

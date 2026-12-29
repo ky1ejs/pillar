@@ -20,7 +20,9 @@ struct BugReportingTests {
         let report = try await bugger.draftReport(description: "The inbox flickers when I pull down")
         try await bugger.submit(report)
 
-        // The stub notes the request on the main actor, a moment after it answers.
+        // The stub notes the request on the main actor, a moment after it answers. It queues each note there as the
+        // request starts, before answering it, and `submit` has had every answer, so a second request's note is queued
+        // ahead of this wait's next turn: the count is whole once it moves, however soon this looks (decision 0176).
         let deadline = ContinuousClock.now + .seconds(30)
         while stub.received.count == before, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         let sent = Array(stub.received.dropFirst(before))

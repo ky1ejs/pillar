@@ -8,8 +8,9 @@ import Testing
 struct MainWindowTests {
     @Test func theAppOpensOneWindow() async throws {
         // The host app may still be opening it when the first test starts.
-        for _ in 0..<100 where NSApp.windows.filter(\.isVisible).isEmpty {
-            try await Task.sleep(for: .milliseconds(50))
+        let deadline = ContinuousClock.now + .seconds(30)
+        while NSApp.windows.filter(\.isVisible).isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
         }
         #expect(NSApp.windows.filter(\.isVisible).map(\.title) == ["Pillar"])
     }
