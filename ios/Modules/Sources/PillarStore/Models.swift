@@ -59,7 +59,8 @@ public struct VerifiedInboxSender: Sendable, Equatable {
 }
 
 /// What a host answered when asked for its icon (decision 0106), or what the walk for a sender's domain found
-/// (decisions 0109 and 0131). Kept until sign-out, so each host is asked once.
+/// (decisions 0109 and 0131). Kept until sign-out, so each host is asked once, but for a main domain that gave no picture
+/// (decision 0174).
 public enum DomainIconResult: String, Sendable {
     case icon
     case noIcon
@@ -71,6 +72,9 @@ public enum DomainIconResult: String, Sendable {
 public enum IconHostClaim: Equatable, Sendable {
     /// Yes, and by the caller alone.
     case claimed
+    /// The same for one that has answered that it has no icon, at `noneFrom`. That stands until it answers again (decision
+    /// 0174).
+    case claimedAgain(noneFrom: Date)
     /// It has answered already.
     case answered(DomainIconResult)
     /// No: DNS didn't find it within the last day.
@@ -84,6 +88,8 @@ public enum IconHostClaim: Equatable, Sendable {
 public enum LogoClaim: Equatable, Sendable {
     /// Yes, and by the caller alone.
     case claimed
+    /// The same for one that had no logo, by an answer of `noneFrom`. That stands until there is a new one (decision 0174).
+    case claimedAgain(noneFrom: Date)
     /// It has answered already.
     case answered(hasLogo: Bool)
     /// No: it was asked within the last day and gave no answer, or what led to it is gone, as after sign-out: the record

@@ -54,7 +54,7 @@ targets_for() {
     service/* | docs/service.md | scripts/test-service | scripts/build | scripts/test-dead-code)
       echo "service" ;;
     # The Mac app's own files (decision 0128).
-    ios/PillarMac/* | ios/PillarMacTests/* | ios/Config/PillarMac.xcconfig | scripts/test-mac)
+    ios/PillarMac/* | ios/PillarMacTests/* | ios/Config/PillarMac.xcconfig | scripts/test-mac | scripts/check-mac-icon)
       echo "mac" ;;
     # What both apps are built from and tested with: the modules, the project's spec, the build settings in ios/Config
     # (PillarMac.xcconfig includes Pillar.xcconfig), the packages' pins, the Xcode release, the scripts both test scripts
@@ -70,7 +70,7 @@ targets_for() {
       echo "ios" ;;
     # Scripts that neither target's tests run: scripts/test-scripts runs these (CI's test-scripts job, which
     # starts on every change), the TestFlight upload is its own workflow, and the repo checks are their own jobs.
-    # scripts/readme-screenshots runs only by hand (decision 0130).
+    # scripts/readme-screenshots and scripts/make-mac-icon run only by hand (decisions 0130, 0160).
     # Gemfile and Gemfile.lock pin fastlane's gems, which only the signing lanes and the TestFlight upload use.
     # scripts/ci-tested only decides which macOS jobs a push to main may skip (decision 0107): no pull request's
     # run reads it, and its own test checks it; a merge that changes it is judged like any other (decision 0147).
@@ -78,7 +78,7 @@ targets_for() {
     # whether a push to main runs ci.yml's ui-tests job (decision 0144), and its own test checks it.
     # scripts/testflight-decide only decides whether a run of the TestFlight workflow releases (decision 0146): no
     # target's tests run it.
-    scripts/ci-tested | scripts/test-ci-tested | scripts/ci-ui-tests | scripts/test-ci-ui-tests | scripts/test-ci-targets | scripts/testflight-decide | scripts/test-testflight-decide | scripts/test-studio-queue | scripts/test-scripts | scripts/test-ci-changed | scripts/test-label-pr | scripts/test-testflight | scripts/test-test-ios | scripts/test-test-mac | scripts/test-test-modules | scripts/test-ci-modules | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/check-readme-screenshots | scripts/test-check-readme-screenshots | scripts/readme-screenshots | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
+    scripts/ci-tested | scripts/test-ci-tested | scripts/ci-ui-tests | scripts/test-ci-ui-tests | scripts/test-ci-targets | scripts/testflight-decide | scripts/test-testflight-decide | scripts/test-studio-queue | scripts/test-scripts | scripts/test-ci-changed | scripts/test-label-pr | scripts/test-testflight | scripts/test-test-ios | scripts/test-test-mac | scripts/test-test-modules | scripts/test-ci-modules | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/check-readme-screenshots | scripts/test-check-readme-screenshots | scripts/readme-screenshots | scripts/make-mac-icon | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
       echo "" ;;
     # scripts/ci-job-lines reads a job's definition out of ci.yml for scripts/ci-tested and scripts/ci-ui-tests alone
     # (decision 0169).

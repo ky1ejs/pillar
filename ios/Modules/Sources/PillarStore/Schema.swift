@@ -55,6 +55,7 @@ enum Schema {
     static let inboxLookups = "company pictures: the lookups of each main domain made for mail in the inbox"
     static let logoRecordsMissing = "company logos: on how many days each main domain had no record"
     static let homePages = "company pictures: what each main domain's home page gave"
+    static let lookupsAgain = "company pictures: a main domain without one is looked up again"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -497,6 +498,26 @@ enum Schema {
             try db.execute(sql: """
                 UPDATE inboxLookup SET tries = 2
                 WHERE tries > 2 AND domain IN (SELECT host FROM iconHost WHERE result = 'noIcon')
+                """)
+        }
+
+        migrator.registerMigration(lookupsAgain) { db in
+            // A main domain that gave no picture is looked up again after 30 days (decision 0174). Each one without a picture
+            // starts afresh now, whatever was asked of it and when: no lookup is noted, and what it answered is old. Only main
+            // domains are in `inboxLookup` and `companyLogo`. `iconHost` and `homePage` also hold hosts below one, whose rows
+            // stay as they are.
+            // `askedAgainAt` has when the logo of one kept as having none was last asked for, while that has no answer.
+            try db.alter(table: Table.companyLogo) { $0.add(column: "askedAgainAt", .integer) }
+            try db.execute(sql: """
+                CREATE TEMP TABLE withoutPicture AS
+                  SELECT domain FROM (SELECT domain FROM inboxLookup UNION SELECT domain FROM companyLogo)
+                  WHERE domain NOT IN (SELECT domain FROM companyLogo WHERE hasLogo)
+                    AND domain NOT IN (SELECT host FROM iconHost WHERE result = 'icon');
+                UPDATE companyLogo SET askedAt = 0 WHERE domain IN (SELECT domain FROM withoutPicture);
+                UPDATE iconHost SET askedAt = 0 WHERE host IN (SELECT domain FROM withoutPicture);
+                UPDATE homePage SET askedAt = 0 WHERE domain IN (SELECT domain FROM withoutPicture);
+                DELETE FROM inboxLookup WHERE domain IN (SELECT domain FROM withoutPicture);
+                DROP TABLE withoutPicture;
                 """)
         }
 

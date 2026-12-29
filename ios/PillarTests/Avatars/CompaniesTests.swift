@@ -255,7 +255,9 @@ extension MailModelTests {
 
     /// The store and icons as main at 7564501 left them, whose newest migration was `Schema.iconHosts`. One of its inbox
     /// mails has a verdict, as it was opened. Its walks asked the sender's domain first and then the main domain: Tidewell's
-    /// and Quillfeather's found nothing at either, and Fernway's an icon at its main domain.
+    /// and Quillfeather's found nothing at either, and Fernway's an icon at its main domain. A later version, whose newest
+    /// migration was `Schema.homePages`, then looked Brackenbury up three times for the inbox, the last an hour ago, before it
+    /// could read the icon that is there now. It keeps that there is none.
     private func fillAsBeforeTheUpdate(_ folder: URL) async throws {
         // The mailbox as a sync stores it, for its rows.
         let synced = folder.appending(path: "Synced.sqlite")
@@ -275,7 +277,8 @@ extension MailModelTests {
                 try db.execute(sql: "INSERT INTO main.\"\(table)\" (\(columns)) SELECT \(columns) FROM synced.\"\(table)\"")
             }
             try db.execute(sql: "DETACH synced")
-            let asked = Int64(1_797_000_000_000)
+            // Within 30 days of the app's clock, so that the walks' answers aren't old (decision 0174).
+            let asked = Date.now.addingTimeInterval(-2 * 86_400).millisecondsSince1970
             try db.execute(sql: """
                 UPDATE message SET dmarcVerdict = NULL WHERE id <> 'm-icon';
                 INSERT INTO openedDomain (domain, openedAt, iconAskedAt, iconResult, iconHost) VALUES
@@ -288,6 +291,16 @@ extension MailModelTests {
                   ('news.fernway.example', \(asked), 'noIcon'), ('fernway.example', \(asked), 'icon');
                 """)
         }
+        try Schema.migrator.migrate(queue, upTo: Schema.homePages)
+        try await queue.write { db in
+            let asked = Date.now.addingTimeInterval(-3_600).millisecondsSince1970
+            try db.execute(sql: """
+                INSERT INTO companyLogo (domain, askedAt, hasLogo) VALUES ('brackenbury.example', \(asked), 0);
+                INSERT INTO iconHost (host, askedAt, result) VALUES ('brackenbury.example', \(asked), 'noIcon');
+                INSERT INTO homePage (domain, askedAt, result) VALUES ('brackenbury.example', \(asked), 'noIcon');
+                INSERT INTO inboxLookup (domain, askedAt, tries) VALUES ('brackenbury.example', \(asked), 3);
+                """)
+        }
         try queue.close()
         let cache = RemoteImageCache(folder: folder.appending(path: "DomainIcons"), limit: .max)
         try await cache.store(
@@ -297,7 +310,8 @@ extension MailModelTests {
 
     /// The first sync after the update, with no sign-out and nothing opened. The company kept as having no icon shows the
     /// logo it publishes, and the other the icon its home page names. The icon on the phone shows from the start, and stays.
-    /// No path that has answered is asked again.
+    /// No path of theirs that has answered is asked again. The company whose lookups were used up is looked up once more, in
+    /// full, and shows its icon (decision 0174).
     @Test func aStoreFromBeforeTheUpdateGetsItsPicturesFromASync() async throws {
         try await withFolder { folder in
             try await fillAsBeforeTheUpdate(folder)
