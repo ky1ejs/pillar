@@ -6,27 +6,13 @@ import Synchronization
 import Testing
 @testable import PillarRoot
 
-/// What a configured build's root runs on is what its app target passed, and nothing on the fakes is.
+/// What a configured build's root runs on is what its app target passed. No root here is on the fakes: a test that builds
+/// one goes in `AppRootTests`.
 @MainActor
 struct AppEnvironmentTests {
     /// The root of a configured build outside tests.
     private func configuredRoot(_ platform: AppPlatform) -> AppRoot {
         AppRoot(arguments: [], info: configuredInfo, environment: [:], platform: platform, endsAtSignOut: { _, _ in {} })
-    }
-
-    @Test(arguments: [[], ["--pillar-fake-auth=signed-in"]])
-    func testHostRunsOnTheFakesEvenWhenConfigured(arguments: [String]) {
-        // A local config with real client IDs must not make tests reach Google, the service, the Keychain or the files of
-        // an installed app.
-        var asked: [String] = []
-        let platform = AppPlatform.test(
-            makeGoogle: { _ in asked.append("Google"); return FakeGoogleSignInClient() },
-            makeSecrets: { _, _ in asked.append("Keychain"); return InMemorySecretStore() },
-            folders: { asked.append("folders"); return AppFolders(in: nil) })
-        let root = AppRoot(arguments: arguments, info: configuredInfo, environment: testHost, platform: platform,
-                           endsAtSignOut: { _, _ in {} })
-        #expect(asked == [])
-        #expect(!root.mail.store.isUnavailableFallback)
     }
 
     @Test func aConfiguredBuildUsesItsPlatformsGoogleAndKeychain() throws {
@@ -97,6 +83,26 @@ struct AppEnvironmentTests {
         icons.inboxChanged()
         for _ in 0..<500 where asked.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(asked.withLock { $0 } > 0)
+    }
+
+    /// Each launch on fakes empties its folder, so two copies that run at once need one each.
+    @Test func emptyingTheFakeFolderLeavesWhatElseIsThereAndAnotherCopysAlone() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Root-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (one, two) = (folder.appending(path: "one"), folder.appending(path: "two"))
+        let files = [one, two].map { $0.appending(path: "PillarFake/Draft.json") } + [one.appending(path: "Draft.json")]
+        for file in files {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("kept".utf8).write(to: file)
+        }
+        func left() -> [Bool] { files.map { FileManager.default.fileExists(atPath: $0.path) } }
+
+        #expect(AppEnvironment.fakeFolder(in: one, keep: true)?.path == one.appending(path: "PillarFake").path)
+        #expect(left() == [true, true, true])
+        #expect(AppEnvironment.fakeFolder(in: one, keep: false)?.path == one.appending(path: "PillarFake").path)
+        #expect(left() == [false, true, true])
+        #expect(FileManager.default.fileExists(atPath: one.appending(path: "PillarFake").path))
+        #expect(AppEnvironment.fakeFolder(in: nil, keep: false) == nil)
     }
 
     @Test func theDeviceIsRegisteredOnlyWhereSignInIsConfigured() {

@@ -139,7 +139,7 @@ final class DomainIconsInTheAppTests {
             }
         }
         icons.isActive = true
-        let auth = AppEnvironment.makeFakeAuth(mode: "signed-in", onSignOut: { try await mail.eraseAll() })
+        let auth = AuthModel.withKeptSession(onSignOut: { try await mail.eraseAll() })
         await auth.start()
         let signOut = Task { await auth.signOut() }
         try await wait("the sign-out to wait for the sync") { syncer.isStopping }

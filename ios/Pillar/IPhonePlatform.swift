@@ -25,7 +25,11 @@ extension AppPlatform {
                     store: try? MailStore.defaultURL(), draft: try? DraftStore.defaultURL(),
                     attachments: try? AttachmentCaches.defaultFolder(), remoteImages: try? RemoteImageCache.defaultFolder())
             },
-            logSubsystem: "dev.kylejs.pillar", isOnline: NetworkMonitor.isUp)
+            logSubsystem: "dev.kylejs.pillar", isOnline: NetworkMonitor.isUp,
+            // UI tests keep a store there between launches.
+            fakeFolderParent: {
+                try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            })
     }
 
     /// The view controller Google's sheet is presented from: the key window's topmost one.

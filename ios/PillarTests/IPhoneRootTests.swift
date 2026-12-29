@@ -79,6 +79,37 @@ struct IPhoneRootTests {
         for file in caches { #expect(!files.fileExists(atPath: file.path), "\(file.lastPathComponent)") }
     }
 
+    /// The fake-data mode's folder is `PillarFake` in Caches, where UI tests keep a store from one launch to the next.
+    @Test func aLaunchOnTheFakesKeepsItsFilesInCachesAndEmptiesThemUnlessToldNot() throws {
+        let files = FileManager.default
+        let folder = URL.cachesDirectory.appending(path: "PillarFake", directoryHint: .isDirectory)
+        // What the simulator's own app keeps there, put back at the end.
+        let aside = URL.cachesDirectory.appending(path: "PillarFake-\(UUID().uuidString)")
+        let hadFiles = files.fileExists(atPath: folder.path)
+        if hadFiles { try files.moveItem(at: folder, to: aside) }
+        defer {
+            FakeGmailServer.serve(.offline)
+            try? files.removeItem(at: folder)
+            if hadFiles { try? files.moveItem(at: aside, to: folder) }
+        }
+        let old = folder.appending(path: "Attachments/m1/2")
+        try files.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("kept".utf8).write(to: old)
+        func launch(_ arguments: [String]) -> MailModel {
+            AppRoot(arguments: ["--pillar-fake-auth=signed-in"] + arguments, info: [:], environment: [:],
+                    platform: .iPhone(), endsAtSignOut: { _, _ in {} }).mail
+        }
+
+        let first = launch([])
+        #expect(!files.fileExists(atPath: old.path), "The last launch's files outlived a launch that keeps nothing")
+        #expect(files.fileExists(atPath: folder.appending(path: "Mail.sqlite").path))
+        try first.store.apply(.oneMail)
+
+        let second = launch(["--pillar-keep-store"])
+        #expect(!second.store.isUnavailableFallback)
+        #expect(second.threads.map(\.id) == ["t1"])
+    }
+
     /// Sign-out on the iPhone: the push registration ends, then compose closes, then the mail is erased, and with it the
     /// pages kept of the mails read last.
     @Test func signOutEndsPushThenComposeThenErasesTheMailAndItsPages() async throws {

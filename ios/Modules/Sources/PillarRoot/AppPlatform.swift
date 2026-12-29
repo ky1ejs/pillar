@@ -18,6 +18,9 @@ public struct AppPlatform {
     let folders: @MainActor () -> AppFolders
     let logSubsystem: String
     let isOnline: @Sendable () async -> Bool
+    #if DEBUG
+    let fakeFolderParent: @MainActor () -> URL?
+    #endif
 
     /// - Parameters:
     ///   - keychainService: the Keychain service the session is kept under. Changing it signs an installed build's user
@@ -28,11 +31,18 @@ public struct AppPlatform {
     ///     makes or reads them.
     ///   - logSubsystem: the subsystem the root logs under, the app's bundle ID.
     ///   - isOnline: whether the network is usable, asked before each request for a company's icon.
+    ///   - fakeFolderParent: where the fake-data mode makes its folder, `PillarFake`; nil has it work from memory. Asked only
+    ///     at a Debug build's launch on fakes, which empties `PillarFake` unless `--pillar-keep-store` is passed. So no two
+    ///     copies that run at once may get the same one. An iPhone runs one copy. On a Mac, every copy with the same bundle
+    ///     ID shares one container, so a Mac app must pass a folder that only this process uses, such as one named for its
+    ///     process ID. With `--pillar-keep-store` that would be a new folder each time: whoever launches the app must then
+    ///     name the folder, the same one for each launch that shares the store.
     public init(
         makeGoogle: @escaping GoogleClientFactory, makeSecrets: @escaping SecretStoreFactory,
         keychainService: String, keychainAccessGroup: String?,
         isProtectedDataAvailable: @escaping @MainActor () -> Bool, folders: @escaping @MainActor () -> AppFolders,
-        logSubsystem: String, isOnline: @escaping @Sendable () async -> Bool
+        logSubsystem: String, isOnline: @escaping @Sendable () async -> Bool,
+        fakeFolderParent: @escaping @MainActor () -> URL?
     ) {
         self.makeGoogle = makeGoogle
         self.makeSecrets = makeSecrets
@@ -42,6 +52,9 @@ public struct AppPlatform {
         self.folders = folders
         self.logSubsystem = logSubsystem
         self.isOnline = isOnline
+        #if DEBUG
+        self.fakeFolderParent = fakeFolderParent
+        #endif
     }
 }
 

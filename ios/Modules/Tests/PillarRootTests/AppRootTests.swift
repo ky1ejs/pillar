@@ -6,7 +6,11 @@ import PillarSync
 import Testing
 @testable import PillarRoot
 
-/// The session, the mail and the sign-out as an app target gets them. Serialized: the fake Gmail is one for the process.
+/// The session, the mail and the sign-out as an app target gets them.
+///
+/// The fake Gmail is one for the process, and `.serialized` orders only a suite's own tests. So every test of this bundle
+/// that builds a root on the fakes, which starts it, or serves a mode belongs in this suite: from another, it could
+/// switch the mode under a sync here.
 @MainActor @Suite(.serialized)
 struct AppRootTests {
     /// What sign-out ended, in order, each with whether the mail and the draft were still there.
@@ -30,6 +34,22 @@ struct AppRootTests {
         try root.mail.store.apply(.oneMail)
         root.mail.drafts.save(Draft(id: UUID(), to: "ada@example.com"))
         return root
+    }
+
+    @Test(arguments: [[], ["--pillar-fake-auth=signed-in"]])
+    func testHostRunsOnTheFakesEvenWhenConfigured(arguments: [String]) {
+        // A local config with real client IDs must not make tests reach Google, the service, the Keychain or the files of
+        // an installed app.
+        var asked: [String] = []
+        let platform = AppPlatform.test(
+            makeGoogle: { _ in asked.append("Google"); return FakeGoogleSignInClient() },
+            makeSecrets: { _, _ in asked.append("Keychain"); return InMemorySecretStore() },
+            folders: { asked.append("folders"); return AppFolders(in: nil) },
+            fakeFolderParent: { asked.append("fake folder"); return nil })
+        let root = AppRoot(arguments: arguments, info: configuredInfo, environment: testHost, platform: platform,
+                           endsAtSignOut: { _, _ in {} })
+        #expect(asked == [])
+        #expect(!root.mail.store.isUnavailableFallback)
     }
 
     @Test func signOutEndsThePlatformThenComposeThenErasesTheMail() async throws {

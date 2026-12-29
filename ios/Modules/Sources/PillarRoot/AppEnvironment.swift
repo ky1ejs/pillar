@@ -106,7 +106,7 @@ public enum AppEnvironment {
                                  contacts: FakeContacts())
             }
             // The draft is kept and emptied with the fake store: a relaunch with `--pillar-keep-store` finds it too.
-            let folder = fakeFolder(keep: arguments.contains(keepStoreArgument))
+            let folder = fakeFolder(in: platform.fakeFolderParent(), keep: arguments.contains(keepStoreArgument))
             return mail(folders: AppFolders(in: folder), client: client, logSubsystem: platform.logSubsystem,
                         accountID: accountID, snoozeService: snoozeService,
                         contacts: FakeContacts(arguments: arguments),
@@ -204,7 +204,7 @@ public enum AppEnvironment {
 
     #if DEBUG
     /// The mail a launch on the real Gmail builds, with its files in `folder` and the network up: for the apps' tests,
-    /// which pass the rest. `storeURL` is for a store that can't be opened; nil for `Mail.sqlite` in `folder`.
+    /// which pass the rest (decision 0177). `storeURL` is for a store that can't be opened; nil for `Mail.sqlite` in `folder`.
     public static func mail(
         in folder: URL, storeURL: URL? = nil, client: GmailClient,
         accountID: @escaping @MainActor @Sendable () -> String? = { nil }, contacts: (any ContactsProviding)? = nil,
@@ -223,11 +223,10 @@ public enum AppEnvironment {
         value(of: fakeGmailArgument, in: arguments).flatMap(FakeGmailServer.Mode.init(rawValue:)) ?? .fixture
     }
 
-    /// The fake-data mode's folder for its store, part bytes and draft, emptied unless `keep`.
-    private static func fakeFolder(keep: Bool) -> URL? {
-        guard let folder = try? FileManager.default
-            .url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appending(path: "PillarFake", directoryHint: .isDirectory) else { return nil }
+    /// The fake-data mode's folder for its store, part bytes and draft, in `parent`, emptied unless `keep`. It has a name
+    /// of its own, so emptying it can't touch what else is in `parent`.
+    static func fakeFolder(in parent: URL?, keep: Bool) -> URL? {
+        guard let folder = parent?.appending(path: "PillarFake", directoryHint: .isDirectory) else { return nil }
         if !keep { try? FileManager.default.removeItem(at: folder) }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
@@ -238,11 +237,8 @@ public enum AppEnvironment {
         arguments.last { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
     }
 
-    /// Sign-in on the fakes `--pillar-fake-auth=<mode>` and `--pillar-fake-service=<service>` select. For the apps'
-    /// tests too.
-    public static func makeFakeAuth(
-        mode: String, service: String? = nil, onSignOut: @escaping SignOutHook
-    ) -> AuthModel {
+    /// Sign-in on the fakes `--pillar-fake-auth=<mode>` and `--pillar-fake-service=<service>` select.
+    private static func makeFakeAuth(mode: String, service: String?, onSignOut: @escaping SignOutHook) -> AuthModel {
         if mode == "not-configured" {
             return AuthModel(
                 setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)),

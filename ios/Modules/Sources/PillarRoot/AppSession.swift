@@ -11,9 +11,16 @@ public final class AppSession {
     /// Bumped each time `auth` is replaced, so the views under it start afresh: no sheet left open, no state kept.
     public private(set) var generation = 0
 
+    #if DEBUG
+    /// Public for the apps' tests (decision 0177). An app gets its session from `AppRoot`.
     public init(auth: AuthModel) {
         self.auth = auth
     }
+    #else
+    init(auth: AuthModel) {
+        self.auth = auth
+    }
+    #endif
 
     #if DEBUG
     /// The newest switch, so the next one can wait for it.

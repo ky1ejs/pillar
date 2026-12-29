@@ -249,7 +249,7 @@ final class AvatarSourcesTests {
         let mail = MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
             drafts: .temporary(), contacts: contacts, domainIcons: icons)
-        let auth = AppEnvironment.makeFakeAuth(mode: "signed-in", onSignOut: { try await mail.eraseAll() })
+        let auth = AuthModel.withKeptSession(onSignOut: { try await mail.eraseAll() })
         await auth.start()
         let root = RootView(auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail))
         let screen = try Screen(root.installsMailRedaction())
@@ -551,7 +551,7 @@ extension MailModelTests {
                 tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.avatars)),
             accountID: { "sam" },
             iconFetcher: DomainIconFetcher(transport: sites))
-        let auth = AppEnvironment.makeFakeAuth(mode: "signed-in", onSignOut: {})
+        let auth = AuthModel.withKeptSession(onSignOut: {})
         await auth.start()
         let phase = Phase()
         let screen = try Screen(PhasedRoot(phase: phase, auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail)), colors: ["icon": TestIcon.color])

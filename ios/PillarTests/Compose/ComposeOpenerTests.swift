@@ -2,7 +2,7 @@ import ComposeFeature
 import Foundation
 import MailFeature
 import PillarAuth
-import PillarRoot
+import PillarService
 import PillarStore
 import PillarSync
 import SwiftUI
@@ -29,7 +29,9 @@ struct ComposeOpenerTests {
     }
 
     private func signedOutAuth(onSignOut: @escaping SignOutHook) -> AuthModel {
-        AppEnvironment.makeFakeAuth(mode: "signed-out", onSignOut: onSignOut)
+        AuthModel(
+            setup: .configured(google: FakeGoogleSignInClient(), service: FakeMailServiceClient()),
+            secrets: InMemorySecretStore(), onSignOut: onSignOut)
     }
 
     /// The order at sign-out: compose is closed and the waiting link gone while the store and the draft are still

@@ -10,12 +10,13 @@ extension AppPlatform {
         makeSecrets: @escaping SecretStoreFactory = { _, _ in InMemorySecretStore() },
         isProtectedDataAvailable: @escaping @MainActor () -> Bool = { true },
         folders: @escaping @MainActor () -> AppFolders = { AppFolders(in: nil) },
-        logSubsystem: String = "com.example.other", isOnline: @escaping @Sendable () async -> Bool = { false }
+        logSubsystem: String = "com.example.other", isOnline: @escaping @Sendable () async -> Bool = { false },
+        fakeFolderParent: @escaping @MainActor () -> URL? = { nil }
     ) -> AppPlatform {
         AppPlatform(
             makeGoogle: makeGoogle, makeSecrets: makeSecrets, keychainService: "com.example.other.auth",
             keychainAccessGroup: "TEAM.com.example.other", isProtectedDataAvailable: isProtectedDataAvailable,
-            folders: folders, logSubsystem: logSubsystem, isOnline: isOnline)
+            folders: folders, logSubsystem: logSubsystem, isOnline: isOnline, fakeFolderParent: fakeFolderParent)
     }
 }
 
