@@ -99,8 +99,7 @@ struct MailScreenshotTests {
                 && Double(capture.iconPixels) > circle * (place == .thread ? 0.5 : 2.2)
         }
         let covered = try await screen.capture(until: {
-            hasAll($0)
-                && (place != .search || mail.search.phase == .results)
+            hasAll($0) && (place != .search || mail.search.phase == .results)
         })
         Attachment.record(covered.data, named: "\(place)-avatars-unmarked-capture.png")
         #expect(place != .search || mail.search.phase == .results, "The search found nothing")
