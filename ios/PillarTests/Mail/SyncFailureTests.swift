@@ -1,4 +1,5 @@
 import Foundation
+import MailFeature
 import PillarStore
 import PillarSync
 import SwiftUI
@@ -9,11 +10,6 @@ import Testing
 /// text of Gmail's reaches the inbox or a report.
 @MainActor
 struct SyncFailureTests {
-    static let apiDisabled = GmailError.http(status: 403, reason: GmailErrorReason(
-        reason: "accessNotConfigured", status: "PERMISSION_DENIED", details: ["SERVICE_DISABLED"]))
-    static let scopeMissing = GmailError.http(status: 403, reason: GmailErrorReason(
-        reason: "insufficientPermissions", status: "PERMISSION_DENIED", details: ["ACCESS_TOKEN_SCOPE_INSUFFICIENT"]))
-
     private func failedModel(_ error: any Error & Sendable) async throws -> MailModel {
         let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer { throw error })
         await mail.refresh()
@@ -23,7 +19,7 @@ struct SyncFailureTests {
     /// Criterion 2, the disabled API: the inbox names the owner's setup step and Gmail's status and codes, and
     /// offers no access button, which couldn't help.
     @Test func aDisabledGmailAPIReadsAsTheProjectsSetupStep() async throws {
-        let mail = try await failedModel(Self.apiDisabled)
+        let mail = try await failedModel(GmailRefusals.apiDisabled)
         guard case .failed(let message) = mail.content else {
             Issue.record("expected the failed state, got \(mail.content)")
             return
@@ -39,7 +35,7 @@ struct SyncFailureTests {
     /// Criterion 2, the missing scope, as Gmail reports it: Pillar wasn't given access, with the button that asks
     /// Google again.
     @Test func aMissingScopeFromGmailOffersToAskGoogleAgain() async throws {
-        let mail = try await failedModel(Self.scopeMissing)
+        let mail = try await failedModel(GmailRefusals.scopeMissing)
         guard case .failed(let message) = mail.content else {
             Issue.record("expected the failed state, got \(mail.content)")
             return
@@ -49,18 +45,6 @@ struct SyncFailureTests {
         #expect(mail.failureTitle == "Gmail Access Needed")
         #expect(mail.needsGmailAccess)
         try render(InboxView(mail: mail, onGrantAccess: {}))
-    }
-
-    /// Criterion 3: the missing scope as Google reports it at sign-in, before any Gmail call, reads the same way.
-    @Test func aMissingScopeFromSignInOffersToAskGoogleAgain() async throws {
-        let mail = try await failedModel(AccessTokenError.missingGmailAccess)
-        guard case .failed(let message) = mail.content else {
-            Issue.record("expected the failed state, got \(mail.content)")
-            return
-        }
-        #expect(message.contains("wasn't given access to Gmail"))
-        #expect(mail.needsGmailAccess)
-        #expect(mail.lastFailureDiagnostic == "AccessTokenError.missingGmailAccess")
     }
 
     /// Over cached mail the note carries the missing-access message, and the access button with it.
@@ -79,7 +63,7 @@ struct SyncFailureTests {
     /// with no sheet. The button runs one sync; when Gmail refuses it the same way, the inbox says so, points at
     /// signing out and in, and stops offering the button that can't help.
     @Test func aRefusalGoogleSaysIsGrantedPointsAtSigningOutAndIn() async throws {
-        let failing = Failing(error: Self.scopeMissing)
+        let failing = Failing(error: GmailRefusals.scopeMissing)
         let mail = MailModel(store: try MailStore.inMemory(), syncer: failing)
         await mail.refresh()
         #expect(mail.offersGmailAccess)
@@ -102,70 +86,7 @@ struct SyncFailureTests {
         // A sync that works clears it.
         failing.error = nil
         await mail.refresh()
-        #expect(mail.syncError == nil)
-        #expect(!mail.gmailRefusesDespiteGrant)
+        #expect(mail.content == .empty)
+        #expect(mail.syncNote == nil)
     }
-
-    /// After a sheet that granted the scope, a sync Gmail still refuses keeps the usual message and the button;
-    /// a request Google refused runs no sync.
-    @Test func aGrantFromTheSheetKeepsTheButtonAndARefusedRequestRunsNoSync() async throws {
-        let failing = Failing(error: Self.scopeMissing)
-        let mail = MailModel(store: try MailStore.inMemory(), syncer: failing)
-        await mail.refresh()
-
-        await mail.grantGmailAccess(googleListedTheScope: false) { true }
-        #expect(failing.syncs == 2)
-        #expect(!mail.gmailRefusesDespiteGrant)
-        #expect(mail.offersGmailAccess)
-        #expect(mail.syncError?.contains("wasn't given access to Gmail") == true)
-
-        await mail.grantGmailAccess(googleListedTheScope: true) { false }
-        #expect(failing.syncs == 2)
-        #expect(mail.offersGmailAccess)
-    }
-
-    /// Every other refusal names its status and reason, in words: never a bare status.
-    @Test func otherRefusalsNameTheirStatusAndReason() {
-        let policy = MailModel.message(for: GmailError.http(status: 403, reason: GmailErrorReason(
-            reason: "domainPolicy", status: "PERMISSION_DENIED")))
-        #expect(policy == "Gmail refused the request. Gmail answered 403, domainPolicy, PERMISSION_DENIED.")
-        let bare = MailModel.message(for: GmailError.http(status: 403))
-        #expect(bare == "Gmail refused the request. Gmail answered 403, with no reason given.")
-        let limited = MailModel.message(for: GmailError.http(status: 403, reason: GmailErrorReason(
-            reason: "rateLimitExceeded")))
-        #expect(limited.contains("limiting requests") && limited.contains("rateLimitExceeded"))
-    }
-
-    /// Criterion 4: what a report carries of the last failure: type, status and codes. Cleared by a sync that works.
-    @Test func theLastFailureReadsAsCodesUntilASyncWorks() async throws {
-        let failing = Failing(error: Self.apiDisabled)
-        let mail = MailModel(store: try MailStore.inMemory(), syncer: failing)
-        await mail.refresh()
-        #expect(mail.lastFailureDiagnostic
-            == "GmailError.http status=403 reason=accessNotConfigured, PERMISSION_DENIED, SERVICE_DISABLED")
-        failing.error = nil
-        await mail.refresh()
-        #expect(mail.lastFailureDiagnostic == nil)
-        #expect(MailModel.diagnostic(for: URLError(.notConnectedToInternet)) == "URLError code=-1009")
-        #expect(MailModel.diagnostic(for: GmailError.notFound) == "GmailError.notFound")
-    }
-}
-
-/// A syncer that fails with `error` while it is set, and succeeds once it is nil.
-private final class Failing: MailSyncing, @unchecked Sendable {
-    var error: (any Error)?
-    private(set) var syncs = 0
-
-    init(error: any Error) {
-        self.error = error
-    }
-
-    func sync() async throws -> SyncEngine.Outcome {
-        syncs += 1
-        if let error { throw error }
-        return .full
-    }
-
-    func cancel() async {}
-    func cancelSync() async {}
 }

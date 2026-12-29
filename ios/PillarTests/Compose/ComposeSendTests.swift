@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import MailFeature
 import PillarStore
 @testable import PillarSync
 import Testing
@@ -454,7 +455,7 @@ extension MailModelTests {
 
     /// The stored message `id` of thread `threadID`, as the thread view has it.
     private func message(_ id: String, in threadID: String, of mail: MailModel) throws -> ThreadMessage {
-        let thread = ThreadModel(threadID: threadID, store: mail.store, attachments: mail.attachments)
+        let thread = mail.thread(for: ThreadRoute(threadID: threadID))
         return try #require(thread.messages.first { $0.id == id })
     }
 
@@ -483,7 +484,7 @@ extension MailModelTests {
         #expect(parsed.body.contains("Ada Fernsby <ada@example.com> wrote:\r\n> Could you send me the stall list"))
 
         try await mail.syncer.sync()
-        let thread = ThreadModel(threadID: "t-alias", store: mail.store, attachments: mail.attachments)
+        let thread = mail.thread(for: ThreadRoute(threadID: "t-alias"))
         #expect(thread.messages.map(\.id) == ["m-alias-1", "m-sent-1"])
         for _ in 0..<50 where mail.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(mail.threads.map(\.id).sorted() == ["t-alias", "t-garden", "t-lunch", "t-news", "t-receipt"],

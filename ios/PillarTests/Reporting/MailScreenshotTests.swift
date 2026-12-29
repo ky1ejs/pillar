@@ -1,5 +1,6 @@
 import Bugger
 import Foundation
+import MailFeature
 import Observation
 import PillarAvatars
 import PillarContacts
@@ -94,10 +95,19 @@ struct MailScreenshotTests {
             "In the shot: initials \(shown.avatarPixels), photo \(shown.photoPixels), icon \(shown.iconPixels) px")
     }
 
-    /// So is the logo a company publishes (decision 0135), here in the color of `TestIcon`.
-    @Test func aCompanysLogoIsBlack() async throws {
+    /// So is the logo a company publishes (decision 0135), here in the color of `TestIcon`, and the icon its home page names
+    /// (decision 0161).
+    @Test(arguments: [true, false])
+    func aCompanysLogoOrTheIconItsPageNamesIsBlack(isLogo: Bool) async throws {
         let logo = TestLogo.file("<rect width='100' height='100' fill='#ff00ff'/>")
-        let sites = RecordingSites { url in url.path() == "/logo.svg" ? .image(logo) : .missing }
+        let sites = RecordingSites { url in
+            switch url.path() {
+            case "/logo.svg" where isLogo: .image(logo)
+            case "/": .page("<link rel=icon href=/named.png>")
+            case "/named.png": .image(TestIcon.png(180, 180))
+            default: .missing
+            }
+        }
         let store = try Fixture.store()
         let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotLogo-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -109,7 +119,7 @@ struct MailScreenshotTests {
         let mail = MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
             drafts: .temporary(), domainIcons: DomainIcons(
-                store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: LogoRecords(), folder: folder,
+                store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: isLogo ? LogoRecords() : nil, folder: folder,
                 isOnline: { true }))
         mail.domainIcons?.opened(try store.recordOpenedDomains(messageIDs: ["m5"], at: .now) { _ in false })
         let cover = Cover()
@@ -118,14 +128,14 @@ struct MailScreenshotTests {
         cover.isCovered = true
         // At least half of a 40-point circle, at one pixel a point.
         let covered = try await screen.capture(until: { $0.iconPixels > 600 })
-        #expect(covered.iconPixels > 600, "The logo doesn't show without the marks, so this can't tell it black")
+        #expect(covered.iconPixels > 600, "The picture doesn't show without the marks, so this can't tell it black")
 
         cover.isCovered = false
         let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
-        Attachment.record(shown.data, named: "inbox-company-logo-capture.png")
+        Attachment.record(shown.data, named: "inbox-company-\(isLogo ? "logo" : "named-icon")-capture.png")
         #expect(shown.longestBlackRun > 0.5, "The inbox rows aren't black")
-        #expect(shown.iconPixels == 0, "The logo shows in the shot")
-        #expect(sites.urls == ["https://example.com/logo.svg"])
+        #expect(shown.iconPixels == 0, "The picture shows in the shot")
+        #expect(sites.urls.last == "https://example.com/\(isLogo ? "logo.svg" : "named.png")")
     }
 
     private struct LogoRecords: CompanyLogoRecords {
@@ -242,7 +252,7 @@ struct MailScreenshotTests {
                 I'll meet you outside the cafe.
                 Thanks for booking the table.
                 """)
-        let thread = ThreadModel(threadID: "t-lunch", store: store, attachments: FakeAttachmentCache())
+        let thread = openThread("t-lunch", in: store)
         #expect(thread.messages.count == 2)
         let screen = try Screen(NavigationStack { ThreadView(model: thread) }.preferredColorScheme(.light))
         defer { screen.close() }
@@ -283,7 +293,7 @@ struct MailScreenshotTests {
 
     /// An HTML mail's web view is black like any mail view, and shows once a sheet covers it.
     @Test func theHTMLMailIsBlackUntilASheetCoversIt() async throws {
-        let thread = ThreadModel(threadID: "t-news", store: try Fixture.store(), attachments: FakeAttachmentCache())
+        let thread = openThread("t-news", in: try Fixture.store())
         #expect(thread.messages.count == 1)
         let cover = Cover()
         let screen = try Screen(ThreadHost(thread: thread, cover: cover))
@@ -305,7 +315,7 @@ struct MailScreenshotTests {
     /// thread under it unmarked (`mailIsCovered`) so its marks don't stand in; once it goes, the thread is black.
     @Test func anAttachmentsPreviewIsBlackWhileItCoversTheThread() async throws {
         let cache = FakeAttachmentCache(bytes: ["m3": ["1": FakeGmailServer.logo]])
-        let thread = ThreadModel(threadID: "t-garden", store: try Fixture.store(), attachments: cache)
+        let thread = openThread("t-garden", in: try Fixture.store(), attachments: cache)
         let item = try #require(thread.messages.first)
         let row = try #require(AttachmentRow.rows(messageID: item.id, parts: item.bodyParts).first)
         let screen = try Screen(NavigationStack { ThreadView(model: thread) })

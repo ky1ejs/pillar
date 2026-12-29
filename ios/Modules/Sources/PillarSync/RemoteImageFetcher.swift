@@ -18,7 +18,7 @@ public protocol RemoteImageTransport: Sendable {
     /// The answer to `request`, and its body. A redirect is followed only to a URL `RemoteImages.allows`, or handed
     /// back as the answer by a transport that follows none. An answer with a `Content-Encoding` is refused before any
     /// of its body is unpacked, and the body ends with `RemoteImageFetcher.Failure.tooLarge` once it passes the
-    /// transport's limit.
+    /// transport's limit, after the bytes within it.
     func open(_ request: URLRequest, trackers: TrackerHosts) async throws
         -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>)
 }
@@ -229,6 +229,9 @@ public struct RemoteImageFetcher: RemoteImageFetching {
                 return state.count
             }
             guard count <= byteLimit else {
+                // The part within the limit still counts for a reader that wants only the start, however large the chunk.
+                let rest = byteLimit - (count - data.count)
+                if rest > 0 { body.yield(data.prefix(rest)) }
                 body.finish(throwing: Failure.tooLarge)
                 dataTask.cancel()
                 return

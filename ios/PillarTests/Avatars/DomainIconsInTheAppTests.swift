@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import MailFeature
 import PillarAuth
 import PillarAvatars
 import PillarStore
@@ -27,9 +28,11 @@ final class DomainIconsInTheAppTests {
     deinit { try? FileManager.default.removeItem(at: folder) }
 
     /// As a launch makes them, on the same folder each time.
-    private func mail(_ store: MailStore, records: Records? = nil) throws -> (MailModel, DomainIcons) {
+    private func mail(
+        _ store: MailStore, records: Records? = nil, sites: RecordingSites? = nil
+    ) throws -> (MailModel, DomainIcons) {
         let icons = DomainIcons(
-            store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: records, folder: folder,
+            store: store, fetcher: DomainIconFetcher(transport: sites ?? self.sites), logoRecords: records, folder: folder,
             isOnline: { true })
         return (MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
@@ -57,13 +60,29 @@ final class DomainIconsInTheAppTests {
 
     // MARK: Sign-out
 
-    /// The icon, or the logo where the company publishes one: sign-out removes the file and the answer, and what an
-    /// avatar had of it in memory. The next account's first open asks afresh.
-    @Test(arguments: [false, true])
-    func signOutRemovesThePictureAndTheAnswer(isLogo: Bool) async throws {
-        let store = try MailStore.inMemory(), url = "https://example.com" + (isLogo ? "/logo.svg" : "/apple-touch-icon.png")
-        let color = isLogo ? TestLogo.color : TestIcon.color
-        let (mail, icons) = try mail(store, records: isLogo ? Records() : nil)
+    /// Where a picture comes from: the usual paths, the company's record, or its home page (decision 0161).
+    enum Source: CaseIterable { case icon, logo, homePage }
+
+    /// Sign-out removes the file and the answer, and what an avatar had of it in memory. The next account's first open asks
+    /// afresh.
+    @Test(arguments: Source.allCases)
+    func signOutRemovesThePictureAndTheAnswer(source: Source) async throws {
+        let store = try MailStore.inMemory()
+        let paths = switch source {
+        case .icon: ["/apple-touch-icon.png"]
+        case .logo: ["/logo.svg"]
+        case .homePage: ["/apple-touch-icon.png", "/favicon.ico", "/", "/named.png"]
+        }
+        let urls = paths.map { "https://example.com" + $0 }
+        let color = source == .logo ? TestLogo.color : TestIcon.color
+        let sites = source != .homePage ? sites : RecordingSites { url in
+            switch url.path() {
+            case "/": .page("<link rel=icon href=/named.png>")
+            case "/named.png": .image(TestIcon.png(64, 64))
+            default: .missing
+            }
+        }
+        let (mail, icons) = try mail(store, records: source == .logo ? Records() : nil, sites: sites)
         try add("m", to: store)
         try open("m", in: store, icons)
         try await waitForPicture(in: store)
@@ -76,12 +95,12 @@ final class DomainIconsInTheAppTests {
         #expect(try await avatarOnScreen(Self.news, icons: icons, settling: .milliseconds(300)).count(color) == 0)
         try open("m", in: store, icons)
         try await settle()
-        #expect(sites.urls == [url], "Asked with the mail gone")
+        #expect(sites.urls == urls, "Asked with the mail gone")
 
         try add("m", to: store)
         try open("m", in: store, icons)
         try await waitForPicture(in: store)
-        #expect(sites.urls == [url, url])
+        #expect(sites.urls == urls + urls)
     }
 
     /// A syncer that takes until `release()` to stop, as one busy with a store write does.

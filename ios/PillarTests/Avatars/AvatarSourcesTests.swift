@@ -1,4 +1,5 @@
 import GRDB
+import MailFeature
 import PillarAuth
 import PillarAvatars
 import PillarContacts
@@ -90,7 +91,7 @@ final class AvatarSourcesTests {
         contacts.answer(try Self.picture)
         #expect(try await looked.value.count(Self.green) > 500)
 
-        let model = ThreadModel(threadID: "t", store: store, attachments: FakeAttachmentCache(), domainIcons: icons)
+        let model = openThread("t", in: store, domainIcons: icons)
         let initials = DrawnInitials(sender: Self.ada).color
         let screen = try Screen(
             NavigationStack { ThreadView(model: model) }.environment(\.scenePhase, .active)
@@ -400,13 +401,21 @@ extension MailModelTests {
     /// The app as it opens on a new inbox (decision 0157): the row of a verified company at a subdomain comes to show the
     /// icon its main domain gave, while the inbox is on screen, with no thread opened. Only the two companies' main domains
     /// are asked. Behind another app nothing is asked, until it is in use.
-    @Test func aRowShowsItsCompanysIconWithNothingOpened() async throws {
+    ///
+    /// The same for an icon that only the company's home page names (decision 0161).
+    @Test(arguments: [false, true])
+    func aRowShowsItsCompanysIconWithNothingOpened(isNamedByPage: Bool) async throws {
         defer { FakeGmailServer.serve(.offline) }
         let folder = FileManager.default.temporaryDirectory.appending(path: "NothingOpened-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let sites = RecordingSites { url in
-            url.absoluteString == "https://fernway.example/apple-touch-icon.png" ? .image(TestIcon.png(180, 180)) : .missing
+            switch url.absoluteString {
+            case "https://fernway.example/apple-touch-icon.png" where !isNamedByPage: .image(TestIcon.png(180, 180))
+            case "https://fernway.example/": .page("<head><link rel=icon type=image/png href=//fernway.example/files/a.png></head>")
+            case "https://fernway.example/files/a.png": .image(TestIcon.png(180, 180))
+            default: .missing
+            }
         }
         let mail = AppEnvironment.mail(
             storeURL: folder.appending(path: "Mail.sqlite"),
@@ -422,7 +431,7 @@ extension MailModelTests {
         let screen = try Screen(PhasedRoot(phase: phase, auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail)), colors: ["icon": TestIcon.color])
         defer { screen.close() }
 
-        try await wait("the first sync") { mail.threads.count == 9 && !mail.isSyncing }
+        try await wait("the first sync") { mail.threads.count == 9 && (try? mail.store.hasSynced()) == true }
         try await Task.sleep(for: .milliseconds(500))
         #expect(sites.urls.isEmpty, "Asked with the app not in use")
         #expect(try screen.draw().count(TestIcon.color) == 0)
@@ -430,13 +439,15 @@ extension MailModelTests {
         phase.value = .active
         // Two rows, of its two subdomains.
         let inbox = try await screen.shot("The icon in both rows") { $0.count(TestIcon.color) > 1_500 }
-        Attachment.record(try #require(inbox.image.pngData()), named: "inbox-nothing-opened.png")
-        try await wait("the other company's answer") { sites.requests.count >= 3 }
+        Attachment.record(
+            try #require(inbox.image.pngData()), named: "inbox-nothing-opened\(isNamedByPage ? "-named-by-page" : "").png")
+        let asked = [
+            "https://example.com/", "https://example.com/apple-touch-icon.png", "https://example.com/favicon.ico",
+        ] + (isNamedByPage ? ["https://fernway.example/"] : []) + ["https://fernway.example/apple-touch-icon.png"]
+            + (isNamedByPage ? ["https://fernway.example/favicon.ico", "https://fernway.example/files/a.png"] : [])
+        try await wait("the other company's answer") { sites.requests.count >= asked.count }
         try await Task.sleep(for: .milliseconds(300))
-        #expect(sites.urls.sorted() == [
-            "https://example.com/apple-touch-icon.png", "https://example.com/favicon.ico",
-            "https://fernway.example/apple-touch-icon.png",
-        ])
+        #expect(sites.urls.sorted() == asked)
         #expect(try await mail.store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM openedDomain") } == 0)
         try await mail.eraseAll()
     }

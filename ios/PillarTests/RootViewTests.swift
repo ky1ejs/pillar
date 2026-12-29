@@ -1,4 +1,5 @@
 import Foundation
+import MailFeature
 import PillarAuth
 import PillarService
 import PillarStore

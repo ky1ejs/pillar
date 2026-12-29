@@ -88,9 +88,6 @@ unset GITHUB_ACTIONS
 # The UI tests on two clones, which is not the script's default: the script then also shuts the simulator down for
 # them and looks for clones to delete as it ends, beside sampling the host while they run, as every run does.
 export PILLAR_UI_TEST_WORKERS=2
-# The unit tests one at a time on the simulator itself, which is not the script's default either: the checks below of
-# the boot's place and the unit tests' lines are of that run. Two at once, on a clone, has its own checks, which set it.
-export PILLAR_UNIT_TEST_WIDTH=1
 
 # No simulator named "Pillar Tests" yet, and one iOS 27.0 runtime, so test-ios makes a simulator and must delete it.
 cat >"$fake/xcrun" <<'EOF'
@@ -138,8 +135,6 @@ cat >"$fake/xcodebuild" <<'EOF'
 #!/usr/bin/env bash
 echo "xcodebuild $1" >>"$CALLS"
 printf '%s\n' "$*" >>"$FAKE/xcodebuild.args"
-# The cap on Swift Testing's parallelization the test host gets (PILLAR_UNIT_TEST_WIDTH, decision 0162).
-echo "$1 width=${TEST_RUNNER_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-none}" >>"$FAKE/xcodebuild.env"
 # What Xcode writes at the end of a build that used its compilation cache.
 [[ "$*" != *COMPILATION_CACHE_ENABLE_CACHING=YES* ]] || echo "note: 48 hits / 49 cacheable tasks (98%)"
 [[ "$*" != *-skip-testing:PillarUITests* ]] || echo "xcodebuild unit tests" >>"$CALLS"
@@ -249,23 +244,6 @@ case "$(cat "$FAKE/mode")" in
     echo '➜ Test notOnASimulator() skipped: "needs a device"'
     echo "✔ Test run with 1 test in 1 suite passed after 0.001 seconds."
     exit 0 ;;
-  unit-clone | unit-clone-hang)
-    # The unit tests on a clone (decision 0162): a suite's start line and a line for each test or case as it ends,
-    # with no line when a test starts. unit-clone-hang gives one result and then runs until stopped.
-    [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
-    clone="Clone 1 of Pillar Tests - Pillar (4321)"
-    echo "Testing started"
-    echo "Test suite 'MailTests' started on '$clone'"
-    echo "Test case 'MailTests/sortsByDate()' passed on '$clone' (0.250 seconds)"
-    for _ in $(seq 100); do grep -qF 'unit test passed: MailTests/sortsByDate()' "$OUT" && break; sleep 0.1; done
-    ! grep -qF 'unit test passed: MailTests/sortsByDate()' "$OUT" || echo "xcodebuild saw the first unit test logged" >>"$CALLS"
-    if [ "$(cat "$FAKE/mode")" = unit-clone ]; then
-      echo "Test suite 'WebTests' started on '$clone'"
-      echo "Test case 'WebTests/fits(viewport:)' passed on '$clone' (1.500 seconds)"
-      echo "Test case 'WebTests/fits(viewport:)' passed on '$clone' (2.000 seconds)"
-      echo "** TEST EXECUTE SUCCEEDED **"
-      exit 0
-    fi ;;
   unit-missed)
     # A test whose end line never comes, while others go on finishing for 4 s.
     [[ "$*" == *-skip-testing:PillarUITests* ]] || exit 0
@@ -1056,71 +1034,6 @@ grep -qF 'test-ios: warnings check: no whole result bundle at ios/build/TestResu
   || fail "the warnings check didn't say it skipped the cut-short bundle: $(cat "$tmp/out")"
 grep '^check-ios-warnings ' "$CALLS" | grep -qF -- '--results' && fail "the warnings check was given a cut-short result bundle: $(grep '^check-ios-warnings ' "$CALLS")"
 pass "a unit test past its allowance stops the unit tests and the background Release build, and fails the run naming it in its last line, with no check of the cut-short result bundle"
-
-# --- the unit tests two at a time, on a clone (PILLAR_UNIT_TEST_WIDTH, decision 0162) ------------------------------
-
-# With --no-ui the simulator isn't booted at all: xcodebuild boots its clone, with parallel testing on and one worker,
-# and the test host gets the cap; the launch check boots the simulator after. Each result on the clone is logged as it
-# comes, and the run looks for clones it left. Any other xcodebuild gets no cap.
-PILLAR_UNIT_TEST_WIDTH=2 TEST_IOS_MODE=--no-ui start unit-clone
-status=0 && wait "$pid" || status=$?
-[ "$status" = 0 ] || fail "a --no-ui run on a clone exited $status: $(cat "$tmp/out")"
-grep -qxF 'simctl bootstatus' "$CALLS" && fail "a --no-ui run with its unit tests on a clone booted the simulator: $(cat "$CALLS")"
-grep -q '^simctl privacy' "$CALLS" && fail "a --no-ui run with its unit tests on a clone granted the paste permission: $(cat "$CALLS")"
-grep -F -- '-skip-testing:PillarUITests' "$FAKE/xcodebuild.args" | grep -qF -- '-parallel-testing-enabled YES -parallel-testing-worker-count 1' \
-  || fail "the unit tests on a clone didn't get parallel testing with one worker: $(cat "$FAKE/xcodebuild.args")"
-[ "$(grep -c 'width=2$' "$FAKE/xcodebuild.env")" = 1 ] && grep -qxF 'test-without-building width=2' "$FAKE/xcodebuild.env" \
-  || fail "only the unit tests' xcodebuild should get the cap of 2: $(cat "$FAKE/xcodebuild.env")"
-grep -qxF 'xcodebuild saw the first unit test logged' "$CALLS" \
-  || fail "a unit test's line on a clone wasn't logged while xcodebuild ran: $(cat "$tmp/out")"
-got=$(unit_lines || true)
-want="test-ios: unit test passed: MailTests/sortsByDate() in 0.250 s (1 finished)
-test-ios: unit test passed: WebTests/fits(viewport:) in 1.500 s (2 finished)
-test-ios: unit test passed: WebTests/fits(viewport:) in 2.000 s (3 finished)"
-[ "$got" = "$want" ] || fail "the unit test lines on a clone were:
-$got
-not:
-$want"
-for want in "unit tests: 2 at once, on a clone of \"Pillar Tests\"" "unit tests: the first test started " \
-    "slowest unit test: unit WebTests/fits(viewport:) 2.000 s" "phase: launch check ended after "; do
-  grep -qF "test-ios: $want" "$tmp/out" || fail "a --no-ui run on a clone didn't log \"$want\": $(cat "$tmp/out")"
-done
-grep -qF 'phase: simulator boot' "$tmp/out" && fail "a --no-ui run on a clone had a boot phase: $(cat "$tmp/out")"
-grep -qxF 'check-ios-launch SIM-UDID' "$CALLS" || fail "a --no-ui run on a clone didn't launch the Release build"
-[ "$(grep -c '^simctl --set testing list' "$CALLS")" -ge 1 ] || fail "a run on a clone didn't look for clones it left"
-pass "with the unit tests two at a time, a --no-ui run boots no simulator, runs them on one clone with the cap, and logs each result"
-
-# With the UI tests too, the simulator boots after the unit tests, for the UI tests, and gets its paste permission.
-PILLAR_UNIT_TEST_WIDTH=2 PILLAR_UI_TEST_WORKERS=1 start pass
-status=0 && wait "$pid" || status=$?
-[ "$status" = 0 ] || fail "a whole run on a clone exited $status: $(cat "$tmp/out")"
-order=$(grep -E '^(xcodebuild (build-for-testing|unit tests|UI tests)|simctl bootstatus|simctl privacy.*)$' "$CALLS" | paste -sd, -)
-[ "$order" = "xcodebuild build-for-testing,xcodebuild unit tests,simctl bootstatus,simctl privacy SIM-UDID grant pasteboard dev.kylejs.pillar,xcodebuild UI tests" ] \
-  || fail "a whole run with its unit tests on a clone ran in this order: $order"
-grep -F -- '-only-testing:PillarUITests' "$FAKE/xcodebuild.args" | grep -qF -- '-parallel-testing-enabled NO' \
-  || fail "the UI tests on one simulator got parallel testing: $(cat "$FAKE/xcodebuild.args")"
-pass "with the unit tests on a clone, a whole run boots the simulator after them, for the UI tests"
-
-# A clone that gives no result for the allowance stops the unit tests, naming the last result.
-PILLAR_UNIT_TEST_WIDTH=2 PILLAR_UNIT_TEST_ALLOWANCE=2 TEST_IOS_MODE=--no-ui start unit-clone-hang
-for _ in $(seq 150); do alive "$pid" || break; sleep 0.1; done
-if alive "$pid"; then
-  kill -KILL "$pid" 2>/dev/null || true
-  fail "a clone silent past the allowance of 2 s didn't end the run within 15 seconds: $(cat "$tmp/out")"
-fi
-status=0 && wait "$pid" || status=$?
-[ "$status" = 1 ] || fail "a run whose clone went silent past the allowance exited $status, not 1: $(cat "$tmp/out")"
-grep -qF 'test-ios: the unit tests were stopped: a unit test after MailTests/sortsByDate() ran over its allowance of 2 s' "$tmp/out" \
-  || fail "the stop on a clone didn't name the last result: $(cat "$tmp/out")"
-pass "on a clone, no result for the allowance stops the unit tests, naming the last result"
-
-# The width is a whole number from 1 up.
-for bad in 0 two 1x; do
-  status=0 && PILLAR_UNIT_TEST_WIDTH=$bad "$repo/scripts/test-ios" --no-ui >"$tmp/out" 2>&1 || status=$?
-  [ "$status" = 1 ] && grep -qF 'PILLAR_UNIT_TEST_WIDTH must be a whole number from 1 up' "$tmp/out" \
-    || fail "PILLAR_UNIT_TEST_WIDTH=\"$bad\" exited $status: $(cat "$tmp/out")"
-done
-pass "PILLAR_UNIT_TEST_WIDTH must be a whole number from 1 up"
 
 # The same with an app the simulator runs apart from xcodebuild, and an xcodebuild that ignores SIGTERM while the app
 # runs, as on run 1, where the stop took 618 s: the app is sampled, then ended, and xcodebuild and its child are killed

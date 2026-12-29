@@ -97,9 +97,14 @@ struct PublicSuffixList: Sendable {
         return suffixes.contains(top) || wildcards.contains(top)
     }
 
+    /// The most bytes of a host name in DNS.
+    private static let nameLimit = 253
+
     /// `name` in lower case, with each label in another script in its ASCII form, such as `xn--p1ai`. Nil if it isn't a
-    /// host name.
+    /// host name, or is too long to be one. The length comes first, since a site can name a host of any length, and
+    /// `registered(_:)` takes time by the square of its labels.
     static func ascii(_ name: String) -> String? {
+        guard name.utf8.count <= nameLimit else { return nil }
         var ascii = name.lowercased()
         if !ascii.utf8.allSatisfy({ $0 < 0x80 }) {
             var url = URLComponents()
