@@ -275,7 +275,9 @@ fails mail-build-fail 1 'error: it does not compile' --mail-web
 PILLAR_MAC_MAIL_TESTS_LIMIT=1 fails mail-hang 1 "PillarMacMailTests hadn't finished after 1 s" --mail-web
 pass "with --mail-web, a failed mail test or build, no mail test run, no bundle, or mail tests that hang past their own limit fail the run"
 
-fails launch-dies 1 "didn't stay running for 1 seconds; its status was 134"
+# The real wait: the loop ends as soon as the app has exited, so it costs nothing, but a busy Mac that hasn't run
+# the stand-in to its exit within a second or two must not pass it for a running app.
+PILLAR_LAUNCH_WAIT=8 fails launch-dies 1 "didn't stay running for 8 seconds; its status was 134"
 grep -qF 'Library not loaded' "$tmp/out" || fail "what the app wrote wasn't shown: $(cat "$tmp/out")"
 fails no-framework 1 "@rpath/GRDB.framework/Versions/A/GRDB, which the app doesn't embed"
 pass "a Release app that quits, or that doesn't embed a framework it loads, fails the run"
