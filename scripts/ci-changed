@@ -64,8 +64,9 @@ targets_for() {
     # The iPhone app, its scripts, and the rest of ios/, such as the signing lanes and the dead code check's config.
     # apple-project doesn't use this mapping: it reads every workflow and files anywhere in the repo, so it runs on
     # every change. scripts/ci-modules is read only by scripts/test-modules --affected, which only scripts/test-ios
-    # passes (decision 0165).
-    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/ci-modules)
+    # passes (decision 0165). scripts/studio-queue can send test-ios, and only test-ios, to GitHub's runner (decision
+    # 0142).
+    ios/* | scripts/test-ios | scripts/check-ios-launch | scripts/ci-modules | scripts/studio-queue)
       echo "ios" ;;
     # Scripts that neither target's tests run: scripts/test-scripts runs these (CI's test-scripts job, which
     # starts on every change), the TestFlight upload is its own workflow, and the repo checks are their own jobs.
@@ -77,7 +78,7 @@ targets_for() {
     # whether a push to main runs ci.yml's ui-tests job (decision 0144), and its own test checks it.
     # scripts/testflight-decide only decides whether a run of the TestFlight workflow releases (decision 0146): no
     # target's tests run it.
-    scripts/ci-tested | scripts/test-ci-tested | scripts/ci-ui-tests | scripts/test-ci-ui-tests | scripts/test-ci-targets | scripts/testflight-decide | scripts/test-testflight-decide | scripts/test-scripts | scripts/test-ci-changed | scripts/test-label-pr | scripts/test-testflight | scripts/test-test-ios | scripts/test-test-mac | scripts/test-test-modules | scripts/test-ci-modules | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/check-readme-screenshots | scripts/test-check-readme-screenshots | scripts/readme-screenshots | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
+    scripts/ci-tested | scripts/test-ci-tested | scripts/ci-ui-tests | scripts/test-ci-ui-tests | scripts/test-ci-targets | scripts/testflight-decide | scripts/test-testflight-decide | scripts/test-studio-queue | scripts/test-scripts | scripts/test-ci-changed | scripts/test-label-pr | scripts/test-testflight | scripts/test-test-ios | scripts/test-test-mac | scripts/test-test-modules | scripts/test-ci-modules | scripts/test-ios.test.cjs | scripts/test-check-ios-launch | scripts/test-check-ios-warnings | scripts/test-check-lfs | scripts/check-readme-screenshots | scripts/test-check-readme-screenshots | scripts/readme-screenshots | scripts/testflight | scripts/engineering/check-actions-pinned.sh | scripts/engineering/check-apple-project.sh | scripts/engineering/check-lfs.sh | Gemfile | Gemfile.lock)
       echo "" ;;
     # Every other script: unknown, so every target.
     scripts/*)
