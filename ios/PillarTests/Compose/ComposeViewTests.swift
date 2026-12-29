@@ -1,3 +1,4 @@
+import ComposeFeature
 import Foundation
 import PillarStore
 import PillarSync
@@ -136,9 +137,7 @@ private final class ComposeScreen {
     /// make, and the late focus in To would then close the rows the tap opened.
     /// It takes the key window's turn (`KeyWindowTurn`), which `close()` gives back.
     static func newMail() async throws -> ComposeScreen {
-        let model = ComposeModel(
-            store: try ComposeFixture.store(), sender: FakeMailSender(), drafts: .temporary(),
-            cache: FakeAttachmentCache())
+        let model = ComposeOpener.newMail(on: try ComposeFixture.store())
         await KeyWindowTurn.take()
         let screen: ComposeScreen
         do { screen = try ComposeScreen(model: model) } catch { KeyWindowTurn.give(); throw error }
@@ -218,7 +217,15 @@ private final class ComposeScreen {
     func focus(_ id: String) async throws {
         let field = try #require(elements(id).first as? UIView, "No field \(id)")
         try #require(field.becomeFirstResponder(), "\(id) didn't take the cursor")
-        try await until("the cursor is in \(id)") { cursor == id && model.focused == Self.field(id) }
+        try await until("the sheet's model hears that the cursor is in \(id)") {
+            cursor == id && reportedField == Self.field(id)
+        }
+    }
+
+    /// `ComposeModel.focused`, by reflection, since it is internal to its module and nothing public says it for every
+    /// field. Nil if the property is renamed, so `focus(_:)` then fails.
+    private var reportedField: ComposeModel.Field? {
+        Mirror(reflecting: model).descendant("_focused") as? ComposeModel.Field
     }
 
     private static func field(_ id: String) -> ComposeModel.Field? {

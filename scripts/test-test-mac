@@ -96,7 +96,7 @@ echo "◇ Test aMailTest() started."
 case "$MODE" in
   mail-fail) echo "✘ Test aMailTest() failed"; echo "✘ Test run with 1 test in 1 suite failed after 1 seconds."; exit 1 ;;
   mail-none) echo "✔ Test run with 0 tests in 0 suites passed after 0.001 seconds."; exit 0 ;;
-  mail-hang) trap '' TERM; while :; do sleep 0.2; done ;;
+  mail-hang) trap '' TERM; echo trap >>"$TRAPS"; while :; do sleep 0.2; done ;;
   mail-wait) exec sleep 60 ;;
   mail-warn)
     echo "Thread Performance Checker: Thread running at User-initiated quality-of-service class waiting on a thread without a QoS class specified (base priority 0). Investigate ways to avoid priority inversions" ;;
@@ -117,7 +117,7 @@ if [ -n "${XCTestBundlePath:-}" ]; then
     tests-fail) echo "✘ Test aTest() failed"; echo "✘ Test run with 1 test in 1 suite failed after 1 seconds."; exit 1 ;;
     tests-none) echo "✔ Test run with 0 tests in 0 suites passed after 0.001 seconds."; exit 0 ;;
     tests-quit) exit 0 ;;
-    tests-hang) trap '' TERM; while :; do sleep 0.2; done ;;
+    tests-hang) trap '' TERM; echo trap >>"$TRAPS"; while :; do sleep 0.2; done ;;
     tests-wait) exec sleep 60 ;;
     tests-warn)
       echo "Thread Performance Checker: Thread running at User-initiated quality-of-service class waiting on a thread without a QoS class specified (base priority 0). Investigate ways to avoid priority inversions" ;;
@@ -130,7 +130,7 @@ echo "launch" >>"$CALLS"
 echo "$$" >>"$PIDS"
 case "$MODE" in
   launch-dies) echo "Library not loaded" >&2; exit 134 ;;
-  launch-stubborn) trap '' TERM; while :; do sleep 0.2; done ;;
+  launch-stubborn) trap '' TERM; echo trap >>"$TRAPS"; while :; do sleep 0.2; done ;;
 esac
 exec sleep 60
 EOF
@@ -151,7 +151,7 @@ done
 chmod +x "$tmp/app" "$tmp/bin"/* "$tmp/Xcode/usr/bin/xctest" "$repo/scripts/generate-ios-project" "$repo/scripts/test-modules"
 
 signed='{"com.apple.security.app-sandbox":true,"com.apple.security.get-task-allow":true,"com.apple.security.network.client":true}'
-export PATH="$tmp/bin:$PATH" REPO="$repo" CALLS="$tmp/calls" PIDS="$tmp/pids" FAKE_APP="$tmp/app" ENTITLEMENTS="$signed"
+export PATH="$tmp/bin:$PATH" REPO="$repo" CALLS="$tmp/calls" PIDS="$tmp/pids" TRAPS="$tmp/traps" FAKE_APP="$tmp/app" ENTITLEMENTS="$signed"
 export PILLAR_LAUNCH_WAIT=1 PILLAR_MAC_TESTS_LIMIT=20 PILLAR_MAC_MAIL_TESTS_LIMIT=20
 unset CI_COMPILATION_CACHE GITHUB_ACTIONS
 
@@ -178,6 +178,7 @@ run() {
   shift
   : >"$CALLS"
   : >"$PIDS"
+  : >"$TRAPS"
   status=0
   "$repo/scripts/test-mac" "$@" >"$tmp/out" 2>&1 || status=$?
   none_left
@@ -191,7 +192,22 @@ fails() {
   ! grep -qx 'test-mac: passed' "$tmp/out" || fail "$1: it said it passed"
 }
 steps() { sed -E -e 's/^xcodebuild build-for-testing .*-scheme PillarMac-MailWeb .*/mail-build/' \
-  -e 's/^xcodebuild ([a-z-]+) .*/\1/' "$CALLS" | tr '\n' ' '; }
+  -e 's/^xcodebuild ([a-z-]+) .*/\1/' -e '/^launch$/d' "$CALLS" | tr '\n' ' '
+  ! grep -q 'launched the Release app' "$tmp/out" || printf 'launch '; }
+# stubborn VAR DEFAULT MODE STATUS TEXT [ARG...]: VAR at 1 s, then at 10 s if a slow stand-in was killed before its trap.
+stubborn() {
+  local limit
+  for limit in 1 10; do
+    export "$1=$limit"
+    run "$3" "${@:6}"
+    [ "$status" = "$4" ] || fail "$3: exited $status, not $4: $(cat "$tmp/out")"
+    grep -qF -- "${5/LIMIT/$limit}" "$tmp/out" || fail "$3: it didn't say \"${5/LIMIT/$limit}\": $(cat "$tmp/out")"
+    [ ! -s "$TRAPS" ] || break
+  done
+  export "$1=$2"
+  [ -s "$TRAPS" ] || fail "$3: it never ignored a signal, so the force-stop wasn't tested"
+}
+trapless() { case $MODE in tests-hang|mail-hang|launch-stubborn) [ ! -s "$TRAPS" ] ;; *) false ;; esac; }
 
 # --- a run that passes ---------------------------------------------------------------------------------------------
 
@@ -262,7 +278,7 @@ fails tests-quit 1 "doesn't say any test ran"
 fails tests-none 1 "doesn't say any test ran"
 pass "an app that exits 0 without running a test fails the run"
 
-PILLAR_MAC_TESTS_LIMIT=1 fails tests-hang 1 "hadn't finished after 1 s"
+stubborn PILLAR_MAC_TESTS_LIMIT 20 tests-hang 1 "hadn't finished after LIMIT s"
 pass "tests that hang are stopped after the limit, though they ignore the first signal, and fail the run"
 
 fails mail-fail 1 '✘ Test aMailTest() failed' --mail-web
@@ -272,27 +288,28 @@ fails no-mail-bundle 1 "the build made no PillarMacMailTests.xctest" --mail-web
 ! grep -qx mail "$CALLS" || fail "xctest ran with no mail test bundle"
 fails mail-build-fail 1 'error: it does not compile' --mail-web
 [ "$(steps)" = "generate modules build-for-testing tests mail-build " ] || fail "a failed mail build didn't stop the run: $(steps)"
-PILLAR_MAC_MAIL_TESTS_LIMIT=1 fails mail-hang 1 "PillarMacMailTests hadn't finished after 1 s" --mail-web
+stubborn PILLAR_MAC_MAIL_TESTS_LIMIT 20 mail-hang 1 "PillarMacMailTests hadn't finished after LIMIT s" --mail-web
 pass "with --mail-web, a failed mail test or build, no mail test run, no bundle, or mail tests that hang past their own limit fail the run"
 
-fails launch-dies 1 "didn't stay running for 1 seconds; its status was 134"
+# The real wait: the loop ends as soon as the app has exited, so it costs nothing, but a busy Mac that hasn't run
+# the stand-in to its exit within a second or two must not pass it for a running app.
+PILLAR_LAUNCH_WAIT=8 fails launch-dies 1 "didn't stay running for 8 seconds; its status was 134"
 grep -qF 'Library not loaded' "$tmp/out" || fail "what the app wrote wasn't shown: $(cat "$tmp/out")"
 fails no-framework 1 "@rpath/GRDB.framework/Versions/A/GRDB, which the app doesn't embed"
 pass "a Release app that quits, or that doesn't embed a framework it loads, fails the run"
-run launch-stubborn
-[ "$status" = 0 ] || fail "an app that ignores the first signal exited $status: $(cat "$tmp/out")"
+stubborn PILLAR_LAUNCH_WAIT 1 launch-stubborn 0 "launched the Release app"
 pass "a Release app that ignores the first signal is stopped all the same"
 
 for entitlements in '{}' '{"com.apple.security.network.client":true}' "${signed/%\}/,\"com.apple.security.network.server\":true\}}" \
   "${signed/app-sandbox\":true/app-sandbox\":false}"; do
   ENTITLEMENTS=$entitlements fails pass 1 "entitlements other than the sandbox and outgoing network"
-  ! grep -qx launch "$CALLS" || fail "an app signed with $entitlements was launched"
+  ! grep -q 'launched the Release app' "$tmp/out" || fail "an app signed with $entitlements was launched"
 done
 pass "an app signed without the sandbox or with another entitlement fails the run"
 fails shipped-id-Debug 1 "the app's bundle ID isn't dev.kylejs.pillar.test-mac"
 ! grep -qx tests "$CALLS" || fail "a test build under the shipped bundle ID was launched"
 fails shipped-id-Release 1 "the app's bundle ID isn't dev.kylejs.pillar.test-mac"
-! grep -qx launch "$CALLS" || fail "a Release build under the shipped bundle ID was launched"
+! grep -q 'launched the Release app' "$tmp/out" || fail "a Release build under the shipped bundle ID was launched"
 pass "an app built under the shipped bundle ID isn't launched, and fails the run"
 
 # --- warnings ------------------------------------------------------------------------------------------------------
@@ -328,9 +345,10 @@ interrupted() {
   export MODE=$1
   : >"$CALLS"
   : >"$PIDS"
+  : >"$TRAPS"
   PILLAR_LAUNCH_WAIT=60 perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$repo/scripts/test-mac" "${@:5}" >"$tmp/out" 2>&1 &
   local pid=$! last=$4
-  for _ in $(seq 200); do ! grep -qx "$last" <(steps | tr ' ' '\n') || [ ! -s "$PIDS" ] || break; sleep 0.1; done
+  for _ in $(seq 200); do ! grep -qx "$last" <(steps | tr ' ' '\n') || [ ! -s "$PIDS" ] || trapless || break; sleep 0.1; done
   sleep 0.3
   kill "-$2" "$pid"
   status=0

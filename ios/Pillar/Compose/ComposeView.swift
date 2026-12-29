@@ -1,3 +1,4 @@
+import ComposeFeature
 import PhotosUI
 import PillarStore
 import PillarUI
