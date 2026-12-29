@@ -12,6 +12,15 @@ extension DomainIcons {
         let read = try #require(mirror.descendant("inboxRead")) as? Task<Void, Never>
         return Array(walks.values) + Array(lookups.values) + (read.map { [$0] } ?? [])
     }
+
+    final class Joins { var count = 0 }
+
+    /// Counts the lookups that wait for a request another made, from now on.
+    func countJoins() -> Joins {
+        let joins = Joins()
+        onJoin = { joins.count += 1 }
+        return joins
+    }
 }
 
 /// Waits until `lookups` have ended, as `wait` does. A test that awaited them itself would hang, and not fail, where one

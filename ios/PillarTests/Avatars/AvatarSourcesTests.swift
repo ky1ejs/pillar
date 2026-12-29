@@ -151,6 +151,8 @@ final class AvatarSourcesTests {
         #expect((37...40).contains(circle.width) && (37...40).contains(circle.height), "\(circle)")
         #expect((1_050...1_260).contains(count), "\(count) pixels aren't a full circle's")
 
+        // A second read here would take the answer meant for the one after the drop.
+        #expect(contacts.reads == 1, "The avatar looked its photo up twice")
         photos.drop()
         try await contacts.waitForReads(2)
         contacts.answer(try Self.picture)
@@ -281,8 +283,8 @@ final class AvatarSourcesTests {
     // MARK: Many at once
 
     /// The inbox's lookups run three at a time, so several companies' pictures can land in one frame. SwiftUI starts a view's
-    /// `.task(id:)` again for only one change of the id in a frame, so an avatar that relied on that kept its initials though
-    /// its icon was on the phone.
+    /// `.task(id:)` again for only the first few changes of the id in a frame, so an avatar that relied on that kept its
+    /// initials though its icon was on the phone.
     @Test func everyAvatarShowsAPictureThatLandsWithOthers() async throws {
         let store = try MailStore.inMemory()
         try store.replaceSendAs([SendAsAddress(address: "sam@own.example", isPrimary: true, isDefault: true)])
@@ -306,6 +308,95 @@ final class AvatarSourcesTests {
         try await wait("the lookups") { sites.requests.count == senders.count && Self.isIdle(icons) }
         // An icon covers most of its circle's 1,257 square points.
         _ = try await screen.shot("Every sender's icon") { $0.count(Self.icon) > senders.count * 1_100 }
+
+        // Sign-out, with all of them on screen.
+        try store.eraseAll()
+        try await icons.removeAll()
+        _ = try await screen.shot("No icon after the sign-out") { $0.count(Self.icon) == 0 }
+    }
+
+    /// Contacts changes again while the photos are still looked up, more than once in a frame. SwiftUI starts a view's
+    /// `.task(id:)` again for only the first few changes of the id in a frame (three, on iOS 27.0), whatever changes it, so an
+    /// avatar that relied on that lost its photo: after four changes of Contacts, or after two in a frame in which its row had shown another sender.
+    /// Each round ends with a photo for every avatar, or with none.
+    @Test(arguments: [(senders: 0, contacts: 2), (senders: 0, contacts: 4), (senders: 2, contacts: 2)])
+    func everyAvatarFollowsContactsThatChangeSeveralTimesInAFrame(changes: (senders: Int, contacts: Int)) async throws {
+        let contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts), grid = Grid()
+        let screen = try Screen(GridOfAvatars(grid: grid).environment(\.contactPhotos, photos), colors: ["photo": Self.green])
+        defer { screen.close() }
+        defer { contacts.answer(nil) }
+        try await contacts.waitForReads(Grid.count)
+        let picture = try Self.picture
+        // Long enough for SwiftUI to take the change and the lookups to start, and well within a frame.
+        func turn() async { for _ in 0..<30 { await Task.yield() } }
+
+        // A round's changes can fall into two frames and lose nothing, so there are ten.
+        for round in 0..<10 {
+            for change in 0..<changes.senders {
+                grid.host = change.isMultiple(of: 2) ? "example.net" : "example.com"
+                await turn()
+            }
+            for _ in 0..<changes.contacts {
+                photos.drop()
+                await turn()
+            }
+            let hasPhoto = round.isMultiple(of: 2)
+            _ = try await screen.shot("Round \(round), \(hasPhoto ? "every" : "no") photo") {
+                contacts.answer(hasPhoto ? picture : nil)
+                let photo = $0.count(Self.green)
+                return hasPhoto ? photo > Grid.count * 1_100 : photo == 0
+            }
+        }
+    }
+
+    /// Avatars draw a picture from memory that goes before their first look, as Contacts changes or Kyle signs out. Each has
+    /// one source, since a picture landing from the other would draw it again.
+    @Test(arguments: [true, false]) func aPictureThatGoesBeforeTheFirstLookDoesNotStay(isPhoto: Bool) async throws {
+        let icons = try await iconsOnDisk(), contacts = HeldContacts(), photos = ContactPhotos(contacts: contacts)
+        let color = isPhoto ? Self.green : Self.icon, picture = try Self.picture
+        let avatars = GridOfAvatars(grid: Grid())
+            .environment(\.contactPhotos, isPhoto ? photos : nil).environment(\.domainIcons, isPhoto ? nil : icons)
+        let before = try Screen(avatars)
+        _ = try await before.shot("Every picture") { contacts.answer(picture); return $0.count(color) > Grid.count * 1_100 }
+        before.close()
+        // Holds the main thread until the files are gone, so that the rest of the sign-out comes before the looks.
+        let signOut = isPhoto ? nil : Task { try await icons.removeAll() }
+        await Task.yield()
+        for _ in 0..<5_000 where !isPhoto && FileManager.default.fileExists(atPath: folder.path) { usleep(1_000) }
+        let screen = try Screen(avatars, colors: ["picture": color])
+        defer { screen.close() }
+        #expect(try screen.draw().count(color) > Grid.count * 1_100, "Not drawn from memory")
+        if isPhoto { photos.drop() }
+        try await signOut?.value
+        _ = try await screen.shot("No picture") { contacts.answer(nil); return $0.count(color) == 0 }
+    }
+
+    /// 300 avatars come and go, 15 at a time, while neither Contacts nor a company's picture changes. Only those on screen
+    /// wait to be told of the next change, and once the screen has gone, none does.
+    @Test func anAvatarThatGoesNoLongerWaitsForChanges() async throws {
+        let icons = try await iconsOnDisk()
+        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed)), grid = Grid()
+        /// How many wait for `icons`, and for `photos`.
+        func waiting() throws -> [Int] {
+            try [Mirror(reflecting: icons), Mirror(reflecting: photos)].map { source in
+                let changes = try #require(source.descendant("changes"))
+                let avatars = Mirror(reflecting: changes).descendant("avatars") as? [UUID: AsyncStream<Void>.Continuation]
+                return try #require(avatars).count
+            }
+        }
+        #expect(try waiting() == [0, 0])
+        let screen = try Screen(
+            GridOfAvatars(grid: grid).environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+        defer { screen.close() }
+        for round in 0..<20 {
+            grid.first = round * Grid.count
+            _ = try screen.draw()
+            try await wait("round \(round)'s avatars alone", seen: { "Waiting: \((try? waiting()) ?? [])" }) {
+                (try? waiting()) == [Grid.count, Grid.count]
+            }
+        }
+        screen.close()
+        try await wait("every avatar to go", seen: { "Waiting: \((try? waiting()) ?? [])" }) { (try? waiting()) == [0, 0] }
     }
 
     private static func isIdle(_ icons: DomainIcons) -> Bool {
@@ -331,7 +422,8 @@ final class AvatarSourcesTests {
         defer { contacts.answer(nil) }
         try await contacts.waitForReads(1)
 
-        /// Check every frame for half a second, and then until the expected picture comes or the time limit ends the test.
+        /// Check every frame for half a second, and then until the expected picture comes or the time limit ends the test. The
+        /// first frame with a wrong picture ends it too: a picture that stays would fail every later frame, each in CI's log.
         func watch(_ sender: EmailAddress, _ verdict: DMARCVerdict, ends: Color, never: [Color], _ when: String,
                    afterFirstFrame: (() async throws -> Void)? = nil) async throws {
             row.thread = thread(from: sender, verdict)
@@ -339,7 +431,7 @@ final class AvatarSourcesTests {
             var last = try screen.draw()
             var afterFirstFrame = afterFirstFrame
             while true {
-                for color in never { #expect(last.count(color) == 0, "\(when): \(screen.seen(last))") }
+                for color in never { try #require(last.count(color) == 0, "\(when): \(screen.seen(last))") }
                 if let action = afterFirstFrame {
                     afterFirstFrame = nil
                     try await action()
@@ -601,6 +693,26 @@ private struct ReusedRow: View {
     let shown: Shown
 
     var body: some View { InboxRow(thread: shown.thread).padding(40) }
+}
+
+/// Which senders `GridOfAvatars` shows. A new `first` brings new avatars, a new `host` other senders to the same ones.
+@Observable @MainActor
+private final class Grid {
+    static let count = 15
+    var first = 0
+    var host = "example.com"
+}
+
+private struct GridOfAvatars: View {
+    let grid: Grid
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(44)), count: 5)) {
+            ForEach(grid.first..<grid.first + Grid.count, id: \.self) {
+                AvatarView(sender: EmailAddress(address: "person\($0)@\(grid.host)"), verdict: .pass)
+            }
+        }
+    }
 }
 
 /// A view in a window of the app's.
