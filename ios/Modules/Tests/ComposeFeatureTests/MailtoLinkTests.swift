@@ -1,10 +1,9 @@
 import Foundation
-import MailFeature
 import PillarContacts
 import PillarStore
 import PillarSync
 import Testing
-@testable import Pillar
+@testable import ComposeFeature
 
 @MainActor
 struct MailtoLinkTests {
@@ -59,10 +58,10 @@ struct MailtoLinkTests {
 
     /// The link's mail isn't kept until it is changed, and Discard Draft on a kept draft opens the link's mail.
     @Test func aLinkReplacesTheKeptDraftOnlyOnDiscard() throws {
-        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        let opener = ComposeOpener(mail: mail)
+        let drafts = DraftStore.temporary()
+        let opener = ComposeOpener(store: try MailStore.inMemory(), drafts: drafts)
         let kept = Draft(id: UUID(), to: "cleo@example.com", body: "Kept")
-        mail.drafts.save(kept)
+        drafts.save(kept)
         let offer = DraftOffer(reply: nil, mailto: try parse("mailto:ada@example.com"))
         #expect(offer.continueDraft(with: opener).id == kept.id)
 
@@ -70,16 +69,15 @@ struct MailtoLinkTests {
         #expect(compose.to == "ada@example.com")
         #expect(compose.kind == nil)
         #expect(!compose.hasContent)
-        #expect(mail.drafts.load() == nil)
+        #expect(drafts.load() == nil)
         compose.body = "Hello"
-        #expect(mail.drafts.load()?.to == "ada@example.com")
+        #expect(drafts.load()?.to == "ada@example.com")
         #expect(compose.canStepAside)
     }
 
     /// A link's recipients open as chips, one per address, in order, an address it holds twice too (PILLAR-208).
     @Test func aLinksRecipientsAreChips() throws {
-        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        let compose = ComposeOpener(mail: mail).compose(try parse(
+        let compose = ComposeOpener(store: try MailStore.inMemory()).compose(try parse(
             "mailto:ada@example.com,bruno@example.com?cc=dev@example.com,dev@example.com&bcc=not-an-address"))
         #expect(compose.list(.to).chips.map(\.text) == ["ada@example.com", "bruno@example.com"])
         #expect(compose.list(.cc).chips.map(\.text) == ["dev@example.com", "dev@example.com"])
@@ -89,28 +87,17 @@ struct MailtoLinkTests {
 
     /// A link's mail suggests recipients from Contacts, as any other mail does.
     @Test func aLinksMailHasContacts() throws {
-        let mail = MailModel(
-            store: try MailStore.inMemory(), syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
-            sender: FakeMailSender(), drafts: .temporary(), contacts: FakeContacts(access: .allowed))
-        #expect(ComposeOpener(mail: mail).compose(try parse("mailto:ada@example.com")).contactsAccess == .allowed)
+        let opener = ComposeOpener(store: try MailStore.inMemory(), contacts: FakeContacts(access: .allowed))
+        #expect(opener.compose(try parse("mailto:ada@example.com")).contactsAccess == .allowed)
     }
 
     @Test func theSameLinkAgainIsANewArrival() throws {
-        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        let opener = ComposeOpener(mail: mail)
+        let opener = ComposeOpener(store: try MailStore.inMemory())
         let link = try parse("mailto:ada@example.com")
         opener.open(link)
         opener.open(link)
         #expect(opener.mailtoArrivals == 2)
         #expect(opener.takePendingMailto() == link)
         #expect(opener.takePendingMailto() == nil)
-    }
-
-    @Test func signOutForgetsAWaitingLink() async throws {
-        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        let opener = ComposeOpener(mail: mail)
-        opener.open(try parse("mailto:ada@example.com"))
-        try await mail.eraseAll()
-        #expect(opener.pendingMailto == nil)
     }
 }

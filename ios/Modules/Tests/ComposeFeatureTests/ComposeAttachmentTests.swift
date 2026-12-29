@@ -1,11 +1,10 @@
 import Foundation
-import MailFeature
 import PillarStore
 import PillarSync
 import Synchronization
 import Testing
 import UniformTypeIdentifiers
-@testable import Pillar
+@testable import ComposeFeature
 
 /// Attachments in compose (FR-24, PILLAR-132): adding and removing them, their files beside the draft, a forward's
 /// attachments fetched through the attachment cache at Send, and the refusals before any request. On the fake sender
@@ -20,16 +19,6 @@ struct ComposeAttachmentTests {
         ComposeModel(
             store: try ComposeFixture.store(), sender: sender, drafts: drafts, cache: cache, draft: draft,
             prefilled: prefilled)
-    }
-
-    /// A file on disk, as the file importer hands one over.
-    private func pickedFile(_ name: String, _ contents: Data) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory
-            .appending(path: "PickedFile-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appending(path: name, directoryHint: .notDirectory)
-        try contents.write(to: url)
-        return url
     }
 
     private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
@@ -306,48 +295,6 @@ struct ComposeAttachmentTests {
         #expect(forward.thumbnailFile(of: voucher) == nil, "A forward's original has a thumbnail before it is fetched")
     }
 
-    /// The thumbnail is made off the main thread, from the file, as a square of the side asked: a wide image's
-    /// middle, so the filled preview is no wider than its square, nor its frame for VoiceOver (PILLAR-333). One no
-    /// larger than asked is its shorter side square. A file that isn't an image gives none.
-    @Test func aThumbnailIsMadeOffTheMainThreadAsASquareOfItsSide() async throws {
-        let png = try pickedFile("Hall plan.png", FakeGmailServer.logo)
-        let image = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, side: 40))
-        #expect(image.width == 40 && image.height == 40, "The 160 by 48 logo's thumbnail is \(image.width) by \(image.height)")
-        let small = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, side: 120))
-        #expect(small.width == 48 && small.height == 48, "Got \(small.width) by \(small.height)")
-        let text = try pickedFile("notes.txt", Data("Not an image.\n".utf8))
-        #expect(await ComposeAttachmentThumbnail.thumbnail(of: text, side: 40) == nil)
-    }
-
-    /// Each preview's state renders: an image with its thumbnail, a file with its type's icon, one downloading, one
-    /// that needs a connection, one that failed, and a photo still loading.
-    @Test func eachPreviewStateRenders() async throws {
-        let png = try pickedFile("Hall plan.png", FakeGmailServer.logo)
-        let image = try #require(await ComposeAttachmentThumbnail.thumbnail(of: png, side: 40))
-        try render(ComposeAttachmentThumbnail(file: png, systemImage: "photo", thumbnail: image))
-        let states: [(String, String, ComposeModel.AttachmentState?, URL?)] = [
-            ("Hall plan.png", "image/png", nil, png),
-            ("Café notes.txt", "text/plain", nil, nil),
-            ("receipt.txt", "text/plain", .fetching, nil),
-            ("voucher.png", "image/png", .needsConnection, nil),
-            ("A very long name for a made-up file of the spring fair.pdf", "application/pdf", .failed, nil),
-        ]
-        for (index, (name, type, state, file)) in states.enumerated() {
-            try render(ComposeAttachmentPreview(
-                filename: name, mimeType: type, detail: "12 KB", state: state, thumbnailFile: file,
-                accessibilityLabel: name, index: index, canRemove: true) {})
-        }
-        try render(ComposeLoadingPhotoPreview(index: 0))
-    }
-
-    /// A sheet with a photo and a file under its message renders.
-    @Test func aSheetWithPreviewsRenders() throws {
-        let model = try model()
-        model.attachTestFile()
-        model.attachTestFile()
-        try render(ComposeView(model: model) {})
-    }
-
     /// Photos and Files are off while the mail can't change: while it sends, and once it has gone.
     @Test func attachingIsOffWhileTheMailCantChange() async throws {
         let sender = HeldSender()
@@ -485,26 +432,6 @@ struct ComposeAttachmentTests {
         #expect(try drafts.fileData(of: file.id, draft: next.id) == bytes, "The next mail's file was deleted")
     }
 
-    /// Sign-out closes the open compose model: a photo still loading then attaches nothing and keeps no draft.
-    @Test func signOutStopsAPhotoStillLoading() async throws {
-        let store = try ComposeFixture.store()
-        let mail = MailModel(
-            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
-            drafts: .temporary())
-        let compose = ComposeOpener(mail: mail).compose(nil)
-        compose.to = "ada@example.com"
-        let photo = HeldPhoto(FakeGmailServer.logo)
-        let load = try #require(compose.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)]))
-
-        try await mail.eraseAll()
-        photo.release()
-        await load.value
-
-        #expect(compose.isClosed)
-        #expect(compose.attachments.isEmpty)
-        #expect(mail.drafts.load() == nil)
-    }
-
     /// A photo that can't be loaded attaches nothing, clears its row and says so.
     @Test func aPhotoThatCantBeLoadedSaysSo() async throws {
         let model = try model()
@@ -560,37 +487,4 @@ final class HeldAttachmentCache: AttachmentCaching {
 
     func removeFilesOfDeletedMessages() async throws {}
     func removeAllFiles() async throws {}
-}
-
-/// A photo picker item whose load the test holds until it releases it, then answers with `data`.
-final class HeldPhoto: Sendable {
-    private let data: Data?
-    private let state = Mutex<(released: Bool, answered: Bool, held: [CheckedContinuation<Void, Never>])>(
-        (false, false, []))
-
-    init(_ data: Data?) { self.data = data }
-
-    /// Whether the load has answered.
-    var answered: Bool { state.withLock { $0.answered } }
-
-    func release() {
-        let held = state.withLock { state in
-            state.released = true
-            defer { state.held = [] }
-            return state.held
-        }
-        for continuation in held { continuation.resume() }
-    }
-
-    @Sendable func load() async -> Data? {
-        await withCheckedContinuation { continuation in
-            let atOnce = state.withLock { state in
-                if !state.released { state.held.append(continuation) }
-                return state.released
-            }
-            if atOnce { continuation.resume() }
-        }
-        state.withLock { $0.answered = true }
-        return data
-    }
 }

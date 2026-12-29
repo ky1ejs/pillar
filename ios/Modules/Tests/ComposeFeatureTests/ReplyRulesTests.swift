@@ -2,7 +2,7 @@ import Foundation
 import PillarStore
 import PillarSync
 import Testing
-@testable import Pillar
+@testable import ComposeFeature
 
 /// The rules a Reply, Reply All and Forward open with (`ReplyRules`), one test or more each. Made-up people on
 /// example.com; the account's addresses are `ComposeFixture`'s primary and alias.

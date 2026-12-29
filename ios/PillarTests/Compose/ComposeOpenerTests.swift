@@ -1,3 +1,4 @@
+import ComposeFeature
 import Foundation
 import MailFeature
 import PillarAuth
@@ -49,7 +50,7 @@ struct ComposeOpenerTests {
         var stops = 0
         syncer.onCancel = {
             stops += 1
-            #expect(compose.isClosed, "The sheet was open as the erase began")
+            #expect(!compose.isEditable, "The sheet was open as the erase began")
             #expect(opener.pendingMailto == nil, "The link waited on as the erase began")
             #expect(mail.drafts.load()?.id == compose.id, "The draft went before the sheet closed")
             #expect((try? store.historyID()) != nil, "The store was erased before the sheet closed")
@@ -75,7 +76,7 @@ struct ComposeOpenerTests {
         opener.open(try link())
         await mail.startOver(keepingStore: keepingStore)
         #expect(opener.pendingMailto == nil)
-        #expect(!compose.isClosed)
+        #expect(compose.isEditable)
     }
 
     /// A link that arrives on the sign-in screen waits there, and opens once, filled in, after the sign-in.
@@ -120,5 +121,45 @@ struct ComposeOpenerTests {
         mail = nil
         #expect(heldMail == nil, "The hooks keep the mail")
         #expect(heldOpener == nil, "The hooks keep the opener")
+    }
+
+    /// Sign-out deletes the draft with the rest of the account's mail.
+    @Test func signOutDeletesTheDraft() async throws {
+        let drafts = DraftStore.temporary()
+        let mail = MailModel(
+            store: try ComposeFixture.store(), syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
+            sender: FakeMailSender(), drafts: drafts)
+        ComposeOpener(mail: mail).compose(nil).to = "ada@example.com"
+        #expect(drafts.load() != nil)
+        try await mail.eraseAll()
+        #expect(drafts.load() == nil)
+    }
+
+    /// Sign-out closes the open compose model: a photo still loading then attaches nothing and keeps no draft.
+    @Test func signOutStopsAPhotoStillLoading() async throws {
+        let store = try ComposeFixture.store()
+        let mail = MailModel(
+            store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
+            drafts: .temporary())
+        let compose = ComposeOpener(mail: mail).compose(nil)
+        compose.to = "ada@example.com"
+        let photo = HeldPhoto(FakeGmailServer.logo)
+        let load = try #require(compose.attachPhotos([ComposeModel.PickedPhoto(type: .png, load: photo.load)]))
+
+        try await mail.eraseAll()
+        photo.release()
+        await load.value
+
+        #expect(!compose.isEditable)
+        #expect(compose.attachments.isEmpty)
+        #expect(mail.drafts.load() == nil)
+    }
+
+    @Test func signOutForgetsAWaitingLink() async throws {
+        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
+        let opener = ComposeOpener(mail: mail)
+        opener.open(try link())
+        try await mail.eraseAll()
+        #expect(opener.pendingMailto == nil)
     }
 }
