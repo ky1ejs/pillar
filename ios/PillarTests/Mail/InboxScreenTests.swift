@@ -108,6 +108,11 @@ extension MailModelTests {
         }
         #expect(try mail.store.inboxThreadIDs().contains("t-garden"))
         #expect(auth.state == .starting)
+        // Again, after the push and the body's render: a sync while the restore is out fails at once, as no token can
+        // be had (`AuthModel.accessToken()`), and records its failure (`lastFailureDiagnostic`), so none has run.
+        #expect(mail.lastFailureDiagnostic == nil, "A sync ran before the restore answered")
+        #expect(!screen.shows(InboxView.ID.syncError))
+        #expect(mail.syncNote == nil)
     }
 
     /// FR-25 and FR-26 in the thread: the newsletter renders in a web view, its script doesn't run, and the web view is
