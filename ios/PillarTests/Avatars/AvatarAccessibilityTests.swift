@@ -1,3 +1,4 @@
+import MailFeature
 import PillarAvatars
 import PillarStore
 import PillarSync
