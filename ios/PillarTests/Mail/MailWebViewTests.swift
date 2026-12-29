@@ -3,13 +3,19 @@ import MailFeature
 import Network
 import PillarStore
 import PillarSync
-import QuickLook
 import SwiftUI
 import Synchronization
 import Testing
-import UIKit
 import WebKit
+// The iPhone's hosted tests build this file, and so does PillarMacMailTests, a macOS test bundle that runs these suites
+// with no simulator (PILLAR-379, docs/ci-speed.md section 6). Each test only the iPhone can run is in `#if os(iOS)`.
+#if os(macOS)
+import AppKit
+#else
+import QuickLook
+import UIKit
 @testable import Pillar
+#endif
 
 /// The web view HTML mail renders in (`MailWebPage`): what it loads, what it runs, where its links go and how tall
 /// it is. Fixture markup only, on example.com and a listener inside this process.
@@ -239,6 +245,7 @@ struct MailWebPageTests {
         #expect(await eventually { listener.connections > 0 }, "The control never reached the listener")
     }
 
+    #if os(iOS)
     /// FR-25, FR-26, FR-27: an HTML or SVG attachment opened in Quick Look loads none of its remote content, and
     /// a script in it that would fetch from the listener makes no connection either.
     @Test(arguments: ["mail.html", "mail.svg"])
@@ -265,6 +272,7 @@ struct MailWebPageTests {
         #expect(preview.currentPreviewItem != nil, "Quick Look didn't take the file")
         #expect(listener.connections == 0, "Quick Look made \(listener.connections) connection(s)")
     }
+    #endif
 
     /// FR-25, as Kyle changed it on 2026-12-20 (PILLAR-D55, B): a mail's remote images load over https when it
     /// opens, with no tap, from an `<img>`, `srcset`, `<picture>`, an inline style's `url()` and a table
@@ -872,12 +880,16 @@ struct MailWebPageTests {
     /// its `max-width` lifted, then arrives and the page is zoomed out to fit it. A `cid:` image stands in for a
     /// remote one, whose listener can't answer over TLS: both end the same load, which is what measures again.
     @Test func theFitIsWorkedOutAgainOnceImagesLoad() async throws {
+        #if os(macOS)
+        let wide = try solidPNG(width: 900, height: 60)
+        #else
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let wide = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 60), format: format).pngData { context in
             UIColor.gray.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 900, height: 60))
         }
+        #endif
         let cache = CountingCache(remote: ["2": wide], network: .held)
         let host = try Host()
         defer { host.close() }
@@ -926,7 +938,9 @@ struct MailWebPageTests {
         let paragraphs = (1...40).map { "<p>Paragraph \($0) of a long mail.</p>" }.joined()
         try await page.load(paragraphs)
         #expect(await eventually { heights.last > 1000 }, "Height: \(heights.last)")
+        #if os(iOS)
         #expect(!page.webView.scrollView.isScrollEnabled)
+        #endif
         let scrollHeight = try await page.evaluate("String(document.documentElement.scrollHeight)")
         #expect(Double(scrollHeight).map { abs($0 - heights.last) < 2 } == true,
                 "Page \(scrollHeight), view \(heights.last)")
@@ -1175,24 +1189,32 @@ struct MailWebPageTests {
         ]
     }()
 
+    #if os(iOS)
     /// A mail is zoomed out as before, with its sender's styles untouched, when it isn't made for the device's width,
     /// or when it is and capping its boxes wouldn't make it fit, or would hide part of it.
+    ///
+    /// iPhone only: on the Mac the two mails of a box below a fixed height stay capped at full size (PILLAR-379).
     @Test(arguments: zoomedMails)
     func aMailThatCappingDoesntFitIsZoomed(viewport: String, shape: String) async throws {
         let (page, zoom) = try await Self.fitted(shape, viewport: viewport)
         #expect(abs(zoom - page.webView.bounds.width / 650) < 0.02, "Zoom \(zoom)")
         #expect(try await page.evaluate("document.getElementById('box').getAttribute('style')") == "width:650px")
     }
+    #endif
 
     /// Images that arrive after the first measurement can undo the caps: one wider than the screen leaves the mail
     /// zoomed out with its sender's styles as they were, also when it is in a box that would clip it.
     @Test(arguments: ["", "overflow:hidden"])
     func anImageThatLoadsLaterUndoesTheCaps(clip: String) async throws {
+        #if os(macOS)
+        let wide = try solidPNG(width: 650, height: 60)
+        #else
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let wide = UIGraphicsImageRenderer(size: CGSize(width: 650, height: 60), format: format).pngData { context in
             context.fill(CGRect(x: 0, y: 0, width: 650, height: 60))
         }
+        #endif
         let cache = CountingCache(remote: ["2": wide], network: .held)
         let host = try Host()
         defer { host.close() }
@@ -1332,6 +1354,7 @@ struct MailWebPageTests {
         }
     }
 
+    #if os(iOS)
     @Test func theFooterAppearsAtTheMeasuredHeightBeforeAStalledImageFinishes() async throws {
         let silent = try await PixelListener(answers: false)
         defer { silent.stop() }
@@ -1386,6 +1409,7 @@ struct MailWebPageTests {
         #expect(shownText.texts == [HTMLText.plainText(fromHTML: html)], "The fallback showed \(shownText.texts)")
         #expect(shownText.texts.first?.contains("Hello") == true && shownText.texts.first?.contains("Second line") == true)
     }
+    #endif
 
     /// Reopening the thread loads the mail again with a fresh count: a page that used up its reloads loads and
     /// reloads again after `load(_:)`, where the old count would have stopped it.
@@ -1412,6 +1436,7 @@ struct MailWebPageTests {
         #expect(await page.shows("Hello again"), "The mail didn't come back after the reset")
     }
 
+    #if os(iOS)
     @MainActor private static func webViewIfAny(in view: UIView) -> WKWebView? {
         if let web = view as? WKWebView { return web }
         for sub in view.subviews { if let found = webViewIfAny(in: sub) { return found } }
@@ -1422,6 +1447,7 @@ struct MailWebPageTests {
         _ = await eventually { webViewIfAny(in: view) != nil }
         return webViewIfAny(in: view)
     }
+    #endif
 
     fileprivate static let text = "String(document.getElementById('t') && document.getElementById('t').textContent)"
 
@@ -1544,10 +1570,13 @@ extension MailWebPageTests {
         return try await layout(of: webView)
     }
 
+    #if os(iOS)
     /// FR-27: mail 17 keeps its sender's spacing. Its paragraphs are as far apart as its `<style>` says, its
     /// content cell has the padding it sets, its footer's paragraphs keep WebKit's own margins, and each gap is the
     /// one an ordinary web view lays the same markup out with. The comment before its doctype doesn't put it in
     /// quirks mode, which collapses a cell's first and last paragraph margins and the space under an inline image.
+    ///
+    /// iPhone only: on the Mac the gap under the scaled banner is 1.05 points off the ordinary web view's (PILLAR-379).
     @Test func aMailKeepsItsSendersSpacing() async throws {
         let host = try Host()
         defer { host.close() }
@@ -1584,6 +1613,7 @@ extension MailWebPageTests {
         }
         #expect(safari.mode == app.mode)
     }
+    #endif
 
     /// FR-27: a mail that sets no margin of its own on its body keeps WebKit's 8 pixels, as an ordinary web view
     /// shows it; the app sets none.
@@ -1728,8 +1758,11 @@ extension MailWebPageTests {
         #expect(try await Self.layout(of: page.webView).font == "Helvetica, Arial, sans-serif")
     }
 
+    #if os(iOS)
     /// FR-27: a link with no colour of its own takes the app's tint (`AccentColor`, brass); one its sender coloured,
     /// inline or from its `<style>`, keeps that colour.
+    ///
+    /// iPhone only: the tint is in the app's asset catalogue, and the Mac's run has no app (PILLAR-379).
     @Test func linksTakeTheAppsTintUnlessTheMailColoursThem() async throws {
         let host = try Host()
         defer { host.close() }
@@ -1747,6 +1780,7 @@ extension MailWebPageTests {
             + "</body></html>")
         #expect(try await Self.layout(of: page.webView).link == "rgb(255, 0, 0)")
     }
+    #endif
 }
 
 @MainActor
@@ -1764,6 +1798,42 @@ private final class Reports {
     var texts: [String] = []
 }
 
+#if os(macOS)
+/// A borderless window of its own, as wide as a phone, for web views to load in. The bundle has no host app, so this
+/// makes the process an application first.
+@MainActor
+private final class Host {
+    let window: NSWindow
+
+    init() throws {
+        _ = NSApplication.shared
+        window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 390, height: 844), styleMask: [.borderless],
+                          backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.orderFrontRegardless()
+    }
+
+    func show(_ view: NSView) {
+        view.frame = CGRect(x: 0, y: 0, width: 390, height: max(view.frame.height, 1))
+        window.contentView?.addSubview(view)
+    }
+
+    func close() {
+        window.orderOut(nil)
+        window.contentView = nil
+    }
+}
+
+/// A PNG of one colour, `width` by `height` pixels, as `UIGraphicsImageRenderer` at scale 1 draws one on the iPhone.
+private func solidPNG(width: Int, height: Int) throws -> Data {
+    let image = try #require(NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    for x in 0..<width { for y in 0..<height { image.setColor(.gray, atX: x, y: y) } }
+    return try #require(image.representation(using: .png, properties: [:]))
+}
+#else
 /// A window of its own in the test host's scene, as wide as a phone, for web views to load in.
 @MainActor
 private final class Host {
@@ -1786,6 +1856,7 @@ private final class Host {
         window.rootViewController = nil
     }
 }
+#endif
 
 /// A TCP listener on the loopback that counts connections and answers each with a 1-pixel GIF over HTTP. A TLS
 /// connection counts too: its handshake fails, but only after the connection is made.

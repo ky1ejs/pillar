@@ -94,6 +94,14 @@ ios/Config/Pillar.xcconfig|ios mac
 ios/Config/PillarMac.xcconfig|mac
 ios/Package.resolved|ios mac
 ios/Pillar/PillarApp.swift|ios
+ios/Pillar/Mail/MailWebView.swift|ios mac
+ios/Pillar/Mail/MailImages.swift|ios mac
+ios/Pillar/Mail/RemoteImages.swift|ios mac
+ios/Pillar/Mail/RemoteImageLoader.swift|ios mac
+ios/Pillar/Mail/ThreadView.swift|ios
+ios/PillarTests/Mail/MailWebViewTests.swift|ios mac
+ios/PillarTests/Mail/MailImagesTests.swift|ios
+ios/PillarMacTests/MailWeb/MailWebSupport.swift|mac
 ios/PillarTests/RootViewTests.swift|ios
 ios/PillarUITests/InboxUITests.swift|ios
 ios/PillarMac/PillarMacApp.swift|mac
@@ -182,6 +190,8 @@ expect_both "a change to the apps' generator settings" "ios mac" "ios mac" api/s
 expect_both "a service-only change" "service" "service" service/main.go
 expect_both "an iPhone app change" "ios" "ios" ios/Pillar/PillarApp.swift ios/PillarTests/RootViewTests.swift
 expect_both "a Mac app change" "mac" "mac" ios/PillarMac/PillarMacApp.swift ios/PillarMacTests/MainWindowTests.swift
+expect_both "a change to the mail web view, which PillarMacMailTests builds for macOS too" "ios mac" "ios mac" \
+  ios/Pillar/Mail/MailWebView.swift ios/PillarTests/Mail/MailWebViewTests.swift
 expect_both "a module change" "ios mac" "ios mac" ios/Modules/Sources/PillarStore/MailStore.swift
 expect_both "a change to the project's spec" "ios mac" "ios mac" ios/project.yml
 expect_both "a docs-only change" "" "" docs/approvals.md README.md

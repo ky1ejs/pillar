@@ -229,6 +229,7 @@ targets:
     platform: macOS
     sources:
       - path: PillarMacTests
+        excludes: [MailWeb]
     dependencies:
       - target: PillarMac
     settings:
@@ -239,6 +240,40 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pillar.app/Contents/MacOS/Pillar"
         BUNDLE_LOADER: "$(TEST_HOST)"
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks", "@loader_path/../Frameworks"]
+
+  # The iPhone's mail web view tests, built for macOS with the app's mail web view code, to run with no simulator
+  # (PILLAR-379, docs/ci-speed.md section 6). The iPhone's files themselves, not copies: what only one platform has is in
+  # `#if os(macOS)` in them. No host app: the Mac app links only PillarStore, and a hosted bundle that linked the other
+  # modules too would put a second copy of PillarStore in its process. scripts/test-mac runs it after PillarMacTests,
+  # with the helper scripts/test-modules uses. Only the iPhone app ships this code.
+  PillarMacMailTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: PillarMacTests/MailWeb
+      - path: Pillar/Mail/MailWebView.swift
+      - path: Pillar/Mail/MailImages.swift
+      - path: Pillar/Mail/RemoteImages.swift
+      - path: Pillar/Mail/RemoteImageLoader.swift
+      - path: PillarTests/Mail/MailWebViewTests.swift
+      - path: Modules/Tests/MailFeatureTests/Shared
+    dependencies:
+      - package: Modules
+        product: PillarStore
+      - package: Modules
+        product: PillarSync
+      - package: Modules
+        product: MailFeature
+      # Not embedded: scripts/test-mac points the run at the build folder's copy, as Xcode does for a test.
+      - package: GRDB
+        product: GRDB-dynamic
+        embed: false
+    settings:
+      base:
+        SDKROOT: macosx
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.mac-mail-tests
+        CODE_SIGN_IDENTITY: "-"
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@loader_path/../Frameworks"]
 
 schemes:
   Pillar:
@@ -262,6 +297,7 @@ schemes:
       targets:
         PillarMac: all
         PillarMacTests: [test]
+        PillarMacMailTests: [test]
     run:
       config: Debug
     test:
@@ -269,6 +305,7 @@ schemes:
       gatherCoverageData: false
       targets:
         - name: PillarMacTests
+        - name: PillarMacMailTests
     archive:
       config: Release
   # One test target each, for scripts/test-ios --no-ui and --ui-only (decision 0153): build-for-testing builds every
