@@ -1084,7 +1084,7 @@ public final class MailStore: Sendable {
     }
 
     /// Those of `mainDomains` that may be asked at `date` for their icon or, with `forLogos`, their logo, in the order
-    /// given. A domain with a logo is settled, and so is one that has answered both questions. One that was asked within
+    /// given. A domain with a logo is settled, and so is one that has answered every question. One that was asked within
     /// a day and gave no answer waits, and so does one that `claimInboxLookup` would refuse for its earlier lookups. This claims
     /// nothing: the claims decide as each is asked. Call it as `verifiedInboxSenders` is.
     public func unsettledMainDomains(_ mainDomains: [String], forLogos: Bool, at date: Date) async throws -> [String] {
@@ -1096,9 +1096,15 @@ public final class MailStore: Sendable {
             let logoNotAsked = Set(try String.fetchAll(
                 db, sql: "SELECT domain FROM \(Schema.Table.companyLogo) WHERE hasLogo IS NOT NULL OR askedAt > ?",
                 arguments: [dayBefore]))
+            // One with no icon at the usual paths still has its home page to ask (decision 0161).
             let iconNotAsked = Set(try String.fetchAll(db, sql: """
-                SELECT host FROM \(Schema.Table.iconHost) WHERE result IN (?, ?) OR askedAt > ?
-                """, arguments: [DomainIconResult.icon.rawValue, DomainIconResult.noIcon.rawValue, dayBefore]))
+                SELECT host FROM \(Schema.Table.iconHost) icon LEFT JOIN \(Schema.Table.homePage) page ON page.domain = icon.host
+                WHERE icon.result = ?
+                  OR CASE WHEN icon.result = ? THEN page.result IN (?, ?) OR page.askedAt > ? ELSE icon.askedAt > ? END
+                """, arguments: [
+                    DomainIconResult.icon.rawValue, DomainIconResult.noIcon.rawValue, DomainIconResult.icon.rawValue,
+                    DomainIconResult.noIcon.rawValue, dayBefore, dayBefore,
+                ]))
             let lookedUp = Set(try String.fetchAll(
                 db, sql: "SELECT domain FROM \(Schema.Table.inboxLookup) WHERE tries >= ? OR askedAt > ?",
                 arguments: [Self.inboxLookupLimit, dayBefore]))
@@ -1247,19 +1253,29 @@ public final class MailStore: Sendable {
         _ host: String, at date: Date, whereExists reason: String, _ arguments: StatementArguments
     ) throws -> IconHostClaim {
         try writer.write { db in
-            let asked = try Row.fetchOne(
-                db, sql: "SELECT askedAt, result FROM \(Schema.Table.iconHost) WHERE host = ?", arguments: [host])
-            if let asked {
-                let result = (asked["result"] as String?).flatMap(DomainIconResult.init)
-                if let result, result != .notFound { return .answered(result) }
-                let dayBefore = date.addingTimeInterval(-Self.iconRetryInterval).millisecondsSince1970
-                if asked["askedAt"] as Int64 > dayBefore { return result == .notFound ? .notFound : .refused }
-            }
-            try db.execute(sql: """
-                INSERT OR REPLACE INTO \(Schema.Table.iconHost) (host, askedAt) SELECT ?, ? WHERE EXISTS (\(reason))
-                """, arguments: [host, date.millisecondsSince1970] + arguments)
-            return db.changesCount == 1 ? .claimed : .refused
+            try Self.claim(
+                db, table: Schema.Table.iconHost, key: "host", host, at: date, whereExists: reason, arguments)
         }
+    }
+
+    /// Claims `host` in `table`, `iconHost` or `homePage`, whose `key` column has the host's name.
+    private static func claim(
+        _ db: Database, table: String, key: String, _ host: String, at date: Date, whereExists reason: String,
+        _ arguments: StatementArguments
+    ) throws -> IconHostClaim {
+        let asked = try Row.fetchOne(
+            db, sql: "SELECT askedAt, result FROM \(table) WHERE \(key) = ?", arguments: [host])
+        if let asked {
+            let result = (asked["result"] as String?).flatMap(DomainIconResult.init)
+            if let result, result != .notFound { return .answered(result) }
+            let dayBefore = date.addingTimeInterval(-iconRetryInterval).millisecondsSince1970
+            if asked["askedAt"] as Int64 > dayBefore { return result == .notFound ? .notFound : .refused }
+        }
+        try db.execute(sql: """
+            INSERT INTO \(table) (\(key), askedAt) SELECT ?, ? WHERE EXISTS (\(reason))
+            ON CONFLICT (\(key)) DO UPDATE SET askedAt = excluded.askedAt, result = NULL
+            """, arguments: [host, date.millisecondsSince1970] + arguments)
+        return db.changesCount == 1 ? .claimed : .refused
     }
 
     /// Keeps what `host` answered to the request claimed at `claimedAt`, for every domain at or below it. Does nothing
@@ -1269,6 +1285,100 @@ public final class MailStore: Sendable {
             try db.execute(sql: """
                 UPDATE \(Schema.Table.iconHost) SET result = ? WHERE host = ? AND askedAt = ?
                 """, arguments: [result.rawValue, host, claimedAt.millisecondsSince1970])
+        }
+    }
+
+    /// Keeps that `host`, which DNS didn't find for the request claimed at `claimedAt`, doesn't exist: it has no icon, and no
+    /// home page to ask for one. Does nothing when that claim is gone.
+    public func recordMissingHost(_ host: String, claimedAt: Date) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.iconHost) SET result = ? WHERE host = ? AND askedAt = ?
+                """, arguments: [DomainIconResult.noIcon.rawValue, host, claimedAt.millisecondsSince1970])
+            guard db.changesCount == 1 else { return }
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO \(Schema.Table.homePage) (domain, askedAt, result) VALUES (?, ?, ?)
+                """, arguments: [host, claimedAt.millisecondsSince1970, DomainIconResult.noIcon.rawValue])
+        }
+    }
+
+    /// Whether the home page of `mainDomain` may be asked at `date` for the icon it names, for mail from the opened `domain`
+    /// at or below it (decision 0161). If so, notes it, so nothing else asks too, and nothing does within a day of a request
+    /// that got no answer. Nil unless the main domain is kept as having no icon at the usual paths. While the logo isn't known,
+    /// ask `homePageWaitsForLogo` first.
+    public func claimHomePage(
+        of mainDomain: String, forMailFrom domain: String, at date: Date
+    ) throws -> IconHostClaim? {
+        try claimHomePage(
+            of: mainDomain, at: date,
+            whereExists: "SELECT 1 FROM \(Schema.Table.openedDomain) WHERE domain = ?", [domain])
+    }
+
+    /// The same for the main domain of the sender of `messageID`, with nothing opened, on the terms of
+    /// `claimIconHost(_:forInboxMessage:at:)`.
+    public func claimHomePage(
+        of mainDomain: String, forInboxMessage messageID: String, at date: Date
+    ) throws -> IconHostClaim? {
+        try claimHomePage(
+            of: mainDomain, at: date, whereExists: Self.inboxLookupReasonSQL,
+            Self.inboxLookupReason(mainDomain, messageID))
+    }
+
+    private func claimHomePage(
+        of mainDomain: String, at date: Date, whereExists reason: String, _ arguments: StatementArguments
+    ) throws -> IconHostClaim? {
+        guard !isUnavailableFallback else { return .refused }
+        return try writer.write { db in
+            let icon = try String.fetchOne(
+                db, sql: "SELECT result FROM \(Schema.Table.iconHost) WHERE host = ?", arguments: [mainDomain])
+            guard icon == DomainIconResult.noIcon.rawValue else { return nil }
+            return try Self.claim(
+                db, table: Schema.Table.homePage, key: "domain", mainDomain, at: date, whereExists: reason, arguments)
+        }
+    }
+
+    /// Whether the home page of `mainDomain`, not asked with success yet, waits for a logo that isn't known: the page is only
+    /// for a company that publishes none. Once requests for the logo got no answer on three days, the page waits no more, so
+    /// that a name DNS always fails for doesn't hide the icon (decision 0161).
+    public func homePageWaitsForLogo(mainDomain: String) throws -> Bool {
+        try reader.read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM \(Schema.Table.iconHost) WHERE host = :domain AND result = :noIcon)
+                  AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.homePage) WHERE domain = :domain AND result IN (:icon, :noIcon))
+                  AND NOT EXISTS (
+                    SELECT 1 FROM \(Schema.Table.companyLogo)
+                    WHERE domain = :domain AND CASE WHEN hasLogo IS NULL THEN daysWithoutAnswer >= :days ELSE hasLogo = 0 END)
+                """, arguments: [
+                    "domain": mainDomain, "icon": DomainIconResult.icon.rawValue, "noIcon": DomainIconResult.noIcon.rawValue,
+                    "days": Self.failedDaysLimit,
+                ])
+        } == true
+    }
+
+    /// Keeps what the home page of `mainDomain` gave to the request claimed at `claimedAt`. An icon is then the main domain's,
+    /// as one at the usual paths is. Does nothing when that claim is gone, as it is after sign-out.
+    public func recordHomePageAnswer(_ result: DomainIconResult, mainDomain: String, claimedAt: Date) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.homePage) SET result = ? WHERE domain = ? AND askedAt = ?
+                """, arguments: [result.rawValue, mainDomain, claimedAt.millisecondsSince1970])
+            guard db.changesCount == 1, result == .icon else { return }
+            try db.execute(
+                sql: "UPDATE \(Schema.Table.iconHost) SET result = ? WHERE host = ?", arguments: [result.rawValue, mainDomain])
+        }
+    }
+
+    /// Notes that the home page of `mainDomain` came, to the request claimed at `claimedAt`, but an icon it names couldn't be
+    /// fetched and none gave a picture. Returns whether that has now been so on three days, which needn't follow each other:
+    /// the page then counts as naming no icon (decision 0161). Claims are a day apart. Call it once for a claim. Does nothing
+    /// when that claim is gone.
+    public func recordNamedIconFailure(mainDomain: String, claimedAt: Date) throws -> Bool {
+        try writer.write { db in
+            let days = try Int.fetchOne(db, sql: """
+                UPDATE \(Schema.Table.homePage) SET daysWithoutIcon = daysWithoutIcon + 1
+                WHERE domain = ? AND askedAt = ? AND result IS NULL RETURNING daysWithoutIcon
+                """, arguments: [mainDomain, claimedAt.millisecondsSince1970])
+            return days.map { $0 >= Self.failedDaysLimit } ?? false
         }
     }
 
@@ -1350,8 +1460,10 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// On how many days "no such record" must be the answer before it is kept as no logo by itself.
-    private static let daysWithoutRecordLimit = 3
+    /// On how many days "no such record" must be the answer before it is kept as no logo by itself, on how many there must be
+    /// no answer before the home page stops waiting for one, and on how many the icon a page names must fail before the page
+    /// counts as naming none.
+    private static let failedDaysLimit = 3
 
     /// Notes that DNS said `mainDomain` has no logo record, to the request claimed at `claimedAt`. The third such answer is
     /// kept as no logo (decision 0155). Claims are a day apart, so each is on a day of its own. Call it once for a claim. Does
@@ -1362,7 +1474,18 @@ public final class MailStore: Sendable {
                 UPDATE \(Schema.Table.companyLogo) SET daysWithoutRecord = daysWithoutRecord + 1,
                   hasLogo = CASE WHEN daysWithoutRecord + 1 >= ? THEN 0 END
                 WHERE domain = ? AND askedAt = ? AND hasLogo IS NULL
-                """, arguments: [Self.daysWithoutRecordLimit, mainDomain, claimedAt.millisecondsSince1970])
+                """, arguments: [Self.failedDaysLimit, mainDomain, claimedAt.millisecondsSince1970])
+        }
+    }
+
+    /// Notes that the request for the logo of `mainDomain` claimed at `claimedAt` got no answer. The logo stays unknown and is
+    /// asked for again. As with `recordNoLogoRecord`, call it once for a claim, and it does nothing when that claim is gone.
+    public func recordNoLogoAnswer(mainDomain: String, claimedAt: Date) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.companyLogo) SET daysWithoutAnswer = daysWithoutAnswer + 1
+                WHERE domain = ? AND askedAt = ? AND hasLogo IS NULL
+                """, arguments: [mainDomain, claimedAt.millisecondsSince1970])
         }
     }
 
@@ -1388,7 +1511,7 @@ public final class MailStore: Sendable {
                 Schema.Table.sendAs,
                 Schema.Table.finishedSync, Schema.Table.textRedecode, Schema.Table.outbox, Schema.Table.outgoingSend,
                 Schema.Table.snooze, Schema.Table.openedDomain, Schema.Table.iconHost,
-                Schema.Table.companyLogo, Schema.Table.inboxLookup,
+                Schema.Table.companyLogo, Schema.Table.inboxLookup, Schema.Table.homePage,
             ] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }

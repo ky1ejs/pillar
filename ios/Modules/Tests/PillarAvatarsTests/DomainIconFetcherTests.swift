@@ -199,11 +199,11 @@ struct DomainIconFetcherTests {
     }
 
     /// Each other type has costs of its own: a TIFF can hold thousands of images that take seconds to read.
-    @Test func onlyPNGAndICOAreDecoded() throws {
-        for type in [UTType.png, .ico] {
+    @Test func onlyPNGICOAndJPEGAreDecoded() throws {
+        for type in [UTType.png, .ico, .jpeg] {
             #expect(DomainIconImage.png(from: try TestIcon.file(type, side: 64)) != nil, "\(type)")
         }
-        for type in [UTType.jpeg, .gif, .tiff, .bmp] {
+        for type in [UTType.gif, .tiff, .bmp] {
             #expect(DomainIconImage.png(from: try TestIcon.file(type, side: 64)) == nil, "\(type)")
         }
     }

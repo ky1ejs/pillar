@@ -52,7 +52,7 @@ final class AvatarTests: XCTestCase {
         var app = SharedApp.launch(auth: "signed-in", gmail: "avatars", arguments: contacts)
         defer { SharedApp.endLaunch() }
         let mainDomains = [
-            "https://example.com/apple-touch-icon.png", "https://example.com/favicon.ico",
+            "https://example.com/", "https://example.com/apple-touch-icon.png", "https://example.com/favicon.ico",
             "https://fernway.example/apple-touch-icon.png",
         ]
 
