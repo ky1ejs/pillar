@@ -1,4 +1,4 @@
-# 0163. Bug report redaction is a seam in `PillarUI` that the iPhone app must install
+# 0167. Bug report redaction is a seam in `PillarUI` that the iPhone app must install
 
 - **Date:** 2026-12-28
 - **Source:** Orca task PILLAR-268, which moves the brand into `PillarUI` and asks for a seam so shared views can use `redactedMail()` without linking Bugger. The choices are the task author's, not Kyle's. Follows the graph in [0126](0126-the-apps-code-lives-in-one-local-swift-package-of-13-modules.md), and keeps what [0041](0041-bugger-screenshots-go-to-orca.md) and [0047](0047-mail-views-are-blacked-out-in-bug-report-screenshots.md) decide.
