@@ -437,7 +437,7 @@ struct SenderDomainTests {
         #expect(try !store.hasIcon(host: main))
         try store.recordHomePageAnswer(.icon, mainDomain: main, claimedAt: start + 2 * day)
         #expect(try store.hasIcon(host: main))
-        #expect(try claim(start + 9 * day) == nil)
+        #expect(try claim(start + 9 * day) == .answered(.icon), "Nil would say that the paths haven't answered")
 
         try store.eraseAll()
         #expect(try store.reader.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM homePage") } == 0)
