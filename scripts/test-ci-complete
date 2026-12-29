@@ -201,7 +201,7 @@ ui_limit_check() {
     echo "$1 sets PILLAR_TEST_IOS_TIME_LIMIT, which this check doesn't read"; return 1
   fi
   # shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
-  script_limit=$(sed -n 's/^\[ "\$MODE" != ui-only \] || DEFAULT_TIME_LIMIT=\([0-9][0-9]*\)$/\1/p' "$2")
+  script_limit=$(sed -n 's/^\[ "\$UNIT" = 1 \] || DEFAULT_TIME_LIMIT=\([0-9][0-9]*\)$/\1/p' "$2")
   [ -n "$script_limit" ] && [ "$script_limit" -gt 0 ] \
     || { echo "$2 has no --ui-only time limit this check can read"; return 1; }
   if [ $((job_minutes * 60 - script_limit)) -lt "$UI_LIMIT_MARGIN" ]; then
@@ -225,7 +225,7 @@ cmp -s "$CI_YML" "$tmp/ci.yml" && fail "the copy with a shorter ui-tests limit i
 ui_limit_fails "a copy of ci.yml with ui-tests' limit at 43 minutes" "under $UI_LIMIT_MARGIN s"
 cp "$CI_YML" "$tmp/ci.yml"
 # shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
-sed 's/^\(\[ "\$MODE" != ui-only \] || DEFAULT_TIME_LIMIT=\)[0-9]*$/\12600/' "$TEST_IOS" >"$tmp/test-ios"
+sed 's/^\(\[ "\$UNIT" = 1 \] || DEFAULT_TIME_LIMIT=\)[0-9]*$/\12600/' "$TEST_IOS" >"$tmp/test-ios"
 cmp -s "$TEST_IOS" "$tmp/test-ios" && fail "the copy of scripts/test-ios with a longer limit is unchanged"
 ui_limit_fails "a copy of scripts/test-ios with --ui-only's limit at 2600 s" "under $UI_LIMIT_MARGIN s"
 cp "$TEST_IOS" "$tmp/test-ios"
