@@ -2,7 +2,6 @@ import Foundation
 import PillarStore
 import PillarSync
 import Synchronization
-@testable import Pillar
 
 /// A sender that holds every send until the test releases it, then answers with a success whose From matches.
 final class HeldSender: MailSender {
@@ -43,4 +42,47 @@ enum ComposeFixture {
         try store.replaceSendAs(addresses)
         return store
     }
+}
+
+/// A photo picker item whose load the test holds until it releases it, then answers with `data`.
+final class HeldPhoto: Sendable {
+    private let data: Data?
+    private let state = Mutex<(released: Bool, answered: Bool, held: [CheckedContinuation<Void, Never>])>(
+        (false, false, []))
+
+    init(_ data: Data?) { self.data = data }
+
+    /// Whether the load has answered.
+    var answered: Bool { state.withLock { $0.answered } }
+
+    func release() {
+        let held = state.withLock { state in
+            state.released = true
+            defer { state.held = [] }
+            return state.held
+        }
+        for continuation in held { continuation.resume() }
+    }
+
+    @Sendable func load() async -> Data? {
+        await withCheckedContinuation { continuation in
+            let atOnce = state.withLock { state in
+                if !state.released { state.held.append(continuation) }
+                return state.released
+            }
+            if atOnce { continuation.resume() }
+        }
+        state.withLock { $0.answered = true }
+        return data
+    }
+}
+
+/// A file on disk, as the file importer hands one over.
+func pickedFile(_ name: String, _ contents: Data) throws -> URL {
+    let folder = FileManager.default.temporaryDirectory
+        .appending(path: "PickedFile-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let url = folder.appending(path: name, directoryHint: .notDirectory)
+    try contents.write(to: url)
+    return url
 }

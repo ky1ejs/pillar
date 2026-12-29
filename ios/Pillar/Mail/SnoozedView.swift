@@ -1,3 +1,4 @@
+import ComposeFeature
 import GRDB
 import MailFeature
 import PillarStore

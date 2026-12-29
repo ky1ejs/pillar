@@ -1,3 +1,4 @@
+import ComposeFeature
 import ImageIO
 import PillarSync
 import PillarUI

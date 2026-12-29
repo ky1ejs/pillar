@@ -3,7 +3,7 @@ import PillarContacts
 import PillarStore
 import PillarSync
 import Testing
-@testable import Pillar
+@testable import ComposeFeature
 
 /// Compose's suggestions from Contacts (PILLAR-207, decision 0105), with `FakeContacts`' made-up people on
 /// example.com, never the simulator's own Contacts.

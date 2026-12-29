@@ -16,8 +16,8 @@ import UniformTypeIdentifiers
 /// through the attachment cache when Send is tapped, each row showing its progress, and kept beside the draft from
 /// then on (decision 0067).
 @Observable @MainActor
-final class ComposeModel: Identifiable {
-    enum Status: Equatable {
+public final class ComposeModel: Identifiable {
+    public enum Status: Equatable, Sendable {
         /// Being written, or ready to send.
         case editing
         /// A send is under way; Send is off, so the mail can't go twice.
@@ -36,14 +36,14 @@ final class ComposeModel: Identifiable {
     }
 
     /// What the From row shows: nothing to send from yet, one address with no menu, or a menu.
-    enum FromChoice: Equatable {
+    public enum FromChoice: Equatable, Sendable {
         case none
         case single(SendAsAddress)
         case menu([SendAsAddress])
     }
 
     /// The field the sheet puts the cursor in when it opens.
-    enum Field: Hashable {
+    public enum Field: Hashable, Sendable {
         case to, cc, bcc, subject, body
 
         /// The field's name as the sheet says it, such as in "maya@example.com is already in To".
@@ -60,7 +60,7 @@ final class ComposeModel: Identifiable {
 
     /// Where a forward's attachment is while a send fetches it. One with no state has its bytes, or hasn't been
     /// fetched yet.
-    enum AttachmentState: Equatable {
+    public enum AttachmentState: Equatable, Sendable {
         /// Its bytes are being fetched.
         case fetching
         /// Its bytes aren't on the phone and Gmail can't be reached.
@@ -70,16 +70,16 @@ final class ComposeModel: Identifiable {
     }
 
     /// The draft's id: the mail's `Message-ID` is made from it.
-    let id: UUID
+    public let id: UUID
     /// A reply or a forward, or nil for a new mail.
-    let kind: Draft.Kind?
+    public let kind: Draft.Kind?
     /// A reply's place in its thread, sent with it (`Draft.threading`).
     let threading: Draft.Threading?
     /// The addresses the account may send from (`MailStore.sendableAddresses()`), in Gmail's order. Nothing else can
     /// be picked, and no address can be typed.
     private(set) var addresses: [SendAsAddress] = []
     /// The address picked, from `addresses`.
-    var from: String? { didSet { keep() } }
+    public var from: String? { didSet { keep() } }
     /// The recipient fields as chips, with the entry being typed among them (PILLAR-208). The draft keeps each as
     /// text (`to`, `cc`, `bcc`), as it always has.
     private(set) var toList: RecipientList { didSet { recipientListChanged(.to, from: oldValue) } }
@@ -100,16 +100,16 @@ final class ComposeModel: Identifiable {
         get { bccList.text }
         set { bccList = RecipientList(text: newValue) }
     }
-    var subject: String { didSet { keep() } }
-    var body: String { didSet { keep() } }
+    public var subject: String { didSet { keep() } }
+    public var body: String { didSet { keep() } }
     /// The files attached, in the order they were added; a forward's original attachments first.
-    private(set) var attachments: [DraftAttachment] { didSet { keep() } }
+    public private(set) var attachments: [DraftAttachment] { didSet { keep() } }
     /// The fetch state of each attachment a send is fetching or failed to fetch, by its id.
-    private(set) var attachmentStates: [UUID: AttachmentState] = [:]
+    public private(set) var attachmentStates: [UUID: AttachmentState] = [:]
     /// The photos picked whose bytes are still loading, in the order picked, one row each. Send is off until every
     /// one is attached or has failed.
-    private(set) var loadingPhotos: [UUID] = []
-    private(set) var status: Status
+    public private(set) var loadingPhotos: [UUID] = []
+    public private(set) var status: Status
 
     @ObservationIgnored private let store: MailStore
     @ObservationIgnored private let sender: any MailSender
@@ -208,7 +208,7 @@ final class ComposeModel: Identifiable {
 
     /// Where the cursor starts: a reply's body, at its start above the quote; a forward's To, and a new mail's, ready
     /// to be addressed. A kept draft of a new mail opens with no field chosen, as it always has.
-    var openingField: Field? {
+    public var openingField: Field? {
         switch kind {
         case .reply, .replyAll: .body
         case .forward: .to
@@ -220,13 +220,13 @@ final class ComposeModel: Identifiable {
     /// the Return key's, is the Next key: it moves on and puts nothing in, so the text stays as it was, a selection
     /// too. A paste with line breaks, as one address a line brings, goes in with commas between its lines, so the
     /// addresses stay apart. Anything else goes in as it is.
-    enum RecipientInput: Equatable {
+    public enum RecipientInput: Equatable, Sendable {
         case next
         case insert(String)
         case asTyped
     }
 
-    static func recipientInput(_ replacement: String) -> RecipientInput {
+    public static func recipientInput(_ replacement: String) -> RecipientInput {
         guard replacement.contains(where: \.isNewline) else { return .asTyped }
         let lines = replacement.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -247,7 +247,7 @@ final class ComposeModel: Identifiable {
     /// the change put in is `new` less the start and end it shares with `old`. Only a line break is Return over any
     /// selection, which it keeps; text then one line break, which SwiftUI can send as one change, keeps the text and
     /// is Return; a paste's line breaks become single spaces. Nil when `new` has no line break.
-    nonisolated static func subjectInput(old: String, new: String) -> (subject: String, isReturn: Bool)? {
+    public nonisolated static func subjectInput(old: String, new: String) -> (subject: String, isReturn: Bool)? {
         guard new.contains(where: \.isNewline) else { return nil }
         let start = zip(old, new).prefix { $0 == $1 }.count
         let end = zip(old.dropFirst(start).reversed(), new.dropFirst(start).reversed()).prefix { $0 == $1 }.count
@@ -269,14 +269,14 @@ final class ComposeModel: Identifiable {
     /// whether that field's row was under the suggestion list, so that it is in place for the cursor only on the
     /// next turn. The move ends the lookup of the field left before the sheet's focus follows: a late answer to it,
     /// from Contacts, could otherwise show its list just after Next and take away the row the cursor moves to.
-    func moveToNextField(from field: Field) -> (next: Field, rowComes: Bool) {
+    public func moveToNextField(from field: Field) -> (next: Field, rowComes: Bool) {
         let next = nextField(after: field)
         let rowComes = isUnderSuggestions(next)
         focusMoved(to: next)
         return (next, rowComes)
     }
 
-    var fromChoice: FromChoice {
+    public var fromChoice: FromChoice {
         switch addresses.count {
         case 0: .none
         case 1: .single(addresses[0])
@@ -286,7 +286,7 @@ final class ComposeModel: Identifiable {
 
     /// What the bar shows for the sending address, and what VoiceOver reads as its value: the picked address, the only
     /// one, or that there is none.
-    var fromText: String {
+    public var fromText: String {
         switch fromChoice {
         case .none: "No address yet"
         case .single(let address): address.address
@@ -295,7 +295,7 @@ final class ComposeModel: Identifiable {
     }
 
     /// How an address shows in the From menu: `Name <address>`, or the address alone.
-    static func label(_ address: SendAsAddress) -> String {
+    public static func label(_ address: SendAsAddress) -> String {
         let name = address.displayName.trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? address.address : "\(name) <\(address.address)>"
     }
@@ -394,7 +394,7 @@ final class ComposeModel: Identifiable {
 
     /// The entries `field`'s "Not an address" line names: `invalidRecipients(_:)`, but without the entry being typed
     /// while the suggestions show under the field, as it isn't an address yet. Its chips that aren't keep their warning.
-    func invalidRecipientsShown(_ field: Field) -> [String] {
+    public func invalidRecipientsShown(_ field: Field) -> [String] {
         guard suggestionsField == field else { return invalidRecipients(field) }
         return list(field).chips.filter { !$0.isAddress }.map(\.text)
     }
@@ -403,7 +403,7 @@ final class ComposeModel: Identifiable {
 
     /// Whether the Cc and Bcc rows are open, from the Cc/Bcc control. Not kept in the draft: a draft, reply or forward
     /// always opens with them closed, and the control says what they hold (`copyIndicator`).
-    private(set) var showsCopyFields = false
+    public private(set) var showsCopyFields = false
 
     /// The field with the cursor, as the sheet last reported it to `focusMoved(to:)`.
     private(set) var focused: Field?
@@ -412,7 +412,7 @@ final class ComposeModel: Identifiable {
     /// reply's hides while To is collapsed (`showsSubjectWithoutCursor`). A row with the cursor always shows,
     /// whatever the Cc/Bcc control says, so it never disappears from under the cursor. Otherwise `staysWithoutCursor(_:)`
     /// says.
-    func isShown(_ field: Field) -> Bool {
+    public func isShown(_ field: Field) -> Bool {
         field == focused || staysWithoutCursor(field)
     }
 
@@ -421,7 +421,7 @@ final class ComposeModel: Identifiable {
     /// hidden. While the fields can't change (`isEditable`), the control can't be tapped either, so a filled Cc or
     /// Bcc shows, read-only, and the reader can see who the mail went to. The Cc/Bcc control moves the cursor out of a
     /// row this is false for as it closes them.
-    func staysWithoutCursor(_ field: Field) -> Bool {
+    public func staysWithoutCursor(_ field: Field) -> Bool {
         switch field {
         case .to, .body: true
         case .subject: showsSubjectWithoutCursor
@@ -449,7 +449,7 @@ final class ComposeModel: Identifiable {
 
     /// The To row's summary while To isn't being edited: the first recipient, by its known name or else its address,
     /// then "+N" for the N others, as "Maya Chen +3". Empty for no recipient.
-    var toSummary: String { Self.summary(of: toList.entries, name: name(for:)) }
+    public var toSummary: String { Self.summary(of: toList.entries, name: name(for:)) }
 
     /// The summary of a recipient field's entries, its chips', with `name` giving the name known for an address.
     static func summary(of all: [String], name: (String) -> String?) -> String {
@@ -459,13 +459,13 @@ final class ComposeModel: Identifiable {
     }
 
     /// Every address in To, which VoiceOver reads as the collapsed row's value.
-    var toAddresses: String { toList.entries.joined(separator: ", ") }
+    public var toAddresses: String { toList.entries.joined(separator: ", ") }
 
     /// Whether To shows as its summary rather than its field: it has a recipient, every entry is an address, and the
     /// cursor is in no recipient field and the reader hasn't tapped the summary. A To with an entry that isn't an
     /// address stays expanded, with its error line, and so does one the mail can no longer change for good. A send
     /// under way (`.sending`) keeps the collapse, so the rows don't jump as it goes out.
-    var toIsCollapsed: Bool {
+    public var toIsCollapsed: Bool {
         guard !mailIsFixed, !expandsTo, !toList.entries.isEmpty, invalidRecipients(.to).isEmpty else { return false }
         return focused != .to && focused != .cc && focused != .bcc
     }
@@ -481,7 +481,7 @@ final class ComposeModel: Identifiable {
     }
 
     /// The summary's tap: expands To into its field, with every address in full.
-    func expandTo() {
+    public func expandTo() {
         expandsTo = true
     }
 
@@ -496,13 +496,13 @@ final class ComposeModel: Identifiable {
 
     /// What the Cc/Bcc control reads, and VoiceOver with it: "Cc/Bcc" while both are empty, otherwise which of them
     /// hold addresses and how many, such as "Cc 2" or "Cc 1, Bcc 1".
-    var copyIndicator: String {
+    public var copyIndicator: String {
         let counts = [("Cc", ccList.entries.count), ("Bcc", bccList.entries.count)].filter { $0.1 > 0 }
         return counts.isEmpty ? "Cc/Bcc" : counts.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
     }
 
     /// The Cc/Bcc control's tap: opens the Cc and Bcc rows, or closes them.
-    func toggleCopyFields() {
+    public func toggleCopyFields() {
         showsCopyFields.toggle()
     }
 
@@ -510,7 +510,7 @@ final class ComposeModel: Identifiable {
     /// neither has the cursor. The row the cursor leaves hides then if `staysWithoutCursor(_:)` is false for it.
     ///
     /// A recipient field the cursor leaves turns its entry into a chip, and a chip selected in it is no longer.
-    func focusMoved(to field: Field?) {
+    public func focusMoved(to field: Field?) {
         focused = field
         for other in [Field.to, .cc, .bcc] where other != field {
             if !list(other).entry.isEmpty { commitEntry(other) }
@@ -532,19 +532,19 @@ final class ComposeModel: Identifiable {
 
     /// The people matching the current entry of the recipient field with the cursor, in the lookup's order, at most
     /// `suggestionLimit`; empty while there is no such entry or no one matches.
-    private(set) var suggestions: [RecipientSuggestion] = []
+    public private(set) var suggestions: [RecipientSuggestion] = []
     /// The field whose row the suggestions show under, or nil while there are none.
-    private(set) var suggestionsField: Field?
+    public private(set) var suggestionsField: Field?
     /// Where Contacts access stands, or nil with no Contacts to suggest from.
     private(set) var contactsAccess: ContactsAccess?
     /// Whether the list ends with the "Suggest from Contacts" row: while Contacts access was never asked and the list
     /// shows people from stored mail. Only with them, so an entry no one matches, such as a new address being typed,
     /// never covers the rows below. Compose never asks by itself; only a tap on the row does.
-    private(set) var offersContacts = false
+    public private(set) var offersContacts = false
 
     /// Whether `field`'s row is under the suggestion list, which shows in place of the rows below its field: Cc, Bcc,
     /// the subject, the attachments and the message are hidden under To's list, as the mockup draws it.
-    func isUnderSuggestions(_ field: Field) -> Bool {
+    public func isUnderSuggestions(_ field: Field) -> Bool {
         guard let suggestionsField else { return false }
         let order: [Field] = [.to, .cc, .bcc, .subject, .body]
         return order.firstIndex(of: field)! > order.firstIndex(of: suggestionsField)!
@@ -552,7 +552,7 @@ final class ComposeModel: Identifiable {
 
     /// A tap on a suggestion: the person becomes a chip, with their name, in place of the entry, and the entry,
     /// empty, stays after it, so the next can be typed in the same field, which keeps the cursor. The list goes.
-    func pick(_ suggestion: RecipientSuggestion) {
+    public func pick(_ suggestion: RecipientSuggestion) {
         guard isEditable, let field = suggestionsField else { return }
         let name = suggestion.name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !name.isEmpty { namesAsked.insert(suggestion.address.lowercased()) }
@@ -567,10 +567,10 @@ final class ComposeModel: Identifiable {
 
     /// The chip selected, by a tap or a Backspace in an empty entry, in whichever field: a Backspace removes it, and
     /// a second tap edits it. Nil for none.
-    private(set) var selectedChip: RecipientChip.ID?
+    public private(set) var selectedChip: RecipientChip.ID?
 
     /// `field`'s chips and entry.
-    func list(_ field: Field) -> RecipientList {
+    public func list(_ field: Field) -> RecipientList {
         switch field {
         case .to: toList
         case .cc: ccList
@@ -622,17 +622,17 @@ final class ComposeModel: Identifiable {
     /// What the sheet says beside a recipient field it refused an address in, because the mail already has it, and
     /// where: "maya@example.com is already in To". Not an error, so it doesn't turn Send off. It goes with the next
     /// change to any recipient field. A draft that opens holding a duplicate says nothing.
-    struct RecipientNotice: Equatable {
+    public struct RecipientNotice: Equatable, Sendable {
         /// The field being edited, which shows the message.
-        let field: Field
-        let text: String
+        public let field: Field
+        public let text: String
     }
 
-    private(set) var notice: RecipientNotice?
+    public private(set) var notice: RecipientNotice?
 
     /// A tap on "Suggest from Contacts": shows the system prompt, and, once allowed fully or for a limited set,
     /// looks the entry up again with contacts. Denied, the row goes and nothing else changes.
-    func askForContacts() async {
+    public func askForContacts() async {
         guard let contacts, contactsAccess == .notAsked else { return }
         let access = await contacts.requestAccess()
         guard !isClosed else { return }
@@ -661,7 +661,7 @@ final class ComposeModel: Identifiable {
     /// With `pasted`, the text holds a pasted list, whole: every entry in it becomes a chip, the last too, and a name
     /// given with an address (`Name <address>`) is the chip's name (`pastedRecipients(_:)`). An address the mail
     /// already has, in any field, is refused in either case, and `notice` says where it is.
-    func setEntry(_ field: Field, _ text: String, pasted: Bool = false) {
+    public func setEntry(_ field: Field, _ text: String, pasted: Bool = false) {
         guard text != list(field).entry else { return }
         selectedChip = nil
         guard pasted else {
@@ -691,7 +691,7 @@ final class ComposeModel: Identifiable {
 
     /// Backspace in `field`'s empty entry: the first selects the chip before the entry, and a second removes it. A
     /// chip already selected in the field is removed.
-    func backspaceInEmptyEntry(_ field: Field) {
+    public func backspaceInEmptyEntry(_ field: Field) {
         let list = list(field)
         if let selected = selectedChip, list.chips.contains(where: { $0.id == selected }) {
             removeChip(field, selected)
@@ -702,7 +702,7 @@ final class ComposeModel: Identifiable {
 
     /// A tap on a chip: the first selects it, and a second turns it back into the entry's text, at its place, so it
     /// can be corrected. An entry being typed becomes a chip first, unless the mail already has it (`notice`).
-    func tapChip(_ field: Field, _ id: RecipientChip.ID) {
+    public func tapChip(_ field: Field, _ id: RecipientChip.ID) {
         guard isEditable, list(field).chips.contains(where: { $0.id == id }) else { return }
         guard selectedChip == id else {
             selectedChip = id
@@ -713,14 +713,14 @@ final class ComposeModel: Identifiable {
     }
 
     /// Removes a chip, as VoiceOver's Remove action and a second Backspace do.
-    func removeChip(_ field: Field, _ id: RecipientChip.ID) {
+    public func removeChip(_ field: Field, _ id: RecipientChip.ID) {
         if selectedChip == id { selectedChip = nil }
         updateList(field) { $0.remove(id) }
     }
 
     /// What a chip shows: the name the app knows for its address, unless another chip in the sheet with another
     /// address has the same name, when it shows its address; and the address, or the text as typed, otherwise.
-    func chipLabel(_ chip: RecipientChip) -> String {
+    public func chipLabel(_ chip: RecipientChip) -> String {
         guard chip.isAddress, let name = name(for: chip.text) else { return chip.text }
         let all = [toList, ccList, bccList].flatMap(\.chips)
         let shared = all.contains { other in
@@ -823,22 +823,22 @@ final class ComposeModel: Identifiable {
     var hasContent: Bool { !currentDraft.isEmpty && currentDraft != untouched }
 
     /// Whether Cancel asks before closing: a photo still loading counts, so it is never dropped without a word.
-    var asksBeforeClosing: Bool { hasContent || !loadingPhotos.isEmpty }
+    public var asksBeforeClosing: Bool { hasContent || !loadingPhotos.isEmpty }
 
     /// What the keep-or-discard dialog says while a photo loads, as Keep Draft stops the load.
-    var keepDraftNote: String? { loadingPhotos.isEmpty ? nil : "A photo is still loading and won't be kept." }
+    public var keepDraftNote: String? { loadingPhotos.isEmpty ? nil : "A photo is still loading and won't be kept." }
 
-    var isSentFromAnother: Bool {
+    public var isSentFromAnother: Bool {
         if case .sentFromAnother = status { return true }
         return false
     }
 
-    var isSending: Bool { status == .sending }
+    public var isSending: Bool { status == .sending }
 
     /// Whether the sheet can close for a `mailto:` link with nothing lost: what is written is already the kept
     /// draft, or queued. Not during a send or a photo's load, nor while the sheet says which address a sent mail went
     /// from.
-    var canStepAside: Bool {
+    public var canStepAside: Bool {
         switch status {
         case .editing, .failed, .unconfirmed, .queued: loadingPhotos.isEmpty
         case .sending, .sentFromAnother, .sent: false
@@ -846,7 +846,7 @@ final class ComposeModel: Identifiable {
     }
 
     /// Whether the fields can still change: not while sending, and not once the mail has gone or may have.
-    var isEditable: Bool {
+    public var isEditable: Bool {
         guard !isClosed else { return false }
         return switch status {
         case .editing, .failed: true
@@ -854,14 +854,14 @@ final class ComposeModel: Identifiable {
         }
     }
 
-    var canSend: Bool {
+    public var canSend: Bool {
         guard isEditable, pickedAddress != nil, loadingPhotos.isEmpty else { return false }
         let fields: [Field] = [.to, .cc, .bcc]
         return fields.contains { !list($0).entries.isEmpty } && fields.allSatisfy { invalidRecipients($0).isEmpty }
     }
 
     /// What the sheet says under the fields, if anything.
-    var statusMessage: String? {
+    public var statusMessage: String? {
         switch status {
         case .editing, .sending, .sent: nil
         case .failed(let message): message
@@ -877,7 +877,7 @@ final class ComposeModel: Identifiable {
     /// from outside the app's container is read under its security scope. Returns false, attaching nothing, when it
     /// can't be read or the mail can't change.
     @discardableResult
-    func attachFile(at url: URL) -> Bool {
+    public func attachFile(at url: URL) -> Bool {
         guard isEditable else { return false }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -919,16 +919,21 @@ final class ComposeModel: Identifiable {
 
     /// A photo the photo picker returned: its type, and a load of its bytes, which can take seconds (a HEIC photo is
     /// converted, and one kept in iCloud is downloaded first). Nil from `load` means it couldn't be loaded.
-    struct PickedPhoto: Sendable {
+    public struct PickedPhoto: Sendable {
         let type: UTType
         let load: @Sendable () async -> Data?
+
+        public init(type: UTType, load: @escaping @Sendable () async -> Data?) {
+            self.type = type
+            self.load = load
+        }
     }
 
     /// Attaches the photos the photo picker returned, in order, each as its own row that shows it loading until its
     /// bytes are kept beside the draft. Send is off while any is loading. A close or Discard stops the loads, and a
     /// load that ends after one attaches nothing.
     @discardableResult
-    func attachPhotos(_ photos: [PickedPhoto]) -> Task<Void, Never>? {
+    public func attachPhotos(_ photos: [PickedPhoto]) -> Task<Void, Never>? {
         guard isEditable, !photos.isEmpty else { return nil }
         let ids = photos.map { _ in UUID() }
         loadingPhotos += ids
@@ -959,7 +964,7 @@ final class ComposeModel: Identifiable {
     }
 
     /// Removes an attachment, and the bytes kept for it. A forward sends without it.
-    func removeAttachment(_ attachmentID: UUID) {
+    public func removeAttachment(_ attachmentID: UUID) {
         guard isEditable, let index = attachments.firstIndex(where: { $0.id == attachmentID }) else { return }
         let removed = attachments.remove(at: index)
         let couldNotFetch = attachmentStates.removeValue(forKey: attachmentID) != nil
@@ -973,7 +978,7 @@ final class ComposeModel: Identifiable {
     #if DEBUG
     /// Debug builds only, for UI tests and captures in the fake-data mode, which can't drive the system pickers:
     /// attaches the next of two made-up files, a text file with a non-ASCII name and a PNG, in turn.
-    func attachTestFile() {
+    public func attachTestFile() {
         let fixtures: [(name: String, type: String, data: Data)] = [
             ("Café notes.txt", "text/plain", Data("Made-up notes for the spring fair.\nStalls open at ten.\n".utf8)),
             ("Hall plan.png", "image/png", FakeGmailServer.logo),
@@ -984,13 +989,13 @@ final class ComposeModel: Identifiable {
     #endif
 
     /// What a photo's row says while its bytes load.
-    static let loadingPhotoDetail = "Loading…"
+    public static let loadingPhotoDetail = "Loading…"
 
     /// What the sheet says when a picked file or photo couldn't be read or kept. Nothing was attached.
     static let attachFailedMessage = "That file couldn't be attached. Try picking it again."
 
     /// What an attachment's row says under its name: its size, or how its fetch is going.
-    func detail(of attachment: DraftAttachment) -> String {
+    public func detail(of attachment: DraftAttachment) -> String {
         let size = ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file)
         return switch attachmentStates[attachment.id] {
         case nil: size
@@ -1001,7 +1006,7 @@ final class ComposeModel: Identifiable {
     }
 
     /// What VoiceOver reads for an attachment's preview: its name, its size, and how its fetch is going, if it is.
-    func accessibilityLabel(of attachment: DraftAttachment) -> String {
+    public func accessibilityLabel(of attachment: DraftAttachment) -> String {
         let size = ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file)
         let state: String? = switch attachmentStates[attachment.id] {
         case nil: nil
@@ -1013,12 +1018,12 @@ final class ComposeModel: Identifiable {
     }
 
     /// What VoiceOver reads for a photo's preview while its bytes load.
-    static let loadingPhotoLabel = "Photo, loading"
+    public static let loadingPhotoLabel = "Photo, loading"
 
     /// The file an attachment's preview makes its thumbnail from: the bytes kept beside the draft, for an image only.
     /// Nil for any other file, and for a forward's original, whose bytes aren't fetched until Send: the preview never
     /// reads more than the kept file, and never fetches anything for a thumbnail.
-    func thumbnailFile(of attachment: DraftAttachment) -> URL? {
+    public func thumbnailFile(of attachment: DraftAttachment) -> URL? {
         guard attachment.source == .file, UTType(mimeType: attachment.mimeType)?.conforms(to: .image) == true else {
             return nil
         }
@@ -1026,7 +1031,7 @@ final class ComposeModel: Identifiable {
     }
 
     /// Whether a file or photo can be attached: only while the mail can still change, as for every other field.
-    var canAttach: Bool { isEditable }
+    public var canAttach: Bool { isEditable }
 
     /// The name a photo from the photo picker is attached as: `Photo.<extension>` for its type, numbered after the
     /// first so no two attachments share a name.
@@ -1054,7 +1059,7 @@ final class ComposeModel: Identifiable {
     ///
     /// Before any request it refuses a mail certainly over Gmail's limit (`OutgoingMail.maxMessageBytes`). It then
     /// fetches a forward's attachments not yet fetched, and refuses, sending nothing, when one can't be.
-    func send() async {
+    public func send() async {
         guard canSend, let picked = pickedAddress else { return }
         // An entry still being typed counts among the fields' addresses, so it is committed first: an address the
         // mail already has is dropped then (`notice`), as when the cursor leaves the field. That can't change
@@ -1117,14 +1122,14 @@ final class ComposeModel: Identifiable {
     }
 
     /// Deletes this mail's kept draft, for Cancel's "Discard Draft", and closes the mail.
-    func discard() throws {
+    public func discard() throws {
         try drafts.discard(id: id, in: store)
         close()
     }
 
     /// Closes the mail as its sheet goes, or at sign-out: stops the photo loads still out, and from then on nothing
     /// changes the mail or its kept draft. A draft already kept stays as it is.
-    func close() {
+    public func close() {
         isClosed = true
         lookup?.cancel()
         lookup = nil
@@ -1263,10 +1268,10 @@ final class ComposeModel: Identifiable {
 }
 
 /// One recipient in a field: an address, or text that isn't one, kept as typed so it can be corrected.
-struct RecipientChip: Identifiable, Equatable {
-    let id: UUID
+public struct RecipientChip: Identifiable, Equatable, Sendable {
+    public let id: UUID
     /// The address, or the text as typed.
-    let text: String
+    public let text: String
 
     init(_ text: String) {
         id = UUID()
@@ -1274,17 +1279,17 @@ struct RecipientChip: Identifiable, Equatable {
     }
 
     /// Whether the text is one plain address; a chip that isn't shows in the error style and keeps Send off.
-    var isAddress: Bool { OutgoingMail.isValidAddress(text) }
+    public var isAddress: Bool { OutgoingMail.isValidAddress(text) }
 }
 
 /// A recipient field's chips, and the entry being typed among them: at the end, or at a chip's place while that chip
 /// is edited. Its `text` is what the draft keeps.
-struct RecipientList: Equatable {
-    private(set) var chips: [RecipientChip] = []
+public struct RecipientList: Equatable, Sendable {
+    public private(set) var chips: [RecipientChip] = []
     /// The text being typed, with no separator in it.
-    var entry = ""
+    public internal(set) var entry = ""
     /// Where the entry sits among the chips: the count of chips before it.
-    private(set) var entryIndex = 0
+    public private(set) var entryIndex = 0
 
     init() {}
 

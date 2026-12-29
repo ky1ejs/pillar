@@ -1,4 +1,5 @@
 import Bugger
+import ComposeFeature
 import Foundation
 import MailFeature
 import Observation

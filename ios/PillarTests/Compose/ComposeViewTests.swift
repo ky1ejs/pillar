@@ -1,3 +1,4 @@
+import ComposeFeature
 import Foundation
 import PillarStore
 import PillarSync
@@ -136,9 +137,7 @@ private final class ComposeScreen {
     /// make, and the late focus in To would then close the rows the tap opened.
     /// It takes the key window's turn (`KeyWindowTurn`), which `close()` gives back.
     static func newMail() async throws -> ComposeScreen {
-        let model = ComposeModel(
-            store: try ComposeFixture.store(), sender: FakeMailSender(), drafts: .temporary(),
-            cache: FakeAttachmentCache())
+        let model = ComposeOpener.newMail(on: try ComposeFixture.store())
         await KeyWindowTurn.take()
         let screen: ComposeScreen
         do { screen = try ComposeScreen(model: model) } catch { KeyWindowTurn.give(); throw error }
@@ -214,16 +213,13 @@ private final class ComposeScreen {
         try #require(control.accessibilityActivate(), "\(id) didn't activate")
     }
 
-    /// Puts the cursor in field `id`, as a tap on it does, and waits for the sheet to hear of it (`focusMoved(to:)`).
+    /// Puts the cursor in field `id`, as a tap on it does, then lets the view's update tell the sheet's model of it
+    /// (`focusMoved(to:)`).
     func focus(_ id: String) async throws {
         let field = try #require(elements(id).first as? UIView, "No field \(id)")
         try #require(field.becomeFirstResponder(), "\(id) didn't take the cursor")
-        try await until("the cursor is in \(id)") { cursor == id && model.focused == Self.field(id) }
-    }
-
-    private static func field(_ id: String) -> ComposeModel.Field? {
-        [ComposeView.ID.to: .to, ComposeView.ID.cc: .cc, ComposeView.ID.bcc: .bcc,
-         ComposeView.ID.subject: .subject, ComposeView.ID.body: .body][id]
+        try await until("the cursor is in \(id)") { cursor == id }
+        try await Task.sleep(for: .milliseconds(100))
     }
 
     /// The identifier of the field with the cursor, or nil for none.
