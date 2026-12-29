@@ -556,11 +556,47 @@ struct CompanyLogoFileTests {
             .map { "9900 \(at()) \(at()) \($0.isMultiple(of: 2) ? 100 : 0)" }.joined(separator: " ") + "'/>"
     }
 
-    @Test func theDeadlineStopsTheReadAndTheDrawing() async throws {
+    /// Does `act` at the check of the limit numbered `check`.
+    private static func atCheck(_ check: Int, _ act: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+        let count = Mutex(0)
+        return {
+            let number = count.withLock { count in
+                count += 1
+                return count
+            }
+            if number == check { act() }
+        }
+    }
+
+    /// The square is checked once as it is read, for each of its two elements, then once for each row of the drawing and
+    /// at its end.
+    private static let readingAndDrawing = [2, 100]
+
+    /// The thread is held for longer than the limit part way, as the app's suspension or a busy phone holds it.
+    @Test(arguments: readingAndDrawing)
+    func aReadThatIsHeldStillGivesTheLogo(check: Int) {
+        let wasHeld = Mutex(false)
+        let hold = Self.atCheck(check) {
+            Thread.sleep(forTimeInterval: 0.6)
+            wasHeld.withLock { $0 = true }
+        }
+        CompanyLogoFile.$onCheck.withValue(hold) {
+            #expect(CompanyLogoFile(TestLogo.square, timeLimit: .milliseconds(500))?.image() != nil)
+        }
+        #expect(wasHeld.withLock { $0 })
+    }
+
+    /// The same, but the thread works all the while.
+    @Test(arguments: readingAndDrawing)
+    func aFileOverTheLimitIsRefused(check: Int) {
+        let work = Self.atCheck(check) {
+            let end = Duration.onThisThread + .milliseconds(500)
+            while .onThisThread < end {}
+        }
+        CompanyLogoFile.$onCheck.withValue(work) {
+            #expect(CompanyLogoFile(TestLogo.square, timeLimit: .milliseconds(500))?.image() == nil)
+        }
         #expect(CompanyLogoFile(TestLogo.square, timeLimit: .zero) == nil)
-        let file = try #require(CompanyLogoFile(TestLogo.square, timeLimit: .seconds(1)))
-        try await Task.sleep(for: .seconds(1))
-        #expect(file.image() == nil)
     }
 
     /// Files at the bounds, among them the costliest found. Each is drawn, or refused at the deadline: at the reader's own,

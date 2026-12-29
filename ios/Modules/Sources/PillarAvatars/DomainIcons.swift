@@ -45,8 +45,22 @@ public final class DomainIcons {
     /// Whether the app is in use. No lookup for mail in the inbox starts while it isn't: those that wait start once it is.
     /// One under way ends.
     @ObservationIgnored public var isActive = false {
-        didSet { if isActive { startInboxLookups() } }
+        didSet {
+            if isActive {
+                if hasBeenAway { absences += 1 }
+                leftAt = nil
+                startInboxLookups()
+            } else if oldValue {
+                leftAt = now()
+            }
+        }
     }
+    /// When the app left use, if it is out of it, and how many times it has been away for `awayLimit` or longer. The system
+    /// may suspend the app then, which nothing tells it (decision 0170).
+    @ObservationIgnored private var leftAt: Date?
+    @ObservationIgnored private var absences = 0
+    /// In seconds. A lookup that ends sooner after the app is left counts as any other.
+    private static let awayLimit: TimeInterval = 5
     /// Set from `cancelRequests()` until `removeAll()` ends. Nothing starts meanwhile, though the mail may still be stored.
     @ObservationIgnored private var isStopped = false
     /// Set until the inbox is read for a call of `inboxChanged()`.
@@ -184,7 +198,7 @@ public final class DomainIcons {
     /// before each request, whether its mail still allows one.
     nonisolated private func lookUp(_ company: InboxCompany, generation: Int) async -> Bool {
         guard await isOnline(), await mayStartInboxLookup(), !Task.isCancelled else { return false }
-        let date = now(), cause = Cause.inInbox(messageID: company.messageID)
+        let date = now(), start = await absences, cause = Cause.inInbox(messageID: company.messageID)
         do {
             guard try store.claimInboxLookup(company.mainDomain, forInboxMessage: company.messageID, at: date)
             else { return false }
@@ -197,7 +211,7 @@ public final class DomainIcons {
             guard cache.generation == generation, !Task.isCancelled else { return false }
             var level = try await level(at: company.mainDomain, for: cause, claimedAt: date, generation: generation)
             if case .answered(let result, let isNew) = level {
-                if isNew { try siteAnswered(company.mainDomain, settling: &logo) }
+                if isNew { try await siteAnswered(company.mainDomain, settling: &logo, since: start) }
                 if result == .noIcon {
                     level = try await homePage(
                         of: company.mainDomain, hasAnswered: isNew, logo: logo, for: cause, claimedAt: date,
@@ -205,7 +219,7 @@ public final class DomainIcons {
                 }
             }
             if case .answered(let result, isNew: true) = level {
-                try siteAnswered(company.mainDomain, settling: &logo)
+                try await siteAnswered(company.mainDomain, settling: &logo, since: start)
                 return result == .icon
             }
         } catch {
@@ -219,6 +233,12 @@ public final class DomainIcons {
         if !isActive { inboxOwed = true }
         return isActive
     }
+
+    private var hasBeenAway: Bool { leftAt.map { now().timeIntervalSince($0) >= Self.awayLimit } ?? false }
+
+    /// Whether the app may have been suspended since `absences` was `count`. If so, "none" may come from a request that was
+    /// cut off, or be judged by a network that has changed since, so it isn't kept.
+    private func mayHaveBeenSuspended(since count: Int) -> Bool { absences != count || hasBeenAway }
 
     /// The mail that leads to a request. The store lets one be claimed only while it holds this, so none is after
     /// sign-out.
@@ -298,10 +318,10 @@ public final class DomainIcons {
         case unknown
     }
 
-    /// A site of the company of `mainDomain` answered in a lookup that got `logo`. So the network works, and if DNS found no
-    /// record of a logo there is none.
-    nonisolated private func siteAnswered(_ mainDomain: String, settling logo: inout Logo) throws {
-        guard case .noRecord(let claimedAt) = logo else { return }
+    /// A site of the company of `mainDomain` answered in a lookup that got `logo` and began when `absences` was `start`. So
+    /// the network works, and if DNS found no record of a logo there is none.
+    nonisolated private func siteAnswered(_ mainDomain: String, settling logo: inout Logo, since start: Int) async throws {
+        guard case .noRecord(let claimedAt) = logo, await !mayHaveBeenSuspended(since: start) else { return }
         try store.recordLogoAnswer(hasLogo: false, mainDomain: mainDomain, claimedAt: claimedAt)
         logo = .none
     }
@@ -310,7 +330,7 @@ public final class DomainIcons {
     /// `generation` is the cache's as the mail was opened, which sign-out moves on.
     nonisolated private func walk(from domain: String, generation: Int) async -> Bool {
         guard await isOnline(), !Task.isCancelled else { return false }
-        let date = now(), hosts = fetcher.hosts(for: domain)
+        let date = now(), start = await absences, hosts = fetcher.hosts(for: domain)
         do {
             guard let mainDomain = hosts.first else { return false }
             // First, and also where an icon has settled the domain, since the logo shows in its place.
@@ -327,7 +347,7 @@ public final class DomainIcons {
                 of: mainDomain, hasAnswered: false, logo: logo, for: .opened(domain), claimedAt: date, generation: generation)
             var foundNow = false
             if case .answered(let result, isNew: true) = page {
-                try siteAnswered(mainDomain, settling: &logo)
+                try await siteAnswered(mainDomain, settling: &logo, since: start)
                 foundNow = result == .icon
             }
             guard cache.generation == generation, !Task.isCancelled,
@@ -341,7 +361,7 @@ public final class DomainIcons {
                 if host == mainDomain, case .answered(.noIcon, let isNew) = level {
                     if isNew {
                         networkWorks = true
-                        try siteAnswered(mainDomain, settling: &logo)
+                        try await siteAnswered(mainDomain, settling: &logo, since: start)
                     }
                     if page == nil {
                         page = try await homePage(
@@ -365,7 +385,7 @@ public final class DomainIcons {
                     if host == mainDomain { return false }
                     allReached = false
                 }
-                if networkWorks {
+                if networkWorks, await !mayHaveBeenSuspended(since: start) {
                     for missing in notFound {
                         if missing.isPage {
                             try store.recordHomePageAnswer(.noIcon, mainDomain: missing.host, claimedAt: missing.claimedAt)
@@ -374,7 +394,7 @@ public final class DomainIcons {
                         }
                     }
                     notFound = []
-                    try siteAnswered(mainDomain, settling: &logo)
+                    try await siteAnswered(mainDomain, settling: &logo, since: start)
                 }
                 if hasIcon {
                     try store.recordIconResult(.icon, domain: domain, host: host, claimedAt: date)
@@ -425,12 +445,14 @@ public final class DomainIcons {
             guard let claim = try claimHomePage(of: mainDomain, for: cause, at: claimedAt)
             else { return .refused(.pathsUnanswered) }
             return try await answer(of: mainDomain, to: claim, claimedAt: claimedAt, generation: generation) {
+                let start = await absences
                 do {
                     return try await fetcher.iconNamedByHomePage(of: mainDomain, hasAnswered: hasAnswered) {
                         try checkMayGoOn(mainDomain, for: cause)
                     }
                 } catch let error as DomainIconFetcher.NoAnswer where error == .namedIconFailed {
                     try Task.checkCancellation()
+                    guard await !mayHaveBeenSuspended(since: start) else { throw error }
                     // On the third such day the page counts as naming none, so that it isn't asked for each day for good and
                     // the hosts below have their turn.
                     guard try store.recordNamedIconFailure(mainDomain: mainDomain, claimedAt: claimedAt) else { throw error }
@@ -492,10 +514,12 @@ public final class DomainIcons {
         case .refused: return .refused(.mayNotAsk)
         case .claimed: break
         }
-        let icon: Data?
+        let start = await absences, icon: Data?
         do {
             icon = try await fetch()
+            if icon == nil, await mayHaveBeenSuspended(since: start) { throw DomainIconFetcher.NoAnswer.failed }
         } catch DomainIconFetcher.NoAnswer.notFound {
+            guard await !mayHaveBeenSuspended(since: start) else { return .answer(.unreached) }
             try record(.notFound)
             return .answer(.notFound(claimedAt: claimedAt))
         } catch DomainIconFetcher.NoAnswer.offline {
@@ -536,6 +560,7 @@ public final class DomainIcons {
         case .refused: return .refused(.mayNotAsk)
         case .claimed: break
         }
+        let start = await absences
         var logo: Data?
         do {
             let url: URL?
@@ -544,6 +569,7 @@ public final class DomainIcons {
             } catch DomainIconFetcher.NoAnswer.notFound {
                 // With no connection, the system's resolver says that there is no record.
                 guard await isOnline() else { throw DomainIconFetcher.NoAnswer.offline }
+                guard await !mayHaveBeenSuspended(since: start) else { throw DomainIconFetcher.NoAnswer.failed }
                 guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
                 try store.recordNoLogoRecord(mainDomain: mainDomain, claimedAt: date)
                 return .answer(.noRecord(claimedAt: date))
@@ -552,6 +578,7 @@ public final class DomainIcons {
                 try Task.checkCancellation()
                 logo = try await fetcher.logo(at: url) { try checkMayGoOn(mainDomain, for: cause) }
             }
+            if logo == nil, await mayHaveBeenSuspended(since: start) { throw DomainIconFetcher.NoAnswer.failed }
         } catch DomainIconFetcher.NoAnswer.offline {
             throw DomainIconFetcher.NoAnswer.offline
         } catch {
