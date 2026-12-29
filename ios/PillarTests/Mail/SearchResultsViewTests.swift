@@ -15,7 +15,7 @@ import UIKit
 /// the search's close button are the navigation bar's own, and each opened row is the thread `InboxView` pushes for its
 /// `ThreadRoute`. The store is in memory; Gmail's search and its thread fetch are fakes that answer as the fake Gmail does.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(2)))
 struct SearchResultsViewTests {
     /// Typing finds an inbox thread, its row opens the thread, and back returns to the same results. By default an
     /// archived thread that matches isn't listed (FR-28); with All Mail on it is, and opens (FR-29); and the switch is
@@ -238,9 +238,10 @@ private final class SearchScreen {
         KeyWindowTurn.give()
     }
 
-    /// Waits a turn at a time, for up to about 5 seconds, for `condition`, and fails with `what` if it never holds.
+    /// Waits a turn at a time, for up to 30 seconds, for `condition`, and fails with `what` if it never holds. The
+    /// limit is for a loaded CI host (load 365 on GitHub's runner): each wait ends as soon as its condition holds.
     func until(_ what: String, _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         try #require(condition(), "Never: \(what)")
     }
@@ -263,9 +264,21 @@ private final class SearchScreen {
     var presented: UIViewController? { window.rootViewController?.presentedViewController }
 
     /// Puts the cursor in the search field, as a tap on it does, and types `text` in place of what it held, as the
-    /// keyboard does: the field's binding gives it to the search.
+    /// keyboard does: the field's binding gives it to the search. Where the system shows the search minimized, as a
+    /// toolbar button with no field until it is tapped (the deleted UI tests' `openSearch` tapped it the same way; CI's
+    /// iPhone Duo on iOS 27.1 showed no field), the button is pressed first, as a tap does.
     func search(_ text: String) async throws {
         try await settle()
+        try await until("the search field or its button shows") { searchField != nil || searchButton != nil }
+        if searchField == nil, let button = searchButton {
+            if let control = button as? UIControl {
+                control.performPrimaryAction()
+            } else {
+                try #require(button.accessibilityActivate(), "The search button didn't activate")
+            }
+            try await until("the search button opens the field") { searchField != nil }
+            try await settle()
+        }
         let field = try #require(searchField, "No search field")
         if !field.isFirstResponder {
             try #require(field.becomeFirstResponder(), "The search field didn't take the cursor")
@@ -341,6 +354,13 @@ private final class SearchScreen {
 
     private var searchField: UISearchTextField? {
         Self.tree(window).lazy.compactMap { $0 as? UISearchTextField }.first
+    }
+
+    /// The toolbar's Search button, where the system shows one in place of the field until it is tapped.
+    private var searchButton: NSObject? {
+        Self.tree(window).first {
+            !($0 is UITextField) && $0.accessibilityLabel == "Search" && $0.accessibilityTraits.contains(.button)
+        }
     }
 
     /// Every accessibility element and view under `object` that is on screen: SwiftUI's elements and UIKit's views
