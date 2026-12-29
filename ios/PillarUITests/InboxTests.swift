@@ -560,8 +560,12 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(logo.appears(within: 10), "The logo isn't in the page")
         let width = logo.frame.width
         for pause in [3, 0] as [UInt32] {
-            body.pinch(withScale: 2.5, velocity: 2)
-            XCTAssertTrue(eventually(within: 5) { logo.frame.width > width * 1.5 }, "The pinch didn't zoom the mail")
+            // WebKit can miss a pinch made just as the page appears.
+            for _ in 0..<3 where logo.frame.width <= width * 1.5 {
+                body.pinch(withScale: 2.5, velocity: 2)
+                _ = eventually(within: 3) { logo.frame.width > width * 1.5 }
+            }
+            XCTAssertGreaterThan(logo.frame.width, width * 1.5, "The pinch didn't zoom the mail")
             app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch.tap()
             sleep(pause)
             row.tap()

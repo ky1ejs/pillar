@@ -264,7 +264,7 @@ public final class MailModel {
 
     /// Sets what erasing the mail's files calls to drop the pages that show it, which this model doesn't know. Once only:
     /// the pages of a second `KeptMailPages` would leave the first one's behind.
-    func setKeptPagesHook(_ drop: @escaping @MainActor () -> Void) {
+    public func setKeptPagesHook(_ drop: @escaping @MainActor () -> Void) {
         assert(dropKeptPages == nil, "This mail already has kept pages")
         dropKeptPages = drop
     }
