@@ -114,6 +114,7 @@ scripts/test-ios|ios
 scripts/test-modules|ios mac
 scripts/generate-ios-project|ios mac
 scripts/check-ios-launch|ios
+scripts/ci-modules|ios
 scripts/check-ios-warnings|ios mac
 .xcode-version|ios mac
 .github/workflows/mac-runner.yml|ios mac
@@ -131,6 +132,7 @@ scripts/test-testflight|
 scripts/test-test-ios|
 scripts/test-test-mac|
 scripts/test-test-modules|
+scripts/test-ci-modules|
 scripts/test-check-ios-launch|
 scripts/test-check-ios-warnings|
 scripts/test-ios.test.cjs|

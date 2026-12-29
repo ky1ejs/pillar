@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Prints the test targets of the modules' package, ios/Modules, that a change can affect, one per line: those whose
+# tests a pull request's run of scripts/test-modules --affected runs. The rest are skipped (decision 0165).
+#
+#   scripts/ci-modules BASE HEAD
+#
+# BASE and HEAD are commits in the git repository of the current directory, and HEAD is the commit checked out: the
+# graph is read from the package in the working tree. On a pull request scripts/test-modules passes the merge commit CI
+# tests and its first parent, as scripts/ci-targets does for the targets (decision 0144).
+#
+# The rule. A test target's tests run when the change touches a file of that target, or of a target it depends on,
+# directly or through others: its sources, resources and tests, each under the target's folder. The targets and what
+# each depends on come from the package's own description of itself, `swift package dump-package`, so a new module or a
+# new dependency needs no edit here. A file outside ios/Modules changes no module, unless it is one of RUN_ALL below.
+#
+# Every test target runs, and the script exits 3 having printed nothing, when:
+# - the change touches a file of RUN_ALL: the manifest, the pins, the Xcode release, or a script that builds or runs
+#   the tests;
+# - it touches a file under ios/Modules that is in no target's folder, which the script can't place;
+# - the package depends on a package by a local path, whose files it can't see, or names a product of a package it
+#   doesn't declare;
+# - the change can't be worked out (a BASE or HEAD this clone lacks), or the package can't be read (no swift or jq, or
+#   a manifest that doesn't evaluate).
+# It fails open to "run everything", never to "run nothing". Any other non-zero status, such as 2 for the wrong
+# arguments, means the same to scripts/test-modules. On stderr it says, for each test target, whether it runs and why.
+#
+# Runs under the bash 3.2 that macOS ships.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PACKAGE_DIR=ios/Modules
+# What every module's tests build or run from, outside any target's folder, one path a line: the manifest, the pins,
+# the Xcode release, the scripts that choose, build and run the tests or call the one that does, and the workflow and
+# runner choice of the job that runs them.
+RUN_ALL="ios/Modules/Package.swift
+ios/Package.resolved
+.xcode-version
+scripts/test-modules
+scripts/ci-modules
+scripts/check-ios-warnings
+scripts/test-ios
+.github/workflows/ci.yml
+.github/workflows/mac-runner.yml"
+
+log() { echo "ci-modules: $*" >&2; }
+everything() {
+  log "every module's tests run: $1"
+  exit 3
+}
+
+[ "$#" -eq 2 ] || { echo "usage: scripts/ci-modules BASE HEAD" >&2; exit 2; }
+base=$1
+head=$2
+
+git rev-parse --verify --quiet "$base^{commit}" >/dev/null || everything "the base $base is not a commit in this clone"
+git rev-parse --verify --quiet "$head^{commit}" >/dev/null || everything "HEAD $head is not a commit in this clone"
+
+# The changed files, NUL-separated so git never quotes a name, with a rename as the old name and the new one. RUN_ALL
+# first, before the manifest is read: a change to it may be one that doesn't evaluate.
+changes=$(mktemp)
+trap 'rm -f "$changes"' EXIT
+git diff --name-only --no-renames -z "$base" "$head" >"$changes" 2>/dev/null || everything "git can't list the files that differ between $base and $head"
+while IFS= read -r -d '' file; do
+  while IFS= read -r always; do
+    [ "$file" != "$always" ] || everything "$file changed"
+  done <<<"$RUN_ALL"
+done <"$changes"
+
+command -v jq >/dev/null || everything "jq isn't on PATH, so the package's description can't be read"
+command -v swift >/dev/null || everything "swift isn't on PATH, so the package can't describe itself"
+
+# The package's targets: name, folder (relative to the package), type and the local targets it depends on, by name or
+# as a target, and the local plugins it uses. A product of another package changes only with ios/Package.resolved.
+description=$(swift package dump-package --package-path "$ROOT/$PACKAGE_DIR" --scratch-path "$ROOT/ios/build/ModulesManifest" 2>&1) \
+  || everything "swift package dump-package failed: $description"
+graph=$(jq -r '
+  (.targets | map(.name)) as $local
+  | ([.dependencies[]? | (.sourceControl // .registry // empty)[0].identity | ascii_downcase]) as $packages
+  | if any(.dependencies[]?; has("fileSystem")) then "LOCAL-PATH\tthe package depends on a package by a local path"
+    else
+      (.targets[] | [.dependencies[]? | .product // empty | select((.[1] // "" | ascii_downcase) as $p | $packages | index($p) | not)]
+        | .[] | "LOCAL-PATH\tit names the product \(.[0]) of a package it does not declare, \(.[1] // "none")"),
+      (.targets[] | [.name,
+        (.path // ((if .type == "test" then "Tests/" elif .type == "plugin" then "Plugins/" else "Sources/" end) + .name)),
+        .type,
+        ([(.dependencies[]? | (.byName // .target // empty)[0]), (.pluginUsages[]? | .plugin[0]?)]
+          | map(select(. != null and (. as $d | $local | index($d)))) | unique | join(" "))] | @tsv)
+    end' <<<"$description" 2>&1) || everything "the package's description can't be read: $graph"
+if grep -q '^LOCAL-PATH' <<<"$graph"; then
+  everything "$(grep -m1 '^LOCAL-PATH' <<<"$graph" | cut -f2)"
+fi
+[ -n "$graph" ] || everything "the package declares no targets"
+
+# Each changed file under ios/Modules goes to the targets whose folder holds it.
+touched=" "
+outside=0
+inside=0
+while IFS= read -r -d '' file; do
+  case "$file" in
+    "$PACKAGE_DIR"/*) ;;
+    *) outside=$((outside + 1)); continue ;;
+  esac
+  relative=${file#"$PACKAGE_DIR"/}
+  placed=""
+  while IFS=$'\t' read -r name folder _ _; do
+    case "$relative" in "$folder"/*) placed+=" $name" ;; esac
+  done <<<"$graph"
+  [ -n "$placed" ] || everything "$file is in no target's folder"
+  for name in $placed; do
+    case "$touched" in *" $name "*) ;; *) touched+="$name " ;; esac
+  done
+  inside=$((inside + 1))
+done <"$changes"
+changed_targets=$(sed -E 's/^ +| +$//g' <<<"$touched")
+log "$inside changed files in the package's targets (${changed_targets:-none}), $outside outside ios/Modules, which change no module"
+
+# Each target and every local target it reaches through its dependencies, itself first.
+reach() {
+  local seen=" " queue=$1 current deps
+  while [ -n "${queue// /}" ]; do
+    read -r current queue <<<"$queue"
+    case "$seen" in *" $current "*) continue ;; esac
+    seen+="$current "
+    deps=$(awk -F'\t' -v n="$current" '$1 == n { print $4 }' <<<"$graph")
+    queue="$queue $deps"
+  done
+  echo "${seen# }"
+}
+
+while IFS=$'\t' read -r name _ type _; do
+  [ "$type" = test ] || continue
+  builds_from=$(reach "$name")
+  why=""
+  for target in $builds_from; do
+    case "$touched" in *" $target "*) why+="${why:+, }$target" ;; esac
+  done
+  if [ -n "$why" ]; then
+    log "$name runs: it builds from $why, which changed"
+    echo "$name"
+  else
+    log "$name skipped: nothing it builds from changed (${builds_from% })"
+  fi
+done <<<"$graph"
