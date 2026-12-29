@@ -323,11 +323,16 @@ Decision 0166 puts the Mac's half in `#if os(macOS)`, and `PillarMacMailTests` b
 | Run | Where | Tests (cases) | Passed | `MailWebPageTests` | Start of the phase to the first test |
 |---|---|---|---|---|---|
 | main's job 162124296730, `test-ios` | Mac Studio VM, iPhone Duo, iOS 27.1 | 64 (125) in the 5 suites | all | 155.1 s | 105 s into the unit phase, after a 39 s boot |
-| local, `scripts/test-mac` at this change | Mac Studio host, macOS 27.2, no simulator | 58 (107) | all | 82.7 s | about 1 s: the step took 84 s, its tests 82.7 s |
+| local, `scripts/test-mac` at `871991b` | Mac Studio host, macOS 27.2, no simulator | 58 (107) | all | 82.7 s | about 1 s: the step took 84 s, its tests 82.7 s |
 | local, before the three tests below were put behind `#if os(iOS)` | same | 61 (121) | 58; 3 failed | 101.3 s | about 1 s |
-| this change's own `test-mac` job | Mac Studio VM | in the pull request | | | |
+| the pull request's first `test-mac`, run 52428714559, job 162182610294, at `871991b` | Mac Studio VM, 6 cores, 8 GB, no simulator | 58 (107) | 55; 3 failed, 15 issues | 97.6 s | 1 to 4 s: the step took 99 s, its tests 97.6 s; xctest writes its output at the end, so the log can't place it closer |
+| the same run's `test-ios`, job 162182610266 | Mac Studio VM, iPhone simulator | 64 (125) | all | 166.3 s | |
+| local, the same bundle with `AppleShowScrollBars` set to `Always` in the test process | Mac Studio host | 58 (107) | 55; the same 3 failed, the same 15 issues | 82.7 s | |
+| local, `scripts/test-mac` at this change, with overlay scroll bars pinned | Mac Studio host | 58 (107) | all | 81.3 s | about 1 s: the step took 82 s |
 
-The times are not like for like: the local run was on the host, with 18 cores and other sessions' load, and the job on a VM with 6. The suite is `.serialized`, so its time is mostly its own waits, and cores matter little (1.2).
+The times are not like for like: the local run was on the host, with 18 cores and other sessions' load, and the job on a VM with 6. The suite is `.serialized`, so its time is mostly its own waits, and cores matter little (1.2). On the VM it took 97.6 s, 15 s more than on the host, and still 69 s less than the simulator's run of all 64 tests in the same CI run.
+
+**What failed in the VM, and why.** `aMailMadeForTheDevicesWidthKeepsItsPhoneLayout`, both cases of `anImageThatLoadsLaterUndoesTheCaps` and 6 of the 11 cases of `anImagesSpaceIsHeldBeforeItLoads` found the page 17 points narrower than the window's 390. One example: "Banner before it loaded: 317.0 by 95.09375", where the test expects 334 by 100.2. The VM has no trackpad, so macOS shows scroll bars that are always visible. While a page is measured the web view is shorter than its mail, so WebKit shows a vertical scroller, and that scroller takes 17 points of the layout width. The host's trackpad gives it overlay scroll bars, which take none, as the iPhone's scroll indicators take none. With `AppleShowScrollBars` set to `Always` in the test process alone, the host fails the same 3 tests with the same 15 issues. So the Mac's test window now sets overlay scroll bars for its own process, and every test is unchanged. Nothing failed for what the VM lacks. Its windows ordered front, and its web views loaded and laid out in the VM's own session and graphics, on 6 cores and 8 GB. All three failing tests are among those marked "Must stay" in 6.2. The failure is one more case of the finding there: a pass on the Mac depends on the Mac's own settings, which the iPhone doesn't have. The run also logged 264,000 colour space lines from the test file's Mac-only PNG helper, two a pixel. The helper now writes the bytes.
 
 ### 6.2 Whether the Mac's pass proves what the iPhone's does
 
