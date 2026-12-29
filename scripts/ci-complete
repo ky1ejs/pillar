@@ -23,7 +23,9 @@
 # cancelled, as test-ios is when `runner` fails, and it fails ci-complete. One cancelled job is accepted: ui-tests on a
 # push to main (EVENT push, REF refs/heads/main), whose waiting run a newer push's replaces, which GitHub records as
 # cancelled; the newer run carries the suite (Kyle's yes to PILLAR-D165, decision 0172). A ui-tests cancelled by hand
-# there passes too, since the two look the same. So does any other job that failed or was cancelled,
+# there passes too, since the two look the same, and so does one GitHub cut off at its timeout-minutes, which it also
+# records as cancelled; scripts/test-ios --ui-only stops itself first, and scripts/test-ci-complete keeps its limit
+# under the job's. Any other job that failed or was cancelled fails ci-complete, and so do
 # a `changes` that didn't succeed, and anything this script doesn't know: a result other than success or skipped, a
 # job missing from NEEDS or one NEEDS has that JOBS doesn't, an event other than pull_request or push, or NEEDS that
 # isn't a JSON object. It fails closed.

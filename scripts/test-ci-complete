@@ -3,7 +3,8 @@
 # or cancelled job, the one cancel it accepts (ui-tests on a push to main), a `changes` that didn't succeed, and input
 # it doesn't know; then that its list of jobs matches
 # ci.yml's, and that the list check fails on a copy of ci.yml with a job added, a job left out of ci-complete's needs,
-# or ci-complete's `if` or `needs` in another form.
+# or ci-complete's `if` or `needs` in another form; and that scripts/test-ios --ui-only stops itself well before ci.yml's
+# ui-tests job reaches its own limit, so a hung UI run on main fails rather than ends as the cancel ci-complete accepts.
 #
 # Needs bash and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
 set -euo pipefail
@@ -173,3 +174,64 @@ list_fails "a copy of ci.yml with ci-complete's needs on one line" "ci-complete'
 # A job key it can't read.
 sed 's/^  git-lfs:$/  "git-lfs":/' "$CI_YML" >"$tmp/ci.yml"
 list_fails "a copy of ci.yml with a quoted job key" "has a line at a job's indent that isn't a plain job key"
+
+# The accepted cancel stays narrow (decision 0172): GitHub also reports a job that reaches its timeout-minutes as
+# cancelled, as ci.yml's ui-tests on main was in job 161203311069 (45 minutes, 2026-12-27). So the UI run must stop
+# itself first: scripts/test-ios --ui-only's own limit, which fails its step with exit 124, has to end at least
+# UI_LIMIT_MARGIN seconds before the ui-tests job's limit. 240 s holds the steps before it (26 s at most in the jobs
+# measured), the stop itself (a sample of up to 60 s, then 30 s from SIGTERM to SIGKILL) and the clean-up after.
+UI_LIMIT_MARGIN=240
+# ui_limit_check CI_FILE TEST_IOS_FILE: prints the two limits and exits 0 when the margin holds, 1 naming the problem.
+ui_limit_check() {
+  local job_minutes script_limit
+  job_minutes=$(grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '
+    /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); inui = 0; next }
+    injobs && /^  [^[:space:]]/ { inui = ($0 ~ /^  ui-tests:[[:space:]]*$/); next }
+    inui && /^    timeout-minutes:/ { v = $0; sub(/^    timeout-minutes:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); print v }')
+  case "$job_minutes" in
+    "" | *[!0-9]*) echo "ui-tests in $1 has no timeout-minutes this check can read: '$job_minutes'"; return 1 ;;
+  esac
+  grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '
+    /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); inui = 0; next }
+    injobs && /^  [^[:space:]]/ { inui = ($0 ~ /^  ui-tests:[[:space:]]*$/); next }
+    inui' | grep -qE '^[[:space:]]+run: scripts/test-ios --ui-only[[:space:]]*$' \
+    || { echo "ui-tests in $1 doesn't run 'scripts/test-ios --ui-only', so its limit can't be read"; return 1; }
+  # A limit set in the workflow would replace the script's default, and this check reads only the default.
+  if grep -q 'PILLAR_TEST_IOS_TIME_LIMIT' "$1"; then
+    echo "$1 sets PILLAR_TEST_IOS_TIME_LIMIT, which this check doesn't read"; return 1
+  fi
+  # shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
+  script_limit=$(sed -n 's/^\[ "\$MODE" != ui-only \] || DEFAULT_TIME_LIMIT=\([0-9][0-9]*\)$/\1/p' "$2")
+  [ -n "$script_limit" ] && [ "$script_limit" -gt 0 ] \
+    || { echo "$2 has no --ui-only time limit this check can read"; return 1; }
+  if [ $((job_minutes * 60 - script_limit)) -lt "$UI_LIMIT_MARGIN" ]; then
+    echo "--ui-only's own limit of $script_limit s ends $((job_minutes * 60 - script_limit)) s before ui-tests' timeout-minutes of $job_minutes, under $UI_LIMIT_MARGIN s: a hung UI run would end cancelled, which ci-complete accepts on main"
+    return 1
+  fi
+  echo "--ui-only stops itself at $script_limit s, $((job_minutes * 60 - script_limit)) s before ui-tests' $job_minutes minutes"
+}
+TEST_IOS="$ROOT/scripts/test-ios"
+ui_limit_check "$CI_YML" "$TEST_IOS" >"$tmp/out" || fail "the UI run's limit against ui-tests' job limit: $(cat "$tmp/out")"
+pass "ci.yml and scripts/test-ios as they are: $(cat "$tmp/out")"
+# ui_limit_fails NAME LINE: the check fails on $tmp/ci.yml and $tmp/test-ios, printing LINE.
+ui_limit_fails() {
+  ! ui_limit_check "$tmp/ci.yml" "$tmp/test-ios" >"$tmp/out" || fail "$1: the limit check passed: $(cat "$tmp/out")"
+  grep -qF -- "$2" "$tmp/out" || fail "$1: the limit check didn't print '$2': $(cat "$tmp/out")"
+  pass "$1: the limit check fails: $(cat "$tmp/out")"
+}
+cp "$TEST_IOS" "$tmp/test-ios"
+awk '/^  ui-tests:/ { u = 1 } /^  test-scripts:/ { u = 0 } u && /^    timeout-minutes:/ { print "    timeout-minutes: 43"; next } { print }' "$CI_YML" >"$tmp/ci.yml"
+cmp -s "$CI_YML" "$tmp/ci.yml" && fail "the copy with a shorter ui-tests limit is unchanged"
+ui_limit_fails "a copy of ci.yml with ui-tests' limit at 43 minutes" "under $UI_LIMIT_MARGIN s"
+cp "$CI_YML" "$tmp/ci.yml"
+# shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
+sed 's/^\(\[ "\$MODE" != ui-only \] || DEFAULT_TIME_LIMIT=\)[0-9]*$/\12600/' "$TEST_IOS" >"$tmp/test-ios"
+cmp -s "$TEST_IOS" "$tmp/test-ios" && fail "the copy of scripts/test-ios with a longer limit is unchanged"
+ui_limit_fails "a copy of scripts/test-ios with --ui-only's limit at 2600 s" "under $UI_LIMIT_MARGIN s"
+cp "$TEST_IOS" "$tmp/test-ios"
+awk '{ print } /^        run: scripts\/test-ios --ui-only$/ { print "        env:\n          PILLAR_TEST_IOS_TIME_LIMIT: 2700" }' "$CI_YML" >"$tmp/ci.yml"
+cmp -s "$CI_YML" "$tmp/ci.yml" && fail "the copy that sets the limit in ci.yml is unchanged"
+ui_limit_fails "a copy of ci.yml that sets PILLAR_TEST_IOS_TIME_LIMIT for the UI run" "sets PILLAR_TEST_IOS_TIME_LIMIT"
+sed 's|^        run: scripts/test-ios --ui-only$|        run: scripts/test-ios|' "$CI_YML" >"$tmp/ci.yml"
+cmp -s "$CI_YML" "$tmp/ci.yml" && fail "the copy whose ui-tests runs another command is unchanged"
+ui_limit_fails "a copy of ci.yml whose ui-tests doesn't run --ui-only" "doesn't run 'scripts/test-ios --ui-only'"
