@@ -112,6 +112,35 @@ struct DomainIconTransportTests {
         #expect(listener.asked.hasPrefix("GET /named.png "), "\(listener.asked)")
     }
 
+    /// Decision 0174: over the app's own transport, a connection that closes before all the declared bytes came is no answer, for
+    /// an icon, a logo and a page. With the length right, the same bytes are one.
+    @Test(arguments: [("image/png", false), ("image/png", true), ("image/svg+xml", false), ("image/svg+xml", true),
+                      ("text/html", false), ("text/html", true)])
+    func aBodyCutShortIsNoAnswer(type: String, isCut: Bool) async throws {
+        let body = switch type {
+        case "image/png": TestIcon.png(64, 64)
+        case "text/html": Data("<title>Shop</title>".utf8)
+        default: TestLogo.square
+        }
+        let listener = try await BodyListener(
+            headers: "Content-Type: \(type)\r\n", body: body, declared: isCut ? body.count + 1 : nil)
+        defer { listener.stop() }
+        let fetcher = DomainIconFetcher(
+            transport: LoopbackSite(base: "http://127.0.0.1:\(listener.port)"), trackers: trackers)
+        func fetch() async throws -> Data? {
+            switch type {
+            case "image/png": try await fetcher.icon(for: "example.com")
+            case "text/html": try await fetcher.iconNamedByHomePage(of: "example.com", hasAnswered: true)
+            default: try await fetcher.logo(at: #require(URL(string: "https://files.example.com/logo.svg")))
+            }
+        }
+        if isCut {
+            await #expect(throws: DomainIconFetcher.NoAnswer.failed) { try await fetch() }
+        } else {
+            #expect((try await fetch() == nil) == (type == "text/html"), "This page names no icon")
+        }
+    }
+
     /// Decision 0106: a server that breaks off the TLS handshake, here with a plain answer as a sign-in page may, hasn't
     /// answered for the domain.
     @Test func aBrokenTLSHandshakeIsNoAnswer() async throws {

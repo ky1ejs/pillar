@@ -219,6 +219,12 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_PREVIEWS: YES
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        # The icon: AppIcon.appiconset, made by scripts/make-mac-icon (decision 0160). The build puts AppIcon.icns in the app and
+        # names it in Info.plist; App Store Connect refuses a Mac package without one (ITMS-90236).
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # actool writes only a few sizes of AppIcon.icns unless told to write all of them, and App Store Connect wants the 512 pt
+        # @2x image in it (decision 0160).
+        ASSETCATALOG_COMPILER_STANDALONE_ICON_BEHAVIOR: all
         # App Sandbox and outgoing network, nothing else (decision 0125). TestFlight requires the sandbox.
         CODE_SIGN_ENTITLEMENTS: PillarMac/PillarMac.entitlements
         # Ad hoc, so a build needs no identity. The hardened runtime loads only libraries signed by the app's own team, and

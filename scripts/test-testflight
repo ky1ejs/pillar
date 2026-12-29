@@ -26,7 +26,7 @@ pass() { echo "ok: $*"; }
 # A copy of the repo's scripts and ios/ spec, so the test never writes into the checkout.
 repo="$tmp/repo"
 mkdir -p "$repo/scripts" "$repo/ios/Config"
-cp "$SCRIPT" "$ROOT/scripts/generate-ios-project" "$repo/scripts/"
+cp "$SCRIPT" "$ROOT/scripts/generate-ios-project" "$ROOT/scripts/check-mac-icon" "$repo/scripts/"
 cp "$ROOT/ios/project.yml" "$ROOT/ios/Package.resolved" "$repo/ios/"
 script="$repo/scripts/testflight"
 local_config="$repo/ios/Config/Pillar.local.xcconfig"
@@ -521,8 +521,12 @@ done
 app="$archive/Products/Applications/Pillar.app"
 if [ "$action" = archive ]; then
   cp "$MAC_REPO/ios/Config/PillarMacSigning.local.xcconfig" "$FAKE/signing-at-archive"
-  mkdir -p "$app/Contents"
+  mkdir -p "$app/Contents/Resources"
   touch "$app/Contents/Info.plist"
+  # The icon: the stand-in AppIcon.icns holds the width in pixels of its largest image, and Assets.car is the JSON assetutil prints.
+  if [ -f "$FAKE/icns-small" ]; then echo 256; else echo 1024; fi >"$app/Contents/Resources/AppIcon.icns"
+  [ ! -f "$FAKE/no-icns" ] || rm "$app/Contents/Resources/AppIcon.icns"
+  if [ -f "$FAKE/car-small" ]; then echo '[{"Name":"AppIcon","PixelWidth":512}]'; else echo '[{"Color":1},{"Name":"AppIcon","PixelWidth":1024}]'; fi >"$app/Contents/Resources/Assets.car"
   [ -f "$FAKE/no-embedded-profile" ] || cp "$FAKE/profile" "$app/Contents/embedded.provisionprofile"
   cp "$FAKE/signed" "$app/Contents/entitlements"
   [ -f "$FAKE/broken-signature" ] && touch "$app/Contents/broken"
@@ -577,9 +581,16 @@ case "$*" in
   "-extract Entitlements json -o - -") json | jq -e .Entitlements ;;
   "-convert json -o - -") json ;;
   "-convert json -o - "*) json <"$5" ;;
+  "-extract CFBundleIconFile raw -o - "*) [ ! -f "$FAKE/no-icon-file" ] && echo AppIcon ;;
+  "-extract CFBundleIconName raw -o - "*) [ ! -f "$FAKE/no-icon-name" ] && echo AppIcon ;;
   *) exec "$PHONE_FAKES/plutil" "$@" ;;
 esac
 EOF
+
+# The icon's tools, for scripts/check-mac-icon: iconutil -c iconset -o DIR ICNS, sips -g pixelWidth FILE, assetutil --info FILE.
+printf '%s\n' '#!/usr/bin/env bash' 'mkdir -p "$4"; cp "$5" "$4/icon_512x512@2x.png"' >"$macfake/iconutil"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "${!#}"; echo "  pixelWidth: $(cat "${!#}")"' >"$macfake/sips"
+printf '%s\n' '#!/usr/bin/env bash' 'cat "${!#}"' >"$macfake/assetutil"
 
 cat >"$macfake/xcrun" <<'EOF'
 #!/usr/bin/env bash
@@ -606,7 +617,7 @@ mac_reset() {
   reset_run
   rm -rf "$mac_work" "$mac_profiles"
   mkdir -p "$mac_profiles"
-  rm -f "$FAKE"/{identities,uploaded,hanging,hang-in-*,no-*,package-*,altool-*,signed-in-package,broken-signature,another-session,match-fails-last,export-makes-nothing}
+  rm -f "$FAKE"/{identities,uploaded,hanging,hang-in-*,no-*,package-*,altool-*,icns-small,car-small,signed-in-package,broken-signature,another-session,match-fails-last,export-makes-nothing}
   cp "$ROOT/ios/PillarMac/PillarMac.entitlements" "$committed"
   make_profile "$FAKE/profile" "$mac_name" "$ids$(groups 'TEAM123456.*')"
   plist "$ids$sandbox$network" >"$FAKE/signed"
@@ -767,6 +778,21 @@ for signer in "Signature=adhoc" $'Authority=Apple Development: Example Person\nA
   mac_fails "the signer ${signer%%:*}" "the archived app isn't signed with the Apple Distribution certificate"
   nothing_exported "the signer ${signer%%:*}"
 done
+# The icon (decision 0160): each of these is an app App Store Connect would refuse, and it is found before the export.
+for flag in no-icon-file no-icon-name no-icns icns-small car-small; do
+  mac_reset; touch "$FAKE/$flag"
+  case "$flag" in
+    no-icon-file) want="has no CFBundleIconFile" ;;
+    no-icon-name) want="has no CFBundleIconName" ;;
+    no-icns) want="the app has no Contents/Resources/AppIcon.icns" ;;
+    icns-small) want="has no 1024 px image (the 512 pt @2x one)" ;;
+    car-small) want="Assets.car has no 1024 px image named AppIcon" ;;
+  esac
+  mac_fails "$flag" "$want"
+  grep -qF "the archived app's icon is missing or too small (above), so nothing was uploaded" "$tmp/mac.out" || fail "$flag: the upload didn't say it stopped"
+  nothing_exported "$flag"
+done
+pass "an archived app with no icon, no ICNS, or an ICNS or Assets.car without the 1024 px image stops the run before the export"
 mac_reset; : >"$FAKE/signed"
 mac_fails "no entitlements" "the archived app is signed with no entitlements"
 mac_reset; touch "$FAKE/no-embedded-profile"

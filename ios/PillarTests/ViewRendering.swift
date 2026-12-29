@@ -33,3 +33,30 @@ func render(_ view: some View) throws {
     window.isHidden = true
     window.rootViewController = nil
 }
+
+/// What `read` finds of each accessibility element of `view` on screen, in reading order. SwiftUI makes them only while
+/// something asks for them, such as VoiceOver, so this turns on what UI tests turn on, meanwhile.
+@MainActor
+func accessibilityElements<Element>(of view: some View, _ read: (NSObject) -> Element) throws -> [Element] {
+    let library = try #require(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW))
+    let get = unsafeBitCast(
+        try #require(dlsym(library, "_AXSAutomationEnabled")), to: (@convention(c) () -> Int32).self)
+    let set = unsafeBitCast(
+        try #require(dlsym(library, "_AXSSetAutomationEnabled")), to: (@convention(c) (Int32) -> Void).self)
+    let wasOn = get()
+    set(1)
+    defer { set(wasOn) }
+    let host = try ImageHost()
+    defer { host.close() }
+    let controller = UIHostingController(rootView: view)
+    host.window.rootViewController = controller
+    host.window.layoutIfNeeded()
+    func elements(of object: NSObject) -> [NSObject] {
+        if object.accessibilityElementsHidden { return [] }
+        if object.isAccessibilityElement { return [object] }
+        let children = object.accessibilityElements?.compactMap { $0 as? NSObject }
+            ?? (object as? UIView)?.subviews ?? []
+        return children.flatMap(elements)
+    }
+    return elements(of: controller.view).map(read)
+}

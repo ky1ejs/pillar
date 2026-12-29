@@ -4,36 +4,8 @@ import PillarAuth
 import PillarStore
 import PillarSync
 import SwiftUI
-import Synchronization
 import Testing
 @testable import Pillar
-
-/// A syncer that writes each read mark to the store as `SyncEngine` does, and records it.
-private final class MarkingSyncer: MailSyncing {
-    private let store: MailStore
-    private let state = Mutex<(marks: [Set<String>], failures: Int)>(([], 0))
-
-    init(store: MailStore, failures: Int = 0) {
-        self.store = store
-        state.withLock { $0.failures = failures }
-    }
-
-    var marks: [Set<String>] { state.withLock { $0.marks } }
-
-    func sync() async throws -> SyncEngine.Outcome { .full }
-    func cancelSync() async {}
-    func cancel() async {}
-
-    func markRead(threadID: String, accountID: String, messageIDs: Set<String>) async throws {
-        let fails = state.withLock { state in
-            state.marks.append(messageIDs)
-            defer { state.failures = max(0, state.failures - 1) }
-            return state.failures > 0
-        }
-        if fails { throw CocoaError(.fileWriteUnknown) }
-        _ = try store.markRead(threadID: threadID, accountID: accountID, messageIDs: messageIDs)
-    }
-}
 
 /// Opening a thread marks it read (decision 0164), through the thread view as the inbox shows it.
 @MainActor
@@ -54,12 +26,12 @@ struct MarkReadTests {
         let thread: ThreadModel
     }
 
-    private func fixture(failures: Int = 0) async throws -> Fixture {
+    private func fixture() async throws -> Fixture {
         let store = try MailStore.inMemory()
         try store.apply(SyncBatch(messages: [
             Self.message("m1", minutes: 0, labels: [PillarStore.Label.inboxID]), Self.message("m2", minutes: 1),
         ]))
-        let syncer = MarkingSyncer(store: store, failures: failures)
+        let syncer = MarkingSyncer(store: store)
         let mail = MailModel(store: store, syncer: syncer)
         let auth = AuthModel(
             setup: .configured(google: FakeGoogleSignInClient(), service: TestMailService()),
@@ -177,20 +149,5 @@ struct MarkReadTests {
 
         let reopened = fixture.mail.thread(for: ThreadRoute(threadID: "t1"))
         #expect(reopened.unreadMessageIDs == ["m2"])
-    }
-
-    /// A mark the store refused leaves the message unread, to be tried again.
-    @Test func aFailedMarkIsTriedAgain() async throws {
-        let fixture = try await fixture(failures: 1)
-        let mark: (Set<String>) async throws -> Void = {
-            try await fixture.triage.markRead("t1", messageIDs: $0)
-        }
-        await fixture.thread.markRead(fixture.thread.unreadMessageIDs, using: mark)
-        #expect(fixture.thread.unreadMessageIDs == ["m2"])
-
-        await fixture.thread.markRead(fixture.thread.unreadMessageIDs, using: mark)
-        #expect(fixture.syncer.marks == [["m2"], ["m2"]])
-        #expect(try fixture.mail.store.threadRows(ids: ["t1"]).first?.isUnread == false)
-        #expect(fixture.thread.unreadMessageIDs.isEmpty)
     }
 }

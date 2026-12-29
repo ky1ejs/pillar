@@ -19,7 +19,8 @@ package final class BodyListener: Sendable {
     /// A request for an image at the listener, as the app's fetch makes it.
     package var request: URLRequest { RemoteImageFetcher.request(for: URL(string: "http://127.0.0.1:\(port)/i.png")!) }
 
-    package init(status: String = "200 OK", headers: String, body: Data) async throws {
+    /// `declared` is the length the answer gives, if it isn't the body's. The connection closes after the body all the same.
+    package init(status: String = "200 OK", headers: String, body: Data, declared: Int? = nil) async throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: parameters)
@@ -30,7 +31,7 @@ package final class BodyListener: Sendable {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
                 // A connection can close with nothing sent, as when a proxy's challenge is refused.
                 if let data, !data.isEmpty { head.value.withLock { $0 = String(decoding: data, as: UTF8.self) } }
-                let answer = "HTTP/1.1 \(status)\r\n" + headers + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                let answer = "HTTP/1.1 \(status)\r\n" + headers + "Content-Length: \(declared ?? body.count)\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(answer.utf8) + body, completion: .contentProcessed { _ in
                     connection.cancel()
                 })
