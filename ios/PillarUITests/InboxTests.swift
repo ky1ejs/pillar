@@ -546,6 +546,35 @@ final class InboxTests: XCTestCase {
         }
     }
 
+    /// A mail the reader zoomed into opens again at its normal size, though its page is kept (decision 0162): once the
+    /// first thread is gone, and while it is still closing. Only a real pinch shows this: WebKit undoes a zoom set in
+    /// code by itself when the page is shown again.
+    @MainActor
+    func testAZoomedMailOpensAgainAtItsNormalSize() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let row = element(app, "inbox-row-t-news")
+        XCTAssertTrue(row.appears(within: 15), "The newsletter didn't reach the inbox")
+        row.tap()
+        let body = app.webViews["message-body-m-news-1"]
+        let logo = body.images["Hollow Lane Gazette"]
+        XCTAssertTrue(logo.appears(within: 10), "The logo isn't in the page")
+        let width = logo.frame.width
+        for pause in [3, 0] as [UInt32] {
+            // WebKit can miss a pinch made just as the page appears.
+            for _ in 0..<3 where logo.frame.width <= width * 1.5 {
+                body.pinch(withScale: 2.5, velocity: 2)
+                _ = eventually(within: 3) { logo.frame.width > width * 1.5 }
+            }
+            XCTAssertGreaterThan(logo.frame.width, width * 1.5, "The pinch didn't zoom the mail")
+            app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch.tap()
+            sleep(pause)
+            row.tap()
+            XCTAssertTrue(eventually(within: 10) { logo.exists && abs(logo.frame.width - width) < 1 },
+                          "The mail opened again zoomed: its logo is \(logo.frame.width) wide, not \(width)")
+            screenshot(app, "zoomed-mail-reopened-after-\(pause)")
+        }
+    }
+
     /// FR-27 in the app: the receipt lists its attachments under its body, each with its name and size. A tap on
     /// its image fetches it and opens it in Quick Look, titled with its name. (That an inline image isn't listed is
     /// `AttachmentRowTests`.)
