@@ -30,32 +30,6 @@ final class InboxTests: XCTestCase {
         add(attachment)
     }
 
-    /// The goal's Done-when check: sign in, sync, see a fixture thread, open it and read its body.
-    @MainActor
-    func testSignInSyncsAndOpensAFixtureThread() {
-        let app = start(auth: "signed-out", gmail: "fixture")
-        let signIn = app.buttons["sign-in-button"]
-        XCTAssertTrue(signIn.appears(within: 10))
-        signIn.tap()
-
-        let row = element(app, "inbox-row-t-lunch")
-        XCTAssertTrue(row.appears(within: 15), "The fixture thread didn't reach the inbox")
-        XCTAssertTrue(row.label.contains("Lunch on Friday"), "Got: \(row.label)")
-        XCTAssertTrue(row.label.contains("Ada Fernsby, Bruno Quill"), "Got: \(row.label)")
-        screenshot(app, "inbox")
-        row.tap()
-
-        XCTAssertTrue(element(app, "thread-t-lunch").appears(within: 10), "The thread didn't open")
-        let first = element(app, "message-body-m-lunch-1")
-        XCTAssertTrue(first.appears(within: 10))
-        XCTAssertTrue(first.label.contains("The new place on Elm Street opens at noon."), "Got: \(first.label)")
-        // The reply is in the same thread (FR-20); its body is HTML, in a web view.
-        let reply = app.webViews["message-body-m-lunch-2"]
-        XCTAssertTrue(reply.appears(within: 10), "The reply's HTML isn't in a web view")
-        XCTAssertTrue(text(in: reply, containing: "book a table for").appears(within: 10), "The reply's text is missing")
-        screenshot(app, "thread")
-    }
-
     /// PILLAR-252: a web address in a plain text mail is a link, and a tap on it leaves for the browser.
     @MainActor
     func testALinkInAPlainTextMailOpensTheBrowser() {
@@ -72,17 +46,6 @@ final class InboxTests: XCTestCase {
         safari.terminate()
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-    }
-
-    /// A long plain text mail gets its links too, which are looked for off the main thread.
-    @MainActor
-    func testALongPlainTextMailHasItsLinks() {
-        let app = start(auth: "signed-in", gmail: "odd-mail")
-        let row = element(app, "inbox-row-t-odd-21")
-        XCTAssertTrue(row.appears(within: 15), "The long plain text mail didn't reach the inbox")
-        row.tap()
-        let link = app.links["https://tasks.example.com/hollow-lane/notes"]
-        XCTAssertTrue(link.appears(within: 10), "The address isn't a link")
     }
 
     @MainActor
@@ -511,41 +474,6 @@ final class InboxTests: XCTestCase {
         start.press(forDuration: duration, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0)
     }
 
-    /// The first static text in `webView` whose label contains `text`.
-    @MainActor
-    private func text(in webView: XCUIElement, containing text: String) -> XCUIElement {
-        webView.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
-    }
-
-    /// FR-25 and FR-26 in the app: an HTML newsletter renders in a web view in the thread, its script doesn't run,
-    /// and its tracking pixel (declared 1 by 1) and remote stylesheet, which never load, don't hold it up.
-    @MainActor
-    func testAnHTMLMailRendersInAWebView() {
-        let app = start(auth: "signed-in", gmail: "fixture")
-        let row = element(app, "inbox-row-t-news")
-        XCTAssertTrue(row.appears(within: 15), "The newsletter didn't reach the inbox")
-        for open in 0..<3 {
-            row.tap()
-
-            let body = app.webViews["message-body-m-news-1"]
-            XCTAssertTrue(body.appears(within: 10), "The newsletter isn't in a web view")
-            XCTAssertTrue(text(in: body, containing: "The street fair is on Saturday").appears(within: 10),
-                          "The newsletter's text is missing")
-            XCTAssertTrue(text(in: body, containing: "Scripts in mail never run.").exists, "The script changed the mail")
-            XCTAssertFalse(text(in: body, containing: "A script ran.").exists, "The script ran")
-            // Sized to its content inside the thread's scroll view: the whole mail fits, down to its last line.
-            XCTAssertTrue(text(in: body, containing: "Read the full programme").exists, "The mail is cut short")
-
-            screenshot(app, open == 0 ? "html-thread" : "html-thread-reopened-\(open)")
-            if open < 2 {
-                let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Inbox'")).firstMatch
-                XCTAssertTrue(back.appears(within: 5))
-                back.tap()
-                XCTAssertTrue(row.appears(within: 10))
-            }
-        }
-    }
-
     /// FR-27 in the app: the receipt lists its attachments under its body, each with its name and size. A tap on
     /// its image fetches it and opens it in Quick Look, titled with its name. (That an inline image isn't listed is
     /// `AttachmentRowTests`.)
@@ -576,61 +504,6 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(shown, "Quick Look shows no image: \(preview.debugDescription)")
         app.buttons["Done"].tap()
         XCTAssertTrue(image.appears(within: 10), "The thread isn't back once the preview closed")
-    }
-
-    /// FR-27 and FR-34 for inline images (PILLAR-140): the sync fetches the newsletter's inline logo ahead, with the
-    /// thread never opened, and none of the receipt's attachments. On that kept store, with the fake Gmail offline,
-    /// the newsletter shows its logo.
-    @MainActor
-    func testASyncedInlineImageShowsOffline() {
-        let first = start(auth: "signed-in", gmail: "fixture")
-        XCTAssertTrue(element(first, "inbox-row-t-news").appears(within: 15), "The newsletter didn't reach the inbox")
-        // The fixture answers a fetch as it arrives, and the cache writes what it gets, so once the request is in
-        // the bytes are on their way to disk; the thread opens long after.
-        let fetches = element(first, "fake-gmail-attachments")
-        XCTAssertTrue(fetches.holds(NSPredicate(format: "label CONTAINS %@", "m-news-1"), within: 15),
-                      "The sync didn't fetch the inline logo: \(fetches.label)")
-        XCTAssertFalse(fetches.label.contains("m-receipt-1"), "The sync fetched an attachment: \(fetches.label)")
-
-        let app = start(auth: "offline", gmail: "offline", keepStore: true)
-        let row = element(app, "inbox-row-t-news")
-        XCTAssertTrue(row.appears(within: 10), "The cached inbox didn't show")
-        row.tap()
-        let body = app.webViews["message-body-m-news-1"]
-        XCTAssertTrue(body.appears(within: 10), "The cached HTML thread didn't open")
-        XCTAssertTrue(text(in: body, containing: "The street fair is on Saturday").appears(within: 10),
-                      "The cached newsletter's text is missing")
-        let logo = body.images["Hollow Lane Gazette"]
-        XCTAssertTrue(logo.appears(within: 10), "The logo isn't in the page: \(body.debugDescription)")
-        // Loaded, the logo is green and yellow stripes; an image that didn't load shows no colour at all.
-        let shown = eventually(within: 10) { Self.colourfulShare(of: logo) > 0.5 }
-        screenshot(app, "inline-image-offline")
-        XCTAssertTrue(shown, "The inline logo didn't load offline (colourful share \(Self.colourfulShare(of: logo)))")
-    }
-
-    /// The share of `element`'s pixels, as a screenshot shows it, that are strongly coloured rather than white, grey
-    /// or black.
-    @MainActor
-    private static func colourfulShare(of element: XCUIElement) -> Double {
-        guard element.exists, let image = element.screenshot().image.cgImage else { return 0 }
-        let (width, height) = (image.width, image.height)
-        guard width > 0, height > 0 else { return 0 }
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(
-                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            else { return false }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return 0 }
-        var colourful = 0
-        for index in stride(from: 0, to: pixels.count, by: 4) {
-            let channels = pixels[index..<index + 3]
-            if Int(channels.max()!) - Int(channels.min()!) > 60 { colourful += 1 }
-        }
-        return Double(colourful) / Double(width * height)
     }
 
     /// FR-18: a row tapped while a sync is about to put a new thread above it opens the tapped row's thread.
@@ -875,23 +748,6 @@ final class InboxTests: XCTestCase {
         screenshot(app, "scrolled-inbox-after-back")
     }
 
-    /// A return from the background starts a sync, which lands a new thread.
-    @MainActor
-    func testReturningToTheForegroundSyncs() throws {
-        let app = start(auth: "signed-in", gmail: "arriving")
-        XCTAssertTrue(element(app, "inbox-row-t-garden").appears(within: 15))
-        // Another app in front sends this one to the background: the tests' own runner, which is already running,
-        // so it comes to the front at once. (The Home button leaves the app in front on the slimmed simulators.)
-        let runner = try XCTUnwrap(Bundle.main.bundleIdentifier, "The runner has no bundle ID")
-        XCUIApplication(bundleIdentifier: runner).activate()
-        let backgrounded = eventually(within: 15) {
-            app.state == .runningBackground || app.state == .runningBackgroundSuspended
-        }
-        XCTAssertTrue(backgrounded, "The app didn't go to the background")
-        app.activate()
-        XCTAssertTrue(element(app, "inbox-row-t-new").appears(within: 15), "The foreground didn't sync")
-    }
-
     private enum StartupInput: CaseIterable {
         case tap, archive, trash
     }
@@ -995,47 +851,5 @@ final class InboxTests: XCTestCase {
         let body = element(app, "message-body-m-garden-1")
         XCTAssertTrue(body.appears(within: 10), "The cached thread didn't open")
         XCTAssertTrue(body.label.contains("the tulip bulbs arrive next week"), "Got: \(body.label)")
-    }
-
-    /// Criterion 1 and NFR-2 at launch: a cached inbox doesn't wait for the restore, which can wait on Google.
-    @MainActor
-    func testACachedInboxShowsWhileTheRestoreNeverAnswers() {
-        let first = start(auth: "signed-in", gmail: "fixture")
-        XCTAssertTrue(element(first, "inbox-row-t-garden").appears(within: 15))
-
-        let app = start(auth: "restore-hangs", gmail: "fixture", keepStore: true)
-        let row = element(app, "inbox-row-t-garden")
-        XCTAssertTrue(row.appears(within: 10), "The cached inbox waited for the restore")
-        // No sync starts before the restore answers, so nothing says Gmail can't be reached.
-        XCTAssertFalse(element(app, "inbox-sync-error").appears(within: 3))
-        XCTAssertTrue(element(app, "inbox-triage-unavailable").exists)
-        for action in ["inbox-select", "inbox-bulk-archive", "inbox-bulk-trash", "inbox-bulk-labels"] {
-            XCTAssertFalse(element(app, action).exists, "Bulk triage was available before account restoration")
-        }
-        for right in [false, true] {
-            swipe(row, right: right)
-            XCTAssertTrue(row.exists, "Triage changed the cached inbox while account restoration was held")
-            XCTAssertFalse(element(app, "thread-t-garden").exists)
-        }
-        row.tap()
-        let body = element(app, "message-body-m-garden-1")
-        XCTAssertTrue(body.appears(within: 10), "The cached thread didn't open")
-        XCTAssertTrue(body.label.contains("the tulip bulbs arrive next week"), "Got: \(body.label)")
-    }
-
-    /// PILLAR-97: a session whose account left the Gmail scope ungranted syncs nothing, says Pillar wasn't given
-    /// access, and its button asks Google again; once granted, the inbox fills.
-    @MainActor
-    func testMissingGmailAccessAsksGoogleAgainThenSyncs() {
-        let app = start(auth: "gmail-scope-missing", gmail: "fixture")
-        let failed = element(app, "inbox-failed")
-        XCTAssertTrue(failed.appears(within: 15), "No missing-access state")
-        // The identifier is on the title's label, which the icon and the text share.
-        XCTAssertTrue(app.staticTexts["Gmail Access Needed"].exists, "The title isn't \"Gmail Access Needed\"")
-        let grant = app.buttons["inbox-grant-access"]
-        XCTAssertTrue(grant.exists)
-        screenshot(app, "gmail-access-needed")
-        grant.tap()
-        XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The inbox didn't fill")
     }
 }

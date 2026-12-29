@@ -25,8 +25,7 @@ struct PillarApp: App {
     #if DEBUG
     @State private var uiTestScenarios: UITestScenarios?
     #endif
-    /// Set on entering the background, so only a return from there syncs, not the launch.
-    @State private var wasInBackground = false
+    @State private var foregroundSync = ForegroundSync()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -145,7 +144,6 @@ struct PillarApp: App {
                         if uiTestScenarios != nil {
                             StubReportLabel(stub: .shared)
                             FakeGmailSentLabel()
-                            FakeGmailAttachmentsLabel()
                             FakeIconRequestsLabel()
                             TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                                 Text(FakeGmailServer.snoozeMutationStatus)
@@ -165,16 +163,28 @@ struct PillarApp: App {
                 #endif
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { wasInBackground = true }
-            guard phase == .active else { return }
-            // Back from the background: sync. The inbox syncs on its own first appearance.
-            let syncs = wasInBackground
-            wasInBackground = false
-            Task {
-                let auth = session.auth
-                await auth.resume {
-                    if syncs, session.auth === auth { await mail.refresh() }
-                }
+            foregroundSync.phaseChanged(to: phase, session: session, mail: mail)
+        }
+    }
+}
+
+/// What the app does as its scene phase changes: back from the background, it syncs. The inbox syncs on its own
+/// first appearance, so the launch's first `active` doesn't.
+struct ForegroundSync {
+    /// Set on entering the background, so only a return from there syncs, not the launch.
+    private var wasInBackground = false
+
+    /// The sync the change starts, if it starts one, for a test to wait on.
+    @MainActor @discardableResult
+    mutating func phaseChanged(to phase: ScenePhase, session: AppSession, mail: MailModel) -> Task<Void, Never>? {
+        if phase == .background { wasInBackground = true }
+        guard phase == .active else { return nil }
+        let syncs = wasInBackground
+        wasInBackground = false
+        return Task {
+            let auth = session.auth
+            await auth.resume {
+                if syncs, session.auth === auth { await mail.refresh() }
             }
         }
     }
